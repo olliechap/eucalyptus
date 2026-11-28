@@ -21,7 +21,7 @@
   world, register, restore; rollback on a panicking `register`), tested on a fixture crate.
 - SCRIPT-02 (done): `src/migrate.rs` migrates reflected components on a swap (renames, added
   defaults, declared removals, `script.migration_policy`) and reports lossy ones.
-- **Missing:** WASM, WIT (SCRIPT-21), more engine adopters of `#[script_api]`, the Rust back end, the `HotReload` watcher and
+- **Missing:** WASM, more engine adopters of `#[script_api]`, the Rust back end, the `HotReload` watcher and
   builder, the 2 s edit-to-running target on a game. Migration across a library build of the
   fixture game crate is SCRIPT-16 (review). Settings: 13 keys, 5 live.
 - SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
@@ -35,6 +35,8 @@
   `host.call` node descriptors from a registry; a game's test keeps its checked-in copy fresh.
 - SCRIPT-22 (review): `euc_weather` and `euc_gameplay` mark their first `#[script_api]` items;
   `euc_script_engine_api` assembles the engine registry and keeps its bindgen output checked in.
+- SCRIPT-21 (review): bindgen writes the WIT package `euc:game` (types, one interface per
+  capability group, a `mod` world) and `check_wit` validates WIT without WASM tooling.
 
 ## Work packages
 
@@ -839,7 +841,7 @@ REFL-19.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-05 | doing |
+| P4 | M | SCRIPT-05 | review |
 
 **Goal.** `Bindgen` writes a fourth file, `script_api.wit`: the WIT package
 `euc:game@MAJOR.MINOR.0` a WASM guest is built against, from the same registry as the schemas,
@@ -992,6 +994,79 @@ euc_gameplay`; `cargo run -p xtask -- check-deps`, `check-server`, `check-plan`;
 crate; every item not written is listed with a reason; names are the whole path; the version
 rule is listed as provisional; the goldens hold no game content; the engine's checked-in WIT is
 generated, never edited.
+
+**Built (review).** As above. `euc_script_bindgen`: `src/wit.rs` (the package writer,
+`CAPABILITY_GROUPS`, `CAPABILITY_ATTR`, `WIT_PACKAGE`, `WIT_BANNER`, `wit_name`),
+`src/wit_check.rs` (`check_wit`, `WitError`), `Bindgen::wit` and `wit_refused`,
+`Generated::WIT`, and a "WIT" line for every script type and function in the Markdown
+reference. `tests/bindgen.rs`'s fixtures name capability groups and its goldens gain
+`script_api.wit` (the schema and Markdown goldens change only by the new attrs and WIT lines);
+the new `tests/wit.rs` has the 24 tests named under Tests (the list grew by
+`the_fixture_package_passes_the_checker` and `the_output_does_not_depend_on_registration_order`;
+the checker's refusals are grouped by kind); four unit tests of `wit_name`, `ident` and the
+identifier rule. `euc_weather` and `euc_gameplay`: every marked function names its group (11
+in `ecs-read`, `revive` in `ecs-write`). `euc_script_engine_api`: `api/script_api.wit`, and
+`the_wit_package_passes_the_checker` and `every_engine_function_is_in_the_wit_package` in
+`tests/api.rs`; its other checked-in files change only by the attrs and WIT lines. No change to
+`euc_script`, a reflection crate or `layers.ron`; no new third-party crate. Both generated
+packages (the fixture golden and the engine's) and the checker's hand-written sample were also
+parsed once by hand with `wit-parser` 0.220 in a scratch project outside the repository, which
+accepted all three.
+
+Provisional on: SCRIPT-05 and SCRIPT-22 (review), and through them SCRIPT-18, SCRIPT-20,
+REFL-16, REFL-17, REFL-18 and REFL-19 (review); REFL-07 is `done`. Their person checks carry
+forward.
+
+Choices and why:
+- **The group is an explicit attr, not a rule from context parameters.** Every engine function
+  takes the same `World` context, so its type cannot tell reading from writing or spawning; the
+  group is what a player or a server grants a mod, so it should be visible and reviewed in the
+  source. `#[script_api(attr(capability = "..."))]` already records it, so no macro or
+  reflection change was needed. One cheap guard does read the context: an `ecs-read` function
+  that takes its context `&mut` is refused.
+- **Refuse and list, never drop or fail.** A function without a group stays in the schemas, the
+  docs and the graph palette, and is listed (with the fix) at the end of the package, in
+  `wit_refused` and in the docs' WIT line, so a game adopting groups gradually still generates.
+- **Whole paths as names.** Paths are already unique and pinned (`path = ".."`), so the WIT name
+  is as stable as the name a graph stores and a host maps a guest import back to its `FnInfo`
+  without a table. It costs long guest names; a collision (`a_b::c` and `a::b_c`) refuses both
+  items with a reason naming the other, rather than renaming either silently.
+- **Types in one `types` interface**, used by each group interface for exactly what it names, so
+  granting one group never needs another; the nine group interfaces are always written, empty or
+  not, so a grant always names an interface that exists. `world mod` matches the module spec's
+  `euc:game/mod`.
+- **`Entity` is a `u64` of its bits**, as the debugger protocol carries it; `result<T, string>`
+  for fallible functions, the error's text, since a call's error is `CallError`'s text today.
+- **An in-repo checker, not `wit-parser`.** The scope rules out WASM tooling and the module spec
+  has not decided `wasm-tools`; the checker covers what bindgen writes (about 900 lines) and says "not supported" for anything else rather than passing it. A guest build with
+  `wit-bindgen` will be the complete check once SCRIPT-07 adds the sandbox.
+- **Version rule (provisional):** `MAJOR.MINOR` is the `ApiVersion` given to `Bindgen::new` (the
+  engine's checked-in `ENGINE_API_VERSION`, 0.1), with patch 0, because a WIT package version
+  is full semver (`euc:game@0.1.0`) where the module spec writes `euc:game@MAJOR.MINOR`. When the
+  number goes up is left to the compat checker.
+
+Still open:
+- No group fits a pure helper (maths on values, no world access): the nine groups are the module
+  spec's, and such a function must pick one today. A capability-free interface is the scripting
+  owner's call.
+- Stability is written as doc text, not WIT's `@since`/`@unstable` gates: `@unstable` would hide
+  `Experimental` items from guests unless a feature is enabled, which is a policy choice.
+- Event script types are records or variants only: no `subscribe`/`emit` functions are
+  generated for them, and component and resource kinds get no accessors; a guest reaches them
+  only through marked functions.
+- The host side (linking only granted interfaces, `Entity` to and from bits, errors as text) is
+  SCRIPT-07.
+- Person check: the version rule above (WIT's three-part `MAJOR.MINOR.0` where the module spec
+  writes `MAJOR.MINOR`, and the version taken from `ApiVersion`).
+- Person check: the capability group of every engine function (weather's wind and clock readers
+  and gameplay's `health`, `is_alive`, `current` and `base` in `ecs-read`; `revive` in
+  `ecs-write`), by their crate owners.
+- Person check: the WIT name rule (whole path in kebab case, collisions refused) and the
+  checked-in packages: `euc_script_engine_api/api/script_api.wit` (the module spec's "Golden"
+  row) and `euc_script_bindgen/tests/goldens/script_api.wit`.
+- Person check: the in-repo WIT checker instead of `wit-parser`/`wasm-tools`, until SCRIPT-07
+  decides the WASM tooling.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### SCRIPT-22 The engine's own script API, checked in
 

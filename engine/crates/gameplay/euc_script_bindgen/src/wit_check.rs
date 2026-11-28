@@ -395,7 +395,16 @@ impl Parser {
     fn version(&mut self) -> Result<(), WitError> {
         for part in 0..3 {
             if part > 0 {
-                self.punct(".")?;
+                if !self.peek_punct(".") {
+                    return err(
+                        self.line(),
+                        format!(
+                            "a package version is `MAJOR.MINOR.PATCH`; found {}",
+                            self.describe()
+                        ),
+                    );
+                }
+                self.at += 1;
             }
             let line = self.line();
             match self.peek().cloned() {

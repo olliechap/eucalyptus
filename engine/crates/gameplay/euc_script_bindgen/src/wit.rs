@@ -628,13 +628,13 @@ fn function(types: &mut Types<'_>, info: &'static FnInfo) -> Result<FuncDecl, St
         return Err("it is a method, and a WIT function has no receiver".to_string());
     }
     let group = capability_group(info)?;
-    if group == "ecs-read" {
-        if let Some(slot) = info.context.iter().find(|slot| slot.pass == Pass::Mut) {
-            return Err(format!(
+    if group == "ecs-read"
+        && let Some(slot) = info.context.iter().find(|slot| slot.pass == Pass::Mut)
+    {
+        return Err(format!(
                 "it is in `ecs-read` but takes its host context `{}` as `&mut`, and a reader takes no `&mut` host context",
                 slot.name
             ));
-        }
     }
     let name = wit_name(&path).ok_or_else(|| format!("`{path}` has no WIT name"))?;
     let mut seen: BTreeMap<String, &str> = BTreeMap::new();
