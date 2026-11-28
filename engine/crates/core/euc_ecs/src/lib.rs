@@ -657,7 +657,9 @@ fn run_prepared<'a>(
                     priority: euc_kernel::TaskPriority::Normal,
                     tag: MemTag::Ecs,
                 };
-                scope.spawn(desc, move || timed(name, nanos, done, call));
+                // Never boxed: the capture (the name, two `&mut`, the system's box and
+                // `&timed`) fits the kernel's inline job slot, checked at compile time (KERN-34).
+                scope.spawn_inline(desc, move || timed(name, nanos, done, call));
             }
         }),
         None => {
