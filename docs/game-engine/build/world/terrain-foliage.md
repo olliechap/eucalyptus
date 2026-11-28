@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), source tiles on disk (TERR-20, done), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), source tiles on disk (TERR-20, done), torn saves refused (TERR-31, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -3507,7 +3507,7 @@ than a small multiple of its length; every existing `MTED` round trip and golden
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-20 | in_progress |
+| P4 | S | TERR-20 | review |
 
 **Goal.** Filed by the batch 25 ruling (`reviews/done-sweep/batch25-ruling.md`, TERR-20 HOLD and P3; `reviews/done-sweep/retro-645.md` S1).
 A save renames a cell's four files one at a time (heights, weights, holes, then meta), so a crash
@@ -3568,6 +3568,38 @@ gives the same meta bytes twice; every TERR-20 damaged-file check still reaches 
 never panics, and names the cell and files. The format is still version 1, changed in place
 while no project holds tiles (the ruling's instruction); the hashes are crash detection, not
 tamper protection.
+
+**Built (review).** As above. Provisional on: nothing; TERR-20 is `done`. Choices made here:
+- **Version 1 changed in place, not bumped.** The ruling filed this "while no project holds
+  tiles; the format is version 1", and no reader of the old meta exists to keep, so a bump would
+  only add a second version every reader must refuse. The three hash fields are required: a
+  meta without them is refused as not this format.
+- **Hashes checked before anything is decoded.** A torn cell is reported as torn (a typed
+  `TerrainCookError::TornSource`) rather than as whatever structural check the mixed files
+  happen to trip (new weights with other layer ids would otherwise read as "the layers do not
+  match"), and no zstd frame of a file the meta does not vouch for is decoded. The TERR-20
+  damaged-file tests re-stamp the meta's hashes so they still reach the checks they test.
+- **The error lists every mismatched file**, in write order, with the folder's cell and the
+  meta's path, so a recovery tool knows which files are from the newer save. It is a new
+  variant, not a `SourceFile` reason string, so callers can match on it.
+- **`holes_blake3: None` means "no holes file"**, so a holes file removed (or added) by a save
+  that stopped before its meta is torn too.
+- **The hash covers the file bytes as written**, BLAKE3 as 64 lowercase hex digits like the
+  stroke hash; the meta stays a function of the tile alone (a test holds the bytes and the
+  fields). It catches a crash, not a forger.
+- The save's order did not change (heights, weights, holes, meta last); its doc comment now
+  says why the meta must stay last. `src/cache.rs` reads cells through the same
+  `read_source_cell`, so the cached cook refuses a torn cell too.
+
+Still open:
+- Recovery is the caller's: nothing opens a torn cell anyway, and no tool yet offers "restore
+  from version control" or "keep the newer files" (the studio's and TERR-28's to offer).
+- Durability on power loss (an fsync of each file and the folder before the meta's rename) is
+  not added: `euc_asset_db::write_atomic` decides that for every content file. A power loss that
+  reorders writes is still refused as torn, never opened mixed.
+- Person check: the meta's three new fields are a change to a format under the module spec's
+  Human review rule (version 1, changed in place as the ruling asked).
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Data formats).
 

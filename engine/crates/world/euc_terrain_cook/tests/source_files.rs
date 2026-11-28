@@ -182,8 +182,7 @@ fn damaged_files_are_refused_without_panicking() {
     let t = tile(129, 2, true, 7);
     let good = encode_source_tile(&t, &SourceMeta::default()).unwrap();
     // Each damaged file is re-hashed into the meta, so the check under test is reached.
-    let refused = |files: &SourceTileFiles, want: &str| match decode_source_tile(&restamp(files))
-    {
+    let refused = |files: &SourceTileFiles, want: &str| match decode_source_tile(&restamp(files)) {
         Err(TerrainCookError::SourceFile { path, reason }) => {
             assert_eq!(path, want, "{reason}");
             reason
@@ -629,7 +628,10 @@ fn a_save_that_stopped_part_way_is_refused_as_torn() {
             assert!(path.contains(&folder), "{path}");
             assert_eq!(files, want);
             let text = TerrainCookError::TornSource { cell, path, files }.to_string();
-            assert!(text.contains(&only.to_string()) && text.contains(want[0]), "{text}");
+            assert!(
+                text.contains(&only.to_string()) && text.contains(want[0]),
+                "{text}"
+            );
         }
         other => panic!("{want:?}: {other:?}"),
     };
@@ -647,20 +649,28 @@ fn a_save_that_stopped_part_way_is_refused_as_torn() {
             ),
             Err(TerrainCookError::TornSource { .. })
         ));
-        // Finishing the save (the meta's rename) heals it.
-        std::fs::copy(
-            new_dir.join(&folder).join(META_FILE),
-            dir.join(&folder).join(META_FILE),
-        )
-        .unwrap();
-        assert_eq!(read_source_dir(&dir, grid).unwrap().0.tile(only), Some(&new));
+        // Finishing the save (the remaining renames, the meta's last) heals it.
+        for file in order[k..].iter().chain(&[META_FILE]) {
+            std::fs::copy(
+                new_dir.join(&folder).join(file),
+                dir.join(&folder).join(file),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            read_source_dir(&dir, grid).unwrap().0.tile(only),
+            Some(&new)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     // A save that drops the holes: removed after the new heights and weights, before the meta.
     let mut bare = new.clone();
     bare.holes.clear();
-    let bare_dir = saved("torn_bare", &SourceSet::new(grid, vec![bare.clone()]).unwrap());
+    let bare_dir = saved(
+        "torn_bare",
+        &SourceSet::new(grid, vec![bare.clone()]).unwrap(),
+    );
     assert!(!bare_dir.join(&folder).join(HOLES_FILE).exists());
     let dir = torn("torn_drop", 2);
     std::fs::remove_file(dir.join(&folder).join(HOLES_FILE)).unwrap();
@@ -678,7 +688,9 @@ fn a_save_that_stopped_part_way_is_refused_as_torn() {
     let (set, _) = read_source_dir(&old_dir, grid).unwrap();
     assert_eq!(set.tile(only), Some(&old));
     assert_eq!(
-        write_source_dir(&old_dir, &set, &BTreeMap::new()).unwrap().unchanged,
+        write_source_dir(&old_dir, &set, &BTreeMap::new())
+            .unwrap()
+            .unchanged,
         1
     );
     for dir in [old_dir, new_dir, bare_dir, dir, dir2] {
@@ -692,7 +704,10 @@ fn a_save_that_stopped_part_way_is_refused_as_torn() {
 fn the_meta_holds_each_files_hash() {
     let t = tile(129, 2, true, 31);
     let files = encode_source_tile(&t, &SourceMeta::default()).unwrap();
-    assert_eq!(files.meta, encode_source_tile(&t, &SourceMeta::default()).unwrap().meta);
+    assert_eq!(
+        files.meta,
+        encode_source_tile(&t, &SourceMeta::default()).unwrap().meta
+    );
     let hex = |bytes: &[u8]| blake3::hash(bytes).to_hex().to_string();
     for want in [
         format!("    height_blake3: \"{}\",\n", hex(&files.height)),
@@ -718,7 +733,11 @@ fn the_meta_holds_each_files_hash() {
         decode_source_tile(&f)
     };
     let weights = hex(&files.weights);
-    let flipped = format!("{}{}", if weights.starts_with('0') { "1" } else { "0" }, &weights[1..]);
+    let flipped = format!(
+        "{}{}",
+        if weights.starts_with('0') { "1" } else { "0" },
+        &weights[1..]
+    );
     assert!(matches!(
         wrong(&weights, &flipped),
         Err(TerrainCookError::TornSource { ref files, ref path, .. })
@@ -727,7 +746,10 @@ fn the_meta_holds_each_files_hash() {
     for (from, to) in [
         (weights.clone(), weights.to_uppercase()),
         (weights.clone(), weights[..62].to_string()),
-        (format!("    weights_blake3: \"{weights}\",\n"), String::new()),
+        (
+            format!("    weights_blake3: \"{weights}\",\n"),
+            String::new(),
+        ),
     ] {
         match wrong(&from, &to) {
             Err(TerrainCookError::SourceFile { path, .. }) => assert_eq!(path, META_FILE),

@@ -425,10 +425,7 @@ pub fn decode_source_tile(
         || !check_hash(&meta.weights_blake3)
         || meta.holes_blake3.as_deref().is_some_and(|h| !check_hash(h))
     {
-        return Err(bad(
-            META_FILE,
-            "a file hash is not 64 lowercase hex digits",
-        ));
+        return Err(bad(META_FILE, "a file hash is not 64 lowercase hex digits"));
     }
     // Every file against its hash, in the order a save writes them, before any is decoded.
     let mut torn = Vec::new();
