@@ -358,7 +358,7 @@ enum Turn {
     Straight,
     Left,
     Right,
-    UTurn,
+    Back,
 }
 
 /// Which way a vehicle turns from heading `d_in` to heading `d_out`: more than 30 degrees
@@ -369,7 +369,7 @@ fn turn(d_in: Vec3, d_out: Vec3) -> Turn {
     let (a, b) = (flat(d_in), flat(d_out));
     let side = b.dot(right_of(a));
     if a.dot(b) < -0.7 {
-        Turn::UTurn
+        Turn::Back
     } else if side > 0.5 {
         Turn::Right
     } else if side < -0.5 {
@@ -579,7 +579,7 @@ fn cook(
                                 Turn::Left => (0..n.min(m)).map(|i| (i, i)).collect(),
                                 // A U-turn sweeps across the arm's other lanes, so only the
                                 // leftmost lane makes it, into the leftmost lane back (NAV-19).
-                                Turn::UTurn => BTreeSet::from([(0, 0)]),
+                                Turn::Back => BTreeSet::from([(0, 0)]),
                                 Turn::Right => {
                                     let k = n.min(m);
                                     (0..k).map(|i| (n - k + i, m - k + i)).collect()
@@ -681,15 +681,15 @@ pub fn crossing_connectors(chunks: &[LaneChunk]) -> Vec<ConnectorCrossing> {
                 }
                 let mut shared = Vec::new();
                 let near = |p: Vec3, q: Vec3| (p - q).length() <= 0.01;
-                if let (Some(p), Some(q)) = (xa.points.first(), xb.points.first()) {
-                    if near(*p, *q) {
-                        shared.push(flat(*p));
-                    }
+                if let (Some(p), Some(q)) = (xa.points.first(), xb.points.first())
+                    && near(*p, *q)
+                {
+                    shared.push(flat(*p));
                 }
-                if let (Some(p), Some(q)) = (xa.points.last(), xb.points.last()) {
-                    if near(*p, *q) {
-                        shared.push(flat(*p));
-                    }
+                if let (Some(p), Some(q)) = (xa.points.last(), xb.points.last())
+                    && near(*p, *q)
+                {
+                    shared.push(flat(*p));
                 }
                 if polylines_cross(&xa.points, &xb.points, &shared) {
                     out.push(ConnectorCrossing { chunk: c.key, a, b });

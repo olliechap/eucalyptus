@@ -1183,7 +1183,7 @@ junctions; `euc_terrain_cook/tests/lane_export.rs` (road data into lane input).
   none of its kind (it falls back to the car lanes) is ranked among every incoming lane that
   joins the car lanes (the car lanes and the other lanes falling back), and only the pairs that
   start on its own kind are kept. Car lanes, and buses or bikes that keep their own kind ahead,
-  are matched as before. A U-turn (`Turn::UTurn`, split from `Turn::Left`) is made from the
+  are matched as before. A U-turn (`Turn::Back`, split from `Turn::Left`) is made from the
   leftmost lane into the leftmost lane back only. New `crossing_connectors` and
   `ConnectorCrossing`, exported from the crate.
 - `euc_nav_build/tests/lanes.rs`: the tests below; `lane_block.txt` re-blessed.
