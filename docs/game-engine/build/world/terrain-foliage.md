@@ -3476,6 +3476,41 @@ Still open:
 - Navigation's kind: NAV-18, review.
 - The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
+### TERR-30 The MTED reader reserves no more than its input holds
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | TERR-12 | todo |
+
+**Goal.** Filed by the batch 25 ruling (`reviews/done-sweep/batch25-ruling.md`, TERR-12 HOLD and P1; `reviews/done-sweep/retro-633.md` S1).
+`decode_edits` calls `r.count(1)?` and then `Vec::with_capacity(count)`, so a log that claims one edit
+per remaining byte passes the bound, and a 1 MB log claiming 1M edits reserves about 100 MB before
+its first tag fails. Bound the count by the smallest encoded edit, or grow the vector as edits
+decode. No byte the writer emits changes. TERR-12 is marked after this is fixed or filed (this WP).
+
+**Tests.** A log whose count claims one edit per remaining byte is refused without reserving more
+than a small multiple of its length; every existing `MTED` round trip and golden is unchanged.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Data formats).
+
+### TERR-31 Source tiles detect a torn save
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TERR-20 | todo |
+
+**Goal.** Filed by the batch 25 ruling (`reviews/done-sweep/batch25-ruling.md`, TERR-20 HOLD and P3; `reviews/done-sweep/retro-645.md` S1).
+A save renames a cell's four files one at a time (heights, weights, holes, then meta), so a crash
+after the heights leaves new heights beside old weights under a meta that still agrees, and the
+mixed tile opens without error. Put each other file's BLAKE3 in `meta.ron` (`blake3` is already a
+dependency), keep writing the meta last, and have the reader refuse a cell whose files do not match
+their meta. Do it while no project holds tiles; the format is version 1.
+
+**Tests.** Replace one file of a saved cell with another save's copy: the cell is refused, naming the
+file. A clean save and reload round-trips to the same bytes.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Data formats).
+
 ## Module rules for implementers
 
 1. Terrain sampling is deterministic on CPU and agrees across tile edges.

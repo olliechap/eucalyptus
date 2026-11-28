@@ -398,7 +398,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | DIAG-04 | review |
+| P4m | S | DIAG-04 | done |
 
 **Goal.** The `euc.diagnostics.aggregate` job, or the kernel's frame end, calls `Metrics::merge`;
 today nothing on main outside the crate's tests calls `Metrics::record` or `Metrics::merge`. Add
@@ -423,6 +423,12 @@ threads x 1,024 keys; `the_bench_fixtures_record_what_they_say` runs the fixture
 container measured about 31 ns for both record benches (over the 20 ns hard limit, under other
 builds' load) and 0.054 ms for the aggregate. `bench_aggregate#2` (crash-tail refresh) has no
 tail to time yet.
+
+Still open:
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-28): DIAG-09: the reference samples of `bench_counter_inc`, `bench_histogram` and `bench_aggregate`, taken after DIAG-10 lands (already listed in VER-20). The 31 ns against 20 ns miss on a cloud host is DIAG-10's.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #9, with a carry (C1): the record bench's 31 ns against the 20 ns limit is DIAG-10's, and the reference samples go to VER-20 after DIAG-10; record `reviews/done-sweep/DIAG-09.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
+
 
 ### DIAG-10 `Metrics::record` within its budget
 

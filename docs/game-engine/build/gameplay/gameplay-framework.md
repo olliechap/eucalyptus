@@ -2526,7 +2526,7 @@ project file whole, with no size cap or extension check, and reads `full` after 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-36 | review |
+| P4m | S | GAME-36 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-36 done ruling (`reviews/done-sweep/batch21-ruling-b.md` B5): GAME-36's Scope said
 "with the 3D movement reading it unchanged", which was not done (`euc_gameplay`'s stamina is climb
@@ -2541,11 +2541,13 @@ match `euc_gameplay_topdown`'s.
 
 **Built (review).** `Stamina` and `StaminaParams` moved, unchanged, from `euc_gameplay_topdown` into a new crate, `euc_gameplay_stamina` (serde only, layer 3, below both gameplay crates, so neither needs a peer edge and the 2D client links no physics through it); `euc_gameplay_topdown` and `euc_gameplay` re-export it. The meter's tests (`stamina_drains_waits_then_refills`, `stamina_exhaustion_holds_until_the_recovery_fraction`, `stamina_spend_and_bad_input`) moved with it into `euc_gameplay_stamina/src/tests.rs`, so the crate tests alone (review N7). No existing crate fitted: `euc_math`, the only lower crate both already use, has no dependencies by design (its spec), and the type derives serde. The new crate needed a row in the protected `engine/layers.ron`, which is in its own commit for the architect. `euc_gameplay` gains the optional `SprintStamina` component (`params`, `meter`): `gameplay.movement` steps it through `SprintStamina::gate` before `step_movement`, using it while the intent would sprint on the ground (sprint held, moving, standing, walking or sprinting) and clearing `sprint` when the meter refuses. A pawn without it moves exactly as before, and climb stamina is untouched. Tests (`tests/sprint_stamina.rs`): `sprint_drains_the_shared_meter_then_walks_until_it_recovers` (the pawn's meter equals a bare `Stamina` stepped with the same input on every tick; sprint for 60 ticks, walk 30 while it refills to half, sprint again; released, it refills) and `a_meter_that_never_empties_leaves_movement_unchanged` (a scripted run's trace is bit-identical with and without the component); every existing `euc_gameplay` test, the replay and movement hashes included, passes unchanged. Not built: `SprintStamina` is not registered for snapshots (a registered column would change every world's snapshot bytes), and networked prediction (`euc_gameplay_net`) does not step it. Predicted pawns carry `ExternalStep` on both sides and the pawn step never reads the meter, so the server and the owner agree and nothing mispredicts, but sprint is unlimited online: the owner's pawn sprints freely and its meter is frozen, an unowned server bot (stepped by `gameplay.movement`) is limited by its meter, and a pawn handed from a bot to a player keeps a meter that no longer moves. Review B-S3 made the gap visible: `gameplay_net.stamina_unpredicted`, on both sides, logs one warning and marks the pawn with `SprintStaminaUnpredicted` the first time a pawn carrying `SprintStamina` is predicted (on the server, owned and stepped by prediction; on a client, `Predicted`), once in the pawn's life; test `a_predicted_pawn_with_sprint_stamina_warns_once_on_each_side` (`euc_gameplay_net`). Predicting the meter is GAME-53.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #10; predicting sprint stamina is GAME-53's; record `reviews/done-sweep/GAME-51.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
+
 ### GAME-52 Frame presentation follow-ups
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-29, GAME-30 | review |
+| P4m | S | GAME-29, GAME-30 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-29 and GAME-30 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B6), from
 their Still open items.
@@ -2564,7 +2566,9 @@ next frame.
 - `tests/frame_plugin.rs` `a_published_shake_setting_reaches_the_next_frame`: twin worlds under the plugin, one with a running shake. A published scale 0, and later reduced motion through `publish_from`, makes the next frame's view equal the unshaken twin's.
 - `euc_client` `tests/client.rs` `a_settings_listener_hears_every_apply`.
 
-Still open for a person: the client does not connect the feed by itself, because `euc_client` does not own the gameplay world. A game that installs the plugin adds the one-line listener once at start. `CameraRig` is cloned per frame in `frame_rig`, so a rig with running shakes copies its shake list each frame; the zero-allocation run has no running shake.
+Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/done-sweep/batch25-ruling.md` C2, the frame clone owned by GAME-54): the client does not connect the feed by itself, because `euc_client` does not own the gameplay world. A game that installs the plugin adds the one-line listener once at start. `CameraRig` is cloned per frame in `frame_rig`, so a rig with running shakes copies its shake list each frame; the zero-allocation run has no running shake.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #11, with its "Still open for a person" paragraph decided (C2); the frame clone is GAME-54's; record `reviews/done-sweep/GAME-52.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ### GAME-53 Predict sprint stamina
 

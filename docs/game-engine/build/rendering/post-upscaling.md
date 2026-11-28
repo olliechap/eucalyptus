@@ -1333,7 +1333,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | POST-14 | review |
+| P4m | S | POST-14 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the POST-14 done ruling (`reviews/done-sweep/post03-ruling.md`, POST-14). When post's
 memory budget is set, add GPU memory rows to the module spec's Performance budgets for the TAA
@@ -1369,12 +1369,14 @@ optional setting on, a native TAA view creates no `post.taa_lock`.
   frames after TAA goes off).
 
 Still open:
-- Person check: approve the four TAA memory rows in the module spec's Performance budgets (new
+- Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/batch25-ruling.md` P8. Approve the four TAA memory rows in the module spec's Performance budgets (new
   thresholds), as measured allocations held to POST-22.
 - Not tested (PR 710 review N7): the dummy-lock branch for a lock pair made this frame; under
   DRS with the setting off, the lock is made and dropped as the scale crosses 1.0.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #17, with the person check on the four TAA rows met (delegated, P8); POST-22 owns the gap to 240 MB; record `reviews/done-sweep/POST-17.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ### POST-18 Dynamic resolution without reallocation
 

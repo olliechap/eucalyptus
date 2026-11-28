@@ -637,7 +637,7 @@ categories.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Goal.** Filed by the #715 review (`reviews/p4m-b8-pr715-review.md`, S3; not a regression).
 `join_under` is lexical, so `..`, absolute and empty paths are refused, but `is_file()` and
@@ -674,11 +674,13 @@ linked `.mtl` and a linked texture: no outside bytes in any artifact, the output
 database, and `Content::exists` refuses the links; it fails with the pre-IO-14 cook) and
 `record_links` (`provenance agent` refuses a link and a `..` path; it fails with the old binary).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #1; record `reviews/done-sweep/IO-14.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
+
 ### IO-15 A loose mount whose root does not resolve is an error
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | IO-14 | review |
+| P4m | S | IO-14 | done |
 
 **Goal.** Filed by the #731 re-review (`reviews/p4m-b9-pr731-review.md`, S7 on Windows). After
 IO-14, any `canonicalize` failure is `None`, the root's too. On a file system where
@@ -729,6 +731,8 @@ dangling link planted at the first two names: neither is followed, the third nam
 an error when every name is taken; it fails with a following open) and
 `generation_never_writes_through_a_link_at_a_temporary_name` (the review's repro at
 `<path>.tmp<pid>`; it fails with the old `write_atomic`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #2; record `reviews/done-sweep/IO-15.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ### IO-16 Content over HTTP for a browser build
 

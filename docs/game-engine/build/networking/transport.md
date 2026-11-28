@@ -1724,7 +1724,7 @@ tick, with the least-of-three mean, the ratio, steal and the least-of-three wors
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TRAN-21 | review |
+| P4m | S | TRAN-21 | done |
 
 **Goal.** Filed by TRAN-21's ruling (N1). A connection's first sample comes from its first
 acked data packet, so on a route whose round trip is above the first loss limit (266 ms), the
@@ -1743,6 +1743,8 @@ sample (Karn).
 **Review.** A plan ruling before code, as a handshake change.
 
 **Built (review).** The handshake seeds the round trip (ruling J1 to J7, J9, J10 and J13 in the batch 3 plan). The client times its first `ChallengeResponse` to `Connected`, the server `Connected` to the first packet it authenticates under the traffic keys, by arrival. A message sent once gives an exact sample, which seeds the estimator and congestion control's min window. After a resend the round trip lies in [L, U], timed from the last and the first send: the estimator takes `srtt = U` and `rttvar = max((U - L) / 2, min_rto / 4)`, never the min window or `rtt_over_since`; until the first data sample the unit RTO is at most `max(3 L, 200 ms)`, and that sample replaces the seed. The client resends its response every 100 ms (`net.handshake_resend_ms`), and the server answers each response it receives with a copy of `Connected`, so `Connected` is client-paced, through the handshake rate limiter, not timer-paced. Since TRAN-31 the server's seed is exact up to the supported round trip (the client's first ack names the `Connected` copy it answers, from a ring of the last 16 sends); the client's is still a bound on routes over about 100 ms (TRAN-33). The server holds loss verdicts and unit resends while `Connected`'s round trip is open, for at most 1 s (`HANDSHAKE_HOLD_US`), counted in `handshake_loss_holds`. No wire byte changes. Fault switches (`test-faults`): `set_handshake_seed_off`, `set_seed_doubt_off`, `set_seed_cap_off`; the replication pin proofs reproduce each earlier set of digests. Tests: `tests/late_acks.rs` (both ends seeded on an 80 ms round trip; a resent handshake seeds a bound and not the min window; the seed off gives no sample; the 300 ms route acked from the start with no spurious loss after warm-up, its first round trip judged since TRAN-31: 0 resends and 0 spurious losses, where TRAN-24 left 7 and 3), `endpoint::tests::a_seed_in_doubt_is_an_interval_and_caps_the_rto_until_data` and `the_handshake_hold_ends_after_a_second`; `relevancy`'s heavy_loss connects within 200 ticks at 30% loss each way.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #4, with the handshake sign-off in `reviews/p4m-b3a-pr626-review.md` K1; record `reviews/done-sweep/TRAN-24.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ### TRAN-25 Tell a route change from queuing
 
@@ -2018,7 +2020,7 @@ counted, nesting, a panic restores the flag); with a thread allocating 200,000 t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | TRAN-24 | review |
+| P4m | M | TRAN-24 | done |
 
 **Goal.** Filed by the batch 3 ruling J13 (`plans/p4m-b3-transport-plan.md`). Responses and
 `Connected` are resent every 100 ms, so on any route over about 100 ms the handshake seed is a
@@ -2104,6 +2106,8 @@ R17 and Addendum A); no handshake byte changes, and the client half is TRAN-33.
   the same. With both switches main's golden reproduces byte for byte
   (`ci-logs/p4m/tran31-duel-repro.log`, a temporary patch: netcode's tests cannot reach
   `test-faults`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #5; the Review line's person item is the client half, TRAN-33's; record `reviews/done-sweep/TRAN-31.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ### TRAN-33 The client's handshake seed is exact too
 
