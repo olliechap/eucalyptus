@@ -555,7 +555,7 @@ trailers, AGENT-03).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AGENT-05 | review |
+| P4m | S | AGENT-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the AGENT-05 ruling (`reviews/done-sweep/batch7-ruling-b.md` B3).
 - Unsafe or public API in a file that does not end in `.rs` is not scanned; such a file can be
@@ -579,6 +579,8 @@ trailers, AGENT-03).
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (approval gates).
 
 **Built (review).** Code reached from a file that does not end in `.rs`: the gate engine reads every `#[path = "…"]`, `include!`, `include_str!` and `include_bytes!` in a changed `.rs` file, from tokens (or lines when the source does not tokenise). A changed file one names is scanned as Rust for `unsafe` and security and raises the naming crate's `public_api` gate, and adding, removing or changing such a name raises it too, with a name that is not one literal shown as such. `agents/protected-areas.ron` and `agents/people.ron` are in the gate map, owned by `architect`, in a separate commit. Source over `SCAN_MAX_BYTES` (4 MiB) or nested deeper than `NEST_MAX` (128) is never handed to `syn` or walked: it is line scanned. `Workspace::change_set` does not read a side over 4 MiB; such a file is marked `oversized` and raises every gate its kind could (for a `.rs` file, `public_api`, `unsafe` and `security`) with evidence that it was not read. A task whose worktree is gone but whose `.base` file or branch remains is an error at review and at done (`Workspace::leftovers`), never "no workspace". The move to review records `gates_digest`, a blake3 digest of the change set (each path and both sides, length-prefixed), and the move to done refuses a diff whose digest changed though its gates did not. The refusal for changed gates names approvers too. Tests: corpus cases `path-attribute`, `include-macro`, `include-added`, `gate-map` and `people` in `tests/gates.rs`, plus `deep_nesting_is_line_scanned_not_parsed` (200,000 nested parentheses on a 256 KiB stack), `an_oversized_file_raises_its_gates_unread` and `the_digest_tells_diffs_with_equal_gates_apart`; `tests/workspace.rs::a_diff_changed_under_equal_gates_and_a_half_removed_workspace_fail_closed`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, reviewed in batch 4a (`reviews/p4m-b4a-pr608-review.md`), its protected files signed off there and in `reviews/combo-pr531-review.md`; record `reviews/done-sweep/AGENT-18.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### AGENT-19 A task's game is one path segment
 

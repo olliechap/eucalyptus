@@ -2533,7 +2533,7 @@ in the world. A sink owns a routed component's value.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | REPL-22 | review |
+| P4m | M | REPL-22 | done |
 
 **Goal.** A steady client receive allocates nothing. The spec's `Replicated<T>` change events
 (item 14) exist for the types that ask for them.
@@ -2579,6 +2579,8 @@ is this WP's (arenas and change events), not the budgeter's.
 - **History tests (review point 1).** `src/client/history.rs`: `a_reclaim_keeps_the_newest_state`, `a_state_older_than_the_ring_is_gone_unless_it_is_the_newest`, `a_stale_owner_entry_after_remove_and_reinsert_is_skipped`, `an_index_grows_with_its_states_and_stops_at_the_ring`. `src/client/tests.rs` `a_late_delta_against_a_baseline_older_than_the_ring_applies_nothing`: a late message's delta against a baseline inside its own ring but older than the client's counts `missing_baseline` and applies nothing; only the newest message nacks, so the same delta there asks for full state. `a_failed_message_drops_its_change_events` (N4).
 - **Waived and filed.** The Step moving the sink record into the index is waived by the delegated review (2026-11-23): the record stays in `Sinks::records`, per entity and component, its bytes reused in place, and the gate shows a steady routed receive allocates nothing. It costs one copy of each routed component per entity, which referring to the newest held state would have saved. The REPL-07 note on the server's gather (62 µs a tick) is server-side, which the client arenas do not reach: it is [REPL-39](#repl-39-server-gather-cost).
 - **Bench.** `cargo test -p euc_replication --release --test bench -- --ignored`, same machine, against main a16e453 run after it (`ci-logs/p4m/repl23-bench.log`): client receive mean `bench_repl_16x60` 0.214 ms (0.293 before), `bench_repl_16x60_unbudgeted` 0.372 ms (0.598 before). Candidates, writes and bytes a client are identical, so the wire is unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, with every ask of `reviews/p4m-b3c-pr641-review.md` carried on main; record `reviews/done-sweep/REPL-23.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 
 ### REPL-24 Owned entities in every snapshot
@@ -3189,7 +3191,7 @@ and nothing is applied.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-09 | review |
+| P4m | S | REPL-09 | done |
 
 **Goal.** A `cargo fuzz` target in `engine/fuzz` that calls `euc_replication::fuzz::replay_file`,
 with seeds from `tests/replay.rs`'s short recording, for the spec's fuzz row (zero crashes, no
@@ -3209,6 +3211,8 @@ decompressed bytes per compressed byte across the file would bound it
 **Review.** The target links no feature a shipped build lacks.
 
 **Built (review).** `engine/fuzz/fuzz_targets/replay_file.rs` opens each input with `fuzz::replay_file` and plays it to its end into a client of its own, with `euc_replication`'s test registry (`tests/common`, included by path from `engine/fuzz/src/lib.rs`), in a fresh world and registry for each input, so no input depends on the ones before it and a crash reproduces from its artifact alone (review N1). The registry's names carry their crate's module path, so this copy hashes differently from the tests'; the target writes its own `schema_hash` and `class_table_hash` into bytes 8 to 24 of each input before reading, so seeds and mutations reach the chunks, blocks and records (the hash check itself is `a_header_of_another_format_version_or_registry_is_refused`). Seeds, written and checked by `tests/replay.rs` `the_replay_fuzz_seeds_are_current`: `short`, 60 ticks of the seeded recording, and `index_near_u64_max`, a file whose chunk header and matched index entry sit at `u64::MAX - 1` (A4 H3). A stale seed fails the test; `EUC_FUZZ_BLESS=1` rewrites it. Log: `ci-logs/p4m/repl28-34-fuzz-90ddcd4.log`, every run passing `-malloc_limit_mb=64 -rss_limit_mb=2048 -max_len=16384` (none is a cargo-fuzz default). 10,000 runs pass with no crash or artifact, coverage 4,117 to 4,486 edges. Then 15 minutes with `-timeout=5 -report_slow_units=1` (time per input, N2): 619,971 runs, no slow unit and no finding, coverage 5,186 edges, the input length limit grown to 4,693 bytes, and memory level at 452 to 455 MB from the first minute to the last (`-print_final_stats`: peak 455 MB). The level is the allocator's high water from a world a run, not growth. The fuzz crate is its own workspace on its nightly toolchain, outside `xtask ci`; its `deny.toml` now carries the engine's `webpki-root-certs` exception, which `euc_online` already reached through `euc_tls`. Scheduling the nightly hour is not part of this WP.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, approved in `reviews/p4m-b3c-pr641-review.md`, with the 10,000-run fuzz in `ci-logs/done-sweep/extra-b27.log`; record `reviews/done-sweep/REPL-28.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### REPL-29 Field names in the replay privacy check
 

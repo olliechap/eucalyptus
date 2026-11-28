@@ -110,7 +110,7 @@
 
 **Done (checked checkpoint save, GAME-49, review).** A mission retry checks the checkpoint save's mission and checkpoint before it loads it.
 
-**Done (one smoke validity rule, GAME-47, review).** Smoke spawns share one validity rule, with sizes bounded at 100 km, so an invalid one neither blocks nor draws, and the blocking depth uses `det::ln`.
+**Done (one smoke validity rule, GAME-47, done).** Smoke spawns share one validity rule, with sizes bounded at 100 km, so an invalid one neither blocks nor draws, and the blocking depth uses `det::ln`.
 
 **Done (movement on the tick through `euc_math::det`, GAME-48, review).** Movement, intents, look angles, interaction's view direction, the rotations the tick writes from a yaw and effects' multiply stacking use `det::sin`, `det::cos`, `det::atan2` and `det::pow`, so in strict mode (`math.strict`) predicted and simulated movement are the same bits on every platform; outside it nothing changes. A strict-mode scenario's trace hash is pinned, and a test fails on any platform transcendental in `euc_gameplay`. The tick's rotations from a yaw use `Quat::from_axis_angle`, which is on `det` itself since MATH-14 (review).
 

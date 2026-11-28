@@ -597,7 +597,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | APIPE-06 | review |
+| P4 | L | APIPE-06, LGT-33 | review |
 
 **Scope (as outlined).** In-house encoders for BC6H's two-region (partitioned) modes and BC7's
 other modes, and a decoder for all 14 BC6H modes so imported KTX2 BC6H levels decode on the CPU.
@@ -798,14 +798,15 @@ is at review and nothing here depends on it).
   outputs and keys are unchanged.
 
 Still open:
-- Person check: every BC7 texture re-cooks with `TEXTURE_PROCESSOR_VERSION` 5, and its bytes
+- Held (Decision Maker, 2026-11-28, reviews/done-sweep/batch27-ruling-A.md): until LGT-33, which built the BC6H half, is marked done. When marked, carry `bench_bc7_4k` to VER-20.
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-A.md P7 (ship it in a release note for projects with large cooked caches). Every BC7 texture re-cooks with `TEXTURE_PROCESSOR_VERSION` 5, and its bytes
   and artifact hash change; every cache entry from version 4 misses once.
-- Person check: the re-pinned goldens: `a_png_key_is_pinned_and_sheets_key_on_their_own_input`
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch27-ruling-A.md P8. The re-pinned goldens: `a_png_key_is_pinned_and_sheets_key_on_their_own_input`
   (the PNG's key) and `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`
   (the PNG's, scene's and sound's keys), both moved only by the processor version; the new
   pins in `bc7_encode_is_deterministic` and `bc7_multi_mode_quality`; and
   `bc7_meets_its_error_bound`'s raised bounds.
-- Person check: `GOOD_ENOUGH` (128, about 45 dB a block) trades invisible quality on smooth
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-A.md P9. `GOOD_ENOUGH` (128, about 45 dB a block) trades invisible quality on smooth
   content for cook time in `balanced`; `thorough` has no such cut.
 - `bench_bc7_4k` is over its 1.5 s target, under its 4 s hard limit by scaling: on this
   container (4 cores) a 4096 x 4096 texture-like image with all 13 levels cooks at `balanced`
@@ -1792,7 +1793,7 @@ robustness run.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B1.3), from
 `reviews/apipe02-pr532-review.md` T7: on a case-insensitive file system each spelling of one `.mtl`
@@ -1805,6 +1806,8 @@ import (for example at `MAX_OBJ_BYTES`).
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers).
 
 **Built (review).** `import_obj` counts the bytes its `read` callback returns for `mtllib` files and fails the import once the total passes `MAX_OBJ_MTL_BYTES` (equal to `MAX_OBJ_BYTES`, 1 GiB), so many spellings of one `.mtl` on a case-insensitive file system cannot read it again and again. Test: `obj_import::tests::one_mtl_in_many_spellings_is_refused_once_the_total_read_passes_the_cap`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, clear in `reviews/p4m-b1-pr584-review.md`:98; record `reviews/done-sweep/APIPE-32.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### APIPE-33 The robustness bound sees refused requests, and the nightly run checks overflow
 

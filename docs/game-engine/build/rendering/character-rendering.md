@@ -347,7 +347,7 @@ stays.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-05 | review |
+| P4 | S | REND-05 | done |
 
 **Scope.** Character rendering's draw samples a character material's normal map through the
 skinned tangent frame REND-05 built, so a skinned character shows its normal-mapped detail. Tests
@@ -359,7 +359,7 @@ could not make because no character draw used normal maps. Filed by the done rul
 renderer build spec's REND-05.
 
 Still open:
-- Person check: approval into `goldens` (a protected area; `qa-lead` owns it) of the character
+- Person check (delegated, Decision Maker, 2026-11-28): met by the approval of `character_normal_mapped.png`, reviews/done-sweep/batch27-ruling-A.md P10. Approval into `goldens` (a protected area; `qa-lead` owns it) of the character
   golden with a normal map that Tests asks for. The golden does not exist yet and cannot until
   character rendering's draw uses normal maps; making it is agent work, and approving it is this
   check. Under Ollie's delegation, a delegated reviewer can give the approval. Passing is a recorded
@@ -379,11 +379,13 @@ Choices:
 **⚠ PSO change.** The `char.gbuffer` and `char.depth` pipelines change: a fifth vertex attribute, two more varyings, and a fourth bind group on the G-buffer pipeline. Character PSOs need a re-cook. No material hash changes.
 
 Still open:
-- Person check: approval into `goldens` of `engine/crates/rendering/euc_char_render/tests/goldens/character_normal_mapped.png` (the character golden with a normal map REND-05's Tests asked for, blessed on lavapipe here) — the check above.
-- Person check: the character-held map instead of a material-held one (choice 1), and whether a later WP should give the GPU scene's materials texture slots so characters, and the renderer's own skinned bin, read the material's maps.
-- Person check: the extra texture sample on every character pixel, against the character fragment budget, once a hero scene is measured.
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch27-ruling-A.md P10. Approval into `goldens` of `engine/crates/rendering/euc_char_render/tests/goldens/character_normal_mapped.png` (the character golden with a normal map REND-05's Tests asked for, blessed on lavapipe here) — the check above.
+- Person check (delegated, Decision Maker, 2026-11-28): met as the interim design, reviews/done-sweep/batch27-ruling-A.md P11; the material-held map is CHAR-23. The character-held map instead of a material-held one (choice 1), and whether a later WP should give the GPU scene's materials texture slots so characters, and the renderer's own skinned bin, read the material's maps.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-A.md P12. The extra texture sample on every character pixel, against the character fragment budget, once a hero scene is measured.
 - Not built: per-submesh maps (one map per character), detail maps, a `CharacterNormalMap` ECS component (ECS characters get a map through the handle only), and maps in the shadow pass (not needed for depth).
 - The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri are not installed here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #672 retro-reviewed and clear (`reviews/done-sweep/retro-CHAR-16.md`); the golden approved into `goldens` (P10); choice 1 met, with CHAR-23 filed (P11); carry: the fragment cost to VER-20 (P12); record `reviews/done-sweep/CHAR-16.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### CHAR-17 Bound the skin table jobs
 
@@ -1062,6 +1064,23 @@ Still open:
 - Person check: carried forward from the dependencies, listed under Provisional on above.
 - The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
   are not installed here.
+
+### CHAR-23 Characters and the skinned bin read the material's normal map
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-16 | todo |
+
+**Scope (as outlined).** Filed by the CHAR-16 done ruling (`reviews/done-sweep/batch27-ruling-A.md` P11). CHAR-16 holds a character's
+normal map on the character (`set_normal_map`), since `euc_char_render` has no edge to
+`euc_materials`. Once the GPU scene's materials have texture slots (or bindless textures land),
+characters and the renderer's own skinned bin read the material's normal map, and
+`set_normal_map` becomes a shim. The unpacking and frame already match materials', so the switch
+is invisible in the image.
+
+**Tests.** `character_normal_mapped.png` holds with the map read from the material.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), CHAR-16.
 
 ## Module rules for implementers
 
