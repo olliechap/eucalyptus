@@ -672,7 +672,7 @@ build spec REFL-17.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-19 | todo |
+| P4 | M | REFL-19 | review |
 
 **Scope.** Filed by REFL-19. Graphs have one vector pin (`Vec3`) and no rotation or transform
 pin, so a reflected function that takes or returns an `euc_math::Quat` or `Transform` is refused
@@ -683,6 +683,140 @@ quaternion, as the math spec's text form says), conversions, the debugger's `Deb
 nodes to make, break and combine them (compose, rotate a vector, from axis and angle, from Euler
 degrees), and the entries in `reflected_pin_type`, with the zero-allocation call path REFL-19
 set up. Graph files written before it load unchanged.
+
+**Goal.** A graph can hold, pass, build and combine rotations and transforms, and call a
+reflected function that takes or returns one, with the same guarantees `Vec3` has: typed pins,
+literals that save and load bit for bit, values in the debugger, no allocation per call, and
+in strict mode the same bits on every platform.
+
+**Read first.** Module spec "Visual scripting", What to build item 14 (the type checker and its
+conversions), "Implementation status" (SCRIPT-04, SCRIPT-18, SCRIPT-05); this build spec's
+SCRIPT-18 Built paragraph; the reflection build spec's REFL-19 (`euc_reflect/src/math.rs`,
+`to_value_in`, `CallFrame::with_result`); the math spec's "Data formats and schemas" (text
+form: RON tuples, quaternions `(x, y, z, w)`) and its MATH-11 and MATH-14 paragraphs
+(`Quat::slerp` and `Quat::from_axis_angle` through `det`); GAME-48. `euc_script`'s `graph.rs`,
+`nodes.rs`, `ir.rs`, `compile.rs`, `interp.rs`, `debug.rs`, `reflected.rs`;
+`euc_script_bindgen/src/nodes.rs` (descriptors take their pins from `node_signature`).
+
+**Change.** `euc_script` only: `src/graph.rs` (pin types, values, literals), `src/debug.rs`
+(`DebugValue`), `src/reflected.rs` (the type map and conversions), `src/ir.rs` (ops and
+`Compound`), `src/nodes.rs` (core nodes), `src/compile.rs` (lowering `Make` and `Break`),
+`src/interp.rs` (the ops; reflected slots per call site), new `src/rotation.rs` (quaternion
+product, normalise, axis-angle and Euler in degrees, transform composition); tests
+`tests/rotation_pins.rs`, `tests/rotation_strict.rs`, and additions to `tests/reflected_calls.rs`
+and `tests/reflected_alloc.rs`. No reflection or math crate changes. `euc_script_bindgen`'s
+goldens do not change (its fixtures take no math types); its tests rerun.
+
+**Which pins.**
+- `Quat` and `Transform`: yes. They are what reflected gameplay functions take, and a graph
+  that aims, turns or places things needs them.
+- `Vec2` and `Vec4`: yes, small and cheap (2D games, UI and screen positions, colours), and
+  both reflect, so a function taking one would otherwise be refused.
+- `WorldPos`: no pin. Graphs work in local `f32`, as the math spec's rule says ("store and
+  transmit `WorldPos`; compute in local `f32`"); a host converts at its boundary and hands the
+  graph a `Vec3` relative to an origin it chooses. A reflected function with a `WorldPos`
+  parameter or return is refused when added, and the refusal says so. `DVec3` likewise.
+- No new implicit conversions: `Int` to `Float` stays the only one. A `Vec3` does not widen to
+  a `Vec4` or narrow to a `Vec2`, and a `Vec4` does not become a `Quat`, since each would hide
+  a choice (the fourth component, which axes, normalising).
+
+**API.**
+
+```rust
+pub enum PinType { Exec, Bool, Int, Float, Vec3, Entity, Vec2, Vec4, Quat, Transform }
+pub enum Value { Bool(bool), Int(i64), Float(f64), Vec3(Vec3), Entity(Option<Entity>),
+    Vec2(Vec2), Vec4(Vec4), Quat(Quat), Transform(Transform) }
+#[serde(untagged)]
+pub enum Literal { Bool(bool), Int(i64), Float(f64), Vec3([f32; 3]), Vec2([f32; 2]),
+    Vec4([f32; 4]),                                   // a Vec4, or a unit Quat (x, y, z, w)
+    Transform([f32; 3], [f32; 4], [f32; 3]),          // translation, rotation, scale
+    Text(String) }
+impl Value { pub fn as_vec2(self) -> Option<Vec2>; pub fn as_vec4(self) -> Option<Vec4>;
+    pub fn as_quat(self) -> Option<Quat>; pub fn as_transform(self) -> Option<Transform>; }
+pub enum DebugValue { /* as before */, Vec2([f32; 2]), Vec4([f32; 4]), Quat([f32; 4]),
+    Transform { translation: [f32; 3], rotation: [f32; 4], scale: [f32; 3] } }
+pub enum Compound { Vec2, Vec4, Quat, Transform }     // ir: IrOp::Make / IrOp::Break
+```
+
+Core nodes, all pure: `vec2.make`, `vec2.break`, `vec2.add`, `vec2.sub`, `vec2.scale`,
+`vec2.length`, `vec2.dot` and the same seven for `vec4`; `quat.make` (x, y, z, w, normalised;
+the identity when all are 0), `quat.break`, `quat.from_axis_angle` (axis, degrees),
+`quat.from_euler` (degrees as a `Vec3`: x pitch, y yaw, z roll), `quat.mul` (a, b: rotate by b,
+then a), `quat.rotate` (rotation, vector), `quat.inverse`, `quat.slerp` (a, b, t);
+`transform.make` (translation, rotation, scale), `transform.break`, `transform.mul` (parent,
+child), `transform.inverse`, `transform.point` (transform, point).
+
+**Steps.**
+1. Pin types, values and literals in `graph.rs`; an unlinked pin's default is the zero vector,
+   the identity rotation or the identity transform. A quaternion literal fits only within
+   `Quat::is_normalized`'s 1e-4.
+2. `DebugValue` variants and their `From<Value>`.
+3. `reflected.rs`: `Conv` variants for the four types by their pinned paths, written with
+   `to_value_in` over the slot and read with `FromReflect`; the `WorldPos` refusal text.
+4. Interpreter: the reflected call's argument and result values move from one shared pair to
+   one pair per host item, so two functions of different shapes in one tick keep theirs.
+5. IR ops, `Compound`, nodes and their lowering; `rotation.rs` for the arithmetic `euc_math`
+   lacks, each angle through `Quat::from_axis_angle` (so `det::sin` and `det::cos`).
+
+**Tests.** `tests/rotation_pins.rs`: `literals_fit_their_pins`,
+`literals_read_and_write_as_ron_tuples`, `saved_graphs_round_trip_without_drift` (awkward floats,
+same bytes and bits), `a_graph_written_before_the_new_pins_loads_unchanged`,
+`a_non_unit_quaternion_default_is_a_type_error`, `vec2_and_vec4_nodes`, `rotation_nodes`,
+`transform_nodes`, `every_new_node_is_listed_and_type_checks`,
+`the_debugger_shows_and_carries_the_new_values`. `tests/rotation_strict.rs`:
+`strict_rotation_nodes_are_pinned` (Euler, axis-angle, slerp and rotate results hashed in strict
+mode). `tests/reflected_calls.rs`: `math_types_map_to_their_pins`,
+`quat_and_transform_functions_run_in_a_graph`, `a_world_pos_is_refused_as_host_side`.
+`tests/reflected_alloc.rs`: `reflected_quat_and_transform_calls_allocate_nothing` (100 ticks of
+two reflected functions of different shapes beside the core nodes).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_script -p euc_script_bindgen`; `cargo run -p xtask -- ci`.
+
+**Review.** Old graph files load; literals round-trip bit for bit; every angle through `det`; no
+per-call allocation; no reflection or math crate edits; `WorldPos` never reaches a graph.
+
+**Built (review).** As above. Provisional on: REFL-19 (review), SCRIPT-18 (review), MATH-11
+and MATH-14 (review). Choices made here, each a person check below:
+- **The pins** are the four above, and `WorldPos` stays host-side, for the reasons under
+  "Which pins". No new implicit conversions.
+- **One four-number literal** serves `Vec4` and `Quat`, read by the pin it feeds: an untagged
+  RON tuple cannot tell them apart, and the math spec writes a quaternion as `(x, y, z, w)`.
+  A transform literal is a tuple of three tuples, not a struct with named fields, to stay a
+  RON tuple like the others. The new variants come after `Vec3` in the untagged enum, so every
+  literal an older graph holds parses as it did.
+- **A quaternion literal must be a unit one**, or it fits no pin and the type checker reports
+  it; a literal is never normalised behind the author's back. `quat.make`, by contrast,
+  normalises (the identity for all zeros), since its parts come from arithmetic.
+- **Degrees, not radians,** on `quat.from_axis_angle` and `quat.from_euler`, as the scope's
+  "from Euler degrees" and the math spec's editor display say; `quat.from_euler` takes one
+  `Vec3` and applies `yaw * pitch * roll` (roll about Z first, then pitch about X, then yaw about
+  the world's up, Y), the order a camera or character controller reads.
+- **The arithmetic `euc_math` lacks** (the quaternion product, Euler angles, transform
+  composition) is in `euc_script/src/rotation.rs`, not added to `euc_math` here: the
+  world, netcode, VFX and materials crates each keep their own product, whose operation order is
+  in their state's bits, and moving them is math's call.
+- **`transform.mul`** is the usual TRS composition: translation through the parent's
+  `transform_point`, rotation the product, scale per axis (exact for uniform scale).
+- **Per-call-site reflected slots.** REFL-19 kept one argument buffer and one result slot for
+  the whole module, so a `Quat` call then a `Transform` call in one tick reshaped them and
+  allocated every tick; each host item now has its own pair.
+- **`Value` grows** from 16 to 48 bytes (a `Transform` is 40), so the register file triples in
+  size; values stay `Copy`.
+
+Still open:
+- `quat.to_euler`, `quat.look_to`, `quat.angle_between`, `transform.lerp` and a direction-only
+  transform node are not built; add them when graphs need them.
+- `euc_math` has no `Mul for Quat`, `Quat::from_euler` or `Transform::mul_transform` though its
+  spec lists `from_euler` and `mul_transform`; when it gains them, `rotation.rs` should call
+  them if the bits agree.
+
+Person check:
+- The pin set, `WorldPos` staying host-side, and no new implicit conversions.
+- Degrees on the angle nodes and the Euler order `yaw * pitch * roll` with Y up.
+- Refusing a non-unit quaternion literal rather than normalising it.
+- `Value` at 48 bytes.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting" and What to
 build item 14; [math.md](../../modules/core/math.md) Data formats; reflection build spec
