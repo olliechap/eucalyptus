@@ -31,6 +31,7 @@ pub mod budgets;
 pub mod determinism;
 mod error;
 pub mod finding;
+pub mod freshness;
 pub mod gate;
 pub mod golden;
 pub mod graph;
@@ -45,6 +46,7 @@ pub mod scenario;
 pub mod settings;
 pub mod shots;
 pub mod suite;
+pub mod surface;
 
 pub use error::VerifyError;
 pub use finding::{Finding, FindingDraft, FindingKind, FindingStore, Severity};

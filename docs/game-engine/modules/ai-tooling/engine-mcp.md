@@ -787,7 +787,7 @@ are `tasks.*` ([agent-orchestration](agent-orchestration.md)). `resource_list` a
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
-| `surface.list_namespaces` | — | `[{namespace, module_doc, tool_count, summary}]` | None |
+| `surface.namespaces` | — | `[{namespace, module_doc, tool_count, summary}]` | None |
 | `surface.describe` | `{namespace, include_schemas?: bool}` | `[ToolDesc summary or full]` | None |
 | `surface.get_tool` | `{name, version?}` | `ToolDesc` with schemas and examples | None |
 | `surface.search` | `{query, limit}` | `[{name, summary, score}]` (lexical) | None |
