@@ -6,6 +6,10 @@
 //! live under `content/` as `.mquest` files and challenges as `.mchal` files. A mission run lives
 //! in the server's memory under an id (`m1`, `m2`, ...); a challenge run is reported whole and
 //! kept nowhere. Neither touches an open session or the project's saves.
+//!
+//! The challenge tools are offered only by a surface built
+//! [`NarrativeSurface::with_challenge_tools`]: the engine server does not serve them yet
+//! (NARR-18 turns them on there).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -45,6 +49,8 @@ pub struct NarrativeSurface {
     root: PathBuf,
     /// Whether `narrative_set_flag` is offered: debug builds only.
     debug: bool,
+    /// Whether the challenge tools are offered (NARR-16).
+    challenges: bool,
     runs: BTreeMap<u32, MissionRunner>,
     next_run: u32,
 }
@@ -59,9 +65,16 @@ impl NarrativeSurface {
         Self {
             root: root.to_path_buf(),
             debug,
+            challenges: false,
             runs: BTreeMap::new(),
             next_run: 1,
         }
+    }
+
+    /// The surface with `narrative_validate_challenges` and `narrative_run_challenge` (NARR-16).
+    pub fn with_challenge_tools(mut self) -> Self {
+        self.challenges = true;
+        self
     }
 
     fn missions(&self) -> Vec<String> {
@@ -500,6 +513,55 @@ fn report(run: &str, r: &MissionRunner, end: RunEnd, log: &[BotStep]) -> Value {
     })
 }
 
+/// The challenge tools' descriptions (NARR-16).
+fn challenge_tools() -> Vec<ToolDesc> {
+    let mut tools = Vec::new();
+    tools.push(ToolDesc::new(
+        "narrative_validate_challenges",
+        "Validate challenges",
+        "Cooks every race and challenge (.mchal) under content/ and returns a finding for each that fails: a parse error, a newer version, a gate, route, pickup, tier or reward that cannot work.",
+        Permission::AssetRead,
+    ));
+    tools.push(
+        ToolDesc::new(
+            "narrative_run_challenge",
+            "Run a challenge",
+            "Runs a race or challenge headless with scripted racers that steer straight at their next gate at a set speed (taking branch `branch` at a fork) and returns the result: whether the subject won and its tier, every racer's status, place, time, laps, splits, route and score in milliseconds and points, the ticks run, the result bytes' size and blake3, and the size of the subject's ghost. The same challenge and racers give the same blake3. Keeps nothing.",
+            Permission::SessionManage,
+        )
+        .example(
+            "Two racers on a course",
+            json!({"challenge_asset": "content/races/sprint.mchal", "racers": [{"speed_mps": 25}, {"speed_mps": 20, "branch": 1}]}),
+        )
+        .input(json!({
+            "type": "object",
+            "properties": {
+                "challenge_asset": { "type": "string", "minLength": 1, "description": "A .mchal file relative to the project root." },
+                "challenge": { "type": "string", "minLength": 1, "description": "A challenge's RON text, instead of a file." },
+                "racers": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_RACERS,
+                    "description": "One scripted racer a slot. Default: one at 20 m/s.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "speed_mps": { "type": "number", "minimum": 0, "description": "Metres a second; default 20." },
+                            "branch": { "type": "integer", "minimum": 0, "description": "Which next gate at a fork, by its place in the gate's `next`; default 0." }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "subject": { "type": "integer", "minimum": 0, "description": "The slot the outcome is for; default 0." },
+                "tick_hz": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Default 60." },
+                "max_ticks": { "type": "integer", "minimum": 1, "maximum": MAX_CHALLENGE_TICKS, "description": "The run is ended here; default 36000." }
+            },
+            "additionalProperties": false
+        })),
+    );
+    tools
+}
+
 const RUN_PROPERTY: &str = "Which run, as narrative_run_mission returned it: `m1`, `m2`, ...";
 
 impl AgentSurface for NarrativeSurface {
@@ -508,7 +570,7 @@ impl AgentSurface for NarrativeSurface {
     }
 
     fn summary(&self) -> &'static str {
-        "Check the project's missions, play one headless with a bot, read its journal and skip it to a checkpoint; check the project's races and challenges and run one with scripted racers."
+        "Check the project's missions, play one headless with a bot, read its journal and skip it to a checkpoint."
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
@@ -569,49 +631,9 @@ impl AgentSurface for NarrativeSurface {
                 "additionalProperties": false
             })),
         ];
-        tools.push(ToolDesc::new(
-            "narrative_validate_challenges",
-            "Validate challenges",
-            "Cooks every race and challenge (.mchal) under content/ and returns a finding for each that fails: a parse error, a newer version, a gate, route, pickup, tier or reward that cannot work.",
-            Permission::AssetRead,
-        ));
-        tools.push(
-            ToolDesc::new(
-                "narrative_run_challenge",
-                "Run a challenge",
-                "Runs a race or challenge headless with scripted racers that steer straight at their next gate at a set speed (taking branch `branch` at a fork) and returns the result: whether the subject won and its tier, every racer's status, place, time, laps, splits, route and score in milliseconds and points, the ticks run, the result bytes' size and blake3, and the size of the subject's ghost. The same challenge and racers give the same blake3. Keeps nothing.",
-                Permission::SessionManage,
-            )
-            .example(
-                "Two racers on a course",
-                json!({"challenge_asset": "content/races/sprint.mchal", "racers": [{"speed_mps": 25}, {"speed_mps": 20, "branch": 1}]}),
-            )
-            .input(json!({
-                "type": "object",
-                "properties": {
-                    "challenge_asset": { "type": "string", "minLength": 1, "description": "A .mchal file relative to the project root." },
-                    "challenge": { "type": "string", "minLength": 1, "description": "A challenge's RON text, instead of a file." },
-                    "racers": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": MAX_RACERS,
-                        "description": "One scripted racer a slot. Default: one at 20 m/s.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "speed_mps": { "type": "number", "minimum": 0, "description": "Metres a second; default 20." },
-                                "branch": { "type": "integer", "minimum": 0, "description": "Which next gate at a fork, by its place in the gate's `next`; default 0." }
-                            },
-                            "additionalProperties": false
-                        }
-                    },
-                    "subject": { "type": "integer", "minimum": 0, "description": "The slot the outcome is for; default 0." },
-                    "tick_hz": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Default 60." },
-                    "max_ticks": { "type": "integer", "minimum": 1, "maximum": MAX_CHALLENGE_TICKS, "description": "The run is ended here; default 36000." }
-                },
-                "additionalProperties": false
-            })),
-        );
+        if self.challenges {
+            tools.extend(challenge_tools());
+        }
         if self.debug {
             tools.push(
                 ToolDesc::new(
@@ -648,8 +670,12 @@ impl AgentSurface for NarrativeSurface {
             "narrative_run_mission" => self.run(args).map(ToolOutput::new),
             "narrative_read_journal" => self.read_journal(args).map(ToolOutput::new),
             "narrative_skip_to_checkpoint" => self.skip(args).map(ToolOutput::new),
-            "narrative_validate_challenges" => Ok(ToolOutput::new(self.validate_challenges())),
-            "narrative_run_challenge" => self.run_challenge(args).map(ToolOutput::new),
+            "narrative_validate_challenges" if self.challenges => {
+                Ok(ToolOutput::new(self.validate_challenges()))
+            }
+            "narrative_run_challenge" if self.challenges => {
+                self.run_challenge(args).map(ToolOutput::new)
+            }
             "narrative_set_flag" if self.debug => self.set_flag(args).map(ToolOutput::new),
             _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
         }

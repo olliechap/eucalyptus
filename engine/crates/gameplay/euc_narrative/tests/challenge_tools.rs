@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use euc_agent_surface::{CallContext, Grants, Permission, Registry, ToolError};
+use euc_agent_surface::{check_contract, CallContext, Grants, Permission, Registry, ToolError};
 use euc_narrative::challenge::{
     ChallengeSource, GateOrder, GateShape, GateSource, PickupSource, Scoring, WinCondition,
     CHALLENGE_VERSION,
@@ -80,7 +80,7 @@ fn project(name: &str) -> PathBuf {
 fn registry(root: &Path, grants: Grants) -> Registry {
     let mut registry = Registry::new(grants);
     registry
-        .register(NarrativeSurface::with_debug(root, false))
+        .register(NarrativeSurface::with_debug(root, false).with_challenge_tools())
         .unwrap();
     registry
 }
@@ -223,5 +223,24 @@ fn run_challenge_refuses_bad_input() {
         json!({ "challenge": gridded.to_ron().unwrap(), "racers": [{}, {}] }),
     );
     assert!(refused.is_err());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The engine server does not serve the challenge tools yet (NARR-18): a surface offers them
+/// only when built with them, and their examples keep their input schemas.
+#[test]
+fn the_challenge_tools_are_offered_only_when_asked_for() {
+    let root = project("offered");
+    let mut plain = Registry::new(Grants::all());
+    plain
+        .register(NarrativeSurface::with_debug(&root, false))
+        .unwrap();
+    assert!(plain.tool("narrative_run_challenge").is_none());
+    assert!(call(&mut plain, "narrative_validate_challenges", json!({})).is_err());
+    let reg = registry(&root, Grants::all());
+    for name in ["narrative_validate_challenges", "narrative_run_challenge"] {
+        let tool = reg.tool(name).unwrap();
+        assert!(check_contract(tool).is_empty(), "{name}");
+    }
     let _ = fs::remove_dir_all(&root);
 }

@@ -86,7 +86,7 @@ pub fn scripted_step(run: &ChallengeRun, racers: &[ScriptedRacer], positions: &m
         let d = sub(target, p);
         let dist = dot(d, d).sqrt();
         let step = racer.speed_mps.max(0.0) * step_scale;
-        if !(dist > 0.0) || !step.is_finite() {
+        if !dist.is_finite() || dist <= 0.0 || !step.is_finite() {
             continue;
         }
         // Past the centre the racer carries on in the same direction.

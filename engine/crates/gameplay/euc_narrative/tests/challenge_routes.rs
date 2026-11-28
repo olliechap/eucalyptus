@@ -631,7 +631,7 @@ fn random_course(rng: &mut Rng) -> ChallengeSource {
         for lane in 0..n {
             let x = (lane as f64 - (n as f64 - 1.0) / 2.0) * 30.0;
             gates.push(GateSource {
-                points: rng.range_u32(0..4) as u32,
+                points: rng.range_u32(0..4),
                 next: if next.len() > 1
                     || next.first().is_some_and(|&g| g != gates.len() as u32 + 1)
                 {
@@ -658,7 +658,7 @@ fn random_course(rng: &mut Rng) -> ChallengeSource {
             ..pickup(
                 (rng.f64() - 0.5) * 60.0,
                 -rng.f64() * 60.0 * rows as f64,
-                rng.range_u32(0..10) as u32,
+                rng.range_u32(0..10),
             )
         })
         .collect();
