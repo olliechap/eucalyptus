@@ -206,7 +206,7 @@ another peer's never sets `AnimLodViewer`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ANIM-04 | review |
+| P4 | L | ANIM-04 | done |
 
 **Goal.** The animation side of mounts, vaults and doors, and the general chain solver the spec names (`FabrikIk`). Four pieces, each pure on the fixed tick and allocation-free once built:
 - **FABRIK chains.** A chain of up to 16 joints, parent to child, reaches a model-space target with forward and backward reaching, an optional pole that picks the side the chain bends to, and a weight. For tails, spines, tentacles, cranes and arms with more than two bones; `TwoBoneIk` stays the analytic solver for legs.
@@ -304,9 +304,11 @@ Still open:
 - FABRIK has no joint limits (cones, hinges); full-body IK is still P5.
 - `anim.mounts` writes the rider's `WorldTransform` only; how a rider's drawn transform interpolates between ticks follows physics' rules for an entity without a body.
 
-Person check:
-- `anim.mounts` is a new system between `anim.evaluate` and `anim.sockets` that writes `TRANSFORM_ACCESS`, as `anim.sockets` does.
-- `AnimStats` gained a field (`mount_errors`); nothing outside the crate builds it by literal.
+Still open:
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-A.md P4. `anim.mounts` is a new system between `anim.evaluate` and `anim.sockets` that writes `TRANSFORM_ACCESS`, as `anim.sockets` does.
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-A.md P5. `AnimStats` gained a field (`mount_errors`); nothing outside the crate builds it by literal.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #783 retro-reviewed and clear (`reviews/done-sweep/retro-ANIM-09.md`); person checks met (P4, P5); record `reviews/done-sweep/ANIM-09.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### ANIM-10 Motion matching
 
@@ -380,7 +382,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-17 | review |
+| P4 | M | REND-17, REND-28 | review |
 
 **Goal.** A skinned character's pose is drawn between its last two tick poses at the frame's
 `TickAlpha`, so its limbs move at the frame rate as its root already does (REND-17). The
@@ -544,7 +546,8 @@ Still open:
   their interpolated net states is P4m.
 - `anim.palette` still lists its entities with `entities_with` each frame; a kept query
   is ECS-02's sweep.
-- Person check: watch a walking character at a high refresh rate on a 60 Hz tick (and a
+- Held (Decision Maker, 2026-11-28, reviews/done-sweep/batch27-ruling-A.md): until REND-28 is marked done, since `anim.palette` uses its `drawn_snaps`.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23 when ANIM-16 is marked, reviews/done-sweep/batch27-ruling-A.md P6. Watch a walking character at a high refresh rate on a 60 Hz tick (and a
   respawn) in a windowed client; the tests check the numbers, not the look.
 
 **Spec.** This module's spec; renderer spec, Implementation status (REND-17).

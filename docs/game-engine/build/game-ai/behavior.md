@@ -441,7 +441,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | BEH-05 | review |
+| P4m | M | BEH-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BEH-05 done ruling (`reviews/done-sweep/batch9-ruling-a.md` A9, A12): `bench_perceive`
 measures about 0.93 ms, over the 0.5 ms hard limit, and `perceive` allocates every tick against the
@@ -488,9 +488,11 @@ property test unchanged.
   hard limit; the budget is unchanged and the gap is filed as BEH-23.
 
 Still open:
-- Person check: `bench_perceive` on the reference runner.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20 with BEH-23's line. `bench_perceive` on the reference runner.
 
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, reviewed in batch 6b-2 (`reviews/p4m-b6b2-pr713-review.md`), with `perceive_alloc` passing in the ci; carry: `bench_perceive` to VER-20 with BEH-23's line; record `reviews/done-sweep/BEH-20.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### BEH-21 Run the ten-minute bot soak in a nightly gate
 

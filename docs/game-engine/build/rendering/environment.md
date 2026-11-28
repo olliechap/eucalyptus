@@ -89,7 +89,7 @@ the wind volume uploads as a GPU texture for VFX and foliage.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MATH-05 | review |
+| P4 | L | MATH-05 | done |
 
 **Goal.** Gameplay, vehicles, AI, VFX and audio can ask where the water is and how it moves,
 on a client and on a dedicated server, and get the same answer on every machine: the surface
@@ -277,14 +277,17 @@ Still open:
   waves × three passes; the spec's budget assumes grid lookups. The way to it is ENV-07's per-
   tick CPU grid (the 64² cascade, sampled by lookup); until then a game can draw fewer waves.
   Taken by ENV-20 (P4), which makes the evaluator cheap instead of adding a grid.
-- Person check: `engine/layers.ron` is protected: the new crate at L3 and the peers
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch27-ruling-A.md (Protected paths). `engine/layers.ron` is protected: the new crate at L3 and the peers
   `euc_env_water` → `euc_weather` and `euc_env_water` → `euc_terrain`.
-- Person check: the benches on the reference runner (none recorded here).
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-A.md P14. The benches on the reference runner (none recorded here).
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-28): the ARM and Windows run of `the_same_water_gives_the_same_bits`, reviews/done-sweep/batch27-ruling-A.md.
 - Cross-platform bits: IEEE-only by construction, run on x86-64 only; an ARM64 run of
   `the_same_water_gives_the_same_bits` against x86-64's bits is not done.
 - Lake outlines are tested point by point (fine for hundreds of points, slow for tens of
   thousands); no holes (an island is dry bed or a body of its own).
 - The board was not updated (the engine MCP server did not connect).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #632 retro-reviewed and clear (`reviews/done-sweep/retro-ENV-02.md`) and its `engine/layers.ron` change approved; carries: the benches to VER-20 (P14), the cross-platform bits to VER-23; record `reviews/done-sweep/ENV-02.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### ENV-20 Water queries within their budget
 
@@ -618,7 +621,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-03 | review |
+| P4 | M | ENV-03 | done |
 
 **Goal.** With the atmosphere on, the sky lights the scene: the feature projects the sky it
 draws (the atmosphere's scattering and the lit ground below the horizon, without the sun and
@@ -753,7 +756,9 @@ follows; off, lighting keeps the last capture).
 
 Still open:
 - ENV-14: the cubemap, and lighting reading the SH instead of two hemispheres.
-- Person check: a run on real GPU hardware (the tests ran on lavapipe); no golden was added.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-A.md P15. A run on real GPU hardware (the tests ran on lavapipe); no golden was added.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #600 retro-reviewed and clear (`reviews/done-sweep/retro-ENV-04.md`); carry: a real GPU run to VER-20 (P15); record `reviews/done-sweep/ENV-04.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### ENV-14 Sky cubemap capture and lighting reading the sky's SH
 
@@ -932,7 +937,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ENV-03 | review |
+| P4 | L | ENV-03 | done |
 
 **Goal.** Fog and dust are participating media lit like the scene: a froxel volume per view
 holds the medium (a height-fog layer, the weather's fog or dust drifting on the wind, and
@@ -1139,10 +1144,13 @@ Still open:
   particles. Cloud shadows on the fog were built by ENV-06.
 - The sky's ambient leaks where no probes cover the fog (the spec's "sheltered map" trap); the
   sealed-room gate holds because its room has probes.
-- Person check: a run on real GPU hardware and the spec's budget (0.6 ms inject, light and
+- Carried to ENV-29 (delegated review, Decision Maker, 2026-11-28): `reviews/done-sweep/retro-ENV-05.md` S1, turning fog off leaks every view's fog resources.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-A.md P16. A run on real GPU hardware and the spec's budget (0.6 ms inject, light and
   integrate at 1440p); the tests ran on lavapipe only. No golden was added.
-- Person check: the weather-to-medium numbers and the look of fog and dust in a game.
+- Person check (delegated, Decision Maker, 2026-11-28): the numbers met and the look carried to VER-23, reviews/done-sweep/batch27-ruling-A.md P17. The weather-to-medium numbers and the look of fog and dust in a game.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #615 retro-reviewed (`reviews/done-sweep/retro-ENV-05.md`, no B; S1 filed as ENV-29); the weather-to-medium numbers met (P17); carries: ENV-29, a real GPU run and the budget to VER-20 (P16), the look to VER-23 (P17); record `reviews/done-sweep/ENV-05.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### ENV-15 Volume materials in fog volumes
 
@@ -1884,7 +1892,7 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ENV-03, WTHR-04 | review |
+| P4 | L | ENV-03, WTHR-04 | done |
 
 **Goal.** With the atmosphere on, a game can draw one volumetric cloud layer (cumulus or
 stratus) and one cirrus layer whose cover follows the weather: each region's `cloud_cover`
@@ -2188,14 +2196,16 @@ Still open:
   translucents and particles, the cloud density debug view.
 - A receiver among or above the clouds (a mountain or an aircraft) gets the whole column's
   shadow faded out over the shell's depth, not the clouds above it alone.
-- Person check: the lighting hook (`SunOcclusion`: one binding in the resolve's group 3, which
+- Person check (delegated, Decision Maker, 2026-11-28): approved for the lighting owner, reviews/done-sweep/batch27-ruling-A.md P18. The lighting hook (`SunOcclusion`: one binding in the resolve's group 3, which
   moves `MODEL_RESOURCE_BINDING` from 6 to 7, and two `vec4`s in its uniform) with the
   lighting owner.
-- Person check: a run on real GPU hardware and the spec's budget (0.8 ms at quarter
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-A.md P19. A run on real GPU hardware and the spec's budget (0.8 ms at quarter
   resolution with temporal reprojection, which is ENV-16); the tests ran on lavapipe only. No
   golden was added.
-- Person check: the look of clouds across a day and the cover and rain mapping in a game.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch27-ruling-A.md P20. The look of clouds across a day and the cover and rain mapping in a game.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #620 retro-reviewed and clear (`reviews/done-sweep/retro-ENV-06.md`); the lighting hook approved (P18); carries: a real GPU run and the budget to VER-20 (P19), the look to VER-23 (P20); record `reviews/done-sweep/ENV-06.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### ENV-16 Temporal clouds
 
@@ -3304,7 +3314,7 @@ cloud layer.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-05, ENV-01 | review |
+| P4 | S | WTHR-05, ENV-01 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WTHR-05 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A8). The GPU `WindTexture`
 takes a following field's prevailing wind and per-region speed and gust factors, so VFX and foliage
@@ -3350,7 +3360,9 @@ Still open:
 - The default `WorldWind` is the spec's 128 × 16 × 128 volume: 262,144 samples a frame on the
   CPU, about 40 ms at `bench_wind_one`'s 160 ns for a following field. A game that follows the
   world's wind now uses a smaller volume; evaluating the wind on the GPU is ENV-13.
-- Person check: a run on real GPU hardware (the test ran on lavapipe).
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-A.md P21. A run on real GPU hardware (the test ran on lavapipe).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #525 and #597 retro-reviewed and clear (`reviews/done-sweep/retro-ENV-12.md`); carry: a real GPU run to VER-20 (P21); record `reviews/done-sweep/ENV-12.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### ENV-13 Wind volume evaluated on the GPU
 
@@ -3537,6 +3549,25 @@ Still open:
   translucent surface or what is seen through one (as before this WP).
 - The froxel fog drops the distance haze; a game using volumetric fog gets none.
 - Person check: the haze goldens' look, and a run on real GPU hardware.
+
+### ENV-29 Turning fog off frees every view's fog resources
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | ENV-05 | todo |
+
+**Goal.** Filed by the ENV-05 done ruling (`reviews/done-sweep/batch27-ruling-A.md`; `reviews/done-sweep/retro-ENV-05.md` S1). When `fog_media` is `None`,
+`EnvironmentFeature::prepare` calls `self.fog_views.clear()`, which drops each `FogView`'s `lit` and
+`integrated` 3D textures and its `uniform`, `forward`, `media_acc` and `smoke` buffers without
+destroying them (RHI handles need an explicit destroy). At 1440p that is about 15 MB a view on every
+switch. A view id that stops being drawn also keeps its `FogView` forever. Add one
+`destroy_fog_view` helper, used by the grid-resize path and the off path, and called for view ids
+absent from a frame.
+
+**Tests.** Toggle the media off and on N times on lavapipe; the device's live texture and buffer
+counts return to their starting values.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md) (fog), ENV-05.
 
 ## Module rules for implementers
 
