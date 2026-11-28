@@ -28,7 +28,7 @@ WPs are outlines. Settings: 18 keys, 9 live.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-01 | review |
+| P4 | M | WPART-01 | done |
 
 **Goal.** The crate exists. A game describes who lives where as data: population profiles
 (archetype mixes, densities over the day, weekday and weather modifiers), district rules (which
@@ -278,10 +278,12 @@ Still open:
 - The `eucalyptus` MCP board was not reachable from the build container, so no board task was
   updated. cargo-deny and Miri are not installed there; the gate ran with
   `--allow-missing deny`.
-- Person check: the architect's approval for the `engine/layers.ron` rows (the crate at L3 and
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch27-ruling-B.md A2. The architect's approval for the `engine/layers.ron` rows (the crate at L3 and
   the peer edges to `euc_world` and `euc_weather`), a protected area.
-- Person check: the choices above, chiefly densities as base × multiplier and weather by kind
+- Person check (delegated, Decision Maker, 2026-11-28): accepted, reviews/done-sweep/batch27-ruling-B.md P-POP-01b. The choices above, chiefly densities as base × multiplier and weather by kind
   only.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #586 retro-reviewed and clear (`reviews/done-sweep/retro-POP-01.md`), its `engine/layers.ron` rows approved (A2) and its choices accepted (P-POP-01b); carry: the budget table to POP-02; record `reviews/done-sweep/POP-01.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### POP-02 Traffic
 
@@ -290,6 +292,8 @@ Still open:
 | P4 | L | POP-01, NAV-06, VEH-09 | todo |
 
 **Scope.** 150 vehicles with IDM car following, MOBIL lane changes, signals and parking, within 1 ms.
+
+**Budgets.** Its benches need the population budget table (the "P5 target" and "P7 target" columns) in a form `budgets-sync` reads, or the sync taught two target columns (`reviews/done-sweep/batch27-ruling-B.md`, POP-01; `reviews/done-sweep/retro-POP-01.md` N1).
 
 **Spec.** Task slicing step 2.
 

@@ -162,7 +162,7 @@ fn a_crash_is_read_by_name_from_the_store() {
     let (status, report) = crash(&exe, "child_aborts", &dir.join("r1"));
     assert_eq!(status.signal(), Some(SIGABRT), "{status}");
     assert_eq!(report.kind, CrashKind::Signal(SIGABRT));
-    assert_eq!(report.modules.len(), 1);
+    // The executable first, then the shared libraries it loaded (PLAT-17).
     assert_eq!(
         report.modules[0].id, id,
         "the loaded image has the file's id"

@@ -69,8 +69,8 @@ use time::Instant;
 #[cfg(unix)]
 pub use crash::CONCURRENT_CRASH_WAIT_MS;
 pub use crash::{
-    catch_expected, gnu_build_id, guard_current_thread, spawn_guarded, CrashHook, ExpectedPanic,
-    CRASH_SIGNAL_STACK_BYTES,
+    catch_expected, gnu_build_id, guard_current_thread, refresh_crash_modules, spawn_guarded,
+    CrashHook, ExpectedPanic, CRASH_SIGNAL_STACK_BYTES,
 };
 #[cfg(all(unix, feature = "test-crash-gate"))]
 pub use crash::{set_crash_test_gate, CrashTestGate};
@@ -344,9 +344,23 @@ impl PlatformError {
 }
 
 /// A loaded dynamic library. Native only: a browser build (wasm32) loads no libraries.
+///
+/// Opening one and dropping one each refresh the installed crash hook's module list
+/// ([`refresh_crash_modules`], PLAT-17), so a crash inside a plugin names the plugin's module
+/// and an unloaded plugin's range is not left in the list.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct DynLib {
-    lib: libloading::Library,
+    /// Dropped by hand in `Drop`, so the module list is read again after the unload.
+    lib: std::mem::ManuallyDrop<libloading::Library>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for DynLib {
+    fn drop(&mut self) {
+        // SAFETY: `drop` runs once and `lib` is not used after this line.
+        unsafe { std::mem::ManuallyDrop::drop(&mut self.lib) };
+        refresh_crash_modules();
+    }
 }
 
 /// The symbols a plugin library exports for [`DynLib::create_plugin`].
@@ -440,7 +454,10 @@ impl DynLib {
         // from the loader. Symbol use stays inside this type.
         let lib = unsafe { libloading::Library::new(path.as_ref()) }
             .map_err(|err| PlatformError::Load(err.to_string()))?;
-        Ok(Self { lib })
+        refresh_crash_modules();
+        Ok(Self {
+            lib: std::mem::ManuallyDrop::new(lib),
+        })
     }
 
     pub fn contains(&self, name: &[u8]) -> bool {
