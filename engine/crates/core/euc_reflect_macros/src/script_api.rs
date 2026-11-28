@@ -5,6 +5,10 @@
 //! A free function gains a hidden `static __EUC_SCRIPT_FN_<name>` beside it, which `fn_info!`
 //! names. A block gains `impl euc_reflect::ScriptMethods`. Every refusal names the function and,
 //! where there is one, the parameter.
+//!
+//! On a public struct or enum (REFL-16) the attribute adds `impl euc_reflect::ScriptType`,
+//! built from the item's own tokens only, so it works above or below `#[derive(Reflect)]` and
+//! the derive declares no helper of this name.
 
 use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{format_ident, quote, quote_spanned, ToTokens};
@@ -28,7 +32,16 @@ struct Args {
     skip: Option<Span>,
     /// `call`: generate the thunk behind `FnInfo::call` (REFL-17).
     call: Option<Span>,
+    /// `component`, `resource` or `event`, on a type (REFL-16).
+    kind: Option<(String, Span)>,
 }
+
+/// The words that say what a script type is (REFL-16), with the `ScriptTypeKind` each names.
+const KINDS: [(&str, &str); 3] = [
+    ("component", "Component"),
+    ("resource", "Resource"),
+    ("event", "Event"),
+];
 
 const STABILITIES: [&str; 3] = ["stable", "experimental", "internal"];
 
@@ -107,6 +120,15 @@ fn parse_args(tokens: TokenStream, what: &str) -> Result<Args> {
                 }
             }
             "skip" => args.skip = Some(meta.path.span()),
+            word @ ("component" | "resource" | "event") => {
+                if let Some((first, _)) = &args.kind {
+                    return Err(meta.error(format!(
+                        "{what} is marked both `{first}` and `{word}`; a script type is one of \
+                         `component`, `resource` and `event`, or none for a plain value"
+                    )));
+                }
+                args.kind = Some((word.to_string(), meta.path.span()));
+            }
             "call" => args.call = Some(meta.path.span()),
             "context" => {
                 return Err(meta.error(format!(
@@ -116,7 +138,9 @@ fn parse_args(tokens: TokenStream, what: &str) -> Result<Args> {
             other => {
                 return Err(meta.error(format!(
                     "{what} has unknown `#[script_api]` argument `{other}`; the arguments are \
-                     `stability`, `since`, `path`, `attr(...)`, `call` and, on a method, `skip`"
+                     `stability`, `since`, `path`, `attr(...)`, `call` and, on a method, `skip`; \
+                     on a type, `stability`, `since`, `attr(...)` and one of `component`, \
+                     `resource` and `event`"
                 )))
             }
         }
@@ -175,6 +199,25 @@ fn merge(block: Option<&Args>, own: &Args, what: &str, span: Span) -> Result<Mer
         attrs,
         call,
     })
+}
+
+/// The stored attrs: `stability`, `since` when given, then the `attr(...)`s.
+fn merged_attr_tokens(merged: &Merged) -> TokenStream {
+    let mut stored = vec![AttrArg {
+        key: "stability".into(),
+        value: Some(merged.stability.clone()),
+    }];
+    if let Some(since) = &merged.since {
+        stored.push(AttrArg {
+            key: "since".into(),
+            value: Some(since.clone()),
+        });
+    }
+    stored.extend(merged.attrs.iter().map(|a| AttrArg {
+        key: a.key.clone(),
+        value: a.value.clone(),
+    }));
+    attr_tokens(&stored)
 }
 
 /// `#[deprecated]`, `#[deprecated = "note"]` or `#[deprecated(since = "..", note = "..")]`.
@@ -664,18 +707,7 @@ fn fn_info_tokens(
         quote!()
     };
 
-    let mut stored = vec![AttrArg {
-        key: "stability".into(),
-        value: Some(merged.stability),
-    }];
-    if let Some(since) = merged.since {
-        stored.push(AttrArg {
-            key: "since".into(),
-            value: Some(since),
-        });
-    }
-    stored.extend(merged.attrs);
-    let attrs_tokens = attr_tokens(&stored);
+    let attrs_tokens = merged_attr_tokens(&merged);
     let doc = doc_text(attrs);
     let deprecated = deprecation(attrs)?;
     let pin = pin.map(|pin| quote!(.with_path_pin(#pin)));
@@ -867,18 +899,150 @@ pub(crate) fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream
     match item {
         Item::Fn(func) => expand_fn(args, func),
         Item::Impl(block) => expand_impl(args, block),
+        Item::Struct(ref s) => {
+            let header = TypeHeader::new("struct", &s.attrs, &s.vis, &s.ident, &s.generics);
+            expand_type(args, header, &item)
+        }
+        Item::Enum(ref e) => {
+            let header = TypeHeader::new("enum", &e.attrs, &e.vis, &e.ident, &e.generics);
+            expand_type(args, header, &item)
+        }
+        Item::Union(u) => Err(Error::new_spanned(
+            u.union_token,
+            format!(
+                "script API type `{}` is a union; `#[script_api]` marks a struct or an enum \
+                 that derives `Reflect`",
+                u.ident.unraw()
+            ),
+        )),
         other => Err(Error::new_spanned(
             other,
-            "`#[script_api]` goes on a public function or an inherent `impl` block; marking \
-             types, resources and events is REFL-16",
+            "`#[script_api]` goes on a public function, an inherent `impl` block, or a public \
+             struct or enum that derives `Reflect`",
         )),
     }
+}
+
+/// Refuses `component`, `resource` and `event` on a function or a block: they say what a type
+/// is.
+fn refuse_kind(args: &Args, what: &str) -> Result<()> {
+    match &args.kind {
+        Some((word, span)) => Err(Error::new(
+            *span,
+            format!("{what}: `{word}` marks a type; put it on the struct or enum"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// What `expand_type` reads of a struct or an enum.
+struct TypeHeader<'a> {
+    noun: &'static str,
+    attrs: &'a [Attribute],
+    vis: &'a syn::Visibility,
+    ident: &'a syn::Ident,
+    generics: &'a syn::Generics,
+}
+
+impl<'a> TypeHeader<'a> {
+    fn new(
+        noun: &'static str,
+        attrs: &'a [Attribute],
+        vis: &'a syn::Visibility,
+        ident: &'a syn::Ident,
+        generics: &'a syn::Generics,
+    ) -> Self {
+        Self {
+            noun,
+            attrs,
+            vis,
+            ident,
+            generics,
+        }
+    }
+}
+
+/// `#[script_api]` on a struct or an enum (REFL-16): the item unchanged, and
+/// `impl ScriptType` from its own tokens. `Reflect` is `ScriptType`'s supertrait, so a type
+/// without it fails there; nothing here reads what the derive writes.
+fn expand_type(args: TokenStream, header: TypeHeader, item: &Item) -> Result<TokenStream> {
+    let ident = header.ident;
+    let name = ident.unraw().to_string();
+    let what = format!("script API type `{name}`");
+    let args = parse_args(args, &what)?;
+    if let Some(path) = &args.path {
+        return Err(Error::new_spanned(
+            path,
+            format!(
+                "{what}: a type's path is its reflected path; pin it with \
+                 `#[reflect(path = \"...\")]`"
+            ),
+        ));
+    }
+    if let Some(call) = args.call {
+        return Err(Error::new(
+            call,
+            format!("{what}: `call` is for a function or an `impl` block"),
+        ));
+    }
+    if let Some(skip) = args.skip {
+        return Err(Error::new(
+            skip,
+            format!("{what}: `skip` is for a method in a `#[script_api]` block"),
+        ));
+    }
+    if !is_pub(header.vis) {
+        return Err(Error::new_spanned(
+            ident,
+            format!("{what} is not `pub`; the script API is public"),
+        ));
+    }
+    if !header.generics.params.is_empty() || header.generics.where_clause.is_some() {
+        return Err(Error::new_spanned(
+            header.generics,
+            format!(
+                "{what} is generic; a script names one concrete type, so mark a non-generic \
+                 {} (a wrapper around one instantiation)",
+                header.noun
+            ),
+        ));
+    }
+    let merged = merge(None, &args, &what, ident.span())?;
+    let attrs = merged_attr_tokens(&merged);
+    let kind = match &args.kind {
+        Some((word, _)) => {
+            let variant = KINDS
+                .iter()
+                .find(|(w, _)| w == word)
+                .map(|(_, v)| format_ident!("{v}"))
+                .expect("parse_args accepts only the kind words");
+            quote!(.with_kind(::euc_reflect::ScriptTypeKind::#variant))
+        }
+        None => quote!(),
+    };
+    let doc = doc_text(header.attrs);
+    let deprecated = deprecation(header.attrs)?;
+    Ok(quote! {
+        #item
+
+        // A deprecated type is still listed; its own impl should not warn.
+        #[allow(deprecated)]
+        impl ::euc_reflect::ScriptType for #ident {
+            const SCRIPT_TYPE: &'static ::euc_reflect::ScriptTypeInfo =
+                &::euc_reflect::ScriptTypeInfo::new(<#ident as ::euc_reflect::Reflect>::type_info)
+                    #kind
+                    .with_attrs(#attrs)
+                    .with_doc(#doc)
+                    #deprecated;
+        }
+    })
 }
 
 fn expand_fn(args: TokenStream, mut func: syn::ItemFn) -> Result<TokenStream> {
     let name = func.sig.ident.unraw().to_string();
     let what = format!("script API function `{name}`");
     let args = parse_args(args, &what)?;
+    refuse_kind(&args, &what)?;
     if let Some(skip) = args.skip {
         return Err(Error::new(
             skip,
@@ -926,6 +1090,7 @@ fn expand_impl(args: TokenStream, mut block: syn::ItemImpl) -> Result<TokenStrea
         return Err(Error::new_spanned(unsafety, format!("{what} is `unsafe`")));
     }
     let block_args = parse_args(args, &what)?;
+    refuse_kind(&block_args, &what)?;
     if let Some(skip) = block_args.skip {
         return Err(Error::new(
             skip,
@@ -945,6 +1110,9 @@ fn expand_impl(args: TokenStream, mut block: syn::ItemImpl) -> Result<TokenStrea
         let name = method.sig.ident.unraw().to_string();
         let mwhat = format!("script API method `{ty_text}::{name}`");
         let own = take_method_args(&mut method.attrs, &mwhat)?;
+        if let Some(own) = &own {
+            refuse_kind(own, &mwhat)?;
+        }
         if !is_pub(&method.vis) {
             if own.is_some() {
                 return Err(Error::new_spanned(
@@ -1156,13 +1324,172 @@ mod tests {
             selfish.contains("put `#[script_api]` on its `impl` block"),
             "{selfish}"
         );
-        let r#struct = error(
+        let r#trait = error(
             quote!(),
             quote!(
-                pub struct S;
+                pub trait T {}
             ),
         );
-        assert!(r#struct.contains("REFL-16"), "{}", r#struct);
+        assert!(
+            r#trait.contains("a public struct or enum that derives `Reflect`"),
+            "{}",
+            r#trait
+        );
+    }
+
+    #[test]
+    fn type_refusals_name_the_type() {
+        for (args, item, expected) in [
+            (
+                quote!(),
+                quote!(
+                    struct Hidden;
+                ),
+                "script API type `Hidden` is not `pub`",
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub struct Boxed<T>(T);
+                ),
+                "script API type `Boxed` is generic",
+            ),
+            (
+                quote!(),
+                quote!(
+                    pub union Bits {
+                        a: u32,
+                    }
+                ),
+                "script API type `Bits` is a union",
+            ),
+            (
+                quote!(resource, event),
+                quote!(
+                    pub struct Clock;
+                ),
+                "`Clock` is marked both `resource` and `event`",
+            ),
+            (
+                quote!(path = "a::Clock"),
+                quote!(
+                    pub struct Clock;
+                ),
+                "`Clock`: a type's path is its reflected path",
+            ),
+            (
+                quote!(call),
+                quote!(
+                    pub enum Mode {
+                        A,
+                    }
+                ),
+                "`Mode`: `call` is for a function",
+            ),
+            (
+                quote!(skip),
+                quote!(
+                    pub struct Clock;
+                ),
+                "`Clock`: `skip` is for a method",
+            ),
+            (
+                quote!(stability = "stable"),
+                quote!(
+                    pub struct Clock;
+                ),
+                "`Clock` is `stable` and needs `since",
+            ),
+            (
+                quote!(stability = "frozen"),
+                quote!(
+                    pub struct Clock;
+                ),
+                "`Clock` has stability `frozen`",
+            ),
+            (
+                quote!(singleton),
+                quote!(
+                    pub struct Clock;
+                ),
+                "`Clock` has unknown `#[script_api]` argument `singleton`",
+            ),
+        ] {
+            let message = error(args, item);
+            assert!(message.contains(expected), "{message:?} lacks {expected:?}");
+        }
+    }
+
+    #[test]
+    fn kinds_are_refused_on_functions_blocks_and_methods() {
+        let func = error(
+            quote!(event),
+            quote!(
+                pub fn fire() {}
+            ),
+        );
+        assert!(
+            func.contains("function `fire`: `event` marks a type"),
+            "{func}"
+        );
+        let block = error(
+            quote!(resource),
+            quote!(impl Clock { pub fn tick(&mut self) {} }),
+        );
+        assert!(
+            block.contains("`impl Clock`: `resource` marks a type"),
+            "{block}"
+        );
+        let method = error(
+            quote!(),
+            quote!(impl Clock { #[script_api(component)] pub fn tick(&mut self) {} }),
+        );
+        assert!(
+            method.contains("method `Clock::tick`: `component` marks a type"),
+            "{method}"
+        );
+    }
+
+    #[test]
+    fn a_type_gets_script_type_and_keeps_its_tokens() {
+        let out = expand(
+            quote!(
+                event,
+                stability = "stable",
+                since = "1.0",
+                attr(group = "g")
+            ),
+            quote!(
+                #[derive(Reflect)]
+                pub enum Signal {
+                    Started,
+                }
+            ),
+        )
+        .unwrap()
+        .to_string();
+        for needle in [
+            "# [derive (Reflect)] pub enum Signal",
+            "impl :: euc_reflect :: ScriptType for Signal",
+            "ScriptTypeKind :: Event",
+            "\"stability\"",
+            "\"stable\"",
+            "\"since\"",
+            "\"group\"",
+        ] {
+            assert!(out.contains(needle), "{needle} missing from {out}");
+        }
+        // A plain value names no kind and keeps the default.
+        let plain = expand(
+            quote!(),
+            quote!(
+                pub struct Meter;
+            ),
+        )
+        .unwrap()
+        .to_string();
+        assert!(!plain.contains("with_kind"), "{plain}");
+        assert!(plain.contains("\"experimental\""), "{plain}");
     }
 
     #[test]

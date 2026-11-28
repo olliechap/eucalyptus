@@ -1045,7 +1045,9 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
         }
     };
 
+    // A deprecated type still reflects; its own impls should not warn.
     Ok(quote! {
+        #[allow(deprecated)]
         impl #from_impl_generics ::euc_reflect::Reflect for #ident #ty_generics #from_where_clause {
             fn type_name(&self) -> &'static str {
                 #type_name
@@ -1069,6 +1071,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             #access
         }
 
+        #[allow(deprecated)]
         impl #from_impl_generics ::euc_reflect::FromReflect for #ident #ty_generics #from_where_clause {
             #[allow(unused_variables)]
             fn from_value(
@@ -1078,6 +1081,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             }
         }
 
+        #[allow(deprecated)]
         impl #impl_generics ::euc_reflect::__derive::TypePath for #ident #ty_generics #where_clause {
             const PATH: &'static str = #path;
         }
