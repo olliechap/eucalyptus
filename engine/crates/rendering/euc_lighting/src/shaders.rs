@@ -2954,9 +2954,43 @@ fn capture_encode(@builtin(global_invocation_id) gid: vec3<u32>) {
 /// the low half and the lightmap's index + 1 in the high half; `pack4x8unorm(mask)`; 0. `E` is
 /// the atlas's irradiance turned toward the G-buffer's normal by the directional term
 /// ([`crate::lightmap::lightmap_irradiance`]).
+/// `lighting.probe_blend` (LGT-36): the probe buffer's entries as two time keys' blended,
+/// `a·(1−w) + b·w`, a thread an entry; weight 0 copies `a` and 1 copies `b`, bit for bit
+/// (`time_keys::blend_probe_entries` is the twin).
+pub const PROBE_BLEND_WGSL: &str = r#"
+struct ProbeBlend {
+    entries: u32,
+    weight: f32,
+    pad0: u32,
+    pad1: u32,
+};
+
+@group(0) @binding(0) var<uniform> blend: ProbeBlend;
+@group(0) @binding(1) var<storage, read> key_a: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> key_b: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> blended: array<vec4<f32>>;
+
+@compute @workgroup_size(256)
+fn probe_blend(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if (i >= blend.entries) {
+        return;
+    }
+    let w = blend.weight;
+    if (w <= 0.0) {
+        blended[i] = key_a[i];
+    } else if (w >= 1.0) {
+        blended[i] = key_b[i];
+    } else {
+        blended[i] = key_a[i] * (1.0 - w) + key_b[i] * w;
+    }
+}
+"#;
+
 pub const LIGHTMAP_WGSL: &str = r#"
 struct Receiver {
-    // Its GPU-scene slot, its lightmap's index this frame.
+    // Its GPU-scene slot, its lightmap's index this frame, the LOD drawn, and the second time
+    // key's weight as f32 bits (LGT-36; 0 for a plain atlas).
     ids: vec4<u32>,
     // The atlas rect: uv1 * xy + zw.
     scale_offset: vec4<f32>,
@@ -2969,6 +3003,10 @@ struct Receiver {
 @group(2) @binding(4) var lm_direction: texture_2d<f32>;
 @group(2) @binding(5) var lm_shadow: texture_2d<f32>;
 @group(2) @binding(6) var lm_sampler: sampler;
+// The second time key's atlas (LGT-36); a plain atlas binds its own textures here.
+@group(2) @binding(7) var lm_irradiance_b: texture_2d<f32>;
+@group(2) @binding(8) var lm_direction_b: texture_2d<f32>;
+@group(2) @binding(9) var lm_shadow_b: texture_2d<f32>;
 
 const LIGHTMAP_MIN_REBALANCE: f32 = 0.25;
 
@@ -3000,13 +3038,29 @@ fn fs_lightmap(in: LightmapVsOut) -> @location(0) vec4<u32> {
     if (textureLoad(gbuffer_ids, pixel, 0).x != ((r.ids.x + 1u) | (min(r.ids.z, 15u) << 28u))) {
         discard;
     }
-    let e = textureSampleLevel(lm_irradiance, lm_sampler, in.uv, 0.0).rgb;
-    let d = textureSampleLevel(lm_direction, lm_sampler, in.uv, 0.0);
-    let mask = textureSampleLevel(lm_shadow, lm_sampler, in.uv, 0.0);
     let n = oct_decode(textureLoad(gbuffer_normal, pixel, 0).xy);
-    let q = d.xyz * 2.0 - vec3<f32>(1.0);
-    let k = max(0.5 + 0.5 * dot(n, q), 0.0) / max(d.w, LIGHTMAP_MIN_REBALANCE);
-    let lit = e * k;
+    // Each time key lit for the normal, then blended (LGT-36): the directional term is not
+    // linear in the texels. A key with no share is not read, so weight 0 is the first key's
+    // value bit for bit and 1 the second's (`blend_lightmap_texel` is the twin).
+    let w = bitcast<f32>(r.ids.w);
+    var lit = vec3<f32>(0.0);
+    var mask = vec4<f32>(0.0);
+    if (w < 1.0) {
+        let e = textureSampleLevel(lm_irradiance, lm_sampler, in.uv, 0.0).rgb;
+        let d = textureSampleLevel(lm_direction, lm_sampler, in.uv, 0.0);
+        let q = d.xyz * 2.0 - vec3<f32>(1.0);
+        let k = max(0.5 + 0.5 * dot(n, q), 0.0) / max(d.w, LIGHTMAP_MIN_REBALANCE);
+        lit = e * k * (1.0 - w);
+        mask = textureSampleLevel(lm_shadow, lm_sampler, in.uv, 0.0) * (1.0 - w);
+    }
+    if (w > 0.0) {
+        let e = textureSampleLevel(lm_irradiance_b, lm_sampler, in.uv, 0.0).rgb;
+        let d = textureSampleLevel(lm_direction_b, lm_sampler, in.uv, 0.0);
+        let q = d.xyz * 2.0 - vec3<f32>(1.0);
+        let k = max(0.5 + 0.5 * dot(n, q), 0.0) / max(d.w, LIGHTMAP_MIN_REBALANCE);
+        lit = lit + e * k * w;
+        mask = mask + textureSampleLevel(lm_shadow_b, lm_sampler, in.uv, 0.0) * w;
+    }
     return vec4<u32>(
         pack2x16float(lit.rg),
         (pack2x16float(vec2<f32>(lit.b, 0.0)) & 0xffffu) | ((r.ids.y + 1u) << 16u),

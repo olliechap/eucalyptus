@@ -25,6 +25,7 @@ use crate::lightmap::{Lightmap, LightmapId, LightmapReceiver, SHADOW_MASK_LIGHTS
 use crate::lights::{LightKey, LightList};
 use crate::shaders::LIGHTMAP_WGSL;
 use crate::shadow::sphere_in_frustum;
+use crate::time_keys::{held_key_blend, KeyBlend};
 use crate::timing::GpuTimer;
 use crate::LightingError;
 
@@ -50,6 +51,43 @@ pub(crate) struct Entry {
     /// The point lights of the mask's channels after the sun, in order.
     pub(crate) points: Vec<LightKey>,
     pub(crate) gpu: Option<[Texture; 3]>,
+    /// A keyed atlas's other keys (LGT-36); `lightmap` is key 0.
+    pub(crate) keyed: Option<KeyedAtlas>,
+}
+
+/// An atlas baked at several time keys (LGT-36): every key on the CPU, the pair the sun picks on
+/// the GPU.
+pub(crate) struct KeyedAtlas {
+    /// Unit directions toward the sun at each key's time.
+    pub(crate) keys: Vec<Vec3>,
+    /// Every key's atlas, in key order.
+    pub(crate) lightmaps: Vec<Lightmap>,
+    /// The keys on the GPU, at most two.
+    pub(crate) resident: Vec<(usize, [Texture; 3])>,
+    /// The pair and weight this frame.
+    pub(crate) blend: Option<KeyBlend>,
+}
+
+/// Refuses a keyed set whose keys are not 1 to [`crate::time_keys::MAX_TIME_KEYS`] unit
+/// directions, one per item.
+pub(crate) fn check_keys(keys: &[Vec3], items: usize) -> Result<(), String> {
+    if keys.is_empty() || keys.len() > crate::time_keys::MAX_TIME_KEYS {
+        return Err(format!(
+            "{} time keys; 1 to {}",
+            keys.len(),
+            crate::time_keys::MAX_TIME_KEYS
+        ));
+    }
+    if keys.len() != items {
+        return Err(format!("{} time keys for {items} bakes", keys.len()));
+    }
+    if keys
+        .iter()
+        .any(|k| !k.x.is_finite() || !k.y.is_finite() || !k.z.is_finite() || k.length() < 1e-6)
+    {
+        return Err("a time key's direction is not a direction".into());
+    }
+    Ok(())
 }
 
 /// Lightmaps and receivers, kept in the handle's shared state.
@@ -88,15 +126,123 @@ impl LightmapStore {
                 lightmap,
                 points: points.to_vec(),
                 gpu: None,
+                keyed: None,
             },
         );
         Ok(id)
     }
 
-    pub(crate) fn remove(&mut self, id: LightmapId) {
-        if let Some(gpu) = self.entries.remove(&id).and_then(|e| e.gpu) {
-            self.trash.extend(gpu);
+    /// Adds an atlas baked at `keys` (LGT-36): one atlas a key, all the same size, rects and
+    /// mask channels. One key is [`Self::add`].
+    pub(crate) fn add_keyed(
+        &mut self,
+        keys: &[Vec3],
+        mut lightmaps: Vec<Lightmap>,
+        points: &[LightKey],
+    ) -> Result<LightmapId, LightingError> {
+        check_keys(keys, lightmaps.len()).map_err(LightingError::BadLightmap)?;
+        if lightmaps.len() == 1 {
+            return self.add(lightmaps.remove(0), points);
         }
+        let first = &lightmaps[0];
+        for (k, l) in lightmaps.iter().enumerate() {
+            l.check()?;
+            if (l.width, l.height, &l.rects, l.shadow_sun, l.shadow_points)
+                != (
+                    first.width,
+                    first.height,
+                    &first.rects,
+                    first.shadow_sun,
+                    first.shadow_points,
+                )
+            {
+                return Err(LightingError::BadLightmap(format!(
+                    "key {k}'s atlas does not match key 0's size, rects or mask channels"
+                )));
+            }
+        }
+        let id = self.add(first.clone(), points)?;
+        let entry = self.entries.get_mut(&id).expect("added above");
+        entry.keyed = Some(KeyedAtlas {
+            keys: keys.iter().map(|k| k.normalize_or_zero()).collect(),
+            lightmaps,
+            resident: Vec::new(),
+            blend: None,
+        });
+        Ok(id)
+    }
+
+    pub(crate) fn remove(&mut self, id: LightmapId) {
+        if let Some(entry) = self.entries.remove(&id) {
+            self.trash.extend(entry.gpu.into_iter().flatten());
+            if let Some(keyed) = entry.keyed {
+                self.trash
+                    .extend(keyed.resident.into_iter().flat_map(|(_, t)| t));
+            }
+        }
+    }
+
+    /// Picks each keyed atlas's pair for a sun toward `to_sun` (`None`: keep the held pair), off
+    /// `blend` the nearest key alone, and keeps only the pair's keys on the GPU, uploading the
+    /// ones it lacks. Returns the keys uploaded.
+    pub(crate) fn update_keys(
+        &mut self,
+        device: &Device,
+        to_sun: Option<Vec3>,
+        blend: bool,
+        hysteresis_deg: f32,
+    ) -> Result<u64, RenderError> {
+        let mut uploads = 0;
+        for (id, entry) in &mut self.entries {
+            let Some(keyed) = entry.keyed.as_mut() else {
+                continue;
+            };
+            let present = vec![true; keyed.keys.len()];
+            let sun = to_sun.unwrap_or(Vec3::ZERO);
+            let mut pair = held_key_blend(
+                keyed.blend.filter(|_| blend),
+                &keyed.keys,
+                &present,
+                sun,
+                hysteresis_deg,
+            )
+            .unwrap_or(KeyBlend::single(0));
+            if !blend {
+                pair = pair.nearest();
+            }
+            keyed.blend = Some(pair);
+            let wanted = pair.keys();
+            let (keep, drop): (Vec<_>, Vec<_>) = keyed
+                .resident
+                .drain(..)
+                .partition(|(k, _)| wanted.contains(k));
+            self.trash.extend(drop.into_iter().flat_map(|(_, t)| t));
+            keyed.resident = keep;
+            for k in wanted {
+                if keyed.resident.iter().any(|(r, _)| *r == k) {
+                    continue;
+                }
+                let gpu = upload_atlas(device, &format!("{}.key{k}", id.0), &keyed.lightmaps[k])?;
+                keyed.resident.push((k, gpu));
+                uploads += 1;
+            }
+        }
+        Ok(uploads)
+    }
+
+    /// Each keyed atlas's pair this frame, and the most keys any holds on the GPU.
+    pub(crate) fn key_state(&self) -> (Vec<(LightmapId, KeyBlend)>, u32) {
+        let mut pairs = Vec::new();
+        let mut most = 0;
+        for (id, entry) in &self.entries {
+            if let Some(keyed) = &entry.keyed {
+                if let Some(b) = keyed.blend {
+                    pairs.push((*id, b));
+                }
+                most = most.max(keyed.resident.len() as u32);
+            }
+        }
+        (pairs, most)
     }
 
     /// Frees removed atlases and uploads new ones: BC6H and BC7 as they are, or decoded on an
@@ -106,24 +252,10 @@ impl LightmapStore {
             device.destroy_texture(t);
         }
         for (id, entry) in &mut self.entries {
-            if entry.gpu.is_some() {
+            if entry.gpu.is_some() || entry.keyed.is_some() {
                 continue;
             }
-            let l = &entry.lightmap;
-            let up = |name: &str, t| {
-                upload_cooked_texture(
-                    device,
-                    &format!("lighting.lightmap{}.{name}", id.0),
-                    t,
-                    TextureUsage::empty(),
-                )
-                .map(|u| u.texture)
-            };
-            entry.gpu = Some([
-                up("irradiance", &l.irradiance)?,
-                up("direction", &l.direction)?,
-                up("shadow", &l.shadow)?,
-            ]);
+            entry.gpu = Some(upload_atlas(device, &id.0.to_string(), &entry.lightmap)?);
         }
         Ok(())
     }
@@ -132,6 +264,25 @@ impl LightmapStore {
     fn receivers(&self) -> impl Iterator<Item = &LightmapReceiver> {
         self.user.values().chain(self.ecs.iter().map(|(_, r)| r))
     }
+}
+
+/// An atlas's irradiance, direction and mask textures, BC6H and BC7 as they are, or decoded on an
+/// adapter without BC.
+fn upload_atlas(device: &Device, name: &str, l: &Lightmap) -> Result<[Texture; 3], RenderError> {
+    let up = |part: &str, t| {
+        upload_cooked_texture(
+            device,
+            &format!("lighting.lightmap{name}.{part}"),
+            t,
+            TextureUsage::empty(),
+        )
+        .map(|u| u.texture)
+    };
+    Ok([
+        up("irradiance", &l.irradiance)?,
+        up("direction", &l.direction)?,
+        up("shadow", &l.shadow)?,
+    ])
 }
 
 /// One receiver to draw.
@@ -162,8 +313,11 @@ pub(crate) struct BakedOut {
 /// The lightmaps of one frame, made in prepare.
 #[derive(Default)]
 pub(crate) struct LightmapFrame {
-    /// By index: the atlas's irradiance, direction and mask.
-    pub(crate) textures: Vec<[Texture; 3]>,
+    /// By index: the atlas's irradiance, direction and mask, then its second key's (LGT-36;
+    /// the same three for a plain atlas).
+    pub(crate) textures: Vec<[Texture; 6]>,
+    /// By index: the second key's weight, 0 for a plain atlas.
+    pub(crate) weights: Vec<f32>,
     /// By index: what each mask channel holds (0, [`SUN_CHANNEL`] or slot + 1); all 0 unless
     /// shadows are baked.
     pub(crate) channels: Vec<[u32; 4]>,
@@ -191,8 +345,19 @@ impl LightmapFrame {
         let mut frame = Self::default();
         let mut index_of = BTreeMap::new();
         for (id, entry) in &store.entries {
-            let Some(gpu) = entry.gpu else {
-                continue;
+            let (gpu, weight) = match (&entry.keyed, entry.gpu) {
+                (None, Some(gpu)) => ([gpu[0], gpu[1], gpu[2], gpu[0], gpu[1], gpu[2]], 0.0),
+                (Some(keyed), _) => {
+                    let Some(pair) = keyed.blend else {
+                        continue;
+                    };
+                    let tex = |k: usize| keyed.resident.iter().find(|(r, _)| *r == k);
+                    let (Some((_, a)), Some((_, b))) = (tex(pair.first), tex(pair.second)) else {
+                        continue;
+                    };
+                    ([a[0], a[1], a[2], b[0], b[1], b[2]], pair.weight)
+                }
+                _ => continue,
             };
             let mut channels = [0u32; SHADOW_MASK_LIGHTS];
             if baked_shadows {
@@ -210,6 +375,7 @@ impl LightmapFrame {
             }
             index_of.insert(*id, frame.textures.len() as u32);
             frame.textures.push(gpu);
+            frame.weights.push(weight);
             frame.channels.push(channels);
         }
         if store.user.is_empty() && store.ecs.is_empty() {
@@ -367,6 +533,10 @@ impl LightmapGpu {
                 (f, BindingType::TEXTURE_2D),
                 (f, BindingType::TEXTURE_2D),
                 (f, BindingType::Sampler(SamplerKind::Filtering)),
+                // The second time key's atlas (LGT-36).
+                (f, BindingType::TEXTURE_2D),
+                (f, BindingType::TEXTURE_2D),
+                (f, BindingType::TEXTURE_2D),
             ],
         )?;
         let source = format!("{VIEW_WGSL}{SCENE_WGSL}{LIGHTMAP_WGSL}");
@@ -451,7 +621,8 @@ fn visible_runs(frame: &LightmapFrame, planes: &[[f32; 4]; 6]) -> (Vec<u8>, Vec<
     {
         slots.insert(d.slot);
         let entry = (bytes.len() / RECEIVER_BYTES) as u32;
-        for w in [d.slot, d.index, d.lod, 0] {
+        let weight = frame.weights.get(d.index as usize).copied().unwrap_or(0.0);
+        for w in [d.slot, d.index, d.lod, weight.to_bits()] {
             bytes.extend(w.to_le_bytes());
         }
         for v in d.scale_offset {
@@ -578,7 +749,8 @@ pub(crate) fn add_pass(
                 let mut bound = None;
                 for r in &runs {
                     if bound != Some(r.index) {
-                        let [irradiance, direction, shadow] = textures[r.index as usize];
+                        let [irradiance, direction, shadow, irradiance_b, direction_b, shadow_b] =
+                            textures[r.index as usize];
                         ctx.encoder.bind_transient(
                             2,
                             &BindGroupDesc::sequential(
@@ -592,6 +764,9 @@ pub(crate) fn add_pass(
                                     BindingResource::Texture(direction),
                                     BindingResource::Texture(shadow),
                                     BindingResource::Sampler(gpu.sampler),
+                                    BindingResource::Texture(irradiance_b),
+                                    BindingResource::Texture(direction_b),
+                                    BindingResource::Texture(shadow_b),
                                 ],
                             ),
                         );

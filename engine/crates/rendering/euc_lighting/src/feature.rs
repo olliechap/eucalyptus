@@ -79,6 +79,7 @@ use crate::lightmap::{Lightmap, LightmapId, LightmapReceiver};
 use crate::lightmap_pass::{self, LightmapFrame, LightmapGpu, LightmapStore};
 use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
 use crate::ltc::{LTC_SIZE, LTC_TABLE};
+use crate::probe_keys::{KeyedProbeSet, ProbeKeys};
 use crate::probes::{cube_face_rotation, ProbeVolume, ShL2};
 use crate::reflections::{add_ssr_pass, SsrPass};
 use crate::runtime_captures::{
@@ -97,6 +98,7 @@ use crate::shadow::{
     group_casters, pick_shadowed, point_shadow, split_near, spot_shadow, switch_groups, Caster,
     ImpostorRuns, ShadowMap,
 };
+use crate::time_keys::TimeKeyStats;
 use crate::timing::GpuTimer;
 use crate::volume::{VolumeData, VolumeGrid, VOLUME_PASS};
 use crate::{
@@ -312,6 +314,13 @@ struct Shared {
     /// The lights of the probe volume's point shadow channels, in order (LGT-23).
     probe_points: Vec<LightKey>,
     probes_dirty: bool,
+    /// The probe volume's time keys (LGT-36); `probes` is key 0.
+    keyed_probes: Option<KeyedProbeSet>,
+    next_probe_generation: u64,
+    /// The direction toward the sun the time keys follow; `None`: the first directional light.
+    key_sun: Option<Vec3>,
+    /// What the time-key blend did, as of the last frame.
+    time_keys: TimeKeyStats,
     captures: Vec<String>,
     captured: HashMap<(ViewId, String), (Texture, GraphTextureDesc)>,
     froxels: HashMap<ViewId, FroxelReadback>,
@@ -393,6 +402,10 @@ impl Default for Shared {
             probes: None,
             probe_points: Vec::new(),
             probes_dirty: false,
+            keyed_probes: None,
+            next_probe_generation: 0,
+            key_sun: None,
+            time_keys: TimeKeyStats::default(),
             captures: Vec::new(),
             captured: HashMap::new(),
             froxels: HashMap::new(),
@@ -765,6 +778,33 @@ impl LightingHandle {
         self.lock().lightmaps.add(lightmap, points)
     }
 
+    /// Adds a lightmap atlas baked at several times of day (LGT-36): `lightmaps[k]` was baked
+    /// at the time whose sun is toward unit `keys[k]` (below the horizon for a night key), all
+    /// with the same size, rects and mask channels, and `points` names the mask's point lights
+    /// as for [`Self::add_lightmap`]. The lightmap pass reads the two keys nearest the sun
+    /// blended ([`crate::time_keys::key_blend`]), with only those two on the GPU. One key is
+    /// [`Self::add_lightmap`]. Receivers place it by the id as any atlas.
+    pub fn add_keyed_lightmap(
+        &self,
+        keys: &[Vec3],
+        lightmaps: Vec<Lightmap>,
+        points: &[LightKey],
+    ) -> Result<LightmapId, LightingError> {
+        self.lock().lightmaps.add_keyed(keys, lightmaps, points)
+    }
+
+    /// The direction toward the sun that baked time keys follow (LGT-36); `None`, the default,
+    /// takes the first directional light's. A game whose night light is the moon sets it from
+    /// its clock each frame. Without either, the keys stay where they were.
+    pub fn set_key_sun(&self, to_sun: Option<Vec3>) {
+        self.lock().key_sun = to_sun.map(|d| d.normalize_or_zero());
+    }
+
+    /// What the time-key blend did as of the last frame (LGT-36).
+    pub fn time_key_stats(&self) -> TimeKeyStats {
+        self.lock().time_keys.clone()
+    }
+
     /// Removes an atlas; its receivers fall back to probes until it or another is placed.
     pub fn remove_lightmap(&self, id: LightmapId) {
         self.lock().lightmaps.remove(id);
@@ -790,6 +830,7 @@ impl LightingHandle {
     /// light ([`Self::set_baked_probes`] names them).
     pub fn set_probes(&self, probes: Option<ProbeVolume>) {
         let mut s = self.lock();
+        s.keyed_probes = None;
         s.probes = probes;
         s.probe_points.clear();
         s.probes_dirty = true;
@@ -806,6 +847,65 @@ impl LightingHandle {
         probes: ProbeVolume,
         points: &[LightKey],
     ) -> Result<(), LightingError> {
+        Self::check_baked_probes(&probes, points)?;
+        let mut s = self.lock();
+        s.keyed_probes = None;
+        s.probes = Some(probes);
+        s.probe_points = points.to_vec();
+        s.probes_dirty = true;
+        Ok(())
+    }
+
+    /// Replaces the probe volume with one baked at several times of day (LGT-36):
+    /// `volumes[k]` was baked at the time whose sun is toward unit `keys[k]`, all over the same
+    /// grid with the same validity and shadow channels (one cell's keys, as LGT-22 bakes them),
+    /// and `points` names the channels' point lights as for [`Self::set_baked_probes`]. Every
+    /// reader samples the two keys nearest the sun blended ([`crate::time_keys::key_blend`]),
+    /// written into the probe buffer by `lighting.probe_blend` when the pair or its weight
+    /// moves, with only those two keys on the GPU. One key is [`Self::set_baked_probes`].
+    pub fn set_keyed_probes(
+        &self,
+        keys: &[Vec3],
+        mut volumes: Vec<ProbeVolume>,
+        points: &[LightKey],
+    ) -> Result<(), LightingError> {
+        crate::lightmap_pass::check_keys(keys, volumes.len())
+            .map_err(LightingError::BadProbeVolume)?;
+        if volumes.len() == 1 {
+            return self.set_baked_probes(volumes.remove(0), points);
+        }
+        let first = &volumes[0];
+        for (k, v) in volumes.iter().enumerate() {
+            Self::check_baked_probes(v, points)?;
+            let same = v.origin == first.origin
+                && v.spacing_m == first.spacing_m
+                && v.dims == first.dims
+                && v.probes.len() == first.probes.len()
+                && v.valid == first.valid
+                && v.shadow_sun == first.shadow_sun
+                && v.shadow_points == first.shadow_points
+                && v.shadow.len() == first.shadow.len();
+            if !same {
+                return Err(LightingError::BadProbeVolume(format!(
+                    "key {k}'s volume does not match key 0's grid, validity or shadow channels"
+                )));
+            }
+        }
+        let mut s = self.lock();
+        s.probes = Some(volumes[0].clone());
+        s.probe_points = points.to_vec();
+        s.probes_dirty = true;
+        s.next_probe_generation += 1;
+        let generation = s.next_probe_generation;
+        s.keyed_probes = Some(KeyedProbeSet {
+            keys: keys.iter().map(|k| k.normalize_or_zero()).collect(),
+            volumes,
+            generation,
+        });
+        Ok(())
+    }
+
+    fn check_baked_probes(probes: &ProbeVolume, points: &[LightKey]) -> Result<(), LightingError> {
         let bad = |why: String| Err(LightingError::BadProbeVolume(why));
         let channels = probes.shadow_channels();
         if channels > crate::probes::PROBE_SHADOW_LIGHTS {
@@ -825,10 +925,6 @@ impl LightingHandle {
                 points.len()
             ));
         }
-        let mut s = self.lock();
-        s.probes = Some(probes);
-        s.probe_points = points.to_vec();
-        s.probes_dirty = true;
         Ok(())
     }
 
@@ -1480,6 +1576,8 @@ pub struct LightingFeature {
     relit: BTreeMap<CaptureId, (u64, u32, CaptureLight)>,
     /// The last frame a capture was relit in: one a frame, as the terms texture holds one.
     relit_frame: Option<u64>,
+    /// Keyed probes' resident keys and blend pass (LGT-36).
+    probe_keys: ProbeKeys,
 }
 
 /// The generation of `id` among `placed`, if it is there.
@@ -1561,6 +1659,7 @@ impl LightingFeature {
             capture_update: None,
             relit: BTreeMap::new(),
             relit_frame: None,
+            probe_keys: ProbeKeys::default(),
         }
     }
 
@@ -2534,6 +2633,7 @@ impl RenderFeature for LightingFeature {
             device.write_buffer(buffer, offset, &bytes)?;
         }
 
+        let probes_reuploaded = probes.is_some();
         if let Some(volume) = probes {
             let mut bytes = Vec::new();
             if let Some(volume) = &volume {
@@ -2570,6 +2670,31 @@ impl RenderFeature for LightingFeature {
             let mut s = self.shared.lock();
             s.lightmaps.upload(device)?;
             let settings = s.settings;
+            // Baked time keys (LGT-36): the probes and every keyed atlas follow one sun.
+            let to_sun = s
+                .key_sun
+                .or_else(|| self.directional.first().map(|d| d.direction * -1.0))
+                .filter(|d| *d != Vec3::ZERO);
+            let atlas_uploads = s.lightmaps.update_keys(
+                device,
+                to_sun,
+                settings.time_key_blend,
+                settings.time_key_hysteresis_deg,
+            )?;
+            let probe_uploads = self.probe_keys.uploads;
+            self.probe_keys.update(
+                device,
+                s.keyed_probes.as_ref(),
+                to_sun,
+                &settings,
+                probes_reuploaded,
+            )?;
+            let (lightmap_keys, atlas_resident) = s.lightmaps.key_state();
+            let stats = &mut s.time_keys;
+            stats.key_uploads += atlas_uploads + (self.probe_keys.uploads - probe_uploads);
+            stats.lightmap_keys = lightmap_keys;
+            stats.resident_keys = atlas_resident.max(self.probe_keys.resident());
+            stats.probe_keys = self.probe_keys.pair();
             let baked_shadows = settings.shadow_method == ShadowMethod::Baked;
             self.lightmap_frame = if baked_shadows || settings.gi_method == GiMethod::Baked {
                 let sun = self.directional.first().is_some_and(|d| d.casts_shadows);
@@ -2820,6 +2945,20 @@ impl LightingFeature {
         let view_captures = self.view_captures(device, view, origin, &settings, ctx.frame)?;
         if view_captures.is_some() {
             self.relight_captures(device, ctx.shaders, graph, view.id, &settings, ctx.frame)?;
+        }
+        // The keyed probes' blend (LGT-36), once a frame, before the first view reads them.
+        if let Some(probes) = &self.probe_buffer {
+            let blends = self.probe_keys.blends;
+            self.probe_keys.add_pass(
+                device,
+                ctx.shaders,
+                graph,
+                probes.buffer,
+                self.timer.clone(),
+            )?;
+            if self.probe_keys.blends != blends {
+                self.shared.lock().time_keys.probe_blends = self.probe_keys.blends;
+            }
         }
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
