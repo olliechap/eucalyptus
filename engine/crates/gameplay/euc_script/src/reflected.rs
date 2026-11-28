@@ -1,0 +1,327 @@
+//! Graph host calls through reflected functions (SCRIPT-18): a `#[script_api(call)]` function
+//! added to [`HostBindings`](crate::HostBindings) becomes a `host.call` item whose pins come from
+//! its [`FnInfo`], and the interpreter runs it through [`FnInfo::call`] with the host's values
+//! lent as [`ContextSlot`]s.
+//!
+//! Which reflected types a graph can carry is decided here, in [`reflected_pin_type`], and
+//! checked when a function is added: a function a graph cannot call is refused then, never at
+//! call time. Each parameter's conversion is chosen once, so a call does no lookups, and the
+//! arguments go into a buffer the interpreter reuses, so a call with number arguments allocates
+//! nothing.
+
+use std::any::Any;
+
+use euc_ecs::Entity;
+use euc_reflect::{
+    CallError, CallFrame, ContextSlot, FnInfo, FromReflect, Pass, Receiver, ReflectError, TypeInfo,
+    TypeKind, Value as RValue,
+};
+
+use crate::api::{ApiItem, ApiItemKind, Stability};
+use crate::graph::{PinType, Value};
+use crate::ScriptError;
+
+/// Lends the host's values to one reflected call: it calls `call` once with the slots it lends
+/// (a world, resources, parts of the host's context). [`lend_self`] lends the context itself.
+pub type LendContext<C> = fn(&mut C, &mut dyn FnMut(&mut [ContextSlot<'_>]));
+
+/// The default [`LendContext`]: the host context `C` as the one slot, for reading and writing.
+pub fn lend_self<C: Any>(ctx: &mut C, call: &mut dyn FnMut(&mut [ContextSlot<'_>])) {
+    call(&mut [ContextSlot::new(ctx)]);
+}
+
+/// How one parameter or return crosses between a pin [`Value`] and a reflection value. Chosen
+/// once from the type's [`TypeInfo`] when the function is added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Conv {
+    Bool,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    F32,
+    F64,
+    Entity,
+    OptionEntity,
+}
+
+impl Conv {
+    /// The one map from reflected types to pin types.
+    fn of(info: &TypeInfo) -> Option<Conv> {
+        match info.kind {
+            TypeKind::Primitive => Some(match info.path {
+                "bool" => Conv::Bool,
+                "i32" => Conv::I32,
+                "i64" => Conv::I64,
+                "u8" => Conv::U8,
+                "u16" => Conv::U16,
+                "u32" => Conv::U32,
+                "f32" => Conv::F32,
+                "f64" => Conv::F64,
+                "Entity" => Conv::Entity,
+                _ => return None,
+            }),
+            TypeKind::Option => match info.element_type() {
+                Some(element) if Conv::of(element) == Some(Conv::Entity) => {
+                    Some(Conv::OptionEntity)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn pin_type(self) -> PinType {
+        match self {
+            Conv::Bool => PinType::Bool,
+            Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32 => PinType::Int,
+            Conv::F32 | Conv::F64 => PinType::Float,
+            Conv::Entity | Conv::OptionEntity => PinType::Entity,
+        }
+    }
+
+    /// The argument a pin value makes. Only an `Entity` allocates (its id is text).
+    fn to_reflect(self, value: Value) -> Result<RValue, String> {
+        let wrong = || {
+            format!(
+                "is a {}, not a {}",
+                value.ty().name(),
+                self.pin_type().name()
+            )
+        };
+        let int = |name: &str, lo: i64, hi: i64| {
+            let n = value.as_int().ok_or_else(wrong)?;
+            if (lo..=hi).contains(&n) {
+                Ok(n)
+            } else {
+                Err(format!("{n} does not fit a {name}"))
+            }
+        };
+        Ok(match self {
+            Conv::Bool => RValue::Bool(value.as_bool().ok_or_else(wrong)?),
+            Conv::I64 => RValue::I64(value.as_int().ok_or_else(wrong)?),
+            Conv::I32 => RValue::I32(int("i32", i32::MIN.into(), i32::MAX.into())? as i32),
+            Conv::U8 => RValue::I64(int("u8", 0, u8::MAX.into())?),
+            Conv::U16 => RValue::I64(int("u16", 0, u16::MAX.into())?),
+            Conv::U32 => RValue::I64(int("u32", 0, u32::MAX.into())?),
+            Conv::F32 => RValue::F32(value.as_float().ok_or_else(wrong)? as f32),
+            Conv::F64 => RValue::F64(value.as_float().ok_or_else(wrong)?),
+            Conv::Entity => match value.as_entity().ok_or_else(wrong)? {
+                Some(entity) => RValue::Str(entity.agent_id()),
+                None => return Err("is no entity, and the function needs one".into()),
+            },
+            Conv::OptionEntity => match value.as_entity().ok_or_else(wrong)? {
+                Some(entity) => RValue::Enum {
+                    variant: "Some".into(),
+                    payload: Box::new(RValue::Str(entity.agent_id())),
+                },
+                None => RValue::Enum {
+                    variant: "None".into(),
+                    payload: Box::new(RValue::Unit),
+                },
+            },
+        })
+    }
+
+    /// The pin value a returned reflection value makes.
+    fn to_pin(self, value: &RValue) -> Result<Value, String> {
+        let wrong = || {
+            format!(
+                "returned {}, not a {}",
+                value.kind_name(),
+                self.pin_type().name()
+            )
+        };
+        Ok(match (self, value) {
+            (Conv::Bool, RValue::Bool(v)) => Value::Bool(*v),
+            (Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32, RValue::I32(v)) => {
+                Value::Int(i64::from(*v))
+            }
+            (Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32, RValue::I64(v)) => {
+                Value::Int(*v)
+            }
+            (Conv::F32 | Conv::F64, RValue::F32(v)) => Value::Float(f64::from(*v)),
+            (Conv::F32 | Conv::F64, RValue::F64(v)) => Value::Float(*v),
+            (Conv::Entity, _) => Value::Entity(Some(
+                Entity::from_value(value).map_err(|err| format!("{}: {err}", wrong()))?,
+            )),
+            (Conv::OptionEntity, _) => Value::Entity(
+                Option::<Entity>::from_value(value).map_err(|err| format!("{}: {err}", wrong()))?,
+            ),
+            _ => return Err(wrong()),
+        })
+    }
+}
+
+/// The pin type a reflected type is carried on in a graph; `None` for a type no graph can carry.
+///
+/// `bool` is `Bool`; `i32`, `i64`, `u8`, `u16` and `u32` are `Int` (an `Int` that does not fit
+/// the parameter faults the call before it runs); `f32` and `f64` are `Float`; `Entity` and
+/// `Option<Entity>` are `Entity`. Text, lists, maps, structs, enums and every other type are
+/// not carried.
+pub fn reflected_pin_type(info: &TypeInfo) -> Option<PinType> {
+    Conv::of(info).map(Conv::pin_type)
+}
+
+fn refuse(info: &FnInfo, why: String) -> ScriptError {
+    ScriptError::Binding(format!("reflected function {}: {why}", info.path()))
+}
+
+fn stability(info: &FnInfo) -> Stability {
+    match info.stability() {
+        euc_reflect::Stability::Stable => Stability::Stable,
+        euc_reflect::Stability::Experimental => Stability::Experimental,
+        euc_reflect::Stability::Internal => Stability::Internal,
+    }
+}
+
+/// A reflected function's catalogue item and the conversions its calls use.
+pub(crate) struct Plan {
+    pub item: ApiItem,
+    pub params: Box<[Conv]>,
+    pub ret: Option<Conv>,
+}
+
+/// Checks `info` against what a graph can call, and builds its item.
+pub(crate) fn plan(info: &'static FnInfo) -> Result<Plan, ScriptError> {
+    if !info.is_callable() {
+        return Err(refuse(
+            info,
+            "is not marked `#[script_api(call)]`, so it cannot be called through values".into(),
+        ));
+    }
+    if info.receiver != Receiver::None {
+        return Err(refuse(
+            info,
+            "is a method with `self`, and a graph has no pin for a receiver".into(),
+        ));
+    }
+    let mut params = Vec::with_capacity(info.params.len());
+    let mut pins = Vec::with_capacity(info.params.len());
+    for param in info.params {
+        if param.pass == Pass::Mut {
+            return Err(refuse(
+                info,
+                format!(
+                    "parameter `{}` is `&mut`, and a graph has no pin that writes back",
+                    param.name
+                ),
+            ));
+        }
+        if param.name == "in" {
+            return Err(refuse(
+                info,
+                "parameter `in` would share its name with the exec pin".into(),
+            ));
+        }
+        let ty = param.param_type();
+        let conv = Conv::of(ty).ok_or_else(|| {
+            refuse(
+                info,
+                format!(
+                    "parameter `{}` is a {}, which no pin carries",
+                    param.name,
+                    euc_reflect::signature_type(ty)
+                ),
+            )
+        })?;
+        params.push(conv);
+        pins.push((param.name.to_string(), conv.pin_type()));
+    }
+    let ret = match &info.ret {
+        None => None,
+        Some(ret) => {
+            let ty = ret.param_type();
+            Some(Conv::of(ty).ok_or_else(|| {
+                refuse(
+                    info,
+                    format!(
+                        "returns a {}, which no pin carries",
+                        euc_reflect::signature_type(ty)
+                    ),
+                )
+            })?)
+        }
+    };
+    let pure = info.attr("pure").is_some();
+    if pure && ret.is_none() {
+        return Err(refuse(
+            info,
+            "is marked `pure` and returns nothing, so no graph could read it".into(),
+        ));
+    }
+    Ok(Plan {
+        item: ApiItem {
+            name: info.path(),
+            kind: ApiItemKind::Function {
+                params: pins,
+                ret: ret.map(Conv::pin_type),
+                pure,
+            },
+            stability: stability(info),
+            docs: info.doc.to_string(),
+        },
+        params: params.into_boxed_slice(),
+        ret,
+    })
+}
+
+/// A reflected function bound for calls: its info, its conversions and the host's lender.
+pub(crate) struct ReflectedFn<C> {
+    pub info: &'static FnInfo,
+    pub params: Box<[Conv]>,
+    pub ret: Option<Conv>,
+    pub lend: LendContext<C>,
+}
+
+impl<C> ReflectedFn<C> {
+    /// Calls the function with `args` (in parameter order), building the reflection arguments
+    /// in `buf`, which the caller reuses. Every failure is an `Err` with a message; the
+    /// conversions are checked before the function runs.
+    pub(crate) fn call(
+        &self,
+        ctx: &mut C,
+        args: &[Value],
+        buf: &mut Vec<RValue>,
+    ) -> Result<Option<Value>, String> {
+        if args.len() != self.params.len() {
+            return Err(format!(
+                "was given {} arguments and takes {}",
+                args.len(),
+                self.params.len()
+            ));
+        }
+        buf.clear();
+        for (index, (conv, value)) in self.params.iter().zip(args).enumerate() {
+            match conv.to_reflect(*value) {
+                Ok(arg) => buf.push(arg),
+                Err(message) => {
+                    let name = self.info.params.get(index).map_or("?", |p| p.name);
+                    buf.clear();
+                    return Err(format!("argument `{name}` {message}"));
+                }
+            }
+        }
+        let info = self.info;
+        let mut outcome = None;
+        (self.lend)(ctx, &mut |slots| {
+            let mut frame = CallFrame::new(buf.as_mut_slice()).with_context(slots);
+            outcome = Some(info.call(&mut frame));
+        });
+        buf.clear();
+        let value = match outcome {
+            None => return Err("the host's context lender did not make the call".into()),
+            Some(Ok(value)) => value,
+            Some(Err(ReflectError::Call(CallError::Failed { message, .. }))) => {
+                return Err(message);
+            }
+            Some(Err(ReflectError::Call(err))) => return Err(err.to_string()),
+            Some(Err(err)) => return Err(err.to_string()),
+        };
+        match self.ret {
+            None => Ok(None),
+            Some(conv) => conv.to_pin(&value).map(Some),
+        }
+    }
+}

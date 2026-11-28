@@ -9,8 +9,8 @@ use euc_weather::WindField;
 use crate::api::{Binding, HostBindings};
 use crate::graph::{NodeId, Value};
 use crate::ir::{
-    BinaryOp, BlockId, EntryEvent, GateAction, GraphProgram, IrOp, IrTerm, NodeStateKind, Reg,
-    TernaryOp, UnaryOp,
+    BinaryOp, BlockId, EntryEvent, GateAction, GraphProgram, IrLoc, IrOp, IrTerm, NodeStateKind,
+    Reg, TernaryOp, UnaryOp,
 };
 
 /// What the host passes to one fixed tick.
@@ -165,6 +165,8 @@ impl GraphState {
 pub(crate) struct Scratch {
     pub stack: Vec<Option<BlockId>>,
     pub args: Vec<Value>,
+    /// A reflected call's arguments (SCRIPT-18), reused so a call does not allocate.
+    pub reflect_args: Vec<euc_reflect::Value>,
 }
 
 impl Scratch {
@@ -172,6 +174,7 @@ impl Scratch {
         Self {
             stack: Vec::with_capacity(32),
             args: Vec::with_capacity(program.max_args),
+            reflect_args: Vec::with_capacity(program.max_args),
         }
     }
 }
@@ -266,9 +269,11 @@ impl<C> Run<'_, C> {
         let Some(block) = program.blocks.get(id.0 as usize) else {
             return Err(format!("jump to missing block {}", id.0));
         };
-        for op in &block.ops {
+        for (index, op) in block.ops.iter().enumerate() {
             self.charge()?;
-            self.op(op)?;
+            if let Err(message) = self.op(op) {
+                return Err(self.at_op(id, index, message));
+            }
         }
         if self.hit.is_none() && self.breaks.get(id.0 as usize) == Some(&true) {
             *self.hit = Some(RawHit {
@@ -470,8 +475,12 @@ impl<C> Run<'_, C> {
                     self.scratch.args.push(v);
                 }
                 self.counters.host_calls += 1;
+                let scratch = &mut *self.scratch;
                 let result = match self.bindings.binding_mut(index) {
-                    Some(Binding::Function(call)) => call(self.ctx, &self.scratch.args),
+                    Some(Binding::Function(call)) => call(self.ctx, &scratch.args),
+                    Some(Binding::Reflected(call)) => {
+                        call.call(self.ctx, &scratch.args, &mut scratch.reflect_args)
+                    }
                     _ => return Err(self.item_error(*item, "is not a function")),
                 };
                 let result =
@@ -559,6 +568,18 @@ impl<C> Run<'_, C> {
             BinaryOp::BoolOr => bb(|a, b| a || b),
             BinaryOp::BoolXor => bb(|a, b| a ^ b),
             BinaryOp::EntityEq => Value::Bool(self.get(a) == self.get(b)),
+        }
+    }
+
+    /// An op's error, prefixed with the node it came from (`node <id>: `).
+    fn at_op(&self, block: BlockId, op: usize, message: String) -> String {
+        let loc = IrLoc {
+            block,
+            op: op as u32,
+        };
+        match self.program.node_at(loc) {
+            Some(node) => format!("node {}: {message}", node.0),
+            None => message,
         }
     }
 
