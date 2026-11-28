@@ -349,6 +349,10 @@ fn version_1_courses_keep_their_hash() {
     let mut src = trial("test.trial", 4);
     for version in [1, CHALLENGE_VERSION] {
         src.version = version;
-        assert_eq!(&src.cook().unwrap().course_hash()[..], recorded, "{version}");
+        assert_eq!(
+            &src.cook().unwrap().course_hash()[..],
+            recorded,
+            "{version}"
+        );
     }
 }
