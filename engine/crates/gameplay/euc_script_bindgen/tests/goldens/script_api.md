@@ -16,6 +16,8 @@ The fixed clock.
 |---|---|---|
 | `ticks` | `i64` |  |
 
+WIT: `fixture-clock` in interface `types`.
+
 ### `fixture::Gauge`
 
 Kind: value. Id: `ffd7e1b6c7026fed`. Stability: experimental, since 0.9. **Deprecated** since 1.1.0: use Meter.
@@ -23,6 +25,8 @@ Kind: value. Id: `ffd7e1b6c7026fed`. Stability: experimental, since 0.9. **Depre
 | Field | Type | Description |
 |---|---|---|
 | `0` | `f64` |  |
+
+WIT: `fixture-gauge` in interface `types`.
 
 ### `fixture::Meter`
 
@@ -35,6 +39,8 @@ A level between two bounds.
 | `value` | `f32` | How full the meter is. |
 | `limit` | `f32` | The most it holds \| a bar in a doc. |
 
+WIT: `fixture-meter` in interface `types`.
+
 ### `fixture::Signal`
 
 Kind: event. Id: `5c06d6d9df72aa8e`. Stability: internal.
@@ -43,6 +49,8 @@ Kind: event. Id: `5c06d6d9df72aa8e`. Stability: internal.
 |---|---|
 | `Started` | none |
 | `Stopped` | `code: i32` |
+
+WIT: `fixture-signal` in interface `types`.
 
 ## Functions
 
@@ -62,6 +70,8 @@ Fills the meter.
 
 Graphs: not callable: it is a method with `self`, and a graph has no pin for a receiver.
 
+WIT: not in the package: it is a method, and a WIT function has no receiver.
+
 ### `fixture::events::emit`
 
 ```text
@@ -77,6 +87,8 @@ Emits a signal.
 | `signal` | `fixture::Signal` | by value |
 
 Graphs: not callable: parameter `signal` is a fixture::Signal, which no pin carries.
+
+WIT: `fixture-events-emit` in interface `events`.
 
 ### `fixture::host::count`
 
@@ -98,6 +110,8 @@ Host context: `host: &mut Host`.
 
 Graphs: a `host.call` node. Inputs: `in: Exec`, `target: Entity`. Outputs: `then: Exec`, `result: Entity`.
 
+WIT: `fixture-host-count` in interface `ecs-write`.
+
 ### `fixture::host::debug_dump`
 
 ```text
@@ -107,6 +121,8 @@ fixture::host::debug_dump()
 Id: `9d4713b2a5ba229a`. Stability: internal.
 
 Graphs: a `host.call` node. Inputs: `in: Exec`. Outputs: `then: Exec`.
+
+WIT: `fixture-host-debug-dump` in interface `log`.
 
 ### `fixture::host::forget`
 
@@ -124,6 +140,8 @@ Forgets an entity.
 | `flag` | `bool` | by value |
 
 Graphs: a `host.call` node. Inputs: `in: Exec`, `target: Entity`, `flag: Bool`. Outputs: `then: Exec`.
+
+WIT: `fixture-host-forget` in interface `ecs-write`.
 
 ### `fixture::math::add`
 
@@ -144,6 +162,8 @@ Returns `i64`.
 
 Graphs: a pure `host.call` node. Inputs: `a: Int`, `b: Int`. Outputs: `result: Int`.
 
+WIT: `fixture-math-add` in interface `ecs-read`.
+
 ### `fixture::math::bump`
 
 ```text
@@ -157,6 +177,8 @@ Id: `f3f4a878ee9ed8ec`. Stability: experimental.
 | `v` | `i64` | `&mut` |
 
 Graphs: not callable: parameter `v` is `&mut`, and a graph has no pin that writes back.
+
+WIT: not in the package: parameter `v` is `&mut`, and WIT passes copies.
 
 ### `fixture::math::div`
 
@@ -177,6 +199,8 @@ Returns `i64`, or an error.
 
 Graphs: a `host.call` node. Inputs: `in: Exec`, `a: Int`, `b: Int`. Outputs: `then: Exec`, `result: Int`.
 
+WIT: `fixture-math-div` in interface `ecs-read`.
+
 ### `fixture::math::even`
 
 ```text
@@ -195,6 +219,8 @@ Returns `bool`.
 
 Graphs: a pure `host.call` node. Inputs: `n: Int`. Outputs: `result: Bool`.
 
+WIT: `fixture-math-even` in interface `ecs-read`.
+
 ### `fixture::math::listed`
 
 ```text
@@ -212,6 +238,8 @@ Listed for tools, not callable.
 Returns `i64`.
 
 Graphs: not callable: it is not marked `#[script_api(call)]`, so it is listed but cannot be called.
+
+WIT: not in the package: it is not marked `#[script_api(call)]`, so no host can link it.
 
 ### `fixture::math::scale`
 
@@ -232,6 +260,8 @@ Returns `f64`.
 
 Graphs: a `host.call` node. Inputs: `in: Exec`, `x: Float`, `by: Float`. Outputs: `then: Exec`, `result: Float`.
 
+WIT: `fixture-math-scale` in interface `ecs-read`.
+
 ### `fixture::text::named`
 
 ```text
@@ -249,3 +279,5 @@ A name no pin carries.
 Returns `i64`.
 
 Graphs: not callable: parameter `name` is a String, which no pin carries.
+
+WIT: `fixture-text-named` in interface `ui`.
