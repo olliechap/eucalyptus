@@ -17,6 +17,7 @@ use crate::GameplayError;
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Reflect,
 )]
+#[euc_reflect::script_api]
 pub struct AttributeId(pub u16);
 
 /// One attribute in a set's layout.
@@ -82,6 +83,7 @@ impl AttributeSetDef {
 
 /// An attribute's value.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[euc_reflect::script_api]
 pub struct Attribute {
     pub base: f32,
     pub current: f32,
@@ -89,6 +91,7 @@ pub struct Attribute {
 
 /// How a modifier changes an attribute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[euc_reflect::script_api]
 pub enum ModOp {
     /// Adds its magnitude to the base.
     Add,
@@ -100,6 +103,7 @@ pub enum ModOp {
 
 /// One change to one attribute, from one source (an effect instance, an item, a buff).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[euc_reflect::script_api]
 pub struct AttributeModifier {
     pub attribute: AttributeId,
     pub op: ModOp,

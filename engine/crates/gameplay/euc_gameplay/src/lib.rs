@@ -71,6 +71,7 @@ mod save;
 #[cfg(feature = "world")]
 pub mod save_world;
 pub mod scenario;
+pub mod script_api;
 mod shake;
 mod sight;
 mod tags;
@@ -154,6 +155,7 @@ pub use scenario::{
     run_scenario, validate_gameplay_assets, AssetFinding, Expect, Lane, Scenario, ScenarioReport,
     ScenarioStep,
 };
+pub use script_api::register_script_api;
 pub use shake::{CameraClock, ShakeAt, ShakeSettingsFeed, ShakeTriggers};
 pub use sight::{
     follow_sight_blocker, live_sight_blockers, sight_blocked, sight_blockers_at, sight_tick,
