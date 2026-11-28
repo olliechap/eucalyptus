@@ -60,8 +60,9 @@ pub(crate) struct Entry {
 pub(crate) struct KeyedAtlas {
     /// Unit directions toward the sun at each key's time.
     pub(crate) keys: Vec<Vec3>,
-    /// Every key's atlas, in key order.
-    pub(crate) lightmaps: Vec<Lightmap>,
+    /// Each key's atlas while it is loaded, in key order (a streamed atlas loads only the keys
+    /// the sun wants, LGT-37).
+    pub(crate) lightmaps: Vec<Option<Lightmap>>,
     /// The keys on the GPU, at most two.
     pub(crate) resident: Vec<(usize, [Texture; 3])>,
     /// The pair and weight this frame.
@@ -165,11 +166,72 @@ impl LightmapStore {
         let entry = self.entries.get_mut(&id).expect("added above");
         entry.keyed = Some(KeyedAtlas {
             keys: keys.iter().map(|k| k.normalize_or_zero()).collect(),
-            lightmaps,
+            lightmaps: lightmaps.into_iter().map(Some).collect(),
             resident: Vec::new(),
             blend: None,
         });
         Ok(id)
+    }
+
+    /// Adds an atlas baked at `keys` with no key loaded yet (LGT-37): `layout` gives the size,
+    /// rects and mask channels every key has (its texels are not used).
+    pub(crate) fn add_streamed(
+        &mut self,
+        keys: &[Vec3],
+        layout: Lightmap,
+        points: &[LightKey],
+    ) -> Result<LightmapId, LightingError> {
+        check_keys(keys, keys.len()).map_err(LightingError::BadLightmap)?;
+        let id = self.add(layout, points)?;
+        let entry = self.entries.get_mut(&id).expect("added above");
+        entry.keyed = Some(KeyedAtlas {
+            keys: keys.iter().map(|k| k.normalize_or_zero()).collect(),
+            lightmaps: vec![None; keys.len()],
+            resident: Vec::new(),
+            blend: None,
+        });
+        Ok(id)
+    }
+
+    /// Loads (`Some`) or drops (`None`) one key of a keyed atlas (LGT-37). A loaded key must
+    /// have the atlas's size, rects and mask channels.
+    pub(crate) fn set_key(
+        &mut self,
+        id: LightmapId,
+        key: usize,
+        lightmap: Option<Lightmap>,
+    ) -> Result<(), LightingError> {
+        let bad = |why: String| LightingError::BadLightmap(format!("atlas {}: {why}", id.0));
+        let entry = self
+            .entries
+            .get_mut(&id)
+            .ok_or_else(|| bad("not placed".into()))?;
+        let layout = &entry.lightmap;
+        let keyed = entry
+            .keyed
+            .as_mut()
+            .ok_or_else(|| bad("not a keyed atlas".into()))?;
+        if key >= keyed.lightmaps.len() {
+            return Err(bad(format!("no key {key}")));
+        }
+        if let Some(l) = &lightmap {
+            l.check()?;
+            if (l.width, l.height, &l.rects, l.shadow_sun, l.shadow_points)
+                != (
+                    layout.width,
+                    layout.height,
+                    &layout.rects,
+                    layout.shadow_sun,
+                    layout.shadow_points,
+                )
+            {
+                return Err(bad(format!(
+                    "key {key}'s atlas does not match the atlas's size, rects or mask channels"
+                )));
+            }
+        }
+        keyed.lightmaps[key] = lightmap;
+        Ok(())
     }
 
     pub(crate) fn remove(&mut self, id: LightmapId) {
@@ -197,10 +259,17 @@ impl LightmapStore {
             let Some(keyed) = entry.keyed.as_mut() else {
                 continue;
             };
-            let present = vec![true; keyed.keys.len()];
+            let present: Vec<bool> = keyed.lightmaps.iter().map(Option::is_some).collect();
             let sun = to_sun.unwrap_or(Vec3::ZERO);
+            // A streamed atlas with no key loaded draws nothing: probes light its receivers.
+            let Some(first) = present.iter().position(|p| *p) else {
+                keyed.blend = None;
+                self.trash
+                    .extend(keyed.resident.drain(..).flat_map(|(_, t)| t));
+                continue;
+            };
             let mut pair = held_key_blend(keyed.blend, &keyed.keys, &present, sun, hysteresis_deg)
-                .unwrap_or(KeyBlend::single(0));
+                .unwrap_or(KeyBlend::single(first));
             if !blend {
                 pair = pair.nearest();
             }
@@ -216,7 +285,10 @@ impl LightmapStore {
                 if keyed.resident.iter().any(|(r, _)| *r == k) {
                     continue;
                 }
-                let gpu = upload_atlas(device, &format!("{}.key{k}", id.0), &keyed.lightmaps[k])?;
+                let Some(lightmap) = keyed.lightmaps[k].as_ref() else {
+                    continue;
+                };
+                let gpu = upload_atlas(device, &format!("{}.key{k}", id.0), lightmap)?;
                 keyed.resident.push((k, gpu));
                 uploads += 1;
             }

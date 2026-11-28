@@ -804,6 +804,32 @@ impl LightingHandle {
         self.lock().lightmaps.add_keyed(keys, lightmaps, points)
     }
 
+    /// Adds a lightmap atlas baked at several times of day with no key loaded yet (LGT-37), for a
+    /// streamer that loads only the keys the sun wants: `layout` gives the size, rects and mask
+    /// channels every key has (its texels are not read), `keys` and `points` as for
+    /// [`Self::add_keyed_lightmap`]. Keys come and go with [`Self::set_lightmap_key`]; the pass
+    /// blends the two loaded keys nearest the sun, and while none is loaded its receivers take
+    /// the probes.
+    pub fn add_streamed_lightmap(
+        &self,
+        keys: &[Vec3],
+        layout: Lightmap,
+        points: &[LightKey],
+    ) -> Result<LightmapId, LightingError> {
+        self.lock().lightmaps.add_streamed(keys, layout, points)
+    }
+
+    /// Loads (`Some`) or drops (`None`) key `key` of a keyed atlas (LGT-37); a loaded key has the
+    /// atlas's size, rects and mask channels.
+    pub fn set_lightmap_key(
+        &self,
+        id: LightmapId,
+        key: usize,
+        lightmap: Option<Lightmap>,
+    ) -> Result<(), LightingError> {
+        self.lock().lightmaps.set_key(id, key, lightmap)
+    }
+
     /// The direction toward the sun that baked time keys follow (LGT-36); `None`, the default,
     /// takes the first directional light's. A game whose night light is the moon sets it from
     /// its clock each frame. Without either, the keys stay where they were.

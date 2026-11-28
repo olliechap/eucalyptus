@@ -11,6 +11,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+pub mod baked_cells;
 pub mod bench;
 pub mod captures;
 pub mod cluster;
@@ -45,6 +46,10 @@ pub mod volume;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::LightSurface;
+pub use baked_cells::{
+    BakedAtlasLayout, BakedCellLighting, BakedChannelLight, BakedKeyLighting, BakedProbeGrid,
+    BakedReceiver, BAKED_LIGHTING_KEY_NAME, BAKED_LIGHTING_NAME,
+};
 pub use captures::{
     CaptureBox, CaptureDesc, CaptureEncoding, CaptureId, CaptureLight, CaptureRefresh,
     CaptureTerms, ReflectionCapture,
