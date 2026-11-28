@@ -87,6 +87,11 @@ const FLAG_LIGHTMAP_SHADOW: u32 = 16384u;
 const FLAG_PROBE_SHADOW: u32 = 32768u;
 // The view has reflection captures (LGT-17): `lighting_captures` lists them.
 const FLAG_CAPTURES: u32 = 65536u;
+// The probe buffer is paged (LGT-37): probe_origin and probe_dims are its page table.
+const FLAG_PROBE_PAGED: u32 = 131072u;
+const PAGE_HEADER: u32 = 3u;
+const PAGE_SEAMS: u32 = 1u;
+const NO_PAGE: u32 = 0xffffffffu;
 
 // Light kinds (`dir_kind.w`) and area light flags (`color.w`), as `lights.rs` packs them.
 const KIND_SPOT: u32 = 1u;
@@ -368,6 +373,184 @@ fn sh_basis(d: vec3<f32>) -> array<f32, 9> {
         1.092548 * d.x * d.z, 0.546274 * (d.x * d.x - d.y * d.y));
 }
 
+// A paged probe buffer (LGT-37): the table at the buffer's head names each streamed cell's
+// page; a page is PAGE_HEADER entries (its probe (0, 0, 0) relative to the table's corner and
+// spacing; the bits of its dims and flags; the bits of what each shadow channel holds), then its
+// probes. The renderer's fwd_paged_sh and fwd_paged_visibility are the same reads, and its
+// forward_light::twin is their CPU copy.
+fn page_at(q: vec3<f32>) -> u32 {
+    let cell = lighting.probe_origin.w;
+    let t = floor(q.xz / cell);
+    let dims = lighting.probe_dims;
+    if (t.x < 0.0 || t.y < 0.0 || t.x >= f32(dims.x) || t.y >= f32(dims.z)) {
+        return NO_PAGE;
+    }
+    let i = u32(t.y) * dims.x + u32(t.x);
+    if (i >= arrayLength(&probes)) {
+        return NO_PAGE;
+    }
+    return bitcast<u32>(probes[i].x);
+}
+fn page_dims(page: u32) -> vec3<u32> {
+    return bitcast<vec4<u32>>(probes[page + 1u]).xyz;
+}
+fn page_coord(page: u32, q: vec3<f32>) -> vec3<f32> {
+    let h = probes[page];
+    return (q - h.xyz) / h.w;
+}
+// An entry index and a weight.
+struct PageRead {
+    at: u32,
+    w: f32,
+};
+// The page's trilinear corner `corner` around g, clamped to its grid; weight 0 for an invalid
+// probe or beyond half a spacing above or below the grid.
+fn page_corner(page: u32, g_in: vec3<f32>, corner: u32) -> PageRead {
+    let dims = page_dims(page);
+    let hi = vec3<f32>(dims) - vec3<f32>(1.0);
+    if (any(dims == vec3<u32>(0u)) || g_in.y < -0.5 || g_in.y > hi.y + 0.5) {
+        return PageRead(0u, 0.0);
+    }
+    let g = clamp(g_in, vec3<f32>(0.0), hi);
+    let base = min(vec3<u32>(floor(g)), max(dims, vec3<u32>(2u)) - vec3<u32>(2u));
+    let t = clamp(g - vec3<f32>(base), vec3<f32>(0.0), vec3<f32>(1.0));
+    let o = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
+    let c = min(base + o, dims - vec3<u32>(1u));
+    let entry = page + PAGE_HEADER + ((c.z * dims.y + c.y) * dims.x + c.x) * 9u;
+    if (entry + 9u > arrayLength(&probes) || probes[entry].w < 0.5) {
+        return PageRead(0u, 0.0);
+    }
+    let w3 = select(vec3<f32>(1.0) - t, t, o == vec3<u32>(1u));
+    return PageRead(entry, max(w3.x * w3.y * w3.z, 0.0));
+}
+// The page read for neighbour `k` of q (0 its own; 1 across x, 2 across z, 3 both) and its
+// weight: with PAGE_SEAMS a point within half a spacing outside its page's grid on x or z
+// blends the neighbouring page by its distance from the border.
+fn page_around(q: vec3<f32>, own: u32, k: u32) -> PageRead {
+    let dims = vec3<f32>(page_dims(own)) - vec3<f32>(1.0);
+    let g = page_coord(own, q);
+    var f = vec2<f32>(0.0);
+    var d = vec2<f32>(0.0);
+    if ((bitcast<u32>(probes[own + 1u].w) & PAGE_SEAMS) != 0u) {
+        if (g.x < 0.0) { f.x = min(-g.x, 0.5); d.x = -1.0; } else if (g.x > dims.x) { f.x = min(g.x - dims.x, 0.5); d.x = 1.0; }
+        if (g.z < 0.0) { f.y = min(-g.z, 0.5); d.y = -1.0; } else if (g.z > dims.z) { f.y = min(g.z - dims.z, 0.5); d.y = 1.0; }
+    }
+    let s = vec2<f32>(f32(k & 1u), f32(k >> 1u));
+    let w = select(1.0 - f.x, f.x, (k & 1u) == 1u) * select(1.0 - f.y, f.y, (k >> 1u) == 1u);
+    if (w <= 0.0) {
+        return PageRead(NO_PAGE, 0.0);
+    }
+    if (k == 0u) {
+        return PageRead(own, w);
+    }
+    let cell = lighting.probe_origin.w;
+    return PageRead(page_at(q + vec3<f32>(d.x * s.x * cell, 0.0, d.y * s.y * cell)), w);
+}
+fn paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
+    var total: array<vec4<f32>, 9>;
+    let q = p - lighting.probe_origin.xyz;
+    let own = page_at(q);
+    if (own == NO_PAGE) {
+        return total;
+    }
+    var weight = 0.0;
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        let around = page_around(q, own, k);
+        let page = around.at;
+        if (page == NO_PAGE) {
+            continue;
+        }
+        let g = page_coord(page, q);
+        var sh: array<vec4<f32>, 9>;
+        var sum = 0.0;
+        for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+            let c = page_corner(page, g, corner);
+            if (c.w <= 0.0) {
+                continue;
+            }
+            for (var i = 0u; i < 9u; i = i + 1u) {
+                sh[i] = sh[i] + vec4<f32>(probes[c.at + i].rgb * c.w, 0.0);
+            }
+            sum = sum + c.w;
+        }
+        if (sum <= 1e-6) {
+            continue;
+        }
+        for (var i = 0u; i < 9u; i = i + 1u) {
+            total[i] = total[i] + sh[i] * (around.w / sum);
+        }
+        weight = weight + around.w;
+    }
+    var out: array<vec4<f32>, 9>;
+    if (weight > 1e-6) {
+        for (var i = 0u; i < 9u; i = i + 1u) {
+            out[i] = total[i] / weight;
+        }
+        out[0].w = weight;
+    }
+    return out;
+}
+// The paged probes' static visibility of the light whose channel code is `code`: 1 from a page
+// without a channel for it or without a valid probe near p, and where no page covers p.
+fn paged_visibility(p: vec3<f32>, code: u32) -> f32 {
+    let q = p - lighting.probe_origin.xyz;
+    let own = page_at(q);
+    if (own == NO_PAGE || code == 0u) {
+        return 1.0;
+    }
+    var total = 0.0;
+    var weight = 0.0;
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        let around = page_around(q, own, k);
+        let page = around.at;
+        if (page == NO_PAGE) {
+            continue;
+        }
+        let lights = bitcast<vec4<u32>>(probes[page + 2u]);
+        var channel = 4u;
+        for (var c = 0u; c < 4u; c = c + 1u) {
+            if (lights[c] == code && channel == 4u) {
+                channel = c;
+            }
+        }
+        var v = 1.0;
+        if (channel < 4u) {
+            let g = page_coord(page, q);
+            var sum = 0.0;
+            var cw = 0.0;
+            for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+                let c = page_corner(page, g, corner);
+                if (c.w <= 0.0) {
+                    continue;
+                }
+                sum = sum + probes[c.at + 1u + channel].w * c.w;
+                cw = cw + c.w;
+            }
+            if (cw > 1e-6) {
+                v = sum / cw;
+            }
+        }
+        total = total + v * around.w;
+        weight = weight + around.w;
+    }
+    if (weight <= 1e-6) {
+        return 1.0;
+    }
+    return total / weight;
+}
+// What each of probe_shadow's channels holds at p: the uniform's, or paged, the channels of the
+// page that holds p (LGT-37).
+fn probe_shadow_lights(p: vec3<f32>) -> vec4<u32> {
+    if ((lighting.counts.w & FLAG_PROBE_PAGED) == 0u) {
+        return lighting.probe_lights;
+    }
+    let own = page_at(p - lighting.probe_origin.xyz);
+    if (own == NO_PAGE) {
+        return vec4<u32>(0u);
+    }
+    return bitcast<vec4<u32>>(probes[own + 2u]);
+}
+
 // Trilinear blend of the valid probes around world point `p` (relative to the scene origin),
 // as nine RGB coefficients; the weight is in .w of entry 0 (0 outside the volume).
 fn probe_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
@@ -375,6 +558,9 @@ fn probe_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     let dims = lighting.probe_dims.xyz;
     if (lighting.probe_dims.w == 0u) {
         return out;
+    }
+    if ((lighting.counts.w & FLAG_PROBE_PAGED) != 0u) {
+        return paged_sh(p);
     }
     let g = (p - lighting.probe_origin.xyz) / lighting.probe_origin.w;
     let hi = vec3<f32>(dims) - vec3<f32>(1.0);
@@ -443,6 +629,14 @@ fn probe_shadow(p: vec3<f32>) -> vec4<f32> {
     let dims = lighting.probe_dims.xyz;
     if ((lighting.counts.w & FLAG_PROBE_SHADOW) == 0u || lighting.probe_dims.w == 0u) {
         return vec4<f32>(1.0);
+    }
+    if ((lighting.counts.w & FLAG_PROBE_PAGED) != 0u) {
+        let lights = probe_shadow_lights(p);
+        var mask = vec4<f32>(1.0);
+        for (var c = 0u; c < 4u; c = c + 1u) {
+            mask[c] = paged_visibility(p, lights[c]);
+        }
+        return mask;
     }
     let hi = vec3<f32>(dims) - vec3<f32>(1.0);
     let outside = (p - lighting.probe_origin.xyz) / lighting.probe_origin.w;
@@ -1962,6 +2156,7 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
     let min2 = max(0.25 * width * width, 1e-4);
     // Static lights' shadows the maps leave out under `baked`, from the probes (LGT-23).
     let static_mask = probe_shadow(p);
+    let static_lights = probe_shadow_lights(p);
 
     // The local lights of the froxel that holds the cell, each shadowed where it has a map.
     var c0 = vec3<f32>(0.0);
@@ -1985,7 +2180,7 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (all(inc.e <= vec3<f32>(0.0))) {
             continue;
         }
-        let e = inc.e * local_shadow(slot, p, vec3<f32>(0.0), inc.l, inc.dist, 0.0) * lightmap_mask(lighting.probe_lights, static_mask, slot + 1u);
+        let e = inc.e * local_shadow(slot, p, vec3<f32>(0.0), inc.l, inc.dist, 0.0) * lightmap_mask(static_lights, static_mask, slot + 1u);
         c0 = c0 + e * SH_Y0;
         c1y = c1y + e * (SH_Y1 * inc.l.y);
         c1z = c1z + e * (SH_Y1 * inc.l.z);
@@ -2017,7 +2212,7 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (sun.color.w > 0.5) {
             visibility = sun_shadow(p, vec3<f32>(0.0), -sun.dir.xyz, d, 0.0);
         }
-        visibility = visibility * sun_occlusion(p) * lightmap_mask(lighting.probe_lights, static_mask, LIGHTMAP_SUN);
+        visibility = visibility * sun_occlusion(p) * lightmap_mask(static_lights, static_mask, LIGHTMAP_SUN);
     }
 
     if (in_grid) {
@@ -2222,7 +2417,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     }
     // Without a lightmap, static lights' shadows come from the probes (LGT-23).
     if (lm_index == 0u && (flags & FLAG_PROBE_SHADOW) != 0u) {
-        lm_lights = lighting.probe_lights;
+        lm_lights = probe_shadow_lights(p);
         lm_mask = probe_shadow(p);
     }
     let n_view = dir_to_view(n);
@@ -2961,7 +3156,9 @@ pub const PROBE_BLEND_WGSL: &str = r#"
 struct ProbeBlend {
     entries: u32,
     weight: f32,
-    pad0: u32,
+    // Where the blend is written in the probe buffer: 0 for a flat volume, a page's first probe
+    // entry for a streamed cell's (LGT-37).
+    offset: u32,
     pad1: u32,
 };
 
@@ -2977,12 +3174,13 @@ fn probe_blend(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let w = blend.weight;
+    let o = blend.offset + i;
     if (w <= 0.0) {
-        blended[i] = key_a[i];
+        blended[o] = key_a[i];
     } else if (w >= 1.0) {
-        blended[i] = key_b[i];
+        blended[o] = key_b[i];
     } else {
-        blended[i] = key_a[i] * (1.0 - w) + key_b[i] * w;
+        blended[o] = key_a[i] * (1.0 - w) + key_b[i] * w;
     }
 }
 "#;

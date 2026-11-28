@@ -42,6 +42,8 @@ pub const RELIT_CAPTURES: &str = "r.gi.relit_captures";
 pub const TIME_KEY_BLEND: &str = "r.gi.time_key_blend";
 pub const TIME_KEY_HYSTERESIS: &str = "r.gi.time_key_hysteresis_deg";
 pub const PROBE_BLEND_STEP: &str = "r.gi.probe_blend_step";
+pub const PROBE_PAGE_SEAMS: &str = "r.gi.probe_page_seams";
+pub const STREAM_KEY_READS: &str = "r.gi.stream_key_reads";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -84,6 +86,8 @@ pub const KEYS: &[&str] = &[
     TIME_KEY_BLEND,
     TIME_KEY_HYSTERESIS,
     PROBE_BLEND_STEP,
+    PROBE_PAGE_SEAMS,
+    STREAM_KEY_READS,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -261,6 +265,11 @@ pub struct LightingSettings {
     /// How far the weight between two keys moves before the probes are blended again, 1/4096
     /// to 1/4.
     pub probe_blend_step: f32,
+    /// Streamed cells' probes blend across the border with the neighbouring cell within half a
+    /// spacing of it, so cells meet without a seam (LGT-37); off, each cell holds its edge.
+    pub probe_page_seams: bool,
+    /// Time-key payloads a streamed world may be reading at once, 1 to 64 (LGT-37).
+    pub stream_key_reads: u32,
 }
 
 impl Default for LightingSettings {
@@ -328,6 +337,8 @@ impl LightingSettings {
             time_key_blend: true,
             time_key_hysteresis_deg: 1.0,
             probe_blend_step: 1.0 / 256.0,
+            probe_page_seams: true,
+            stream_key_reads: 8,
         }
     }
 
@@ -436,6 +447,11 @@ impl LightingSettings {
                 .filter(|v| v.is_finite())
                 .map(|v| self.probe_blend_step = (v as f32).clamp(1.0 / 4096.0, 0.25))
                 .is_some(),
+            PROBE_PAGE_SEAMS => value
+                .as_bool()
+                .map(|on| self.probe_page_seams = on)
+                .is_some(),
+            STREAM_KEY_READS => set(&mut self.stream_key_reads, int(1, 64)),
             CAPTURE_RELIGHT_DEG => value
                 .as_f64()
                 .filter(|v| v.is_finite())

@@ -191,6 +191,7 @@ fn forward_probe_twin_matches_probe_volume_sample() {
             origin: vol.origin.relative_to(WorldPos::ORIGIN),
             spacing_m: vol.spacing_m,
             dims: vol.dims,
+            paged: false,
         }),
         ..ForwardViewLight::default()
     };
