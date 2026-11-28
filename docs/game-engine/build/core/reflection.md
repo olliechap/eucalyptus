@@ -1394,19 +1394,134 @@ sketch. REFL-07's Built paragraph.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-07 | todo |
+| P4 | M | REFL-07 | doing |
 
-**Scope.** An optional type-erased call on `FnInfo` (`call(&mut CallFrame) -> Result<Value,
-ReflectError>` or similar) that builds each parameter with `FromReflect`, calls the function and
-returns its `Value`, for the graph interpreter (`script.graph.interpret_in_pie`), the console
-and agent tools, which cannot use generated host shims. With it: `Result` returns (an `Err` is a
-`ReflectError`, the `Ok` type reflected), and host context parameters (a `&mut World` or
-resource the host supplies, marked on the parameter and left out of what a script passes).
-Receivers through `&mut dyn Reflect` and a downcast. Nothing is generated for a function that
-does not ask for it. Filed by REFL-07.
+**Goal.** A tool that holds only an `FnInfo` and some `Value`s can call the function: the graph
+interpreter (`script.graph.interpret_in_pie`), agent tools and a console, none of which can use
+the host shims bindgen generates. A function opts in with `#[script_api(call)]`; it then gets a
+type-erased thunk that builds each parameter with `FromReflect`, takes its host context
+parameters (a `&mut World` or a resource the host supplies, marked on the parameter and not
+passed by a script) from the frame, downcasts the receiver from a `&mut dyn Reflect`, calls the
+function and returns its result as a `Value`. A function that returns `Result<T, E>` is
+recorded as fallible with `T` as its return; through the call, an `Err` is a `ReflectError`. A
+function that does not ask for `call` has nothing generated and costs what it did.
 
-**Spec.** Scripting spec "Visual scripting" and What to build item 2 (host shims); REFL-07's
-Built paragraph (strict signatures).
+**Read first.** This spec: REFL-07 (its Built paragraph: strict signatures, no call thunk) and
+REFL-11 (`FromReflect`, `ReflectAny`, `downcast_mut`). Module spec: What to build items 2 and 18,
+the `FnInfo` sketch, Module rules 1, 2 and 4. Scripting spec: "Visual scripting" (the
+interpreter's typed arena per invocation) and What to build item 2 (bindgen's host shims, which
+this does not replace). `euc_reflect/src/function.rs`, `src/lib.rs` (`Reflect`, `FromReflect`,
+`Value`, `ReflectError`), `src/field.rs` (`FieldError`'s shape), `euc_reflect_macros/src/script_api.rs`.
+
+**Change.** `euc_reflect`: new `src/call.rs` (`CallFrame`, `ContextSlot`, `ContextInfo`,
+`CallError`, `CallFn` and the hidden helpers the thunk calls), `FnInfo` gains `context`,
+`fallible` and `call` with their builders and `FnInfo::call`, `ReflectError::Call`, the exports
+in `src/lib.rs`, and `tests/script_call.rs` and `tests/call_alloc.rs`. `euc_reflect_macros`
+(`src/script_api.rs`): the `call` argument, `#[script_api(context)]` on a parameter, `Result`
+returns, and the thunk. No other crate changes and no new dependency; no setting.
+
+**API.**
+
+```rust
+// euc_reflect
+pub type CallFn = fn(&FnInfo, &mut CallFrame<'_, '_>) -> Result<Value, ReflectError>;
+
+pub struct CallFrame<'a, 'c> { /* receiver, &'a mut [Value], &'a mut [ContextSlot<'c>] */ }
+impl<'a, 'c> CallFrame<'a, 'c> {
+    pub fn new(args: &'a mut [Value]) -> Self;                       // a script's arguments, in order
+    pub fn with_receiver(self, receiver: &'a mut dyn Reflect) -> Self;
+    pub fn with_receiver_ref(self, receiver: &'a dyn Reflect) -> Self; // enough for `&self`
+    pub fn with_context(self, slots: &'a mut [ContextSlot<'c>]) -> Self;
+    pub fn args(&self) -> &[Value];                                   // `&mut T` arguments written back
+}
+pub struct ContextSlot<'c> { /* TypeId, type name, &'c mut dyn Any or &'c dyn Any */ }
+impl<'c> ContextSlot<'c> {
+    pub fn new<T: Any>(value: &'c mut T) -> Self;
+    pub fn shared<T: Any>(value: &'c T) -> Self;
+    pub fn type_name(&self) -> &'static str;
+}
+#[non_exhaustive] pub struct ContextInfo { pub name, pub type_name, pub pass: Pass,
+    pub type_id: fn() -> TypeId }
+#[non_exhaustive] pub enum CallError {
+    NotCallable { path }, Arity { path, expected, found },
+    Argument { path, param, index, message },                // a value FromReflect refused
+    MissingReceiver { path }, UnexpectedReceiver { path }, ReceiverNotMutable { path },
+    ReceiverType { path, expected, found },                  // the downcast failed
+    MissingContext { path, param, type_name }, ContextNotMutable { path, param, type_name },
+    ContextOverlap { path, first, second },                  // two parameters, one slot
+    Failed { path, message },                                // the function's own `Err`
+}
+pub enum ReflectError { /* … */ Call(CallError) }
+
+impl FnInfo {
+    pub context: &'static [ContextInfo];   // host context parameters, in order; not in `params`
+    pub fallible: bool;                    // returns `Result<ret, E>`
+    pub call: Option<CallFn>;              // only with `#[script_api(call)]`
+    pub const fn with_context(self, context: &'static [ContextInfo]) -> Self;
+    pub const fn with_fallible(self) -> Self;
+    pub const fn with_call(self, call: CallFn) -> Self;
+    pub fn is_callable(&self) -> bool;
+    pub fn call(&self, frame: &mut CallFrame<'_, '_>) -> Result<Value, ReflectError>;
+}
+```
+
+**Steps.**
+1. `#[script_api(call)]` on a function or a block asks for the thunk; on a block it covers every
+   `pub fn` in it, and a method may ask by itself. Without it nothing new is generated: the
+   `FnInfo` has `call: None` and `FnInfo::call` is `CallError::NotCallable`.
+2. `#[script_api(context)]` on a parameter marks a host context parameter. It is `&T` or
+   `&mut T` of a `'static` type that need not be reflected (`euc_ecs::World`, a resource); it is
+   recorded in `FnInfo::context` with its name, type text, pass and `TypeId`, and left out of
+   `params`, `signature()` and the arguments a frame carries. The attribute is taken off the
+   parameter, so the function compiles as written. By value, or on a receiver, it is refused.
+   Reflection never names an ECS type: the host puts its `World` in a `ContextSlot` and the
+   thunk finds it by `TypeId`.
+3. `Result<T, E>` returns, with both arguments written, are allowed on every marked function
+   (the REFL-07 refusal goes): `ret` records `T` (none for `()`), `fallible` is set, and
+   `signature()` ends `-> Result<T>` (`-> Result<()>`). A `Result` with one argument (an alias
+   such as `io::Result<T>`) is refused with a message asking for both. A `Result` parameter
+   stays refused. With `call`, `E: Display` and an `Err` becomes `CallError::Failed` with its
+   text.
+4. The thunk checks everything before it calls: the receiver (present for a method with
+   `self`, absent otherwise, mutable for `&mut self`, and of the owner type by
+   `downcast_ref`/`downcast_mut`), the argument count against `params`, each context
+   parameter's slot (the first slot of its `TypeId`, mutable for `&mut T`, and not the slot of an
+   earlier parameter), and each argument through `FromReflect`; the first failure is returned and
+   the function does not run. A `&T` or `&str` argument is built and lent; a `&mut T` argument is
+   built, lent, and written back into the frame's `Value` after the call. A `self` receiver is
+   rebuilt from the receiver's `Value` (no `Clone` bound), and the receiver is left as it was.
+   The result is the return's `Value`, `Value::Unit` for `()`.
+5. No allocation per call beyond what the `Value`s need: the frame borrows its arguments and
+   slots, context slots are found by a linear scan over the borrowed slice and split with
+   `get_disjoint_mut`, and an error's text is built only when there is one.
+6. A panic in the function is not caught: the thunk is a plain call, as a Rust caller's is.
+
+**Tests.** `euc_reflect/tests/script_call.rs`, over generic fixture functions and types:
+`a_function_that_does_not_ask_is_not_callable`, `a_free_function_is_called_through_values`,
+`ref_and_str_arguments_are_built_and_lent`, `a_mut_argument_is_written_back`,
+`the_argument_count_is_checked_before_the_call`, `a_mismatched_argument_names_the_parameter`,
+`an_err_is_a_call_error_and_ok_is_reflected`, `a_fallible_function_records_its_ok_type`,
+`context_comes_from_the_frame_not_the_arguments`,
+`a_missing_or_shared_context_is_refused_naming_the_parameter`,
+`two_context_parameters_of_one_type_are_refused`, `receivers_are_downcast_from_dyn_reflect`,
+`a_receiver_of_another_type_is_refused`, `a_missing_or_extra_receiver_is_refused`,
+`a_by_value_receiver_is_rebuilt_and_left_unchanged`,
+`a_block_marked_call_makes_every_public_method_callable`. `tests/call_alloc.rs` (its own
+binary, with `euc_memory::CountingAllocator`): `a_call_with_number_arguments_allocates_nothing`.
+Parser unit tests for the new refusals; compile-fail doctests on `script_api`: a context
+parameter by value, a one-argument `Result`, `call` on a function whose `Err` is not `Display`;
+the nine REFL-07 doctests stay.
+
+**Settings.** None. A call is a tool path; nothing here has a value a person tunes.
+
+**Done when.** From `engine/`: `cargo test -p euc_reflect -p euc_reflect_macros`,
+`cargo run -p xtask -- check-plan`, and `cargo run -p xtask -- ci`.
+
+**Review.** Nothing generated without `call`; every refusal at compile time names the function
+and the parameter; every run-time failure is a `CallError` naming the function's path and, where
+there is one, the parameter, and leaves the function unrun. No `unsafe` (the crate forbids it).
+The registry's behaviour, `signature()` for infallible functions, and every REFL-07 test are
+unchanged. No ECS type in `euc_reflect`. No serde type in a public signature.
 
 ### REFL-18 Functions in the schema export and the agent catalogue
 
