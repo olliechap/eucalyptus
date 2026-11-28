@@ -625,6 +625,25 @@ mod tests {
         git(&["rev-parse", "HEAD"])
     }
 
+    /// The `file://` URL of the absolute folder `dir`, as `template_git` takes it: forward
+    /// slashes, `file:///C:/...` on Windows, and other bytes than a URL's plain ones
+    /// percent-encoded.
+    fn file_url(dir: &Path) -> String {
+        let path = dir.to_string_lossy().replace('\\', "/");
+        let mut url = String::from("file://");
+        if !path.starts_with('/') {
+            url.push('/');
+        }
+        for b in path.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+                url.push(char::from(b));
+            } else {
+                url.push_str(&format!("%{b:02X}"));
+            }
+        }
+        url
+    }
+
     fn copy_dir(from: &Path, to: &Path) {
         fs::create_dir_all(to).unwrap();
         for entry in fs::read_dir(from).unwrap() {
@@ -798,7 +817,7 @@ mod tests {
                 "name": name,
                 "choices": { "dimension": "2d", "camera": "top_down_2d" },
                 "repository": out.join(name).display().to_string(),
-                "template_git": format!("file://{}", starter.display()),
+                "template_git": file_url(&starter),
             });
             if let (Some(args), Value::Object(extra)) = (args.as_object_mut(), extra) {
                 args.extend(extra);

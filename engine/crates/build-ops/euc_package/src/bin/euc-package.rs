@@ -12,6 +12,9 @@
 //! euc-package package --target linux-server[-x86_64|-arm64] --game <crate> --binary <file>
 //!     --port <udp port> --out <dir> [--features <list>] [--licence-texts <dir>] [--engine <dir>]
 //!     (--symbols <store dir> [--debuginfo] | --no-symbols)
+//! euc-package package --target web --site <xtask web folder> --out <dir>
+//!     --manifest-path <game>/Cargo.toml [--product <name>] [--content-licences <file>]
+//!     [--licence-texts <dir>] [--no-wasm-opt]
 //! euc-package symbolicate --symbols <store dir> --report <report.json>
 //! euc-package verify <archive.zip> --trust <key.pub>... [--dev]
 //! euc-package keygen --out <file> [--release]
@@ -56,6 +59,8 @@ const USAGE: &str = "\
 Usage: euc-package package --game <crate> --out <dir> --key <file> [options]
        euc-package package --target linux-server --game <crate> --binary <file>
                            --port <udp port> --out <dir> [options]
+       euc-package package --target web --site <dir> --out <dir>
+                           --manifest-path <game>/Cargo.toml [options]
        euc-package verify <archive.zip> --trust <key.pub>... [--dev]
        euc-package keygen --out <file> [--release]
        euc-package notices --game <crate> --out <dir> [options]
@@ -103,6 +108,15 @@ package --target linux-server (the dedicated server's OCI image; no signing key)
   --accepted-unsigned <file.ron>   a loose build manifest, development only; recorded in the
                                    image's labels
   package.server_base_image empty means FROM scratch: the binary must be static
+
+package --target web (a static host's folder from `xtask web`'s; no signing key):
+  --site <dir>                     the folder `xtask web` wrote
+  --out <dir>                      the release folder to write; it must not exist
+  --manifest-path <file>           the game's Cargo.toml, for the notices and the settings
+  --content-licences <file>        content attribution rows (RON or JSON)
+  --licence-texts <dir>            licence text overrides, as above
+  --no-wasm-opt                    do not run binaryen's wasm-opt -Oz even when installed
+  package.web_max_wasm_mb is the largest wasm the release may have
 
 symbolicate (a crash report's frames, with function names from the symbol store):
   --symbols <dir>                  the symbol store
@@ -159,6 +173,7 @@ const SWITCHES: &[&str] = &[
     "release",
     "debuginfo",
     "no-symbols",
+    "no-wasm-opt",
 ];
 
 impl Args {
@@ -350,6 +365,9 @@ fn notices(args: &Args, game: &Game, product: &str) -> Result<Notices, String> {
 
 fn package(args: &Args) -> Result<(), String> {
     if let Some(target) = args.get("target") {
+        if target == "web" {
+            return web_release(args);
+        }
         return server_image(args, target);
     }
     args.check_known(&[
@@ -725,6 +743,101 @@ fn server_image(args: &Args, target: &str) -> Result<(), String> {
         }
     );
     Ok(())
+}
+
+/// `package --target web`: the release form of the folder `xtask web` wrote, for a static host
+/// (PKG-24). The game may live in its own repository: `--manifest-path` names it, its notices
+/// come from its browser build's dependencies, and the settings from its workspace.
+fn web_release(args: &Args) -> Result<(), String> {
+    use euc_package::web::{pack_web, WasmOpt, WebPackRequest};
+    args.check_known(&[
+        "target",
+        "site",
+        "out",
+        "manifest-path",
+        "product",
+        "content-licences",
+        "licence-texts",
+        "no-wasm-opt",
+        "engine",
+    ])?;
+    let site = PathBuf::from(args.require("site")?);
+    let out = PathBuf::from(args.require("out")?);
+    let manifest = PathBuf::from(args.require("manifest-path")?);
+    let manifest = manifest
+        .canonicalize()
+        .map_err(|err| format!("--manifest-path {}: {err}", manifest.display()))?;
+    let dir = manifest
+        .parent()
+        .filter(|_| {
+            manifest
+                .file_name()
+                .is_some_and(|name| name == "Cargo.toml")
+        })
+        .ok_or("--manifest-path names the game's Cargo.toml")?;
+    println!("notices: reading cargo metadata for {WEB_TARGET}");
+    let metadata = cargo_metadata(dir, Some(WEB_TARGET), &[]).map_err(|err| err.to_string())?;
+    let (name, workspace) = web_game(&metadata, &manifest)?;
+    let product = args.get("product").unwrap_or(&name).to_string();
+    let texts = args.path("licence-texts");
+    let crates =
+        crates_from_metadata(&metadata, &name, texts.as_deref()).map_err(|err| err.to_string())?;
+    let content = match args.path("content-licences") {
+        Some(path) => load_content_licences(&path).map_err(|err| err.to_string())?,
+        None => Vec::new(),
+    };
+    let notices = Notices::new(&product, crates, content).map_err(|err| err.to_string())?;
+    println!(
+        "notices: {} crates ({} third-party), {} content rows",
+        notices.crates.len(),
+        notices.third_party().count(),
+        notices.content.len()
+    );
+    // The project is the game's repository: the nearest folder above its workspace with `.git`.
+    let project = workspace
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(&workspace);
+    let settings = PackageSettings::load(project).map_err(|err| err.to_string())?;
+    let request = WebPackRequest {
+        site,
+        max_wasm_mb: settings.web_max_wasm_mb,
+        wasm_opt: if args.switch("no-wasm-opt") {
+            WasmOpt::Skip
+        } else {
+            WasmOpt::Auto
+        },
+        notices,
+    };
+    let release = pack_web(&request, &out).map_err(|err| err.to_string())?;
+    print!("{}", release.report());
+    Ok(())
+}
+
+/// The browser's target triple.
+const WEB_TARGET: &str = "wasm32-unknown-unknown";
+
+/// The package at `manifest` and its workspace root, from `cargo metadata`.
+fn web_game(metadata: &str, manifest: &Path) -> Result<(String, PathBuf), String> {
+    let meta: serde_json::Value =
+        serde_json::from_str(metadata).map_err(|err| format!("cargo metadata: {err}"))?;
+    let name = meta["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|package| {
+            package["manifest_path"]
+                .as_str()
+                .and_then(|path| Path::new(path).canonicalize().ok())
+                .is_some_and(|path| path == manifest)
+        })
+        .and_then(|package| package["name"].as_str())
+        .ok_or_else(|| format!("{} is not a package manifest", manifest.display()))?;
+    let workspace = meta["workspace_root"]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or("cargo metadata gave no workspace root")?;
+    Ok((name.to_string(), workspace))
 }
 
 /// `--symbols <dir>`, `--no-symbols` or neither.

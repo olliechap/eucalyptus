@@ -11,15 +11,26 @@ use euc_asset_pipeline::{ContentSource, PACKAGE_FILE};
 ///
 /// A browser build (wasm32) has no files or environment: its source is the cook's package beside
 /// the page, `content.mpak`, a URL relative to the page, which [`crate::run`] fetches whole before
-/// the game starts (IO-16). `xtask web --content` puts it there.
+/// the game starts (IO-16). `xtask web --content` puts it there. A web release names its
+/// content-hashed package in the page's `<meta name="euc-content">` instead (PKG-24).
 pub fn content_source(env: &str, dev: impl Into<PathBuf>) -> ContentSource {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (env, dev.into());
-        ContentSource::Package(PathBuf::from(PACKAGE_FILE))
+        ContentSource::Package(page_package(crate::web::page_content_url()))
     }
     #[cfg(not(target_arch = "wasm32"))]
     content_source_from(|name| std::env::var_os(name), env, dev)
+}
+
+/// The package URL a browser build fetches: the one its page names, else `content.mpak` beside
+/// the page.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn page_package(named: Option<String>) -> PathBuf {
+    named
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
+        .map_or_else(|| PathBuf::from(PACKAGE_FILE), PathBuf::from)
 }
 
 /// [`content_source`], with the environment read through `lookup`, so a test can give the
@@ -90,6 +101,17 @@ mod tests {
         std::fs::create_dir_all(root.join("bare")).unwrap();
         assert_eq!(packaged_content(&root.join("bare/game")), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_page_names_the_package_or_it_is_content_mpak() {
+        let named = "content.0123456789abcdef.mpak";
+        assert_eq!(
+            page_package(Some(format!(" {named}\n"))),
+            PathBuf::from(named)
+        );
+        assert_eq!(page_package(None), PathBuf::from(PACKAGE_FILE));
+        assert_eq!(page_package(Some("  ".into())), PathBuf::from(PACKAGE_FILE));
     }
 
     #[test]

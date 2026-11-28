@@ -324,6 +324,32 @@ fn the_watcher_waits_for_the_debounce() {
     );
 }
 
+/// A file system stamps writes with a coarse time, so a rewrite of the same size soon after a
+/// scan can keep the modified time the scan saw. The watcher still sees the new bytes.
+#[cfg(mesh)]
+#[test]
+fn the_watcher_sees_a_rewrite_that_keeps_size_and_time() {
+    let project = Project::new("racy");
+    let path = project.content().join("data/a.ron");
+    // One modified time for both writes, ahead of any scan, as a coarse clock would give.
+    let stamp = std::time::SystemTime::now() + Duration::from_secs(24 * 3600);
+    let write = |bytes: &[u8]| {
+        project.write("data/a.ron", bytes);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(stamp).unwrap();
+    };
+    write(b"(a: 1)");
+    let mut watch = crate::hot_reload::ContentWatch::new(&project.content(), Duration::ZERO);
+    let t0 = Instant::now();
+    assert!(watch.poll(t0).is_empty());
+    write(b"(a: 2)");
+    assert_eq!(
+        watch.poll(t0),
+        [("data/a.ron".to_string(), ChangeKind::Modified)]
+    );
+    assert!(watch.poll(t0).is_empty());
+}
+
 #[cfg(mesh)]
 fn license_everything(db: &mut AssetDb, content: &Path) {
     let ids: Vec<(AssetId, String)> = db

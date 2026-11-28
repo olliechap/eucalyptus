@@ -887,22 +887,22 @@ within budget, 10k-connection relay/lobby processes, multi-path
 
 ## Agent surface
 
-Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `net.transport.`. Reads need
+Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `net` (tool names use underscores, EMCP-D9). Reads need
 `world.read`. `set_conditioner` and `disconnect` need `net.simulate`, `packet_log` needs `capture`,
 and `load_test` needs `net.simulate` and `session.manage`, plus `perf.measure` for its budgets.
 Mutating commands are disabled on shipping servers; all calls are audit-logged.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
-| `net.transport.list_connections` | `{endpoint?}` | `[{id, client_id, state, srtt_ms, loss, send_bps, recv_bps, mtu}]` | None |
-| `net.transport.stats` | `{connection}` | `TransportStats` JSON | None |
-| `net.transport.channel_layout` | `{endpoint?}` | `[{id, name, kind, priority, max_bytes}]`, `schemas` (`[{name, hash}]`), `layout_hash` | None |
-| `net.transport.set_conditioner` | `{endpoint, profile_name? , custom?: NetConditioner}` | `{ok}` | Changes simulated link (dev/test builds only) |
-| `net.transport.list_profiles` | — | `[{name, summary}]` | None |
-| `net.transport.packet_log` | `{connection, seconds ≤ 2}` | `{dump_id, entries}` (headers only by default) | Stores dump in session |
-| `net.transport.disconnect` | `{connection, reason}` | `{ok}` | Disconnects client |
-| `net.transport.load_test` | `{clients, tick_hz, duration_s, profile, payload_bytes}` | `{report: {cpu_ms_p50/p99, pps, drops, budgets_ok}}` | Spawns synthetic clients in a headless session |
-| `net.transport.encode_preview` | `{type, value_json}` | `{bits, bytes_hex, quantised_value_json}` | None; shows quantisation error for a `NetCodec` type |
+| `net_list_connections` | `{endpoint?}` | `[{id, client_id, state, srtt_ms, loss, send_bps, recv_bps, mtu}]` | None |
+| `net_stats` | `{connection}` | `TransportStats` JSON | None |
+| `net_channel_layout` | `{endpoint?}` | `[{id, name, kind, priority, max_bytes}]`, `schemas` (`[{name, hash}]`), `layout_hash` | None |
+| `net_set_conditioner` | `{endpoint, profile_name? , custom?: NetConditioner}` | `{ok}` | Changes simulated link (dev/test builds only) |
+| `net_list_profiles` | — | `[{name, summary}]` | None |
+| `net_packet_log` | `{connection, seconds ≤ 2}` | `{dump_id, entries}` (headers only by default) | Stores dump in session |
+| `net_disconnect` | `{connection, reason}` | `{ok}` | Disconnects client |
+| `net_load_test` | `{clients, tick_hz, duration_s, profile, payload_bytes}` | `{report: {cpu_ms_p50/p99, pps, drops, budgets_ok}}` | Spawns synthetic clients in a headless session |
+| `net_encode_preview` | `{type, value_json}` | `{bits, bytes_hex, quantised_value_json}` | None; shows quantisation error for a `NetCodec` type |
 
 Invariants exposed via `net.transport.invariants`: the eight invariants above.
 
