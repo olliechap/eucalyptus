@@ -209,7 +209,8 @@ impl Seg {
 /// cubic is monotonic, by Newton's method from the chord's crossing, kept inside a shrinking
 /// bracket, so only `+ - * /` and `sqrt` are used. A parameter within 1e-8 is plenty: the
 /// distance at a minimum moves with the square of the parameter's error.
-fn cubic_minima_in_unit(a: f64, b: f64, c: f64, d: f64) -> impl Iterator<Item = f64> {
+#[inline(always)]
+fn cubic_minima_in_unit(a: f64, b: f64, c: f64, d: f64, roots: &mut [f64; 3]) -> usize {
     let f = move |t: f64| ((a * t + b) * t + c) * t + d;
     // Where the slope 3a t^2 + 2b t + c is zero.
     let mut cuts = [0.0, 1.0, 1.0, 1.0];
@@ -225,20 +226,21 @@ fn cubic_minima_in_unit(a: f64, b: f64, c: f64, d: f64) -> impl Iterator<Item = 
         let disc = qb * qb - 4.0 * qa * qc;
         if disc > 0.0 {
             let s = disc.sqrt();
-            let (r1, r2) = ((-qb - s) / (2.0 * qa), (-qb + s) / (2.0 * qa));
-            push(r1.min(r2));
-            push(r1.max(r2));
+            // `qa` is positive (`a` is a squared length), so the first is the smaller.
+            push((-qb - s) / (2.0 * qa));
+            push((-qb + s) / (2.0 * qa));
         }
     } else if qb.abs() > 1e-12 {
         push(-qc / qb);
     }
     cuts[n] = 1.0;
-    let stops = n + 1;
-    let mut roots = [f64::NAN; 3];
     let mut found = 0;
-    for i in 0..stops - 1 {
+    // Each stretch's end is the next one's start, measured once.
+    let mut fhi = f(cuts[0]);
+    for i in 0..n {
         let (mut lo, mut hi) = (cuts[i], cuts[i + 1]);
-        let (flo, fhi) = (f(lo), f(hi));
+        let flo = fhi;
+        fhi = f(hi);
         if flo == 0.0 {
             roots[found] = lo;
             found += 1;
@@ -278,11 +280,8 @@ fn cubic_minima_in_unit(a: f64, b: f64, c: f64, d: f64) -> impl Iterator<Item = 
         }
         roots[found] = t;
         found += 1;
-        if found == 3 {
-            break;
-        }
     }
-    roots.into_iter().take(found)
+    found
 }
 
 #[derive(Clone, Debug)]
@@ -463,6 +462,14 @@ impl LineTerms {
     }
 }
 
+/// Which point of a quadratic edge is nearest a texel.
+#[derive(Clone, Copy)]
+enum Nearest {
+    Start,
+    End,
+    Inside(f64),
+}
+
 /// What a texel's distance to a quadratic edge reads that does not depend on the texel.
 #[derive(Clone, Debug)]
 struct QuadTerms {
@@ -515,25 +522,41 @@ impl QuadTerms {
         let to_end = sub(self.p2, p);
         let start2 = dot(qa, qa);
         let end2 = dot(to_end, to_end);
-        let start = start2.sqrt();
-        let mut min = non_zero_sign(cross(self.dir0, qa)) * start;
-        let mut param = -dot(qa, self.dir0) / self.dd0;
+        // The nearest so far, unsigned, and which point it is (the start, the end or a
+        // minimum); its sign and parameter are worked out for the winner only.
+        let mut min = start2.sqrt();
+        let mut which = Nearest::Start;
         // The far end only when it may be nearer: sqrt never orders two values the other way.
         if end2 < start2 {
             let distance = end2.sqrt();
-            if distance < min.abs() {
-                min = non_zero_sign(cross(self.dir1, to_end)) * distance;
-                param = dot(sub(p, self.p1), self.dir1) / self.dd1;
+            if distance < min {
+                min = distance;
+                which = Nearest::End;
             }
         }
-        for t in cubic_minima_in_unit(self.a, self.b, c, d) {
+        let mut roots = [0.0; 3];
+        let found = cubic_minima_in_unit(self.a, self.b, c, d, &mut roots);
+        let mut qe_min = (0.0, 0.0);
+        for &t in &roots[..found] {
             let qe = add(add(qa, mul(ab, 2.0 * t)), mul(br, t * t));
             let distance = len(qe);
-            if distance <= min.abs() {
-                min = non_zero_sign(cross(add(ab, mul(br, t)), qe)) * distance;
-                param = t;
+            if distance <= min {
+                min = distance;
+                which = Nearest::Inside(t);
+                qe_min = qe;
             }
         }
+        let (d, param) = match which {
+            Nearest::Start => (
+                non_zero_sign(cross(self.dir0, qa)) * min,
+                -dot(qa, self.dir0) / self.dd0,
+            ),
+            Nearest::End => (
+                non_zero_sign(cross(self.dir1, to_end)) * min,
+                dot(sub(p, self.p1), self.dir1) / self.dd1,
+            ),
+            Nearest::Inside(t) => (non_zero_sign(cross(add(ab, mul(br, t)), qe_min)) * min, t),
+        };
         let dot_end = if (0.0..=1.0).contains(&param) {
             0.0
         } else if param < 0.5 {
@@ -541,13 +564,7 @@ impl QuadTerms {
         } else {
             dot(self.unit1, normalize(to_end)).abs()
         };
-        (
-            SignedDistance {
-                d: min,
-                dot: dot_end,
-            },
-            param,
-        )
+        (SignedDistance { d, dot: dot_end }, param)
     }
 }
 
@@ -786,14 +803,18 @@ impl Field {
     /// RGBA8 texels: each distance over `range` (the full width, in texels, the bytes cover)
     /// plus a half, so 128 is on the outline and 255 is `range / 2` inside.
     pub fn to_rgba8(&self, range: f64) -> Vec<u8> {
-        self.texels
-            .iter()
-            .flatten()
-            .map(|d| {
-                let v = (f64::from(*d) / range + 0.5).clamp(0.0, 1.0);
-                (v * 255.0 + 0.5) as u8
-            })
-            .collect()
+        let byte = |d: f32| {
+            let v = (f64::from(d) / range + 0.5).clamp(0.0, 1.0);
+            (v * 255.0 + 0.5) as u8
+        };
+        let mut out = vec![0u8; self.texels.len() * 4];
+        for (o, t) in out.chunks_exact_mut(4).zip(&self.texels) {
+            o[0] = byte(t[0]);
+            o[1] = byte(t[1]);
+            o[2] = byte(t[2]);
+            o[3] = byte(t[3]);
+        }
+        out
     }
 }
 
@@ -905,6 +926,31 @@ impl FillEdges {
         winding != 0
     }
 
+    /// [`Self::filled`] at two points, reading the edges once when they share a band.
+    fn filled_pair(&self, a: P, b: P) -> (bool, bool) {
+        let rows = self.near_row(a.1);
+        if !std::ptr::eq(rows, self.near_row(b.1)) {
+            return (self.filled(a), self.filled(b));
+        }
+        let (mut wa, mut wb) = (0, 0);
+        let crosses = |e: &FillEdge, p: P| {
+            p.1 >= e.lo
+                && p.1 < e.hi
+                && e.right > p.0
+                && (e.left > p.0 || crossing_x(&e.seg, p.1) > p.0)
+        };
+        for &k in rows {
+            let e = &self.edges[k as usize];
+            if crosses(e, a) {
+                wa += e.dir;
+            }
+            if crosses(e, b) {
+                wb += e.dir;
+            }
+        }
+        (wa != 0, wb != 0)
+    }
+
     /// The non-zero fill at each texel centre of row `y`: the crossings from the right, summed
     /// as the texels are passed.
     fn row(&self, y: f64, width: u32, crossings: &mut Vec<(f64, i32)>, out: &mut Vec<bool>) {
@@ -969,7 +1015,7 @@ fn sides(fill: &FillEdges, seg: &Seg, t: f64) -> (bool, bool) {
     let p = seg.point(t);
     let d = normalize(seg.direction(t));
     let n = (-d.1 * SIDE_STEP, d.0 * SIDE_STEP);
-    (fill.filled(add(p, n)), fill.filled(sub(p, n)))
+    fill.filled_pair(add(p, n), sub(p, n))
 }
 
 fn reversed(seg: Seg) -> Seg {
@@ -1132,12 +1178,22 @@ const CULL_MARGIN: f64 = 1.0 + 1e-9;
 /// Slack, in texels, on the distance from a texel to its cell's centre, for the same reason.
 const CULL_SLACK: f64 = 1e-6;
 
+/// An edge as a cell of texels looks at it: its box's distance from the cell's centre, its
+/// index, colour and box, side by side so the texels' loop reads one array.
+#[derive(Clone, Copy)]
+struct Candidate {
+    centre: f64,
+    k: u32,
+    color: u8,
+    bounds: [f64; 4],
+}
+
 /// One texel's four distances: each channel's nearest edge of its colour, as a pseudo-distance,
 /// and the nearest edge of all, as a true distance, over the `candidates` (in index order).
 #[allow(clippy::needless_range_loop)] // Channels index several arrays together.
 fn texel_distances(
     edges: &[Edge],
-    candidates: &[(f64, u32)],
+    candidates: &[Candidate],
     off: f64,
     p: P,
     limit: f64,
@@ -1150,23 +1206,27 @@ fn texel_distances(
     // The farthest any channel still looks: once the candidates' boxes are farther, no later
     // one (they are in order of that distance) can win anything.
     let mut farthest = limit;
-    for &(centre, k) in candidates {
-        if centre - off > farthest {
+    for cand in candidates {
+        if cand.centre - off > farthest {
             break;
         }
-        let k = k as usize;
-        let edge = &edges[k];
+        let color = cand.color;
         let mut reach = best[3].d.abs();
         for c in 0..3 {
-            if edge.color & (1 << c) != 0 {
+            if color & (1 << c) != 0 {
                 reach = fmax(reach, best[c].d.abs());
             }
         }
-        let b = &edge.bounds;
+        let b = &cand.bounds;
         let dx = fmax(fmax(b[0] - p.0, p.0 - b[2]), 0.0);
         let dy = fmax(fmax(b[1] - p.1, p.1 - b[3]), 0.0);
         let within = reach * reach * CULL_MARGIN;
-        if dx * dx + dy * dy > within || edge.chord.distance2(p) > within + CHORD_SLACK {
+        if dx * dx + dy * dy > within {
+            continue;
+        }
+        let k = cand.k as usize;
+        let edge = &edges[k];
+        if edge.chord.distance2(p) > within + CHORD_SLACK {
             continue;
         }
         let (d, param) = edge.signed_distance(p);
@@ -1178,15 +1238,23 @@ fn texel_distances(
         let better = |best: SignedDistance, (b, _): (usize, f64)| {
             b == usize::MAX || d.less(best) || (!best.less(d) && k < b)
         };
-        for c in 0..3 {
-            if edge.color & (1 << c) != 0 && better(best[c], near[c]) {
-                best[c] = d;
-                near[c] = (k, param);
-            }
-        }
         if better(best[3], near[3]) {
+            // Nearer than the nearest of all, so than each channel's nearest.
             best[3] = d;
             near[3] = (k, param);
+            for c in 0..3 {
+                if edge.color & (1 << c) != 0 {
+                    best[c] = d;
+                    near[c] = (k, param);
+                }
+            }
+        } else {
+            for c in 0..3 {
+                if edge.color & (1 << c) != 0 && better(best[c], near[c]) {
+                    best[c] = d;
+                    near[c] = (k, param);
+                }
+            }
         }
         farthest = fmax(
             fmax(best[0].d.abs(), best[1].d.abs()),
@@ -1196,6 +1264,11 @@ fn texel_distances(
     let mut out = [0.0; 4];
     for c in 0..4 {
         let (k, param) = near[c];
+        // A channel won by the same edge as the one before reads the same.
+        if c > 0 && c < 3 && k != usize::MAX && near[c - 1].0 == k {
+            out[c] = out[c - 1];
+            continue;
+        }
         out[c] = if k == usize::MAX {
             // Nothing of this colour within the limit.
             side
@@ -1254,6 +1327,7 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
     // the distances (ties go to the lower index), never on the order edges are looked at.
     let cols = width.div_ceil(CELL);
     let mut near_cell: Vec<(f64, u32)> = Vec::with_capacity(edges.len());
+    let mut cands: Vec<Candidate> = Vec::with_capacity(edges.len());
     for cj in 0..height.div_ceil(CELL) {
         for ci in 0..cols {
             let (x0, y0) = (f64::from(ci * CELL) + 0.5, f64::from(cj * CELL) + 0.5);
@@ -1273,6 +1347,16 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
                 }
             }
             near_cell.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            cands.clear();
+            cands.extend(near_cell.iter().map(|&(centre, k)| {
+                let e = &edges[k as usize];
+                Candidate {
+                    centre,
+                    k,
+                    color: e.color,
+                    bounds: e.bounds,
+                }
+            }));
             for j in cj * CELL..((cj + 1) * CELL).min(height) {
                 for i in ci * CELL..((ci + 1) * CELL).min(width) {
                     let p = (f64::from(i) + 0.5, f64::from(j) + 0.5);
@@ -1285,7 +1369,7 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
                     // the texel's distance from the centre.
                     let off = len(sub(p, centre)) + CULL_SLACK;
                     texels[(j * width + i) as usize] =
-                        texel_distances(&edges, &near_cell, off, p, limit, orient, side);
+                        texel_distances(&edges, &cands, off, p, limit, orient, side);
                 }
             }
         }
