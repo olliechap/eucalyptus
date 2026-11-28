@@ -363,7 +363,7 @@ the first frame with a timing and holds it there; a generous one climbs 40, 46, 
 60, 62 and reaches 64 by the 22nd frame. In the simulation a 40% spike is over budget for three
 frames with timings three frames late, and the scale holds still under ±3% noise.
 
-Provisional on: DIAG-05 (review; its GPU timestamps under the frame stamps).
+Provisional on: DIAG-05 (done; its GPU timestamps under the frame stamps).
 
 Still open:
 - Person check: the spec's spike target ("≤ 2 consecutive" frames over budget) cannot be met
@@ -1591,7 +1591,7 @@ Choices made, beyond the decisions above:
   to do it.
 - `ResourcePool::created` now also counts history textures.
 
-Provisional on: POST-05 (review), DIAG-05 (review; the frame timings the post tests drive DRS
+Provisional on: POST-05 (review), DIAG-05 (done; the frame timings the post tests drive DRS
 with).
 
 Still open:

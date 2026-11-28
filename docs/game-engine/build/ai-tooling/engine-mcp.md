@@ -828,7 +828,7 @@ catalogue's load problems to stderr once, when the registry is built.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | MCP-10, TRAN-19 | review |
+| P3b | L | MCP-10, TRAN-19 | done |
 
 **Goal.** The second form of a networked session, filed by the MCP-10 plan review (C2,
 2026-11-13): a server and N clients as separate `eucalyptus-session` children over UDP on
@@ -1065,6 +1065,12 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   test that a crash is still reported after it is installed; Windows gets a clear "not
   supported" error; SIGTERM and SIGINT to `net-soak` each leave no child and
   give the stated exit code.
+
+Still open:
+- Carried: C8's four `verify.soak_udp.*` host-rule values stay provisional until VER-18 sets them on the gate host (filed 709dfc00); VER-18 closes before P3b is called complete.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 13 and Q5, with the security, architect and qa-lead sign-offs cited from `reviews/mcp23-pr440-review.md`:122 and :240 to :254, `reviews/mcp23-pr446-review.md`:48 and :552, and `reviews/mcp23-pr465-review.md`:187, :188 and :403; carry: C8's four host-rule values to VER-18 (P2); record `reviews/done-sweep/MCP-23.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
+
 
 ### MCP-24 Networked session snapshots
 

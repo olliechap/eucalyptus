@@ -63,8 +63,8 @@
   written by the bake, each active cell's probes a page of one paged probe buffer found by
   position and blended across borders, its atlas and receivers placed, only the sun's pair of
   keys read (LGT-37, review).
-- Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, review) and surface cards
-  (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, review) as cook steps.
+- Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, done) and surface cards
+  (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, done) as cook steps.
 - Both cooked beside every static mesh of a cook through the asset pipeline's new
   `MeshProcessor` hook (`MeshGiProcessor`, `r.gi.mesh_*`, importer setting `gi_mesh`), with a
   size budget row over an engine-made corpus (4.9% against the 2% target; LGT-30, review).
@@ -374,7 +374,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-07 | review |
+| P4 | L | LGT-07 | done |
 
 **Goal.** The software-traced GI of LGT-09 needs two things cooked per mesh: a signed distance
 field to trace against, and surface cards to cache lighting on. This WP builds the first and
@@ -477,7 +477,7 @@ pub struct MeshSdfCook { pub sdf: MeshSdf, pub bytes: Vec<u8>, pub key: CacheKey
    mesh with no triangles or no area is refused with a reason. `MeshSdfBaker` runs it on a cook's
    `StepRunner`.
 
-**Tests.** `tests/mesh_sdf.rs`: `a_sphere_field_matches_the_analytic_distance` (an icosphere,
+**Tests.** `tests/mesh_sdf.rs`: `a_sphere_field_matches_the_mesh_distance` (an icosphere,
 every sample in the band within the quantisation step plus the facet error, signs right
 everywhere), `a_box_field_matches_the_analytic_distance` (interior, faces, edges and corners;
 `sample` between lattice points within half a voxel), `an_open_mesh_still_gets_a_sign` (a box
@@ -567,10 +567,12 @@ Still open:
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- Run `the_field_bytes_are_pinned` on another platform (Windows or macOS, another CPU) to confirm
+- (Delegated, Decision Maker, 2026-11-28: carried to VER-23, reviews/done-sweep/batch30-ruling.md P1.) Run `the_field_bytes_are_pinned` on another platform (Windows or macOS, another CPU) to confirm
   the field's bytes are the same there.
 - The size budget: whether the spec's 2% stands as an average over content or should be restated
   per surface area (an Open-section question for a person, not decided here).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 14; the Tests line's sphere test name corrected; carry: `the_field_bytes_are_pinned` on ARM and Windows to VER-23 (P1); record `reviews/done-sweep/LGT-08.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### LGT-09 SDF real-time GI
 
@@ -2907,7 +2909,7 @@ points); [geometry.md](../../modules/rendering/geometry.md) (Imposters).
 - Without impostors, with impostors and no instance that switches, and with `geo.imposters` off,
   both cascades and the spot map are the same bit for bit.
 
-Provisional on: GEOM-26 (review), and through it GEOM-22 to GEOM-25 (review). LGT-14 is done.
+Provisional on: GEOM-26 (review), and through it GEOM-22 to GEOM-25 (done). LGT-14 is done.
 Choices made here, for a person to confirm:
 - **The same rule on the CPU, not lighting's maps on the GPU cull** (the reasons under "The
   choice" above). The GPU path for lighting's shadows comes with virtual shadow maps (LGT-06),
@@ -4494,7 +4496,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-08 | review |
+| P4 | M | LGT-08 | done |
 
 **Goal.** The surface cache of LGT-09 and later (module spec, "Global illumination" item 3)
 stores material attributes and radiance on cards: axis-aligned boxes around a mesh, each
@@ -4640,7 +4642,7 @@ step (`SurfaceCardSettings` as `MCDS` v1, `place_surface_cards`, `SurfaceCardSte
 `trace::triangle_list`, shared by both steps; its refusals and the field's bytes are unchanged
 (the field's pin holds). **No shader, PSO, material hash, binding or storage buffer changes**
 (the visbuffer cull keeps its 17); no new crate, dependency or layer edge. Provisional on:
-LGT-08 (review). Choices made here (the owner delegated design decisions; no Open section is
+LGT-08 (done). Choices made here (the owner delegated design decisions; no Open section is
 marked Decided):
 - **One card a signed axis, from the nearest axis of each triangle's normal.** The spec's "up to
   6 axis-aligned cards", in the simplest placement that is exact for convex meshes (every point
@@ -4687,15 +4689,17 @@ Still open:
 - Coverage of real content: how many meshes the one-card-an-axis placement flags. If too many,
   a placement with more cards a mesh (a new step version and `MCRD` version).
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
-- Person check: run `the_card_bytes_are_pinned` on another platform (Windows or macOS, another
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch30-ruling.md P1. Run `the_card_bytes_are_pinned` on another platform (Windows or macOS, another
   CPU) to confirm the cards' bytes are the same there.
-- Person check: the spec's Risks entry says the validator rejects meshes under 80%; this WP flags
+- Person check (delegated, Decision Maker, 2026-11-28): the WP's reading stands, reviews/done-sweep/batch30-ruling.md P7: it flags coverage under 80% for distance-field hit lighting and still cooks the mesh, the Risks entry's own fallback; the Risks text itself is left for a person. The spec's Risks entry says the validator rejects meshes under 80%; this WP flags
   them for the SDF fallback instead and cooks them (see above). Whether that reading stands is a
   person's call.
-- Person check: carried from LGT-08, run its `the_field_bytes_are_pinned` on another platform.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch30-ruling.md P1. Carried from LGT-08, run its `the_field_bytes_are_pinned` on another platform.
 
 **Spec.** Task slicing step 8; "Global illumination" item 3; "Data formats and schemas"; Risks
 (card coverage on odd topology). LGT-08's Built paragraph.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 20; the flag-not-refuse reading stands (P7); carry: the card and field bytes on another platform to VER-23 (P1); record `reviews/done-sweep/LGT-29.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### LGT-30 Mesh SDFs and cards in the mesh cook
 
@@ -4895,7 +4899,7 @@ pins hold), and a cooker with no processor keys and cooks exactly as before (the
 pinned source keys hold). **No shader, PSO, material hash, binding or storage buffer change.**
 No new crate or third-party dependency; `euc_lighting_bake` now names `euc_asset_db` and
 `euc_reflect` (both L0/L1, already in its tree) and, for its bench, `euc_verify_harness` as a
-dev-dependency; no layer edge. Provisional on: LGT-08 and LGT-29 (review). Choices made here (the
+dev-dependency; no layer edge. Provisional on: LGT-08 and LGT-29 (done). Choices made here (the
 owner delegated design decisions; no Open section is marked Decided):
 - **A mesh processor hook, not a source generator.** See "Why a new hook" above: fields and cards
   are derived data, so they are sub-assets beside the mesh in the same package, never files in

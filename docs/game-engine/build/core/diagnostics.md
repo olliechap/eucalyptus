@@ -17,7 +17,7 @@
   interned `MetricKey`s; transport registers 15. `src/metrics.rs`: `Metrics`, with keyed samples on
   per-thread shards merged by `Metrics::merge` (DIAG-04).
 - `src/kernel.rs`: `TracyProfiler::record_gpu_spans` puts `GpuSpan`s on the CPU timeline as Tracy GPU
-  zones and `trace.json` spans with frame numbers; the RHI calls in (DIAG-05, review).
+  zones and `trace.json` spans with frame numbers; the RHI calls in (DIAG-05, done).
 - `src/capture.rs`: `ProfilerHooks` **struct** wrapping Tracy spans and a `trace.json` writer.
 - `src/session.rs`: capture sessions, their folders, listing and retention (DIAG-07, review).
 - **Missing:** the kernel's `ProfilerHooks` trait (KERN-02) and its implementation here, the
@@ -125,7 +125,7 @@ and `Metrics::record(key, value)` on a thread-local shard.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | DIAG-01, RHI-02 | review |
+| M1 | M | DIAG-01, RHI-02 | done |
 
 **Goal.** GPU timings from the RHI's timed passes appear in `trace.json` and Tracy on the same
 timeline as CPU zones.
@@ -150,6 +150,12 @@ own "(DIAG-05, review)" fragment and lists the sketch's `GpuSpan::record` and th
 `euc.gpu.<pass>` histogram under Still to do.
 
 **Review.** Diagnostics does not depend on `euc_rhi`; the RHI calls in.
+
+Still open:
+- Person check: a Tracy GUI capture of the GPU zones; carried to VER-23 (Decision Maker, 2026-11-28, reviews/done-sweep/batch30-ruling.md P1 and Q6).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 10, with the architect's `euc_rhi` sign-off cited from `reviews/done-sweep/batch11-ruling-a.md`:262 and the hold fix approved in `reviews/b11-fixes-pr539-review.md`:10; carry: the Tracy GUI check to VER-23 (P1); record `reviews/done-sweep/DIAG-05.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
+
 
 ### DIAG-06 Overlay pages
 

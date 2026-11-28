@@ -3038,7 +3038,7 @@ Person check (delegated, Decision Maker, 2026-11-28): G6 confirmed, reviews/done
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-03, MCP-23 | review |
+| P3b | M | NETC-03, MCP-23 | done |
 
 MCP-23 (its PR 2b, #465) is a dependency for the soak's `prediction` row only; the netcode
 change stands on NETC-03 alone.
@@ -3126,6 +3126,12 @@ unchanged.
 that reads quiet, in NETC-25 PR 2's fix run 1, is NETC-45 (P3b); the missing claim after a snap
 beside it is NETC-44 (P3b). Both are split out of this entry by the gate ruling on #509 (`reviews/netc25-pr509-review.md`, "Gate ruling (2026-11-20)",
 G4).
+
+Still open:
+- Carried: the `prediction` row's independent cross-check against replication's routed count goes to VER-19 (filed 709dfc00).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 17 and Q5, with its security review `reviews/netc28-pr465-review.md`; carry: the cross-check against replication's routed count to VER-19 (P2); record `reviews/done-sweep/NETC-28.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
+
 
 ### NETC-29 The history window against the lead bound
 

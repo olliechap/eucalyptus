@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review); virtual store (POP-03, review); tiers (POP-04, review); agent surface (POP-05, review) |
+| Level now | profiles, districts and density (POP-01, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, review) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -16,7 +16,7 @@ Cooked district and capacity payloads stream with world
 partition's cells (POP-10, review): `"district"` and `"spawn_capacity"` payload kinds fill the
 `DistrictMap` and `CapacityMap`. The virtual store and its coarse simulation are POP-03
 (review): records for every member without an entity, stepped at 1 Hz near a source and
-0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (review): virtual agents come
+0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual agents come
 alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s
 dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. The `pop_*` agent surface is POP-05 (review): a generated city in a
 headless session, density per tile and heatmaps. The other
@@ -301,7 +301,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-01, NAV-06 | review |
+| P4 | M | POP-01, NAV-06 | done |
 
 **Goal.** Off-screen population exists as data. A `VirtualAgentStore` holds every member of the
 city that has no entity: its stable `AgentId`, kind, archetype, seed, tier, flags, position,
@@ -543,9 +543,9 @@ Provisional on: POP-01 (review) and NAV-06 (review; `LaneRouter` reads `LaneGrap
   `euc_nav_build` as a dev-dependency only.
 
 Still open:
-- Person check: the architect's approval for the `engine/layers.ron` peer edge
+- Person check (delegated, Decision Maker, 2026-11-28): met, the architect sign-off below, reviews/done-sweep/batch30-ruling.md Q7. The architect's approval for the `engine/layers.ron` peer edge
   `("euc_population", "euc_nav")`, a protected area.
-- Person check: the choices above, chiefly routes cached by tile pair with agents snapping to
+- Person check (delegated, Decision Maker, 2026-11-28): decided as built, reviews/done-sweep/batch30-ruling.md P4. The choices above, chiefly routes cached by tile pair with agents snapping to
   their ends, far agents moving on a straight line between checks, and the direct-trip speeds.
 - Not built: per-lane congestion aggregates from virtual traffic (POP-02), schedules, places and
   home/work (POP-08), notable-agent memory (POP-08), the 64-byte SoA record (POP-09; a record is
@@ -557,11 +557,15 @@ Still open:
 
 **Spec.** Task slicing step 3.
 
+Architect sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/layers.ron` `("euc_population", "euc_nav")` (dc8d1c43), approved, reviews/done-sweep/retro-b30-prs.md POP-03.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 5; the choices decided as built (P4); record `reviews/done-sweep/POP-03.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
+
 ### POP-04 Spawning, tiers and hysteresis
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-03 | review |
+| P4 | M | POP-03 | done |
 
 **Goal.** A virtual agent that comes within `pop.tier_distances_m.minimal` of a source becomes
 an entity, and a live agent that goes beyond it becomes a record again, keeping its `AgentId`,
@@ -731,7 +735,7 @@ view. A member keeps its `AgentId` and seed across every change. Virtual agents 
 
 
 **Built (review).** As above, with every listed test, on branch `claude/p4-pop-tiers`.
-Provisional on: POP-03 (review), carrying its person checks (the `euc_nav` peer edge; route
+Provisional on: POP-03 (done), carrying its person checks (the `euc_nav` peer edge; route
 caching). Choices made here, for a person to confirm:
 - **Split.** POP-04 moves existing agents between tiers; making new agents to meet the density
   field's targets (spawn points, deficits per tile, `pop.density_scale`, the vehicle look-ahead)
@@ -768,7 +772,7 @@ caching). Choices made here, for a person to confirm:
 - **Live settings:** the nine keys of step 5.
 
 Still open:
-- Person check: the choices above, chiefly cones instead of frusta, "never promoted in view",
+- Person check (delegated, Decision Maker, 2026-11-28): decided as built, reviews/done-sweep/batch30-ruling.md P4. The choices above, chiefly cones instead of frusta, "never promoted in view",
   `MemberPose` as population's position component, and the plugin running without lane routes.
 - Not built: density-driven spawning and despawning (POP-11), occlusion, the vehicle look-ahead
   (`pop.min_spawn_dist_m.vehicle`), `SpawnBudget` presets (`pop.budget_preset`), staggering the
@@ -778,6 +782,8 @@ Still open:
   cargo-deny and Miri are not installed there; the gate ran with `--allow-missing deny`.
 
 **Spec.** Task slicing step 4.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 6; the choices decided as built (P4); filing: POP-12, view cones through `det::cos` (F2); record `reviews/done-sweep/POP-04.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### POP-05 Agent surface and heatmaps
 
@@ -875,7 +881,7 @@ is not that overlay.
 **Review.** The tools change only the session's world. No tool steps the session: stepping is
 `session_step` (`session.manage`). The generated city and its profiles are engine test data.
 
-**Built (review).** As above. Provisional on: POP-04 (review), POP-01, POP-03 and POP-10
+**Built (review).** As above. Provisional on: POP-04 (done), POP-01, POP-03 and POP-10
 (review). Choices made here:
 - **The surface is in `euc_population`, behind `tools`,** like `env_*` in `euc_weather`: the
   module owns its tools, and a game or dedicated server build does not link them.
@@ -1160,6 +1166,20 @@ sources by their look-ahead), and retire surpluses out of view; `pop.density_sca
 `pop.density_error` metric. Gate: density error within the P5 row on a scripted drive.
 
 **Spec.** What to build items 4 and 5; "Density and spawning".
+
+### POP-12 View cones through `det::cos`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | POP-04 | todo |
+
+**Goal.** Filed by the POP-04 done ruling (`reviews/done-sweep/batch30-ruling.md` F2; `reviews/done-sweep/retro-b30-prs.md` POP-04
+S1). `ViewCone::sees` uses the platform `cos` in a shipping shared crate. Use
+`euc_math::det::cos`, or store the cosine once through it.
+
+**Tests.** A strict-mode test pins a cone-edge decision.
+
+**Spec.** [population.md](../../modules/game-ai/population.md), POP-04.
 
 ## Module rules for implementers
 
