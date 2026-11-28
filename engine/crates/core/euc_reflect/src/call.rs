@@ -187,11 +187,7 @@ impl<'a, 'c> CallFrame<'a, 'c> {
             }));
         }
         if info.context.len() != N {
-            return Err(fail(CallError::Arity {
-                path: info.path(),
-                expected: info.context.len(),
-                found: N,
-            }));
+            return Err(internal(info, "context parameter count"));
         }
         let mut indices = [0usize; N];
         for (k, need) in info.context.iter().enumerate() {
