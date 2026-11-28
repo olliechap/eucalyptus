@@ -122,7 +122,8 @@ pub const DEFAULT_GROUND_COVER_SHADOW_DISTANCE_M: f32 = 30.0;
 pub const GROUND_COVER_DISTANCE: &str = "foliage.groundcover_distance_m";
 /// `foliage.groundcover_density_scale` (live): multiplies every ground-cover rule's density.
 pub const GROUND_COVER_DENSITY: &str = "foliage.groundcover_density_scale";
-/// `gameplay.competitive` (live): competitive modes clamp ground cover (TERR-19).
+/// `gameplay.competitive` (live; the gameplay framework's setting, read here, SET-13):
+/// competitive modes clamp ground cover (TERR-19).
 pub const COMPETITIVE: &str = "gameplay.competitive";
 /// The least ground-cover distance while `gameplay.competitive` is on, in metres: the
 /// settings' rule `AtLeast("foliage.groundcover_distance_m", 80)`.

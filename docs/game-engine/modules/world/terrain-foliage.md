@@ -37,6 +37,8 @@ priority), `find_junctions` (crossings and road ends, clustered, with arms and a
 `extrude_roads` (profile extrusion and junction pads, chunked per cell) and `cook_road_data`
 with the `MTRD` payload (lane runs with their centre lines, and junctions, per cell) that
 navigation reads as data. Its decoder refuses every non-finite float (TERR-17, review).
+Junctions whose discs overlap at one height are merged into one, in the smallest disc that
+holds them, with mouths where each road leaves it (TERR-32, review).
 
 Drawing (TERR-04, done), in `euc_terrain_render`: `TerrainFeature`, a render feature that
 mirrors resident tiles into a GPU tile pool (texture arrays of heights, normals and quad flags)
@@ -162,6 +164,13 @@ Each cell's `meta.ron` keeps its procgen source, and a save stamps it with the B
 history's `MTED` edit log. The meta also holds each other file's BLAKE3 and is written last, so a
 save that stopped part way is refused as a torn cell (`TerrainCookError::TornSource`, naming the
 cell and files) instead of opening as a mix of two saves (TERR-31, review).
+
+Saves under a game's content folder (TERR-28, review): `TerrainDocument::save_in_content` and
+`write_source_dir_in_content` take the content root and check the source folder with
+`euc_asset_db::content_write_target` before anything is written, so a folder whose parent links
+out of the content folder, that is itself a link, or that leads out through `..` is refused with
+nothing written. `save` and `write_source_dir` still trust the folder they are given as a root;
+a production save under a game's content (the studio, an MCP tool) uses the content form.
 
 Writes from generators (PROC-21, procedural generation's build spec, review): the
 `TerrainSourceWriter` the procedural-generation row of Integration points asks for, in

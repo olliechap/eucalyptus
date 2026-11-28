@@ -24,6 +24,7 @@ mod clock;
 mod front;
 mod grid;
 mod plugin;
+mod script_api;
 mod state;
 mod wetness;
 
@@ -54,6 +55,7 @@ pub use grid::{
 pub use plugin::{
     install_weather, tick_weather, WeatherPlugin, WEATHER_PLUGIN, WEATHER_TICK_ORDER,
 };
+pub use script_api::{register_script_api, time, wind};
 pub use wetness::{
     SurfaceSample, SurfaceWetness, WetnessDrivers, WetnessModel, WETNESS_CATCH_UP_LIMIT_S,
     WETNESS_STEP_MAX_S, WETNESS_STEP_MIN_S,
@@ -92,6 +94,9 @@ pub enum EnvError {
     /// A resolved setting has the wrong type or is out of range.
     #[error("setting {key} has a bad value: {value}")]
     BadSetting { key: &'static str, value: String },
+    /// A script API function needs a resource the world does not hold.
+    #[error("the world has no {0} resource")]
+    MissingResource(&'static str),
 }
 
 /// Tunable wind for one world. Stored as RON.

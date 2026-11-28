@@ -814,16 +814,31 @@ fn cargo_output(args: &[&str]) -> Option<String> {
 /// new-game questions file. With a module name, prints only that module's problems.
 fn check_settings(module: Option<String>) {
     let project = workspace_root().join("..");
-    let problems = match euc_knowledge::settings::check_project(&project) {
-        Ok(problems) => problems,
+    let report = match euc_knowledge::settings::check(&project) {
+        Ok(report) => report,
         Err(err) => {
             eprintln!("could not read the settings: {err}");
             std::process::exit(1);
         }
     };
-    let problems: Vec<_> = problems
+    let in_scope = |name: &String| module.as_ref().is_none_or(|wanted| name == wanted);
+    // SET-13: a live setting read only by other modules' crates is fine; name who reads it.
+    for read in report
+        .reads
+        .iter()
+        .filter(|read| read.outside && in_scope(&read.module))
+    {
+        println!(
+            "{}: {}: read outside its module by {}",
+            read.module,
+            read.key,
+            read.readers.join(", ")
+        );
+    }
+    let problems: Vec<_> = report
+        .problems
         .into_iter()
-        .filter(|problem| module.as_ref().is_none_or(|name| &problem.module == name))
+        .filter(|problem| in_scope(&problem.module))
         .collect();
     for problem in &problems {
         eprintln!("{problem}");

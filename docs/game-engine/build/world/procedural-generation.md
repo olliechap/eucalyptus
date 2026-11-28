@@ -3028,11 +3028,13 @@ of the highway move with it. Choices made here, for a person to confirm:
   (125, 118), (−336, −121) and (−49, 49), which the old point reads missed. With the stricter
   blocker those moves are refused and A* finds another cheapest path, so two of the three
   highways take a different line, one from its first control point (ends unchanged, the same
-  three splines and two junctions). Moved: `highways.procset.ron`, and from it the
+  three splines; two junctions before TERR-32, one after it merged them). Moved: `highways.procset.ron`, and from it the
   highway mask the scatter excludes, so `trees.procset.ron` (2242 to 2220 elements),
   `boulders.procset.ron`, `bake.manifest.ron` (also the node version), the terrain record,
   tiles, far tiles, road data and foliage (8653 to 8659 instances); `height.procfield`, the five
-  biome fields and `towns.procset.ron` did not move.
+  biome fields and `towns.procset.ron` did not move. Re-blessed again on top of TERR-32
+  (#827), which had re-blessed the road line for its merged junction: the same lines moved,
+  the road data still has one junction.
 
 Still open:
 - "Cannot be joined" is still a `NodeFailed` reason naming both anchors' positions; a typed

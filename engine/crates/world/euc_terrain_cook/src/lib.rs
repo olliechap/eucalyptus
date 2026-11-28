@@ -103,8 +103,8 @@ pub use road_mesh::{cook_road_data, extrude_roads, RoadMeshChunk, RoadMeshParams
 pub use roads::{ground_cover_splines, RoadCurve, Station, STATION_SPACING_M};
 pub use source_files::{
     decode_source_tile, encode_source_tile, read_source_dir, source_cell_dir, write_source_dir,
-    SaveReport, SourceMeta, SourceTileFiles, HEIGHT_FILE, HOLES_FILE, MAX_SOURCE_FILE_LAYERS,
-    META_FILE, SOURCE_FILE_VERSION, SOURCE_ZSTD_LEVEL, WEIGHTS_FILE,
+    write_source_dir_in_content, SaveReport, SourceMeta, SourceTileFiles, HEIGHT_FILE, HOLES_FILE,
+    MAX_SOURCE_FILE_LAYERS, META_FILE, SOURCE_FILE_VERSION, SOURCE_ZSTD_LEVEL, WEIGHTS_FILE,
 };
 pub use source_writer::{
     KeptBecause, KeptPart, SourcePart, SourceSamples, SourceWrite, SourceWriteRecord,

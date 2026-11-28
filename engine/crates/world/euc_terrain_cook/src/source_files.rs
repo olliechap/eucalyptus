@@ -664,8 +664,8 @@ pub(crate) fn read_source_cell(
 /// part way leaves a cell the reader refuses as torn (TERR-31), never one that opens mixed.
 ///
 /// `dir` itself is trusted as a root: each cell's files are checked against it, but `dir` is
-/// not checked against a content folder. A caller saving under a game's content checks `dir`
-/// first (TERR-28).
+/// not checked against a content folder. A caller saving under a game's content calls
+/// [`write_source_dir_in_content`] instead (TERR-28).
 pub fn write_source_dir(
     dir: &Path,
     sources: &SourceSet,
@@ -709,6 +709,27 @@ pub fn write_source_dir(
         }
     }
     Ok(report)
+}
+
+/// [`write_source_dir`] for a `dir` under the game's content folder `content_root`: `dir` is
+/// checked with [`euc_asset_db::content_write_target`] before anything is written, so a `dir`
+/// whose parent links out of the content folder, that is itself a link, or that leads out
+/// through `..` is refused with nothing written (TERR-28). `dir` is as callers join it, under
+/// `content_root`. Every production save under a game's content goes through here.
+pub fn write_source_dir_in_content(
+    content_root: &Path,
+    dir: &Path,
+    sources: &SourceSet,
+    meta: &BTreeMap<CellId, SourceMeta>,
+) -> Result<SaveReport, TerrainCookError> {
+    check_content_dir(content_root, dir)?;
+    write_source_dir(dir, sources, meta)
+}
+
+/// Refuses a source folder `dir` that does not stay inside the content folder `content_root`.
+pub(crate) fn check_content_dir(content_root: &Path, dir: &Path) -> Result<(), TerrainCookError> {
+    euc_asset_db::content_write_target(content_root, dir)
+        .map_err(|err| bad_path(dir, err.to_string()))
 }
 
 /// Writes `bytes` to `path` through a temporary file and a rename, unless `path` holds them.

@@ -838,7 +838,9 @@ fn thunk_tokens(
         }
     };
     quote!({
-        #[allow(unused_variables, clippy::all)]
+        // `deprecated`: the thunk names the function, and a deprecated one is still callable
+        // through its `FnInfo` without warning in the crate that marks it (SCRIPT-22).
+        #[allow(unused_variables, deprecated, clippy::all)]
         fn __euc_call(
             __euc_info: &::euc_reflect::FnInfo,
             __euc_frame: &mut ::euc_reflect::CallFrame<'_, '_>,

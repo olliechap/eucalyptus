@@ -414,7 +414,7 @@ pub enum EcsError {
 /// which a library's unload does not touch. Names are registered once per type or system, so
 /// the copies are bounded by the distinct names the process has seen (and, in development,
 /// once more per library load, since a library carries its own copy of this function's set).
-fn intern(name: &'static str) -> &'static str {
+pub(crate) fn intern(name: &'static str) -> &'static str {
     static NAMES: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
     let mut names = NAMES
@@ -426,6 +426,36 @@ fn intern(name: &'static str) -> &'static str {
     let copy: &'static str = Box::leak(Box::from(name));
     names.insert(copy);
     copy
+}
+
+/// [`intern`] for a system's access list: a copy of `names` whose every name is interned, so
+/// it stays readable after the code that registered it is unloaded (SCRIPT-17). One copy per
+/// distinct list, as [`intern`] keeps one per distinct name.
+fn intern_list(names: &'static [&'static str]) -> &'static [&'static str] {
+    static LISTS: std::sync::Mutex<std::collections::BTreeSet<&'static [&'static str]>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if names.is_empty() {
+        return &[];
+    }
+    let mut lists = LISTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(found) = lists.get(names) {
+        return found;
+    }
+    let copy: &'static [&'static str] =
+        Box::leak(names.iter().map(|name| intern(name)).collect::<Box<[_]>>());
+    lists.insert(copy);
+    copy
+}
+
+/// A copy of `desc` that holds only interned names (SCRIPT-15, SCRIPT-17).
+fn interned_desc(desc: SystemDesc) -> SystemDesc {
+    SystemDesc {
+        name: intern(desc.name),
+        reads: intern_list(desc.reads),
+        writes: intern_list(desc.writes),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -493,7 +523,8 @@ type Staged = Box<dyn FnOnce(&mut World) -> Result<(), EcsError>>;
 /// A component registered with [`World::register_reflect`], read and written as a `Value`.
 pub(crate) struct ReflectReg {
     name: &'static str,
-    info: fn() -> &'static euc_reflect::TypeInfo,
+    /// The world's own copy ([`euc_reflect::detached`]), or a built-in type's description.
+    info: euc_reflect::TypeRef,
     get: fn(&World, Entity) -> Option<euc_reflect::Value>,
     set: fn(&mut World, Entity, &euc_reflect::Value) -> Result<(), EcsError>,
     stamp: fn(&World, Entity) -> Option<u32>,
@@ -502,7 +533,8 @@ pub(crate) struct ReflectReg {
 /// A resource registered with [`World::register_reflect_resource`].
 struct ResourceReg {
     name: &'static str,
-    info: fn() -> &'static euc_reflect::TypeInfo,
+    /// The world's own copy ([`euc_reflect::detached`]).
+    info: euc_reflect::TypeRef,
     get: fn(&World) -> Option<euc_reflect::Value>,
 }
 
@@ -1421,13 +1453,10 @@ impl World {
         system: impl FnMut(&mut World) + Send + 'static,
     ) {
         self.systems.push(SystemEntry {
-            desc: SystemDesc {
-                name: intern(desc.name),
-                ..desc
-            },
+            desc: interned_desc(desc),
             label: ScheduleLabel::Tick,
-            before: Some(before),
-            after: Some(after),
+            before: Some(intern(before)),
+            after: Some(intern(after)),
             run_if: None,
             body: Body::Legacy(Box::new(system)),
             access: None,
@@ -1641,7 +1670,7 @@ impl World {
         }
         self.reflected.push(ReflectReg {
             name,
-            info: T::type_info,
+            info: euc_reflect::TypeRef::to(euc_reflect::detached(T::type_info())),
             get: |world, entity| world.get::<T>(entity).map(euc_reflect::Reflect::to_value),
             set: |world, entity, value| {
                 let component = T::from_value(value).map_err(|err| EcsError::Reflect {
@@ -1677,8 +1706,10 @@ impl World {
 
     /// The type info of the reflected component `name` names: its path, or its short name while
     /// no other reflected component has it. `UnknownComponent` or `AmbiguousName` otherwise.
+    /// It is the world's own copy ([`euc_reflect::detached`]), nested types and all, so it stays
+    /// readable after the code that registered it (a plugin library) is unloaded (SCRIPT-17).
     pub fn reflected_info(&self, name: &str) -> Result<&'static euc_reflect::TypeInfo, EcsError> {
-        self.reflected_reg(name).map(|reg| (reg.info)())
+        self.reflected_reg(name).map(|reg| reg.info.get())
     }
 
     /// The path of the reflected component `name` names, by the rule of
@@ -1781,7 +1812,7 @@ impl World {
         let name = intern(name);
         self.reflected_resources.push(ResourceReg {
             name,
-            info: R::type_info,
+            info: euc_reflect::TypeRef::to(euc_reflect::detached(R::type_info())),
             get: |world| world.resource::<R>().map(euc_reflect::Reflect::to_value),
         });
     }
@@ -1795,12 +1826,12 @@ impl World {
     }
 
     /// The type info of the reflected resource `name` names, by the rule of
-    /// [`Self::resource_value`].
+    /// [`Self::resource_value`]: the world's own copy, as [`Self::reflected_info`] gives.
     pub fn reflected_resource_info(
         &self,
         name: &str,
     ) -> Result<&'static euc_reflect::TypeInfo, EcsError> {
-        self.resource_reg(name).map(|reg| (reg.info)())
+        self.resource_reg(name).map(|reg| reg.info.get())
     }
 
     /// The path of the reflected resource `name` names, by the rule of [`Self::resource_value`].
@@ -1972,6 +2003,17 @@ impl World {
         self.systems.iter().map(|system| system.desc.name)
     }
 
+    /// The description of the system `name` names: its name and the components it says it
+    /// reads and writes, as the world's own copies (SCRIPT-17), so they stay readable after
+    /// the code that registered the system (a plugin library) is unloaded. `None` when no
+    /// system has the name; the first one when several do.
+    pub fn system_desc(&self, name: &str) -> Option<SystemDesc> {
+        self.systems
+            .iter()
+            .find(|system| system.desc.name == name)
+            .map(|system| system.desc)
+    }
+
     pub fn system_timings(&self) -> Vec<(&'static str, u128)> {
         self.systems
             .iter()
@@ -2051,22 +2093,21 @@ impl World {
         body: Body,
         access: Option<query::Access>,
     ) {
+        // The anchors and the access's type names are the world's own copies too: a library
+        // plugin's system names them from the library (SCRIPT-17).
         let (before, after) = match anchor {
-            Some(Anchor::Before(name)) => (Some(name), None),
-            Some(Anchor::After(name)) => (None, Some(name)),
+            Some(Anchor::Before(name)) => (Some(intern(name)), None),
+            Some(Anchor::After(name)) => (None, Some(intern(name))),
             None => (None, None),
         };
         self.systems.push(SystemEntry {
-            desc: SystemDesc {
-                name: intern(desc.name),
-                ..desc
-            },
+            desc: interned_desc(desc),
             label,
             before,
             after,
             run_if,
             body,
-            access,
+            access: access.map(query::Access::interned),
             nanos: 0,
         });
     }

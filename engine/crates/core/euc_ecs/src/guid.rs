@@ -245,7 +245,7 @@ fn guid_reset(world: &mut World) {
 /// `EntityGuid` read and written by name in every world, without registering it.
 pub(crate) static GUID_REFLECT: ReflectReg = ReflectReg {
     name: GUID_COLUMN,
-    info: <EntityGuid as euc_reflect::Reflect>::type_info,
+    info: euc_reflect::TypeRef::of(<EntityGuid as euc_reflect::Reflect>::type_info),
     get: |world, entity| {
         world
             .get::<EntityGuid>(entity)

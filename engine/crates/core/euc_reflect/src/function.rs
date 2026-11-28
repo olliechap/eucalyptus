@@ -424,6 +424,17 @@ pub enum FnRegisterError {
     },
 }
 
+/// Why a crate's script API registration function (`register_script_api`, SCRIPT-22) failed:
+/// one of its functions or script types was refused. Each refusal names the item's path.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ScriptApiError {
+    #[error("script API function refused: {0}")]
+    Function(#[from] FnRegisterError),
+    #[error("script API type refused: {0}")]
+    Type(#[from] crate::ScriptTypeError),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

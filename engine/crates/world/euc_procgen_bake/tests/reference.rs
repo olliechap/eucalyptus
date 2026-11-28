@@ -396,7 +396,9 @@ fn lane_input(data: &euc_terrain::RoadCellData, grid: &euc_world::GridDesc) -> L
 }
 
 /// NAV-19: every junction of the reference world goes through the lane cook with no two
-/// connectors of one arm joining one kind crossing, U-turns on or off.
+/// connectors of one arm joining one kind crossing, U-turns on or off. TERR-32: the two
+/// junctions at the shared town overlapped and are one, so every road joins the others there
+/// without U-turns.
 #[test]
 fn the_reference_junctions_cook_with_no_crossing_connectors() {
     let Shared { world, cook, .. } = shared();
@@ -405,7 +407,8 @@ fn the_reference_junctions_cook_with_no_crossing_connectors() {
         .iter()
         .map(|d| lane_input(d, &world.grid))
         .collect();
-    assert_eq!(cook.junctions.len(), 2);
+    assert_eq!(cook.junctions.len(), 1);
+    assert_eq!(cook.junctions[0].arms.len(), 3);
     for u_turns in [false, true] {
         let settings = LaneSettings {
             u_turns,
@@ -414,11 +417,20 @@ fn the_reference_junctions_cook_with_no_crossing_connectors() {
         let chunks = cook_lane_chunks(&cells, &settings).expect("the lanes cook");
         let junctions: usize = chunks.iter().map(|c| c.junctions.len()).sum();
         assert_eq!(junctions, cook.junctions.len(), "u-turns {u_turns}");
-        // Junction 1 lies inside junction 0, so only one of its arms has lanes and it joins
-        // nothing without U-turns (terrain's junctions, NAV-19 Still open); junction 0 joins
-        // its roads.
-        let connectors: usize = chunks.iter().map(|c| c.connectors.len()).sum();
-        assert!(connectors > 0, "u-turns {u_turns}");
+        // Every road both arrives at and leaves the junction through connectors to another
+        // road. Before TERR-32 road 1 started inside a second junction that lay inside the
+        // first, and joined nothing without U-turns.
+        let connectors: Vec<_> = chunks.iter().flat_map(|c| c.connectors.iter()).collect();
+        for road in &cook.roads {
+            let id = road.road().id;
+            let into = connectors
+                .iter()
+                .any(|x| x.to.road == id && x.from.road != id);
+            let out_of = connectors
+                .iter()
+                .any(|x| x.from.road == id && x.to.road != id);
+            assert!(into && out_of, "road {id} joins nothing, u-turns {u_turns}");
+        }
         assert_eq!(crossing_connectors(&chunks), vec![], "u-turns {u_turns}");
     }
 }
