@@ -82,8 +82,21 @@ struct Meeting {
 ///
 /// Two roads meet where their centre lines cross, or where one ends within the other's
 /// width, unless their surfaces are more than `max_height_gap_m` apart there. Meetings close
-/// together become one junction. The result depends only on `roads` and their order.
+/// together become one junction, and junctions whose discs overlap are merged into one
+/// (TERR-32), so no two junctions returned overlap unless one passes over the other. The
+/// result depends only on `roads` and their order.
 pub fn find_junctions(roads: &[RoadCurve], params: &JunctionParams) -> Vec<Junction> {
+    let (junctions, passes) = clustered_junctions(roads, params);
+    merge_overlapping(roads, params, junctions, passes)
+}
+
+/// The junctions of the meetings clustered as they are found, before overlapping ones are
+/// merged, each with the passes it was made from.
+#[allow(clippy::type_complexity)]
+fn clustered_junctions(
+    roads: &[RoadCurve],
+    params: &JunctionParams,
+) -> (Vec<Junction>, Vec<Vec<(usize, f32)>>) {
     // Centre-line segments by the squares they touch.
     let mut buckets: BTreeMap<(i64, i64), Vec<(u32, u32)>> = BTreeMap::new();
     let bucket = |v: f64| (v / BUCKET_M).floor() as i64;
@@ -337,7 +350,7 @@ pub fn find_junctions(roads: &[RoadCurve], params: &JunctionParams) -> Vec<Junct
         junctions.push(junction);
         passes.push(draft.passes);
     }
-    merge_overlapping(roads, params, junctions, passes)
+    (junctions, passes)
 }
 
 /// Merges junctions whose discs overlap on the ground plane (TERR-32), until none do.
@@ -813,5 +826,173 @@ mod tests {
         let sorted = angles.clone();
         angles.sort_by(f64::total_cmp);
         assert_eq!(angles, sorted);
+    }
+
+    #[test]
+    fn two_junctions_whose_discs_overlap_merge_into_one() {
+        let roads = [
+            curve(1, (0.0, 0.0, 50.0), (200.0, 0.0, 50.0), 8.0),
+            curve(2, (100.0, 0.0, 0.0), (100.0, 0.0, 100.0), 8.0),
+            // 7 m on: too far to share the first crossing's junction (6 m), but the two discs
+            // of 4.5 m overlap.
+            curve(3, (107.0, 0.0, 0.0), (107.0, 0.0, 100.0), 8.0),
+        ];
+        let params = JunctionParams::default();
+        let (raw, _) = clustered_junctions(&roads, &params);
+        assert_eq!(raw.len(), 2);
+        let junctions = find_junctions(&roads, &params);
+        assert_eq!(junctions.len(), 1);
+        let j = &junctions[0];
+        // The smallest disc holding both: halfway, (7 + 4.5 + 4.5) / 2 = 8 m, widened so the
+        // six arms clear one another.
+        assert!((j.pos.0.x - 103.5).abs() < 1e-9 && (j.pos.0.z - 50.0).abs() < 1e-9);
+        assert!(j.radius_m >= 8.0 && j.radius_m < 9.0, "{}", j.radius_m);
+        assert_eq!(j.arms.len(), 6);
+        assert_eq!(j.spans.len(), 3);
+        let mut angles: Vec<f64> = j.arms.iter().map(|a| a.angle_rad).collect();
+        let sorted = angles.clone();
+        angles.sort_by(f64::total_cmp);
+        assert_eq!(angles, sorted);
+        // Every mouth is on the disc's edge, and the main road's span covers both crossings.
+        for arm in &j.arms {
+            let at = roads[arm.road].at(arm.s_m).pos.0;
+            let d = ((at.x - j.pos.0.x).powi(2) + (at.z - j.pos.0.z).powi(2)).sqrt();
+            assert!((d - f64::from(j.radius_m)).abs() < 0.01, "{arm:?} at {d}");
+        }
+        let open = open_spans(0, roads[0].length_m(), &junctions);
+        assert_eq!(open.len(), 2);
+        assert!(open[0].1 < 95.5 && open[1].0 > 111.5, "{open:?}");
+        // The pad and the lanes still cook.
+        let grid = crate::roads::tests::grid();
+        let chunks =
+            crate::extrude_roads(&grid, &roads, &junctions, &crate::RoadMeshParams::default());
+        assert!(chunks.iter().any(|c| !c.indices.is_empty()));
+        let data =
+            crate::cook_road_data(&grid, &roads, &junctions, &crate::RoadMeshParams::default());
+        let records: Vec<_> = data.iter().flat_map(|c| c.junctions.iter()).collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].arms.len(), 6);
+    }
+
+    #[test]
+    fn junctions_whose_discs_do_not_overlap_stay_apart() {
+        let roads = [
+            curve(1, (0.0, 0.0, 50.0), (200.0, 0.0, 50.0), 8.0),
+            curve(2, (100.0, 0.0, 0.0), (100.0, 0.0, 100.0), 8.0),
+            // 9 m on: the discs of 4.5 m only touch.
+            curve(3, (109.0, 0.0, 0.0), (109.0, 0.0, 100.0), 8.0),
+        ];
+        let params = JunctionParams::default();
+        let (raw, _) = clustered_junctions(&roads, &params);
+        let junctions = find_junctions(&roads, &params);
+        assert_eq!(junctions.len(), 2);
+        assert_eq!(junctions, raw);
+    }
+
+    #[test]
+    fn a_junction_above_another_does_not_merge_with_it() {
+        let roads = [
+            curve(1, (0.0, 0.0, 50.0), (200.0, 0.0, 50.0), 8.0),
+            curve(2, (100.0, 0.0, 0.0), (100.0, 0.0, 100.0), 8.0),
+            // A crossing 6 m up, 7.2 m from the first: the discs overlap but no road is shared.
+            curve(3, (0.0, 6.0, 56.0), (200.0, 6.0, 56.0), 8.0),
+            curve(4, (104.0, 6.0, 0.0), (104.0, 6.0, 100.0), 8.0),
+        ];
+        let junctions = find_junctions(&roads, &JunctionParams::default());
+        assert_eq!(junctions.len(), 2);
+        // With the height gap opened up every road meets every other, and the crossings are one
+        // junction. (The two parallel roads now also meet where they end inside one another.)
+        let loose = JunctionParams {
+            max_height_gap_m: 10.0,
+        };
+        let junctions = find_junctions(&roads, &loose);
+        let crossing: Vec<&Junction> = junctions
+            .iter()
+            .filter(|j| (j.pos.0.z - 53.0).abs() < 10.0)
+            .collect();
+        assert_eq!(crossing.len(), 1);
+        assert_eq!(crossing[0].spans.len(), 4);
+    }
+
+    /// A seeded generator, so the test needs no RNG crate.
+    fn next(seed: &mut u64) -> f64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    #[test]
+    fn random_road_networks_give_no_overlapping_junctions() {
+        let params = JunctionParams::default();
+        let grid = crate::roads::tests::grid();
+        let (mut merged, mut overlapping_before) = (0, 0);
+        for case in 0..64u64 {
+            let mut seed = 0x9E37_79B9_7F4A_7C15 ^ (case + 1);
+            let count = 3 + (next(&mut seed) * 5.0) as u32;
+            let mut roads = Vec::new();
+            for id in 0..count {
+                let width = 6.0 + (next(&mut seed) * 6.0) as f32;
+                let points: Vec<_> = (0..2 + (next(&mut seed) * 2.0) as usize)
+                    .map(|_| {
+                        let (x, z) = (
+                            20.0 + next(&mut seed) * 200.0,
+                            20.0 + next(&mut seed) * 200.0,
+                        );
+                        point(x, 0.0, z, width)
+                    })
+                    .collect();
+                if let Ok(curve) = RoadCurve::new(road(id, points)) {
+                    roads.push(curve);
+                }
+            }
+            let (raw, _) = clustered_junctions(&roads, &params);
+            let junctions = find_junctions(&roads, &params);
+            // The same roads give the same junctions, to the bit.
+            assert_eq!(
+                format!("{junctions:?}"),
+                format!("{:?}", find_junctions(&roads, &params))
+            );
+            let overlaps = |list: &[Junction]| {
+                let mut found = 0;
+                for (at, a) in list.iter().enumerate() {
+                    for b in &list[at + 1..] {
+                        let (dx, dz) = (a.pos.0.x - b.pos.0.x, a.pos.0.z - b.pos.0.z);
+                        let reach = f64::from(a.radius_m) + f64::from(b.radius_m);
+                        if dx * dx + dz * dz < reach * reach {
+                            found += 1;
+                        }
+                    }
+                }
+                found
+            };
+            assert_eq!(overlaps(&junctions), 0, "case {case}: {junctions:?}");
+            overlapping_before += overlaps(&raw);
+            merged += raw.len() - junctions.len();
+            // Junctions no merge touched come back unchanged and in their order.
+            let kept: Vec<usize> = junctions
+                .iter()
+                .filter_map(|j| raw.iter().position(|r| r == j))
+                .collect();
+            assert!(kept.windows(2).all(|w| w[0] < w[1]), "case {case}");
+            for j in &junctions {
+                for arm in &j.arms {
+                    let length = roads[arm.road].length_m();
+                    assert!(arm.s_m >= 0.0 && arm.s_m <= length, "case {case}: {arm:?}");
+                    assert!(j.spans.iter().any(|s| s.road == arm.road), "case {case}");
+                }
+            }
+            // Every junction still cooks into a pad and a road data record.
+            crate::extrude_roads(&grid, &roads, &junctions, &crate::RoadMeshParams::default());
+            let data =
+                crate::cook_road_data(&grid, &roads, &junctions, &crate::RoadMeshParams::default());
+            let records: usize = data.iter().map(|c| c.junctions.len()).sum();
+            assert_eq!(records, junctions.len(), "case {case}");
+        }
+        // The networks are dense enough that merging is exercised.
+        assert!(
+            overlapping_before > 0 && merged > 0,
+            "{overlapping_before} {merged}"
+        );
     }
 }
