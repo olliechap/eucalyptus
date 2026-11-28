@@ -1079,7 +1079,7 @@ Still open:
 - Person check: TRAN-02: run `cargo test -p euc_platform -p euc_transport` on macOS (one IO thread, `poll(2)`); every `test result:` line ok, no `FAILED` or `panicked`.
 - Person check: KERN-24: run `server_tick_soak` (`cargo test -p euc_kernel --release --test server_soak -- --ignored --nocapture`, 60 s) on the reference machine against the fixed-step jitter row (tick start spacing at 128 Hz, ≤ 0.2 ms p99, hard limit 0.5 ms). A miss with plain sleep files the spin margin and its setting.
 - Person check: DIAG-09: run `cargo test --release -p euc_diagnostics --test bench -- --ignored bench_` on the reference machine and record the samples of `bench_counter_inc`, `bench_histogram` and `bench_aggregate` in `verify/baselines/reference/euc_diagnostics.json` (≤ 8 ns, ≤ 40 ns, ≤ 0.08 ms; hard limits 20 ns, 80 ns, 0.15 ms). A miss on the record benches points at `Metrics::record`'s per-call shard lookup.
-- Person check: BEH-23: `bench_perceive` on the reference runner against 0.35 / 0.5 ms; a miss there goes to a person as a budget question, with the floor split above.
+- Person check: BEH-20/BEH-23: `bench_perceive` on the reference runner against 0.35 / 0.5 ms; a miss there goes to a person as a budget question, with the floor split above.
 - Person check: PHYS-43: `bench_projectile_sweeps` (`cargo test --release -p euc_physics --test projectiles -- --ignored --exact bench_projectile_sweeps --nocapture`) on the reference runner, on the default path, against the `sweep_projectiles` row (1.0 ms hard limit); the 4-vCPU host's slowest round was 0.984 ms.
 - Person check: TERR-09/TERR-19: run `bench_ground_cover` on reference hardware; `foliage.scatter` plus `foliage.ground_cover` at 80 m in a dense meadow, at most 1.2 ms.
 - Person check: VOX-05: `cargo test --release -p euc_voxel --test bench_rebuild -- --ignored bench_` on the reference machine; record the samples of `bench_voxel_rebuild_frame` (≤ 1 ms, limit 2 ms) and `bench_voxel_chunk_rebuild_32` (≤ 0.3 ms, limit 0.6 ms), and VOX-07's `bench_voxel_rebuild_frame_lods` (≤ 1 ms, limit 2 ms), in `verify/baselines/reference/euc_voxel.json`.
@@ -1089,6 +1089,13 @@ Still open:
 - Person check: TRAN-11: on the dedicated-server reference VM, run `cargo test --release -p euc_transport -- --ignored bench_` and record the medians in `reviews/tran11-row-proposal.md`; the same run also runs T23's `cargo test --release -p euc_replication --test bench -- --ignored bench_replay_append --exact --nocapture` for `euc_replication.json`; then a person decides the P3 load row (`reviews/tran11-pr304-review.md` recommends ≤ 0.1 ms, hard limit 0.2 ms).
 - Person check: UI-10: run `cargo test -p euc_ui --test fields --test goldens` on a real GPU: field glyphs must match the canvas there as on lavapipe.
 - Person check: WTHR-12: run `cargo test --release -p euc_weather --test bench -- --ignored bench_ --test-threads=1` on the reference runner and record samples for `bench_celestial`, `bench_fronts`, `bench_regions`, `bench_wind_one` and `bench_wind_batch` in `verify/baselines/reference/euc_weather.json`. Leave `bench_wetness` without samples until the P5 clipmap exists (`reviews/done-sweep/retro-WTHR-12.md` N1).
+- Person check: CHAR-16: the extra texture sample on every character pixel (the flat 1 × 1 texel is sampled even without a map) against the character fragment budget, in a measured hero scene on the reference GPU.
+- Person check: ENV-02: `bench_water_sample` and `bench_water_batch` on the reference runner (80 ns / 150 ns, 2 µs / 4 µs; 260 ns and 10.3 µs on a 4-core container at 1d9f28ee, with ENV-20's kernel).
+- Person check: ENV-04: `cargo test -p euc_env_render --test atmosphere` on real GPU hardware (here lavapipe only; no golden).
+- Person check: ENV-05: `tests/fog.rs` on real GPU hardware, and inject, light and integrate at 1440p against 0.6 ms.
+- Person check: ENV-06: `tests/clouds.rs` on real GPU hardware, and clouds at quarter resolution with temporal reprojection (ENV-16) against 0.8 ms.
+- Person check: ENV-12: the following-wind test in `euc_env_render` tests/gpu.rs on real GPU hardware (here lavapipe only).
+- Person check: GEOM-16: `cargo test -p euc_geometry --test impostor` on real GPU hardware.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -1207,6 +1214,10 @@ Still open:
 - Person check: TERR-19/TERR-09: run `the_determinism_gate_scatters_to_a_fixed_set_on_this_adapter` (`euc_terrain_render` tests/ground_cover.rs) on two GPU vendors and two wgpu backends; the GPU set must equal the checksum `(34_471_878_904_926_925, 158_098)`.
 - Person check: UI-10: look at `text-rendering: geometricPrecision` text under `transform: scale(5)` and its soft shadow, against hinted text at 24 px; note any edge wobble near stem junctions.
 - Person check: VOX-07: run `the_same_edits_give_the_same_lods_and_atlas` (`euc_voxel` tests/chunk_lods.rs) on an ARM machine and on Windows; `GOLDEN_MESHES` and `GOLDEN_ATLAS` must hold.
+- Person check: ENV-02: run `the_same_water_gives_the_same_bits` (`euc_env_water` tests/water.rs) on an ARM machine and on Windows; the bits must equal x86-64 Linux's.
+- Person check: ENV-05: the look of fog and dust in a game across the weather's range.
+- Person check: ENV-06: the look of clouds across a day, and the cover and rain mapping, in a game.
+- Person check: GEOM-05/GEOM-16: look at a real tree's and a real building's impostor in a viewport against the mesh at the switch distance, and at a baked atlas's three planes at each level.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

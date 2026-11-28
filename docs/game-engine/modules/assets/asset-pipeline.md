@@ -101,7 +101,7 @@ The per-asset importer settings are `directions`, `direction_first` (radians, de
 
 **Done (bounded clip decode, APIPE-29, review).** A cooked clip's header must match what the cook writes (rate up to 1 kHz, up to an hour, frame count from the two), and decoding refuses a clip whose `to_ir` would make more than 64 Mi values before it allocates; the cook refuses the same clips. The budget limits real content: 200 joints with three tracks each at 30 Hz reach it at about 13 minutes, so a longer take is split into clips at import, as the cook's error says.
 
-**Done (mtl read cap, APIPE-32, review).** One OBJ import reads at most `MAX_OBJ_MTL_BYTES` of `.mtl` files in all, however many spellings name them.
+**Done (mtl read cap, APIPE-32, done).** One OBJ import reads at most `MAX_OBJ_MTL_BYTES` of `.mtl` files in all, however many spellings name them.
 
 **Done (each mtl read bounded, APIPE-36, review).** The `.mtl` read callback (`MtlRead`) is given the bytes left under the cap and reads at most one more, so a single huge `.mtl` is refused without being read whole: the cook reads a prefix of the file, `load_mesh` uses `Vfs::read_prefix` (and its hashed `extra` stays within the cap), and `Content` sends a path request with a length.
 

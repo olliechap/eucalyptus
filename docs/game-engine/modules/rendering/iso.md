@@ -38,7 +38,7 @@
 - `ChunkCache`: static scenery baked per chunk under a memory budget and composed under dynamic
   primitives texel for texel, and TILE-08 exploration masks drawn as a dither.
 
-The GPU path's first part (ISO-07a, review): `IsoGpu` draws the same primitives as instanced
+The GPU path's first part (ISO-07a, done): `IsoGpu` draws the same primitives as instanced
 quads with analytic depth into offscreen targets, matching the CPU per pixel on lavapipe.
 
 The rest of the GPU path (ISO-07b to ISO-07e, review): sprites read from an atlas uploaded when
@@ -92,7 +92,7 @@ On the CPU path, from the fourth round (ISO-21, done; ISO-20 and ISO-22, done), 
   sun and flags their texels `Texel::SHADED`, which `shade` then leaves; a shadow or occlusion
   pass that changes a texel clears the flag.
 
-On the GPU path, the third round's features a frame of one layer shows (ISO-13, review), each
+On the GPU path, the third round's features a frame of one layer shows (ISO-13, done), each
 matching the CPU per pixel on lavapipe: side paint in the instance data; a ground pass whose
 colours the game's function gives on the CPU (`GroundPaints`, `IsoGpu::draw_over_ground`), with
 animated ground written again under an equal depth test (`IsoGpu::repaint_animated`); texel flags

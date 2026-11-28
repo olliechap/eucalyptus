@@ -183,7 +183,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | DIAG-06 | review |
+| P4 | M | DIAG-06 | done |
 
 **Goal.** A developer, a test or an agent starts a capture, plays or runs a stretch of frames,
 and stops it; the engine writes one folder holding the stretch's `trace.json`, a metrics CSV
@@ -381,8 +381,10 @@ Still open:
 - The `diag.capture_start` and `diag.capture_stop` agent commands: DIAG-11.
 - The boot capture `diag.capture` stays not live; no client installs a `TracyProfiler`, so a
   client capture's `trace.json` is empty until one does (DIAG-05's still open).
-- Person check: the `diag.capture_*` defaults (20 captures of at most 64 MB, 3,600 rows,
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-A.md P13; the wider redaction list is DIAG-12. The `diag.capture_*` defaults (20 captures of at most 64 MB, 3,600 rows,
   2,000 log lines) and the redacted field names.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #784 retro-reviewed (`reviews/done-sweep/retro-DIAG-07.md`, no B; S1 filed as DIAG-12); person check met (P13); record `reviews/done-sweep/DIAG-07.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### DIAG-08 Rolling capture ring
 
@@ -456,6 +458,22 @@ metrics and profiler; `euc_engine_mcp` registers them as it does `MemorySurface`
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (Agent surface; What to build
 item 18).
+
+### DIAG-12 The capture log redacts more private field names
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | DIAG-07 | todo |
+
+**Goal.** Filed by the DIAG-07 done ruling (`reviews/done-sweep/batch27-ruling-A.md` P13; `reviews/done-sweep/retro-DIAG-07.md` S1). `is_private_field`
+misses `username`, `useremail` and `ipaddr` (its words match only whole), and `session_id`,
+`ticket`, `addr`, `address`, `phone`, `private_key_path` and `signature` (on neither list). Match
+`email`, `user`, `account` and `address` anywhere in the name; add `session`, `ticket`, `addr`,
+`phone`, `private`, `signature` and platform id prefixes as a list a game can extend.
+
+**Tests.** Each new name is redacted in a capture's log tail; an ordinary name is not.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture sessions), DIAG-07.
 
 ## Module rules for implementers
 
