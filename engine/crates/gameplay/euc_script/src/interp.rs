@@ -162,7 +162,7 @@ impl GraphState {
 }
 
 /// Reusable buffers for one module, so a tick does not allocate.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Scratch {
     pub stack: Vec<Option<BlockId>>,
     pub args: Vec<Value>,
@@ -185,16 +185,6 @@ impl Default for ReflectSlots {
         Self {
             args: Vec::new(),
             ret: euc_reflect::Value::Unit,
-        }
-    }
-}
-
-impl Default for Scratch {
-    fn default() -> Self {
-        Self {
-            stack: Vec::new(),
-            args: Vec::new(),
-            reflected: Vec::new(),
         }
     }
 }
