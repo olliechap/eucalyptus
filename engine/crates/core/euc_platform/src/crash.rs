@@ -21,11 +21,19 @@
 //! signal, so a crashed process always ends. A second fault on the writing thread itself (a
 //! different signal inside the handler) raises at once and never waits.
 //!
-//! A report also names the executable as a module (TELE-06): its file name without a folder, its
-//! GNU build-id, its load bias and the range of its executable segments, so a reader can turn an
-//! address into an offset the build's symbol table knows. All of it is gathered at install and
-//! built into the report's head; the signal path only copies the head, as before. Linux only:
-//! elsewhere `modules` is empty.
+//! A report also names every loaded image that has a GNU build-id as a module: the executable
+//! first (TELE-06), then each shared library, a game's plugins and the system's own (PLAT-17).
+//! Each has its file name without a folder, its build-id, its load bias and the range of its
+//! executable segments, so a reader can turn an address into an offset that image's symbol
+//! table knows. The list is gathered at install and built into the report's head, never in the
+//! signal handler (`dl_iterate_phdr` takes the loader's lock). [`refresh_crash_modules`] gathers
+//! it again and swaps in a new head; [`crate::DynLib`] calls it after it loads or unloads a
+//! library. A library some other code loads (a C library's own `dlopen`, a driver) is listed
+//! only after the next refresh: until then a frame inside it stays an absolute address. The
+//! handler reads the head through one atomic load, and a replaced head is never freed, since a
+//! handler on another thread may still be copying it; a refresh that finds the same list keeps
+//! the head it has. Linux only: elsewhere `modules` is empty (macOS is PLAT-16, Windows
+//! PLAT-15).
 //!
 //! A stack overflow is a `SIGSEGV` the handler can only run for on an alternate signal stack
 //! (PLAT-20). [`guard_current_thread`] gives the calling thread one of
@@ -42,7 +50,8 @@
 //! calls do nothing there.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use crate::PlatformError;
 
@@ -135,8 +144,12 @@ static STATE: OnceLock<State> = OnceLock::new();
 
 /// Everything a report needs that is known at install.
 struct State {
-    /// `{"build_id":"…","session":"…","modules":[…],"kind":`
-    head: Vec<u8>,
+    /// `{"build_id":"…","session":"…","modules":[`, the part of the head a refresh keeps.
+    prefix: Vec<u8>,
+    /// `prefix`, the modules, then `],"kind":`. Points at a leaked `Vec` that is never freed: a
+    /// refresh swaps in another and leaks the old one, so a reader on any thread, the signal
+    /// handler included, can hold it for as long as it likes.
+    head: AtomicPtr<Vec<u8>>,
     /// `<dir>/report.json`, `<dir>/report-2.json`, …
     files: Vec<PathBuf>,
     /// The same paths as bytes ending in a NUL, for `open` in the signal handler.
@@ -148,16 +161,13 @@ struct State {
 
 impl State {
     fn new(dir: &Path, build_id: &str, session: &str) -> Self {
-        let mut head = Vec::new();
-        head.extend_from_slice(b"{\"build_id\":");
-        json_str(&mut head, build_id.as_bytes());
-        head.extend_from_slice(b",\"session\":");
-        json_str(&mut head, session.as_bytes());
-        head.extend_from_slice(b",\"modules\":[");
-        if let Some(module) = modules::executable() {
-            module.write_json(&mut head);
-        }
-        head.extend_from_slice(b"],\"kind\":");
+        let mut prefix = Vec::new();
+        prefix.extend_from_slice(b"{\"build_id\":");
+        json_str(&mut prefix, build_id.as_bytes());
+        prefix.extend_from_slice(b",\"session\":");
+        json_str(&mut prefix, session.as_bytes());
+        prefix.extend_from_slice(b",\"modules\":[");
+        let head = Box::leak(Box::new(head_with_modules(&prefix)));
         let files: Vec<PathBuf> = (1..=REPORT_NAMES)
             .map(|n| {
                 dir.join(if n == 1 {
@@ -176,13 +186,61 @@ impl State {
             })
             .collect();
         Self {
-            head,
+            prefix,
+            head: AtomicPtr::new(head),
             files,
             paths,
             #[cfg(unix)]
             scratch: unix::Scratch::new(),
         }
     }
+}
+
+impl State {
+    /// The report's head as it stands: the prefix, the modules and `"kind":`.
+    fn head(&self) -> &'static [u8] {
+        // SAFETY: the pointer is always one from `Box::leak` (in `new` or `refresh`), and no
+        // head is ever freed, so it is valid for the rest of the process.
+        unsafe { &*self.head.load(Ordering::Acquire) }
+    }
+}
+
+/// `prefix`, every loaded module, then `],"kind":`.
+fn head_with_modules(prefix: &[u8]) -> Vec<u8> {
+    let mut head = prefix.to_vec();
+    for (i, module) in modules::loaded().iter().enumerate() {
+        if i > 0 {
+            head.push(b',');
+        }
+        module.write_json(&mut head);
+    }
+    head.extend_from_slice(b"],\"kind\":");
+    head
+}
+
+/// Reads the loaded images again and makes the installed crash hook's reports list them
+/// (PLAT-17). [`crate::DynLib`] calls it after it loads a library and after it unloads one; a
+/// loader the engine does not own (a C library's `dlopen`) calls it afterwards, or that
+/// library's frames stay absolute addresses until the next refresh. Runs on the caller's
+/// thread, never in a signal handler. Does nothing when no hook is installed; off Linux the
+/// list is empty and stays so.
+pub fn refresh_crash_modules() {
+    /// Only refreshes take it, so two cannot leak a head between them; the handler never does.
+    static REFRESH: Mutex<()> = Mutex::new(());
+    let Some(state) = STATE.get() else {
+        return;
+    };
+    let _one = REFRESH
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let head = head_with_modules(&state.prefix);
+    if head.as_slice() == state.head() {
+        return;
+    }
+    // The old head is leaked, not freed: a handler on another thread may be writing it out.
+    state
+        .head
+        .store(Box::leak(Box::new(head)), Ordering::Release);
 }
 
 /// A number unlikely to repeat across runs: the start time mixed with the process id.
@@ -229,7 +287,8 @@ pub fn gnu_build_id(notes: &[u8]) -> Option<&[u8]> {
 }
 
 mod modules {
-    /// The executable as a crash report names it.
+    /// A loaded image as a crash report names it.
+    #[derive(Debug, Default)]
     pub(super) struct Module {
         /// The file name only: the folder can hold the player's user name.
         pub name: String,
@@ -261,48 +320,51 @@ mod modules {
         }
     }
 
-    /// The running executable, or `None` where this is not read (anything but Linux) or the
-    /// image has no build-id note.
-    pub(super) fn executable() -> Option<Module> {
+    /// The part of a loader's path after its last `/`: the file name, never the folder.
+    pub(super) fn file_name(path: &[u8]) -> &[u8] {
+        path.rsplit(|&b| b == b'/').next().unwrap_or(path)
+    }
+
+    /// Every loaded image with a build-id and code, in the loader's order, so the executable
+    /// is first. Empty where this is not read (anything but Linux).
+    pub(super) fn loaded() -> Vec<Module> {
         #[cfg(target_os = "linux")]
         {
-            let mut found = linux::Found::default();
+            let mut found: Vec<Module> = Vec::new();
             // SAFETY: the callback only reads the `dl_phdr_info` it is handed and the program
-            // headers and note segments of a loaded image, and `found` outlives the call.
+            // headers, name and note segments of a loaded image, which stay mapped while the
+            // loader's lock is held for the walk, and `found` outlives the call.
             unsafe {
                 libc::dl_iterate_phdr(Some(linux::visit), (&raw mut found).cast());
             }
-            let name = std::env::current_exe()
-                .ok()?
-                .file_name()?
-                .to_string_lossy()
-                .into_owned();
-            let size = found.end.checked_sub(found.start)?;
-            (!found.id.is_empty() && size > 0).then_some(Module {
-                name,
-                id: found.id,
-                base: found.base,
-                start: found.start,
-                size,
-            })
+            let exe = std::env::current_exe()
+                .ok()
+                .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
+            let mut first = true;
+            found.retain_mut(|module| {
+                let is_first = std::mem::take(&mut first);
+                if is_first && module.name.is_empty() {
+                    match &exe {
+                        Some(name) => module.name.clone_from(name),
+                        None => return false,
+                    }
+                }
+                !module.name.is_empty() && !module.id.is_empty() && module.size > 0
+            });
+            found
         }
         #[cfg(not(target_os = "linux"))]
         {
-            None
+            Vec::new()
         }
     }
 
     #[cfg(target_os = "linux")]
     mod linux {
-        #[derive(Default)]
-        pub(super) struct Found {
-            pub id: Vec<u8>,
-            pub base: u64,
-            pub start: u64,
-            pub end: u64,
-        }
+        use super::Module;
 
-        /// Reads the first image `dl_iterate_phdr` reports, which is the executable, and stops.
+        /// Reads one image `dl_iterate_phdr` reports into the `Vec<Module>` behind `data`, and
+        /// goes on to the next.
         // The casts widen on 32-bit targets, where these fields are `u32`.
         #[allow(clippy::unnecessary_cast)]
         pub(super) unsafe extern "C" fn visit(
@@ -310,17 +372,25 @@ mod modules {
             _size: libc::size_t,
             data: *mut libc::c_void,
         ) -> libc::c_int {
-            // SAFETY: `data` is the `Found` the caller passed, and `info` is valid for the
-            // call; `dlpi_phdr` points at `dlpi_phnum` program headers of a loaded image.
-            let (found, info) = unsafe { (&mut *data.cast::<Found>(), &*info) };
+            // SAFETY: `data` is the `Vec<Module>` the caller passed, and `info` is valid for
+            // the call; `dlpi_phdr` points at `dlpi_phnum` program headers of a loaded image.
+            let (found, info) = unsafe { (&mut *data.cast::<Vec<Module>>(), &*info) };
+            let mut module = Module::default();
+            if !info.dlpi_name.is_null() {
+                // SAFETY: a non-null `dlpi_name` is the loader's NUL-terminated name of the
+                // image, valid during the call.
+                let path = unsafe { std::ffi::CStr::from_ptr(info.dlpi_name) }.to_bytes();
+                module.name = String::from_utf8_lossy(super::file_name(path)).into_owned();
+            }
             if info.dlpi_phdr.is_null() {
-                return 1;
+                found.push(module);
+                return 0;
             }
             // SAFETY: as above.
             let headers =
                 unsafe { std::slice::from_raw_parts(info.dlpi_phdr, usize::from(info.dlpi_phnum)) };
             let bias = info.dlpi_addr as u64;
-            found.base = bias;
+            module.base = bias;
             let mut start = u64::MAX;
             let mut end = 0u64;
             for header in headers {
@@ -330,9 +400,10 @@ mod modules {
                     start = start.min(vaddr);
                     end = end.max(vaddr.saturating_add(memsz));
                 }
-                if header.p_type == libc::PT_NOTE && found.id.is_empty() {
+                if header.p_type == libc::PT_NOTE && module.id.is_empty() {
                     // SAFETY: a `PT_NOTE` segment of a loaded image is mapped at its address
-                    // plus the bias for `p_memsz` bytes, and stays mapped.
+                    // plus the bias for `p_memsz` bytes while the image is loaded, which it is
+                    // for the walk.
                     let notes = unsafe {
                         std::slice::from_raw_parts(
                             bias.wrapping_add(vaddr) as *const u8,
@@ -340,15 +411,16 @@ mod modules {
                         )
                     };
                     if let Some(id) = super::super::gnu_build_id(notes) {
-                        found.id = id.to_vec();
+                        module.id = id.to_vec();
                     }
                 }
             }
             if start < end {
-                found.start = start;
-                found.end = end;
+                module.start = start;
+                module.size = end - start;
             }
-            1
+            found.push(module);
+            0
         }
     }
 }
@@ -608,12 +680,13 @@ fn panic_report(state: &State, info: &std::panic::PanicHookInfo<'_>) -> Vec<u8> 
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    let mut buf = vec![0u8; state.head.len() + message.len() * 6 + thread.len() * 6 + 4096];
+    let head = state.head();
+    let mut buf = vec![0u8; head.len() + message.len() * 6 + thread.len() * 6 + 4096];
     let mut out = Fixed {
         buf: &mut buf,
         len: 0,
     };
-    out.push(&state.head);
+    out.push(head);
     write_body(
         &mut out,
         b"\"Panic\"",
@@ -635,7 +708,7 @@ pub(crate) fn write_hang_report(message: &str, frames: &[String]) -> Option<Path
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    let mut json = state.head.clone();
+    let mut json = state.head().to_vec();
     json.extend_from_slice(b"\"Hang\",\"message\":");
     json_str(&mut json, message.as_bytes());
     json.extend_from_slice(b",\"thread\":\"euc-watchdog\",\"frames\":[");
@@ -1191,6 +1264,21 @@ mod unix {
         }
     }
 
+    /// Writes all of `bytes` to `fd` with `write` alone; false if a write fails.
+    fn write_all(fd: libc::c_int, bytes: &[u8]) -> bool {
+        let mut written = 0;
+        while written < bytes.len() {
+            let rest = &bytes[written..];
+            // SAFETY: `rest` is a live slice, and `write` is async-signal-safe.
+            let n = unsafe { libc::write(fd, rest.as_ptr().cast(), rest.len()) };
+            if n <= 0 {
+                return false;
+            }
+            written += n as usize;
+        }
+        true
+    }
+
     fn write_report(state: &super::State, signal: libc::c_int) {
         #[cfg(feature = "test-crash-gate")]
         gate::hold();
@@ -1205,11 +1293,14 @@ mod unix {
         let depth = backtrace(frames);
         let mut name = [0u8; 32];
         let name_len = thread_name(&mut name);
+        // The head is written straight from where it lives, so a long module list cannot crowd
+        // the frames out of the scratch buffer (PLAT-17). One load: a refresh on another thread
+        // swaps in a new head but never frees the old one.
+        let head = state.head();
         let mut out = Fixed {
             buf: report,
             len: 0,
         };
-        out.push(&state.head);
         let mut kind = [0u8; 32];
         let mut kind_out = Fixed {
             buf: &mut kind,
@@ -1243,15 +1334,8 @@ mod unix {
             if fd < 0 {
                 continue;
             }
-            let mut written = 0;
-            while written < len {
-                // SAFETY: the range is inside `report`, and `write` is async-signal-safe.
-                let n =
-                    unsafe { libc::write(fd, report[written..len].as_ptr().cast(), len - written) };
-                if n <= 0 {
-                    break;
-                }
-                written += n as usize;
+            if write_all(fd, head) {
+                write_all(fd, &report[..len]);
             }
             // SAFETY: `fd` was opened above and is closed once.
             unsafe { libc::close(fd) };

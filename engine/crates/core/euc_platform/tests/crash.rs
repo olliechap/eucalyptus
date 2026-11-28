@@ -97,7 +97,7 @@ fn the_report_names_the_executable_without_its_folder() {
         "no folder in the report: {text}"
     );
     let report = only_report(&reports);
-    assert_eq!(report.modules.len(), 1);
+    // The executable first, then its shared libraries (PLAT-17).
     let module = &report.modules[0];
     assert_eq!(module.name, "crash-fixture");
     assert!(!module.name.contains('/'));
@@ -285,16 +285,280 @@ fn an_expected_panic_that_is_recovered_writes_no_report() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// ---------- shared libraries (PLAT-17) ----------
+
+/// The test library's file name: generic, so nothing in the report can come from elsewhere.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const FIXTURE_LIB: &str = "libcrashfixture.so";
+/// Where the child finds the library.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const LIB_ENV: &str = "EUC_PLATFORM_CRASH_LIB";
+/// The library's one function: it writes through the pointer it is given.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const FIXTURE_FN: &std::ffi::CStr = c"crashfixture_write";
+
+/// Builds the test library once per test process with `rustc`, with a GNU build-id, under a
+/// folder named like a user's, which must not reach a report. Returns its absolute path.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn fixture_lib() -> &'static Path {
+    static LIB: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    LIB.get_or_init(|| {
+        let dir = temp("cdylib").join("home").join("jane.doe");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("crashfixture.rs");
+        std::fs::write(
+            &source,
+            "#[no_mangle]\n\
+             #[inline(never)]\n\
+             pub extern \"C\" fn crashfixture_write(at: *mut u8) {\n\
+             \x20   unsafe { core::ptr::write_volatile(at, 1) };\n\
+             \x20   core::hint::black_box(at);\n\
+             }\n",
+        )
+        .unwrap();
+        let lib = dir.join(FIXTURE_LIB);
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let out = Command::new(rustc)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args([
+                "--edition",
+                "2021",
+                "--crate-type",
+                "cdylib",
+                "--crate-name",
+            ])
+            .arg("crashfixture")
+            .args(["-C", "opt-level=1", "-C", "link-arg=-Wl,--build-id", "-o"])
+            .arg(&lib)
+            .arg(&source)
+            .output()
+            .expect("rustc runs");
+        assert!(
+            out.status.success(),
+            "the test library builds: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        lib
+    })
+}
+
+/// The GNU build-id of an ELF64 little-endian file, from its `PT_NOTE` segments, read the way
+/// the packer reads one: from the file, not the loaded image.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn file_build_id(path: &Path) -> Vec<u8> {
+    let elf = std::fs::read(path).unwrap();
+    let u16_at = |at: usize| u16::from_le_bytes([elf[at], elf[at + 1]]) as usize;
+    let u32_at = |at: usize| u32::from_le_bytes(elf[at..at + 4].try_into().unwrap());
+    let u64_at = |at: usize| u64::from_le_bytes(elf[at..at + 8].try_into().unwrap()) as usize;
+    assert_eq!(&elf[..5], b"\x7fELF\x02", "an ELF64 file");
+    let (phoff, phentsize, phnum) = (u64_at(0x20), u16_at(0x36), u16_at(0x38));
+    (0..phnum)
+        .map(|i| phoff + i * phentsize)
+        .filter(|&header| u32_at(header) == 4) // PT_NOTE
+        .find_map(|header| {
+            let (offset, size) = (u64_at(header + 8), u64_at(header + 32));
+            euc_platform::gnu_build_id(&elf[offset..offset + size]).map(<[u8]>::to_vec)
+        })
+        .expect("the test library has a build-id")
+}
+
+/// How the child loads the test library before it faults inside it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[derive(Clone, Copy)]
+enum Load {
+    /// Through the engine's `DynLib`, which refreshes the module list.
+    DynLib,
+    /// With `dlopen` behind the hook's back.
+    Raw,
+    /// With `dlopen`, then `refresh_crash_modules`.
+    RawThenRefresh,
+}
+
+/// In the child: load the test library as `load` says, then call its function with a bad
+/// pointer. Never returns.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn fault_in_the_library(load: Load) {
+    let path = std::env::var(LIB_ENV).unwrap();
+    if let Load::DynLib = load {
+        // Kept loaded for good: the fault is in its code.
+        std::mem::forget(euc_platform::DynLib::open(&path).unwrap());
+    }
+    let c_path = std::ffi::CString::new(path).unwrap();
+    // SAFETY: a NUL-terminated path; the library has no initialisers of its own.
+    let handle = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW) };
+    assert!(!handle.is_null(), "the test library loads");
+    if let Load::RawThenRefresh = load {
+        euc_platform::refresh_crash_modules();
+    }
+    // SAFETY: a live handle and a NUL-terminated name.
+    let symbol = unsafe { libc::dlsym(handle, FIXTURE_FN.as_ptr()) };
+    assert!(!symbol.is_null(), "the test library exports its function");
+    // SAFETY: the symbol is `extern "C" fn(*mut u8)` in the library's source above.
+    let write: extern "C" fn(*mut u8) = unsafe { std::mem::transmute(symbol) };
+    // Not null, so the library's own checks cannot catch it first; nothing is mapped there.
+    write(std::hint::black_box(std::ptr::without_provenance_mut(16)));
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn child_faults_in_a_dynlib() {
+    as_child("child_faults_in_a_dynlib", || {
+        fault_in_the_library(Load::DynLib)
+    });
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn child_faults_in_a_raw_dlopen() {
+    as_child("child_faults_in_a_raw_dlopen", || {
+        fault_in_the_library(Load::Raw)
+    });
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn child_faults_in_a_refreshed_dlopen() {
+    as_child("child_faults_in_a_refreshed_dlopen", || {
+        fault_in_the_library(Load::RawThenRefresh)
+    });
+}
+
+/// Runs `child` with the test library's path, and returns its one report.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn crash_in_the_library(child: &str, dir: &Path) -> CrashReport {
+    let status = run_child_with(child, dir, &[(LIB_ENV, fixture_lib().as_os_str())]);
+    assert_eq!(status.signal(), Some(libc::SIGSEGV), "{status}");
+    only_report(dir)
+}
+
+/// The test library function's offset from the library's load bias, read from this process's
+/// own copy of it: the same in every process, wherever the library was loaded.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn fixture_fn_offset() -> u64 {
+    let path = std::ffi::CString::new(fixture_lib().as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path; the handle is never closed, so the address stays valid.
+    let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) };
+    assert!(!handle.is_null());
+    // SAFETY: a live handle and a NUL-terminated name.
+    let symbol = unsafe { libc::dlsym(handle, FIXTURE_FN.as_ptr()) };
+    assert!(!symbol.is_null());
+    // SAFETY: `info` is written by `dladdr` for an address inside a loaded image.
+    let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    assert_ne!(unsafe { libc::dladdr(symbol, &mut info) }, 0);
+    // A shared library's first segment is at 0, so the base `dladdr` gives is the load bias.
+    symbol as u64 - info.dli_fbase as u64
+}
+
+/// The module named `FIXTURE_LIB` and its index, if the report lists it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn fixture_module(report: &CrashReport) -> Option<(usize, &euc_diagnostics::CrashModule)> {
+    report
+        .modules
+        .iter()
+        .enumerate()
+        .find(|(_, module)| module.name == FIXTURE_LIB)
+}
+
+/// PLAT-17: a fault inside a shared library the game opened through `DynLib` after the hook was
+/// installed names that library's module, with the build-id in its file, and the faulting
+/// frame rebases to it at the function's offset.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_crash_in_a_shared_library_names_its_module_and_rebases_its_frame() {
+    let dir = temp("dynlib");
+    let report = crash_in_the_library("child_faults_in_a_dynlib", &dir);
+    let (index, module) = fixture_module(&report)
+        .unwrap_or_else(|| panic!("the library is listed: {:?}", report.modules));
+    assert_eq!(
+        module.id.as_bytes(),
+        file_build_id(fixture_lib()),
+        "the loaded library has its file's build-id"
+    );
+    assert!(module.size > 0);
+    let (_, rebased) = euc_diagnostics::symbols::rebase(&report.frames, &report.modules);
+    let function = fixture_fn_offset();
+    let in_library: Vec<u64> = rebased
+        .iter()
+        .filter_map(|frame| euc_diagnostics::symbols::parse_module_frame(frame))
+        .filter(|&(m, _)| m == index)
+        .map(|(_, offset)| offset)
+        .collect();
+    assert!(
+        in_library
+            .iter()
+            .any(|offset| (function..function + 64).contains(offset)),
+        "a frame rebases into crashfixture_write at {function:#x}: {rebased:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// PLAT-17: no module's name holds a folder, though the library was opened by an absolute path
+/// under a folder named like a user's; and the executable is still the first module.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn module_names_carry_no_folder() {
+    let dir = temp("names");
+    assert!(fixture_lib().is_absolute());
+    let report = crash_in_the_library("child_faults_in_a_dynlib", &dir);
+    let text = std::fs::read_to_string(dir.join("report.json")).unwrap();
+    assert!(!text.contains("jane.doe"), "no folder in the report");
+    assert!(report.modules.len() >= 2, "{:?}", report.modules);
+    for module in &report.modules {
+        assert!(
+            !module.name.is_empty() && !module.name.contains('/'),
+            "{module:?}"
+        );
+    }
+    let exe = std::env::current_exe().unwrap();
+    assert_eq!(
+        report.modules[0].name,
+        exe.file_name().unwrap().to_string_lossy()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// PLAT-17: a library loaded with `dlopen` behind the hook's back is not listed and its frame
+/// stays an address (what the crate doc says it gets); after `refresh_crash_modules` it is.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_library_opened_behind_the_hooks_back_is_listed_after_a_refresh() {
+    let dir = temp("raw");
+    let report = crash_in_the_library("child_faults_in_a_raw_dlopen", &dir);
+    assert!(fixture_module(&report).is_none(), "{:?}", report.modules);
+    let (_, rebased) = euc_diagnostics::symbols::rebase(&report.frames, &report.modules);
+    assert!(
+        rebased.iter().any(|frame| frame.starts_with("0x")),
+        "the library's frame stays an address: {rebased:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = temp("refreshed");
+    let report = crash_in_the_library("child_faults_in_a_refreshed_dlopen", &dir);
+    assert!(fixture_module(&report).is_some(), "{:?}", report.modules);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------- two threads crashing together (batch5-ruling-b B3a) ----------
 
 /// Runs `child` in a copy of this test binary and gives up on it if it does not end within 30 s:
 /// it is killed and the test fails. The poll is a hang guard only; the asserts are on what the
 /// child left.
 fn run_child_bounded(child: &str, dir: &Path) -> std::process::ExitStatus {
+    run_child_with(child, dir, &[])
+}
+
+/// [`run_child_bounded`] with more environment variables for the child.
+fn run_child_with(
+    child: &str,
+    dir: &Path,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> std::process::ExitStatus {
     let mut process = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", child, "--nocapture", "--test-threads", "1"])
         .env(CHILD_ENV, child)
         .env(DIR_ENV, dir)
+        .envs(env.iter().copied())
         .spawn()
         .unwrap();
     let started = std::time::Instant::now();
