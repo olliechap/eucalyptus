@@ -3507,7 +3507,7 @@ than a small multiple of its length; every existing `MTED` round trip and golden
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-20 | todo |
+| P4 | S | TERR-20 | in_progress |
 
 **Goal.** Filed by the batch 25 ruling (`reviews/done-sweep/batch25-ruling.md`, TERR-20 HOLD and P3; `reviews/done-sweep/retro-645.md` S1).
 A save renames a cell's four files one at a time (heights, weights, holes, then meta), so a crash
@@ -3516,8 +3516,58 @@ mixed tile opens without error. Put each other file's BLAKE3 in `meta.ron` (`bla
 dependency), keep writing the meta last, and have the reader refuse a cell whose files do not match
 their meta. Do it while no project holds tiles; the format is version 1.
 
-**Tests.** Replace one file of a saved cell with another save's copy: the cell is refused, naming the
-file. A clean save and reload round-trips to the same bytes.
+**Read first.** TERR-20 above (its Built paragraph: the four files, the write through a temporary
+file and a rename, meta last). Module spec: "Data formats and schemas" (source tiles) and the
+Human review rule on format changes. `euc_terrain_cook`'s `src/source_files.rs`
+(`encode_source_tile`, `decode_source_tile`, `read_source_cell`, `write_source_dir`) and
+`TerrainCookError` (`src/lib.rs`); `src/cache.rs` reads cells through `read_source_cell` too.
+
+**Change.**
+- `euc_terrain_cook`: `src/source_files.rs` (the meta's three hash fields, written by the encoder
+  and checked first by the decoder), `src/lib.rs` (`TerrainCookError::TornSource`),
+  `tests/source_files.rs` (the torn-save tests; the damaged-file tests re-stamp the meta so they
+  still reach the check they test).
+- The module spec's Data formats and Implementation status; `progress.md`.
+
+**API.**
+
+```rust
+// euc_terrain_cook
+pub enum TerrainCookError {
+    // ...
+    /// A cell's files do not match the hashes its `meta.ron` holds: a save that stopped part
+    /// way (TERR-31). `files` are the mismatched ones in write order; `path` is the meta.
+    TornSource { cell: CellId, path: String, files: Vec<&'static str> },
+}
+```
+
+`meta.ron` gains `height_blake3`, `weights_blake3` (64 lowercase hex digits each) and
+`holes_blake3` (`None` when the cell has no `holes.bits`). `SOURCE_FILE_VERSION` stays 1.
+
+**Steps.**
+1. The encoder hashes the three binary files as written and puts the hashes in the meta, after
+   the existing fields; the meta stays a function of the tile alone.
+2. The decoder parses the meta, then compares every file's hash with it before decoding
+   anything, and refuses with `TornSource` naming each file that differs (a `holes.bits` that is
+   present when the meta says none, or missing when it names one, differs too).
+3. `read_source_cell` names the folder's cell and the meta's path in the error. The save keeps
+   writing the meta last, so a save that stops before the meta leaves the old hashes.
+
+**Tests.** `euc_terrain_cook/tests/source_files.rs`: two saves of different tiles to one cell,
+then the first save's state with the second save's heights only, heights and weights, heights,
+weights and holes (and a holes file removed with the old meta kept): each read is refused with
+`TornSource` naming the cell and exactly the swapped files; a clean save opens and re-encodes to
+the same bytes; a meta whose hash is wrong (or malformed, or missing) is refused; the same tile
+gives the same meta bytes twice; every TERR-20 damaged-file check still reaches its own refusal.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_terrain_cook` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No torn save opens: a save that stops after any rename before the meta's is refused,
+never panics, and names the cell and files. The format is still version 1, changed in place
+while no project holds tiles (the ruling's instruction); the hashes are crash detection, not
+tamper protection.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Data formats).
 
