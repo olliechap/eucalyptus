@@ -46,18 +46,18 @@
   fadeable groups of placements; `ImpostorFeature` draws each main view's placements into the
   G-buffer as camera-facing quads that blend the three frames around the view with depth
   parallax; `geo.imposters` live.
-- Impostor shadows (GEOM-22, review): shadow views draw each placement's depth with the same
+- Impostor shadows (GEOM-22, done): shadow views draw each placement's depth with the same
   frames and coverage, biased in shadow texels; `geo.imposter_shadows` live.
-- Impostor placements culled on the GPU (GEOM-23, review): groups of 256 placements or more
+- Impostor placements culled on the GPU (GEOM-23, done): groups of 256 placements or more
   live in a pool written when they change; each view culls it in a compute pass (frustum, range,
   last frame's HZB) into one indirect draw per impostor.
-- Impostors for placed instances (GEOM-24, review): the instance cull hands an instance past its
+- Impostors for placed instances (GEOM-24, done): the instance cull hands an instance past its
   `imposter_distance` to the impostor path when its geometry has an impostor; shadow views switch
   at the main view's distance. The cross-fade is GEOM-25.
 - Instancing at volume (GEOM-15, done): after each cull pass the batcher regroups every bin
   into one instanced draw per geometry and LOD on the GPU; `InstanceCulling` gives instances a
   LOD bias and a draw distance range; `InstanceBatch` spawns one mesh at many transforms.
-- The mesh and impostor cross-fade (GEOM-25 and GEOM-26, review): over `geo.imposter_fade_m`
+- The mesh and impostor cross-fade (GEOM-25, done; GEOM-26, review): over `geo.imposter_fade_m`
   past the impostor distance both draw, split by one screen door, in main views, shadow views
   and the `visbuffer` id raster.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software
@@ -1432,7 +1432,7 @@ on every compared direction (3,002 of 4,000; the rest lie within 0.001 of a grid
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-16 | review |
+| P4 | S | GEOM-16 | done |
 
 **Goal.** Placed impostors cast shadows: every shadow view draws each placement's depth from
 the light's side with the same frames, parallax and coverage test as the G-buffer pass, so a
@@ -1531,13 +1531,15 @@ IoU and colour numbers to the digit).
 Still open:
 - Proxy meshes of world partition's HLOD feature (`euc_world_render`) cast no shadow yet; it is
   the same depth-only variant of that feature's pass (world partition).
-- Person check: look at a real tree's and building's impostor shadow on the ground in a viewport against its mesh's, and run `tests/impostor.rs` on real GPU hardware.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch30-ruling.md P1. Look at a real tree's and building's impostor shadow on the ground in a viewport against its mesh's, and run `tests/impostor.rs` on real GPU hardware.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 4; carry: the shadow look and the real-GPU run to VER-23 (P1); record `reviews/done-sweep/GEOM-22.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### GEOM-23 Impostor placements culled on the GPU
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-22, GEOM-15 | review |
+| P4 | M | GEOM-22, GEOM-15 | done |
 
 **Goal.** Impostor placements at foliage volume cost no CPU time per placement per frame: a
 large group's placements live in a GPU pool written only when the group changes, and every
@@ -1665,7 +1667,7 @@ depth (2,238 texels) are byte for byte the CPU path's; in that main view the GPU
 culls 349 by the frustum and 27 by range and draws 224, exactly the CPU path's counts; behind a
 wall all 60 placements are occlusion culled from frame 3; 100,000 placements in 100 ranged
 groups cull to 14,224 drawn with the CPU path's counts.
-- Provisional on: GEOM-22 (review); GEOM-15 (done).
+- Provisional on: GEOM-22 (done); GEOM-15 (done).
 - **A pool written per group, not per frame.** A group's placements are written into the pool
   when it is set and only then; each frame the CPU writes one 32-byte segment per (group,
   impostor) run (the group's origin from the scene origin, opacity, range, flags) and nothing
@@ -1698,15 +1700,17 @@ Still open:
 - The GPU cull runs a thread per pooled placement in every view, shadow views included; per-cell
   ranges of the pool (as GEOM-09 for instances) would make it follow the visible cells.
 - No late pass for disoccluded placements (a frame late, above).
-- Person check: run `tests/impostor.rs` on real GPU hardware (the byte-for-byte comparison
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch30-ruling.md P1. Run `tests/impostor.rs` on real GPU hardware (the byte-for-byte comparison
   assumes correctly rounded float adds, which Vulkan requires).
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 8; carry: the real-GPU run to VER-23 (P1); record `reviews/done-sweep/GEOM-23.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### GEOM-24 GPU scene instances drawn as their impostor past an impostor distance
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-23 | review |
+| P4 | M | GEOM-23 | done |
 
 **Goal.** A GPU scene instance whose geometry has an impostor (props, foliage instance batches)
 is drawn as that impostor past its own impostor distance, decided per instance by the GPU
@@ -1829,7 +1833,7 @@ the CPU path's ranged impostors from 30 m; in a shadow view with the main view t
 casts its mesh and the far its impostor (312 texels against 288 for both meshes alone). The
 foliage block's views at 100 m, 200 m and 4,000 m draw every instance in range once, as mesh or
 impostor, exactly as the twin says.
-- Provisional on: GEOM-23 (review), and through it GEOM-22 (review).
+- Provisional on: GEOM-23 (done), and through it GEOM-22 (done).
 - **Split.** The cross-fade is GEOM-25 (above): its mesh side is the renderer's and the
   materials' shaders.
 - **The impostor distance is a cull data float** (the former pad), and the spec's
@@ -1858,17 +1862,19 @@ Still open:
 - A shadow view over the foliage block crashes lavapipe (a segmentation fault in its compiled
   shader code); it does on `main` before this WP too, with impostors off.
   `far_trees_cast_their_impostors_shadow` is ignored for it (GEOM-27: a lavapipe bug, worked around; the test runs).
-- Person check: run `tests/impostor.rs` and `euc_terrain_render`'s ignored
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch30-ruling.md P1. Run `tests/impostor.rs` and `euc_terrain_render`'s ignored
   `far_trees_cast_their_impostors_shadow` on real GPU hardware.
-- Person check: `VIS_CULL_STORAGE_BUFFERS` moves from 18 to 19 (the plain cull from 15 to 16);
+- Person check (delegated, Decision Maker, 2026-11-28): decided, no carry, reviews/done-sweep/batch30-ruling.md P6: the constant is 17 on main (REND-34), and below it the cull falls back to the renderer's id raster, so an adapter at the boundary loses a fast path, not correctness. `VIS_CULL_STORAGE_BUFFERS` moves from 18 to 19 (the plain cull from 15 to 16);
   confirm no target adapter reports exactly 18 storage buffers per stage.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 11; the storage-buffer boundary decided (P6); carry: the real-GPU runs to VER-23 (P1); record `reviews/done-sweep/GEOM-24.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### GEOM-25 The mesh and impostor cross-fade
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-24 | review |
+| P4 | M | GEOM-24 | done |
 
 **Goal.** An instance that switches to its impostor (GEOM-24) does not pop: over a band of
 `geo.imposter_fade_m` past its impostor distance, a main view draws both its mesh and its
@@ -1968,7 +1974,7 @@ material module's hash changes: cooked PSO payloads must be cooked again.
 meshes and 15 impostors with 3 in both, exactly the CPU twin. One slab 1, 4 and 7 m into the band
 (fade 2, 8 and 14) leaves no gap on any of the 780 to 1,100 pixels both its mesh alone and its
 impostor alone cover. The mesh keeps 0.875, 0.498 and 0.123 of those pixels, against 0.875, 0.500
-and 0.125 wanted. Provisional on: GEOM-24 (review).
+and 0.125 wanted. Provisional on: GEOM-24 (done).
 - **The fade rides in bit 31 of the draw entry**, with a 4-bit share in bits 24 to 27 and a 24-bit
   slot. No buffer, binding or varying is added: the share reaches the fragment in the flat
   `ids.y` above the LOD. No existing entry ever set bit 31, so every existing entry decodes the
@@ -1999,9 +2005,11 @@ Still open:
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- Watch the cross-fade on real GPU hardware with TAA on: a fixed screen door can shimmer under
+- (Delegated, Decision Maker, 2026-11-28: carried to VER-23, reviews/done-sweep/batch30-ruling.md P1 (addendum).) Watch the cross-fade on real GPU hardware with TAA on: a fixed screen door can shimmer under
   TAA jitter. Check whether 8 m suits real content.
-- A run of `tests/impostor.rs` on real GPU hardware. No golden is added.
+- (Delegated, Decision Maker, 2026-11-28: carried to VER-23, reviews/done-sweep/batch30-ruling.md P1 (addendum).) A run of `tests/impostor.rs` on real GPU hardware. No golden is added.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 19; carry: the cross-fade under TAA and the real-GPU run to VER-23 (P1, addendum); record `reviews/done-sweep/GEOM-25.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### GEOM-26 Cross-fade in shadow views and the visibility buffer
 
@@ -2116,7 +2124,7 @@ against 0.875, 0.500 and 0.125 wanted. Before the band the shadow is the mesh's 
 it and at band 0 the impostor's. Under `visbuffer` the same slab leaves no gap on 782 to 1,106
 pixels, the mesh keeps 0.875, 0.498 and 0.123, its records carry the share, and at band 0 the
 image is the impostor's alone, byte for byte.
-- Provisional on: GEOM-25 (review), and through it GEOM-24 (review).
+- Provisional on: GEOM-25 (done), and through it GEOM-24 (done).
 - **Two fading bins, not eight, and only where needed.** Shadow pipelines neither cull nor read
   the winding, so a shadow view's fading draws need only static and skinned bins. They follow
   the eight in the same lists, which a shadow view sizes for ten bins only when it hands over
@@ -2207,7 +2215,7 @@ lane may take. Same results on every adapter. The ignored test is un-ignored.
 **Done when.** The test runs un-ignored and CI passes.
 
 **Built (review).** As above.
-- Provisional on: GEOM-24 (review).
+- Provisional on: GEOM-24 (done).
 - **A workaround in the engine, not a wait for Mesa**, as for the HZB's one-level-per-branch
   loads: CI renders on lavapipe, so a shader it cannot run is a test that never runs. The change
   costs one uniform read per invocation that the shader did anyway in main views.

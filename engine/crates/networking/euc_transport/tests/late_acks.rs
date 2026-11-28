@@ -181,9 +181,12 @@ fn the_handshake_seeds_the_round_trip_on_both_ends() {
 
 /// TRAN-24: on a round trip over the 100 ms response resend the client sends more than one
 /// response, so `Connected` may answer any of them: timed from the first, the sample is an upper
-/// bound. The estimator takes it and the min window does not (Karn).
+/// bound. The estimator takes it and the min window does not (Karn). With TRAN-33 the server's
+/// first packet names the response instead (the test below); this is the bound it falls back
+/// to, with TRAN-33's switch on.
 #[test]
 fn a_resent_handshake_seeds_an_upper_bound_and_not_the_min_window() {
+    faults::set_response_ack_off(true);
     // 80 ms each way: the client's response is resent before `Connected` arrives.
     let mut w = connect_on(link_with(80.0, 0.0, 0.0, 6), 80.0);
     w.run(4, 4);
@@ -191,6 +194,21 @@ fn a_resent_handshake_seeds_an_upper_bound_and_not_the_min_window() {
     assert_eq!(c.packets_acked, 0, "{c:?}");
     assert!(c.srtt_ms >= 160.0, "an upper bound: {} ms", c.srtt_ms);
     assert_eq!(c.min_rtt_ms, 0.0, "the min window is not seeded: {c:?}");
+    assert!(!c.handshake_seed_exact, "{c:?}");
+    faults::set_response_ack_off(false);
+}
+
+/// TRAN-33: the same resent response, now named by the server's first packet: the client's
+/// seed is that response's round trip, exact, and seeds the min window too.
+#[test]
+fn a_resent_response_seeds_exactly_from_the_one_the_server_names() {
+    let mut w = connect_on(link_with(80.0, 0.0, 0.0, 6), 80.0);
+    w.run(4, 4);
+    let c = w.client_conn(0).stats().clone();
+    assert_eq!(c.packets_acked, 0, "{c:?}");
+    assert!(c.handshake_seed_exact, "{c:?}");
+    assert!(within(c.srtt_ms, 160.0, 0.01), "exact: {} ms", c.srtt_ms);
+    assert!(within(c.min_rtt_ms, 160.0, 0.01), "{c:?}");
 }
 
 /// TRAN-24: with the seed off a connection has no sample until data is acked, as before.
@@ -595,6 +613,119 @@ fn acking_connected_adds_no_datagram() {
         first_round_trip_datagrams(true),
     );
     println!("client datagrams in its first round trip: {on} with S1, {off} without");
+    assert!(on > 0);
+    assert_eq!(on, off);
+}
+
+/// Both ends' first-round-trip rows on the 300 ms route (resends, spurious losses), with
+/// TRAN-33's switch and TRAN-31's two set as given.
+fn long_route_rows(response_off: bool, connected_off: bool, gate_off: bool) -> [(u64, u64); 2] {
+    faults::set_response_ack_off(response_off);
+    faults::set_connected_ack_off(connected_off);
+    faults::set_probe_gate_off(gate_off);
+    let mut w = connect(150.0, 0.0, 1);
+    ticks(&mut w, 400);
+    faults::set_response_ack_off(false);
+    faults::set_connected_ack_off(false);
+    faults::set_probe_gate_off(false);
+    let s = server_stats(&mut w);
+    let c = w.client_conn(0).stats().clone();
+    [
+        (resends(&s), s.spurious_losses),
+        (resends(&c), c.spurious_losses),
+    ]
+}
+
+/// TRAN-33 (ruling evidence 2): the long route's rows for every combination of TRAN-33's
+/// switch and TRAN-31's two. With everything on the client's row is 0 and 0; with TRAN-33 off
+/// it is main's 0 resends and 3 spurious losses, its seed a bound again; the server's row is
+/// TRAN-31's in both.
+#[test]
+fn with_tran33_off_the_clients_long_route_is_as_before() {
+    let mut rows = Vec::new();
+    for mask in 0..8u32 {
+        let (r, a, g) = (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
+        let row = long_route_rows(r, a, g);
+        println!(
+            "response ack off {r}, connected ack off {a}, probe gate off {g}: server {:?}, client {:?}",
+            row[0], row[1]
+        );
+        rows.push(row);
+    }
+    assert_eq!(rows[0], [(0, 0), (0, 0)], "everything on");
+    assert_eq!(rows[1], [(0, 0), (0, 3)], "TRAN-33 off: main's rows");
+    // TRAN-33 moves no server row.
+    for mask in (0..8).step_by(2) {
+        assert_eq!(rows[mask][0], rows[mask + 1][0], "server row, mask {mask}");
+    }
+}
+
+/// Of `seeds` connections on `link(seed)`, how many clients took an exact handshake seed.
+fn exact_client_seeds(
+    response_off: bool,
+    seeds: std::ops::Range<u64>,
+    link: impl Fn(u64) -> (NetConditioner, f32),
+) -> u32 {
+    let mut exact = 0;
+    for seed in seeds {
+        faults::set_response_ack_off(response_off);
+        let (l, one_way) = link(seed);
+        let mut w = connect_on(l, one_way);
+        ticks(&mut w, 2_000);
+        faults::set_response_ack_off(false);
+        if w.client_conn(0).stats().handshake_seed_exact {
+            exact += 1;
+        }
+    }
+    exact
+}
+
+/// TRAN-33 (T7): at the supported edge, 780 ms, under 20% loss, more clients seed exactly
+/// with TRAN-33 than without: the server names the response the client resent. On a clean
+/// link the client's first sample is exact, within 1%.
+#[test]
+fn the_clients_seed_is_exact_at_the_supported_round_trip() {
+    let link = |seed| (link_with(390.0, 0.0, 0.2, 200 + seed), 390.0);
+    let on = exact_client_seeds(false, 0..20, link);
+    let off = exact_client_seeds(true, 0..20, link);
+    println!("780 ms at 20% loss: {on} of 20 clients exact, {off} with the switch");
+    // Seeded, so fixed.
+    assert_eq!((on, off), (20, 0));
+    let mut w = connect_on(link_with(390.0, 0.0, 0.0, 10), 390.0);
+    w.run(4, 4);
+    let c = w.client_conn(0).stats().clone();
+    assert_eq!(c.packets_acked, 0, "{c:?}");
+    assert!(c.handshake_seed_exact, "{c:?}");
+    assert!(within(c.srtt_ms, 780.0, 0.01), "{c:?}");
+}
+
+/// The datagrams the server sends in its first round trip on the 150 ms route (300 ms from
+/// its first `Connected`), with TRAN-33's switch on or off.
+fn server_first_round_trip_datagrams(response_off: bool) -> u64 {
+    faults::set_response_ack_off(response_off);
+    let mut w = World::new(1, Some(link(150.0, 0.0, 1)));
+    for _ in 0..1_000 {
+        if w.server.connected_count() == 1 {
+            break;
+        }
+        w.run(4, 4);
+    }
+    assert_eq!(w.server.connected_count(), 1);
+    let before = w.server.counters().datagrams_sent;
+    w.run(300, 4);
+    faults::set_response_ack_off(false);
+    w.server.counters().datagrams_sent - before
+}
+
+/// TRAN-33 (T8, the mirror of `acking_connected_adds_no_datagram`): acking the response costs
+/// the server no datagram: its first keep-alive carries the ack it would have sent anyway.
+#[test]
+fn acking_the_response_adds_no_datagram() {
+    let (on, off) = (
+        server_first_round_trip_datagrams(false),
+        server_first_round_trip_datagrams(true),
+    );
+    println!("server datagrams in its first round trip: {on} with TRAN-33, {off} without");
     assert!(on > 0);
     assert_eq!(on, off);
 }
