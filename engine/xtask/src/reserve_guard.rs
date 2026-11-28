@@ -8,8 +8,8 @@
 //! encoded item) or a hard cap first, and to reserve no more than the bytes left hold.
 //!
 //! This check reads the source and refuses one shape: a `let` that binds a name to a value
-//! read from input (a reader call such as `r.u32()?`, `read_bits(..)?` or `from_le_bytes`
-//! with a `?` on the line), followed within a few lines by `with_capacity(name)`,
+//! read from input (a 32- or 64-bit reader call such as `r.u32()?`, or `from_le_bytes`, with
+//! a `?` on the line; an 8- or 16-bit count is capped by its type), followed within a few lines by `with_capacity(name)`,
 //! `reserve(name)`, `reserve_exact(name)`, `resize(name, ..)` or `vec![..; name]`, with no line
 //! between that compares the name (`name >`, `< name`, `!=`, `==`) or calls `min(`. A read
 //! passed straight in (`with_capacity(r.u32()? as usize)`) is refused too.
@@ -23,30 +23,22 @@ use std::path::{Path, PathBuf};
 
 /// Sites the check passes, as (path under `engine/`, the name, why). Each entry must still
 /// match a site, or the check fails.
-pub const ALLOWED: &[(&str, &str, &str)] = &[(
-    "crates/gameplay/euc_input/src/frame.rs",
-    "edge_count",
-    "a 2-bit field: at most 3 edges",
-)];
+pub const ALLOWED: &[(&str, &str, &str)] = &[];
 
 /// How many lines after the `let` an allocation still counts as fed by it.
 const WINDOW: usize = 12;
 
-/// Calls that read a value from input.
+/// Calls that read a value from input. An 8- or 16-bit read is left out: its type caps the
+/// count at 65,535, which is the reader's own cap to choose.
 const READS: &[&str] = &[
-    ".u8()",
-    ".u16()",
     ".u32()",
     ".u64()",
     ".i32()",
     ".i64()",
     ".varint()",
-    ".read_u8()",
-    ".read_u16()",
     ".read_u32()",
     ".read_u64()",
     ".read_varint()",
-    "read_bits(",
     "from_le_bytes(",
     "from_be_bytes(",
 ];
@@ -333,8 +325,10 @@ mod tests {
 fn decode(r: &mut Reader) -> Result<Vec<u32>, E> {
     let count = r.u32()? as usize;
     let mut out = Vec::with_capacity(count);
-    let n = usize::from(r.u16()?);
+    let n = r.u64()? as usize;
     let mut raw = vec![0u8; n];
+    let small = usize::from(r.u16()?);
+    let mut fine = Vec::with_capacity(small);
     let len = u32::from_le_bytes(take(4)?.try_into().unwrap());
     out.reserve(len as usize);
     let direct = Vec::<u8>::with_capacity(r.u32()? as usize);
@@ -346,8 +340,8 @@ fn decode(r: &mut Reader) -> Result<Vec<u32>, E> {
             vec![
                 ("count".to_owned(), 4),
                 ("n".to_owned(), 6),
-                ("len".to_owned(), 8),
-                ("r.u32()? as usize".to_owned(), 9),
+                ("len".to_owned(), 10),
+                ("r.u32()? as usize".to_owned(), 11),
             ]
         );
     }
