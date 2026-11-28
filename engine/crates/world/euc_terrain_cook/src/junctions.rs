@@ -250,6 +250,7 @@ pub fn find_junctions(roads: &[RoadCurve], params: &JunctionParams) -> Vec<Junct
     }
 
     let mut junctions = Vec::new();
+    let mut passes = Vec::new();
     for draft in drafts {
         // Each pass gives an arm each way, or one if the road starts or stops here.
         let mut arms: Vec<(usize, f32, bool)> = Vec::new();
@@ -286,24 +287,8 @@ pub fn find_junctions(roads: &[RoadCurve], params: &JunctionParams) -> Vec<Junct
             .iter()
             .map(|&(road, s)| roads[road].at(s).half_width_m)
             .fold(0.0, f64::max);
-        let mut gap = std::f64::consts::TAU;
-        for (at, arm) in angled.iter().enumerate() {
-            let next = angled[(at + 1) % angled.len()].0;
-            let turn = if at + 1 == angled.len() {
-                next + std::f64::consts::TAU - arm.0
-            } else {
-                next - arm.0
-            };
-            gap = gap.min(turn);
-        }
-        let half_gap = (gap * 0.5).clamp(0.0, std::f64::consts::FRAC_PI_2);
-        let (sin, cos) = (soft::sin64(half_gap), soft::cos64(half_gap));
-        let clear = if sin > 0.0 {
-            (half_width * cos / sin).clamp(half_width, 6.0 * half_width)
-        } else {
-            6.0 * half_width
-        };
-        let radius = (clear + 0.5) as f32;
+        let angles: Vec<f64> = angled.iter().map(|a| a.0).collect();
+        let radius = clearance(half_width, &angles);
 
         let dominant = draft
             .passes
@@ -350,8 +335,316 @@ pub fn find_junctions(roads: &[RoadCurve], params: &JunctionParams) -> Vec<Junct
             });
         }
         junctions.push(junction);
+        passes.push(draft.passes);
     }
-    junctions
+    merge_overlapping(roads, params, junctions, passes)
+}
+
+/// Merges junctions whose discs overlap on the ground plane (TERR-32), until none do.
+///
+/// Two junctions merge when their centres are closer than the sum of their radii and they are
+/// one place: they share a road, or their centres are no more than `max_height_gap_m` apart in
+/// height (a junction on a bridge over another does not merge with it). Each round finds the
+/// groups of junctions that overlap one another and folds each group in list order into the
+/// first: the merged disc is the smallest disc that holds both, widened if its arms need more
+/// room. The merged junction takes the first one's place in the list, the others keep their
+/// order, and merging stops when a round merges nothing. A junction that overlaps no other is
+/// returned unchanged.
+fn merge_overlapping(
+    roads: &[RoadCurve],
+    params: &JunctionParams,
+    mut junctions: Vec<Junction>,
+    mut passes: Vec<Vec<(usize, f32)>>,
+) -> Vec<Junction> {
+    loop {
+        let groups = overlapping_groups(&junctions, params);
+        if groups.iter().all(|g| g.len() < 2) {
+            return junctions;
+        }
+        let mut next = Vec::with_capacity(groups.len());
+        let mut next_passes = Vec::with_capacity(groups.len());
+        for group in groups {
+            let first = group[0];
+            if group.len() == 1 {
+                next.push(junctions[first].clone());
+                next_passes.push(std::mem::take(&mut passes[first]));
+                continue;
+            }
+            let (mut x, mut z) = (junctions[first].pos.0.x, junctions[first].pos.0.z);
+            let mut r = f64::from(junctions[first].radius_m);
+            let mut merged_passes = std::mem::take(&mut passes[first]);
+            for &other in &group[1..] {
+                let j = &junctions[other];
+                (x, z, r) =
+                    enclosing_disc((x, z, r), (j.pos.0.x, j.pos.0.z, f64::from(j.radius_m)));
+                merged_passes.append(&mut passes[other]);
+            }
+            next.push(merged_junction(roads, (x, z), r, &merged_passes));
+            next_passes.push(merged_passes);
+        }
+        junctions = next;
+        passes = next_passes;
+    }
+}
+
+/// The groups of junctions joined by overlaps, each ascending, by their first junction.
+fn overlapping_groups(junctions: &[Junction], params: &JunctionParams) -> Vec<Vec<usize>> {
+    // Union-find over the overlapping pairs; the root of a set is its smallest index.
+    let mut parent: Vec<usize> = (0..junctions.len()).collect();
+    fn root(parent: &mut [usize], mut at: usize) -> usize {
+        while parent[at] != at {
+            parent[at] = parent[parent[at]];
+            at = parent[at];
+        }
+        at
+    }
+    // A sweep along x: only discs whose x extents overlap are compared.
+    let mut order: Vec<usize> = (0..junctions.len()).collect();
+    let low = |j: &Junction| j.pos.0.x - f64::from(j.radius_m);
+    order.sort_by(|&a, &b| {
+        low(&junctions[a])
+            .total_cmp(&low(&junctions[b]))
+            .then(a.cmp(&b))
+    });
+    for (at, &a) in order.iter().enumerate() {
+        let ja = &junctions[a];
+        let high = ja.pos.0.x + f64::from(ja.radius_m);
+        for &b in &order[at + 1..] {
+            let jb = &junctions[b];
+            if low(jb) >= high {
+                break;
+            }
+            if !overlap(ja, jb, params) {
+                continue;
+            }
+            let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+            if ra != rb {
+                let (keep, join) = if ra < rb { (ra, rb) } else { (rb, ra) };
+                parent[join] = keep;
+            }
+        }
+    }
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for at in 0..junctions.len() {
+        let r = root(&mut parent, at);
+        groups.entry(r).or_default().push(at);
+    }
+    groups.into_values().collect()
+}
+
+/// True when `a` and `b` are one place: their discs overlap on the ground plane and they share
+/// a road or lie within the height gap of one another.
+fn overlap(a: &Junction, b: &Junction, params: &JunctionParams) -> bool {
+    let (dx, dz) = (a.pos.0.x - b.pos.0.x, a.pos.0.z - b.pos.0.z);
+    let reach = f64::from(a.radius_m) + f64::from(b.radius_m);
+    if dx * dx + dz * dz >= reach * reach {
+        return false;
+    }
+    let shared = a
+        .spans
+        .iter()
+        .any(|sa| b.spans.iter().any(|sb| sa.road == sb.road));
+    shared || (a.pos.0.y - b.pos.0.y).abs() <= f64::from(params.max_height_gap_m)
+}
+
+/// The smallest disc holding the discs `a` and `b`, each `(x, z, radius)`.
+fn enclosing_disc(a: (f64, f64, f64), b: (f64, f64, f64)) -> (f64, f64, f64) {
+    let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+    let d = (dx * dx + dz * dz).sqrt();
+    if d + b.2 <= a.2 {
+        return a;
+    }
+    if d + a.2 <= b.2 {
+        return b;
+    }
+    let r = (d + a.2 + b.2) * 0.5;
+    // d > 0 here: equal centres would have one disc inside the other.
+    let t = (r - a.2) / d;
+    (a.0 + dx * t, a.1 + dz * t, r)
+}
+
+/// The junction of the merged `passes` with its centre at `centre` and at least `radius`.
+///
+/// Each road's passes that lie within the disc's diameter of one another are one stretch of
+/// that road; it is anchored at its station nearest the centre, and its mouths are where it
+/// leaves the disc, one each way, or none where the road ends inside. Arms go by their bearing
+/// from the centre. The radius grows to the arms' clearance (as for any junction) if that is
+/// more, and the mouths are found again.
+fn merged_junction(
+    roads: &[RoadCurve],
+    centre: (f64, f64),
+    radius: f64,
+    passes: &[(usize, f32)],
+) -> Junction {
+    // One anchor per stretch of road: (road, s nearest the centre, lowest pass, highest pass).
+    let mut sorted: Vec<(usize, f32)> = passes.to_vec();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut stretches: Vec<(usize, f32, f32)> = Vec::new();
+    for (road, s) in sorted {
+        match stretches.last_mut() {
+            Some(last) if last.0 == road && f64::from(s - last.2) <= 2.0 * radius => {
+                last.2 = s;
+            }
+            _ => stretches.push((road, s, s)),
+        }
+    }
+    let anchors: Vec<(usize, f32)> = stretches
+        .iter()
+        .map(|&(road, low, high)| (road, nearest_s(&roads[road], centre, low, high, radius)))
+        .collect();
+
+    let half_width = anchors
+        .iter()
+        .map(|&(road, s)| roads[road].at(s).half_width_m)
+        .fold(0.0, f64::max);
+    let mut radius = radius;
+    let mut arms = merged_arms(roads, centre, radius, &anchors);
+    let angles: Vec<f64> = arms.iter().map(|a| a.angle_rad).collect();
+    let clear = f64::from(clearance(half_width, &angles));
+    if clear > radius {
+        radius = clear;
+        arms = merged_arms(roads, centre, radius, &anchors);
+    }
+
+    let &(dominant, dominant_s) = anchors
+        .iter()
+        .max_by_key(|&&(road, _)| (roads[road].road().priority, roads[road].road().id))
+        .expect("a merged junction has passes");
+    let radius_m = radius as f32;
+    let mut junction = Junction {
+        pos: WorldPos(DVec3::new(
+            centre.0,
+            roads[dominant].at(dominant_s).pos.0.y,
+            centre.1,
+        )),
+        radius_m,
+        dominant_road: dominant,
+        arms: Vec::with_capacity(arms.len()),
+        spans: Vec::with_capacity(anchors.len()),
+    };
+    for &(road, s) in &anchors {
+        let length = roads[road].length_m();
+        let from = exit(&roads[road], centre, radius, s, false).unwrap_or(0.0);
+        let to = exit(&roads[road], centre, radius, s, true).unwrap_or(length);
+        junction.spans.push(JunctionSpan {
+            road,
+            from_m: from,
+            to_m: to,
+        });
+    }
+    junction.arms = arms;
+    junction
+}
+
+/// The arms of a merged junction, by ascending bearing from the centre, then road, then way.
+fn merged_arms(
+    roads: &[RoadCurve],
+    centre: (f64, f64),
+    radius: f64,
+    anchors: &[(usize, f32)],
+) -> Vec<JunctionArm> {
+    let mut arms = Vec::new();
+    for &(road, s) in anchors {
+        for leaves in [true, false] {
+            if let Some(mouth) = exit(&roads[road], centre, radius, s, leaves) {
+                let at = roads[road].at(mouth).pos.0;
+                let angle = soft::atan2_64(at.z - centre.1, at.x - centre.0);
+                arms.push(JunctionArm {
+                    road,
+                    s_m: mouth,
+                    leaves,
+                    angle_rad: angle,
+                });
+            }
+        }
+    }
+    arms.sort_by(|a, b| {
+        a.angle_rad
+            .total_cmp(&b.angle_rad)
+            .then(a.road.cmp(&b.road))
+            .then(a.leaves.cmp(&b.leaves))
+    });
+    arms
+}
+
+/// The radius at which neighbouring arms, at `angles` ascending, no longer overlap: the half
+/// width over the tangent of half the narrowest gap between them, between one and six half
+/// widths, plus 0.5 m.
+fn clearance(half_width: f64, angles: &[f64]) -> f32 {
+    let mut gap = std::f64::consts::TAU;
+    for (at, &angle) in angles.iter().enumerate() {
+        let next = angles[(at + 1) % angles.len()];
+        let turn = if at + 1 == angles.len() {
+            next + std::f64::consts::TAU - angle
+        } else {
+            next - angle
+        };
+        gap = gap.min(turn);
+    }
+    let half_gap = (gap * 0.5).clamp(0.0, std::f64::consts::FRAC_PI_2);
+    let (sin, cos) = (soft::sin64(half_gap), soft::cos64(half_gap));
+    let clear = if sin > 0.0 {
+        (half_width * cos / sin).clamp(half_width, 6.0 * half_width)
+    } else {
+        6.0 * half_width
+    };
+    (clear + 0.5) as f32
+}
+
+/// The distance along `curve` of its station nearest `centre` on the ground plane, among those
+/// from `low - reach` to `high + reach`; the lowest such station on a tie.
+fn nearest_s(curve: &RoadCurve, centre: (f64, f64), low: f32, high: f32, reach: f64) -> f32 {
+    let (from, to) = (f64::from(low) - reach, f64::from(high) + reach);
+    let mut best: Option<(f64, f32)> = None;
+    for station in curve.stations() {
+        let s = f64::from(station.s_m);
+        if s < from || s > to {
+            continue;
+        }
+        let (dx, dz) = (station.pos.0.x - centre.0, station.pos.0.z - centre.1);
+        let d2 = dx * dx + dz * dz;
+        if best.is_none_or(|(found, _)| d2 < found) {
+            best = Some((d2, station.s_m));
+        }
+    }
+    best.map_or(low, |(_, s)| s)
+}
+
+/// Where `curve`, followed from `s_m` forward (`leaves`) or back, first reaches `radius` from
+/// `centre` on the ground plane; `None` when the road ends first. Linear between stations.
+fn exit(curve: &RoadCurve, centre: (f64, f64), radius: f64, s_m: f32, leaves: bool) -> Option<f32> {
+    let stations = curve.stations();
+    let r2 = radius * radius;
+    let d2 = |p: DVec3| {
+        let (dx, dz) = (p.x - centre.0, p.z - centre.1);
+        dx * dx + dz * dz
+    };
+    let here = curve.at(s_m);
+    let (mut prev, mut prev_s) = (here.pos.0, here.s_m);
+    let ahead: Box<dyn Iterator<Item = usize>> = if leaves {
+        Box::new(stations.partition_point(|st| st.s_m <= s_m)..stations.len())
+    } else {
+        Box::new((0..stations.partition_point(|st| st.s_m < s_m)).rev())
+    };
+    for at in ahead {
+        let (next, next_s) = (stations[at].pos.0, stations[at].s_m);
+        if d2(next) >= r2 {
+            // Solve |prev + t (next - prev) - centre| = radius for t in [0, 1].
+            let (ax, az) = (prev.x - centre.0, prev.z - centre.1);
+            let (ex, ez) = (next.x - prev.x, next.z - prev.z);
+            let qa = ex * ex + ez * ez;
+            let qb = 2.0 * (ax * ex + az * ez);
+            let qc = d2(prev) - r2;
+            let t = if qa > 0.0 && qc < 0.0 {
+                ((-qb + (qb * qb - 4.0 * qa * qc).sqrt()) / (2.0 * qa)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            return Some(prev_s + (next_s - prev_s) * t as f32);
+        }
+        (prev, prev_s) = (next, next_s);
+    }
+    None
 }
 
 /// The stretches of road `road` outside every junction, in order: where its mesh and lanes

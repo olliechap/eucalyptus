@@ -379,6 +379,40 @@ fn turn(d_in: Vec3, d_out: Vec3) -> Turn {
     }
 }
 
+/// Exits whose roads leave closer than this cosine (30 degrees) are a fork (TERR-32).
+const FORK_COS: f32 = 0.866_025_4;
+
+fn flat_dir(d: Vec3) -> Vec3 {
+    Vec3::new(d.x, 0.0, d.z).normalize_or_zero()
+}
+
+/// A number that grows with the angle from heading `d_in` round to `d`, sharpest left to
+/// sharpest right, without trigonometry: the sideways part ahead, folded out past the sides.
+fn heading_order(d_in: Vec3, d: Vec3) -> f32 {
+    let (a, b) = (flat_dir(d_in), flat_dir(d));
+    let side = b.dot(right_of(a));
+    if a.dot(b) >= 0.0 {
+        side
+    } else if side >= 0.0 {
+        2.0 - side
+    } else {
+        -2.0 - side
+    }
+}
+
+/// `n` incoming lanes from `first` spread over `m` outgoing lanes in order: every lane on
+/// each side is joined, and no two pairs cross.
+fn spread(first: usize, n: usize, m: usize) -> BTreeSet<(usize, usize)> {
+    let mut pairs = BTreeSet::new();
+    for i in 0..n {
+        pairs.insert((first + i, i * m / n));
+    }
+    for k in 0..m {
+        pairs.insert((first + k * n / m, k));
+    }
+    pairs
+}
+
 /// A lane by its chunk and index in it.
 type LaneAt = (usize, usize);
 
@@ -562,29 +596,89 @@ fn cook(
                         if m == 0 {
                             continue;
                         }
-                        let pairs =
-                            match turn(world_end(inc[0], true).1, world_end(out[0], false).1) {
-                                Turn::Straight => {
-                                    let mut pairs = BTreeSet::new();
-                                    for i in 0..n {
-                                        pairs.insert((i, i * m / n));
-                                    }
-                                    for k in 0..m {
-                                        pairs.insert((k * n / m, k));
-                                    }
-                                    pairs
+                        let (p_in, d_in) = world_end(inc[0], true);
+                        let d_out = world_end(out[0], false).1;
+                        let class = turn(d_in, d_out);
+                        // The lanes the turn takes from, as a range of `inc`.
+                        let mut hairpin_right = false;
+                        let (lo, hi) = match class {
+                            Turn::Straight => (0, n),
+                            Turn::Left => (0, n.min(m)),
+                            Turn::Right => (n - n.min(m), n),
+                            // A U-turn sweeps across the arm's other lanes, so only the
+                            // leftmost lane makes it, into the leftmost lane back (NAV-19).
+                            // A hairpin into another arm on the right is made from the
+                            // rightmost lane into the rightmost lane (TERR-32).
+                            Turn::Back => {
+                                let p = world_end(out[0], false).0.relative_to(cell.origin);
+                                let right = (p - p_in.relative_to(cell.origin)).dot(right_of(d_in));
+                                hairpin_right = ai != bi && right > 0.0;
+                                if hairpin_right {
+                                    (n - 1, n)
+                                } else {
+                                    (0, 1)
                                 }
-                                // Turns come from the lanes on their own side, leftmost to leftmost
-                                // or rightmost to rightmost, so turning lanes never cross.
+                            }
+                        };
+                        // Arms whose roads leave within 30 degrees of one another are a fork:
+                        // they split the lanes the turn takes from, left to right, so a left
+                        // lane never crosses a right one's way (TERR-32). U-turns and hairpins
+                        // are not forks.
+                        let (e, q) = if class == Turn::Back {
+                            (0, 1)
+                        } else {
+                            let mut exits: Vec<(f32, Vec3, usize)> = (0..arms.len())
+                                .filter(|&ci| ci != ai)
+                                .filter_map(|ci| {
+                                    let out_c = &arms[ci].1;
+                                    // The lanes this kind joins on that arm.
+                                    let k = if matches!(kind, LaneKind::Bus | LaneKind::Bike)
+                                        && of(out_c, kind).is_empty()
+                                    {
+                                        LaneKind::Car
+                                    } else {
+                                        kind
+                                    };
+                                    let d = world_end(*of(out_c, k).first()?, false).1;
+                                    (turn(d_in, d) != Turn::Back)
+                                        .then(|| (heading_order(d_in, d), d, ci))
+                                })
+                                .collect();
+                            exits.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+                            let at = exits.iter().position(|x| x.2 == bi).unwrap_or(0);
+                            let near = |a: &(f32, Vec3, usize), b: &(f32, Vec3, usize)| {
+                                flat_dir(a.1).dot(flat_dir(b.1)) > FORK_COS
+                            };
+                            let mut first = at;
+                            while first > 0 && near(&exits[first - 1], &exits[first]) {
+                                first -= 1;
+                            }
+                            let mut last = at;
+                            while last + 1 < exits.len() && near(&exits[last], &exits[last + 1]) {
+                                last += 1;
+                            }
+                            (at - first, last - first + 1)
+                        };
+                        let pairs: BTreeSet<(usize, usize)> = if q > 1 {
+                            let len = hi - lo;
+                            let from = (lo + e * len / q).min(hi - 1);
+                            let to = (lo + (e + 1) * len / q).clamp(from + 1, hi);
+                            spread(from, to - from, m)
+                        } else {
+                            match class {
+                                Turn::Straight => spread(0, n, m),
+                                // Turns come from the lanes on their own side, leftmost to
+                                // leftmost or rightmost to rightmost, so turning lanes never
+                                // cross.
                                 Turn::Left => (0..n.min(m)).map(|i| (i, i)).collect(),
-                                // A U-turn sweeps across the arm's other lanes, so only the
-                                // leftmost lane makes it, into the leftmost lane back (NAV-19).
+                                Turn::Back if hairpin_right => BTreeSet::from([(n - 1, m - 1)]),
                                 Turn::Back => BTreeSet::from([(0, 0)]),
                                 Turn::Right => {
                                     let k = n.min(m);
                                     (0..k).map(|i| (n - k + i, m - k + i)).collect()
                                 }
-                            };
+                            }
+                        };
                         let pairs = pairs
                             .into_iter()
                             .filter(|(i, _)| chunks[inc[*i].0].lanes[inc[*i].1].kind == kind);
