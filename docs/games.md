@@ -173,13 +173,18 @@ reflection spec's "Type paths" section.
 
 A game that owns its network endpoint reports it through `euc_telemetry` with the `net` feature on
 (off by default; it adds no async runtime). The engine's game client reports profile roaming's
-failed online calls itself, through `ProfileRoaming::step_reported`. The game wires the rest:
+failed online calls itself, through `ProfileRoaming::step_reported`. Until the engine's own
+networked host steps the drivers (KERN-35), the game's host does, once a tick after its
+`Endpoint::poll`, passing what that poll produced:
 
-- **Client.** Keep one `NetReporter` beside the connection and call it on connect, on disconnect,
-  on each `net.stats` sample and on online session start and end. It checks consent itself.
+- **Client.** Keep one `ClientNetTelemetry` beside the connection and call its `step` with the
+  endpoint, the poll's events, the client's `PredictionStats` and `InterpolationClock` when it
+  predicts, and the time. It reports the connect, a sample at `telemetry.perf_hz` and the
+  disconnect, and the reporter checks consent itself. Call `NetReporter::session` on online session
+  start and end.
 - **Dedicated server.** Open the server's `TelemetryClient` with `SessionId::for_this_run()`,
-  never the online session id. Each tick, when `ServerNetReporter::due` is true, pass
-  `server_links` and `server_bots` to `ServerNetReporter::report`.
+  never the online session id, and call `ServerNetTelemetry::step` each tick with the endpoint,
+  the poll's events and the server's `LocalSeats`. It sends `net.server` once a second.
 - **Online errors.** Send a failed call from the game's own online code with
   `euc_client::report_online_error`.
 
