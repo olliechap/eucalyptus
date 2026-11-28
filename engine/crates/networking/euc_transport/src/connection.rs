@@ -679,6 +679,22 @@ impl Connection {
         self.stats.handshake_seed_exact = false;
     }
 
+    /// Marks this end connected at `at`, as `note_connected` does (TRAN-33's client tests).
+    #[cfg(test)]
+    pub(crate) fn test_connected_at(&mut self, at: NetInstant) {
+        self.connected_at = Some(at);
+    }
+
+    /// The sequences the handshake ring holds (TRAN-31's copies, TRAN-33's responses).
+    #[cfg(test)]
+    pub(crate) fn test_ring_seqs(&self) -> Vec<u64> {
+        self.handshake_ring
+            .iter()
+            .map(|(seq, _)| *seq)
+            .filter(|seq| *seq != u64::MAX)
+            .collect()
+    }
+
     /// Seals nothing: notes a `Connected` copy as `send_connected` does, at the next sequence.
     #[cfg(test)]
     pub(crate) fn test_connected_copy(&mut self, now: NetInstant) -> u64 {
@@ -973,10 +989,20 @@ impl Connection {
         // bound is timed to that arrival, as TRAN-24 timed it there; and past the hold's cap no
         // packet names a response any more (ruling D3, T5).
         let (at_bound, exact) = match self.connected_at {
-            Some(connected) if self.is_client() => (
-                connected,
-                exact.filter(|_| at.since(connected) < HANDSHAKE_HOLD_US),
-            ),
+            Some(connected) if self.is_client() => {
+                // A named response's sample can only be longer than the bound (its first send
+                // to `Connected`) when the server's claimed ack delay was cut by the clamp: the
+                // naming packet came long after the response, its earlier ones lost. Such a
+                // sample is not exact, so the bound seeds instead.
+                let bound = connected.since(first);
+                let exact = exact.filter(|&(sent, ack_delay_us)| {
+                    at.since(connected) < HANDSHAKE_HOLD_US
+                        && self
+                            .ack_sample(at, sent, ack_delay_us)
+                            .is_some_and(|rtt| rtt <= bound)
+                });
+                (connected, exact)
+            }
             _ => (at, exact),
         };
         match exact {
@@ -1027,7 +1053,13 @@ impl Connection {
     /// `ack_dirty` is left alone: the next packet carries the ack, and no datagram is added
     /// (C5). The caller answers with `Connected` whatever this does (C6).
     pub(crate) fn track_repeated_response(&mut self, at: NetInstant, seq_low: u32) {
+        let rejected = self.stats.replays_rejected;
         let Some(seq) = self.screen_seq(seq_low) else {
+            // Past the ahead bound `screen_seq` counts nothing (data's `screen` leaves that to
+            // the AEAD); a refused response counts here, never in `malformed_packets` (C3).
+            if self.stats.replays_rejected == rejected {
+                self.stats.replays_rejected = self.stats.replays_rejected.saturating_add(1);
+            }
             return;
         };
         self.replay.mark(seq);

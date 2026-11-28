@@ -4221,4 +4221,426 @@ mod tests {
             "the client sent after it"
         );
     }
+
+    /// The client's `ChallengeResponse` sealed as `flush_handshake` seals one, at `seq`: the
+    /// cookie of the response it sent (`sent`), under its own keys (TRAN-33's tests).
+    fn response_at(client: &Endpoint, sent: &[u8], seq: u64) -> Vec<u8> {
+        let conn = client.slots[0].as_ref().unwrap();
+        let mut out = vec![0; HEADER_BYTES];
+        Header {
+            kind: PacketType::ChallengeResponse,
+            flags: 0,
+            connection: 0,
+            seq_low: seq as u32,
+        }
+        .write(&mut out)
+        .unwrap();
+        let cookie = &sent[HEADER_BYTES..HEADER_BYTES + COOKIE_BYTES];
+        let aad = handshake_aad(&out, client.protocol_id, client.wire_revision, cookie);
+        out.extend_from_slice(cookie);
+        let mut body = client.layout.layout_hash().to_le_bytes();
+        let tag = conn
+            .keys
+            .send
+            .seal(
+                seq,
+                PacketType::ChallengeResponse as u8,
+                Direction::ClientToServer,
+                &aad,
+                &mut body,
+            )
+            .unwrap();
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&tag);
+        out
+    }
+
+    /// A connected client and server, both tapped, the server's output drained: the client's
+    /// first response as sent, and the time.
+    fn tapped_pair() -> (Endpoint, Endpoint, Sent, Vec<u8>, NetInstant) {
+        let key = Key::derive("tran-33", b"server");
+        let net = LoopbackNet::new();
+        let (mut server, server_sent) = cache_server(&net, key, 64);
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        let (mut client, client_sent) = tapped(
+            EndpointDesc::client(PROTOCOL, layout()),
+            &net,
+            client_addr(1_001),
+        );
+        client
+            .connect(now, token_n(&minter, SERVER_ADDR, now.as_secs(), 1))
+            .unwrap();
+        pump(&mut client, &mut server, &mut now);
+        assert_eq!(client.connected_count(), 1);
+        let response_len = HEADER_BYTES + COOKIE_BYTES + 8 + TAG_BYTES;
+        let response = client_sent
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|d| d.len() == response_len)
+            .cloned()
+            .expect("the client sent a challenge response");
+        server.flush(now).unwrap();
+        server_sent.lock().unwrap().clear();
+        (client, server, server_sent, response, now)
+    }
+
+    /// The server's one connection.
+    fn only_conn(server: &mut Endpoint) -> &mut Connection {
+        let sid = server.connections().next().unwrap().id;
+        server.connection_mut(sid).unwrap()
+    }
+
+    /// TRAN-33 (C5, T1): a repeated response makes the server send exactly one datagram, its
+    /// `Connected`, as before TRAN-33, and nothing more at the next flush with nothing queued:
+    /// the response is acked by the next packet that goes anyway.
+    #[test]
+    fn a_repeated_response_costs_the_server_one_datagram() {
+        let (client, mut server, server_sent, response, now) = tapped_pair();
+        let fresh = client.slots[0].as_ref().unwrap().next_seq + 5;
+        let mut datagram = response_at(&client, &response, fresh);
+        let mut ev = TransportEvents::default();
+        server.handle(now, now, client_addr(1_001), &mut datagram, &mut ev);
+        server.flush(now).unwrap();
+        let kinds = |sent: &Sent| -> Vec<PacketType> {
+            sent.lock()
+                .unwrap()
+                .iter()
+                .filter_map(|d| Header::read(d).map(|h| h.kind))
+                .collect()
+        };
+        assert_eq!(kinds(&server_sent), vec![PacketType::Connected]);
+        server.flush(now).unwrap();
+        assert_eq!(
+            kinds(&server_sent),
+            vec![PacketType::Connected],
+            "no datagram at the next flush"
+        );
+    }
+
+    /// TRAN-33 (C3, C6, T2): a repeated response sealed past `MAX_SEQ_AHEAD` is refused: no
+    /// replay mark and no ack change, counted in `replays_rejected` and not in
+    /// `malformed_packets`. It still gets its `Connected`.
+    #[test]
+    fn a_repeated_response_past_the_ahead_bound_is_refused_and_still_answered() {
+        let (client, mut server, server_sent, response, now) = tapped_pair();
+        let conn = only_conn(&mut server);
+        let highest = conn.replay.highest().unwrap();
+        let before = (
+            conn.test_recv_state(),
+            conn.stats().replays_rejected,
+            conn.stats().malformed_packets,
+        );
+        let malformed = server.counters().malformed_packets;
+        let far = highest + crate::connection::MAX_SEQ_AHEAD + 10;
+        let mut datagram = response_at(&client, &response, far);
+        let mut ev = TransportEvents::default();
+        server.handle(now, now, client_addr(1_001), &mut datagram, &mut ev);
+        server.flush(now).unwrap();
+        let conn = only_conn(&mut server);
+        assert_eq!(conn.test_recv_state(), before.0, "no ack change");
+        assert_eq!(conn.replay.highest(), Some(highest), "no replay mark");
+        assert_eq!(conn.stats().replays_rejected, before.1 + 1);
+        assert_eq!(conn.stats().malformed_packets, before.2);
+        assert_eq!(server.counters().malformed_packets, malformed);
+        assert!(server_sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| Header::read(d).map(|h| h.kind) == Some(PacketType::Connected)));
+    }
+
+    /// TRAN-33 (C3, C4, T3): after the client's first data packet, a fresh repeated response
+    /// is marked in the replay window, so its copy is a replay, and leaves the ack state alone.
+    #[test]
+    fn a_repeated_response_after_data_is_marked_and_not_acked() {
+        let (client, mut server, _server_sent, response, now) = tapped_pair();
+        let fresh = client.slots[0].as_ref().unwrap().next_seq + 5;
+        let before = only_conn(&mut server).test_recv_state();
+        let replays = only_conn(&mut server).stats().replays_rejected;
+        let mut ev = TransportEvents::default();
+        let mut datagram = response_at(&client, &response, fresh);
+        server.handle(now, now, client_addr(1_001), &mut datagram, &mut ev);
+        let conn = only_conn(&mut server);
+        assert_eq!(
+            conn.test_recv_state(),
+            before,
+            "after data the ack state is the data's"
+        );
+        assert_eq!(conn.stats().replays_rejected, replays);
+        let mut copy = response_at(&client, &response, fresh);
+        server.handle(now, now, client_addr(1_001), &mut copy, &mut ev);
+        assert_eq!(
+            only_conn(&mut server).stats().replays_rejected,
+            replays + 1,
+            "the copy is a replay"
+        );
+    }
+
+    /// TRAN-33 (C1, C2): before the client's first data packet the accepted response is in
+    /// the server's ack state, and a resent one joins it, so the server's first packet names
+    /// the newest.
+    #[test]
+    fn responses_before_data_enter_the_servers_ack_state() {
+        let key = Key::derive("tran-33", b"server");
+        let net = LoopbackNet::new();
+        let (mut server, _) = cache_server(&net, key, 64);
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        let (mut client, client_sent) = tapped(
+            EndpointDesc::client(PROTOCOL, layout()),
+            &net,
+            client_addr(1_001),
+        );
+        client
+            .connect(now, token_n(&minter, SERVER_ADDR, now.as_secs(), 1))
+            .unwrap();
+        let mut ev = TransportEvents::default();
+        // Request, challenge, the first response; the server accepts it, and its `Connected`
+        // waits on the net while the client resends.
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        server.flush(now).unwrap();
+        client.poll(now, &mut ev).unwrap();
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        assert_eq!(server.connected_count(), 1);
+        let response_len = HEADER_BYTES + COOKIE_BYTES + 8 + TAG_BYTES;
+        let responses = |sent: &Sent| -> Vec<u32> {
+            sent.lock()
+                .unwrap()
+                .iter()
+                .filter(|d| d.len() == response_len)
+                .filter_map(|d| Header::read(d).map(|h| h.seq_low))
+                .collect()
+        };
+        let first = responses(&client_sent)[0];
+        let (highest, bits, _) = only_conn(&mut server).test_recv_state();
+        assert_eq!(highest, Some(u64::from(first)));
+        assert_eq!(bits, 0);
+        now = now.add_millis(u64::from(client.config.handshake_resend_ms));
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        let sent = responses(&client_sent);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        let (highest, bits, _) = only_conn(&mut server).test_recv_state();
+        assert_eq!(highest, Some(u64::from(sent[1])));
+        assert_eq!(bits, 1 << (sent[1] - sent[0] - 1));
+    }
+
+    /// TRAN-33 (D1, T4): falling back to the token's next address forgets the responses sent
+    /// to the first, and so does the first `Challenge` from the next: no old ring entry can be
+    /// named.
+    #[test]
+    fn the_address_fallback_and_a_first_challenge_reset_the_response_ring() {
+        let key = Key::derive("tran-33", b"server");
+        let net = LoopbackNet::new();
+        let a = SocketAddr::from(([127, 0, 0, 1], 40_100));
+        let b = SocketAddr::from(([127, 0, 0, 1], 40_101));
+        let mut server_a =
+            Endpoint::loopback(EndpointDesc::server(PROTOCOL, layout(), key), &net, a).unwrap();
+        let mut server_b =
+            Endpoint::loopback(EndpointDesc::server(PROTOCOL, layout(), key), &net, b).unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        let token = minter
+            .mint(TokenParams {
+                client_id: ClientId(7),
+                server_addrs: vec![a, b],
+                created: now.as_secs(),
+                expires: now.as_secs() + 30,
+                timeout_s: 1,
+                user_data: [0; USER_DATA_BYTES],
+                client_to_server_key: Key::derive("c2s", b"7"),
+                server_to_client_key: Key::derive("s2c", b"7"),
+                nonce: [7; 24],
+            })
+            .unwrap();
+        let mut client = Endpoint::loopback(
+            EndpointDesc::client(PROTOCOL, layout()),
+            &net,
+            client_addr(1_007),
+        )
+        .unwrap();
+        let cid = client.connect(now, token).unwrap();
+        let mut ev = TransportEvents::default();
+        // A challenges; its answers to the responses never come.
+        client.flush(now).unwrap();
+        server_a.poll(now, &mut ev).unwrap();
+        server_a.flush(now).unwrap();
+        client.poll(now, &mut ev).unwrap();
+        for _ in 0..3 {
+            now = now.add_millis(u64::from(client.config.handshake_resend_ms));
+            client.flush(now).unwrap();
+        }
+        let ring = client.connection(cid).unwrap().test_ring_seqs();
+        assert_eq!(ring.len(), 3, "responses to A: {ring:?}");
+        // Past the token's 1 s: the client falls back to B.
+        while client.connection(cid).unwrap().remote == a {
+            now = now.add_millis(100);
+            client.poll(now, &mut ev).unwrap();
+            client.flush(now).unwrap();
+            assert!(
+                now.since(NetInstant::from_secs(1_000)) < 3_000_000,
+                "no fallback"
+            );
+        }
+        let conn = client.connection(cid).unwrap();
+        assert_eq!(
+            conn.test_ring_seqs(),
+            Vec::<u64>::new(),
+            "the fallback forgets A's"
+        );
+        assert_eq!(conn.test_handshake_rtt(), HandshakeRtt::Unsent);
+        // A stale entry, as if the fallback had kept one: B's first `Challenge` drops it.
+        let stale = client.connection_mut(cid).unwrap().test_connected_copy(now);
+        for _ in 0..20 {
+            now = now.add_millis(10);
+            client.flush(now).unwrap();
+            server_b.poll(now, &mut ev).unwrap();
+            server_b.flush(now).unwrap();
+            client.poll(now, &mut ev).unwrap();
+            if client.connected_count() == 1 {
+                break;
+            }
+        }
+        assert_eq!(client.connected_count(), 1);
+        let ring = client.connection(cid).unwrap().test_ring_seqs();
+        assert!(!ring.contains(&stale), "{ring:?}");
+        assert!(!ring.is_empty(), "B's response is in the ring");
+    }
+
+    /// TRAN-33's client hold: two responses (`t0`, `t0 + 100 ms`), `Connected` at
+    /// `t0 + 150 ms`, the round trip open. Returns the second response's sequence.
+    fn client_held(client: &mut Endpoint, cid: ConnectionId, t0: NetInstant) -> u64 {
+        let conn = client.connection_mut(cid).unwrap();
+        conn.test_reopen_handshake();
+        conn.test_connected_copy(t0);
+        let second = conn.test_connected_copy(t0.add_millis(100));
+        conn.test_connected_at(t0.add_millis(150));
+        second
+    }
+
+    /// TRAN-33 (D4-D6, T5): the server's first packet naming the newest response seeds the
+    /// client exactly, its claim clamped and taken off once; named just after it went out
+    /// with 16 s claimed, the sample floors at 50 µs and the RTO stays at least `min_rto`.
+    #[test]
+    fn a_named_response_seeds_the_client_exactly_and_a_hostile_claim_is_clamped() {
+        let (mut client, _server, cid, _sid, t0) = connected_pair();
+        let second = client_held(&mut client, cid, t0);
+        // Named 100 ms after the second response with 30 ms of ack delay: 70 ms, within the
+        // 150 ms bound.
+        let at = t0.add_millis(200);
+        let conn = client.connection_mut(cid).unwrap();
+        conn.test_keepalive(at, at, 5_000, FLAG_ACK_VALID, second, 30_000)
+            .unwrap();
+        assert_eq!(conn.test_handshake_rtt(), HandshakeRtt::Closed);
+        assert_eq!(conn.test_srtt_us(), 70_000.0);
+        assert!(conn.stats().handshake_seed_exact);
+        let conn = client.connection_mut(cid).unwrap();
+        conn.test_reopen_handshake();
+        conn.test_connected_copy(t0);
+        let second = conn.test_connected_copy(t0.add_millis(100));
+        conn.test_connected_at(t0.add_millis(100).add_micros(5));
+        let at = t0.add_millis(100).add_micros(10);
+        conn.test_keepalive(at, at, 5_001, FLAG_ACK_VALID, second, 16_000_000)
+            .unwrap();
+        assert_eq!(conn.test_srtt_us(), 50.0);
+        assert!(conn.stats().handshake_seed_exact);
+        assert!(conn.test_unit_rto_us(at) >= conn.test_min_rto_us());
+        assert_eq!(
+            conn.test_peer_ack_delay(at),
+            Some(crate::MAX_ACK_DELAY_ALLOWANCE_US)
+        );
+    }
+
+    /// TRAN-33 (D6, T5): no naming gives the bound, timed from the first response to
+    /// `Connected`; so does a named sample longer than that bound, which only an ack delay
+    /// cut by the clamp can give (the naming packet came long after, its earlier ones lost).
+    #[test]
+    fn an_unnamed_or_inflated_response_seeds_the_clients_bound() {
+        let (mut client, _server, cid, _sid, t0) = connected_pair();
+        client_held(&mut client, cid, t0);
+        let at = t0.add_millis(200);
+        let conn = client.connection_mut(cid).unwrap();
+        conn.test_keepalive(at, at, 5_000, 0, 0, 0).unwrap();
+        assert_eq!(conn.test_handshake_rtt(), HandshakeRtt::Closed);
+        assert!(!conn.stats().handshake_seed_exact);
+        let unnamed = conn.test_srtt_us();
+        assert_eq!(unnamed, 150_000.0, "the bound");
+        // Named 350 ms after the second response with 300 ms claimed: 250 ms after the
+        // clamp, past the 150 ms bound.
+        let second = client_held(&mut client, cid, t0);
+        let at = t0.add_millis(450);
+        let conn = client.connection_mut(cid).unwrap();
+        conn.test_keepalive(at, at, 5_001, FLAG_ACK_VALID, second, 300_000)
+            .unwrap();
+        assert_eq!(conn.test_handshake_rtt(), HandshakeRtt::Closed);
+        assert!(!conn.stats().handshake_seed_exact);
+        assert_eq!(conn.test_srtt_us(), unnamed);
+    }
+
+    /// TRAN-33 (D3, T5): past the 1 s cap the client's round trip closes with the bound, and
+    /// a naming packet after it changes nothing.
+    #[test]
+    fn a_response_named_after_the_cap_changes_nothing() {
+        let (mut client, _server, cid, _sid, t0) = connected_pair();
+        let second = client_held(&mut client, cid, t0);
+        let cap = t0
+            .add_millis(150)
+            .add_micros(crate::connection::HANDSHAKE_HOLD_US);
+        let conn = client.connection_mut(cid).unwrap();
+        conn.test_scan_losses(cap);
+        assert_eq!(conn.test_handshake_rtt(), HandshakeRtt::Closed);
+        assert!(!conn.stats().handshake_seed_exact);
+        let bound = conn.test_srtt_us();
+        assert_eq!(bound, 150_000.0);
+        let at = cap.add_millis(10);
+        conn.test_keepalive(at, at, 5_000, FLAG_ACK_VALID, second, 0)
+            .unwrap();
+        assert!(!conn.stats().handshake_seed_exact);
+        assert_eq!(conn.test_srtt_us(), bound);
+    }
+
+    /// TRAN-33 (D3, T6): while the client holds, acks and keep-alives still go out and the
+    /// timeout still runs; a silent server ends the hold at 1 s, counted once.
+    #[test]
+    fn the_clients_hold_ends_after_a_second_and_the_timeout_still_runs() {
+        let (mut client, _server, cid, _sid, mut now) = connected_pair();
+        client_held(&mut client, cid, now);
+        now = now.add_millis(150);
+        let start = now;
+        let mut ev = TransportEvents::default();
+        let mut held = 0;
+        let mut sent_in_hold = 0;
+        let mut timed_out = None;
+        for i in 0..1_200 {
+            now = now.add_millis(10);
+            if client.connected_count() == 0 {
+                timed_out.get_or_insert(now.since(start));
+                break;
+            }
+            let conn = client.connection_mut(cid).unwrap();
+            if i % 2 == 0 {
+                conn.send(ChannelId(1), &[9; 20]).unwrap();
+            }
+            let before = client.counters().datagrams_sent;
+            client.flush(now).unwrap();
+            client.poll(now, &mut ev).unwrap();
+            if now.since(start) < 900_000 {
+                sent_in_hold += client.counters().datagrams_sent - before;
+                let s = client.connection(cid).unwrap().stats();
+                assert_eq!((s.packets_lost, resends_of(s)), (0, 0), "held at {i}");
+                held = s.handshake_loss_holds;
+            }
+        }
+        assert!(held > 0, "the hold ran");
+        assert!(sent_in_hold > 0, "the client kept sending while it held");
+        let ms = timed_out.expect("the timeout ran") / 1_000;
+        assert!(
+            (9_000..=11_000).contains(&ms),
+            "timed out {ms} ms after `Connected`"
+        );
+    }
 }

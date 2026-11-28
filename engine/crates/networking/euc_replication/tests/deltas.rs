@@ -1493,22 +1493,24 @@ fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
 /// the newest packet acked. `with_tran31_off_the_payloads_are_as_before_tran_31` reproduces
 /// the digests before it with both switches.
 ///
-/// TRAN-33 changed the two delta-mode digests on purpose, through transport's timing only: the
-/// server acks the `ChallengeResponse` it accepts, and a client that sent several responses
-/// holds its round trip open until the server's first packet names one, so the client's seed
-/// is exact where it was the bound, and its unit RTO and congestion control's available
-/// bandwidth differ from the first tick. The full-state digest is unchanged. No replication
+/// TRAN-33 changed the third run's digest (delta mode, seed 7) on purpose, through
+/// transport's timing only: the server acks the `ChallengeResponse` it accepts, and a client
+/// that sent several responses holds its round trip open until the server's first packet
+/// names one, so the client's seed is exact where it was the bound, and its unit RTO and
+/// congestion control's available bandwidth differ from the first tick. The first two runs'
+/// digests are main's: in them the named response's sample was longer than the bound (an
+/// ack delay cut by the clamp), and such a sample seeds the bound, as before. No replication
 /// code changed. `with_tran33_off_the_payloads_are_as_before_tran_33` reproduces the digests
 /// before it with `set_response_ack_off`, and prints all eight combinations with TRAN-31's
 /// two switches.
 const PINNED: [u64; 3] = [
-    0xdf7e_4682_1c14_df7a,
+    0xea54_8fdc_c877_0d8f,
     0x7372_6369_1f70_e7ba,
     0x4c82_effb_ee01_d820,
 ];
 /// The digests with REPL-33's rule off.
 const RULE_OFF: [u64; 3] = [
-    0x411d_a8d9_c2fb_5f6e,
+    0xfa23_4f92_80a6_5b7d,
     0x7372_6369_1f70_e7ba,
     0x474c_0b4f_24be_6f6a,
 ];
