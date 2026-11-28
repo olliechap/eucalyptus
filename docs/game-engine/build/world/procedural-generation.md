@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes), `euc_procgen_bake` (tool side, the bake) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) with one height per anchor (PROC-24, review), the bake with provenance and overrides (PROC-10, review), bake writers into terrain (PROC-21, review), source inputs, field deltas and lock regions (PROC-23, review), the P4 reference world `pg_valley_1km` with goldens (PROC-11, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) with one height per anchor (PROC-24, review), the bake with provenance and overrides (PROC-10, done), bake writers into terrain (PROC-21, review), source inputs, field deltas and lock regions (PROC-23, review), the P4 reference world `pg_valley_1km` with goldens (PROC-11, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1220,7 +1220,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PROC-04, ADB-06 | review |
+| P4 | L | PROC-04, ADB-06 | done |
 
 **Goal.** A bake runs a graph over a region with a seed and writes chosen output pins as files:
 the bytes are the same on any machine, worker count and tile size, a bake whose inputs did not
@@ -1455,13 +1455,17 @@ Still open:
   `upsert`; the studio is another repository).
 
 Person check:
-- `engine/layers.ron` (protected): the `euc_procgen_bake` row at L3 and the peer edge
+- (Delegated, Decision Maker, 2026-11-28: met, architect sign-off below, reviews/done-sweep/batch30-ruling.md Q7.) `engine/layers.ron` (protected): the `euc_procgen_bake` row at L3 and the peer edge
   `("euc_procgen_bake", "euc_procgen")`.
-- The file formats (`.procset.ron`, `.procfield`, `.procoverrides.ron`, `bake.manifest.ron`)
+- (Delegated, Decision Maker, 2026-11-28: decided as built, reviews/done-sweep/batch30-ruling.md P9 (addendum); a later change to any of them needs a version bump and its own review.) The file formats (`.procset.ron`, `.procfield`, `.procoverrides.ron`, `bake.manifest.ron`)
   and `BAKE_STEP_VERSION = 1`: changing any of them changes every baked file.
-- The drift rule (`drift_m`, default 16 m, ground distance) and that locks re-insert.
+- (Delegated, Decision Maker, 2026-11-28: decided as built, reviews/done-sweep/batch30-ruling.md P9 (addendum).) The drift rule (`drift_m`, default 16 m, ground distance) and that locks re-insert.
 - `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
   connect, so the task board was not updated.
+
+Architect sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/layers.ron` `"euc_procgen_bake": 3` and `("euc_procgen_bake", "euc_procgen")` (8c0e197d), approved, reviews/done-sweep/retro-b30-prs.md PROC-10.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 1; the file formats, `BAKE_STEP_VERSION = 1` and the drift rule decided as built (P9); record `reviews/done-sweep/PROC-10.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### PROC-11 P4 reference world graph
 
@@ -1995,7 +1999,7 @@ clock and no hashed container; `SplineRoad`, the edit log and `MTRD` are unchang
 layer edge; `euc_procgen_nodes_offline` is a dev-dependency of the bake for the gate (dev
 dependencies are not layer edges). `SplineRoad`, the `MTED` edit log and `MTRD` are unchanged;
 the PROC-21 tests pass unchanged apart from the new `TerrainWrite::splines` field. Provisional
-on: PROC-09, PROC-10 and PROC-21 (review), whose `GenSpline`, `.procset.ron` and record this
+on: PROC-09 and PROC-10 (done) and PROC-21 (review), whose `GenSpline`, `.procset.ron` and record this
 builds on, and TERR-07's `SplineRoad`. Choices made here, for a person to confirm:
 - **The writer is terrain's, beside the tile writer.** `TerrainSplineWriter` in
   `euc_terrain_cook` takes `SplineRoad`s under caller-chosen keys and knows nothing of graphs;
@@ -2239,7 +2243,7 @@ container or platform transcendental.
 **Built (review).** As above. In `euc_procgen_bake` (`src/terrain.rs`, `spec.rs`, `bake.rs`,
 `tests/terrain.rs`), `euc_terrain_cook` (`src/source_writer.rs`, `tests/source_writer.rs`) and
 `euc_terrain` (`foliage_rotation`). The TERR-08 cook tests, `forest_dense` included, are unchanged,
-so the move of `yaw_and_tilt` changed no cooked byte. Provisional on: PROC-10 (review), whose
+so the move of `yaw_and_tilt` changed no cooked byte. Provisional on: PROC-10 (done), whose
 `BakeResult` and files this writes from, and TERR-08 and TERR-20 (review), whose
 `FoliagePlacement`, `SourceTile` and `SourceMeta` it writes. Choices made here, for a person to
 confirm:
@@ -2454,7 +2458,7 @@ read; no bake bytes or keys moved.
 **Built (review).** As above, in `euc_asset_db` (`provenance.rs`), `euc_asset_pipeline`
 (`generate.rs`, `cook.rs`, `lib.rs`) and `euc_procgen_bake` (`generator.rs`, `bake.rs`,
 `tests/cook.rs`). No bake bytes, step keys, file formats or versions changed. Provisional on:
-PROC-10, PROC-21 and PROC-23 (review), whose bake, files and inputs the generator runs, and
+PROC-10 (done), PROC-21 and PROC-23 (review), whose bake, files and inputs the generator runs, and
 ADB-06 (review), whose `record_write` records the entries. Choices made here, for a person to
 confirm:
 - **`step` instead of the spec's `engine_version`.** For PROC-10's reason: the bake step's
@@ -2660,7 +2664,7 @@ nothing reads a file inside a node. A bake with no sources or layers has PROC-10
 bytes. A delta or region that does not fit is reported, never applied to a guess. Held values
 come back bit for bit.
 
-**Built (review).** As above. Provisional on: PROC-10 (review), whose bake step, override file
+**Built (review).** As above. Provisional on: PROC-10 (done), whose bake step, override file
 and manifest this extends, and through it PROC-04 (review). Choices made here, for a person to
 confirm:
 - **Sources reach nodes through the context, keyed by a hashed parameter.** `GenContext` gains

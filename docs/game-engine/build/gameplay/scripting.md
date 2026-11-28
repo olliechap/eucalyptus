@@ -31,7 +31,7 @@
   protocol through `ScriptHost::debug`. No agent tool serves it yet.
 - SCRIPT-18 (review): `src/reflected.rs`, `HostBindings::add_reflected` and `add_registry`:
   graphs call `#[script_api(call)]` functions through `FnInfo::call`, keyed by path.
-- SCRIPT-05 (review): `euc_script_bindgen` writes the schema export, a Markdown reference and
+- SCRIPT-05 (done): `euc_script_bindgen` writes the schema export, a Markdown reference and
   `host.call` node descriptors from a registry; a game's test keeps its checked-in copy fresh.
 
 ## Work packages
@@ -120,7 +120,7 @@ view and agents use.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REFL-07 | review |
+| P4 | L | REFL-07 | done |
 
 **Goal.** A game, or the engine, turns everything it marked `#[script_api]` and registered in a
 `TypeRegistry` into checked-in, reviewable files with one library call: the JSON Schemas of the
@@ -297,12 +297,16 @@ Still open:
 - Reflection (found here, not changed): `#[script_api(call)]` on a `#[deprecated]` function
   emits a call thunk that names it, which warns under `-D warnings`; the fixture allows
   `deprecated` for it. `#[derive(Reflect)]` already allows it on its impls (REFL-16).
-- Person check: `engine/layers.ron` (protected): the new crate at layer 4 and the peer edge
+- Person check (delegated, Decision Maker, 2026-11-28): met, the architect sign-off below, reviews/done-sweep/batch30-ruling.md Q7. `engine/layers.ron` (protected): the new crate at layer 4 and the peer edge
   `("euc_script_bindgen", "euc_script")`.
-- Person check: the public API of `euc_script_bindgen` and the node descriptors document at
+- Person check (delegated, Decision Maker, 2026-11-28): accepted, reviews/done-sweep/batch30-ruling.md P5. The public API of `euc_script_bindgen` and the node descriptors document at
   `euc.script.node_descriptors` version 1 (keys, pin type names from `PinType::name`, hex ids).
-- Person check: the new goldens under `euc_script_bindgen/tests/goldens/`.
+- Person check (delegated, Decision Maker, 2026-11-28): accepted, reviews/done-sweep/batch30-ruling.md P5. The new goldens under `euc_script_bindgen/tests/goldens/`.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+Architect sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/layers.ron` `"euc_script_bindgen": 4` and `("euc_script_bindgen", "euc_script")` (8aa6a63e), approved, reviews/done-sweep/retro-b30-prs.md SCRIPT-05.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 7; the public API, `euc.script.node_descriptors` version 1 and the goldens accepted (P5); record `reviews/done-sweep/SCRIPT-05.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### SCRIPT-06 Rust back end for graphs
 

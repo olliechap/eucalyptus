@@ -3267,7 +3267,7 @@ moves as the setting says. `forest_dense(16)` spawns 2,138,724 instances in 256 
 batches and 750 impostor groups (27,350 tree and rock placements; ferns and bushes have no
 impostor in the test table) in 2.4 s of the first frame in release; lavapipe cannot then draw
 it (see Still open).
-Provisional on: TERR-08, GEOM-16 and GEOM-22 (review). Choices the specs leave open, made here
+Provisional on: TERR-08, GEOM-16 and GEOM-22 (done). Choices the specs leave open, made here
 for a person to confirm:
 - **Per-instance switch, not per cell.** The outline's per-cell switch leaves a gap in cells that
   straddle the distance; the batch's `max_distance` (GPU) and an `ImpostorRange` on the group

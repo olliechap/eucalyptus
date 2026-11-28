@@ -525,7 +525,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24, VER-31 | review |
+| P4w | S | PLAT-24, VER-31 | done |
 
 **Goal.** In a browser the mixer's output starts silently suspended and resumes on the player's
 first key press, click or touch, as Chrome's autoplay policy requires. The starter's first
@@ -606,7 +606,9 @@ The browser smoke itself: no autoplay warning and a running context.
 
 **Done when.** `cargo test -p euc_audio -p euc_client --lib`; `cargo test -p xtask web`;
 `cargo clippy -p euc_audio -p euc_client --all-targets -- -D warnings`; `cargo clippy -p
-euc_audio --target wasm32-unknown-unknown -- -D warnings`; `cargo clippy -p euc_client
+euc_audio --no-default-features --features device --target wasm32-unknown-unknown -- -D
+warnings` (corrected by `reviews/done-sweep/batch30-ruling.md` row 12: with the default features libopus does not build for wasm32,
+`ci-logs/done-sweep/extra-b30.log` L6 to L48); `cargo clippy -p euc_client
 --no-default-features --target wasm32-unknown-unknown -- -D warnings`; `cargo run -p xtask -- web
 --smoke` passes with no AudioContext warning; `cargo run -p xtask -- ci`.
 
@@ -638,11 +640,13 @@ the fixture's context running after the key press. Not run here: `xtask ci` (Win
 it whole). Provisional on: BUILD-30, VER-31, PLAT-24.
 
 Still open:
-- Person check: sound plays after the first click or key press in desktop Chrome on real
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch30-ruling.md P1. Sound plays after the first click or key press in desktop Chrome on real
   hardware, and a touch's end starts it on a phone (headless Chromium has neither speakers nor
   touch).
-- Person check: the smoke's running-context check holds on the Linux gate's headless Chromium,
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch30-ruling.md Q4 (tail L904, test L15531). The smoke's running-context check holds on the Linux gate's headless Chromium,
   which may have no audio device (Chromium then uses a fake output, which should still run).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 12; the gate's running-context check met (Q4: tail L904, test L15531); the wasm32 clippy line corrected from `ci-logs/done-sweep/extra-b30.log`; carry: desktop Chrome, Android and iOS Safari to VER-23 (P1); record `reviews/done-sweep/AUD-19.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### AUD-20 Opus in a browser
 

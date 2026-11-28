@@ -1878,7 +1878,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | PLAT-24 | review |
+| P4w | L | PLAT-24 | done |
 
 **Goal.** The RHI makes its device without blocking. `Instance::new_async`,
 `Instance::adapter_for_surface_async` and `Instance::create_device_async` await the browser's
@@ -2039,14 +2039,17 @@ full `xtask ci`, which the Linux gate runs, and anything in a browser.
 Provisional on: PLAT-24 (review).
 
 Still open:
-- Person check: a 2D game's web build still opens and draws in desktop Chrome through the async
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch30-ruling.md P1. A 2D game's web build still opens and draws in desktop Chrome through the async
   path (WebGL2, `PAGE_BACKEND`), and an error before the first frame reaches the console.
-- Person check (after RHI-34 sets `PAGE_BACKEND` to `Auto`): in Chrome with WebGPU the page's
-  device reports backend `webgpu`; with WebGPU off (`--disable-features=WebGPU`, or Chrome on Linux
-  without a supported driver) it falls back to WebGL2 and a 2D game draws.
+- The after-RHI-34 person check (the page's device reports `webgpu`, and falls back to WebGL2
+  with WebGPU off) moved to RHI-34's Still open (Decision Maker, 2026-11-28, reviews/done-sweep/batch30-ruling.md F4).
 - Recovering a lost device on a page stays synchronous through `window_device`. That works on
   WebGL2. On a WebGPU page the canvas already holds a `webgpu` context, so recovery fails and
-  reports an error. Async recovery for the web is not built and has no package yet.
+  reports an error. Async recovery for the web is RHI-34's (reviews/done-sweep/batch30-ruling.md F4).
+
+Architect sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `euc_rhi` `Cargo.toml`, `src/device.rs` and `tests/gpu.rs` as changed by 86e6b334, approved, reviews/done-sweep/retro-RHI-33.md.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 16; filing: RHI-34's scope takes async device-loss recovery and the after-RHI-34 person check (F4); carry: the async path in desktop Chrome to VER-23 (P1); record `reviews/done-sweep/RHI-33.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### RHI-34 No blocking waits on WebGPU
 
@@ -2063,8 +2066,16 @@ first (RHI-33 built that choice and held the page on WebGL2 until these waits ar
 Frame pacing too: `SystemClock` sleeps the thread (RHI-07), and `std::thread::sleep` panics on
 wasm32. In a browser the page's animation frames pace the loop, so `kernel.pacing`'s sleep is
 off there and the pacer reads the page's clock.
+Before `PAGE_BACKEND` becomes `Auto`, a lost device on a page is recovered through the async path
+(`window_device_async`), with a test that a page's recovery spawns no blocking wait (added by the
+RHI-33 done ruling, `reviews/done-sweep/batch30-ruling.md` F4; `reviews/done-sweep/retro-RHI-33.md` S1).
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (errors, readback).
+
+Still open:
+- Person check (moved from RHI-33): in Chrome with WebGPU the page's device reports backend `webgpu`; with WebGPU off (`--disable-features=WebGPU`, or Chrome on Linux without a supported driver) it falls back to WebGL2 and a 2D game draws.
+- Record the `.wasm` size the `webgpu` feature adds to a web build (`reviews/done-sweep/retro-RHI-33.md` N1).
+
 
 ### RHI-35 Audit the 3D renderer against WebGPU's features and limits
 

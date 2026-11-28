@@ -122,7 +122,7 @@ keeps them in the same `bake.terrain.ron`, replaces or removes a road only while
 writer left it, and keeps and reports one a person edited or deleted; hand splines are never
 touched. A spline with no style for its tag, or one terrain cannot use, is reported and left out.
 
-The bake (PROC-10, review) is `euc_procgen_bake`, a tool-side crate. A `.procbake.ron` names a
+The bake (PROC-10, done) is `euc_procgen_bake`, a tool-side crate. A `.procbake.ron` names a
 graph by content path, a seed, a resolution, a region, exposed parameter values and the output
 pins to write; `Baker` runs it as a Strict cook step (`euc.procgen.bake@1`) keyed on the graph
 without its layout, the bake file and the override file, so an unchanged bake is one cache read

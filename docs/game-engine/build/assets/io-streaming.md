@@ -738,7 +738,7 @@ an error when every name is taken; it fails with a following open) and
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24, VER-31 | review |
+| P4w | M | PLAT-24, VER-31 | done |
 
 **Goal.** A browser build loads its cooked content: the page fetches `content.mpak` (with a
 progress line) before the game starts, and the client mounts it from memory. Today the IO threads
@@ -871,8 +871,10 @@ its package.
 - Provisional on: PLAT-24, BUILD-30, VER-31.
 
 **Still open:**
-- Person check: build the `2d_top_down` starter with `xtask web --content <its cooked content.mpak>` and play it in desktop Chrome: it shows the loading line, then plays with its content.
-- Person check (carried from VER-31): approve the fixture's golden screenshot; its frame is unchanged, its colours now come from its package.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch30-ruling.md P1. Build the `2d_top_down` starter with `xtask web --content <its cooked content.mpak>` and play it in desktop Chrome: it shows the loading line, then plays with its content.
+- Person check (carried from VER-31; delegated, Decision Maker, 2026-11-28: filed as VER-35, reviews/done-sweep/batch30-ruling.md F1): approve the fixture's golden screenshot; its frame is unchanged, its colours now come from its package.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 9; carries: the starter check to VER-23 (P1), the golden to VER-35 (F1); record `reviews/done-sweep/IO-16.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### IO-17 Streamed reads over HTTP
 

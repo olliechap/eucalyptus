@@ -1936,7 +1936,7 @@ With `limit as u64 + 1` replaced by `u64::MAX` in all three, all three fail. The
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24 | review |
+| P4w | M | PLAT-24 | done |
 
 **Scope.** The 2D web client links `image`, `exr`, `zune-jpeg` and the other source-format
 importers through `euc_asset_pipeline`, and the 3D one fails to build on wasm32 because `ufbx`
@@ -2116,15 +2116,19 @@ full `cargo run -p xtask -- ci` (Windows cannot run it), so the coordinator's Li
 check of the whole workspace.
 
 Still open:
-- Person check: the new `test no import` step and the changed `test no mesh cook` step in
+- Person check (delegated, Decision Maker, 2026-11-28): met, the qa-lead sign-off below, reviews/done-sweep/batch30-ruling.md P3. The new `test no import` step and the changed `test no mesh cook` step in
   `ci/pre-merge.ron`.
-- Person check: carried forward from PLAT-24, open a game's web build in a browser; this WP's
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch30-ruling.md P1. Carried forward from PLAT-24, open a game's web build in a browser; this WP's
   build was measured, not opened in a browser.
 - Out of scope, noticed: the browser build still compiles C through `zstd-sys` (`euc_compress`,
   via `euc_io`), which needs clang for wasm32; and the client's `opus` feature still turns on the
   pipeline's Opus encoder, which a browser never cooks with (AUD-20's area).
 
 Provisional on: PLAT-24.
+
+QA-lead sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/ci/pre-merge.ron` `test no mesh cook` and `test no import` (7bc6ebb4), approved, reviews/done-sweep/retro-APIPE-37.md.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 15; the world wasm32 check run in `ci-logs/done-sweep/extra-b30.log` L38 to L40; carry: PLAT-24's browser check to VER-23 (P1); record `reviews/done-sweep/APIPE-37.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### APIPE-38 Cook for the web
 
