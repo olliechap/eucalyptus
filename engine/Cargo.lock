@@ -1701,6 +1701,7 @@ dependencies = [
  "euc_gameplay",
  "euc_math",
  "euc_memory",
+ "euc_narrative",
  "euc_reflect",
  "euc_replication",
  "euc_transport",

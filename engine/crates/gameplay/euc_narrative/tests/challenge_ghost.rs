@@ -63,7 +63,10 @@ fn slalom(name: &str, gates: usize) -> ChallengeSource {
 fn weave(speed: f64, frame: u64) -> WorldPos {
     let t = frame as f64 / f64::from(HZ);
     let z = 3.000_123 - speed * (t - 1.0).max(0.0);
-    wp(15.0 * soft::cos64(z * std::f64::consts::PI / 40.0) + 0.000_37, z)
+    wp(
+        15.0 * soft::cos64(z * std::f64::consts::PI / 40.0) + 0.000_37,
+        z,
+    )
 }
 
 /// Runs `src` with slot 0 recorded on `path`, every other slot standing still behind the line.
