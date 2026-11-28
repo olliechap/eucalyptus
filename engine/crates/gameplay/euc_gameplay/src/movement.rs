@@ -391,21 +391,6 @@ fn body_velocity(s: &PawnStep, body: Option<BodyHandle>, at: WorldPos) -> Vec3 {
     }
 }
 
-/// `Quat::from_axis_angle` with its sine and cosine through [`det`], so the rotations the tick
-/// writes are the same bits on every platform in strict mode (GAME-48). Outside strict mode the
-/// bits equal `Quat::from_axis_angle`'s, operation for operation.
-pub(crate) fn rotation_about(axis: Vec3, radians: f32) -> Quat {
-    let axis = axis.normalize_or_zero();
-    let half = radians * 0.5;
-    let s = det::sin(half);
-    Quat {
-        x: axis.x * s,
-        y: axis.y * s,
-        z: axis.z * s,
-        w: det::cos(half),
-    }
-}
-
 /// `a` in (-pi, pi].
 pub(crate) fn wrap_angle(a: f32) -> f32 {
     let wrapped =

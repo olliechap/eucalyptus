@@ -1,4 +1,6 @@
 //! `Quat::slerp` (MATH-11): its contract, and bit-for-bit agreement with the copies it replaced.
+//! `Quat::from_axis_angle` on `det` (MATH-14): the `det` formula in both modes, the old bits
+//! outside strict mode, and pinned strict-mode bits.
 
 use crate::{det, Quat, Rng, StreamId, Vec3};
 
@@ -234,4 +236,133 @@ fn slerp_is_unit_and_monotonic() {
             }
         }
     });
+}
+
+/// `Quat::from_axis_angle` as it was before MATH-14, verbatim: the platform's `sin` and `cos`.
+/// Outside strict mode the `det` route must give these bits for every input.
+fn old_from_axis_angle(axis: Vec3, radians: f32) -> Quat {
+    let axis = axis.normalize_or_zero();
+    let half = radians * 0.5;
+    let s = half.sin();
+    Quat {
+        x: axis.x * s,
+        y: axis.y * s,
+        z: axis.z * s,
+        w: half.cos(),
+    }
+}
+
+/// The `det` formula, written out: what `from_axis_angle` must equal in both modes.
+fn det_from_axis_angle(axis: Vec3, radians: f32) -> Quat {
+    let axis = axis.normalize_or_zero();
+    let half = radians * 0.5;
+    let s = det::sin(half);
+    Quat {
+        x: axis.x * s,
+        y: axis.y * s,
+        z: axis.z * s,
+        w: det::cos(half),
+    }
+}
+
+/// Seeded axes (unnormalised, tiny, huge, zero and the unit axes) and angles (small, up to
+/// ±64π, multiples of π/2, signed zeros and non-finite values), every axis with every angle.
+fn axis_angle_cases() -> Vec<(Vec3, f32)> {
+    let mut rng = Rng::stream(14, StreamId::from_name("math.axis_angle.test"));
+    let mut axes = vec![
+        Vec3::ZERO,
+        Vec3::X,
+        Vec3::Y,
+        Vec3::Z,
+        Vec3::UP,
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(1e-20, 0.0, 0.0),
+        Vec3::new(3e18, -2e18, 1e18),
+    ];
+    for _ in 0..56 {
+        let scale = [1e-3, 1.0, 50.0][rng.range_u32(0..3) as usize];
+        axes.push(Vec3::new(
+            (rng.f32() * 2.0 - 1.0) * scale,
+            (rng.f32() * 2.0 - 1.0) * scale,
+            (rng.f32() * 2.0 - 1.0) * scale,
+        ));
+    }
+    let mut angles = vec![
+        0.0,
+        -0.0,
+        1e-7,
+        -1e-7,
+        std::f32::consts::FRAC_PI_2,
+        std::f32::consts::PI,
+        -std::f32::consts::PI,
+        std::f32::consts::TAU,
+        3.0 * std::f32::consts::FRAC_PI_2,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ];
+    for _ in 0..244 {
+        let reach =
+            [0.01, std::f32::consts::PI, 64.0 * std::f32::consts::PI][rng.range_u32(0..3) as usize];
+        angles.push((rng.f32() * 2.0 - 1.0) * reach);
+    }
+    let mut cases = Vec::with_capacity(axes.len() * angles.len());
+    for &axis in &axes {
+        for &angle in &angles {
+            cases.push((axis, angle));
+        }
+    }
+    cases
+}
+
+#[test]
+fn from_axis_angle_is_the_det_formula_bit_for_bit() {
+    let cases = axis_angle_cases();
+    assert_eq!(cases.len(), 64 * 256);
+    with_both_modes(|strict| {
+        for &(axis, angle) in &cases {
+            let got = arr(Quat::from_axis_angle(axis, angle)).map(f32::to_bits);
+            let want = arr(det_from_axis_angle(axis, angle)).map(f32::to_bits);
+            assert_eq!(got, want, "{axis:?} {angle} strict={strict}");
+        }
+    });
+}
+
+#[test]
+fn from_axis_angle_keeps_its_old_bits_outside_strict_mode() {
+    let _guard = det::STRICT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let was = det::is_strict();
+    det::set_strict(false);
+    for (axis, angle) in axis_angle_cases() {
+        let got = arr(Quat::from_axis_angle(axis, angle)).map(f32::to_bits);
+        let want = arr(old_from_axis_angle(axis, angle)).map(f32::to_bits);
+        assert_eq!(got, want, "{axis:?} {angle}");
+    }
+    det::set_strict(was);
+}
+
+/// In strict mode the bits come from `det::soft` alone, so they are pinned: the same hash on
+/// every platform. A change here moves every strict-mode rotation built from an angle.
+#[test]
+fn from_axis_angle_strict_bits_are_pinned() {
+    let _guard = det::STRICT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let was = det::is_strict();
+    det::set_strict(true);
+    // FNV-1a over every component's bits, case by case.
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for (axis, angle) in axis_angle_cases() {
+        let q = Quat::from_axis_angle(axis, angle);
+        for c in arr(q) {
+            // A generated NaN's sign differs between x86 and ARM; only NaN-ness is pinned.
+            let c = if c.is_nan() { f32::NAN } else { c };
+            for b in c.to_bits().to_le_bytes() {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    det::set_strict(was);
+    assert_eq!(
+        hash, 0xffb5930e87dc681f,
+        "strict from_axis_angle hash {hash:#018x}"
+    );
 }
