@@ -52,10 +52,10 @@ pub use grid::{
     DEFAULT_TRANSITION_MAX_S, DEFAULT_TRANSITION_MIN_S, MAX_REGIONS, REWIND_TOLERANCE_S,
     TRANSITION_MAX_SETTING, TRANSITION_MIN_SETTING,
 };
-pub use script_api::{register_script_api, time, wind};
 pub use plugin::{
     install_weather, tick_weather, WeatherPlugin, WEATHER_PLUGIN, WEATHER_TICK_ORDER,
 };
+pub use script_api::{register_script_api, time, wind};
 pub use wetness::{
     SurfaceSample, SurfaceWetness, WetnessDrivers, WetnessModel, WETNESS_CATCH_UP_LIMIT_S,
     WETNESS_STEP_MAX_S, WETNESS_STEP_MIN_S,

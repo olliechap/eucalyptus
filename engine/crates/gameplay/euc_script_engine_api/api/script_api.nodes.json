@@ -1,0 +1,344 @@
+{
+  "api_version": "0.1",
+  "format": "euc.script.node_descriptors",
+  "nodes": [
+    {
+      "category": "euc_gameplay::attributes",
+      "deprecated": null,
+      "doc": "The base value of attribute `attribute` of `entity`, before modifiers.",
+      "id": "fdbb438d00a1f3a1",
+      "inputs": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "attribute",
+          "type": "Int"
+        }
+      ],
+      "kind": "host.call",
+      "name": "base",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Float"
+        }
+      ],
+      "params": {
+        "item": "euc_gameplay::attributes::base"
+      },
+      "path": "euc_gameplay::attributes::base",
+      "pure": true,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "euc_gameplay::attributes",
+      "deprecated": null,
+      "doc": "The current value (base and modifiers, clamped) of attribute `attribute` of `entity`.",
+      "id": "b4774961d8bad471",
+      "inputs": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "attribute",
+          "type": "Int"
+        }
+      ],
+      "kind": "host.call",
+      "name": "current",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Float"
+        }
+      ],
+      "params": {
+        "item": "euc_gameplay::attributes::current"
+      },
+      "path": "euc_gameplay::attributes::current",
+      "pure": true,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "euc_gameplay::damage",
+      "deprecated": null,
+      "doc": "The current value of `target`'s health attribute (the one its `DamageTaker` names).",
+      "id": "4379bdd197447e3e",
+      "inputs": [
+        {
+          "name": "target",
+          "type": "Entity"
+        }
+      ],
+      "kind": "host.call",
+      "name": "health",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Float"
+        }
+      ],
+      "params": {
+        "item": "euc_gameplay::damage::health"
+      },
+      "path": "euc_gameplay::damage::health",
+      "pure": true,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "euc_gameplay::damage",
+      "deprecated": null,
+      "doc": "Whether `target` is a live entity that is not downed or dead: true for one without a `DamageTaker`, false for a despawned one.",
+      "id": "f7026cac0ce66bfe",
+      "inputs": [
+        {
+          "name": "target",
+          "type": "Entity"
+        }
+      ],
+      "kind": "host.call",
+      "name": "is_alive",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Bool"
+        }
+      ],
+      "params": {
+        "item": "euc_gameplay::damage::is_alive"
+      },
+      "path": "euc_gameplay::damage::is_alive",
+      "pure": true,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "euc_gameplay::damage",
+      "deprecated": null,
+      "doc": "Brings a downed or dead target back with `health`. False when it takes no damage, has no attribute set, or `health` is not a finite number.",
+      "id": "02d716d679a73809",
+      "inputs": [
+        {
+          "name": "in",
+          "type": "Exec"
+        },
+        {
+          "name": "target",
+          "type": "Entity"
+        },
+        {
+          "name": "health",
+          "type": "Float"
+        }
+      ],
+      "kind": "host.call",
+      "name": "revive",
+      "outputs": [
+        {
+          "name": "then",
+          "type": "Exec"
+        },
+        {
+          "name": "result",
+          "type": "Bool"
+        }
+      ],
+      "params": {
+        "item": "euc_gameplay::damage::revive"
+      },
+      "path": "euc_gameplay::damage::revive",
+      "pure": false,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "euc_weather::time",
+      "deprecated": null,
+      "doc": "The day of the game year, `1..=365`.",
+      "id": "d854365d626aab6c",
+      "inputs": [],
+      "kind": "host.call",
+      "name": "day_of_year",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Int"
+        }
+      ],
+      "params": {
+        "item": "euc_weather::time::day_of_year"
+      },
+      "path": "euc_weather::time::day_of_year",
+      "pure": true,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "euc_weather::time",
+      "deprecated": null,
+      "doc": "The hour of the game day, in `[0, 24)`.",
+      "id": "e5054ec5418ef438",
+      "inputs": [],
+      "kind": "host.call",
+      "name": "hour",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Float"
+        }
+      ],
+      "params": {
+        "item": "euc_weather::time::hour"
+      },
+      "path": "euc_weather::time::hour",
+      "pure": true,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "euc_weather::time",
+      "deprecated": null,
+      "doc": "Game seconds since the epoch (midnight at the start of day 1 of year 0): the world clock's one stored value.",
+      "id": "403d5b60adb4e17f",
+      "inputs": [],
+      "kind": "host.call",
+      "name": "seconds",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Float"
+        }
+      ],
+      "params": {
+        "item": "euc_weather::time::seconds"
+      },
+      "path": "euc_weather::time::seconds",
+      "pure": true,
+      "since": "0.1",
+      "stability": "stable"
+    },
+    {
+      "category": "euc_weather::time",
+      "deprecated": null,
+      "doc": "Whole game years since the epoch, from 0.",
+      "id": "aecc4f5434ec2bb7",
+      "inputs": [],
+      "kind": "host.call",
+      "name": "year",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Int"
+        }
+      ],
+      "params": {
+        "item": "euc_weather::time::year"
+      },
+      "path": "euc_weather::time::year",
+      "pure": true,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "euc_weather::wind",
+      "deprecated": null,
+      "doc": "Gust offset at `position` `altitude_m` above the ground, now, as a fraction of the mean speed: positive in a gust, negative in a lull. Zero without a wind field.",
+      "id": "8e12de7f1520a4a2",
+      "inputs": [
+        {
+          "name": "position",
+          "type": "Vec3"
+        },
+        {
+          "name": "altitude_m",
+          "type": "Float"
+        }
+      ],
+      "kind": "host.call",
+      "name": "gust",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Float"
+        }
+      ],
+      "params": {
+        "item": "euc_weather::wind::gust"
+      },
+      "path": "euc_weather::wind::gust",
+      "pure": true,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "euc_weather::wind",
+      "deprecated": null,
+      "doc": "Wind speed in m/s (the length of [`velocity`]) at `position` `altitude_m` above the ground, now. Zero without a wind field.",
+      "id": "6d54a9d92dfa103c",
+      "inputs": [
+        {
+          "name": "position",
+          "type": "Vec3"
+        },
+        {
+          "name": "altitude_m",
+          "type": "Float"
+        }
+      ],
+      "kind": "host.call",
+      "name": "speed",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Float"
+        }
+      ],
+      "params": {
+        "item": "euc_weather::wind::speed"
+      },
+      "path": "euc_weather::wind::speed",
+      "pure": true,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "euc_weather::wind",
+      "deprecated": null,
+      "doc": "Wind velocity in m/s, world axes, at `position` (world metres) `altitude_m` above the ground, at the world clock's game time. Zero without a wind field.",
+      "id": "528397d0babe26f6",
+      "inputs": [
+        {
+          "name": "position",
+          "type": "Vec3"
+        },
+        {
+          "name": "altitude_m",
+          "type": "Float"
+        }
+      ],
+      "kind": "host.call",
+      "name": "velocity",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Vec3"
+        }
+      ],
+      "params": {
+        "item": "euc_weather::wind::velocity"
+      },
+      "path": "euc_weather::wind::velocity",
+      "pure": true,
+      "since": null,
+      "stability": "experimental"
+    }
+  ],
+  "refused": [],
+  "version": 1
+}

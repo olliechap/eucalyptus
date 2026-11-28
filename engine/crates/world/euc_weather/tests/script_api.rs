@@ -76,7 +76,10 @@ fn registers_the_wind_and_time_functions() {
 #[test]
 fn wind_functions_match_wind_field_samples() {
     let registry = registry();
-    for (i, seconds) in [0.0, 3.25, 611.5, 86_400.0 * 3.0 + 17.0].into_iter().enumerate() {
+    for (i, seconds) in [0.0, 3.25, 611.5, 86_400.0 * 3.0 + 17.0]
+        .into_iter()
+        .enumerate()
+    {
         let world = windy_world(seconds);
         let field = world.resource::<WindField>().unwrap();
         for altitude in [0.0f32, 1.0, 12.5, 80.0] {
@@ -133,7 +136,10 @@ fn no_world_clock_is_an_error() {
     let registry = registry();
     let world = World::new(WorldDesc::default());
     let err = try_call(&registry, &world, "euc_weather::time::seconds", &mut []).unwrap_err();
-    assert!(err.contains("the world has no WorldClock resource"), "{err}");
+    assert!(
+        err.contains("the world has no WorldClock resource"),
+        "{err}"
+    );
     // A wind field without a clock cannot say when to sample.
     let mut world = World::new(WorldDesc::default());
     world.insert_resource(WindField::default());

@@ -36,7 +36,7 @@ pub mod damage {
     use crate::{AttributeSet, DamageTaker, GameplayError, LifeState};
 
     /// The current value of `target`'s health attribute (the one its `DamageTaker` names).
-    #[script_api(call, path = "euc_gameplay::damage::health")]
+    #[script_api(call, path = "euc_gameplay::damage::health", attr(pure))]
     pub fn health(
         #[script_api(context)] world: &World,
         target: Entity,
@@ -54,7 +54,7 @@ pub mod damage {
 
     /// Whether `target` is a live entity that is not downed or dead: true for one without a
     /// `DamageTaker`, false for a despawned one.
-    #[script_api(call, path = "euc_gameplay::damage::is_alive")]
+    #[script_api(call, path = "euc_gameplay::damage::is_alive", attr(pure))]
     pub fn is_alive(#[script_api(context)] world: &World, target: Entity) -> bool {
         world.is_alive(target)
             && world
@@ -80,7 +80,7 @@ pub mod attributes {
     }
 
     /// The current value (base and modifiers, clamped) of attribute `attribute` of `entity`.
-    #[script_api(call, path = "euc_gameplay::attributes::current")]
+    #[script_api(call, path = "euc_gameplay::attributes::current", attr(pure))]
     pub fn current(
         #[script_api(context)] world: &World,
         entity: Entity,
@@ -90,7 +90,7 @@ pub mod attributes {
     }
 
     /// The base value of attribute `attribute` of `entity`, before modifiers.
-    #[script_api(call, path = "euc_gameplay::attributes::base")]
+    #[script_api(call, path = "euc_gameplay::attributes::base", attr(pure))]
     pub fn base(
         #[script_api(context)] world: &World,
         entity: Entity,
