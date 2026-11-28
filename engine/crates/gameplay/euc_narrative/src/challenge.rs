@@ -292,33 +292,40 @@ impl Pickup {
         if pa[0] * pa[0] + pa[2] * pa[2] <= r * r && pa[1].abs() <= h {
             return None;
         }
-        let d = sub(b, a);
-        let (mut lo, mut hi): (f64, f64) = (0.0, 1.0);
-        // The circle, in the ground plane.
-        let qa = d[0] * d[0] + d[2] * d[2];
-        let qc = pa[0] * pa[0] + pa[2] * pa[2] - r * r;
-        if qa > 0.0 {
-            let qb = 2.0 * (pa[0] * d[0] + pa[2] * d[2]);
-            let disc = qb * qb - 4.0 * qa * qc;
-            if disc < 0.0 {
-                return None;
-            }
-            let root = disc.sqrt();
-            lo = lo.max((-qb - root) / (2.0 * qa));
-            hi = hi.min((-qb + root) / (2.0 * qa));
-        } else if qc > 0.0 {
-            return None;
-        }
-        // The slab between its top and bottom.
-        if d[1] != 0.0 {
-            let (t1, t2) = ((-h - pa[1]) / d[1], (h - pa[1]) / d[1]);
-            lo = lo.max(t1.min(t2));
-            hi = hi.min(t1.max(t2));
-        } else if pa[1].abs() > h {
-            return None;
-        }
-        (lo <= hi).then_some(lo)
+        cylinder_entry(pa, sub(b, a), r, h)
     }
+}
+
+/// Where a segment starting at `pa` (outside an upright cylinder of radius `r` and half height
+/// `h` at the origin) and moving by `d` first touches the cylinder, as the fraction along it,
+/// if it does on `[0, 1]`: the later of entering the circle and entering the slab, if that is
+/// before leaving either. A segment touching only the rim touches it. Only `+ - * /` and `sqrt`.
+fn cylinder_entry(pa: V3, d: V3, r: f64, h: f64) -> Option<f64> {
+    let (mut lo, mut hi): (f64, f64) = (0.0, 1.0);
+    // The circle, in the ground plane.
+    let qa = d[0] * d[0] + d[2] * d[2];
+    let qc = pa[0] * pa[0] + pa[2] * pa[2] - r * r;
+    if qa > 0.0 {
+        let qb = 2.0 * (pa[0] * d[0] + pa[2] * d[2]);
+        let disc = qb * qb - 4.0 * qa * qc;
+        if disc < 0.0 {
+            return None;
+        }
+        let root = disc.sqrt();
+        lo = lo.max((-qb - root) / (2.0 * qa));
+        hi = hi.min((-qb + root) / (2.0 * qa));
+    } else if qc > 0.0 {
+        return None;
+    }
+    // The slab between its top and bottom.
+    if d[1] != 0.0 {
+        let (t1, t2) = ((-h - pa[1]) / d[1], (h - pa[1]) / d[1]);
+        lo = lo.max(t1.min(t2));
+        hi = hi.min(t1.max(t2));
+    } else if pa[1].abs() > h {
+        return None;
+    }
+    (lo <= hi).then_some(lo)
 }
 
 /// A cooked gate's shape: unit axes for a plane, measures for a cylinder.
@@ -340,7 +347,8 @@ pub enum GateKind {
 impl Gate {
     /// Where the segment from `a` to `b` takes this gate, as the fraction along it, if it
     /// does. A plane is taken going from behind it to on or in front of it, inside its
-    /// extents; a cylinder going from outside to inside, at the first point inside.
+    /// extents; a cylinder by a segment that starts outside it and enters it, at the first
+    /// point inside, whether the segment ends inside or passes right through (NARR-19).
     pub fn crossing(&self, a: [f64; 3], b: [f64; 3]) -> Option<f64> {
         let (pa, pb) = (sub(a, self.centre), sub(b, self.centre));
         match self.kind {
@@ -367,8 +375,13 @@ impl Gate {
                 let inside = |p: V3| {
                     p[0] * p[0] + p[2] * p[2] <= radius_m * radius_m && p[1].abs() <= half_height_m
                 };
-                if inside(pa) || !inside(pb) {
+                if inside(pa) {
                     return None;
+                }
+                if !inside(pb) {
+                    // Passing right through in one tick: where the segment first touches it.
+                    // A segment ending inside keeps NARR-08's arithmetic below, bit for bit.
+                    return cylinder_entry(pa, sub(pb, pa), radius_m, half_height_m);
                 }
                 // The first point inside: the later of entering the circle and entering the
                 // slab, both on [0, 1].
