@@ -3633,6 +3633,170 @@ bytes `eucalyptus-cook light bake` gives.
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Agent surface,
 `light.bake`).
 
+### LGT-36 Run-time blending between baked time keys
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-22, LGT-21, LGT-23, LGT-31 | doing |
+
+**Goal.** A game that bakes its cells at several times of day sees its baked lighting follow the
+sun: the probes and the lightmaps the renderer reads are the two baked keys nearest the sun's
+direction, blended by LGT-31's rule, so they agree with the relit reflection captures, which
+already blend their sun terms that way. Only the two keys in use are on the GPU; a bake with one
+key renders exactly as today. Filed by LGT-22 ("Still open": run-time blending between a cell's
+time keys).
+
+**Read first.** Module spec: "Baked fallback", "Global illumination", "Data formats and schemas"
+(baked GI per cell and time key), Implementation status (LGT-21, LGT-22, LGT-23, LGT-31). In this
+spec: the Built paragraphs of LGT-07 (`ProbeVolume`, `MPRB`), LGT-20 (the atlas: BC6H irradiance,
+BC7 direction and mask), LGT-21 (the lightmap pass, `LightmapStore`, `LightmapFrame`), LGT-22
+(`TimeKey`, `CellBake`: a probe volume and a lightmap per key), LGT-23 (the probes' shadow
+channels) and LGT-31 (`sun_key_shares`, `CaptureLight`, the relight's scheduling). Time and
+weather's Implementation status (`celestial`: the sun's direction at any game time, below the
+horizon too). Code: `euc_lighting` `src/probes.rs`, `src/lightmap.rs`, `src/lightmap_pass.rs`,
+`src/feature.rs` (`set_baked_probes`, `add_lightmap`, the probe upload in `prepare`,
+`relight_captures`), `src/shaders.rs` (`LIGHTMAP_WGSL`), `src/captures.rs` (`sun_key_shares`),
+`src/runtime_captures.rs` (the pattern for a compute pass); `euc_lighting_bake/src/cell.rs`
+(`TimeKey`) and `tests/runtime.rs` (the lightmap rig).
+
+**Decision: probes blended by a pass, lightmaps in the shader.** The two halves of baked GI have
+different readers and different data, so they blend in different places:
+- **Probes: a compute pass into the one probe buffer.** The probe buffer is read by the resolve,
+  SSGI's fallback, forward surfaces, the lighting volume and run-time capture faces; blending
+  where it is read would change every one of those shaders and their PSOs, and make each read
+  pay twice. SH coefficients and the shadow channels' visibilities are linear, so a blend of the
+  coefficients is exactly the blend of what any reader computes from them. The pass,
+  `lighting.probe_blend`, writes `a·(1−w) + b·w` into `lighting.probes` from the two resident
+  keys' buffers when the pair changes or the weight moves by `r.gi.probe_blend_step`: its cost
+  is a read of two volumes and a write of one, once in a while, not per pixel.
+- **Lightmaps: in the lightmap pass, from two bound keys.** The pass is their only reader. Its
+  directional term (`E (0.5 + 0.5 n·q) / a`) is not linear in the texels, so a blend of texels
+  is not the blend of the lighting; the shader evaluates each key and blends the results. The
+  atlases stay BC6H and BC7: a blended resident texture would have to be uncompressed (8 + 4 + 4
+  bytes a texel against 3; there is no GPU BC7 encoder), five times the memory, for a pass that
+  costs a few texture reads a lightmapped pixel. A weight of 0 or 1 reads one key only, so the
+  end keys and a single-key bake are the bake bit for bit, and cost what they cost today.
+- **Keys and weight.** Each key is named by the unit direction toward the sun at the time it
+  was baked (the sun's direction from the game's celestial model, below the horizon for a night
+  key). The pair is the two nearest keys by angle and the weight is LGT-31's share
+  (`sun_key_shares`), so probes, lightmaps and relit captures blend the same keys by the same
+  weight. A held pair is kept until the best pair's farther key is nearer than the held pair's by
+  `r.gi.time_key_hysteresis_deg`, so a sun that hovers over a key does not swap uploads each
+  frame. The sun the blend follows is the one set with `set_key_sun`, else the first directional
+  light; a game whose night light is the moon sets it from its clock.
+
+**Change.** `euc_lighting`: new `src/time_keys.rs` (the pair rule, the keyed sets, the CPU
+twins); `src/feature.rs` (the handle's calls, the probe keys' residency and the blend pass);
+`src/lightmap_pass.rs` (keyed atlases: two resident keys an atlas, the second key's textures and
+the weight per receiver); `src/shaders.rs` (`PROBE_BLEND_WGSL`; `LIGHTMAP_WGSL` reads a second
+key); `src/settings.rs`; exports in `src/lib.rs`. New tests in `euc_lighting_bake/tests/
+time_keys.rs` (the rig of `tests/runtime.rs`, two keys baked under two suns). Settings in
+`lighting-gi.settings.ron`. No change to the bake, its steps or any cooked format.
+
+**API.**
+
+```rust
+// euc_lighting::time_keys
+pub const MAX_TIME_KEYS: usize = 8;
+/// The two baked keys lighting a sun and the second's weight: `first·(1−w) + second·w`,
+/// `first < second`; one key is `first == second`, weight 0.
+pub struct KeyBlend { pub first: usize, pub second: usize, pub weight: f32 }
+impl KeyBlend { pub fn single(key: usize) -> Self; pub fn keys(&self) -> [usize; 2]; }
+/// LGT-31's rule over the keys `present` says are loaded.
+pub fn key_blend(keys: &[Vec3], present: &[bool], to_sun: Vec3) -> Option<KeyBlend>;
+/// The same, keeping `held` within `hysteresis_deg`.
+pub fn held_key_blend(held: Option<KeyBlend>, keys: &[Vec3], present: &[bool], to_sun: Vec3,
+                      hysteresis_deg: f32) -> Option<KeyBlend>;
+/// The CPU twins: the probe pass's blend of two volumes' GPU entries, and the lightmap
+/// pass's blend of two keys' texels for a shading normal.
+pub fn blend_probe_entries(a: &[[f32; 4]], b: &[[f32; 4]], weight: f32) -> Vec<[f32; 4]>;
+pub fn blend_lightmap_texel(a: LightmapSample, b: LightmapSample, weight: f32, n: [f32; 3])
+    -> ([f32; 3], [f32; 4]);
+pub struct LightmapSample { pub irradiance: [f32; 3], pub direction: [f32; 4], pub mask: [f32; 4] }
+pub struct TimeKeyStats { pub probe_keys: Option<KeyBlend>, pub probe_blends: u64,
+                          pub key_uploads: u64, pub resident_keys: u32 }
+
+impl LightingHandle {
+    /// A baked probe volume per key (one cell's, all with the same grid, validity and shadow
+    /// channels); one key is `set_baked_probes`.
+    pub fn set_keyed_probes(&self, keys: &[Vec3], volumes: Vec<ProbeVolume>, points: &[LightKey])
+        -> Result<(), LightingError>;
+    /// A lightmap atlas per key (same size, rects and mask channels); one key is `add_lightmap`.
+    pub fn add_keyed_lightmap(&self, keys: &[Vec3], lightmaps: Vec<Lightmap>, points: &[LightKey])
+        -> Result<LightmapId, LightingError>;
+    /// The direction toward the sun the blend follows; `None`: the first directional light's.
+    pub fn set_key_sun(&self, to_sun: Option<Vec3>);
+    pub fn time_key_stats(&self) -> TimeKeyStats;
+}
+```
+
+**Steps.**
+1. `time_keys.rs`: the pair and weight (from `sun_key_shares`), hysteresis, the twins.
+2. Probes: the keyed set in the handle (key 0 is the volume the resolve's grid and channels
+   come from), two resident key buffers, `lighting.probe_blend` (a compute pass before depth,
+   once a frame) when the pair or the weight moves; a new key's buffer uploaded only when the pair
+   takes it, the other freed.
+3. Lightmaps: keyed atlases in `LightmapStore`, two keys' textures resident an atlas, uploaded
+   when the pair changes; the lightmap pass binds the second key's three textures and reads the
+   receiver's weight (its spare word); a plain atlas binds its own textures twice, weight 0.
+4. Settings, the stats, docs.
+
+**Tests.**
+- `euc_lighting` unit (`time_keys.rs`): `blend_follows_lgt31_shares` (every direction of a
+  sweep: the pair and weight are `sun_key_shares`' two keys and the second's share; on a key, one
+  key; one key, always it); `absent_keys_are_skipped`; `hysteresis_holds_the_pair_near_a_key`
+  (and at 0 is the plain rule); `probe_twin_end_keys_are_exact_and_the_midpoint_halves`;
+  `lightmap_twin_blends_the_lit_values` (end keys exact, midpoint the mean of the two lit
+  values, not the lit value of mean texels); settings parse.
+- GPU (`euc_lighting_bake/tests/time_keys.rs`, the floor and box of `tests/runtime.rs` baked
+  under two suns): `end_keys_reproduce_each_bake` (the lightmap target at weight 0 and 1 bit for
+  bit the single-key render of each bake, and the probe buffer each key's entries bit for bit);
+  `midpoint_matches_the_cpu_twin` (lightmap texels against the twin of the two keys' texels,
+  within LGT-21's bounds; probe entries within one `f32` rounding of the twin);
+  `weight_follows_the_sun_like_relit_captures` (the stats' pair and weight for suns along the
+  arc against `sun_key_shares`); `one_key_is_a_no_op` (a one-key set renders bit for bit as
+  `set_baked_probes` and `add_lightmap`, and runs no blend pass); `only_two_keys_are_resident`
+  (a sweep across four keys uploads each pair once and never holds more than two);
+  `blend_off_takes_the_nearest_key`. Measured cost (the blend pass, the lightmap pass with and
+  without a second key) printed and stated in the Built paragraph.
+
+**Settings.** New, section "Global illumination", `live: true`: `r.gi.time_key_blend` (toggle,
+on: off takes the nearest key alone), `r.gi.time_key_hysteresis_deg` (1°),
+`r.gi.probe_blend_step` (1/256 of the weight).
+
+**Done when.** `cargo test -p euc_lighting -p euc_lighting_bake`, `cargo run -p xtask --
+check-settings`, `check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** The decision above (where each half blends); `lighting.probe_blend` (a new compute
+pipeline) and the change to `lighting.lightmap`'s layout and shader (a changed PSO, no material
+hash); no change to any baked byte; a single-key set is bit for bit today's image.
+
+**Later, streaming (LGT-37).** The blend asks only for the keys its pair names: `key_blend` and
+`held_key_blend` take which keys are loaded, so when baked volumes and lightmaps arrive as cell
+payloads the streamer loads the pair's keys (and may prefetch the next key along the arc), the
+blend picks among loaded keys meanwhile, and a key's bytes on the CPU can be dropped once its GPU
+copy is made.
+
+### LGT-37 Baked probe volumes and lightmaps streamed from cooked cells
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-22, LGT-36 | todo |
+
+**Scope (outline).** LGT-22's per-key probe volumes and lightmaps written by the world cook as
+cell payloads (a kind each, keyed by cell and time key), with the receivers' `LightmapReceiver`
+placements (each lightmapped instance's rect), and placed at run time through world partition's
+public API as cells activate: the payload kind hands each cell's keys to LGT-36's keyed sets and
+removes them as the cell deactivates. The run time holds one probe volume today; streaming many
+cells needs a volume per cell (or an atlas of cells) that the resolve and the other readers
+find by position, which this package decides. Only the keys LGT-36's pair names are loaded; the
+next key along the arc may be prefetched. Gate: cook determinism over a generated world; a
+streamed walk keeps no more than two keys a cell resident and renders each cell as its bake.
+Filed by LGT-36 (LGT-22's other "Still open" item; captures are LGT-27).
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", "Data
+formats and schemas").
+
 ### LGT-23 Baked shadows for every receiver
 
 | Milestone | Size | Depends on | Status |
