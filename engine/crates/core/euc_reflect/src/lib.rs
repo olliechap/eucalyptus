@@ -17,12 +17,14 @@ mod loc;
 mod migrate;
 pub mod patch;
 mod registry;
+mod script_type;
 pub mod settings;
 
 /// `#[script_api]`: marks a public function, or the public methods of an inherent `impl` block,
 /// as part of the script API, and records an [`FnInfo`] for each (REFL-07). Scripting's bindgen
 /// reads them from a [`TypeRegistry`]; nothing is registered until a registry is given them, and
-/// the function itself is unchanged.
+/// the function itself is unchanged. On a public struct or enum it marks the type (REFL-16):
+/// see "Types" below.
 ///
 /// Arguments, all optional: `stability = "stable" | "experimental" | "internal"`
 /// (`experimental` when not given; `stable` needs `since`), `since = "MAJOR.MINOR[.PATCH]"`,
@@ -99,6 +101,103 @@ pub mod settings;
 /// assert_eq!(registry.resolve_function("clamp_level").unwrap().stability(), Stability::Stable);
 /// assert!(registry.get("demo::Gauge").is_some());
 /// ```
+///
+/// # Types
+///
+/// On a public, non-generic struct or enum that derives [`Reflect`], `#[script_api]` takes
+/// `stability`, `since` and `attr(..)` as above, and at most one of `component`, `resource` and
+/// `event` ([`ScriptTypeKind`]; a plain [`ScriptTypeKind::Value`] without one). It implements
+/// [`ScriptType`], whose [`ScriptTypeInfo`] holds the kind, the attrs, the doc comment and Rust's
+/// `#[deprecated]`; [`TypeRegistry::register_script_type`] lists it in
+/// [`TypeRegistry::script_types`], in path order. The type's path is its reflected path (pin it
+/// with `#[reflect(path)]`), and the attribute may go above or below `#[derive(Reflect)]`.
+///
+/// ```
+/// use euc_reflect::{script_api, Reflect, ScriptTypeKind, Stability, TypeRegistry};
+///
+/// /// Seconds since the level started.
+/// #[script_api(resource, stability = "stable", since = "0.4")]
+/// #[derive(Reflect)]
+/// #[reflect(path = "demo::LevelClock")]
+/// pub struct LevelClock {
+///     pub seconds: f32,
+/// }
+///
+/// #[derive(Reflect)]
+/// #[script_api(event)]
+/// #[reflect(path = "demo::DoorOpened")]
+/// pub struct DoorOpened {
+///     pub door: u32,
+/// }
+///
+/// let mut registry = TypeRegistry::new();
+/// registry.register_script_type::<LevelClock>().unwrap();
+/// registry.register_script_type::<DoorOpened>().unwrap();
+/// let paths: Vec<_> = registry.script_types().map(|t| t.path()).collect();
+/// assert_eq!(paths, ["demo::DoorOpened", "demo::LevelClock"]);
+/// let clock = registry.resolve_script_type("LevelClock").unwrap();
+/// assert_eq!(clock.kind, ScriptTypeKind::Resource);
+/// assert_eq!(clock.stability(), Stability::Stable);
+/// assert_eq!(clock.doc, "Seconds since the level started.");
+/// ```
+///
+/// A marked type derives `Reflect` ("`Plain` is not a reflected type"):
+///
+/// ```compile_fail
+/// #[euc_reflect::script_api]
+/// pub struct Plain {
+///     pub x: f32,
+/// }
+/// ```
+///
+/// is not generic (a script names one concrete type):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[euc_reflect::script_api]
+/// pub struct Boxed<T> {
+///     pub inner: T,
+/// }
+/// ```
+///
+/// is one kind at most:
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[euc_reflect::script_api(resource, event)]
+/// pub struct Clock {
+///     pub ticks: u32,
+/// }
+/// ```
+///
+/// takes its path from `#[reflect(path)]`, not from `#[script_api]`:
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[euc_reflect::script_api(path = "demo::Clock")]
+/// pub struct Clock {
+///     pub ticks: u32,
+/// }
+/// ```
+///
+/// and is `pub`:
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[euc_reflect::script_api]
+/// struct Clock {
+///     pub ticks: u32,
+/// }
+/// ```
+///
+/// A kind marks a type, not a function:
+///
+/// ```compile_fail
+/// #[euc_reflect::script_api(event)]
+/// pub fn fire() {}
+/// ```
+///
+/// # Refusals
 ///
 /// A generic function is refused (a script calls one concrete function):
 ///
@@ -490,6 +589,7 @@ pub use registry::{
     resolve_name, short_name, Attr, EditorHint, FieldInfo, NameError, TypeInfo, TypeKind,
     TypeRegistry, VariantInfo, OPAQUE_INFO,
 };
+pub use script_type::{ScriptType, ScriptTypeError, ScriptTypeId, ScriptTypeInfo, ScriptTypeKind};
 
 use std::any::Any;
 use std::collections::BTreeMap;

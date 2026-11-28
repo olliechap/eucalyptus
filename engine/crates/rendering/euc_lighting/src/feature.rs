@@ -80,6 +80,10 @@ use crate::lightmap_pass::{self, LightmapFrame, LightmapGpu, LightmapStore};
 use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
 use crate::ltc::{LTC_SIZE, LTC_TABLE};
 use crate::probe_keys::{KeyedProbeSet, ProbeKeys};
+use crate::probe_pages::{
+    check_footprint, check_same_grid, PagedFrame, ProbeCell, ProbeCellDesc, ProbePageStats,
+    ProbePages,
+};
 use crate::probes::{cube_face_rotation, ProbeVolume, ShL2};
 use crate::reflections::{add_ssr_pass, SsrPass};
 use crate::runtime_captures::{
@@ -316,6 +320,11 @@ struct Shared {
     probes_dirty: bool,
     /// The probe volume's time keys (LGT-36); `probes` is key 0.
     keyed_probes: Option<KeyedProbeSet>,
+    /// Streamed cells' probes (LGT-37), by the caller's cell key; while any has a key loaded
+    /// they replace `probes`.
+    probe_cells: BTreeMap<u64, ProbeCell>,
+    /// What the pages did, as of the last frame.
+    probe_pages: ProbePageStats,
     next_probe_generation: u64,
     /// The direction toward the sun the time keys follow; `None`: the first directional light.
     key_sun: Option<Vec3>,
@@ -403,6 +412,8 @@ impl Default for Shared {
             probe_points: Vec::new(),
             probes_dirty: false,
             keyed_probes: None,
+            probe_cells: BTreeMap::new(),
+            probe_pages: ProbePageStats::default(),
             next_probe_generation: 0,
             key_sun: None,
             time_keys: TimeKeyStats::default(),
@@ -793,6 +804,32 @@ impl LightingHandle {
         self.lock().lightmaps.add_keyed(keys, lightmaps, points)
     }
 
+    /// Adds a lightmap atlas baked at several times of day with no key loaded yet (LGT-37), for a
+    /// streamer that loads only the keys the sun wants: `layout` gives the size, rects and mask
+    /// channels every key has (its texels are not read), `keys` and `points` as for
+    /// [`Self::add_keyed_lightmap`]. Keys come and go with [`Self::set_lightmap_key`]; the pass
+    /// blends the two loaded keys nearest the sun, and while none is loaded its receivers take
+    /// the probes.
+    pub fn add_streamed_lightmap(
+        &self,
+        keys: &[Vec3],
+        layout: Lightmap,
+        points: &[LightKey],
+    ) -> Result<LightmapId, LightingError> {
+        self.lock().lightmaps.add_streamed(keys, layout, points)
+    }
+
+    /// Loads (`Some`) or drops (`None`) key `key` of a keyed atlas (LGT-37); a loaded key has the
+    /// atlas's size, rects and mask channels.
+    pub fn set_lightmap_key(
+        &self,
+        id: LightmapId,
+        key: usize,
+        lightmap: Option<Lightmap>,
+    ) -> Result<(), LightingError> {
+        self.lock().lightmaps.set_key(id, key, lightmap)
+    }
+
     /// The direction toward the sun that baked time keys follow (LGT-36); `None`, the default,
     /// takes the first directional light's. A game whose night light is the moon sets it from
     /// its clock each frame. Without either, the keys stay where they were.
@@ -903,6 +940,99 @@ impl LightingHandle {
             generation,
         });
         Ok(())
+    }
+
+    /// Places a streamed cell's probes (LGT-37) under `cell`, the caller's key (world
+    /// partition's cell bits), with no key loaded yet; it replaces what `cell` held. While any
+    /// placed cell has a key loaded, every reader samples the cells' volumes, each found by
+    /// position (the probe buffer is paged), instead of the volume of [`Self::set_probes`];
+    /// a point within half a spacing of its cell's grid blends in the neighbouring cell
+    /// (`r.gi.probe_page_seams`). Every cell's footprint must be the same square on one lattice.
+    pub fn set_probe_cell(&self, cell: u64, desc: ProbeCellDesc) -> Result<(), LightingError> {
+        let bad = LightingError::BadProbeVolume;
+        check_footprint(desc.footprint_min, desc.footprint_max).map_err(bad)?;
+        crate::lightmap_pass::check_keys(&desc.keys, desc.keys.len()).map_err(bad)?;
+        let mut s = self.lock();
+        s.next_probe_generation += 1;
+        let generation = s.next_probe_generation;
+        let keys = desc.keys.len();
+        s.probe_cells.insert(
+            cell,
+            ProbeCell {
+                desc: ProbeCellDesc {
+                    keys: desc.keys.iter().map(|k| k.normalize_or_zero()).collect(),
+                    ..desc
+                },
+                volumes: vec![None; keys],
+                generation,
+            },
+        );
+        Ok(())
+    }
+
+    /// Loads (`Some`) or drops (`None`) key `key` of a placed cell's probes. Every key's volume
+    /// has the same grid, validity and shadow channels, whose point lights are the cell's
+    /// `points`. The cell's page samples the two loaded keys nearest the sun blended (LGT-36);
+    /// a cell with no key loaded has no page.
+    pub fn set_probe_cell_key(
+        &self,
+        cell: u64,
+        key: usize,
+        volume: Option<ProbeVolume>,
+    ) -> Result<(), LightingError> {
+        let bad = |why: String| LightingError::BadProbeVolume(format!("cell {cell:#x}: {why}"));
+        if let Some(v) = &volume
+            && (v.is_empty() || v.spacing_m <= 0.0)
+        {
+            return Err(bad("an empty volume".into()));
+        }
+        let mut s = self.lock();
+        let Some(entry) = s.probe_cells.get(&cell) else {
+            return Err(bad("not placed".into()));
+        };
+        if key >= entry.volumes.len() {
+            return Err(bad(format!("no key {key}")));
+        }
+        if let Some(v) = &volume {
+            Self::check_baked_probes(v, &entry.desc.points)?;
+            if let Some(t) = entry
+                .volumes
+                .iter()
+                .enumerate()
+                .find_map(|(k, t)| t.as_ref().filter(|_| k != key))
+            {
+                check_same_grid(t, v).map_err(bad)?;
+            }
+        }
+        let entry = s.probe_cells.get_mut(&cell).expect("found above");
+        entry.volumes[key] = volume;
+        Ok(())
+    }
+
+    /// Takes a streamed cell's probes away.
+    pub fn remove_probe_cell(&self, cell: u64) {
+        self.lock().probe_cells.remove(&cell);
+    }
+
+    /// The keys of a placed cell that are loaded, in key order.
+    pub fn probe_cell_keys(&self, cell: u64) -> Option<Vec<bool>> {
+        self.lock()
+            .probe_cells
+            .get(&cell)
+            .map(|c| c.volumes.iter().map(Option::is_some).collect())
+    }
+
+    /// A placed cell's key `key` volume, while it is loaded (a copy).
+    pub fn probe_cell_volume(&self, cell: u64, key: usize) -> Option<ProbeVolume> {
+        self.lock()
+            .probe_cells
+            .get(&cell)
+            .and_then(|c| c.volumes.get(key).cloned().flatten())
+    }
+
+    /// What the streamed cells' pages did, as of the last frame (LGT-37).
+    pub fn probe_page_stats(&self) -> ProbePageStats {
+        self.lock().probe_pages
     }
 
     fn check_baked_probes(probes: &ProbeVolume, points: &[LightKey]) -> Result<(), LightingError> {
@@ -1578,6 +1708,10 @@ pub struct LightingFeature {
     relit_frame: Option<u64>,
     /// Keyed probes' resident keys and blend pass (LGT-36).
     probe_keys: ProbeKeys,
+    /// Streamed cells' pages (LGT-37).
+    probe_pages: ProbePages,
+    /// What the pages hold this frame; `None` while the buffer holds the flat volume.
+    paged: Option<PagedFrame>,
 }
 
 /// The generation of `id` among `placed`, if it is there.
@@ -1660,6 +1794,8 @@ impl LightingFeature {
             relit: BTreeMap::new(),
             relit_frame: None,
             probe_keys: ProbeKeys::default(),
+            probe_pages: ProbePages::default(),
+            paged: None,
         }
     }
 
@@ -2582,12 +2718,20 @@ impl RenderFeature for LightingFeature {
                 }
             }
             let emitter_parts = (all.len() - before) as u32;
-            let probes = if s.probes_dirty {
+            // Streamed cells' pages replace the flat volume while any has a key loaded
+            // (LGT-37); the flat volume is written again the frame they go.
+            let paged = s.probe_cells.values().any(|c| c.template().is_some());
+            let probes = if paged {
+                None
+            } else if s.probes_dirty || self.paged.is_some() {
                 s.probes_dirty = false;
                 Some(s.probes.clone())
             } else {
                 None
             };
+            if !paged {
+                self.paged = None;
+            }
             (all, probes, emitter_parts)
         };
         self.lights.begin_frame();
@@ -2682,9 +2826,10 @@ impl RenderFeature for LightingFeature {
                 settings.time_key_hysteresis_deg,
             )?;
             let probe_uploads = self.probe_keys.uploads;
+            let paging = s.probe_cells.values().any(|c| c.template().is_some());
             self.probe_keys.update(
                 device,
-                s.keyed_probes.as_ref(),
+                s.keyed_probes.as_ref().filter(|_| !paging),
                 to_sun,
                 &settings,
                 probes_reuploaded,
@@ -2695,6 +2840,7 @@ impl RenderFeature for LightingFeature {
             stats.lightmap_keys = lightmap_keys;
             stats.resident_keys = atlas_resident.max(self.probe_keys.resident());
             stats.probe_keys = self.probe_keys.pair();
+            stats.to_sun = to_sun;
             let baked_shadows = settings.shadow_method == ShadowMethod::Baked;
             self.lightmap_frame = if baked_shadows || settings.gi_method == GiMethod::Baked {
                 let sun = self.directional.first().is_some_and(|d| d.casts_shadows);
@@ -2702,6 +2848,46 @@ impl RenderFeature for LightingFeature {
             } else {
                 LightmapFrame::default()
             };
+            // Streamed cells' pages (LGT-37), after the lightmap frame, which says which
+            // lights' maps leave baked casters out.
+            if paging {
+                let lights_list = &self.lights;
+                let frame = &self.lightmap_frame;
+                let codes = |cell: &ProbeCell, v: &ProbeVolume| -> [u32; 4] {
+                    if v.shadow_channels() == 0 || v.shadow.len() != v.len() {
+                        return [0; 4];
+                    }
+                    let slots: Vec<Option<u32>> = cell
+                        .desc
+                        .points
+                        .iter()
+                        .map(|k| lights_list.slot(*k))
+                        .collect();
+                    frame.probe_lights(v.shadow_sun, &slots)
+                };
+                let slot = &mut self.probe_buffer;
+                let mut buffer = |device: &Device, size: u64| {
+                    grow(
+                        device,
+                        slot,
+                        "lighting.probes",
+                        size,
+                        BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                    )
+                };
+                self.paged = self.probe_pages.update(
+                    device,
+                    &s.probe_cells,
+                    to_sun,
+                    &settings,
+                    &codes,
+                    &mut buffer,
+                )?;
+            } else if !self.probe_pages.is_empty() {
+                self.probe_pages.clear(device);
+            }
+            s.probe_pages = self.probe_pages.stats;
+            s.probe_pages.cells = s.probe_cells.len() as u32;
             self.lightmap_frame.skipped
         };
         let keep_after = ctx.frame.saturating_sub(2);
@@ -2888,17 +3074,28 @@ impl LightingFeature {
         let model_names = self.models.1.clone();
         let origin = ctx.scene.origin();
         let (w, h) = (view.width, view.height);
+        let paged = self.paged;
         let (mut settings, config, debug, sky, probes, captures, baking, probe_lights) = {
             let s = self.shared.lock();
-            let probes = s
-                .probes
-                .as_ref()
-                .map(|p| (p.origin, p.spacing_m, p.dims, p.len() as u32));
+            // Paged (LGT-37), the readers' grid is the page table.
+            let probes = match paged {
+                Some(p) => Some((
+                    p.table.origin,
+                    p.table.cell_m as f32,
+                    [p.table.dims[0], 1, p.table.dims[1]],
+                    p.table.len() as u32,
+                )),
+                None => s
+                    .probes
+                    .as_ref()
+                    .map(|p| (p.origin, p.spacing_m, p.dims, p.len() as u32)),
+            };
             // What the probes' shadow channels hold this frame: only lights whose maps leave
             // baked casters out (LGT-23).
             let probe_lights = s
                 .probes
                 .as_ref()
+                .filter(|_| paged.is_none())
                 .filter(|p| p.shadow_channels() > 0 && p.shadow.len() == p.len())
                 .map_or([0; 4], |p| {
                     let slots: Vec<Option<u32>> = s
@@ -2959,6 +3156,14 @@ impl LightingFeature {
             if self.probe_keys.blends != blends {
                 self.shared.lock().time_keys.probe_blends = self.probe_keys.blends;
             }
+            // Streamed cells' pages blend their keys at their offsets (LGT-37).
+            self.probe_pages.add_pass(
+                device,
+                ctx.shaders,
+                graph,
+                probes.buffer,
+                self.timer.clone(),
+            )?;
         }
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
@@ -3423,9 +3628,12 @@ impl LightingFeature {
         }
         let probe_shadow = probes.is_some()
             && settings.shadow_method == ShadowMethod::Baked
-            && probe_lights != [0; 4];
+            && (probe_lights != [0; 4] || paged.is_some_and(|p| p.shadow));
         if probe_shadow {
             flags |= 32768;
+        }
+        if paged.is_some() {
+            flags |= 131072;
         }
         let capture_count = view_captures.as_ref().map_or(0, |(b, _)| b.captures.len());
         if capture_count > 0 {
@@ -3591,10 +3799,13 @@ impl LightingFeature {
                 origin: p_origin.relative_to(origin),
                 spacing_m: spacing,
                 dims,
+                paged: paged.is_some(),
             }),
             // The sun's static shadow on translucent surfaces from the probes' first channel
-            // under `baked` (LGT-23).
-            probe_sun_shadow: probe_shadow && probe_lights[0] == lightmap_pass::SUN_CHANNEL,
+            // under `baked` (LGT-23); paged, each page's channel that holds the sun (LGT-37).
+            probe_sun_shadow: probe_shadow
+                && (probe_lights[0] == lightmap_pass::SUN_CHANNEL
+                    || paged.is_some_and(|p| p.sun_channel)),
             // The cloud shadow on translucent surfaces (ENV-26): the frame the resolve reads.
             sun_occlusion: sun_occlusion.map(|o| ForwardSunOcclusion {
                 centre: o.centre.relative_to(origin),

@@ -11,6 +11,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+pub mod baked_cells;
 pub mod bench;
 pub mod captures;
 pub mod cluster;
@@ -29,6 +30,7 @@ mod ltc_table;
 pub mod mesh_cards;
 pub mod mesh_sdf;
 mod probe_keys;
+pub mod probe_pages;
 pub mod probes;
 #[cfg(feature = "reference")]
 pub mod reference;
@@ -44,6 +46,10 @@ pub mod volume;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::LightSurface;
+pub use baked_cells::{
+    BakedAtlasLayout, BakedCellLighting, BakedChannelLight, BakedKeyLighting, BakedProbeGrid,
+    BakedReceiver, BAKED_LIGHTING_KEY_NAME, BAKED_LIGHTING_NAME,
+};
 pub use captures::{
     CaptureBox, CaptureDesc, CaptureEncoding, CaptureId, CaptureLight, CaptureRefresh,
     CaptureTerms, ReflectionCapture,
@@ -64,6 +70,7 @@ pub use lightmap_pass::LIGHTMAP_TARGET;
 pub use lights::{GpuLight, LightKey, LightList};
 pub use mesh_cards::{CardAxis, MeshCard, MeshCards};
 pub use mesh_sdf::MeshSdf;
+pub use probe_pages::{PageTable, PagedCell, PagedProbes, ProbeCellDesc, ProbePageStats};
 pub use probes::{bake_probes, ProbeBakeDesc, ProbeVolume, ShL2};
 #[doc(hidden)]
 pub use runtime_captures::gpu_bc6h_encode;

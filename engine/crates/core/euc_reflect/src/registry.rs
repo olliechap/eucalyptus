@@ -5,6 +5,9 @@
 use std::collections::BTreeMap;
 
 use crate::function::{FnId, FnInfo, FnRegisterError, ScriptMethods};
+use crate::script_type::{
+    ScriptType, ScriptTypeError, ScriptTypeId, ScriptTypeInfo, ScriptTypeKind,
+};
 use crate::Reflect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -431,13 +434,15 @@ pub fn resolve_name<'a>(
     }
 }
 
-/// Reflected types by path, in path order, and the script API's functions (REFL-07) by path,
-/// in path order.
+/// Reflected types by path, in path order; the script API's functions (REFL-07) by path, in
+/// path order; and the script API's types (REFL-16) by path, in path order.
 #[derive(Clone, Debug, Default)]
 pub struct TypeRegistry {
     types: BTreeMap<&'static str, &'static TypeInfo>,
     functions: BTreeMap<String, &'static FnInfo>,
     function_ids: BTreeMap<FnId, String>,
+    script_types: BTreeMap<&'static str, &'static ScriptTypeInfo>,
+    script_type_ids: BTreeMap<ScriptTypeId, &'static str>,
 }
 
 impl TypeRegistry {
@@ -577,6 +582,90 @@ impl TypeRegistry {
 
     pub fn function_count(&self) -> usize {
         self.functions.len()
+    }
+
+    /// Adds a type of the script API (REFL-16), `T` marked `#[script_api]`, and `T` itself
+    /// with everything it reaches, as [`TypeRegistry::register_nested`] does. The same type
+    /// twice keeps one entry. A different [`ScriptTypeInfo`] at a path already registered is
+    /// [`ScriptTypeError::DuplicatePath`], and two paths with one id
+    /// [`ScriptTypeError::IdCollision`]; either leaves the registry as it was.
+    pub fn register_script_type<T: ScriptType>(&mut self) -> Result<ScriptTypeId, ScriptTypeError> {
+        self.register_script_info(T::SCRIPT_TYPE)
+    }
+
+    /// [`TypeRegistry::register_script_type`] from the info alone, for a tool that holds a
+    /// list of them or a hand-built one.
+    pub fn register_script_info(
+        &mut self,
+        info: &'static ScriptTypeInfo,
+    ) -> Result<ScriptTypeId, ScriptTypeError> {
+        self.insert_script_type(info.path(), info.id(), info)
+    }
+
+    /// `register_script_info` with the path and id given, so a test can make two ids collide.
+    fn insert_script_type(
+        &mut self,
+        path: &'static str,
+        id: ScriptTypeId,
+        info: &'static ScriptTypeInfo,
+    ) -> Result<ScriptTypeId, ScriptTypeError> {
+        if let Some(existing) = self.script_types.get(path) {
+            if std::ptr::eq(*existing, info) || **existing == *info {
+                return Ok(id);
+            }
+            return Err(ScriptTypeError::DuplicatePath {
+                path: path.to_string(),
+            });
+        }
+        if let Some(first) = self.script_type_ids.get(&id) {
+            return Err(ScriptTypeError::IdCollision {
+                id,
+                first: first.to_string(),
+                second: path.to_string(),
+            });
+        }
+        let root = info.reflected();
+        self.types.insert(root.path, root);
+        self.add_reachable(root);
+        self.script_type_ids.insert(id, path);
+        self.script_types.insert(path, info);
+        Ok(id)
+    }
+
+    /// Every registered script type, in path order.
+    pub fn script_types(&self) -> impl Iterator<Item = &'static ScriptTypeInfo> + '_ {
+        self.script_types.values().copied()
+    }
+
+    /// The registered script types of one kind, in path order: the resources a script can
+    /// read, the events it can handle.
+    pub fn script_types_of(
+        &self,
+        kind: ScriptTypeKind,
+    ) -> impl Iterator<Item = &'static ScriptTypeInfo> + '_ {
+        self.script_types().filter(move |info| info.kind == kind)
+    }
+
+    /// The script type registered under exactly this path.
+    pub fn script_type(&self, path: &str) -> Option<&'static ScriptTypeInfo> {
+        self.script_types.get(path).copied()
+    }
+
+    /// The script type with this id.
+    pub fn script_type_by_id(&self, id: ScriptTypeId) -> Option<&'static ScriptTypeInfo> {
+        self.script_type_ids
+            .get(&id)
+            .and_then(|path| self.script_type(path))
+    }
+
+    /// The script type a path or a unique last segment names ([`resolve_name`]).
+    pub fn resolve_script_type(&self, name: &str) -> Result<&'static ScriptTypeInfo, NameError> {
+        let path = resolve_name(name, self.script_types.keys().copied())?;
+        Ok(self.script_types[path])
+    }
+
+    pub fn script_type_count(&self) -> usize {
+        self.script_types.len()
     }
 
     /// The type registered under exactly this path.
@@ -736,6 +825,39 @@ mod tests {
             }
             .to_string(),
             "functions `a::f` and `b::g` have the same id 0000000000000007"
+        );
+    }
+
+    #[test]
+    fn two_script_types_with_one_id_are_refused_naming_both() {
+        static FIRST: ScriptTypeInfo = ScriptTypeInfo::new(<a::Health as Reflect>::type_info);
+        static SECOND: ScriptTypeInfo = ScriptTypeInfo::new(<b::Health as Reflect>::type_info);
+        let mut registry = TypeRegistry::new();
+        let id = ScriptTypeId(7);
+        assert_eq!(
+            registry.insert_script_type(FIRST.path(), id, &FIRST),
+            Ok(id)
+        );
+        let types = registry.len();
+        assert_eq!(
+            registry.insert_script_type(SECOND.path(), id, &SECOND),
+            Err(ScriptTypeError::IdCollision {
+                id,
+                first: "a::Health".into(),
+                second: "b::Health".into(),
+            })
+        );
+        assert_eq!(registry.script_type_count(), 1);
+        assert_eq!(registry.len(), types, "a refusal registers nothing");
+        assert_eq!(registry.script_type_by_id(id).unwrap().path(), "a::Health");
+        assert_eq!(
+            ScriptTypeError::IdCollision {
+                id,
+                first: "a::A".into(),
+                second: "b::B".into(),
+            }
+            .to_string(),
+            "script types `a::A` and `b::B` have the same id 0000000000000007"
         );
     }
 

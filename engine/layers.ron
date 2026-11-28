@@ -372,6 +372,10 @@
         ("euc_world_render", "euc_world"),
         ("euc_world_render", "euc_geometry"),
         ("euc_world_render", "euc_renderer"),
+        // A streamed world's baked probes and lightmaps are placed in lighting as their cells
+        // activate, and its lightmapped statics as receivers (lighting spec, Integration
+        // points; LGT-37). Lighting never depends on euc_world_render.
+        ("euc_world_render", "euc_lighting"),
         ("euc_env_render", "euc_weather"),
         // The cook writes the noise set euc_env_render reads, from the noise its twin reads
         // (environment spec, Crate(s)). euc_env_render never depends on its cook.

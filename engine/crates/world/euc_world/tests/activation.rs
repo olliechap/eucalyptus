@@ -633,6 +633,33 @@ fn payload_kinds_get_their_callbacks_in_order_around_the_entities() {
     assert_eq!(rig.activation.counters().unknown_kind_payloads, 1);
 }
 
+/// LGT-37: a deferred kind's payloads are never read with their cell, so the cell activates
+/// without them; the other kinds are read as before.
+#[test]
+fn a_deferred_kind_is_not_read_with_its_cell() {
+    let a = cell(10, 10);
+    let payloads = kinds_world(a);
+    let calls: Calls = Calls::default();
+    let mut rig = Rig::new(&payloads, 2_000);
+    rig.activation
+        .register_payload_kind(recorder("terrain", true, &calls))
+        .unwrap();
+    rig.streamer.defer_kind(DECALS);
+    assert!(rig.streamer.is_deferred(DECALS) && !rig.streamer.is_deferred(TERRAIN));
+    rig.streamer.set_wanted(a, true, None);
+    rig.run(8);
+    assert_eq!(rig.streamer.state(a), euc_world::CellState::Active);
+    assert_eq!(rig.io.requests_for(asset(a, DECALS)), 0);
+    assert_eq!(rig.io.requests_for(asset(a, TERRAIN)), 1);
+    let log = calls.lock().unwrap().clone();
+    assert!(
+        log.iter().any(|l| l.starts_with("terrain activate")),
+        "{log:?}"
+    );
+    // The payload nobody registered is still read (and skipped); the deferred one is not.
+    assert_eq!(rig.activation.counters().unknown_kind_payloads, 1);
+}
+
 #[test]
 fn a_server_skips_kinds_that_are_not_server_relevant() {
     let a = cell(10, 10);

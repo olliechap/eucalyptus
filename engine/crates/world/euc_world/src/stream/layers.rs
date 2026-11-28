@@ -122,8 +122,10 @@ fn cancel_slot_reads(slot: &mut LayerSlot, io: &mut dyn CellIo) -> u64 {
 }
 
 /// Asks for every payload of `layer` in the cell `record`.
+#[allow(clippy::too_many_arguments)]
 fn request_layer<B: AsRef<[u8]>>(
     manifest: &WorldManifest<B>,
+    deferred: &std::collections::BTreeSet<u64>,
     record: &CellRecord,
     layer: DataLayerId,
     due_tick: Option<u64>,
@@ -133,7 +135,7 @@ fn request_layer<B: AsRef<[u8]>>(
 ) -> u64 {
     slot.reads.clear();
     for payload in manifest.payloads(record) {
-        if payload.layer != Some(layer) {
+        if payload.layer != Some(layer) || deferred.contains(&payload.kind) {
             continue;
         }
         let ticket = io.request(&PayloadRequest {
@@ -338,6 +340,7 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
                     let mut slot = LayerSlot::new(Phase::Reading);
                     self.layer_counters.requests += request_layer(
                         &self.manifest,
+                        &self.deferred,
                         &record,
                         layer,
                         entry.due_tick,
@@ -425,6 +428,7 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
                         if tick >= slot.retry_at {
                             self.layer_counters.requests += request_layer(
                                 &self.manifest,
+                                &self.deferred,
                                 &record,
                                 layer,
                                 entry.due_tick,

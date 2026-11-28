@@ -114,7 +114,25 @@ pub const FORWARD_FROXEL_LIGHTS: &str = "forward.froxel_lights";
 /// static shadow channels where the volume has them (LGT-23), and while
 /// [`FORWARD_FLAG_PROBE_SUN_SHADOW`] is set coefficient 1's is the share of directional light 0
 /// that reaches the probe past the static casters the cascades leave out; every other `w` is 0.
+///
+/// While [`FORWARD_FLAG_PROBES_PAGED`] is set (LGT-37) the buffer holds many volumes, one a
+/// streamed cell: its first `probe_dims.w` entries are a table over the ground plane, cell
+/// `(x, z)` of [`ForwardProbeGrid`] at `z·dims.x + x`, whose `x` is the bits of the entry index
+/// of that cell's page ([`PROBE_NO_PAGE`] for none). A page is a [`PROBE_PAGE_HEADER`]-entry
+/// header, then its probes as above: entry 0 is the volume's probe (0, 0, 0) relative to the
+/// table's origin and its spacing; entry 1 the bits of its dims and [`PROBE_PAGE_SEAMS`]; entry
+/// 2 the bits of what each shadow channel holds (lighting's codes: 0 none, `u32::MAX` the
+/// shadowed directional light, slot + 1 a local light).
 pub const FORWARD_PROBES: &str = "forward.probes";
+/// Entries before a page's probes (LGT-37).
+pub const PROBE_PAGE_HEADER: u32 = 3;
+/// A table cell without a page.
+pub const PROBE_NO_PAGE: u32 = u32::MAX;
+/// Page flag: a point within half a spacing of the page's grid on the ground plane blends in the
+/// neighbouring page, so cells meet without a seam.
+pub const PROBE_PAGE_SEAMS: u32 = 1;
+/// A shadow channel's code for the shadowed directional light.
+pub const PROBE_CHANNEL_SUN: u32 = u32::MAX;
 /// Depth32Float 2D texture, reverse-Z, one layer per cascade of directional light 0 and at
 /// least two layers, so its default view is a 2D array.
 pub const FORWARD_CASCADES: &str = "forward.cascades";
@@ -132,6 +150,8 @@ pub const FORWARD_FLAG_SUN_OCCLUSION: u32 = 8;
 /// `r.shadow.method = baked`, LGT-23) and coefficient 1's `w` of [`FORWARD_PROBES`] holds its
 /// visibility past them: `fwd_direct` multiplies light 0 by the probes' blend of it.
 pub const FORWARD_FLAG_PROBE_SUN_SHADOW: u32 = 16;
+/// [`FORWARD_PROBES`] is paged (LGT-37): [`ForwardProbeGrid`] is the page table.
+pub const FORWARD_FLAG_PROBES_PAGED: u32 = 32;
 /// `ForwardLocalLight.dir_kind.w` codes and the area flag in `color.w`; a publisher's light
 /// record uses the same.
 pub const FORWARD_KIND_POINT: u32 = 0;
@@ -351,10 +371,14 @@ impl Default for ForwardShadowFilter {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ForwardProbeGrid {
-    /// Probe (0, 0, 0), relative to the scene origin.
+    /// Probe (0, 0, 0), relative to the scene origin; paged, the table's corner.
     pub origin: Vec3,
+    /// Paged, the side of a table cell.
     pub spacing_m: f32,
+    /// Paged, the table's cells along x, 1, along z.
     pub dims: [u32; 3],
+    /// The buffer is paged ([`FORWARD_FLAG_PROBES_PAGED`]).
+    pub paged: bool,
 }
 
 /// Where [`FORWARD_SUN_OCCLUSION`] lies (ENV-26; lighting's `SunOcclusion`): a square map over
@@ -423,6 +447,9 @@ impl ForwardViewLight {
         }
         if self.probe_sun_shadow && self.live_probes().is_some() {
             flags |= FORWARD_FLAG_PROBE_SUN_SHADOW;
+        }
+        if self.live_probes().is_some_and(|p| p.paged) {
+            flags |= FORWARD_FLAG_PROBES_PAGED;
         }
         flags
     }
@@ -1090,9 +1117,9 @@ pub mod twin {
     use euc_math::Vec3;
 
     use super::{
-        ForwardLight, ForwardLocalLight, ForwardViewLight, ForwardVolume, FORWARD_AREA_TWO_SIDED,
-        FORWARD_KIND_QUAD, FORWARD_KIND_SPOT, FORWARD_KIND_TRIANGLE, FORWARD_VOLUME_BLOCKS,
-        MAX_FORWARD_CASCADES,
+        ForwardLight, ForwardLocalLight, ForwardProbeGrid, ForwardViewLight, ForwardVolume,
+        FORWARD_AREA_TWO_SIDED, FORWARD_KIND_QUAD, FORWARD_KIND_SPOT, FORWARD_KIND_TRIANGLE,
+        FORWARD_VOLUME_BLOCKS, MAX_FORWARD_CASCADES,
     };
 
     pub(crate) fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -1370,6 +1397,9 @@ pub mod twin {
         let Some(grid) = view.live_probes() else {
             return 1.0;
         };
+        if grid.paged {
+            return paged_visibility(grid, probes, p, super::PROBE_CHANNEL_SUN);
+        }
         let dims = grid.dims;
         let g = (p - grid.origin) * (1.0 / grid.spacing_m);
         let g = [g.x, g.y, g.z];
@@ -1421,6 +1451,9 @@ pub mod twin {
         p: Vec3,
     ) -> Option<[[f32; 3]; 9]> {
         let grid = view.live_probes()?;
+        if grid.paged {
+            return paged_sh(grid, probes, p);
+        }
         let dims = grid.dims;
         let g = (p - grid.origin) * (1.0 / grid.spacing_m);
         let g = [g.x, g.y, g.z];
@@ -1457,6 +1490,186 @@ pub mod twin {
             return None;
         }
         Some(out.map(|c| scale(c, 1.0 / weight)))
+    }
+
+    /// `fwd_page_at`: the entry index of the page holding `q` (relative to the table's corner).
+    fn page_at(grid: &ForwardProbeGrid, probes: &[[f32; 4]], q: Vec3) -> Option<usize> {
+        let tx = (q.x / grid.spacing_m).floor();
+        let tz = (q.z / grid.spacing_m).floor();
+        if tx < 0.0 || tz < 0.0 || tx >= grid.dims[0] as f32 || tz >= grid.dims[2] as f32 {
+            return None;
+        }
+        let i = tz as usize * grid.dims[0] as usize + tx as usize;
+        let page = probes.get(i)?[0].to_bits();
+        (page != super::PROBE_NO_PAGE).then_some(page as usize)
+    }
+
+    fn page_dims(probes: &[[f32; 4]], page: usize) -> [u32; 3] {
+        let h = probes.get(page + 1).copied().unwrap_or([0.0; 4]);
+        [h[0].to_bits(), h[1].to_bits(), h[2].to_bits()]
+    }
+
+    /// `fwd_page_coord`: `q`'s grid coordinate in a page, unclamped.
+    fn page_coord(probes: &[[f32; 4]], page: usize, q: Vec3) -> [f32; 3] {
+        let h = probes.get(page).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let s = 1.0 / h[3];
+        [(q.x - h[0]) * s, (q.y - h[1]) * s, (q.z - h[2]) * s]
+    }
+
+    /// The trilinear corners of a page's grid around `g`, clamped to the grid: each probe's
+    /// first entry and weight, over valid probes only; none beyond half a spacing above or below.
+    fn page_corners(probes: &[[f32; 4]], page: usize, g: [f32; 3]) -> Vec<(usize, f32)> {
+        let dims = page_dims(probes, page);
+        if dims.contains(&0) {
+            return Vec::new();
+        }
+        let hi = |i: usize| dims[i] as f32 - 1.0;
+        if g[1] < -0.5 || g[1] > hi(1) + 0.5 {
+            return Vec::new();
+        }
+        let g: [f32; 3] = std::array::from_fn(|i| g[i].clamp(0.0, hi(i)));
+        let base: [u32; 3] = std::array::from_fn(|i| (g[i].floor() as u32).min(dims[i].max(2) - 2));
+        let t: [f32; 3] = std::array::from_fn(|i| (g[i] - base[i] as f32).clamp(0.0, 1.0));
+        let first = page + super::PROBE_PAGE_HEADER as usize;
+        let mut out = Vec::with_capacity(8);
+        for corner in 0..8u32 {
+            let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+            let c: [u32; 3] = std::array::from_fn(|i| (base[i] + o[i]).min(dims[i] - 1));
+            let entry = first + ((c[2] * dims[1] + c[1]) * dims[0] + c[0]) as usize * 9;
+            if entry + 9 > probes.len() || probes[entry][3] < 0.5 {
+                continue;
+            }
+            let w: f32 = (0..3)
+                .map(|i| if o[i] == 1 { t[i] } else { 1.0 - t[i] })
+                .product();
+            if w > 0.0 {
+                out.push((entry, w));
+            }
+        }
+        out
+    }
+
+    /// The pages a point reads and their weights (`fwd_probe_pages`): its own, and with
+    /// [`super::PROBE_PAGE_SEAMS`] the neighbours across the borders it is within half a
+    /// spacing of, weighted by its distance from them.
+    fn pages_around(grid: &ForwardProbeGrid, probes: &[[f32; 4]], q: Vec3) -> Vec<(usize, f32)> {
+        let Some(own) = page_at(grid, probes, q) else {
+            return Vec::new();
+        };
+        let dims = page_dims(probes, own);
+        let seams = probes
+            .get(own + 1)
+            .is_some_and(|h| h[3].to_bits() & super::PROBE_PAGE_SEAMS != 0);
+        let g = page_coord(probes, own, q);
+        let band = |g: f32, hi: f32| -> (f32, f32) {
+            if g < 0.0 {
+                ((-g).min(0.5), -1.0)
+            } else if g > hi {
+                ((g - hi).min(0.5), 1.0)
+            } else {
+                (0.0, 0.0)
+            }
+        };
+        let ((fx, dx), (fz, dz)) = if seams {
+            (
+                band(g[0], dims[0] as f32 - 1.0),
+                band(g[2], dims[2] as f32 - 1.0),
+            )
+        } else {
+            ((0.0, 0.0), (0.0, 0.0))
+        };
+        let mut out = Vec::with_capacity(4);
+        for k in 0..4u32 {
+            let (sx, sz) = (k & 1, k >> 1);
+            let w = if sx == 1 { fx } else { 1.0 - fx } * if sz == 1 { fz } else { 1.0 - fz };
+            if w <= 0.0 {
+                continue;
+            }
+            let page = if k == 0 {
+                Some(own)
+            } else {
+                let step = Vec3::new(
+                    dx * sx as f32 * grid.spacing_m,
+                    0.0,
+                    dz * sz as f32 * grid.spacing_m,
+                );
+                page_at(grid, probes, q + step)
+            };
+            if let Some(page) = page {
+                out.push((page, w));
+            }
+        }
+        out
+    }
+
+    /// `fwd_probe_sh` over a paged buffer.
+    fn paged_sh(grid: &ForwardProbeGrid, probes: &[[f32; 4]], p: Vec3) -> Option<[[f32; 3]; 9]> {
+        let q = p - grid.origin;
+        let mut total = [[0.0f32; 3]; 9];
+        let mut weight = 0.0;
+        for (page, w) in pages_around(grid, probes, q) {
+            let corners = page_corners(probes, page, page_coord(probes, page, q));
+            let mut sh = [[0.0f32; 3]; 9];
+            let mut sum = 0.0;
+            for (entry, cw) in corners {
+                for (k, coefficient) in sh.iter_mut().enumerate() {
+                    let c = probes[entry + k];
+                    *coefficient = add(*coefficient, [c[0] * cw, c[1] * cw, c[2] * cw]);
+                }
+                sum += cw;
+            }
+            if sum <= 1e-6 {
+                continue;
+            }
+            for (t, c) in total.iter_mut().zip(sh) {
+                *t = add(*t, scale(c, w / sum));
+            }
+            weight += w;
+        }
+        if weight <= 1e-6 {
+            return None;
+        }
+        Some(total.map(|c| scale(c, 1.0 / weight)))
+    }
+
+    /// The probes' static visibility of the light whose shadow-channel code is `code` at `p`
+    /// over a paged buffer (`fwd_probe_sun`'s paged branch, and lighting's `probe_shadow` per
+    /// channel): each page read by its weight, 1 from a page without a channel for the light or
+    /// without a valid probe near `p`; 1 where no page covers `p`.
+    pub fn paged_visibility(
+        grid: &ForwardProbeGrid,
+        probes: &[[f32; 4]],
+        p: Vec3,
+        code: u32,
+    ) -> f32 {
+        let q = p - grid.origin;
+        let (mut total, mut weight) = (0.0f32, 0.0f32);
+        for (page, w) in pages_around(grid, probes, q) {
+            let lights = probes
+                .get(page + 2)
+                .copied()
+                .unwrap_or([0.0; 4])
+                .map(f32::to_bits);
+            let mut v = 1.0;
+            if let Some(channel) = lights.iter().position(|c| *c == code && code != 0) {
+                let corners = page_corners(probes, page, page_coord(probes, page, q));
+                let (mut sum, mut cw_sum) = (0.0, 0.0);
+                for (entry, cw) in corners {
+                    sum += probes[entry + 1 + channel][3] * cw;
+                    cw_sum += cw;
+                }
+                if cw_sum > 1e-6 {
+                    v = sum / cw_sum;
+                }
+            }
+            total += v * w;
+            weight += w;
+        }
+        if weight <= 1e-6 {
+            1.0
+        } else {
+            total / weight
+        }
     }
 
     fn sh_basis(d: Vec3) -> [f32; 9] {
@@ -1807,6 +2020,7 @@ mod tests {
                 origin: Vec3::new(-1.0, 2.0, -3.0),
                 spacing_m: 4.0,
                 dims: [2, 3, 4],
+                paged: false,
             }),
             sun_occlusion: Some(ForwardSunOcclusion {
                 centre: Vec3::new(5.0, 1_500.0, -7.0),
@@ -1929,6 +2143,9 @@ mod tests {
         assert_eq!(constant("FWD_SUN_SHADOW"), FORWARD_FLAG_SUN_SHADOW);
         assert_eq!(constant("FWD_PROBES"), FORWARD_FLAG_PROBES);
         assert_eq!(constant("FWD_SUN_OCCLUSION"), FORWARD_FLAG_SUN_OCCLUSION);
+        assert_eq!(constant("FWD_PROBES_PAGED"), FORWARD_FLAG_PROBES_PAGED);
+        assert_eq!(constant("FWD_PAGE_HEADER"), PROBE_PAGE_HEADER);
+        assert_eq!(constant("FWD_PAGE_SEAMS"), PROBE_PAGE_SEAMS);
         assert_eq!(constant("FWD_KIND_SPOT"), FORWARD_KIND_SPOT);
         assert_eq!(constant("FWD_KIND_QUAD"), FORWARD_KIND_QUAD);
         assert_eq!(constant("FWD_KIND_DISC"), FORWARD_KIND_DISC);
@@ -2096,6 +2313,7 @@ mod tests {
                 origin: Vec3::new(0.0, 0.0, 0.0),
                 spacing_m: 2.0,
                 dims: [2, 2, 2],
+                paged: false,
             }),
             ..ForwardViewLight::default()
         };
@@ -2469,6 +2687,7 @@ mod tests {
                 origin: Vec3::new(0.0, 0.0, 0.0),
                 spacing_m: 2.0,
                 dims: [2, 1, 1],
+                paged: false,
             }),
             ..ForwardViewLight::default()
         };
