@@ -9,6 +9,7 @@ use euc_script::nodes::node_signature;
 use euc_script::{PinType, ScriptApi};
 
 use crate::nodes::call_node;
+use crate::wit::Package;
 use crate::{Bindgen, Refusal};
 
 /// The banner at the top of the reference.
@@ -104,7 +105,7 @@ fn type_body(out: &mut String, info: &TypeInfo) {
     }
 }
 
-fn script_type(out: &mut String, info: &ScriptTypeInfo) {
+fn script_type(out: &mut String, info: &ScriptTypeInfo, package: &Package) {
     let reflected = info.reflected();
     let _ = writeln!(out, "### `{}`\n", info.path());
     let _ = writeln!(
@@ -119,6 +120,25 @@ fn script_type(out: &mut String, info: &ScriptTypeInfo) {
     }
     type_body(out, reflected);
     out.push('\n');
+    wit_line(
+        out,
+        package,
+        info.path(),
+        package.type_name(info.path()).map(|name| ("types", name)),
+    );
+}
+
+/// Where an item is in the WIT package, or why it is not.
+fn wit_line(out: &mut String, package: &Package, path: &str, place: Option<(&str, &str)>) {
+    match (place, package.refusal(path)) {
+        (Some((interface, name)), _) => {
+            let _ = writeln!(out, "WIT: `{name}` in interface `{interface}`.\n");
+        }
+        (None, Some(refusal)) => {
+            let _ = writeln!(out, "WIT: not in the package: {}.\n", refusal.reason);
+        }
+        (None, None) => {}
+    }
 }
 
 fn pass_word(pass: Pass) -> &'static str {
@@ -139,7 +159,13 @@ fn pins(list: &[(String, PinType)]) -> String {
         .join(", ")
 }
 
-fn function(out: &mut String, info: &FnInfo, api: &ScriptApi, refused: Option<&Refusal>) {
+fn function(
+    out: &mut String,
+    info: &FnInfo,
+    api: &ScriptApi,
+    refused: Option<&Refusal>,
+    package: &Package,
+) {
     let path = info.path();
     let _ = writeln!(out, "### `{path}`\n");
     let _ = writeln!(out, "```text\n{}\n```\n", info.signature());
@@ -205,6 +231,7 @@ fn function(out: &mut String, info: &FnInfo, api: &ScriptApi, refused: Option<&R
             let _ = writeln!(out, "Graphs: not callable: {message}.\n");
         }
     }
+    wit_line(out, package, &path, package.function_place(&path));
 }
 
 fn pass_prefix(pass: Pass) -> &'static str {
@@ -216,7 +243,12 @@ fn pass_prefix(pass: Pass) -> &'static str {
 }
 
 /// The whole reference.
-pub(crate) fn document(bindgen: &Bindgen<'_>, api: &ScriptApi, refused: &[Refusal]) -> String {
+pub(crate) fn document(
+    bindgen: &Bindgen<'_>,
+    api: &ScriptApi,
+    refused: &[Refusal],
+    package: &Package,
+) -> String {
     let registry = bindgen.registry;
     let version = bindgen.version;
     let types: Vec<&ScriptTypeInfo> = registry.script_types().collect();
@@ -238,7 +270,7 @@ pub(crate) fn document(bindgen: &Bindgen<'_>, api: &ScriptApi, refused: &[Refusa
         out.push_str("None.\n\n");
     }
     for info in types {
-        script_type(&mut out, info);
+        script_type(&mut out, info, package);
     }
     out.push_str("## Functions\n\n");
     if functions.is_empty() {
@@ -247,7 +279,7 @@ pub(crate) fn document(bindgen: &Bindgen<'_>, api: &ScriptApi, refused: &[Refusa
     for info in functions {
         let path = info.path();
         let refusal = refused.iter().find(|refusal| refusal.path == path);
-        function(&mut out, info, api, refusal);
+        function(&mut out, info, api, refusal, package);
     }
     // One trailing newline.
     while out.ends_with("\n\n") {

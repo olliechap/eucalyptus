@@ -17,6 +17,8 @@ An attribute's value.
 | `base` | `f32` |  |
 | `current` | `f32` |  |
 
+WIT: `euc-gameplay-attributes-attribute` in interface `types`.
+
 ### `euc_gameplay::attributes::AttributeId`
 
 Kind: value. Id: `85d63d49af3ee959`. Stability: experimental.
@@ -26,6 +28,8 @@ An attribute's index in its set's layout.
 | Field | Type | Description |
 |---|---|---|
 | `0` | `u16` |  |
+
+WIT: `euc-gameplay-attributes-attribute-id` in interface `types`.
 
 ### `euc_gameplay::attributes::AttributeModifier`
 
@@ -41,6 +45,8 @@ One change to one attribute, from one source (an effect instance, an item, a buf
 | `priority` | `i32` | Picks between overrides: the highest wins, then the highest source. |
 | `source` | `u32` | Who added it, so it can be taken off with everything else from there. |
 
+WIT: `euc-gameplay-attributes-attribute-modifier` in interface `types`.
+
 ### `euc_gameplay::attributes::ModOp`
 
 Kind: value. Id: `b893506fd86f52ef`. Stability: experimental.
@@ -52,6 +58,8 @@ How a modifier changes an attribute.
 | `Add` | none |
 | `Multiply` | none |
 | `Override` | none |
+
+WIT: `euc-gameplay-attributes-mod-op` in interface `types`.
 
 ### `euc_weather::clock::Season`
 
@@ -66,6 +74,8 @@ A season of the year.
 | `Autumn` | none |
 | `Winter` | none |
 
+WIT: `euc-weather-clock-season` in interface `types`.
+
 ### `euc_weather::clock::WorldClock`
 
 Kind: resource. Id: `f93709b981d0d7b9`. Stability: experimental.
@@ -77,6 +87,8 @@ In-game time. `game_seconds` is the only stored clock; calendar values are deriv
 | `game_seconds` | `f64` | Game seconds since the epoch, midnight at the start of day 1 of year 0. Never negative. |
 | `time_scale` | `f64` | Game seconds per second of tick time. 0 freezes the clock; 1 runs it 1:1. |
 | `paused` | `bool` | A paused clock ignores [`Self::advance`]; `time_scale` is kept for the resume. |
+
+WIT: `euc-weather-clock-world-clock` in interface `types`.
 
 ## Functions
 
@@ -101,6 +113,8 @@ Host context: `world: &World`.
 
 Graphs: a pure `host.call` node. Inputs: `entity: Entity`, `attribute: Int`. Outputs: `result: Float`.
 
+WIT: `euc-gameplay-attributes-base` in interface `ecs-read`.
+
 ### `euc_gameplay::attributes::current`
 
 ```text
@@ -122,6 +136,8 @@ Host context: `world: &World`.
 
 Graphs: a pure `host.call` node. Inputs: `entity: Entity`, `attribute: Int`. Outputs: `result: Float`.
 
+WIT: `euc-gameplay-attributes-current` in interface `ecs-read`.
+
 ### `euc_gameplay::damage::health`
 
 ```text
@@ -142,6 +158,8 @@ Host context: `world: &World`.
 
 Graphs: a pure `host.call` node. Inputs: `target: Entity`. Outputs: `result: Float`.
 
+WIT: `euc-gameplay-damage-health` in interface `ecs-read`.
+
 ### `euc_gameplay::damage::is_alive`
 
 ```text
@@ -161,6 +179,8 @@ Returns `bool`.
 Host context: `world: &World`.
 
 Graphs: a pure `host.call` node. Inputs: `target: Entity`. Outputs: `result: Bool`.
+
+WIT: `euc-gameplay-damage-is-alive` in interface `ecs-read`.
 
 ### `euc_gameplay::damage::revive`
 
@@ -183,6 +203,8 @@ Host context: `world: &mut World`.
 
 Graphs: a `host.call` node. Inputs: `in: Exec`, `target: Entity`, `health: Float`. Outputs: `then: Exec`, `result: Bool`.
 
+WIT: `euc-gameplay-damage-revive` in interface `ecs-write`.
+
 ### `euc_weather::time::day_of_year`
 
 ```text
@@ -198,6 +220,8 @@ Returns `u16`, or an error.
 Host context: `world: &World`.
 
 Graphs: a pure `host.call` node. Inputs: none. Outputs: `result: Int`.
+
+WIT: `euc-weather-time-day-of-year` in interface `ecs-read`.
 
 ### `euc_weather::time::hour`
 
@@ -215,6 +239,8 @@ Host context: `world: &World`.
 
 Graphs: a pure `host.call` node. Inputs: none. Outputs: `result: Float`.
 
+WIT: `euc-weather-time-hour` in interface `ecs-read`.
+
 ### `euc_weather::time::seconds`
 
 ```text
@@ -231,6 +257,8 @@ Host context: `world: &World`.
 
 Graphs: a pure `host.call` node. Inputs: none. Outputs: `result: Float`.
 
+WIT: `euc-weather-time-seconds` in interface `ecs-read`.
+
 ### `euc_weather::time::year`
 
 ```text
@@ -246,6 +274,8 @@ Returns `u32`, or an error.
 Host context: `world: &World`.
 
 Graphs: a pure `host.call` node. Inputs: none. Outputs: `result: Int`.
+
+WIT: `euc-weather-time-year` in interface `ecs-read`.
 
 ### `euc_weather::wind::gust`
 
@@ -268,6 +298,8 @@ Host context: `world: &World`.
 
 Graphs: a pure `host.call` node. Inputs: `position: Vec3`, `altitude_m: Float`. Outputs: `result: Float`.
 
+WIT: `euc-weather-wind-gust` in interface `ecs-read`.
+
 ### `euc_weather::wind::speed`
 
 ```text
@@ -289,6 +321,8 @@ Host context: `world: &World`.
 
 Graphs: a pure `host.call` node. Inputs: `position: Vec3`, `altitude_m: Float`. Outputs: `result: Float`.
 
+WIT: `euc-weather-wind-speed` in interface `ecs-read`.
+
 ### `euc_weather::wind::velocity`
 
 ```text
@@ -309,3 +343,5 @@ Returns `euc_math::Vec3`, or an error.
 Host context: `world: &World`.
 
 Graphs: a pure `host.call` node. Inputs: `position: Vec3`, `altitude_m: Float`. Outputs: `result: Vec3`.
+
+WIT: `euc-weather-wind-velocity` in interface `ecs-read`.
