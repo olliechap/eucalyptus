@@ -212,8 +212,9 @@ fn older_schemas_are_migrated() {
 
 #[test]
 fn dir_storage_replaces_files_whole() {
-    let root = euc_verify_harness::scratch_dir("euc_gameplay_saves");
-    let storage = DirSaveStorage::new(&root);
+    let scratch = euc_verify_harness::scratch_dir("euc_gameplay_saves");
+    let root = scratch.path();
+    let storage = DirSaveStorage::new(root);
     let codec = SaveCodec::default();
     let first = codec.encode(&sample_game()).unwrap();
     storage.write("slot_a", &first).unwrap();
@@ -225,7 +226,7 @@ fn dir_storage_replaces_files_whole() {
         codec.decode(&storage.read("slot_a").unwrap()).unwrap(),
         game
     );
-    let names: Vec<_> = std::fs::read_dir(&root)
+    let names: Vec<_> = std::fs::read_dir(root)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();

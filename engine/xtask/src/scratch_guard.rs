@@ -243,7 +243,7 @@ pub fn check_file(path: &str, text: &str) -> Vec<Finding> {
             let mut by_key: BTreeMap<Vec<String>, BTreeSet<&str>> = BTreeMap::new();
             let mut unknown = None;
             for (test, keys) in &reached {
-                if keys.iter().any(|k| *k == Key::Unknown) {
+                if keys.contains(&Key::Unknown) {
                     unknown.get_or_insert(*test);
                     continue;
                 }
@@ -533,7 +533,7 @@ impl<'a> Source<'a> {
         let mut out = Vec::new();
         for at in find_all(self.text, &f.name) {
             let open = at + f.name.len();
-            if self.text[open..].chars().next() != Some('(') {
+            if !self.text[open..].starts_with('(') {
                 continue;
             }
             let head = &self.text[..at];

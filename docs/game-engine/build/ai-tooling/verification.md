@@ -32,6 +32,8 @@
   unread target is a printed note and the hard limit stays enforced.
 - VER-05 (done): `euc_verify_bots::net_soak`, the deterministic 16-client soak, as a short test
   and as the nightly `gate.net_soak` (`xtask soak net`).
+- VER-35 (review): `euc_verify_harness::scratch_dir`, a folder per test, and `xtask check-deps`'
+  scratch path check against tests that share one.
 - **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), fuzz and mutation workers, hidden variants,
   a command to lift a quarantine. Settings: 40 keys, 22 live.
 
@@ -1618,6 +1620,121 @@ Chromium client on `euc_gameplay_net`'s harness scene, checks they see the same 
 browser client's round-trip and loss against the native ones.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak).
+
+### VER-35 Tests never share a scratch folder
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | review |
+
+**Goal.** No two tests share a folder on disk, so a test never fails because another test,
+or another run of its binary, deleted or wrote its files. TERR-32's pre-merge run failed once on
+`euc_world_render/tests/baked_lighting.rs::cook_to_runtime_round_trip` and passed alone three
+times of three: its cook made its cache under `temp_dir()/euc-baked-stream-cache1-<pid>`, the
+same folder for every test in the binary that cooks on one worker, and each cook deleted it
+when done, so one test's clean-up removed another's cache mid-bake. Every test gets its folder
+from one helper that never returns a folder twice, and `xtask check-deps` refuses the shapes
+that share one, so the class does not come back. Flaky tests cost every agent's CI run hours
+and erode trust in the gate.
+
+**Read first.** Module spec: design decision VER-D1 (`euc_verify_harness` is a dev-dependency
+any crate at any layer may take), "Testing and acceptance criteria", "Known traps for agents";
+module rule 4 below (`#![forbid(unsafe_code)]`). `euc_verify_harness/src/lib.rs` and
+`bench.rs` (the shape of a harness helper), `xtask/src/bench_guard.rs` (VER-26: a source check
+run by `check-deps`, with its workspace test), `check_deps` in `xtask/src/main.rs`. The failing
+file `euc_world_render/tests/baked_lighting.rs` (`scratch`, `cook`). Build README rule 11.
+
+**Change.**
+- `euc_verify_harness`: new `src/scratch.rs` (exported from `lib.rs`), `tests/scratch.rs`.
+- `xtask`: new `src/scratch_guard.rs`, one more check in `check_deps` in `src/main.rs`.
+- The tests the check finds in crates this WP may edit: `euc_world_render/tests/baked_lighting.rs`,
+  `euc_gameplay/tests/framework.rs`, `euc_script/tests/plugin_allocator.rs`,
+  `euc_script_bindgen/tests/bindgen.rs`, each crate taking `euc_verify_harness` as a
+  dev-dependency without default features.
+- Not changed: networking, online, packaging, kernel, ECS, physics, MCP and web crates, which
+  another agent holds. Their sites are named in the check's allow-list as owner-to-fix and
+  listed under Still open.
+
+**API.**
+
+```rust
+// euc_verify_harness::scratch, re-exported at the crate root.
+pub const KEEP_SCRATCH_ENV: &str = "EUC_VERIFY_KEEP_SCRATCH";
+pub const SCRATCH_PARENT: &str = "euc-scratch";
+pub struct ScratchDir { /* path, keep */ }
+pub fn scratch_dir(name: &str) -> ScratchDir;                   // under temp_dir()/euc-scratch
+pub fn scratch_dir_in(parent: &Path, name: &str) -> ScratchDir; // e.g. CARGO_TARGET_TMPDIR
+impl ScratchDir {
+    pub fn path(&self) -> &Path;
+    pub fn keep(self) -> PathBuf;                               // leave it on disk
+}
+impl Deref<Target = Path> for ScratchDir {}
+impl AsRef<Path> for ScratchDir {}
+impl Drop for ScratchDir {}                                     // removes it, best effort
+
+// xtask/src/scratch_guard.rs
+pub const ALLOWED: &[(&str, &str, &str, &str)];                 // (path, rule, fn, why)
+pub fn check_scratch_paths(engine: &Path) -> Result<usize, String>;
+pub fn check_file(path: &str, text: &str) -> Vec<Finding>;
+```
+
+**Steps.**
+1. The helper. `scratch_dir(name)` makes `<parent>/<name>-<pid>-<n>`, `n` a process-wide
+   counter, with one `create_dir`, which fails when the folder exists; on `AlreadyExists` (left
+   by an earlier process with the same id) it takes the next `n`. So no two calls, in one
+   process or two, get one folder. The name is cut to 48 characters of `[A-Za-z0-9_.-]`, so
+   `mod::test` or `../x` stays one folder under the parent. Drop removes the folder and all in
+   it; `EUC_VERIFY_KEEP_SCRATCH=1` keeps them for a look after a run. It needs nothing beyond
+   `std`, so crates below the ECS take it with `default-features = false`.
+2. Fix `baked_lighting.rs`: `cook` makes its cache with `scratch_dir`, keeps it until its bake
+   and payloads are done, and drops it (the runner first). The per-process `scratch` helper goes.
+3. The check, `xtask/src/scratch_guard.rs`, run by `check-deps` (the ci "layer check" step) over
+   every `.rs` under `engine/crates` and `engine/xtask`. A root is `temp_dir()` or
+   `env!("CARGO_TARGET_TMPDIR")`. Three rules:
+   - **fixed**: a statement that joins a root with a string literal and has no process id or
+     per-call number in it.
+   - **tmp**: a `"/tmp/…"` or `"/var/tmp/…"` literal outside a comment.
+   - **shared**: in test code (a file under `tests/` or `benches/`, `tests.rs`, `*_tests.rs`, or
+     after the file's first `#[cfg(test)]`), a function that is not a test, builds a folder
+     under a root, and has no per-call token (`fetch_add`, `scratch_dir`, a thread id, clock
+     nanoseconds, or `get_or_init` for a folder made once per process on purpose). The check
+     follows its callers, through helpers up to six deep, to the tests that reach it, with what
+     each passes for the parameters the function uses from the root's line on: literals, a
+     helper's own parameters and `format!` of them are followed. It fails when two different
+     tests reach it with the same name, or when a test reaches it with a name made in a helper
+     from something it cannot follow. Associated functions (`Project::new("x")`) are followed
+     through `Type::name(` and `Self::name(`.
+4. The allow-list (`ALLOWED`) names each passed site by path, rule and enclosing function, with
+   why; an entry that matches nothing fails the check, so it shrinks as owners fix theirs.
+5. Sweep: fix what the check finds in crates this WP may edit; allow-list the rest as owner to
+   fix, and list them under Still open.
+
+**Tests.** `euc_verify_harness/tests/scratch.rs`:
+`calls_on_many_threads_never_share_a_folder` (32 threads × 16 calls with one name, all distinct,
+each fresh), `a_scratch_folder_and_its_files_go_when_it_drops`, `a_kept_folder_stays`,
+`a_folder_left_by_an_earlier_process_is_never_reused` (199 folders pre-made at the next numbers,
+each with a file, none reused or touched), `a_name_with_separators_stays_one_folder_under_the_parent`;
+the unit test `names_become_folder_names`. `xtask` `scratch_guard::tests`:
+`a_fixed_name_under_the_temporary_folder_is_found`, `a_per_process_folder_two_tests_reach_is_found`
+(TERR-32's shape: a helper reached through `cook(1)` by two tests), `distinct_names_and_per_call_folders_pass`
+(distinct literals, a name passed through `format!`, a counter, `get_or_init`, a loop variable),
+`a_fixed_helper_two_tests_call_and_a_name_it_cannot_follow_are_found` (in a `#[cfg(test)]`
+module, with an `#[euc_test]`), and `the_workspace_has_no_shared_scratch_folder`.
+
+**Settings.** None. `EUC_VERIFY_KEEP_SCRATCH` is a test-run switch beside the harness's
+`EUC_VERIFY_TEST_LOG`, not a module setting.
+
+**Done when.** From `engine/`: `cargo test -p euc_verify_harness`, `cargo test -p xtask scratch_guard`,
+`cargo run -p xtask -- check-deps` (prints `scratch path check ok`); the fixed test files pass
+alone and in a loop of parallel runs (each binary run many times, several processes at once,
+`--test-threads=16`), with the numbers recorded here; `cargo run -p xtask -- ci`.
+
+**Review.** A reviewer checks that the old `baked_lighting.rs` is refused by the check (its
+shape is the `a_per_process_folder_two_tests_reach_is_found` text), that every `ALLOWED` entry is
+either a string never opened or a site in another owner's crate listed under Still open, and
+that the check stays fast (it reads the workspace in about 0.3 s in a debug build).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (VER-D1, testing).
 
 ## Module rules for implementers
 
