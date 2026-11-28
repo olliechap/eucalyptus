@@ -4615,6 +4615,7 @@ mod tests {
         let mut held = 0;
         let mut sent_in_hold = 0;
         let mut timed_out = None;
+        let mut expired = 0;
         for i in 0..1_200 {
             now = now.add_millis(10);
             if client.connected_count() == 0 {
@@ -4634,9 +4635,13 @@ mod tests {
                 assert_eq!((s.packets_lost, resends_of(s)), (0, 0), "held at {i}");
                 held = s.handshake_loss_holds;
             }
+            if let Some(conn) = client.connection(cid) {
+                expired = conn.stats().handshake_holds_expired;
+            }
         }
         assert!(held > 0, "the hold ran");
         assert!(sent_in_hold > 0, "the client kept sending while it held");
+        assert_eq!(expired, 1, "the hold ended on its cap, counted once");
         let ms = timed_out.expect("the timeout ran") / 1_000;
         assert!(
             (9_000..=11_000).contains(&ms),
