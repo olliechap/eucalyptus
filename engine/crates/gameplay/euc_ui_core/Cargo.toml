@@ -12,6 +12,9 @@ ships = true
 
 [dependencies]
 euc_input = { workspace = true }
+# Distance fields are made on the kernel's job pool (UI-18).
+euc_kernel = { workspace = true }
+euc_memory = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 serde = { workspace = true }

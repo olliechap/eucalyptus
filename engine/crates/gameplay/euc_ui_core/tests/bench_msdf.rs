@@ -69,6 +69,12 @@ fn fnv(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
+/// The hash of the engine font's printable ASCII fields. The generator's bytes are the same on
+/// every platform (only `+ - * /` and `sqrt` in `f64`), so this holds everywhere; a change to
+/// the generator that moves a byte changes it, on purpose or not. UI-18's speed-ups left it as
+/// UI-10 made it.
+const LATIN_FIELDS: u64 = 0xbe02_27df_9ce3_c9af;
+
 #[test]
 fn latin_field_bytes_are_pinned() {
     let mut sys = TextSystem::new();
@@ -88,5 +94,8 @@ fn latin_field_bytes_are_pinned() {
         );
         fnv(&mut hash, &page.region_pixels([e.x, e.y, e.w, e.h]));
     }
-    eprintln!("{made} fields, hash {hash:#018x}");
+    // `K` and `N` have no field: the generator finds them suspect (`Field::suspect`) and they
+    // draw from coverage bitmaps, as they have since UI-10.
+    assert_eq!(made, 92);
+    assert_eq!(hash, LATIN_FIELDS, "the field bytes moved: {hash:#018x}");
 }

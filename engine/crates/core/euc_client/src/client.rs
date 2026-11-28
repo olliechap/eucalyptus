@@ -887,8 +887,12 @@ impl Client {
     }
 
     /// One frame of the game's UI: the overlay's panel, the update with this frame's menu
-    /// input, and the submit to the UI feature.
+    /// input, and the submit to the UI feature. A tree with no job pool for its distance
+    /// fields gets the client's (UI-18), so large text never makes fields while painting.
     pub fn update_ui(&mut self, ui: &mut UiTree, cx: &mut ReactiveCx, dt: f32) -> UiFrameOutput {
+        if !ui.text().has_field_jobs() {
+            ui.set_field_jobs(Some(Arc::clone(&self.jobs)));
+        }
         self.overlay.apply(ui);
         let input = self.input.ui_frame(dt);
         let out = ui.update(cx, &input);

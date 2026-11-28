@@ -39,8 +39,9 @@ pub use style::{
     Transition, TransitionProperty, DEFAULT_THEME,
 };
 pub use text::{
-    AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,
-    TextSystem, ATLAS_PAGE, FIELD_EM_PX, FIELD_MIN_PX, FIELD_RANGE,
+    AtlasGlyph, AtlasPage, BitmapFontDesc, FieldState, FieldStats, FontId, GlyphAtlas, PlacedGlyph,
+    TextLayout, TextLine, TextSystem, ATLAS_PAGE, FIELD_EM_PX, FIELD_JOB, FIELD_MIN_PX,
+    FIELD_RANGE,
 };
 pub use tree::{
     nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,
