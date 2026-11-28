@@ -372,20 +372,56 @@ mod tests {
         assert_eq!(sink.stats().sampled_out, 12);
     }
 
+    /// What `bench_emit` times, checked in every `cargo test` without a clock (VER-29): 4,000
+    /// built `perf.*` events into a ring with room for them are each kept, in order, and none
+    /// is refused, sampled out or dropped.
     #[test]
+    fn emit_keeps_every_event_in_a_ring_with_room() {
+        let r = Arc::new(EventRegistry::engine().unwrap());
+        let sink = BatchingSink::new(r.clone(), Consent::Full);
+        for i in 0..4000 {
+            assert!(sink.emit(perf(&r, i as f64)), "event {i}");
+        }
+        assert_eq!(
+            sink.stats(),
+            SinkStats {
+                kept: 4000,
+                refused: 0,
+                sampled_out: 0,
+                dropped: 0,
+            }
+        );
+        let times: Vec<f64> = sink.drain(usize::MAX).iter().map(|e| e.time_s).collect();
+        assert_eq!(times, (0..4000).map(f64::from).collect::<Vec<_>>());
+    }
+
+    /// The module spec's Performance budgets row "`emit` on the sim or frame thread" (≤ 200 ns,
+    /// hard limit 1 µs): `BatchingSink::emit` of a built `perf.*` event into a ring with room,
+    /// recorded per emit (VER-29). Run it optimised:
+    /// `cargo test --release -p euc_telemetry --lib -- --ignored bench_emit`.
+    #[test]
+    #[ignore = "a benchmark: run it with --release -- --ignored"]
     #[allow(clippy::disallowed_methods)] // Times the sink on the wall clock; not sim code.
     fn bench_emit() {
         // Alone in this process for the whole bench (VER-26).
         let _alone = euc_verify_harness::bench::exclusive();
+        const EMITS: usize = 4000;
         let r = Arc::new(EventRegistry::engine().unwrap());
         let sink = BatchingSink::new(r.clone(), Consent::Full);
-        let events: Vec<_> = (0..4000).map(|i| perf(&r, i as f64)).collect();
-        let start = web_time::Instant::now();
-        for e in events {
-            sink.emit(e);
-        }
-        let per = start.elapsed().as_secs_f64() / 4000.0;
-        // The budget is 1 µs in release; an unoptimised test build gets a wide margin.
-        assert!(per < 50e-6, "{per} s per emit");
+        let pass = || {
+            // Built and the ring emptied outside the timed part: the row times `emit` alone.
+            let events: Vec<_> = (0..EMITS).map(|i| perf(&r, i as f64)).collect();
+            sink.drain(usize::MAX);
+            let start = web_time::Instant::now();
+            for e in events {
+                std::hint::black_box(sink.emit(e));
+            }
+            start.elapsed().as_secs_f64() * 1.0e9 / EMITS as f64
+        };
+        pass();
+        let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
+            .map(|_| pass())
+            .collect();
+        euc_verify_harness::bench::record("euc_telemetry::bench_emit", "ns", &samples);
     }
 }
