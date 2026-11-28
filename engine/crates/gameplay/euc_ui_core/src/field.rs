@@ -1012,8 +1012,11 @@ const SIDE_SAMPLES_PER_TEXEL: f64 = 2.0;
 
 /// The fill on either side of the point of `seg` at `t`: `(left, right)` of its direction.
 fn sides(fill: &FillEdges, seg: &Seg, t: f64) -> (bool, bool) {
-    let p = seg.point(t);
-    let d = normalize(seg.direction(t));
+    sides_along(fill, seg.point(t), normalize(seg.direction(t)))
+}
+
+/// The fill on either side of `p`, a point of an edge whose unit direction there is `d`.
+fn sides_along(fill: &FillEdges, p: P, d: P) -> (bool, bool) {
     let n = (-d.1 * SIDE_STEP, d.0 * SIDE_STEP);
     fill.filled_pair(add(p, n), sub(p, n))
 }
@@ -1034,21 +1037,34 @@ fn reversed(seg: Seg) -> Seg {
 type Outline = (Option<Vec<Vec<Seg>>>, bool);
 
 fn outline_of_fill(contours: &[Vec<Seg>], fill: &FillEdges) -> Result<Outline, ()> {
-    // Each sample: 0 off the outline, 1 with the fill on its left, 2 on its right.
-    let state = |seg: &Seg, t: f64| match sides(fill, seg, t) {
-        (true, false) => 1u8,
-        (false, true) => 2,
-        _ => 0,
-    };
     let mut pieces: Vec<Seg> = Vec::new();
     let mut seen = [false; 3];
     let mut split = false;
+    let mut marks: Vec<u8> = Vec::new();
     for seg in contours.iter().flatten() {
+        // A line's direction is the same everywhere along it: normalised once.
+        let unit = match *seg {
+            Seg::Line(a, b) => normalize(sub(b, a)),
+            Seg::Quad(..) => (0.0, 0.0),
+        };
+        // Each sample: 0 off the outline, 1 with the fill on its left, 2 on its right.
+        let state = |seg: &Seg, t: f64| {
+            let d = match seg {
+                Seg::Line(..) => unit,
+                Seg::Quad(..) => normalize(seg.direction(t)),
+            };
+            match sides_along(fill, seg.point(t), d) {
+                (true, false) => 1u8,
+                (false, true) => 2,
+                _ => 0,
+            }
+        };
         let b = seg.bounds();
         let size = (b[2] - b[0]).max(b[3] - b[1]);
         let n = ((size * SIDE_SAMPLES_PER_TEXEL).ceil() as usize).clamp(4, 256);
         let at = |k: usize| (k as f64 + 0.5) / n as f64;
-        let marks: Vec<u8> = (0..n).map(|k| state(seg, at(k))).collect();
+        marks.clear();
+        marks.extend((0..n).map(|k| state(seg, at(k))));
         for m in &marks {
             seen[usize::from(*m)] = true;
         }
@@ -1343,7 +1359,12 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
                     // Nearest the cell's centre first, so the rest are mostly culled.
                     let cx = fmax(fmax(b[0] - centre.0, centre.0 - b[2]), 0.0);
                     let cy = fmax(fmax(b[1] - centre.1, centre.1 - b[3]), 0.0);
-                    near_cell.push(((cx * cx + cy * cy).sqrt(), k as u32));
+                    // The chord's box is often nearer the edge, so the bound is the larger.
+                    let far2 = fmax(
+                        cx * cx + cy * cy,
+                        edge.chord.distance2(centre) - CHORD_SLACK,
+                    );
+                    near_cell.push((fmax(far2, 0.0).sqrt(), k as u32));
                 }
             }
             near_cell.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
