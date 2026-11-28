@@ -1,6 +1,6 @@
 //! Road and spline nodes that may run anywhere (PROC-09): designer-placed anchor points, and
 //! splines drawn into a mask. Highway routing is a global, cook-only node in
-//! `euc_procgen_nodes_offline` (`road.highway@2`).
+//! `euc_procgen_nodes_offline` (`road.highway@3`).
 
 use std::sync::Arc;
 

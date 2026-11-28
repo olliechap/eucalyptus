@@ -1,6 +1,6 @@
 //! Every way a graph, a node or a run can fail.
 
-use crate::{EdgeId, NodeStableId, NodeTypeName, PinRef, PinType};
+use crate::{EdgeId, NodeStableId, NodeTypeName, OutputElementId, PinRef, PinType};
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -19,6 +19,16 @@ pub enum ProcError {
     Budget(u32),
     #[error("node {node} failed: {reason}")]
     NodeFailed { node: NodeTypeName, reason: String },
+    /// An anchor no road can end at (PROC-26): `anchor` is its id, `x` and `z` where it is in
+    /// world metres.
+    #[error("node {node}: the anchor {} at ({x}, {z}) {problem}", anchor.0)]
+    Anchor {
+        node: NodeTypeName,
+        anchor: OutputElementId,
+        x: f64,
+        z: f64,
+        problem: AnchorProblem,
+    },
     /// The graph file is not RON this crate can read, or is from a newer engine.
     #[error("graph file: {0}")]
     Format(String),
@@ -73,4 +83,19 @@ pub enum ProcError {
     EmptyRegion,
     #[error("the run was cancelled")]
     Cancelled,
+}
+
+/// Why a road cannot end at an anchor ([`ProcError::Anchor`]).
+#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AnchorProblem {
+    /// The anchor stands where the avoid mask is 1.
+    #[error("stands where the avoid mask is 1")]
+    OnBlockedGround,
+    /// No routing cell within two steps of the anchor is reached from it by a straight stretch
+    /// that stays off blocked ground.
+    #[error(
+        "has no routing cell within two steps that a straight stretch off blocked ground reaches"
+    )]
+    Walled,
 }
