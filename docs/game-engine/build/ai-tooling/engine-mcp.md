@@ -315,7 +315,7 @@ argument, `Registry::export_catalogue` and `eucalyptus-mcp catalogue`; `tests/co
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | MCP-06, KERN-10, REPL-03, MCP-09, MCP-22, NETC-19, ACHT-10 | review |
+| P3b | L | MCP-06, KERN-10, REPL-03, MCP-09, MCP-22, NETC-19, ACHT-10 | done |
 
 **Scope.** A session that runs a server and N headless clients over loopback with a link conditioner,
 for net scenarios and the 16-client soak (VER-05).
@@ -387,12 +387,18 @@ for net scenarios and the 16-client soak (VER-05).
     cap error names it (`net_simulate_alone_opens_and_closes_its_sessions`).
   - N1: an `ecs_*` call on a networked session says it is one and names `netsim_observe`.
   - N3: `docs/agents.md` says an in-process run holds the session lock for up to 30 s a call.
-  - N2 is open: `netsim_reconnect` steps up to 1,200 ticks without the wall check. Cutting it
-    short would leave a client half connected with no log entry for the ticks that ran, so it
-    needs a resumable form first.
-  - N5 is open: a game plugin's networked scene, filed when a game's net plugin exists.
+  - N2 is filed as MCP-36 (Decision Maker, 2026-11-28, reviews/done-sweep/batch29-ruling.md row 17): `netsim_reconnect` steps up to 1,200 ticks
+    without the wall check. Cutting it short would leave a client half connected with no log
+    entry for the ticks that ran, so it needs a resumable form first.
+  - N5 is in Still open below.
 - **Not built.** Real processes over UDP (MCP-23); snapshots (MCP-24).
-- Provisional on: MCP-09, MCP-22, NETC-19, ACHT-10 (review).
+- Provisional on: MCP-09, MCP-22, NETC-19, ACHT-10 (all done).
+
+Still open:
+- A game plugin's networked scene (the review's N5): filed when a game's net plugin exists.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 17 and Q4 (no Done when line); filing: MCP-36, `netsim_reconnect` under the wall budget (the review's N2); record `reviews/done-sweep/MCP-10.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
+
 
 ### MCP-11 `ProcessGpu` sessions
 
@@ -1568,6 +1574,22 @@ agent-surface owner, who is changing these crates.
 **Spec.** Engine-mcp spec: "Resource URIs", the catalogue export (MCP-09) and discovery at
 catalogue scale; reflection spec: item 11, item 16, the Agent surface table and REFL-18's Built
 paragraph; scripting spec's agent surface row `script.api`.
+
+### MCP-36 `netsim_reconnect` under the wall budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | MCP-10 | todo |
+
+**Goal.** Filed by the MCP-10 done ruling (`reviews/done-sweep/batch29-ruling.md` row 17; `reviews/mcp10-pr418-review.md` N2).
+`netsim_reconnect` steps up to 1,200 ticks without the session's wall check. Cutting it short
+would leave a client half connected with no log entry for the ticks that ran, so give it a
+resumable form first, then check the wall budget between steps.
+
+**Tests.** A reconnect over the wall budget stops, logs the ticks it ran, and a second call
+resumes it to connected; one within the budget behaves as now.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10.
 
 ## Module rules for implementers
 

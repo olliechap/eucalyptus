@@ -19,7 +19,7 @@
   (ACHT-06, done).
 - `euc_anticheat_integrity` (client): `IntegrityProvider`, `DevNull` and `SignedBuild` (ACHT-06,
   review).
-- Integrity on the wire and the server loop (ACHT-10, review): the `anticheat` channel and its
+- Integrity on the wire and the server loop (ACHT-10, done): the `anticheat` channel and its
   four messages, `AntiCheatServerPlugin` (the validators, the monitor, the notice and the kick)
   and the client's `IntegrityClientPlugin`.
 - **Missing:** detection, the agent surface, the case log on disk, the accepted manifests from
@@ -458,7 +458,7 @@ not decided.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-06, REPL-03, ACHT-11, NETC-20 | review |
+| P3b | M | ACHT-06, REPL-03, ACHT-11, NETC-20 | done |
 
 **Scope.** Send the attestation and heartbeats as anti-cheat messages on a reliable channel
 after replication's `Hello` passes. The server calls `connect` there, runs the monitor in its
@@ -477,7 +477,7 @@ that fail to open (`reviews/tran17-pr384-review.md`, N1).
 **Spec.** How it works, Integrity; task slicing step 6.
 
 **Built.** Planned and ruled in `reviews/acht10-plan.md` and `reviews/acht10-plan-review.md`
-(M1 to M10). Provisional on: ACHT-06, ACHT-11, NETC-20, REPL-03 (all `review`).
+(M1 to M10). Provisional on: ACHT-06, ACHT-11, NETC-20, REPL-03 (all `done`).
 
 - **Channel and messages** (`euc_anticheat::integrity::channel`). Both ends add
   `anticheat_channels` to their layout: the channel `anticheat` (Reliable ordered, priority 0)
@@ -611,10 +611,14 @@ that fail to open (`reviews/tran17-pr384-review.md`, N1).
 PIE is not." is covered by `wire.rs`: `a_tampered_executable_is_told_why_then_disconnected`,
 `a_tampered_module_and_an_unknown_manifest_get_the_same_coarse_notice`,
 `a_competitive_mode_turns_integrity_on_through_the_settings_rule` and
-`pie_accepts_a_dev_build_and_never_kicks_it_for_a_paused_heartbeat`. The box is
-a person's to tick.
+`pie_accepts_a_dev_build_and_never_kicks_it_for_a_paused_heartbeat`. Person check (delegated,
+Decision Maker, 2026-11-28): met, reviews/done-sweep/batch29-ruling.md P2; the box is ticked.
 
 **TRAN-20 (result).** The one malformed packet every honest connection counted on `cross_continent` (code 9, `Info`, about tick 488) was an upstream duplicate failing the replay window, which counted it as malformed. Since TRAN-20 a duplicate counts in `replays_rejected` only, so an honest connection counts no malformed packet and code 9 is evidence of the peer.
+
+Security sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `euc_anticheat*` as changed by #412 and #415, approved, reviews/done-sweep/retro-ACHT-10.md.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 15 and Q4 (no Done when line: scope, review approval, named tests, Definition of done), with the security retro-review `reviews/done-sweep/retro-ACHT-10.md`; Definition of done ticked (P2); `hash_time_of_a_large_package` run in `ci-logs/done-sweep/extra-b29.log`, no carry (P7); record `reviews/done-sweep/ACHT-10.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
 
 ### ACHT-11 Pawn pushes in the motion record
 
