@@ -1736,6 +1736,50 @@ that the check stays fast (it reads the workspace in about 0.3 s in a debug buil
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (VER-D1, testing).
 
+**Built (review).**
+- **Provisional on:** the check being text, not a parser (like VER-26's bench guard). It follows
+  literals, a helper's own parameters and `format!` of them; anything else a helper builds a name
+  from is refused as unknown, which errs toward a false finding that goes in `ALLOWED` with why.
+- **The cause, confirmed.** TERR-32's failure is the shared cache: the old test binary, run 60
+  times with 4 processes at once and `--test-threads=16` on a 4-core container, failed 5 times
+  (`cook_to_runtime_round_trip` twice, `cells_load_and_unload_their_keys`,
+  `lookup_at_cell_borders`, `the_cook_is_the_same_bytes_on_any_worker_count`), each with
+  `Step(Ddc(Io { path: "/tmp/euc-baked-stream-cache1-<pid>/entries/…", reason: "No such file or
+  directory" }))` at the bake's `unwrap`; an earlier 60 runs, 3 at once beside a build, failed 4
+  times. Every one of the four tests that cook on one worker shared that folder.
+- **Loops after the fix** (same container, 4 processes at once, `--test-threads=16` each):
+  `baked_lighting` 100 of 100; `euc_gameplay` `framework` 200 of 200; `euc_script`
+  `plugin_allocator` 200 of 200; `euc_script_bindgen` `bindgen` 100 of 100;
+  `euc_verify_harness` `scratch` 200 of 200.
+- **Choices.** One helper in the harness rather than `tempfile`: no new crate, it needs only
+  `std`, so any crate at any layer takes it without default features (VER-D1). The folder name
+  carries the test's name so a kept folder (`EUC_VERIFY_KEEP_SCRATCH=1`) is easy to find, and
+  uniqueness comes from `create_dir` refusing an existing folder, not from the name. The check
+  runs in `check-deps` beside the bench guard, so it is in every ci run and costs about 0.3 s.
+  A per-process folder one test uses, or that tests reach with distinct names, is left alone:
+  it is not shared, and rewriting some 200 such helpers across other owners' crates would be
+  churn without a race. An allow-list entry that matches nothing fails the check, so it only
+  shrinks.
+- **Swept.** The check over the workspace found, in crates this WP may edit, the four tests
+  fixed above (`baked_lighting.rs` with the race; `framework.rs` and `bindgen.rs`, fixed folders
+  under `CARGO_TARGET_TMPDIR` that two runs of the binary at once share; `plugin_allocator.rs`, a
+  fixed path the test expects to be missing). `euc_platform`'s crash test's shared library
+  folder is made once per process (`get_or_init`) and passes as such.
+- **Still open** (other owners' crates, on the check's allow-list as "owner to fix"):
+  - MCP: `euc_engine_mcp/tests/kernel.rs`:204 and `tests/physics.rs`:134 open the engine
+    registry on one fixed temp folder (`euc_engine_mcp_kernel_namespaces`,
+    `euc_engine_mcp_physics_namespaces`), shared by every run at once. `tests/process.rs`:55 is
+    a deliberate fixed parent of per-process folders that it sweeps, allowed as such.
+  - Online: `euc_online/tests/agones.rs`:162 `no_token()`, a per-process path six tests expect to
+    be missing (never written; low risk).
+  - Packaging: `euc_package/src/settings.rs`:126, a fixed path the test expects to be missing.
+  - Networking, not a scratch folder and not edited: `euc_online_svc/tests/beacon_bin.rs`
+    sometimes gets "0 pongs" under load; a timing flake for its owner.
+- **Person check:** the allow-list entries and their reasons in `xtask/src/scratch_guard.rs`;
+  that a text check in `check-deps` is the right home (it is not a layer rule, but it rides the
+  ci "layer check" step as VER-26's does). The `eucalyptus` MCP server did not connect, so the
+  board was not updated.
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,
