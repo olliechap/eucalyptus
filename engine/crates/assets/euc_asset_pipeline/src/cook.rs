@@ -772,19 +772,14 @@ impl Cooker {
 
     /// A runner for cook and bake steps outside the built-in ones (procedural generation
     /// nodes, HLOD, lightmaps, impostors, cluster builds): it shares this cooker's cache, local
-    /// and shared, its workers and `cook.verify_sample_pct`, and keys per-host steps on this
-    /// host's triple and maths fingerprint.
+    /// and shared, its workers and `cook.verify_sample_pct`, and keys per-host steps on
+    /// `euc_ddc::host_tag`: this host's full triple (architecture, OS and C runtime) and the
+    /// maths fingerprint every build has, with or without `opus` (APIPE-30).
     pub fn step_runner(&self) -> StepRunner {
-        let host = format!(
-            "{}-{} {}",
-            std::env::consts::ARCH,
-            std::env::consts::OS,
-            host_math_hex()
-        );
         StepRunner::new(Arc::clone(&self.ddc))
             .with_verify_pct(self.settings.verify_sample_pct)
             .with_workers(self.settings.workers())
-            .with_host_tag(host.as_bytes())
+            .with_host_tag(euc_ddc::host_tag())
     }
 
     /// The cook's memory gate (`cook.max_memory_gb`), for steps run outside the built-in ones

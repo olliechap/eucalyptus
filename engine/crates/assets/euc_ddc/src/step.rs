@@ -260,13 +260,14 @@ pub struct StepRunner {
 }
 
 impl StepRunner {
-    /// A runner over `ddc` with no double-cook sample and one worker.
+    /// A runner over `ddc` with no double-cook sample and one worker, keying per-host steps on
+    /// this host's [`crate::host_tag`].
     pub fn new(ddc: Arc<DerivedDataCache>) -> Self {
         Self {
             ddc,
             verify_pct: 0,
             workers: 1,
-            host_tag: Vec::new(),
+            host_tag: crate::host_tag().to_vec(),
             stats: Mutex::new(StepStats::default()),
         }
     }
@@ -284,8 +285,9 @@ impl StepRunner {
         self
     }
 
-    /// What tells this kind of host from another, for [`Determinism::PerHost`] steps: the
-    /// target triple and a fingerprint of the host's maths.
+    /// What tells this kind of host from another, for [`Determinism::PerHost`] steps. The
+    /// default is [`crate::host_tag`], the full target triple and a fingerprint of the host's
+    /// maths; a test that stands in for another host passes its own.
     pub fn with_host_tag(mut self, tag: &[u8]) -> Self {
         self.host_tag = tag.to_vec();
         self
@@ -738,6 +740,49 @@ mod tests {
             a.key(&Squares::new(), &inputs),
             b.key(&Squares::new(), &inputs)
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_per_host_key_follows_the_triple_and_the_maths_fingerprint() {
+        struct PerHost;
+        impl CookStep for PerHost {
+            fn name(&self) -> &'static str {
+                "test.per_host"
+            }
+            fn version(&self) -> u32 {
+                1
+            }
+            fn determinism(&self) -> Determinism {
+                Determinism::PerHost
+            }
+            fn run(&self, _: &mut CookCtx<'_>) -> Result<Vec<u8>, String> {
+                Ok(vec![1])
+            }
+        }
+        let (base, dir) = runner("host-default");
+        let ddc = Arc::clone(base.ddc());
+        let inputs = StepInputs::new().with("mesh", b"abc");
+        // A runner keys per-host steps on this host's tag unless told otherwise, and the same
+        // host gives the same key every time.
+        let here = StepRunner::new(Arc::clone(&ddc));
+        let explicit = StepRunner::new(Arc::clone(&ddc)).with_host_tag(crate::host_tag());
+        assert_eq!(here.key(&PerHost, &inputs), base.key(&PerHost, &inputs));
+        assert_eq!(here.key(&PerHost, &inputs), explicit.key(&PerHost, &inputs));
+        // Another C runtime, or other maths on the same triple, is another key.
+        let triple = crate::host_triple();
+        let math = crate::host_math_hex();
+        let tagged = |tag: String| StepRunner::new(Arc::clone(&ddc)).with_host_tag(tag.as_bytes());
+        let other_runtime = triple.rsplit_once('-').unwrap().0.to_string() + "-otherlibc";
+        let keys = [
+            tagged(format!("{triple}; math {math}")).key(&PerHost, &inputs),
+            tagged(format!("{other_runtime}; math {math}")).key(&PerHost, &inputs),
+            tagged(format!("{triple}; math {}", "0".repeat(64))).key(&PerHost, &inputs),
+        ];
+        assert_eq!(keys[0], here.key(&PerHost, &inputs));
+        assert_ne!(keys[0], keys[1]);
+        assert_ne!(keys[0], keys[2]);
+        assert_ne!(keys[1], keys[2]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
