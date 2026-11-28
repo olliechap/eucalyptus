@@ -916,13 +916,59 @@ command and step list. Print `ci ok (pipeline <id>)` when the pipeline is not th
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | todo |
+| P4 | XS | — | review |
 
 **Goal.** Filed by the PKG-13 addendum of the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`). `sides.rs` refuses a `shared` or `server` crate that depends on a `client` crate, but nothing refuses a `client` crate that depends on a `server` crate, so `server` does not yet mean "never in a client". `euc_anticheat_server` is the first `server` crate. Refuse a normal dependency from a `client` crate on a `server` crate, naming both.
 
+**Read first.** Module spec: "Done (crate sides and the server check)". `engine/xtask/src/sides.rs` (`side_errors`, `normal_deps`) and its tests; `engine/xtask/src/manifest.rs` (the dependency reader). Sides live in each crate's `[package.metadata.euc]`, not in `layers.ron`. `euc_anticheat_server/Cargo.toml` (the first `server` crate) and the crates that name it: `euc_package` (client, a dev-dependency) and `euc_verify_scenes` (tool).
+
+**Change.** `engine/xtask/src/sides.rs` only. No manifest, `layers.ron` or crate outside xtask changes.
+
+**API.** None public: two private functions in `sides.rs`.
+
+```rust
+fn client_server_errors(name: &str, text: &str, manifests: &BTreeMap<String, String>,
+    sides: &BTreeMap<String, CrateSide>) -> Vec<String>;
+fn server_through_tools(start: &str, manifests: &BTreeMap<String, String>,
+    sides: &BTreeMap<String, CrateSide>) -> Option<Vec<String>>;
+```
+
+**Steps.**
+1. In `side_errors`, refuse a normal dependency (`[dependencies]` and `[target.*.dependencies]`, optional ones included) from a `client` crate on a `server` crate, naming both.
+2. Close the transitive paths over workspace edges: refuse a `shared` crate's normal dependency on a `server` crate (every client links a shared crate), and a `client` crate's path to a `server` crate through `tool` crates only, printing the path. A path through a `client` or `shared` crate is reported once, at that crate's own edge; a path through a `service` crate is already refused.
+3. Leave dev and build dependencies out: a client's tests may start a server (`euc_package`'s do).
+4. Tests: a fixture workspace on disk through `check_sides`, the edge rules in memory, and the real tree.
+
 **Tests.** A fixture `client` crate depending on a `server` crate fails `check-deps`; a dev-dependency does not; the real tree passes.
 
+**Settings.** None.
+
+**Done when.** `cargo test -p xtask sides`, `cargo run -p xtask -- check-deps` and `cargo run -p xtask -- ci` pass.
+
+**Review.** Every message names both crates (and the path); the real tree passes without changing any crate; no client crate's normal closure over workspace edges reaches a server crate.
+
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (crate sides).
+
+**Built (review).** `check-deps`' side check (`xtask/src/sides.rs`) refuses:
+- a `client` crate's normal dependency on a `server` crate: `euc_app is client but depends on euc_srv, which is server; a server crate is never in a client`;
+- a `shared` crate's normal dependency on a `server` crate (`... every client links a shared crate, and a server crate is never in a client`);
+- a `client` crate that reaches a `server` crate through `tool` crates only, with the path (`euc_app -> euc_cook -> euc_bake -> euc_srv`).
+
+Dev and build dependencies are not checked. Tests: `sides::tests::a_client_crate_depending_on_a_server_crate_fails_check_deps` (a fixture workspace on disk through `check_sides`, the entry `check-deps` runs; the same edge as a dev-dependency passes), `client_or_shared_to_server_edge_is_rejected` (also: a path through a shared crate is reported once, at its edge; server, tool and a client's dev edges pass), `a_client_reaching_a_server_through_tool_crates_is_rejected`, and `workspace_crates_all_have_sides` (the real tree passes: `euc_package` names `euc_anticheat_server` only as a dev-dependency, `euc_verify_scenes` is a tool crate).
+
+Provisional on: the PKG-13 addendum's meaning of `server` as "never in a client" (the ruling file is not in this repository; the WP text is the source).
+
+Choices made here:
+- **Transitive paths are closed, cheaply.** Before this, a `shared` crate could depend on a `server` crate (both are server-safe), so client → shared → server was open. Refusing shared → server at the edge closes it, since a shared crate is in every client by definition. The only other path that no direct edge catches is through `tool` crates (nothing refuses client → tool), so a client's tool-only path is walked and printed. With these, no path of workspace normal edges, optional ones included, leads from a client crate to a server crate: an external crate cannot depend on a workspace server crate, and each other hop is a refused edge of its own. None of these paths exist in the tree today.
+- **On manifests, not the resolved graph.** Like the rest of the side check, it reads every normal dependency including optional ones, so a feature that is off still counts. `check-server` keeps the resolved, feature-aware walk for external packages.
+- **Dev-dependencies pass**, as the WP says: they never reach a shipped binary, and `euc_package`'s integrity tests launch through `euc_anticheat_server`.
+
+Still open:
+- Whether a `client` crate may depend on a `tool` crate at all (nothing refuses it; a tool crate does not ship). Not in this WP.
+
+Person check:
+- Refusing shared → server goes one step beyond the WP's direct client → server edge; confirm it is wanted.
+- `layers.ron` is unchanged.
 
 ### BUILD-29 The plan reads split work packages
 
