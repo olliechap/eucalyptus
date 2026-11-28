@@ -426,18 +426,105 @@ Provisional on: AGENT-04 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | BUILD-17 | todo |
+| P4 | S | BUILD-17 | review |
 
-**Scope.** Once BUILD-17 commits `engine/Cargo.lock`, a task that adds a crate or a dependency
-edge (third-party or between workspace crates) changes the lock along with its manifest. Let a
-leaf's write set hold `engine/Cargo.lock` only when it also covers a `Cargo.toml`, in the plan
-validator (`NEVER_WRITTEN`) and in `Workspace::check_write_set`; keep the `dependency` gate on every
-lock change; and keep a lock-only change (`cargo update`) out of implementation tasks. Invariant 2
-and the Workspaces text change only after a person rules on the Open question BUILD-17 adds. It
+**Goal.** BUILD-17 commits `engine/Cargo.lock`, so a task that adds a crate or a dependency edge
+(third-party or between workspace crates) changes the lock along with its manifest. The plan
+validator and the write-set check let a leaf write a lock only together with a `Cargo.toml` of
+the same workspace, every lock change still raises the `dependency` gate, and a lock-only change
+(`cargo update`) stays out of implementation tasks: it is a dedicated task a person approves. It
 lands before AGENT-08 runs tasks through the write-set check.
+
+**Read first.** Module spec: Workspaces, Approval gates (the `dependency` row), Invariants to put in
+every prompt (item 2), and the Open question "the committed lock, BUILD-17" under Risks and open
+questions. Build-system BUILD-17 (its step 5). `euc_agents/src/plan.rs` (`validate_with`,
+`NEVER_WRITTEN`, `patterns_overlap`), `src/plan_review.rs` (`Display for PlanProblem`, the tasks a
+problem names), `src/workspace.rs` (`check_write_set`, `changes`), and `src/gates.rs`
+(`WORKSPACE_ROOTS`, `in_source_folder`, the `dependency` gate on `Cargo.toml` and `Cargo.lock`).
+
+**Change.** `euc_agents` only:
+- `src/plan.rs`: `Cargo.lock` and `engine/Cargo.lock` leave `NEVER_WRITTEN`. A new rule: for each
+  workspace root in `WORKSPACE_ROOTS`, a leaf whose write set may write `<root>Cargo.lock` must
+  also hold a pattern that may write a manifest of that workspace, else
+  `PlanProblem::LockWithoutManifest { task, lock }`. A pattern may write a manifest of root `R`
+  when it overlaps `R**/Cargo.toml`, is not wholly inside a deeper root (the engine lock is not
+  paired by `engine/fuzz/Cargo.toml`), and is not wholly inside a `src`, `tests`, `benches` or
+  `examples` folder (where the gates read no manifest).
+- `src/plan_review.rs`: the problem's text, and it names its task.
+- `src/workspace.rs`: `check_write_set` refuses a changed `Cargo.lock` (any path with that name)
+  that the diff does not pair with a changed manifest of the same workspace: a `Cargo.toml` under
+  the lock's folder, outside a source folder, and with no other `Cargo.lock` on disk in a folder
+  between the two. The refusal is one entry naming the path and the reason, so the person sees why.
+- `src/gates.rs`: `in_source_folder` becomes `pub(crate)`. The `dependency` gate is unchanged.
+- Specs: Implementation status and `progress.md`. Invariant 2 and the Workspaces text are not
+  rewritten: their proposed text stays in this WP (below) until a person rules on the Open
+  question; the module spec carries a pending note pointing here.
+
+**API.**
+
+```rust
+pub enum PlanProblem { /* … */ LockWithoutManifest { task: String, lock: String }, /* … */ }
+pub const NEVER_WRITTEN: &[&str] = &["verify/gates", "verify/baselines", "goldens"];
+/// `<root>Cargo.lock` for each root in `WORKSPACE_ROOTS`.
+pub fn lockfiles() -> Vec<String>;
+pub const UNPAIRED_LOCK: &str; // the reason in check_write_set's entry
+```
+
+`Workspace::check_write_set(&self, allowed: &[String]) -> Result<(), Vec<String>>` keeps its
+signature; an `Err` entry for an unpaired lock reads `<path>: a lock changes only with a
+Cargo.toml of its workspace; a lock-only change (cargo update) is a person's task`.
+
+**Steps.**
+1. Plan rule and problem; the old `NEVER_WRITTEN` lock entries go.
+2. The workspace pairing check.
+3. Tests; Implementation status, `progress.md`.
+
+**Tests.** In `tests/plan.rs`: `a_lock_with_its_manifest_passes` (`engine/Cargo.lock` with
+`engine/crates/x/Cargo.toml`, with `engine/Cargo.toml`, and with a whole crate folder `engine/crates/x`),
+`a_lock_alone_is_refused` (`engine/Cargo.lock` alone, with `engine/crates/x/src`, and with
+`engine/fuzz/Cargo.toml`; the problem's text names the lock and says a lock-only change is a
+person's task); `never_written` keeps the gate configs. In `tests/workspace.rs`:
+`a_lock_change_with_its_manifest_passes` and `a_lock_only_change_is_refused` (a lock changed alone,
+and a lock changed with only a nested workspace's manifest). In `tests/gates.rs`:
+`a_lock_change_always_raises_the_dependency_gate` (the lock alone, the lock with a manifest, the
+root lock).
+
+**Settings.** None.
+
+**Done when.** From `engine/`: `cargo test -p euc_agents` passes, `cargo run -p xtask -- check-plan`
+passes, and `cargo run -p xtask -- ci` passes.
+
+**Review.** A person rules on the Open question and, if they accept the lean, applies the proposed
+invariant 2 and Workspaces text below.
+
+**Proposed text (pending the BUILD-17 Open question; not applied).**
+- Invariant 2: "A run never modifies files outside its task's write set. Gate configs, goldens and
+  baselines are never in an implementation task's write set; a workspace's `Cargo.lock` is in one
+  only with a `Cargo.toml` of the same workspace, and a lock-only change is a dedicated task with a
+  person's approval."
+- Workspaces, write-set enforcement: "A lockfile (`Cargo.lock`) is in a write set only with a
+  manifest of its workspace, and the submitted diff must change both; every lock change raises the
+  `dependency` gate. A lock-only change (`cargo update`) is a dedicated task with a person's
+  approval, never an implementation task."
 
 **Spec.** Workspaces; Approval gates (dependency diff); Invariants to put in every prompt, item 2;
 build-system BUILD-17.
+
+**Built (review).**
+- **Plan validator.** `NEVER_WRITTEN` keeps `verify/gates`, `verify/baselines` and `goldens`; the two lock entries left it. For each root in `WORKSPACE_ROOTS` (`""`, `engine/`, `engine/fuzz/`), a leaf whose write set overlaps `<root>Cargo.lock` needs a pattern that may write a manifest of that workspace, else `PlanProblem::LockWithoutManifest { task, lock }`, shown as "T-1 writes engine/Cargo.lock without a Cargo.toml of its workspace: a lock changes only with its manifest, and a lock-only change (cargo update) is a person's task". `lockfiles()` lists the locks. The fuzz workspace's lock, which `NEVER_WRITTEN` did not list, now follows the same rule.
+- **Which pattern pairs a lock.** It overlaps `<root>**/Cargo.toml`; it is not wholly inside a deeper root (`engine/fuzz` does not pair the engine's lock); it is not wholly inside a `src`, `tests`, `benches` or `examples` folder, where the gates read no manifest (AGENT-22); and a pattern with no wildcard must name a `Cargo.toml` or a folder. The plan's path rule lets a plain path cover everything under it, so without that last check `engine/Cargo.lock` would pair itself (through `engine/Cargo.lock/Cargo.toml`), and so would `engine/README.md`. A last name with a dot is taken to be a file: patterns carry no file/folder bit, and this fails closed (a folder with a dot in its name is listed with its `Cargo.toml`).
+- **Write-set check.** `check_write_set` keeps its signature. A changed path named `Cargo.lock` that the set allows is still refused unless the diff changes a `Cargo.toml` under the lock's folder, outside a source folder, with no `Cargo.lock` on disk in a folder between the two. The check reads the disk rather than `WORKSPACE_ROOTS`, because workspaces are used in a game's repository too, whose nested workspaces the engine's list does not know. The entry is `<path>: <UNPAIRED_LOCK>`, so the `Err` list (already holding paths and git errors) says why; a lock outside the set is refused as a bare path, as before.
+- **Dependency gate.** Unchanged: `required_gates` raises `dependency` (`licence-owner`) for any changed file named `Cargo.lock`, with or without a manifest, at any root, and when the lock is deleted; `a_lock_change_always_raises_the_dependency_gate` pins that. The plan does not ask a leaf to carry `approval.licence-owner` up front: the gate is computed from the diff (AGT-D4), as it is for a manifest change.
+- **Tests.** `tests/plan.rs`: `a_lock_with_its_manifest_passes`, `a_lock_alone_is_refused` (also `src`, `tests/**`, a `Cargo.toml` under `src`, the fuzz manifest and folder, `docs/Cargo.toml`, `engine/README.md`, `Cargo.toml.bak`, and `**/Cargo.lock` alone, which refuses all three locks), `never_written` on the gate configs. `tests/workspace.rs`: `a_lock_change_with_its_manifest_passes` (a new crate, the workspace manifest committed on the branch) and `a_lock_only_change_is_refused` (the lock alone, with code, with a manifest under `src`, with the nested workspace's manifest and lock, then paired; and a lock outside the set). `tests/gates.rs`: `a_lock_change_always_raises_the_dependency_gate`.
+- **Docs.** The module spec's Implementation status and the AGENT-01 paragraph's rule list, and `progress.md`'s row and section. Invariant 2 and the Workspaces text are not rewritten; the Workspaces section carries a marked pending note pointing at the proposed text above. The Open question stays open.
+
+Provisional on: BUILD-17's Open question ("the committed lock") being ruled as its lean; the code applies the lean.
+
+Still open:
+- Person check: rule on the agent-orchestration Open question "the committed lock (BUILD-17)" (not marked Decided here), and if the lean is accepted, apply the proposed invariant 2 and Workspaces text above in place of the pending note.
+- Person check: the "last name with a dot is a file" rule for plain paths in the plan validator, which fails closed for a crate folder whose name has a dot.
+- A lock-only change has no task kind of its own yet: no leaf can make one, so `cargo update` is done by a person outside the plan, as CONTRIBUTING says. A dedicated `cargo update` task kind with a person's approval is for whoever builds task kinds into plans (AGENT-08 or later).
+- AGENT-08 should call `check_write_set` with the leaf's write set and show the `UNPAIRED_LOCK` reason as is.
 
 ### AGENT-17 Misplaced provenance trailers
 

@@ -66,8 +66,9 @@ pub use launch::{
 };
 pub use links::{asset_links, task_links, LinkKind, LinkSource, LinkState, TaskLink, TaskLinks};
 pub use plan::{
-    patterns_overlap, validate, validate_with, LayerMap, PlanLeaf, PlanLimits, PlanProblem,
-    PlanStore, ProtectedArea, ProtectedAreas, TaskPlan, APPROVAL_GATE, NEVER_WRITTEN, STYLE_GATES,
+    lockfiles, patterns_overlap, validate, validate_with, LayerMap, PlanLeaf, PlanLimits,
+    PlanProblem, PlanStore, ProtectedArea, ProtectedAreas, TaskPlan, APPROVAL_GATE, NEVER_WRITTEN,
+    STYLE_GATES,
 };
 pub use plan_review::{
     accept_plan, edit_plan, plan_view, AcceptError, PlanEdgeView, PlanEdit, PlanNode, PlanRules,
@@ -80,4 +81,6 @@ pub use tasks::{
     Check, CheckOutcome, FileDecision, Priority, Risk, Task, TaskChange, TaskKind, TaskMeta,
     TaskNote, TaskRun, TaskState, TaskStore,
 };
-pub use workspace::{covers, path_problem, Workspace, WorkspaceError, BRANCH_PREFIX, WORKTREE_DIR};
+pub use workspace::{
+    covers, path_problem, Workspace, WorkspaceError, BRANCH_PREFIX, UNPAIRED_LOCK, WORKTREE_DIR,
+};

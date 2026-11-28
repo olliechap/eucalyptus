@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 use euc_reflect::settings::{SettingValue, Values};
 use serde::{Deserialize, Serialize};
 
+use crate::gates::{in_source_folder, WORKSPACE_ROOTS};
+
 /// A request split into leaf tasks.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskPlan {
@@ -102,6 +104,12 @@ pub enum PlanProblem {
         task: String,
         path: String,
     },
+    /// A leaf may write a workspace's lock but no manifest of that workspace: a lock changes only
+    /// with its `Cargo.toml`, and a lock-only change is a person's task (AGENT-16).
+    LockWithoutManifest {
+        task: String,
+        lock: String,
+    },
     /// More leaves than [`PlanLimits::max_leaves`].
     TooManyLeaves(usize),
     TooManyCrates {
@@ -115,14 +123,54 @@ pub enum PlanProblem {
     },
 }
 
-/// Paths no leaf may write (invariant 2): changing them needs a person, never a task.
-pub const NEVER_WRITTEN: &[&str] = &[
-    "Cargo.lock",
-    "engine/Cargo.lock",
-    "verify/gates",
-    "verify/baselines",
-    "goldens",
-];
+/// Paths no leaf may write (invariant 2): changing them needs a person, never a task. A
+/// workspace's lock is not here: a leaf may write it together with a manifest of the same
+/// workspace ([`PlanProblem::LockWithoutManifest`], AGENT-16).
+pub const NEVER_WRITTEN: &[&str] = &["verify/gates", "verify/baselines", "goldens"];
+
+/// The workspace locks the plan rules know: `<root>Cargo.lock` for each root in
+/// [`WORKSPACE_ROOTS`].
+pub fn lockfiles() -> Vec<String> {
+    WORKSPACE_ROOTS
+        .iter()
+        .map(|root| format!("{root}Cargo.lock"))
+        .collect()
+}
+
+/// Whether `pattern` may write a manifest of the workspace at `root` (a folder from
+/// [`WORKSPACE_ROOTS`], with its trailing `/`): it overlaps `<root>**/Cargo.toml`, is not wholly
+/// inside a deeper workspace root, and is not wholly inside a `src`, `tests`, `benches` or
+/// `examples` folder, where the gates read no manifest. A pattern with no wildcard counts only
+/// when it names a `Cargo.toml` or a folder: a last name with a dot in it (`Cargo.lock`,
+/// `README.md`) is taken to be a file, which holds no manifest. That fails closed: a folder
+/// with a dot in its name is listed with its `Cargo.toml`.
+fn may_write_manifest(pattern: &str, root: &str) -> bool {
+    if !patterns_overlap(pattern, &format!("{root}**/Cargo.toml")) {
+        return false;
+    }
+    let parts = components(pattern);
+    if !pattern.contains('*') {
+        let last = parts.iter().rev().nth(1).copied().unwrap_or("");
+        if last != "Cargo.toml" && last.contains('.') {
+            return false;
+        }
+    }
+    // The folders the pattern names before its first wildcard: every path it covers is in them.
+    let fixed: Vec<&str> = parts
+        .iter()
+        .take_while(|c| !c.contains('*'))
+        .copied()
+        .collect();
+    let deeper = WORKSPACE_ROOTS.iter().any(|other| {
+        other.len() > root.len() && other.starts_with(root) && {
+            let other: Vec<&str> = other.split('/').filter(|c| !c.is_empty()).collect();
+            fixed.len() >= other.len() && fixed[..other.len()] == other[..]
+        }
+    });
+    // A name standing for itself is a folder the pattern's paths are inside, or the path itself.
+    let in_source = !fixed.is_empty() && in_source_folder(&format!("{}/x", fixed.join("/")));
+    !deeper && !in_source
+}
 
 /// Gates that check no behaviour; a leaf needs one beyond them.
 pub const STYLE_GATES: &[&str] = &["gate.fmt", "gate.clippy", "gate.build", "gate.check"];
@@ -398,6 +446,16 @@ pub fn validate_with(
                 problems.push(PlanProblem::NeverWritten {
                     task: leaf.task.clone(),
                     path: never.to_string(),
+                });
+            }
+        }
+        for root in WORKSPACE_ROOTS {
+            let lock = format!("{root}Cargo.lock");
+            let writes_lock = leaf.write_set.iter().any(|p| patterns_overlap(p, &lock));
+            if writes_lock && !leaf.write_set.iter().any(|p| may_write_manifest(p, root)) {
+                problems.push(PlanProblem::LockWithoutManifest {
+                    task: leaf.task.clone(),
+                    lock,
                 });
             }
         }
