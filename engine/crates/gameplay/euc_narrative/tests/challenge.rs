@@ -9,8 +9,8 @@ use euc_math::{DVec3, Rng, StreamId, WorldPos};
 use euc_narrative::challenge::{
     add_challenge_system, start_challenge, ActiveChallenge, Challenge, ChallengeEvent,
     ChallengeRecords, ChallengeRun, ChallengeSource, GateOrder, GateShape, GateSource, GridSlot,
-    Leash, OutReason, RaceTime, Racer, RacerStatus, Reward, RewardOn, RunPhase, Standing, Tier,
-    WinCondition, CHALLENGE_VERSION,
+    Leash, OutReason, RaceTime, Racer, RacerStatus, Reward, RewardOn, RunPhase, Scoring, Standing,
+    Tier, WinCondition, CHALLENGE_VERSION,
 };
 use euc_narrative::mission::{add_mission_system, start_mission, MissionDirector};
 use euc_narrative::quest::{MissionJournal, MissionState, QuestEffect, QuestKey, QuestSource};
@@ -37,6 +37,8 @@ fn plane(x: f64, z: f64, dx: f64, dz: f64) -> GateSource {
             half_height_m: 5.0,
         },
         bonus_s: 0.0,
+        next: Vec::new(),
+        points: 0,
     }
 }
 
@@ -48,6 +50,8 @@ fn cylinder(x: f64, z: f64, radius_m: f64) -> GateSource {
             half_height_m: 5.0,
         },
         bonus_s: 0.0,
+        next: Vec::new(),
+        points: 0,
     }
 }
 
@@ -68,6 +72,8 @@ fn source(gates: Vec<GateSource>) -> ChallengeSource {
         rewards: Vec::new(),
         on_win: None,
         on_lose: None,
+        scoring: Scoring::Time,
+        pickups: Vec::new(),
     }
 }
 
@@ -555,14 +561,17 @@ fn tiered(win: WinCondition) -> ChallengeSource {
         Tier {
             name: key("tier.a"),
             time_s: 5.0,
+            points: 0,
         },
         Tier {
             name: key("tier.b"),
             time_s: 12.0,
+            points: 0,
         },
         Tier {
             name: key("tier.c"),
             time_s: 20.0,
+            points: 0,
         },
     ];
     src
@@ -667,7 +676,7 @@ fn the_cook_refuses_bad_sources() {
         ("empty name", |s| s.name = " ".into()),
         ("no gates", |s| s.gates.clear()),
         ("too many gates", |s| {
-            s.gates = vec![s.gates[0]; euc_narrative::challenge::MAX_GATES + 1]
+            s.gates = vec![s.gates[0].clone(); euc_narrative::challenge::MAX_GATES + 1]
         }),
         ("zero laps", |s| s.laps = 0),
         ("any order with laps", |s| {
@@ -725,10 +734,12 @@ fn the_cook_refuses_bad_sources() {
                 Tier {
                     name: key("x"),
                     time_s: 10.0,
+                    points: 0,
                 },
                 Tier {
                     name: key("y"),
                     time_s: 10.0,
+                    points: 0,
                 },
             ]
         }),

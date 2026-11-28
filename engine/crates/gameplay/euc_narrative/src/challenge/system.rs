@@ -64,7 +64,8 @@ pub fn start_challenge(world: &mut World, run: ChallengeRun) {
 /// keeps its last position), ticks the run, and sends each [`ChallengeEvent`]. When the run
 /// ends it sends the subject's rewards as [`QuestEffect`] events, the challenge's `on_win` or
 /// `on_lose` as a [`QuestEvent::Event`] (so a mission can wait on a race), and offers the
-/// result to [`ChallengeRecords`] when the world has them.
+/// result to [`ChallengeRecords`] when the world has them, with the subject's ghost when the
+/// run recorded one ([`ChallengeRun::record_ghost`]).
 pub fn add_challenge_system(world: &mut World) {
     world.add_system_with(
         SystemDesc {
@@ -112,7 +113,8 @@ fn challenge_tick(world: &mut World) {
             } else {
                 source.on_lose
             };
-            (result, effects, quest)
+            let ghost = active.run.ghost(active.run.subject());
+            (result, effects, quest, ghost)
         })
     } else {
         None
@@ -124,7 +126,7 @@ fn challenge_tick(world: &mut World) {
     if let Some(active) = world.resource_mut::<ActiveChallenge>() {
         active.events = events;
     }
-    if let Some((result, effects, quest)) = finish {
+    if let Some((result, effects, quest, ghost)) = finish {
         for effect in effects {
             world.send_event::<QuestEffect>(effect);
         }
@@ -132,7 +134,7 @@ fn challenge_tick(world: &mut World) {
             world.send_event(QuestEvent::Event(key));
         }
         if let Some(records) = world.resource_mut::<ChallengeRecords>() {
-            records.offer(result);
+            records.offer_with_ghost(result, ghost);
         }
     }
 }

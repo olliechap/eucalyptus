@@ -9,7 +9,7 @@ use euc_math::{DVec3, Rng, StreamId, WorldPos};
 use euc_narrative::challenge::{
     ChallengeId, ChallengeRecordSaves, ChallengeRecords, ChallengeResult, ChallengeRun,
     ChallengeSource, GateOrder, GateShape, GateSource, OutReason, RaceTime, RacerResult,
-    ResultStatus, RunPhase, WinCondition, CHALLENGE_RESULT_VERSION, CHALLENGE_VERSION,
+    ResultStatus, RunPhase, Scoring, WinCondition, CHALLENGE_RESULT_VERSION, CHALLENGE_VERSION, RECORDS_VERSION,
 };
 use euc_narrative::quest::QuestKey;
 use euc_narrative::NarrativeError;
@@ -39,6 +39,8 @@ fn trial(name: &str, gates: usize) -> ChallengeSource {
                     half_height_m: 3.0,
                 },
                 bonus_s: 0.0,
+                next: Vec::new(),
+                points: 0,
             })
             .collect(),
         grid: Vec::new(),
@@ -50,6 +52,8 @@ fn trial(name: &str, gates: usize) -> ChallengeSource {
         rewards: Vec::new(),
         on_win: None,
         on_lose: None,
+        scoring: Scoring::Time,
+        pickups: Vec::new(),
     }
 }
 
@@ -260,7 +264,9 @@ fn records_save_and_load_through_gameplay_saves() {
     let mut w = World::new(WorldDesc::default());
     p.load(&mut w, 1, &[]).unwrap();
     assert!(w.resource::<ChallengeRecords>().unwrap().is_empty());
-    assert!(p.load(&mut w, 2, &records.to_bytes()).is_err());
+    assert!(p
+        .load(&mut w, RECORDS_VERSION + 1, &records.to_bytes())
+        .is_err());
     assert!(p.load(&mut w, 1, &[1, 0, 0, 0]).is_err());
 }
 
@@ -274,6 +280,58 @@ fn a_racer_result_reports_its_finish() {
         },
         laps: Vec::new(),
         splits: Vec::new(),
+        gates: Vec::new(),
+        score: 0,
     };
     assert_eq!(r.finish_time(), None);
+}
+
+fn golden_v1() -> Vec<u8> {
+    std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/time_trial_v1.mchr"),
+    )
+    .expect("tests/golden/time_trial_v1.mchr")
+}
+
+/// NARR-16: version 2 added the scoring, scores and routes; the bytes NARR-08 wrote still load,
+/// as the same run with time scoring, no points and no route.
+#[test]
+fn a_version_1_result_still_loads() {
+    let old = golden_v1();
+    assert_eq!(u16::from_le_bytes([old[4], old[5]]), 1);
+    let back = ChallengeResult::from_bytes(&old).unwrap();
+    let mut now = sample();
+    assert_eq!(now.scoring, Scoring::Time);
+    for r in &mut now.racers {
+        assert_eq!(r.gates.len(), r.splits.len());
+        assert_eq!(r.score, 0);
+        r.gates.clear();
+    }
+    assert_eq!(back, now);
+    // Written again it is version 2, and reads back the same.
+    let bytes = back.to_bytes();
+    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), CHALLENGE_RESULT_VERSION);
+    assert_eq!(ChallengeResult::from_bytes(&bytes).unwrap(), back);
+}
+
+/// NARR-16: a records blob written at version 1 (results only, no ghosts) still loads.
+#[test]
+fn version_1_records_still_load() {
+    let old = golden_v1();
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&1u32.to_le_bytes());
+    blob.extend_from_slice(&(old.len() as u32).to_le_bytes());
+    blob.extend_from_slice(&old);
+    let records = ChallengeRecords::from_bytes_version(&blob, 1).unwrap();
+    let id = ChallengeId::from_name("test.trial");
+    assert_eq!(
+        records.best(id),
+        Some(&ChallengeResult::from_bytes(&old).unwrap())
+    );
+    assert!(records.ghost(id).is_none());
+    // Read as version 2 the same bytes lack the ghost length.
+    assert!(ChallengeRecords::from_bytes(&blob).is_err());
+    let mut world = World::new(WorldDesc::default());
+    ChallengeRecordSaves.load(&mut world, 1, &blob).unwrap();
+    assert_eq!(world.resource::<ChallengeRecords>(), Some(&records));
 }
