@@ -18,6 +18,6 @@
     terrain_record: "8fd775c716054300c5d81d7791d4df5a10e9afa7b52e8fa8a057abaac8939c7a",
     tiles: (cells: 64, hash: "914a550c2b8ab46f300e57422fc064b0f5b77a42b0da8ecccf72f873c2f20124"),
     far: (cells: 16, hash: "6f219ccb6448f011d236f6c5dffd81c413784fe99107e4b337c42c37fe6ca247"),
-    roads: (splines: 3, junctions: 2, cells: 18, hash: "c5b1e9c00bca125182449d5dfc65169a79231351ae49400ed7104ea46e372124"),
+    roads: (splines: 3, junctions: 1, cells: 18, hash: "4a6b67738d08fbd383c06145c641bda1ec2fd536f846f58799c818bffde16460"),
     foliage: (cells: 63, instances: 8653, hash: "b862b00e2b740ececdf459cd5e2daac3fe2ef71e4585dd450af41fa081d79909"),
 )
