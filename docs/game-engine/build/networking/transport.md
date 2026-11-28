@@ -2115,7 +2115,7 @@ R17 and Addendum A); no handshake byte changes, and the client half is TRAN-33.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | TRAN-31 | todo |
+| P4m | M | TRAN-31 | review |
 
 **Goal.** Filed by the TRAN-31 plan ruling (Q3). TRAN-31 made the server's handshake seed exact;
 the client's is still a bound on routes over about 100 ms, because the client resends its
@@ -2132,6 +2132,14 @@ and 3 spurious losses. If the plan finds it small enough under loss, it may prop
 WP; a person decides.
 
 **Review.** A plan ruling before code; a handshake change needs a person (module rule 3).
+
+**Built (review).** The mirror of TRAN-31, no handshake byte changed (plan `plans/tran33-plan.md`, ruling `reviews/tran33-plan-ruling.md`).
+- **Server.** `on_response` records the accepted `ChallengeResponse` in the ack state (`track_response`, C1), so its first keep-alive carries `ack <response seq>`. A repeated response from the connected client goes through `screen`'s sequence rule (`screen_seq`: the replay window and the `MAX_SEQ_AHEAD` bound, a refusal counted in `replays_rejected`, C3), is marked in the replay window, and enters the ack state only while no data packet has been tracked (C4). It sets no `ack_dirty`, so it adds no datagram (C5), and it still gets its `Connected` (C6). These are the two protected lines in `endpoint.rs` (C1, C2).
+- **Client.** It keeps its response sends in the same 16-entry handshake ring the server keeps its `Connected` copies in (one ring, renamed in its own commit). After a single response it seeds exactly at `Connected`, as TRAN-24 did. After several it holds its round trip open past `Connected` and closes it on the server's first packet: exact when that packet's newest ack names a response in the ring and the sample is within the bound; otherwise the bound, timed from the first response to `Connected`'s arrival (D6). A named sample longer than the bound can only come from an ack delay cut by the 100 ms clamp (the naming packet came long after, its earlier ones lost), so it seeds the bound: without that, one 30%-loss `heavy_loss` seed seeded 348 ms on a 60 ms link and no longer connected in 200 ticks. The hold holds only loss verdicts and unit resends, for at most `HANDSHAKE_HOLD_US` (1 s) after `Connected`; past it the round trip closes with the bound and `handshake_holds_expired` counts it (D3). The ring is reset at the fallback to the token's next address and at the first `Challenge` (D1).
+- **Switch.** `faults::set_response_ack_off` restores TRAN-31's client and server; the replay check on a repeated response stays, since it has no timing effect (C8).
+- **Results.** The 300 ms route's first round trip: the client's row is 0 resends and 0 spurious losses (TRAN-31's 0 and 3), the server's unchanged at 0 and 0, in all eight on/off combinations with TRAN-31's two switches (`with_tran33_off_the_clients_long_route_is_as_before`). At 780 ms under 20% loss 20 of 20 clients seed exactly, 0 with the switch; on a clean link the client's first sample is within 1% of 780 ms. `heavy_loss` connects in at most 145 ticks, median 50.5 (51 with the switch; main 145 and 52; `connect_all` stays at 200; `ci-logs/p4m/tran33-heavy-loss-connect-7f0f622.log`). The server sends the same datagrams in its first round trip with and without the switch.
+- **Goldens and pins.** `packet_log.txt` moved in its own commit, in the server's ack fields only (32 of 113 lines: the first keep-alive's `no ack` became `ack 0 bits 0x00000000`, and each later `bits` gained the response's bit). Replication's third pinned run (delta, seed 7) moved; the other two are main's. Main's digests are `BEFORE_TRAN_33`, reproduced with the switch, and all three switches off reproduce `BEFORE_TRAN_31`; REPL-33's R5 and R6 still fail the new pins (`ci-logs/p4m/tran33-pins-7f0f622.log`). The duel capture is unchanged.
+- **Tests.** `endpoint.rs`: one datagram for a repeated response (T1), the ahead bound (T2), after data (T3), responses before data in the ack state, the fallback and first-`Challenge` resets (T4), the client's exact, clamped, unnamed, inflated and past-cap seeds (T5), the client's hold and timeout (T6). `late_acks.rs`: the resent response named exactly, the 780 ms seeds (T7), no server datagram added (T8), the long-route rows. Mutations (a) to (e) of the ruling each fail at least one (`ci-logs/p4m/tran33-mutations-7f0f622.log`).
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (handshake).
 
