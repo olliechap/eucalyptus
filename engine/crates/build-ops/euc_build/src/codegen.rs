@@ -46,7 +46,9 @@ pub const CODEGEN_STEPS: &[CodegenStep] = &[
     },
     CodegenStep {
         name: "script-bindgen",
-        package: "euc_script_bindgen",
+        // The engine's own registry (SCRIPT-22): bindgen is a library, and the crate that
+        // assembles the engine's script API builds the tool.
+        package: "euc_script_engine_api",
         bin: "euc-script-bindgen",
         spec: "gameplay/scripting.md",
         out: "script",

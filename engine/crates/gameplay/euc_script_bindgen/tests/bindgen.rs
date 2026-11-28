@@ -13,10 +13,6 @@ use serde_json::Value as Json;
 const API: ApiVersion = ApiVersion::new(1, 2);
 
 pub mod fixture {
-    // `#[script_api(call)]` on a deprecated function emits a call thunk that names it, which
-    // warns; marking deprecated items is what the fixture is for.
-    #![allow(deprecated)]
-
     use euc_ecs::Entity;
     use euc_reflect::{script_api, Reflect};
 
