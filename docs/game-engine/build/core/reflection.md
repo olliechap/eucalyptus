@@ -1780,7 +1780,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-07 | todo |
+| P4 | S | REFL-07 | review |
 
 **Scope.** The registry's functions in the schema export (`FnInfo` as JSON: path, id,
 signature, parameters with their types' schemas, stability, since, docs, deprecation, in path
@@ -1792,6 +1792,143 @@ crates, not here. Filed by REFL-07.
 
 **Spec.** Module spec item 13 and `SchemaExport`; engine-mcp spec; scripting spec's agent
 surface row `script.api`.
+
+**Goal.** A tool holding a `TypeRegistry` writes one JSON document that lists the registry's
+reflected types as JSON Schema 2020-12, its script types (REFL-16) and its script API functions
+(REFL-07, REFL-17), each in path order, with stable ids and the same bytes on every build. The
+engine-mcp half (a read-only tool or resource that serves it) is split into MCP-35, since the
+agent-surface crates have their own owner.
+
+**Read first.** Module spec: What to build items 11, 14 and 18, the `SchemaExport` sketch, "Data
+formats and schemas" (JSON Schema 2020-12, `$id`), the engine-mcp interface row, Module rules 2
+and 4. Engine-mcp spec: "Resource URIs" (`euc://schema/<type_name>`) and the catalogue export
+(MCP-09). This spec: the Built paragraphs of REFL-07, REFL-16 and REFL-17. Code:
+`euc_reflect/src/registry.rs` (`TypeInfo::json_schema`, `json_type`, `TypeRegistry`),
+`src/function.rs` (`FnInfo`, `signature_type`), `src/script_type.rs`, `src/patch.rs` (`to_json`:
+how a `Value` reads as agent JSON).
+
+**Change.** `euc_reflect`: new `src/schema.rs` (`SchemaExport`, `JSON_SCHEMA_DIALECT`,
+`TypeRegistry::schema_export`), its exports in `src/lib.rs`, `tests/schema_export.rs` and the
+golden `tests/goldens/schema_export.json`. No other crate changes, no new dependency, no setting.
+`TypeInfo::json_schema` (what ECS agent tools send today) is unchanged.
+
+**API.**
+
+```rust
+// euc_reflect
+pub const JSON_SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
+
+pub struct SchemaExport<'r> { /* the registry */ }
+impl<'r> SchemaExport<'r> {
+    pub const FORMAT: &'static str = "euc.reflect.schema_export";
+    pub const VERSION: u32 = 1;
+    pub fn new(registry: &'r TypeRegistry) -> Self;
+    pub fn to_json(&self) -> String;            // canonical text, trailing newline
+    pub fn schema_id(info: &TypeInfo) -> String; // euc://schema/<path>/<version>
+}
+impl TypeRegistry { pub fn schema_export(&self) -> SchemaExport<'_>; }
+```
+
+The document (keys sorted in the text):
+
+```text
+{ "format": "euc.reflect.schema_export", "version": 1,
+  "types":        [{path, name, kind, version, attrs, schema}],                  // path order
+  "script_types": [{path, id, kind, stability, since, attrs, doc, deprecated, schema}],
+  "functions":    [{path, id, name, owner, receiver, signature, params: [{name, type, pass,
+                    schema}], returns: {type, schema} | null, fallible, callable,
+                    context: [{name, type, pass}], stability, since, attrs, doc, deprecated}] }
+```
+
+**Steps.**
+1. `types` lists every registered type and every struct, tuple struct and enum that a listed
+   type, a script type or a function's owner, parameters and return reach (through fields,
+   variant fields and container elements), by path, so every `$ref` in the document resolves
+   inside it. Containers are never listed.
+2. A listed type's `schema` is JSON Schema 2020-12 with `$schema`, `$id`
+   (`euc://schema/<path>/<version>`) and `title`. A struct or tuple struct is an object with a
+   property per field, `required` unless `#[reflect(default)]`, `additionalProperties: false`;
+   an enum is `oneOf` its variants as agent JSON writes them (`{variant, payload}`, payload
+   `null` or the variant's fields). Field hints: range as `minimum`/`maximum`, unit as
+   `x-euc-unit`, step as `x-euc-step`, hidden as `x-euc-hidden`, read-only as `readOnly`; the
+   doc comment, else the tooltip, as `description`.
+3. Wherever a type appears inside a schema or a signature: a struct, tuple struct or enum is
+   `{"$ref": <its $id>}`, so a type that holds itself needs no special case; a list is an
+   `array` of its element's schema; an option is `oneOf` `Some` and `None`; the crate's own
+   primitives map to `boolean`, `integer`, `number`, `string`; any other leaf accepts any value.
+4. Script types and functions carry what their infos say, with ids as 16-digit hex strings
+   (JSON numbers do not hold every `u64`), `type` as `signature_type`, and host context
+   parameters by name, type and passing, without a schema (they are not reflected).
+5. The text is written by a small canonical writer (keys sorted, two-space indent, trailing
+   newline) rather than through `serde_json`'s map order, which a `preserve_order` feature
+   unified from another crate would change.
+
+**Tests.** `euc_reflect/tests/schema_export.rs`, over generic fixtures (a stable script type
+with hints, a pinned versioned resource, an event enum, a self-holding tree reached only from a
+signature, a tuple struct, an annotated `impl` block, free, pinned, deprecated, fallible and
+context-taking functions): `the_export_matches_its_golden` (`EUC_BLESS=1` rewrites it),
+`the_same_registry_exports_the_same_bytes_whatever_the_registration_order`,
+`the_document_names_its_format_and_version`, `functions_and_script_types_list_in_path_order`,
+`a_function_entry_carries_its_path_id_signature_and_attrs`,
+`parameters_carry_their_types_schemas`, `methods_fallible_returns_and_context_are_exported`,
+`a_script_type_entry_carries_its_kind_id_and_schema`,
+`type_schemas_are_json_schema_with_stable_ids_and_hints`,
+`every_ref_resolves_to_a_listed_type_and_a_type_that_holds_itself_is_listed_once`. Unit tests in
+`schema.rs`: the canonical writer, an empty registry's document, primitive mappings.
+
+**Settings.** None. Nothing here runs on the tick or has a value a person tunes.
+
+**Done when.** From `engine/`: `cargo test -p euc_reflect`, `cargo run -p xtask -- check-plan`,
+and `cargo run -p xtask -- ci`.
+
+**Review.** The bytes do not depend on registration, compile, link or hasher order, or on
+`serde_json`'s features. Every `$ref` resolves in the document. No serde type in a public
+signature (Module rule 4). The registry's existing behaviour and every existing test and golden
+are unchanged.
+
+**Built (review).** As above: `SchemaExport` and `JSON_SCHEMA_DIALECT` in
+`euc_reflect/src/schema.rs`, `TypeRegistry::schema_export`, the ten tests in
+`tests/schema_export.rs` named under Tests, the three `schema.rs` unit tests, and the golden
+`tests/goldens/schema_export.json` (a new file; no existing golden changed). Provisional on:
+REFL-07, REFL-16 and REFL-17 (review); the document's shape follows their `FnInfo` and
+`ScriptTypeInfo`, so a change there is a version bump here.
+
+Choices and why:
+- **A new versioned document, not a change to `TypeInfo::json_schema`.** There was no
+  registry-level export to extend: the only schema output is `TypeInfo::json_schema`, which ECS's
+  agent tools send as component schemas and which maps a nested struct to `string`. Changing it
+  would change what the agent surface sends (another owner's crates), so the export has its own
+  schema writer and starts at `version` 1 with a `format` name; a reader refuses a document it
+  does not know. Aligning ECS's tool schemas with the export's is left to that owner.
+- **Types once, by `$ref`.** A struct or enum is listed once with `$id`
+  `euc://schema/<path>/<version>` (item 11's form, with the path as the name since ECS-22) and
+  referenced everywhere else, so the document stays small, recursive types are finite and the
+  ids are the ones engine-mcp's `euc://schema/*` resource will serve. Types a signature reaches
+  are listed even if never registered, so every `$ref` resolves.
+- **Schemas match agent JSON.** Enums and options are `{variant, payload}` objects, as
+  `patch::to_json` writes a `Value`, so an agent can build an argument from the schema.
+- **Ids as hex strings**, as `FnId` and `ScriptTypeId` print, since JSON numbers lose `u64`
+  precision (the module spec's "`f64` in JSON" risk).
+- **Canonical text, not `serde_json`'s order.** Sorted keys from our own writer keep the golden
+  stable whatever features cargo unifies into `serde_json`. The public API returns a `String`
+  (Module rule 4).
+- **No `xtask schema` or file writer yet.** The module spec's `registry.json` per crate needs a
+  registry a build step can fill, and no engine crate marks a function or script type yet
+  (SCRIPT-05's bindgen is the first adopter); `to_json` is what that step will write.
+
+Still open:
+- MCP-35: the read-only engine-mcp tool or resource that serves this document (and one type's
+  schema as `euc://schema/<path>`), waiting for the agent-surface owner.
+- `xtask schema` and the per-crate and merged `registry.json` (item 14), once a build fills a
+  registry; the schema hash (item 13) is not in the document yet; adding it is a version bump.
+- `TypeInfo::json_schema` (ECS agent tools) still maps nested types to `string`; moving it onto
+  the export's writer changes the agent surface's schemas and is that owner's change.
+- Person check: the public API this adds to `euc_reflect` (`SchemaExport`, `FORMAT`, `VERSION`,
+  `to_json`, `schema_id`, `JSON_SCHEMA_DIALECT`, `TypeRegistry::schema_export`) and the
+  document's shape at version 1 (keys, `$id` form, hex ids, enums as `{variant, payload}`,
+  `x-euc-step` and `x-euc-hidden` beside item 11's `x-euc-unit`).
+- Person check: the new golden `tests/goldens/schema_export.json`.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ## Module rules for implementers
 

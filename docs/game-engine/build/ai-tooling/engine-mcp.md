@@ -1544,6 +1544,27 @@ the same steps as before (its folder now has the template's `config/`, as a game
   `wasm-bindgen-cli`).
 - Person check (carried from VER-31): the fixture's golden and the `browser smoke` step's approval.
 
+### MCP-35 The script API and type schemas in the agent catalogue
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REFL-18 | todo |
+
+**Scope.** A read-only tool or resource (`catalogue.read`) that serves reflection's schema
+export (REFL-18: `TypeRegistry::schema_export().to_json()`, format `euc.reflect.schema_export`
+version 1) for the registry the server or a session holds: the script API's functions and script
+types in path order with their signatures, ids, stability, since, docs and deprecation, and each
+reflected type's JSON Schema at its `$id` (`euc://schema/<path>/<version>`, the "Resource URIs"
+row's `euc://schema/*`), so agents see the script API before SCRIPT-05's `script.api` exists.
+Paging or a path prefix filter keeps it inside `mcp.inline_result_max_bytes`. Which registry it
+reads (the server's, a session's world, or both) and where the surface lives (module rule 6) are
+this WP's to decide. Split from REFL-18, which built only the export; it waits for the
+agent-surface owner, who is changing these crates.
+
+**Spec.** Engine-mcp spec: "Resource URIs", the catalogue export (MCP-09) and discovery at
+catalogue scale; reflection spec: item 11, item 16, the Agent surface table and REFL-18's Built
+paragraph; scripting spec's agent surface row `script.api`.
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.
