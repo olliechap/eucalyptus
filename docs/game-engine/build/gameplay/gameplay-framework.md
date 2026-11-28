@@ -2185,7 +2185,7 @@ here too.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-13, GAME-43 | review |
+| P4 | M | WPART-13, GAME-43 | done |
 
 **Goal.** A save of a streamed world holds what the player changed in each cell, and a load
 hands it back to world partition, which applies it as each cell streams in. The save side of
@@ -2350,11 +2350,11 @@ Choices made here:
   workspace crate turns on.
 
 Still open:
-- Person check: the save format: `SAVE_SCHEMA` 4 with `MIGRATE_CELL_TOMBSTONES` (3 to 4, payload
+- Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/batch26-ruling.md` P7. The save format: `SAVE_SCHEMA` 4 with `MIGRATE_CELL_TOMBSTONES` (3 to 4, payload
   unchanged), `global.tombstones` without the guids cells hold, `global.pawns` without the
   persistent entities live cells own, and `cells` filled with each cell's `euc_world::CellDelta`
   bytes ascending by cell.
-- Person check: the new optional dependency `euc_gameplay` → `euc_world` behind the `world`
+- Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/batch26-ruling.md` P8; the protected `pre-merge.ron` change is approved. The new optional dependency `euc_gameplay` → `euc_world` behind the `world`
   feature (a lower layer, so `layers.ron` is unchanged), and the two pre-merge CI steps.
 - A schema 3 save whose pawns include persistent cell content loads that entity bare, as before
   this WP; no migration can tell cell content from other content.
@@ -2367,6 +2367,8 @@ Still open:
 
 **Spec.** Gameplay-framework "Save/load in a streamed world"; world-partition "Done
 (persistence hooks, WPART-13)".
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch26-ruling.md` #5, with #670 retro-reviewed and clear (`reviews/done-sweep/retro-670.md`) and its protected `engine/ci/pre-merge.ron` change approved; person checks met (P7, P8); record `reviews/done-sweep/GAME-45.md`, on the ci at 488f5297 that batch 25 accepted (`ci-logs/done-sweep/main-ci-488f5297.log` and `-tail.log`; no file of its crates changed up to df3cce6e). Every dependency is `done`.
 
 ### GAME-46 Effects deal damage through the damage pipeline
 

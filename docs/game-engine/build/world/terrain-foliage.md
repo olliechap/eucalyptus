@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), source tiles on disk (TERR-20, done), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -26,10 +26,10 @@ review): the `terrain`, `terrain_hlod` and `foliage` payload kinds put tiles, fa
 and foliage instances into the world with their cells. The nav and surface exports are built
 (TERR-11, done): a tile as a `TerrainNavGrid` of heights and per-quad areas that navigation's
 `HeightGrid` source bakes from with no crate edge, a layer's `surface` and `nav_area`, and
-`Terrain::surface_at`. Persistent foliage is cooked (TERR-08, review): `FoliageType`,
+`Terrain::surface_at`. Persistent foliage is cooked (TERR-08, done): `FoliageType`,
 `ScatterRule` and `FoliagePlacement` as data, and the cook's `FoliageScatter`, a world-lattice
 scatter thinned to each type's spacing that writes each cell's `MTFL` list the same alone or with
-the whole world; `forest_dense` is its test world. Editing (TERR-12, review): a
+the whole world; `forest_dense` is its test world. Editing (TERR-12, done): a
 `TerrainDocument` of authored sources, splines and foliage takes strokes, spline and foliage
 edits with undo and redo, saves them as the `MTED` edit log and cooks only the stale region
 again; debug views read the cooked ground as numbers and lines; the `terrain_*` agent surface
@@ -1112,7 +1112,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-02, TERR-07 | review |
+| P4 | M | TERR-02, TERR-07 | done |
 
 **Goal.** Trees, bushes and rocks are cooked: a world's foliage types and scatter rules, plus
 hand and procgen placements, become each leaf cell's `MTFL` instance list (TERR-02's payload),
@@ -1308,10 +1308,10 @@ made here for a person to confirm:
   bench can build the same world; it is generated from seeds, not content.
 
 Still open:
-- Person check: the scatter determinism rules (module spec, "Human review required"): world
+- Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/batch26-ruling.md` P1. The scatter determinism rules (module spec, "Human review required"): world
   lattice per rule, the rounds and reach, the mean pair spacing, the fixed-point density test,
   soft transcendentals.
-- Person check: `forest_dense`'s make-up (five persistent types tuned to about 8,000 instances
+- Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/batch26-ruling.md` P2. `forest_dense`'s make-up (five persistent types tuned to about 8,000 instances
   per 128 m cell, a ground-cover grass, three layers and one road) as the spec's worst-case
   foliage world.
 - Removed instances (felled trees) are recorded by id (TERR-10); a re-cook that renumbers a
@@ -1323,11 +1323,13 @@ Still open:
 - The `eucalyptus` MCP server does not connect in this container, so the board was not
   updated. cargo-deny and Miri are not installed here.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch26-ruling.md` #1, with #607 retro-reviewed and clear (`reviews/done-sweep/retro-607.md`) and the release run in `ci-logs/done-sweep/extra-b26.log` (2,138,724 instances); person checks met (P1, P2); record `reviews/done-sweep/TERR-08.md`, on the ci at 488f5297 that batch 25 accepted (`ci-logs/done-sweep/main-ci-488f5297.log` and `-tail.log`; no file of its crates changed up to df3cce6e). Every dependency is `done`.
+
 ### TERR-09 GPU ground cover
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-08 | review |
+| P4 | M | TERR-08 | done |
 
 **Goal.** Grass and small plants grow around the camera without being cooked or stored: a
 compute pass scatters each `GroundCover` rule over the ground near the camera from the cooked
@@ -1531,16 +1533,18 @@ leaves open, made here for a person to confirm:
   0 to 2; changing it scatters every chunk again in place, the old one drawn until then.
 
 Still open:
-- Person check: the ground cover determinism rules (module spec, "Human review required"): the
+- Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/batch26-ruling.md` P3. The ground cover determinism rules (module spec, "Human review required"): the
   integer scatter, the point tile and its checksum, rules sharing points, the refused rules.
-- Person check: the cross-vendor determinism run (the spec's 100 tiles on two GPU vendors and
+- Person check (delegated, Decision Maker, 2026-11-28): carried, `reviews/done-sweep/batch26-ruling.md` P4: TERR-19's own person check. The cross-vendor determinism run (the spec's 100 tiles on two GPU vendors and
   wgpu backends): only lavapipe ran here. TERR-19 carries it.
-- Person check: the ground-cover budget (`foliage.scatter` plus `foliage.ground_cover`, 80 m,
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, `reviews/done-sweep/batch26-ruling.md` P5. The ground-cover budget (`foliage.scatter` plus `foliage.ground_cover`, 80 m,
   dense meadow, at most 1.2 ms) on reference hardware: not measured; a dense meadow is up to
   25 chunks of 15,244 tufts (45 vertices each) inside the ring before the frustum and the fade.
-- Person check: a look at the tufts in a lit scene in wind on real hardware (no golden was added).
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, `reviews/done-sweep/batch26-ruling.md` P6. A look at the tufts in a lit scene in wind on real hardware (no golden was added).
 - The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
   cargo-deny and Miri are not installed here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch26-ruling.md` #2, with #625 retro-reviewed and clear (`reviews/done-sweep/retro-625.md`); the determinism rules met (P3); carries: the cross-vendor run stays TERR-19's (P4), the budget to VER-20 (P5), the lit-scene look to VER-23 (P6); record `reviews/done-sweep/TERR-09.md`, on the ci at 488f5297 that batch 25 accepted (`ci-logs/done-sweep/main-ci-488f5297.log` and `-tail.log`; no file of its crates changed up to df3cce6e). Every dependency is `done`.
 
 ### TERR-10 Interaction field and foliage removal
 
@@ -1995,7 +1999,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-05, TERR-07 | review |
+| P4 | M | TERR-05, TERR-07 | done |
 
 **Goal.** A world's authored terrain can be edited as data: brush strokes (sculpt, smooth,
 flatten, paint, holes), splines placed and removed, and persistent foliage placed and erased,
@@ -2153,19 +2157,22 @@ Choices made here:
   (1 s) benches, `foliage.rule_preview`, and `foliage.remove` (TERR-10's removal).
 
 Still open:
-- Person check: the tool descriptions, read as an agent would; `catalogue.json` grew by 15
+- Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/batch25-ruling.md` P2. The tool descriptions, read as an agent would; `catalogue.json` grew by 15
   tools.
-- Person check: the `MTED` edit log is a new format (module spec, Human review: format
+- Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/batch25-ruling.md` P1; the count bound is TERR-30. The `MTED` edit log is a new format (module spec, Human review: format
   changes).
+- Carried to TERR-30 (delegated review, Decision Maker, 2026-11-28): `reviews/done-sweep/retro-633.md` S1, the `MTED` reader's count reservation.
 - The property test runs 300 random strokes, not the spec's 10k cases, to keep the debug test
   run short.
 - The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch26-ruling.md` #3, with its person checks decided in `reviews/done-sweep/batch25-ruling.md` P1 and P2; carry: TERR-30 (the reader's reservation); record `reviews/done-sweep/TERR-12.md`, on the ci at 488f5297 that batch 25 accepted (`ci-logs/done-sweep/main-ci-488f5297.log` and `-tail.log`; no file of its crates changed up to df3cce6e). Every dependency is `done`.
 
 ### TERR-20 Editor: source tiles on disk
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-12 | review |
+| P4 | M | TERR-12 | done |
 
 **Goal.** A world's authored terrain lives in the project as files a person can keep in version
 control: per cell, the float heights, the layer weights, the holes and a small RON meta file,
@@ -2283,13 +2290,16 @@ log the stroke hash is taken over). Choices made here:
   with it.
 
 Still open:
-- Person check: the source tile files are a new format (module spec, Human review: format
+- Carried to TERR-31 (delegated review, Decision Maker, 2026-11-28): `reviews/done-sweep/retro-645.md` S1, detecting a torn save; due before any project keeps source tiles.
+- Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/batch25-ruling.md` P3; torn-save detection is TERR-31. The source tile files are a new format (module spec, Human review: format
   changes), version 1.
-- Person check: the folder layout (`<x>_<y>` per level-0 cell, the caller giving the grid) and
+- Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/batch25-ruling.md` P4. The folder layout (`<x>_<y>` per level-0 cell, the caller giving the grid) and
   where a project keeps it are the studio's and the asset pipeline's to place (TERR-23).
 - The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
 **Spec.** What to build 16 and 19; Data formats (source tiles).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch26-ruling.md` #4, with its person checks decided in `reviews/done-sweep/batch25-ruling.md` P3 and P4; carry: TERR-31 (detect a torn save), due before any project keeps source tiles; record `reviews/done-sweep/TERR-20.md`, on the ci at 488f5297 that batch 25 accepted (`ci-logs/done-sweep/main-ci-488f5297.log` and `-tail.log`; no file of its crates changed up to df3cce6e). Every dependency is `done`.
 
 ### TERR-23 Editor: an edit's region cook through the asset pipeline
 
@@ -3631,9 +3641,9 @@ the feature views every near tile again when its splines change, not only the ti
 On lavapipe (llvmpipe) the gate's GPU set equals the CPU's; `bench_ground_cover` declines a
 software rasteriser and measures nothing here.
 - Person check: run `the_determinism_gate_scatters_to_a_fixed_set_on_this_adapter` on two GPU
-  vendors and wgpu backends (Testing determinism row).
+  vendors and wgpu backends (Testing determinism row). It is also TERR-09's cross-vendor check (`reviews/done-sweep/batch26-ruling.md` P4).
 - Person check: run `bench_ground_cover` on reference hardware against the ground-cover budget
-  and add its baseline (`budgets-sync`).
+  and add its baseline (`budgets-sync`). One sample serves TERR-09 too; it is listed in VER-20.
 - Person check: review the gate scene and its checksum, and the competitive clamps (80 m,
   density 1).
 - Person check: `gameplay.competitive` is read by `euc_rhi` and now ground cover, but the settings
