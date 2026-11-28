@@ -396,7 +396,7 @@ for windowed clients is GAME-29.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-03, NETC-12, NETC-13, NETC-15, REPL-24 | review |
+| P3b | M | NETC-03, NETC-12, NETC-13, NETC-15, REPL-24 | done |
 
 > **Resolution (delegated review, 2026-11-07).** Split from the L GAME-13 into GAME-13 (pawn),
 > GAME-38 (fire) and GAME-39 (projectiles). The networked declarations live in a new L4 crate,
@@ -537,11 +537,13 @@ Still open:
 - The ground body is probed with a short ray down from the feet rather than taken from the move's
   contact, so a pawn standing on a moving body's edge may not ride it.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 6, with the architect's `engine/layers.ron` sign-off for `"euc_gameplay_net": 4` and its peer edge cited from `reviews/game13-pr364-review.md`:13 and :174; record `reviews/done-sweep/GAME-13.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
+
 ### GAME-38 Predicted fire, prediction keys and rejected fire
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | GAME-13, GAME-07, GAME-08, NETC-14 | review |
+| P3b | M | GAME-13, GAME-07, GAME-08, NETC-14 | done |
 
 **Goal.** A client's fire, ammo, reload and recoil are predicted. Prediction keys tie its cosmetic
 effects to the server's confirmation or rejection, and a rejected shot rolls back ammo and effects.
@@ -684,25 +686,27 @@ effects to the server's confirmation or rejection, and a rejected shot rolls bac
   and `the_history_fits_128_hz_at_250_ms`. In `euc_netcode`, `reconcile_labels_each_server_state` checks the outcomes reconcile gives: `Matched` on a clean link, `Corrected` on late input with a rollback, `Snapped` past a 50 ms window.
 
 Still open:
-- `HitClaims` is an outbox nothing sends yet: NETC-06 adds the message, the server's rewind and
-  `HitVerdict`. The claim's standing is its key's.
-- A weapon with an ammo item predicts a reload's rounds from the pawn's `Carried`, which is not
-  replicated, so on a client such a reload mispredicts until the server's state corrects it.
-- Melee weapons are not networked (`make_networked_weapon` refuses them): a swing's hits are
-  world-local entities and its window can come from animation notifies.
-- Projectile weapons fire on the server only; a client predicts the shot's ammo and recoil but not
-  the projectile (GAME-39).
+- The pawn's reserve (`Carried`) is not replicated, so a weapon with an ammo item predicts a
+  reload's rounds from it and, on a client, such a reload mispredicts until the server's state
+  corrects it.
 - The weapon defs are matched by `WeaponId`, so every side must load the same library in the same
   order.
 - Slot selection reads `NetIntent::slots` in `euc_gameplay_net`; it belongs in `euc_gameplay`'s
   intent once a swap action exists there.
-- The pawn's reserve (`Carried`) is not replicated, so a reload's predicted rounds can differ.
+
+Closed since (Decision Maker, 2026-11-28, reviews/done-sweep/batch29-ruling.md row 8):
+- `HitClaims` was an outbox nothing sent: NETC-06 added the message, the server's rewind and
+  `HitVerdict`.
+- Melee weapons were not networked: GAME-39 made `make_networked_weapon` accept them.
+- Projectile weapons fired on the server only: GAME-39 predicts the projectile.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 8, with the architect's `engine/layers.ron` sign-off for `("euc_gameplay_net", "euc_gameplay_weapons")` cited from `reviews/game38-pr365-review.md`:16; three stale Still open items moved to Closed since; record `reviews/done-sweep/GAME-38.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
 
 ### GAME-39 Predicted projectiles through `spawn()`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | GAME-38, GAME-09, NETC-14 | review |
+| P3b | M | GAME-38, GAME-09, NETC-14 | done |
 
 **Goal.** A client's projectiles are predicted entities that spawn through NETC-14's `spawn()` under
 the shot's key. They are matched to the server's projectiles or expire, and the same sweep code runs on
@@ -741,7 +745,7 @@ both sides.
 - Projectiles spawn only through `spawn()`.
 - Only `NetPawn` and `NetProjectile` carry a pose.
 
-**Built.** Provisional on: GAME-38, GAME-09 and NETC-14 (each `review`).
+**Built.** Provisional on: GAME-38, GAME-09 and NETC-14 (each `done`).
 - `euc_gameplay_weapons`:
   - `WeaponDef::pellets` (1 by default, 1 to 32), beyond the steps: the test's 8-pellet shotgun
     needs it, and the weapons had none. Each pellet of a shot draws its own spread from
@@ -821,6 +825,8 @@ Still open:
   server mispredicts until the server's state corrects it (NETC-07's lag compensation).
 - The melee hit window comes from the owner's animation notifies on the server only.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 10; record `reviews/done-sweep/GAME-39.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
+
 ### GAME-40 Replicate a networked pawn's movement params when they change
 
 | Milestone | Size | Depends on | Status |
@@ -845,7 +851,7 @@ change sends them once.
 
 **Review.** Params are sent only on change; nothing in `euc_gameplay` depends on networking.
 
-**Built.** Provisional on: GAME-13 (`review`).
+**Built.** Provisional on: GAME-13 (`done`).
 - `NetMovementParams` in `euc_gameplay_net` (All, snapshot stream, predicted): every
   `MovementParams` field, exact (raw `f32` bits and the two tags). It is declared from the list of
   fields by a macro whose `load` builds `MovementParams` without `..`, so a field added to the params
