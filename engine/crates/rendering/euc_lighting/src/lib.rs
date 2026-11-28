@@ -28,6 +28,7 @@ pub mod ltc_fit;
 mod ltc_table;
 pub mod mesh_cards;
 pub mod mesh_sdf;
+mod probe_keys;
 pub mod probes;
 #[cfg(feature = "reference")]
 pub mod reference;
@@ -36,6 +37,7 @@ mod runtime_captures;
 pub mod settings;
 pub mod shaders;
 pub mod shadow;
+pub mod time_keys;
 pub mod timing;
 pub mod units;
 pub mod volume;
@@ -70,6 +72,7 @@ pub use settings::{
     AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod,
 };
 pub use shadow::cascade_splits;
+pub use time_keys::{KeyBlend, TimeKeyStats};
 pub use volume::{ShL1, VolumeData, VolumeGrid, VOLUME_PASS};
 
 /// The lit HDR colour of a view after the resolve: the renderer's `scene.hdr`, Rgba16Float in

@@ -387,17 +387,81 @@ pub fn symbolicate<'t>(
     frames: &[String],
     table_of: impl Fn(usize) -> Option<&'t SymbolTable>,
 ) -> (Vec<String>, usize) {
+    symbolicate_located(frames, table_of, |_, _| None)
+}
+
+/// [`symbolicate`] with source locations (TELE-20). `location_of(module, offset)` gives the
+/// location of a frame's return address `offset`, or `None`; the caller looks up `offset - 1`,
+/// as [`SymbolTable::resolve`] does. A named frame with a location becomes
+/// `name+0x<distance> at <file>:<line>`. A frame with a location and no name is passed
+/// through: a line is shown only with its function, so a reader can tell when the two
+/// disagree. Returns the frames and how many were named.
+pub fn symbolicate_located<'t>(
+    frames: &[String],
+    table_of: impl Fn(usize) -> Option<&'t SymbolTable>,
+    location_of: impl Fn(usize, u64) -> Option<SourceLocation>,
+) -> (Vec<String>, usize) {
     let mut resolved = 0;
     let frames = frames
         .iter()
         .map(|frame| {
-            parse_module_frame(frame)
-                .and_then(|(module, offset)| table_of(module)?.resolve(offset))
-                .inspect(|_| resolved += 1)
-                .unwrap_or_else(|| frame.clone())
+            let Some((module, offset)) = parse_module_frame(frame) else {
+                return frame.clone();
+            };
+            let Some(name) = table_of(module).and_then(|table| table.resolve(offset)) else {
+                return frame.clone();
+            };
+            resolved += 1;
+            match location_of(module, offset) {
+                Some(location) => format!("{name} at {location}"),
+                None => name,
+            }
         })
         .collect();
     (frames, resolved)
+}
+
+/// Where a frame's code came from: a source file as the binary's line table names it, and a
+/// line, counted from 1 (TELE-20). The file is a path PKG-15's remap made: relative to the
+/// workspace, or under one of the remap's fixed names (`/build`, `/cargo`, `/rustup`, `/home`,
+/// `/target`), or the toolchain's `/rustc/<commit>/`. It never names a build machine's folder.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceLocation {
+    pub file: String,
+    pub line: u32,
+}
+
+impl fmt::Display for SourceLocation {
+    /// `<file>:<line>`, the file shortened by [`display_source_path`].
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", display_source_path(&self.file), self.line)
+    }
+}
+
+/// A source path as a report shows it. The workspace's fixed name `/build/` is dropped, so a
+/// workspace file reads as it does in a panic message (`crates/x/src/lib.rs`); so is a Cargo
+/// source folder, `/cargo/registry/src/<index>/` or `/cargo/git/checkouts/<repo>/<rev>/`, so a
+/// dependency's file reads `serde-1.0.219/src/de.rs` and a git dependency's
+/// `engine/crates/core/euc_kernel/src/lib.rs`. These are the forms Cargo's own `trim-paths`
+/// gives. Every other path, the toolchain's `/rustc/<commit>/library/...` included, is shown
+/// as it is.
+pub fn display_source_path(path: &str) -> &str {
+    /// `path` past its first `n` components after `prefix`, when it has more than `n`.
+    fn past<'p>(path: &'p str, prefix: &str, n: usize) -> Option<&'p str> {
+        let mut rest = path.strip_prefix(prefix)?;
+        for _ in 0..n {
+            let (component, tail) = rest.split_once('/')?;
+            if component.is_empty() {
+                return None;
+            }
+            rest = tail;
+        }
+        (!rest.is_empty()).then_some(rest)
+    }
+    past(path, "/cargo/registry/src/", 1)
+        .or_else(|| past(path, "/cargo/git/checkouts/", 2))
+        .or_else(|| past(path, "/build/", 0))
+        .unwrap_or(path)
 }
 
 #[cfg(test)]
@@ -587,6 +651,75 @@ mod tests {
         let (untouched, resolved) = symbolicate(&rebased, |_| None);
         assert_eq!(untouched, rebased);
         assert_eq!(resolved, 0);
+    }
+
+    #[test]
+    fn source_paths_are_shown_as_cargo_trims_them() {
+        for (path, shown) in [
+            ("/build/crates/x/src/lib.rs", "crates/x/src/lib.rs"),
+            ("crates/x/src/lib.rs", "crates/x/src/lib.rs"),
+            (
+                "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.219/src/de.rs",
+                "serde-1.0.219/src/de.rs",
+            ),
+            (
+                "/cargo/git/checkouts/eucalyptus-0f1e2d3c4b5a6978/603e357/engine/crates/a.rs",
+                "engine/crates/a.rs",
+            ),
+            (
+                "/rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/hint.rs",
+                "/rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/hint.rs",
+            ),
+            // Only a whole component counts, and a prefix with nothing after it stays.
+            ("/buildings/x.rs", "/buildings/x.rs"),
+            ("/build/", "/build/"),
+            ("/cargo/registry/src/index/", "/cargo/registry/src/index/"),
+            ("/cargo/registry/src//x.rs", "/cargo/registry/src//x.rs"),
+            (
+                "/cargo/git/checkouts/repo/x.rs",
+                "/cargo/git/checkouts/repo/x.rs",
+            ),
+        ] {
+            assert_eq!(display_source_path(path), shown, "{path}");
+        }
+        let location = SourceLocation {
+            file: "/build/src/main.rs".into(),
+            line: 12,
+        };
+        assert_eq!(location.to_string(), "src/main.rs:12");
+    }
+
+    #[test]
+    fn a_location_follows_a_name_and_never_stands_alone() {
+        let t = table();
+        let frames: Vec<String> = ["m0+0x1014", "m0+0x5000", "m1+0x1014", "0x10"]
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let (out, named) = symbolicate_located(
+            &frames,
+            |i| (i == 0).then_some(&t),
+            |module, offset| {
+                asked.borrow_mut().push((module, offset));
+                Some(SourceLocation {
+                    file: "/build/src/lib.rs".into(),
+                    line: 7,
+                })
+            },
+        );
+        assert_eq!(named, 1);
+        assert_eq!(
+            out[0],
+            format!("{} at src/lib.rs:7", t.resolve(0x1014).unwrap())
+        );
+        assert_eq!(&out[1..], &frames[1..]);
+        // Asked only for the frame that has a name, with its return address as it is.
+        assert_eq!(*asked.borrow(), vec![(0, 0x1014)]);
+        assert_eq!(
+            symbolicate(&frames, |i| (i == 0).then_some(&t)).0[0],
+            t.resolve(0x1014).unwrap()
+        );
     }
 
     #[test]

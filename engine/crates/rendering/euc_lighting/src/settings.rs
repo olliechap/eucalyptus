@@ -39,6 +39,9 @@ pub const CAPTURE_FACES_PER_FRAME: &str = "r.gi.capture_faces_per_frame";
 pub const CAPTURE_RELIGHT_DEG: &str = "r.gi.capture_relight_deg";
 pub const CAPTURE_BC6H: &str = "r.gi.capture_bc6h";
 pub const RELIT_CAPTURES: &str = "r.gi.relit_captures";
+pub const TIME_KEY_BLEND: &str = "r.gi.time_key_blend";
+pub const TIME_KEY_HYSTERESIS: &str = "r.gi.time_key_hysteresis_deg";
+pub const PROBE_BLEND_STEP: &str = "r.gi.probe_blend_step";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -78,6 +81,9 @@ pub const KEYS: &[&str] = &[
     CAPTURE_RELIGHT_DEG,
     CAPTURE_BC6H,
     RELIT_CAPTURES,
+    TIME_KEY_BLEND,
+    TIME_KEY_HYSTERESIS,
+    PROBE_BLEND_STEP,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -246,6 +252,15 @@ pub struct LightingSettings {
     /// Baked captures with light terms are relit to the sun and the sky on the GPU when they
     /// change (LGT-31); off, they keep the light of their bake.
     pub relit_captures: bool,
+    /// Baked probes and lightmaps of several time keys blend the two keys nearest the sun
+    /// (LGT-36); off, they take the nearest key alone.
+    pub time_key_blend: bool,
+    /// Degrees a better pair of keys must be nearer the sun before it replaces the held pair,
+    /// 0 to 10.
+    pub time_key_hysteresis_deg: f32,
+    /// How far the weight between two keys moves before the probes are blended again, 1/4096
+    /// to 1/4.
+    pub probe_blend_step: f32,
 }
 
 impl Default for LightingSettings {
@@ -310,6 +325,9 @@ impl LightingSettings {
             capture_relight_deg: 2.0,
             capture_bc6h: true,
             relit_captures: true,
+            time_key_blend: true,
+            time_key_hysteresis_deg: 1.0,
+            probe_blend_step: 1.0 / 256.0,
         }
     }
 
@@ -407,6 +425,17 @@ impl LightingSettings {
             CAPTURE_FACES_PER_FRAME => set(&mut self.capture_faces_per_frame, int(0, 6)),
             CAPTURE_BC6H => value.as_bool().map(|on| self.capture_bc6h = on).is_some(),
             RELIT_CAPTURES => value.as_bool().map(|on| self.relit_captures = on).is_some(),
+            TIME_KEY_BLEND => value.as_bool().map(|on| self.time_key_blend = on).is_some(),
+            TIME_KEY_HYSTERESIS => value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| self.time_key_hysteresis_deg = (v as f32).clamp(0.0, 10.0))
+                .is_some(),
+            PROBE_BLEND_STEP => value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| self.probe_blend_step = (v as f32).clamp(1.0 / 4096.0, 0.25))
+                .is_some(),
             CAPTURE_RELIGHT_DEG => value
                 .as_f64()
                 .filter(|v| v.is_finite())
@@ -623,5 +652,25 @@ mod tests {
         assert!(s.apply(RELIT_CAPTURES, &SettingValue::Bool(false)));
         assert!(!s.relit_captures);
         assert!(!s.apply(RELIT_CAPTURES, &SettingValue::Int(1)));
+    }
+
+    #[test]
+    fn time_key_settings_parse_and_clamp() {
+        let mut s = LightingSettings::default();
+        assert!(s.time_key_blend);
+        assert_eq!(s.time_key_hysteresis_deg, 1.0);
+        assert_eq!(s.probe_blend_step, 1.0 / 256.0);
+        assert!(s.apply(TIME_KEY_BLEND, &SettingValue::Bool(false)));
+        assert!(!s.time_key_blend);
+        assert!(!s.apply(TIME_KEY_BLEND, &SettingValue::Int(1)));
+        assert!(s.apply(TIME_KEY_HYSTERESIS, &SettingValue::Float(30.0)));
+        assert_eq!(s.time_key_hysteresis_deg, 10.0);
+        assert!(s.apply(TIME_KEY_HYSTERESIS, &SettingValue::Float(-1.0)));
+        assert_eq!(s.time_key_hysteresis_deg, 0.0);
+        assert!(!s.apply(TIME_KEY_HYSTERESIS, &SettingValue::Float(f64::NAN)));
+        assert!(s.apply(PROBE_BLEND_STEP, &SettingValue::Float(1.0)));
+        assert_eq!(s.probe_blend_step, 0.25);
+        assert!(s.apply(PROBE_BLEND_STEP, &SettingValue::Float(0.0)));
+        assert_eq!(s.probe_blend_step, 1.0 / 4096.0);
     }
 }
