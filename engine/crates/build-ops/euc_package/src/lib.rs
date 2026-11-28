@@ -7,7 +7,8 @@
 //! driver change. With `prewarm` it also runs that warm-up on the game's device in one call
 //! (`prewarm::warm_pipelines`). With `tools` (the default) it is also the packer behind the
 //! `euc-package` command: [`pack::Packager`], [`archive`], [`notices`], [`chunk`], [`store`]
-//! and [`codesign`], and the dedicated server's OCI image ([`server_image`]).
+//! and [`codesign`], the dedicated server's OCI image ([`server_image`]), and a game's web
+//! release for a static host ([`web`]).
 //!
 //! Spec: `docs/game-engine/modules/build-ops/packaging-deployment.md`.
 
@@ -52,6 +53,8 @@ pub mod store;
 pub mod symbols;
 #[cfg(feature = "tools")]
 mod tool;
+#[cfg(feature = "tools")]
+pub mod web;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{PackageSurface, PACKAGE_OUT_DIR};

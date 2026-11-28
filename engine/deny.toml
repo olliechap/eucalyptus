@@ -53,6 +53,7 @@ deny = [
     { crate = "opus", wrappers = ["euc_audio_codec"], reason = "APIPE-08: Opus is used only through euc_audio_codec" },
     { crate = "opusic-sys", wrappers = ["opus", "euc_audio_codec"], reason = "APIPE-08: libopus is used only through euc_audio_codec" },
     { crate = "rustc-demangle", wrappers = ["euc_package"], reason = "TELE-06: symbol names are demangled only by the packer's publish step, under euc_package's tools feature" },
+    { crate = "brotli", wrappers = ["euc_package"], reason = "PKG-24: the web release's .br files are written only by the packer, under euc_package's tools feature" },
     { crate = "symphonia", wrappers = ["euc_asset_pipeline"], reason = "APIPE-08: MPL-2.0 source importer, wrapped by the asset pipeline only" },
     { crate = "symphonia-codec-aac", reason = "APIPE-08: AAC is not imported" },
     { crate = "parry3d", wrappers = ["rapier3d", "euc_physics_cook"], reason = "PHYS-04: parry3d is used directly only by euc_physics_cook; euc_physics reaches it through rapier3d" },

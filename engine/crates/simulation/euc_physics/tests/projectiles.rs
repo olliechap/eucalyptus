@@ -261,7 +261,7 @@ fn city_batches_match_on_jobs() {
     q.sweep_projectiles(&batch, &QueryFilter::default(), &mut serial);
     let hits = serial.iter().filter(|h| h.is_some()).count();
     assert!(hits > 200 && hits < 400, "{hits} hits");
-    for workers in [0, 1, 3] {
+    for workers in [0, 1, 3, 13] {
         let mut out = Vec::new();
         q.sweep_projectiles_on(
             &euc_kernel::JobSystem::new(workers),
@@ -271,6 +271,31 @@ fn city_batches_match_on_jobs() {
         );
         assert_eq!(out, serial, "{workers} workers");
     }
+}
+
+/// The simulation's jobs a world ends up with (PHYS-43): a count set in `physics.sim_workers`
+/// is that many workers, 0 is one fewer than the cores (at most 8), and jobs a game or a
+/// dedicated server inserts before the plugin are kept as they are.
+#[test]
+fn the_plugin_keeps_an_explicit_worker_count() {
+    use euc_ecs::{World, WorldDesc};
+    let workers_of = |world: &World| world.resource::<SimJobs>().unwrap().0.worker_count();
+    let desc = |sim_workers| PhysicsWorldDesc {
+        deterministic: true,
+        sim_workers,
+        ..PhysicsWorldDesc::default()
+    };
+    let mut world = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc(5)).install(&mut world).unwrap();
+    assert_eq!(workers_of(&world), 5);
+    let mut world = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc(0)).install(&mut world).unwrap();
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    assert_eq!(workers_of(&world), (cores - 1).min(8));
+    let mut world = World::new(WorldDesc::default());
+    world.insert_resource(SimJobs::new(2));
+    PhysicsPlugin::new(desc(0)).install(&mut world).unwrap();
+    assert_eq!(workers_of(&world), 2);
 }
 
 /// A batch swept from inside a job of the same pool, several at once: a scope's wait helps run
