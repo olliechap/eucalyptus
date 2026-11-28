@@ -1202,13 +1202,14 @@ fn with_the_delivery_rule_off_the_payloads_are_as_before_it() {
 /// (`EUC_REPL10_BURST_JOIN=1`) they are `main`'s before both (`ci-logs/repl10-pins.log`).
 #[test]
 fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
-    // TRAN-24, TRAN-26, TRAN-25 and TRAN-31 came after: their switches are off too, so the run
+    // TRAN-24, TRAN-26, TRAN-25, TRAN-31 and TRAN-33 came after: their switches are off too, so the run
     // is the transport TRAN-21 changed.
     euc_transport::faults::set_handshake_seed_off(true);
     euc_transport::faults::set_ack_delay_allowance_off(true);
     euc_transport::faults::set_route_rule_off(true);
     euc_transport::faults::set_connected_ack_off(true);
     euc_transport::faults::set_probe_gate_off(true);
+    euc_transport::faults::set_response_ack_off(true);
     euc_transport::faults::set_late_ack_off(true);
     let pinned = [
         pinned_run(euc_replication::SendMode::Delta, 21),
@@ -1235,6 +1236,7 @@ fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
     euc_transport::faults::set_route_rule_off(false);
     euc_transport::faults::set_connected_ack_off(false);
     euc_transport::faults::set_probe_gate_off(false);
+    euc_transport::faults::set_response_ack_off(false);
     println!("before TRAN-21: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
     assert_eq!(pinned, BEFORE_TRAN_21);
     assert_eq!(rule_off, RULE_OFF_BEFORE_TRAN_21);
@@ -1272,16 +1274,24 @@ fn pins_with(off: &[fn(bool)]) -> ([u64; 3], [u64; 3], [u64; 2]) {
     (pinned, rule_off, by_value)
 }
 
-/// TRAN-31's pin proof (R8, R15): with `Connected` unnamed and the probe gate off, every digest
+/// TRAN-31's pin proof (R8, R15): with `Connected` unnamed and the probe gate off (and TRAN-33,
+/// which came after, off too), every digest
 /// is the one before it. Each switch alone is printed, to show which moved them.
 #[test]
 fn with_tran31_off_the_payloads_are_as_before_tran_31() {
-    let (named_off, _, _) = pins_with(&[euc_transport::faults::set_connected_ack_off]);
-    let (gate_off, _, _) = pins_with(&[euc_transport::faults::set_probe_gate_off]);
+    let (named_off, _, _) = pins_with(&[
+        euc_transport::faults::set_response_ack_off,
+        euc_transport::faults::set_connected_ack_off,
+    ]);
+    let (gate_off, _, _) = pins_with(&[
+        euc_transport::faults::set_response_ack_off,
+        euc_transport::faults::set_probe_gate_off,
+    ]);
     println!(
         "TRAN-31 with only S1 and S2 off: {named_off:#018x?}; only the gate off: {gate_off:#018x?}"
     );
     let (pinned, rule_off, by_value) = pins_with(&[
+        euc_transport::faults::set_response_ack_off,
         euc_transport::faults::set_connected_ack_off,
         euc_transport::faults::set_probe_gate_off,
     ]);
@@ -1289,6 +1299,51 @@ fn with_tran31_off_the_payloads_are_as_before_tran_31() {
     assert_eq!(pinned, BEFORE_TRAN_31);
     assert_eq!(rule_off, RULE_OFF_BEFORE_TRAN_31);
     assert_eq!(by_value, [BEFORE_TRAN_31[0], BEFORE_TRAN_31[2]]);
+}
+
+/// TRAN-33's pin proof (D9): with the server's ack of the response off, every digest is the
+/// one before it. All eight on/off combinations of TRAN-33's switch and TRAN-31's two are
+/// printed; all three off is `BEFORE_TRAN_31`, as the TRAN-31 proof shows.
+#[test]
+fn with_tran33_off_the_payloads_are_as_before_tran_33() {
+    let switches: [(&str, fn(bool)); 3] = [
+        ("response ack", euc_transport::faults::set_response_ack_off),
+        (
+            "connected ack",
+            euc_transport::faults::set_connected_ack_off,
+        ),
+        ("probe gate", euc_transport::faults::set_probe_gate_off),
+    ];
+    for mask in 0..8u32 {
+        let off: Vec<fn(bool)> = (0..3)
+            .filter(|i| mask & (1 << i) != 0)
+            .map(|i| switches[i].1)
+            .collect();
+        let names: Vec<&str> = (0..3)
+            .filter(|i| mask & (1 << i) != 0)
+            .map(|i| switches[i].0)
+            .collect();
+        let (pinned, rule_off, by_value) = pins_with(&off);
+        println!("off {names:?}: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
+        match mask {
+            0 => assert_eq!((pinned, rule_off), (PINNED, RULE_OFF)),
+            1 => assert_eq!(
+                (pinned, rule_off),
+                (BEFORE_TRAN_33, RULE_OFF_BEFORE_TRAN_33)
+            ),
+            7 => assert_eq!(
+                (pinned, rule_off),
+                (BEFORE_TRAN_31, RULE_OFF_BEFORE_TRAN_31)
+            ),
+            _ => {}
+        }
+    }
+    let (pinned, rule_off, by_value) = pins_with(&[euc_transport::faults::set_response_ack_off]);
+    assert_eq!(pinned, BEFORE_TRAN_33);
+    assert_eq!(rule_off, RULE_OFF_BEFORE_TRAN_33);
+    assert_eq!(by_value, [BEFORE_TRAN_33[0], BEFORE_TRAN_33[2]]);
+    // The delivery rule is still told apart.
+    assert_ne!(PINNED, RULE_OFF);
 }
 
 /// TRAN-25 moved no digest: with its route rule off they are all the same. Its rule and its
@@ -1308,6 +1363,7 @@ fn with_the_route_rule_off_the_payloads_are_as_before_tran_25() {
 #[test]
 fn with_the_seed_cap_off_the_payloads_are_as_before_j10() {
     let (pinned, rule_off, by_value) = pins_with(&[
+        euc_transport::faults::set_response_ack_off,
         euc_transport::faults::set_connected_ack_off,
         euc_transport::faults::set_probe_gate_off,
         euc_transport::faults::set_seed_cap_off,
@@ -1324,6 +1380,7 @@ fn with_the_seed_cap_off_the_payloads_are_as_before_j10() {
 #[test]
 fn with_the_seed_doubt_off_the_payloads_are_as_before_j9() {
     let (pinned, rule_off, by_value) = pins_with(&[
+        euc_transport::faults::set_response_ack_off,
         euc_transport::faults::set_connected_ack_off,
         euc_transport::faults::set_probe_gate_off,
         euc_transport::faults::set_seed_doubt_off,
@@ -1340,6 +1397,7 @@ fn with_the_seed_doubt_off_the_payloads_are_as_before_j9() {
 #[test]
 fn with_the_ack_delay_allowance_off_the_payloads_are_as_before_tran_26() {
     let (pinned, rule_off, by_value) = pins_with(&[
+        euc_transport::faults::set_response_ack_off,
         euc_transport::faults::set_connected_ack_off,
         euc_transport::faults::set_probe_gate_off,
         euc_transport::faults::set_ack_delay_allowance_off,
@@ -1357,6 +1415,7 @@ fn with_the_ack_delay_allowance_off_the_payloads_are_as_before_tran_26() {
 #[test]
 fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
     let (pinned, rule_off, by_value) = pins_with(&[
+        euc_transport::faults::set_response_ack_off,
         euc_transport::faults::set_connected_ack_off,
         euc_transport::faults::set_probe_gate_off,
         euc_transport::faults::set_handshake_seed_off,
@@ -1433,13 +1492,33 @@ fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
 /// first sample is exact, and the server names a `Connected` copy from its ring when that is
 /// the newest packet acked. `with_tran31_off_the_payloads_are_as_before_tran_31` reproduces
 /// the digests before it with both switches.
+///
+/// TRAN-33 changed the two delta-mode digests on purpose, through transport's timing only: the
+/// server acks the `ChallengeResponse` it accepts, and a client that sent several responses
+/// holds its round trip open until the server's first packet names one, so the client's seed
+/// is exact where it was the bound, and its unit RTO and congestion control's available
+/// bandwidth differ from the first tick. The full-state digest is unchanged. No replication
+/// code changed. `with_tran33_off_the_payloads_are_as_before_tran_33` reproduces the digests
+/// before it with `set_response_ack_off`, and prints all eight combinations with TRAN-31's
+/// two switches.
 const PINNED: [u64; 3] = [
+    0xdf7e_4682_1c14_df7a,
+    0x7372_6369_1f70_e7ba,
+    0x4c82_effb_ee01_d820,
+];
+/// The digests with REPL-33's rule off.
+const RULE_OFF: [u64; 3] = [
+    0x411d_a8d9_c2fb_5f6e,
+    0x7372_6369_1f70_e7ba,
+    0x474c_0b4f_24be_6f6a,
+];
+/// `PINNED` and `RULE_OFF` before TRAN-33 (TRAN-31's pins).
+const BEFORE_TRAN_33: [u64; 3] = [
     0xea54_8fdc_c877_0d8f,
     0x7372_6369_1f70_e7ba,
     0xd03c_1f94_94cf_4875,
 ];
-/// The digests with REPL-33's rule off.
-const RULE_OFF: [u64; 3] = [
+const RULE_OFF_BEFORE_TRAN_33: [u64; 3] = [
     0xfa23_4f92_80a6_5b7d,
     0x7372_6369_1f70_e7ba,
     0xb21d_7a5f_09ac_678e,
