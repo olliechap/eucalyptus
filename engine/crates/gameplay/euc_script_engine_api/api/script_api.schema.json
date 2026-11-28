@@ -10,6 +10,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -63,6 +67,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -116,6 +124,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -161,6 +173,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -202,6 +218,10 @@
         {
           "key": "stability",
           "value": "experimental"
+        },
+        {
+          "key": "capability",
+          "value": "ecs-write"
         }
       ],
       "callable": true,
@@ -255,6 +275,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -293,6 +317,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -335,6 +363,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -373,6 +405,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -411,6 +447,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -466,6 +506,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -521,6 +565,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,

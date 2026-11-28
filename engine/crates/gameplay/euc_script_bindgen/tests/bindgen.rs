@@ -79,33 +79,39 @@ pub mod fixture {
         path = "fixture::math::add",
         stability = "stable",
         since = "1.0",
-        attr(pure)
+        attr(pure),
+        attr(capability = "ecs-read")
     )]
     pub fn add(a: i64, b: i32) -> i64 {
         a.wrapping_add(i64::from(b))
     }
 
     /// Scales by a factor.
-    #[script_api(call, path = "fixture::math::scale")]
+    #[script_api(call, path = "fixture::math::scale", attr(capability = "ecs-read"))]
     pub fn scale(x: f64, by: f32) -> f64 {
         x * f64::from(by)
     }
 
     /// Whether a small count is even.
-    #[script_api(call, path = "fixture::math::even", attr(pure))]
+    #[script_api(
+        call,
+        path = "fixture::math::even",
+        attr(pure),
+        attr(capability = "ecs-read")
+    )]
     pub fn even(n: u8) -> bool {
         n.is_multiple_of(2)
     }
 
     /// Counts a call on the host.
-    #[script_api(call, path = "fixture::host::count")]
+    #[script_api(call, path = "fixture::host::count", attr(capability = "ecs-write"))]
     pub fn count(target: Entity, #[script_api(context)] host: &mut Host) -> Option<Entity> {
         host.calls += 1;
         Some(target)
     }
 
     /// Divides, or fails on zero.
-    #[script_api(call, path = "fixture::math::div")]
+    #[script_api(call, path = "fixture::math::div", attr(capability = "ecs-read"))]
     pub fn div(a: i64, b: i64) -> Result<i64, Refused> {
         if b == 0 {
             Err(Refused)
@@ -116,33 +122,43 @@ pub mod fixture {
 
     /// Forgets an entity.
     #[deprecated(since = "1.1.0", note = "use count")]
-    #[script_api(call, path = "fixture::host::forget", since = "0.9")]
+    #[script_api(
+        call,
+        path = "fixture::host::forget",
+        since = "0.9",
+        attr(capability = "ecs-write")
+    )]
     pub fn forget(target: Option<Entity>, flag: bool) {
         let _ = (target, flag);
     }
 
-    #[script_api(call, path = "fixture::host::debug_dump", stability = "internal")]
+    #[script_api(
+        call,
+        path = "fixture::host::debug_dump",
+        stability = "internal",
+        attr(capability = "log")
+    )]
     pub fn debug_dump() {}
 
     /// A name no pin carries.
-    #[script_api(call, path = "fixture::text::named")]
+    #[script_api(call, path = "fixture::text::named", attr(capability = "ui"))]
     pub fn named(name: String) -> i64 {
         name.len() as i64
     }
 
-    #[script_api(call, path = "fixture::math::bump")]
+    #[script_api(call, path = "fixture::math::bump", attr(capability = "ecs-write"))]
     pub fn bump(v: &mut i64) {
         *v += 1;
     }
 
     /// Listed for tools, not callable.
-    #[script_api(path = "fixture::math::listed")]
+    #[script_api(path = "fixture::math::listed", attr(capability = "ecs-read"))]
     pub fn listed(a: i64) -> i64 {
         a
     }
 
     /// Emits a signal.
-    #[script_api(call, path = "fixture::events::emit")]
+    #[script_api(call, path = "fixture::events::emit", attr(capability = "events"))]
     pub fn emit(signal: Signal) {
         let _ = signal;
     }
@@ -429,6 +445,17 @@ fn an_empty_registry_generates_empty_documents() {
     assert!(docs.starts_with(euc_script_bindgen::BANNER));
     assert!(docs.contains("API version 0.1. 0 script types, 0 functions, 0 callable from graphs."));
     assert!(docs.ends_with("None.\n"));
+    // An empty package still has its fixed shape: `types`, the nine groups and the world.
+    let wit = bindgen.wit();
+    assert!(wit.starts_with(euc_script_bindgen::WIT_BANNER));
+    assert!(wit.contains("package euc:game@0.1.0;"));
+    for group in euc_script_bindgen::CAPABILITY_GROUPS {
+        assert!(wit.contains(&format!("interface {group} {{}}")), "{group}");
+        assert!(wit.contains(&format!("    import {group};")), "{group}");
+    }
+    assert!(!wit.contains("Not in this package"));
+    euc_script_bindgen::check_wit(&wit).unwrap();
+    assert!(bindgen.wit_refused().is_empty());
 }
 
 #[test]
@@ -437,7 +464,7 @@ fn check_reports_missing_and_differing_files() {
     let generated = Bindgen::new(&registry, API).generate();
     let dir = scratch("stale");
     let err = generated.check(&dir).unwrap_err();
-    assert_eq!(err.files.len(), 3);
+    assert_eq!(err.files.len(), 4);
     assert!(err.files.iter().all(|file| file.why == StaleWhy::Missing));
     generated.write(&dir).unwrap();
     let docs = dir.join(Generated::DOCS);

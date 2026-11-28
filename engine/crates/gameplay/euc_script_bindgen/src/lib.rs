@@ -10,6 +10,11 @@
 //! - `script_api.nodes.json`: the node descriptors graph-tools lists in its palette, one
 //!   `host.call` node per function a graph can call, with the pins the script host's type
 //!   checker gives it, and the functions no graph can call with the reason.
+//! - `script_api.wit` (SCRIPT-21): the WIT package `euc:game@MAJOR.MINOR.0` a WASM guest is
+//!   built against: script types in a `types` interface, functions in one interface per
+//!   capability group (`#[script_api(attr(capability = "ecs-read"))]`, one of
+//!   [`CAPABILITY_GROUPS`]), a `mod` world importing them all, and every item it cannot write
+//!   listed with the reason. [`check_wit`] validates WIT text without WASM tooling.
 //!
 //! A game runs bindgen from its own workspace with a test that fills a registry with its own
 //! registration code and calls [`Generated::sync`] on a directory it checks in: the test fails
@@ -28,8 +33,8 @@
 //! }
 //! ```
 //!
-//! WIT for the WASM sandbox is SCRIPT-21. Rust host shims are not generated: a function marked
-//! `#[script_api(call)]` carries its own call thunk (REFL-17).
+//! Rust host shims are not generated: a function marked `#[script_api(call)]` carries its own
+//! call thunk (REFL-17).
 
 use std::fmt;
 use std::fs;
@@ -42,9 +47,13 @@ use euc_script::{ApiItem, ApiVersion, ScriptApi, ScriptError};
 mod docs;
 mod json;
 mod nodes;
+mod wit;
+mod wit_check;
 
 pub use docs::BANNER;
 pub use nodes::{FORMAT as NODES_FORMAT, VERSION as NODES_VERSION};
+pub use wit::{wit_name, CAPABILITY_ATTR, CAPABILITY_GROUPS, WIT_BANNER, WIT_PACKAGE};
+pub use wit_check::{check_wit, WitError};
 
 /// Bindgen over one registry at one API version.
 #[derive(Clone, Debug)]
@@ -114,7 +123,31 @@ impl<'r> Bindgen<'r> {
 
     /// `script_api.md`: the Markdown reference.
     pub fn docs(&self) -> String {
-        docs::document(self, &self.script_api(), &self.refused())
+        docs::document(
+            self,
+            &self.script_api(),
+            &self.refused(),
+            &self.wit_package(),
+        )
+    }
+
+    /// `script_api.wit`: the WIT package.
+    pub fn wit(&self) -> String {
+        self.wit_package().text()
+    }
+
+    /// Every function and script type that is not in the WIT package, with the reason, in path
+    /// order. A function needs `call`, no receiver, a capability group, and parameters and a
+    /// return with a WIT form; a script type needs a WIT form; and no two items may share a WIT
+    /// name.
+    pub fn wit_refused(&self) -> Vec<Refusal> {
+        self.wit_package().refused
+    }
+
+    fn wit_package(&self) -> wit::Package {
+        let functions: Vec<&'static FnInfo> = self.registry.functions().collect();
+        let types: Vec<_> = self.registry.script_types().collect();
+        wit::Package::build(&functions, &types, self.version, &self.title)
     }
 
     /// `script_api.nodes.json`: the node descriptors, canonical JSON.
@@ -128,17 +161,22 @@ impl<'r> Bindgen<'r> {
         ))
     }
 
-    /// All three files.
+    /// All four files.
     pub fn generate(&self) -> Generated {
         let api = self.script_api();
         let refused = self.refused();
+        let package = self.wit_package();
         let functions: Vec<&'static FnInfo> = self.registry.functions().collect();
         let nodes = json::to_canonical(&nodes::document(&functions, &api, &refused, self.version));
         Generated {
             files: vec![
-                (Generated::DOCS, docs::document(self, &api, &refused)),
+                (
+                    Generated::DOCS,
+                    docs::document(self, &api, &refused, &package),
+                ),
                 (Generated::NODES, nodes),
                 (Generated::SCHEMAS, self.schemas()),
+                (Generated::WIT, package.text()),
             ],
         }
     }
@@ -181,6 +219,8 @@ impl Generated {
     pub const DOCS: &'static str = "script_api.md";
     /// The node descriptors.
     pub const NODES: &'static str = "script_api.nodes.json";
+    /// The WIT package.
+    pub const WIT: &'static str = "script_api.wit";
 
     /// Every file as `(name, text)`, in name order.
     pub fn files(&self) -> &[(&'static str, String)] {
