@@ -33,6 +33,8 @@
   `DatagramBuf::fill`.
 - PLAT-20 (review): `guard_current_thread` and `spawn_guarded` in `crash.rs` give a thread a
   guarded 64 KiB alternate signal stack, so a stack overflow there writes a crash report.
+- PLAT-17 (review): on Linux a crash report lists every loaded shared library with a build-id
+  as a module; `refresh_crash_modules` (called by `DynLib`) gathers the list again.
 - **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring`, RIO,
   power and thermal events, VFS mounts, consoles.
   Settings: 13 keys, 6 live.
@@ -804,7 +806,7 @@ Mach-O UUID as the id), so macOS frames can be rebased and symbolicated (TELE-19
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-02 | in_progress |
+| P4 | S | PLAT-02 | review |
 
 **Goal.** A crash report lists every loaded image that has a GNU build-id, not only the
 executable: the game's plugin libraries, the engine's own shared libraries and the system's
@@ -908,6 +910,74 @@ what a library loaded behind the engine's back gets; `cargo run -p xtask -- ci`.
 
 **Review.** A person reads the head swap (the acquire load in the handler, the leaked heads)
 and the new `unsafe` (`dl_iterate_phdr` over every image, the two-part `write`).
+
+**Built (review).** In `euc_platform/src/crash.rs`, `modules::loaded()` walks every image with
+`dl_iterate_phdr` and keeps each one that has a GNU build-id and an executable segment, named by
+the part of `dlpi_name` after its last `/` (the executable, whose loader name is empty, by
+`current_exe`'s file name), in the loader's order, so the executable stays `modules[0]`. The
+report's head is a leaked `Vec` behind an `AtomicPtr` in `State`, built at install from a fixed
+prefix (build id, session) and the list. `refresh_crash_modules()` (exported) builds it again
+under a mutex only refreshes take and swaps it in with a release store, unless the bytes are the
+same. `DynLib::open` refreshes after loading; `DynLib` gains a `Drop` that unloads and then
+refreshes (its library is a `ManuallyDrop` field). The signal path loads the head once with an
+acquire load and writes it straight to the report file, then the body from the 8 KiB scratch,
+through `write_all` (`write` alone). The panic and hang reports read the head the same way.
+`euc_diagnostics::symbols::rebase_used(frames, modules, max)` rebases against the modules the
+frames point into only, numbered in the order the frames first reach them; `euc_telemetry`'s
+`CrashUpload::from_report` uses it with `MAX_MODULES`, so an upload names only the libraries its
+stack touched. Symbolication and TELE-20's line lookup already chose the table and the debuginfo
+per frame by its module's build-id; a test now pins that for a second module.
+
+Choices. A snapshot plus a refresh, not a walk in the handler: `dl_iterate_phdr` takes the
+loader's lock, which a crash inside `dlopen` would hold. Refreshing in `DynLib` covers what the
+engine loads (game plugins through `euc_script`); glibc has no load callback a library can hook
+without `LD_AUDIT`, so a foreign `dlopen` is covered by the public call, and until then its frames
+stay addresses, as every library's frames were before. Old heads are leaked rather than freed,
+because freeing would need the handler to take a reference count; a refresh that changes nothing
+leaks nothing, so the cost is one head (about 130 bytes a module) per real load or unload. Every
+image with a build-id is listed, system libraries too: a frame in `libc` or a GPU driver is named
+when its symbols are in a store, and a report stays on the device. The upload is narrowed instead
+(`rebase_used`), so the server is not sent the list of a player's system libraries and the
+64-module cap cannot drop a module a frame needs. Writing the head apart from the body keeps the
+handler's buffer fixed at 8 KiB however many libraries are loaded.
+
+Tests: in `tests/crash.rs`, with a cdylib built in the test by `rustc` (`libcrashfixture.so`,
+`-Wl,--build-id`, under a folder named like a user's), each a child process:
+`a_crash_in_a_shared_library_names_its_module_and_rebases_its_frame` (opened through `DynLib`
+after install; the module has the file's build-id, and a frame rebases into the function at the
+offset `dladdr` gives in the parent), `module_names_carry_no_folder` (no name holds a `/` or the
+folder, the executable is first), and
+`a_library_opened_behind_the_hooks_back_is_listed_after_a_refresh` (a raw `dlopen` is not listed
+and its frame stays an address; with `refresh_crash_modules` it is listed).
+`the_report_names_the_executable_without_its_folder` no longer pins one module. In
+`euc_diagnostics`, `an_upload_lists_only_the_modules_its_frames_use`; in `euc_telemetry`,
+`a_frame_in_a_shared_library_is_named_from_its_own_table`. `euc_package/tests/symbols.rs`
+pinned a report to one module; that one assertion is gone (the executable is still checked as
+`modules[0]`), and no packaging code changed. Run: `cargo test` of `euc_platform`,
+`euc_diagnostics`, `euc_telemetry` and `euc_package --test symbols`, clippy with `-D warnings`,
+`cargo check -p euc_platform --no-default-features --lib` for `x86_64-apple-darwin` and
+`wasm32-unknown-unknown`, and `xtask ci`. Miri: not run on the new `unsafe`; it is FFI
+(`dl_iterate_phdr`, `write`, and in the tests `dlopen`, `dlsym`, `dladdr`), which Miri does not
+model. The pointer swap is ordinary atomics on leaked boxes.
+
+Provisional on: nothing (PLAT-02 is `done`).
+
+Still open:
+- Packaging: the packer neither publishes nor strips the runtime shared libraries in a shipping
+  pack, so a frame in a game's own `.so` is rebased but has no table in the store. That is
+  PKG-25 in the packaging build spec, for the packaging owner.
+- macOS (dyld's image list and Mach-O UUIDs) is PLAT-16, and Windows (each loaded PE's
+  CodeView id) is PLAT-15 and PLAT-21: `refresh_crash_modules` does nothing there.
+- A library loaded by code that does not call `refresh_crash_modules` is listed only after the
+  next refresh. `LD_AUDIT` or a `dlopen` interposer could close that; neither is worth its
+  weight yet.
+- System libraries' symbols: a frame in `libc` or a driver rebases, but nothing publishes those
+  tables; a store could take them from a distribution's debuginfod later.
+- Person check: read the head swap (the acquire load in `write_report`, the release store and
+  the leaked heads in `refresh_crash_modules`), `write_all`, and the `unsafe` in the
+  `dl_iterate_phdr` visitor (every image's name, program headers and note segments).
+- Person check: the one-line change to `euc_package/tests/symbols.rs` (another agent's crate),
+  made so main's ci stays green.
 
 ### PLAT-20 Crash reports for stack overflows on every thread
 

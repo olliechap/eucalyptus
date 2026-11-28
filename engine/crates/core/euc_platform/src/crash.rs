@@ -321,6 +321,7 @@ mod modules {
     }
 
     /// The part of a loader's path after its last `/`: the file name, never the folder.
+    #[cfg(target_os = "linux")]
     pub(super) fn file_name(path: &[u8]) -> &[u8] {
         path.rsplit(|&b| b == b'/').next().unwrap_or(path)
     }
