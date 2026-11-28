@@ -161,12 +161,25 @@ impl GraphState {
 }
 
 /// Reusable buffers for one module, so a tick does not allocate.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Scratch {
     pub stack: Vec<Option<BlockId>>,
     pub args: Vec<Value>,
     /// A reflected call's arguments (SCRIPT-18), reused so a call does not allocate.
     pub reflect_args: Vec<euc_reflect::Value>,
+    /// A reflected call's result slot (REFL-19), reused so a `Vec3` result does not allocate.
+    pub reflect_ret: euc_reflect::Value,
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self {
+            stack: Vec::new(),
+            args: Vec::new(),
+            reflect_args: Vec::new(),
+            reflect_ret: euc_reflect::Value::Unit,
+        }
+    }
 }
 
 impl Scratch {
@@ -175,6 +188,7 @@ impl Scratch {
             stack: Vec::with_capacity(32),
             args: Vec::with_capacity(program.max_args),
             reflect_args: Vec::with_capacity(program.max_args),
+            reflect_ret: euc_reflect::Value::Unit,
         }
     }
 }
@@ -478,9 +492,12 @@ impl<C> Run<'_, C> {
                 let scratch = &mut *self.scratch;
                 let result = match self.bindings.binding_mut(index) {
                     Some(Binding::Function(call)) => call(self.ctx, &scratch.args),
-                    Some(Binding::Reflected(call)) => {
-                        call.call(self.ctx, &scratch.args, &mut scratch.reflect_args)
-                    }
+                    Some(Binding::Reflected(call)) => call.call(
+                        self.ctx,
+                        &scratch.args,
+                        &mut scratch.reflect_args,
+                        &mut scratch.reflect_ret,
+                    ),
                     _ => return Err(self.item_error(*item, "is not a function")),
                 };
                 let result =

@@ -129,13 +129,15 @@ enum Recv<'a> {
     Mut(&'a mut dyn Reflect),
 }
 
-/// What one call is given: a script's arguments in order, the receiver for a method, and the
-/// host's context slots. It borrows all three, so building one allocates nothing; after the
-/// call, each `&mut T` argument's [`Value`] holds what the function left in it.
+/// What one call is given: a script's arguments in order, the receiver for a method, the
+/// host's context slots and, if the caller wants one, a slot for the result. It borrows all of
+/// them, so building one allocates nothing; after the call, each `&mut T` argument's [`Value`]
+/// holds what the function left in it.
 pub struct CallFrame<'a, 'c> {
     receiver: Recv<'a>,
     args: &'a mut [Value],
     context: &'a mut [ContextSlot<'c>],
+    result: Option<&'a mut Value>,
 }
 
 impl<'a, 'c> CallFrame<'a, 'c> {
@@ -145,6 +147,7 @@ impl<'a, 'c> CallFrame<'a, 'c> {
             receiver: Recv::None,
             args,
             context: &mut [],
+            result: None,
         }
     }
 
@@ -163,6 +166,16 @@ impl<'a, 'c> CallFrame<'a, 'c> {
     /// The host's context slots. A context parameter takes the first slot of its type.
     pub fn with_context(mut self, slots: &'a mut [ContextSlot<'c>]) -> Self {
         self.context = slots;
+        self
+    }
+
+    /// A slot for the result (REFL-19): the call writes its result into `out` through
+    /// [`Reflect::to_value_in`], reusing `out`'s storage where its shape already matches, and
+    /// returns `Value::Unit`. A caller that keeps `out` between calls of one function pays no
+    /// allocation for a math result. A `()` return writes `Value::Unit`. Without a slot, the
+    /// call returns its result.
+    pub fn with_result(mut self, out: &'a mut Value) -> Self {
+        self.result = Some(out);
         self
     }
 
@@ -227,6 +240,7 @@ impl<'a, 'c> CallFrame<'a, 'c> {
         Ok(CallParts {
             receiver: ReceiverPart(receiver),
             args: &mut *self.args,
+            result: ResultPart(self.result.as_deref_mut()),
             context: slots.map(|slot| {
                 ContextPart(match &mut slot.value {
                     Lent::Shared(v) => Lent::Shared(&**v),
@@ -248,6 +262,7 @@ impl fmt::Debug for CallFrame<'_, '_> {
             .field("receiver", &receiver)
             .field("args", &self.args)
             .field("context", &self.context)
+            .field("result", &self.result)
             .finish()
     }
 }
@@ -417,7 +432,33 @@ impl FnInfo {
 pub struct CallParts<'f, const N: usize> {
     pub receiver: ReceiverPart<'f>,
     pub args: &'f mut [Value],
+    pub result: ResultPart<'f>,
     pub context: [ContextPart<'f>; N],
+}
+
+/// The frame's result slot, if it has one. Hidden: only generated code names it.
+#[doc(hidden)]
+pub struct ResultPart<'f>(Option<&'f mut Value>);
+
+impl ResultPart<'_> {
+    /// Hands `value` back: written into the slot, or returned when there is none.
+    fn put<T: Reflect>(self, value: &T) -> Value {
+        crate::field::count_encode();
+        match self.0 {
+            Some(slot) => {
+                value.to_value_in(slot);
+                Value::Unit
+            }
+            None => value.to_value(),
+        }
+    }
+
+    fn put_unit(self) -> Value {
+        if let Some(slot) = self.0 {
+            *slot = Value::Unit;
+        }
+        Value::Unit
+    }
 }
 
 #[doc(hidden)]
@@ -534,24 +575,33 @@ pub fn __arg<T: FromReflect>(
 #[doc(hidden)]
 pub fn __write_back<T: Reflect>(args: &mut [Value], index: usize, value: &T) {
     if let Some(slot) = args.get_mut(index) {
-        *slot = value.as_value();
+        crate::field::count_encode();
+        value.to_value_in(slot);
     }
 }
 
-/// The value of a return.
+/// The value of a return, or `Value::Unit` with the value in the frame's result slot.
 #[doc(hidden)]
-pub fn __ret<T: Reflect>(value: T) -> Result<Value, ReflectError> {
-    Ok(value.as_value())
+pub fn __ret<T: Reflect>(result: ResultPart<'_>, value: T) -> Result<Value, ReflectError> {
+    Ok(result.put(&value))
 }
 
-/// The value of a `Result<T, E>` return; an `Err` is [`CallError::Failed`].
+/// The value of a `()` return; a result slot is set to `Value::Unit`.
+#[doc(hidden)]
+pub fn __ret_unit(result: ResultPart<'_>) -> Result<Value, ReflectError> {
+    Ok(result.put_unit())
+}
+
+/// The value of a `Result<T, E>` return; an `Err` is [`CallError::Failed`] and leaves a result
+/// slot as it was.
 #[doc(hidden)]
 pub fn __ret_result<T: Reflect, E: fmt::Display>(
     info: &FnInfo,
+    result: ResultPart<'_>,
     value: Result<T, E>,
 ) -> Result<Value, ReflectError> {
     match value {
-        Ok(value) => Ok(value.as_value()),
+        Ok(value) => Ok(result.put(&value)),
         Err(err) => Err(failed(info, &err)),
     }
 }
@@ -560,10 +610,11 @@ pub fn __ret_result<T: Reflect, E: fmt::Display>(
 #[doc(hidden)]
 pub fn __ret_result_unit<E: fmt::Display>(
     info: &FnInfo,
+    result: ResultPart<'_>,
     value: Result<(), E>,
 ) -> Result<Value, ReflectError> {
     match value {
-        Ok(()) => Ok(Value::Unit),
+        Ok(()) => Ok(result.put_unit()),
         Err(err) => Err(failed(info, &err)),
     }
 }

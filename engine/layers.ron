@@ -263,6 +263,9 @@
         ("euc_platform", "euc_reflect"),
         // `#[derive(Reflect)]`, re-exported by reflection (REFL-02).
         ("euc_reflect", "euc_reflect_macros"),
+        // `Reflect` for the math value types, which math cannot implement itself (reflection spec,
+        // Depends on; math spec, Depends on; REFL-19).
+        ("euc_reflect", "euc_math"),
         // `#[agent_tool]`: the attribute, and tool input schemas from reflected argument types
         // (engine-mcp build spec, MCP-01).
         ("euc_agent_surface", "euc_agent_surface_macros"),
