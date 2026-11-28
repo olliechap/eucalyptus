@@ -16,6 +16,7 @@ mod manifest;
 mod plan;
 mod proto;
 mod provenance;
+mod reserve_guard;
 mod scratch_guard;
 mod server;
 mod ship_features;
@@ -190,6 +191,11 @@ fn check_deps() {
         (
             "scratch path check",
             scratch_guard::check_scratch_paths(&root).map(|_| ()),
+        ),
+        // No decoder reserves for a count it read before checking it (TERR-30).
+        (
+            "reservation check",
+            reserve_guard::check_reservations(&root).map(|_| ()),
         ),
         // No game content in the engine (BUILD-26), over the whole repository.
         (
