@@ -334,7 +334,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | IO-15 | review |
+| P4m | S | IO-15 | done |
 
 **Goal.** Filed by the #741 re-review (`reviews/p4m-b10-pr741-review.md`, N2; not a
 regression). `write_atomic` no longer follows a link at its temporary name (IO-15), but a `.meta`
@@ -369,6 +369,8 @@ folder and writes through `write_atomic` instead of a fixed `.tmp` name
 left as they are.
 
 **Spec.** [asset-database.md](../../modules/assets/asset-database.md) (sidecar `.meta` files).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #3; record `reviews/done-sweep/ADB-10.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ## Module rules for implementers
 

@@ -1225,7 +1225,7 @@ lingers no tick; a session run twice gives the same report.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Goal.** Off the P3b → P4 gate, but it lands before VER-20's reference-machine runs record any
 baseline. Filed by the REPL-04 done ruling (`reviews/done-sweep/batch14-ruling-a.md` A1): `bench_replay_append` failed when the
@@ -1273,6 +1273,8 @@ default parallel form, logged; and one logged run of `gate.perf`'s command over 
 - **Done-when runs** (logged in `ci-logs/p4m/b4b-ver26-benches-27b0e48.log`). `cargo test -p euc_replication --release --test bench -- --ignored` passes in its default parallel form (9 benches). `cargo test --release --workspace -- --ignored bench_` passes, run with `--no-fail-fast` so one failure could not hide another. The first workspace run found two failures, both fixed:
   - `euc_transport`'s `bench_recv_open` sent each 1,024-datagram batch in 25.6 ms of simulated time, over TRAN-17's default per-connection receive budget, so half were dropped unopened. The bench now sets the budget to the setting's maximum, 100,000 a second with a burst of 25,000, through `MemWorld::with_config`, and asserts no datagram was dropped over it; the budget is still checked for every datagram.
   - `euc_replication`'s `replay_alloc` (REPL-09) failed under load: when the writer fell behind, the tick thread's first blocking receive on the buffer pool allocated (2 allocations, 144 B). In wait mode the hand-over now polls `try_recv` with a 100 µs sleep (`WhenBehind::Wait` says so). It failed 2 of 6 runs beside four busy cores before, and passed 11 of 11 after (`ci-logs/p4m/b4b-replay-alloc-load.log` repeats the after runs). Parking instead of polling is filed as REPL-40.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #15, with the qa-lead approval of the `gate.perf` line (Ollie, 2026-11-24); both Done-when runs pass at 488f5297 (`ci-logs/done-sweep/extra-b25.log`:51 to :1624); the inventory is VER-29's; record `reviews/done-sweep/VER-26.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ### VER-27 SurfaceContract and DocFreshness gates over the catalogue export
 

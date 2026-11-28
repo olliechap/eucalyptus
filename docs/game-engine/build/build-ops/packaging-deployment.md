@@ -350,7 +350,7 @@ and a dev build reports `dev` and its GNU id. A person may revisit the direction
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | TELE-06 | review |
+| P4m | M | TELE-06 | done |
 
 Filed from reviews/onln16-pr428-review.md (TELE-06 ride-along and Follow-ups). A binary
 stripped by `strip` still holds absolute build-machine paths in `.rodata`: the panic and
@@ -385,6 +385,12 @@ Tests:
   - `machine_paths::tests` (first path named, any machine's Cargo source folder, separator, root left out).
   - `tests/symbols.rs` `a_shipped_binary_names_no_build_machine_folder`: an unremapped fixture in `<ws>/target/release` is refused naming the workspace; a remapped one packs, and the shipped bytes hold neither the workspace nor `HOME` and `CARGO_HOME`.
 - The `cc` crate passing `CFLAGS` through a build script was checked by hand on a fixture crate with an absolute source path. Without the flags the binary held the path; with them it held `/build/src/w.c`.
+
+Still open:
+- Carried to PKG-23 (delegated review, Decision Maker, 2026-11-28): S5 of `reviews/p4m-b6a-pr706-review-pkg.md`: the C path through a build script (`cc` or `cmake` reading `CFLAGS` with `CC_SHELL_ESCAPED_FLAGS`) was checked only by hand; PKG-23's Tests now hold it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #16 (sample, read in full), with #708 retro-reviewed (`reviews/done-sweep/retro-708.md`, clear) and a carry: S5 of `reviews/p4m-b6a-pr706-review-pkg.md` becomes a Tests item on PKG-23; record `reviews/done-sweep/PKG-15.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
+
 
 ### PKG-16 A static key copier for the fleet's init step
 
@@ -586,6 +592,9 @@ maker's two notes on #574; they are outside PKG-21's threat model, so not securi
 **Goal.** Filed by the #706 review (`reviews/p4m-b6a-pr706-review-pkg.md`, S2). PKG-15 remaps C and C++ build scripts with `-ffile-prefix-map`, which MSVC (`cl.exe`) does not take, so an `-msvc` target's C code (libopus, SDL3, zstd, ring) keeps its `__FILE__` and debug paths. The pack check refuses such a binary, so until this lands a Windows shipping pack may be refused. Give MSVC builds a supported remap (`/pathmap` through `CFLAGS`, or building the C code under clang-cl with `-ffile-prefix-map`), choosing the documented route; `/d1trimfile` is undocumented and is not used.
 
 **Tests.** On a Windows runner, a C fixture built with the plan's flags names no build folder, and the pack check passes on a shipping build of the game client.
+Carried from PKG-15 (delegated review, Decision Maker, 2026-11-28; `reviews/done-sweep/batch25-ruling.md` #16, S5 of `reviews/p4m-b6a-pr706-review-pkg.md`): a fixture crate whose `build.rs`
+compiles C with `cc` under the plan's environment, whose output `check_no_machine_paths` passes and, without the flags,
+refuses, on Linux and macOS as well as Windows.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md); build system's shipping profiles.
 

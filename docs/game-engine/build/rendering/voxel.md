@@ -1089,6 +1089,23 @@ another package, to settle, and is expanded against it then.
 
 **Spec.** Evolution path v2; engine-mcp spec (tool registration); VOX-06.
 
+### VOX-11 Saved chunk edits record the chunk size
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | VOX-05 | todo |
+
+**Goal.** Filed by the batch 25 ruling (`reviews/done-sweep/batch25-ruling.md`, VOX-05 HOLD and P6; `reviews/done-sweep/retro-689.md` S1).
+`ChunkEdits` is `{ chunk, columns: [local index, height], texels }`, and `voxel.chunk_size` is a
+`Game`-scope setting a game can change between releases: a save made at 32 loads at 64 onto other
+pixels with no error whenever the indices fit the new area. Carry `chunk_size` in `ChunkEdits`,
+`#[reflect(default)]` as `texels` is, and have `load_chunk_edits` refuse a mismatch.
+
+**Tests.** Edits saved at one `voxel.chunk_size` and loaded at another are refused, naming both sizes;
+a save without the field loads at the default as before.
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md) (persistence).
+
 ## Module rules for implementers
 
 1. The engine never names a game's tiles or art; inputs are images and height functions.

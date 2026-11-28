@@ -571,7 +571,7 @@ clip and graph cooking, ANIM-06).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ANIM-07 | review |
+| P4m | S | ANIM-07 | done |
 
 **Goal.** The client sets `AnimLodViewer` from the active camera before `anim.evaluate`, and the
 locally controlled (predicted) pawn evaluates at Full whatever its distance. Today no engine crate
@@ -588,6 +588,8 @@ root motion every tick; a remote pawn at the same distance runs at Half.
 **Built (review).** The camera's owner writes `AnimLodViewer` (review B-S1): `euc_gameplay` sets it from the active camera (the first rig, in entity order, following one of `CameraLodViewer::focus`, else the first `CameraView`; none removes the viewer), from `gameplay.camera` under `CameraPresentation::Tick` and from `present_cameras` and `FramePresenter` under `Frame`, written in place through a cached query (B-S2). Only a world with a `CameraLodViewer` resource gets a viewer, and only `GameplayNetPlugin` on a client inserts one: an offline world's root motion feeds `gameplay.movement`, so a viewer there would make the simulation depend on the camera; an offline viewer needs every root-motion pawn pinned at Full first and is left to a follow-up WP. `euc_gameplay_net` reads nothing from the camera: its `gameplay_net.anim_lod_pin`, before `gameplay.camera` on a client (split in two since: see the follow-up below), pins predicted characters with a graph and no pin at Full, names the predicted pawns as the viewer's focus, and on a character that stops being predicted removes only the pin it set, so a game's own pin at any rate is never taken over or removed (N4); it keeps its query and scratch list, so a steady tick allocates nothing. It works with or without `NetAnimPlugin`, whose owner path pins at Full as before. Tests: `a_predicted_pawn_stays_at_full_while_a_remote_as_far_drops_to_half` (a mutant that drops the pin fails it), `the_viewer_follows_the_predicted_pawns_rig_and_pins_come_and_go_with_prediction` and `an_offline_world_with_a_camera_gets_no_viewer` (`euc_gameplay_net`), `the_lod_viewer_follows_the_camera_only_where_a_world_opts_in` (`euc_gameplay`, Tick, Frame and no opt-in).
 
 Re-review follow-up (PR #695): `gameplay_net.anim_lod_pin` was anchored before `gameplay.camera` only, and nothing ordered it before `anim.evaluate`. It is split in two client systems: `gameplay_net.anim_lod_pin` pins (and unpins) before `anim.evaluate`, and `gameplay_net.anim_lod_focus` (`ANIM_LOD_FOCUS`) names the predicted pawns as the viewer's focus before `gameplay.camera`, each with its own cached query and scratch list. `the_lod_pin_runs_before_anim_evaluate` (`tests/anim_lod_pin.rs`) checks the client's schedule puts the pin in an earlier wave than `anim.evaluate`. A game's own pin on a predicted pawn, at any rate, stands (main's pin system leaves any existing `AnimLodPin`), and `follow_anim` no longer pins the client's pawn either; `AnimExternalStep` keeps a pawn prediction steps at Full regardless. Tests: `a_games_own_pin_on_a_predicted_pawn_stands` (no networked animation: the Half pin stands and the pawn evaluates at Half) and `a_pawn_prediction_steps_is_posed_at_full_under_a_games_pin` (networked animation: the Half pin stands and the pawn is posed at Full every tick). Mutants on the split systems (each run against `tests/anim_lod_pin.rs` and `tests/anim_lod.rs`, then reverted; all killed): the pin anchored after `anim.evaluate` (`the_lod_pin_runs_before_anim_evaluate`); the pin overriding a game's pin (both pin tests and `the_viewer_follows_the_predicted_pawns_rig_and_pins_come_and_go_with_prediction`); no pin set (that test and `a_predicted_pawn_stays_at_full_while_a_remote_as_far_drops_to_half`); the focus never set (`the_viewer_follows_…`); `anim.evaluate` honouring the pin on an `AnimExternalStep` pawn (`a_pawn_prediction_steps_is_posed_at_full_under_a_games_pin`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #8 (sample, read in full); record `reviews/done-sweep/ANIM-18.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ### ANIM-19 Socket followers
 
@@ -619,7 +621,7 @@ dev-dependency, within 0.1 mm of `Skeleton::socket_world`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | ANIM-08 | review |
+| P4m | M | ANIM-08 | done |
 
 **Goal.** Networked pawns can move by root motion. Their animation state, and the root motion it makes, is predicted with the pawn's movement in the prediction step, so the client and the server apply the same displacement each tick. Until then, `gameplay_net.no_root_motion` drops root motion on every networked pawn (ANIM-08 R2). Filed by ANIM-08 (`reviews/anim08-plan.md` R2). Split from ANIM-20 at the crate boundary by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md`, "ANIM-20 ruling", R12 to R17), which sized the whole at L. This part is `euc_animation`'s:
 - an `AnimExternalStep` marker: on an entity that carries it, `anim.evaluate` does not advance the graph or write `RootMotionDelta` or notifies, poses it from its current logic state at Full, then runs foot IK, `PreviousPose` and `anim.sockets` as usual (R12);
@@ -645,11 +647,13 @@ Choices:
 
 Mutants (each run against `tests/predicted.rs`, then reverted; all killed): dropping from `load_predicted` the previous state, its phase, the transition, `from_frozen`, the fade's ticks, the ticks in state, the montage's blend-in ticks, blend-out length, blend-out ticks, `from_frozen` or `stopped`, or the root delta; storing a zero previous phase, no ticks in state, no fade ticks or `stopped` false; and not snapping the previous phase, the root delta or the time in state in predicted mode. All but the last three load mutants fail both `load_predicted_after_advance_logic_round_trips_every_field` and `a_predicted_instance_reloaded_at_any_tick_matches_one_that_was_never_reloaded`; the root-delta load mutant and the store mutants fail the first, and the time-in-state snap mutant fails it on the bitwise time-in-state check.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #6 (`reviews/anim20-pr704-review.md`, #704); record `reviews/done-sweep/ANIM-20a.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
+
 ### ANIM-20b Predicted root motion: the networked pawn
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | ANIM-20a | review |
+| P4m | M | ANIM-20a | done |
 
 **Goal.** The `euc_gameplay_net` half of ANIM-20 (`reviews/p4m-b5-pr695-review-b.md` R12, R13, R15 to R17):
 - `NetAnimMotion` (`#[replicated(stream = snapshot, condition = Owner)]`, predicted) and `NetAnim` registered with `prediction.interpolate::<NetAnim>()`, exact `matches` on the grid;
@@ -687,6 +691,8 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 - **A snapped correction cuts the pose (N2).** When netcode snaps a server state (outside the history, or newer than the newest prediction), nothing is re-simulated, the first-time tick loads the new mirrors with no clone, and the pose cuts with no fade. That is the right result for a snap.
 - **Allocations (N3).** `anim_predict` builds an entity list, a notifies list and an `AnimNotifies` value each tick (plus one clone per correction, accepted by R9): ANIM-23.
 - **The bench row (N4)** was measured in a debug build only (1.01× and 1.18× of `anim.evaluate` for 64 pawns, a shared container); a release figure is a person check for VER-20's reference benches.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #7 (`reviews/anim20-pr704-review.md`, #704; its N3 stays a note); record `reviews/done-sweep/ANIM-20b.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ### ANIM-21 Evaluate animation after the tick's movement
 
