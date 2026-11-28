@@ -3,7 +3,9 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
+use euc_kernel::JobSystem;
 use taffy::prelude::{
     AvailableSpace, Dimension, LengthPercentage, LengthPercentageAuto, NodeId, TaffyTree,
 };
@@ -179,6 +181,9 @@ struct Node {
     style_dirty: bool,
     paint_dirty: bool,
     paint: Vec<DrawCmd>,
+    /// Its last paint drew text from bitmaps while fields it needs were made on jobs; it
+    /// paints again when fields land (UI-18).
+    awaits_fields: bool,
 }
 
 struct ScreenEntry {
@@ -212,6 +217,8 @@ pub struct UiTree {
     emit_dirty: bool,
     strings_revision: u64,
     draw: DrawList,
+    /// The atlas epoch the cached paint refers to; a newer one means a page was evicted.
+    drawn_epoch: u64,
     /// The draw list of each screen layer, bottom to top, and a revision that bumps when it
     /// changes, so a renderer rebuilds only the layers that changed.
     layers: [(DrawList, u64); ScreenLayer::ALL.len()],
@@ -263,6 +270,7 @@ impl UiTree {
             emit_dirty: true,
             strings_revision: 0,
             draw: DrawList::new(),
+            drawn_epoch: 0,
             layers: Default::default(),
             reduced_motion: false,
             debug_layout: false,
@@ -400,6 +408,39 @@ impl UiTree {
         if self.text.field_min_px() != before {
             for n in &mut self.nodes {
                 n.paint_dirty = n.alive;
+            }
+        }
+    }
+
+    /// Makes distance fields on `jobs` (UI-18): text whose fields are not ready draws from
+    /// hinted bitmaps and swaps to fields, a whole run at once, in the frame after they land.
+    /// `None` makes them on the painting thread. `euc_client` hands its pool over itself.
+    pub fn set_field_jobs(&mut self, jobs: Option<Arc<JobSystem>>) {
+        self.text.set_field_jobs(jobs);
+    }
+
+    /// `ui.msdf.prewarm`: with a job pool, each font's printable ASCII fields are made on jobs
+    /// as it loads (or as the pool is set).
+    pub fn set_field_prewarm(&mut self, on: bool) {
+        self.text.set_field_prewarm(on);
+    }
+
+    /// Waits for every field being made on a job and lands it, so the next [`Self::update`]
+    /// draws what a tree without jobs would: for tests that compare frames, and loading
+    /// screens. Returns how many landed.
+    pub fn wait_fields(&mut self) -> usize {
+        let landed = self.text.wait_fields();
+        self.fields_landed(landed);
+        landed
+    }
+
+    /// Repaints the nodes that drew bitmaps for fields once some have landed.
+    fn fields_landed(&mut self, landed: usize) {
+        if landed > 0 {
+            for n in &mut self.nodes {
+                if n.alive && n.awaits_fields {
+                    n.paint_dirty = true;
+                }
             }
         }
     }
@@ -1028,6 +1069,9 @@ impl UiTree {
     /// Runs one UI frame: bindings, input, style, layout and paint.
     pub fn update(&mut self, cx: &mut ReactiveCx, input: &UiFrameInput) -> UiFrameOutput {
         let mut out = UiFrameOutput::default();
+        self.text.begin_frame();
+        let landed = self.text.collect_fields();
+        self.fields_landed(landed);
         self.run_bindings(cx);
         if self.strings.revision() != self.strings_revision {
             self.strings_revision = self.strings.revision();
@@ -1438,10 +1482,15 @@ impl UiTree {
     }
 
     fn repaint(&mut self) -> bool {
-        let generation = self.text.atlas().generation();
         let mut any = self.paint_nodes();
-        if self.text.atlas().generation() != generation {
-            // The atlas was cleared while painting; earlier glyph UVs are stale.
+        // A page evicted since the cached paint (or while painting) may have held glyphs that
+        // paint still points at: paint everything again, a few times at most if the frame
+        // itself needs more than the atlas holds.
+        for _ in 0..3 {
+            if self.text.atlas().epoch() == self.drawn_epoch {
+                break;
+            }
+            self.drawn_epoch = self.text.atlas().epoch();
             for n in &mut self.nodes {
                 n.paint_dirty = n.alive;
             }
@@ -1475,6 +1524,8 @@ impl UiTree {
                 *revision += 1;
             }
         }
+        // What this frame draws from is used now, so eviction leaves it to last.
+        self.text.touch_pages(&self.draw.cmds);
         true
     }
 
@@ -1527,6 +1578,7 @@ impl UiTree {
                 checked: false,
             };
             let mut list = DrawList::new();
+            self.text.take_awaiting();
             let node = &self.nodes[i];
             let mut pcx = PaintCx {
                 list: &mut list,
@@ -1541,6 +1593,7 @@ impl UiTree {
             node.widget.paint(&mut pcx);
             self.nodes[i].paint = list.cmds;
             self.nodes[i].paint_dirty = false;
+            self.nodes[i].awaits_fields = self.text.take_awaiting();
         }
         any
     }
@@ -1648,6 +1701,7 @@ impl UiTree {
             style_dirty: true,
             paint_dirty: true,
             paint: Vec::new(),
+            awaits_fields: false,
         };
         if (index as usize) < self.nodes.len() {
             let generation = self.nodes[index as usize].generation;

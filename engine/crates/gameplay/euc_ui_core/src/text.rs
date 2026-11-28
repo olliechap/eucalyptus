@@ -7,6 +7,13 @@
 //! [`FIELD_EM_PX`] and serves every size and scale. BiDi and complex-script line breaking are
 //! not built yet.
 //!
+//! With a job pool ([`TextSystem::set_field_jobs`]) fields are made on kernel jobs (UI-18):
+//! [`TextSystem::request_field`] never waits, a run whose fields are not all ready draws from
+//! hinted bitmaps, and finished fields land in the atlas when [`TextSystem::collect_fields`]
+//! runs. A font's printable ASCII fields are made as it loads (`ui.msdf.prewarm`). The atlas
+//! keeps four pages of each kind and, when a kind is full, empties the one used least recently
+//! ([`GlyphAtlas::epoch`]).
+//!
 //! Each font knows its family, full name and weight from its own name and OS/2 tables, so a
 //! style's `font-family` and `font-weight` pick a font with [`TextSystem::find_font`]. The
 //! picked font is tried first for every character; the rest of the chain is the fallback.
@@ -16,9 +23,14 @@
 //! a whole multiple of its glyph size, every glyph on a whole pixel, and is never a fallback for
 //! other fonts.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use euc_kernel::{JobDesc, JobHandle, JobSystem, TaskPriority};
+use euc_memory::MemTag;
 
 use euc_math::GlyphGrid;
 use swash::scale::{Render, ScaleContext, Source};
@@ -27,6 +39,7 @@ use swash::text::cluster::Whitespace;
 use swash::zeno::Format;
 use swash::{CacheKey, FontRef, StringId};
 
+use crate::draw::DrawCmd;
 use crate::field::{generate, Shape};
 use crate::style::{TextAlign, TextRendering};
 use crate::UiError;
@@ -176,6 +189,8 @@ pub struct AtlasPage {
     changes: Vec<(u64, [u32; 4])>,
     /// Changes at or before this revision have left `changes`.
     forgotten: u64,
+    /// The atlas's use clock when a glyph on this page was last looked up, placed or drawn.
+    used: u64,
 }
 
 /// Boxes a page remembers; a renderer further behind uploads the whole page.
@@ -191,6 +206,7 @@ impl AtlasPage {
             revision: 0,
             changes: Vec::new(),
             forgotten: 0,
+            used: 0,
         }
     }
 
@@ -289,15 +305,21 @@ impl AtlasPage {
 pub struct GlyphAtlas {
     pages: Vec<AtlasPage>,
     glyphs: HashMap<(FontId, u16, u32), Option<AtlasGlyph>>,
-    /// Bumps whenever the atlas is cleared, so cached draw lists know their UVs are stale.
+    /// Bumps whenever every page is dropped at once, so a renderer drops its textures. Pages
+    /// are evicted one at a time now (UI-18), so it does not move.
     generation: u64,
     /// Bumps whenever pixels change, so a renderer knows to upload.
     revision: u64,
+    /// Bumps whenever a page is emptied for reuse, so cached draw lists know some UVs are stale.
+    epoch: u64,
+    evictions: u64,
+    /// The use clock pages are stamped with ([`TextSystem::begin_frame`]).
+    clock: u64,
 }
 
 /// Atlas page edge in texels.
 pub const ATLAS_PAGE: u32 = 1024;
-/// Pages of each kind (coverage, field) kept before the atlas is cleared and refilled.
+/// Pages of each kind (coverage, field) kept; past them the least recently used is reused.
 const ATLAS_PAGES: usize = 4;
 
 /// The em size, in pixels, a glyph's distance field is made at. One field serves every size.
@@ -323,6 +345,38 @@ impl GlyphAtlas {
         self.revision
     }
 
+    /// Bumps whenever a page is emptied for reuse: draw commands made before it may point at
+    /// glyphs that are gone, so a tree paints again when it moves.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Pages emptied for reuse so far.
+    pub fn evictions(&self) -> u64 {
+        self.evictions
+    }
+
+    fn touch(&mut self, page: u16) {
+        if let Some(p) = self.pages.get_mut(usize::from(page)) {
+            p.used = self.clock;
+        }
+    }
+
+    /// Empties page `i` for reuse: its glyphs leave the map, and a renderer takes the whole
+    /// page as new, with its other pages and textures kept.
+    fn evict(&mut self, i: usize) {
+        let channels = self.pages[i].channels;
+        self.revision += 1;
+        let mut page = AtlasPage::new(ATLAS_PAGE, channels);
+        page.revision = self.revision;
+        page.forgotten = self.revision;
+        self.pages[i] = page;
+        self.glyphs
+            .retain(|_, entry| entry.is_none_or(|g| usize::from(g.page) != i));
+        self.epoch += 1;
+        self.evictions += 1;
+    }
+
     /// Places a `w` by `h` box of `channels`-byte texels on a page of that kind.
     fn insert(&mut self, channels: u32, w: u32, h: u32, data: &[u8]) -> Option<(u16, u32, u32)> {
         let mut spot = None;
@@ -338,14 +392,19 @@ impl GlyphAtlas {
         if spot.is_none() {
             let of_kind = self.pages.iter().filter(|p| p.channels == channels).count();
             if of_kind >= ATLAS_PAGES {
-                self.pages.clear();
-                self.glyphs.clear();
-                self.generation += 1;
+                // The page of this kind used least recently; ties to the lowest index.
+                let lru = (0..self.pages.len())
+                    .filter(|i| self.pages[*i].channels == channels)
+                    .min_by_key(|i| (self.pages[*i].used, *i))?;
+                self.evict(lru);
+                let (x, y) = self.pages[lru].alloc(w, h)?;
+                spot = Some((lru, x, y));
+            } else {
+                let mut page = AtlasPage::new(ATLAS_PAGE, channels);
+                let (x, y) = page.alloc(w, h)?;
+                self.pages.push(page);
+                spot = Some((self.pages.len() - 1, x, y));
             }
-            let mut page = AtlasPage::new(ATLAS_PAGE, channels);
-            let (x, y) = page.alloc(w, h)?;
-            self.pages.push(page);
-            spot = Some((self.pages.len() - 1, x, y));
         }
         let (i, x, y) = spot?;
         let page = &mut self.pages[i];
@@ -357,6 +416,7 @@ impl GlyphAtlas {
         }
         self.revision += 1;
         page.revision = self.revision;
+        page.used = self.clock;
         if page.changes.len() >= PAGE_CHANGES {
             page.forgotten = page.changes.remove(0).0;
         }
@@ -379,7 +439,68 @@ pub struct TextSystem {
     shaped: u64,
     /// `ui.msdf.min_px`: `auto` text at or above it draws from distance fields.
     field_min_px: f32,
+    /// Where fields are made when set (UI-18); without it, where they are asked for.
+    jobs: Option<Arc<JobSystem>>,
+    /// Fields on jobs, not yet in the atlas.
+    pending: BTreeMap<(FontId, u16), PendingField>,
+    /// Numbers fields in the order they were asked for, which is the order they land in.
+    asked: u64,
+    /// `ui.msdf.prewarm`: a font's printable ASCII fields are made as it loads.
+    prewarm: bool,
+    /// A run drew bitmaps because a field it needs is pending, since [`Self::take_awaiting`].
+    awaiting: bool,
+    inline_fields: u64,
+    job_fields: u64,
 }
+
+/// The name of the job that makes a distance field.
+pub const FIELD_JOB: &str = "euc.ui.field";
+
+/// Where a glyph's distance field stands ([`TextSystem::request_field`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldState {
+    Ready(AtlasGlyph),
+    /// Being made on a job: draw the glyph another way for now.
+    Pending,
+    /// The glyph has no field (no ink, a bitmap font, or an outline the generator cannot
+    /// resolve): it draws from coverage bitmaps.
+    Missing,
+}
+
+/// What the field pipeline has done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FieldStats {
+    /// Fields made on the thread that asked for them.
+    pub inline: u64,
+    /// Fields made on jobs that have landed in the atlas.
+    pub on_jobs: u64,
+    /// Fields on jobs not yet landed.
+    pub pending: usize,
+    /// Atlas pages emptied for reuse.
+    pub evictions: u64,
+}
+
+/// A field's RGBA8 texels, or `None` when the generator could not resolve its outline.
+type FieldBytes = Option<Vec<u8>>;
+
+struct PendingField {
+    order: u64,
+    left: i32,
+    top: i32,
+    w: u32,
+    h: u32,
+    job: JobHandle,
+    out: Arc<Mutex<Option<FieldBytes>>>,
+}
+
+/// The field of `shape` on a `w` by `h` grid as RGBA8, or `None` when it looks wrong.
+fn field_bytes(shape: &Shape, w: u32, h: u32) -> FieldBytes {
+    let field = generate(shape, w, h, f64::from(FIELD_RANGE) * 0.5 + 1.0);
+    (field.suspect == 0).then(|| field.to_rgba8(f64::from(FIELD_RANGE)))
+}
+
+/// The characters a font's fields are made for as it loads: printable ASCII.
+const PREWARM: std::ops::RangeInclusive<char> = '!'..='~';
 
 /// Layouts kept before the cache is emptied.
 const LAYOUT_CACHE: usize = 4096;
@@ -410,6 +531,13 @@ impl TextSystem {
             missing: BTreeSet::new(),
             shaped: 0,
             field_min_px: FIELD_MIN_PX,
+            jobs: None,
+            pending: BTreeMap::new(),
+            asked: 0,
+            prewarm: true,
+            awaiting: false,
+            inline_fields: 0,
+            job_fields: 0,
         }
     }
 
@@ -435,7 +563,11 @@ impl TextSystem {
             key,
         });
         self.layouts.clear();
-        Ok(FontId(self.fonts.len() as u16 - 1))
+        let id = FontId(self.fonts.len() as u16 - 1);
+        if self.prewarm && self.jobs.is_some() {
+            self.prewarm_fields(id);
+        }
+        Ok(id)
     }
 
     /// Adds a bitmap font named `name`, the name a style's `font-family` picks it by. `image`
@@ -881,8 +1013,11 @@ impl TextSystem {
         if let Some(face) = self.bitmap(font) {
             let scale = face.scale(size_px);
             let key = (font, id, scale);
-            if let Some(found) = self.atlas.glyphs.get(&key) {
-                return *found;
+            if let Some(found) = self.atlas.glyphs.get(&key).copied() {
+                if let Some(g) = found {
+                    self.atlas.touch(g.page);
+                }
+                return found;
             }
             let entry = self.rasterize_bitmap(font, id, scale);
             self.atlas.glyphs.insert(key, entry);
@@ -890,8 +1025,11 @@ impl TextSystem {
         }
         let size_q = (size_px * 4.0).round().max(4.0) as u32;
         let key = (font, id, size_q);
-        if let Some(found) = self.atlas.glyphs.get(&key) {
-            return *found;
+        if let Some(found) = self.atlas.glyphs.get(&key).copied() {
+            if let Some(g) = found {
+                self.atlas.touch(g.page);
+            }
+            return found;
         }
         let entry = self.rasterize(font, id, size_q as f32 / 4.0);
         self.atlas.glyphs.insert(key, entry);
@@ -929,21 +1067,271 @@ impl TextSystem {
     /// The atlas entry of a glyph's distance field, made on first use: an RGBA8 MTSDF at
     /// [`FIELD_EM_PX`], [`FIELD_RANGE`] texels of distance with half of it as padding. `left`
     /// and `top` are in field texels at that em size; drawn at `size` pixels, the glyph's box
-    /// is the entry scaled by `size / FIELD_EM_PX` from the pen.
+    /// is the entry scaled by `size / FIELD_EM_PX` from the pen. Waits for a field being made
+    /// on a job; painting asks with [`Self::request_field`], which never waits.
     ///
     /// `None` for glyphs with no ink, bitmap fonts, and outlines whose contours overlap (the
     /// generator does not resolve them; such glyphs draw from coverage bitmaps).
     pub fn field_glyph(&mut self, font: FontId, id: u16) -> Option<AtlasGlyph> {
+        match self.request_field(font, id) {
+            FieldState::Ready(g) => Some(g),
+            FieldState::Missing => None,
+            FieldState::Pending => {
+                if let Some(p) = self.pending.get(&(font, id)) {
+                    p.job.wait();
+                }
+                self.land((font, id));
+                self.atlas
+                    .glyphs
+                    .get(&(font, id, FIELD_KEY))
+                    .copied()
+                    .flatten()
+            }
+        }
+    }
+
+    /// Where a glyph's field stands, asking for it if nobody has: with a job pool it is made on
+    /// a job and this answers [`FieldState::Pending`] until [`Self::collect_fields`] lands it;
+    /// without one (or with a pool that has no workers, which runs jobs where they are spawned)
+    /// it is made now. Never waits for a job.
+    pub fn request_field(&mut self, font: FontId, id: u16) -> FieldState {
+        self.ask_field(font, id, TaskPriority::Normal)
+    }
+
+    fn ask_field(&mut self, font: FontId, id: u16, priority: TaskPriority) -> FieldState {
         if usize::from(font.0) >= self.fonts.len() {
-            return None;
+            return FieldState::Missing;
         }
-        let key = (font, id, FIELD_KEY);
-        if let Some(found) = self.atlas.glyphs.get(&key) {
-            return *found;
+        if let Some(found) = self.atlas.glyphs.get(&(font, id, FIELD_KEY)).copied() {
+            return match found {
+                Some(g) => {
+                    self.atlas.touch(g.page);
+                    FieldState::Ready(g)
+                }
+                None => FieldState::Missing,
+            };
         }
-        let entry = self.make_field(font, id);
-        self.atlas.glyphs.insert(key, entry);
-        entry
+        if self.pending.contains_key(&(font, id)) {
+            return FieldState::Pending;
+        }
+        let Some((shape, left, top, w, h)) = self.field_shape(font, id) else {
+            self.atlas.glyphs.insert((font, id, FIELD_KEY), None);
+            return FieldState::Missing;
+        };
+        let Some(jobs) = self.jobs.clone() else {
+            let bytes = field_bytes(&shape, w, h);
+            self.inline_fields += 1;
+            return self.place_field((font, id), bytes, left, top, w, h);
+        };
+        let out = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&out);
+        let desc = JobDesc {
+            name: FIELD_JOB,
+            priority,
+            tag: MemTag::Ui,
+        };
+        // A panic in the generator leaves the glyph on bitmaps rather than reaching whoever
+        // waits for the job.
+        let job = jobs.spawn(desc, move || {
+            let bytes =
+                catch_unwind(AssertUnwindSafe(|| field_bytes(&shape, w, h))).unwrap_or(None);
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes);
+        });
+        self.asked += 1;
+        self.pending.insert(
+            (font, id),
+            PendingField {
+                order: self.asked,
+                left,
+                top,
+                w,
+                h,
+                job,
+                out,
+            },
+        );
+        if jobs.worker_count() == 0 && self.pending[&(font, id)].job.is_done() {
+            // The pool ran it here and now.
+            self.land((font, id));
+            self.job_fields -= 1;
+            self.inline_fields += 1;
+            return match self
+                .atlas
+                .glyphs
+                .get(&(font, id, FIELD_KEY))
+                .copied()
+                .flatten()
+            {
+                Some(g) => FieldState::Ready(g),
+                None => FieldState::Missing,
+            };
+        }
+        FieldState::Pending
+    }
+
+    /// Puts a made field in the atlas under its glyph.
+    fn place_field(
+        &mut self,
+        key: (FontId, u16),
+        bytes: FieldBytes,
+        left: i32,
+        top: i32,
+        w: u32,
+        h: u32,
+    ) -> FieldState {
+        let entry = bytes.and_then(|data| {
+            let (page, x, y) = self.atlas.insert(4, w, h, &data)?;
+            Some(AtlasGlyph {
+                page,
+                x,
+                y,
+                w,
+                h,
+                left,
+                top,
+            })
+        });
+        self.atlas.glyphs.insert((key.0, key.1, FIELD_KEY), entry);
+        match entry {
+            Some(g) => FieldState::Ready(g),
+            None => FieldState::Missing,
+        }
+    }
+
+    /// Lands a pending field whose job has finished.
+    fn land(&mut self, key: (FontId, u16)) {
+        let Some(p) = self.pending.remove(&key) else {
+            return;
+        };
+        let bytes = p
+            .out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .flatten();
+        self.job_fields += 1;
+        self.place_field(key, bytes, p.left, p.top, p.w, p.h);
+    }
+
+    /// Lands every field whose job has finished, in the order they were asked for, without
+    /// waiting. Returns how many landed (with or without a field). A tree calls it once a
+    /// frame before painting.
+    pub fn collect_fields(&mut self) -> usize {
+        let mut done: Vec<(u64, (FontId, u16))> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.job.is_done())
+            .map(|(k, p)| (p.order, *k))
+            .collect();
+        done.sort_unstable();
+        for (_, key) in &done {
+            self.land(*key);
+        }
+        done.len()
+    }
+
+    /// Waits for every pending field and lands them all, in the order they were asked for, so
+    /// the atlas holds what it would have without jobs. For tests that need the same frame
+    /// every run, and loading screens. Returns how many landed.
+    pub fn wait_fields(&mut self) -> usize {
+        for p in self.pending.values() {
+            p.job.wait();
+        }
+        self.collect_fields()
+    }
+
+    /// Fields on jobs not yet landed.
+    pub fn pending_fields(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Makes fields on `jobs` from now on (`None`: where they are asked for). With prewarm
+    /// on, the loaded fonts' printable ASCII fields are asked for at once.
+    pub fn set_field_jobs(&mut self, jobs: Option<Arc<JobSystem>>) {
+        self.jobs = jobs;
+        if self.prewarm && self.jobs.is_some() {
+            for font in 0..self.fonts.len() {
+                self.prewarm_fields(FontId(font as u16));
+            }
+        }
+    }
+
+    pub fn has_field_jobs(&self) -> bool {
+        self.jobs.is_some()
+    }
+
+    /// `ui.msdf.prewarm`: with a job pool, a font's printable ASCII fields are made on jobs as
+    /// it loads. On by default.
+    pub fn set_field_prewarm(&mut self, on: bool) {
+        self.prewarm = on;
+    }
+
+    pub fn field_prewarm(&self) -> bool {
+        self.prewarm
+    }
+
+    /// Asks for the fields of `font`'s printable ASCII glyphs at background priority, on the
+    /// job pool. Without a pool it asks for none: making them inline would stall the caller.
+    /// Returns how many were newly asked for.
+    pub fn prewarm_fields(&mut self, font: FontId) -> usize {
+        if self.jobs.is_none() {
+            return 0;
+        }
+        let Some(f) = self.fonts.get(usize::from(font.0)) else {
+            return 0;
+        };
+        let charmap = f.as_ref().charmap();
+        let ids: BTreeSet<u16> = PREWARM
+            .map(|ch| charmap.map(ch))
+            .filter(|id| *id != 0)
+            .collect();
+        let mut asked = 0;
+        for id in ids {
+            let known = self.atlas.glyphs.contains_key(&(font, id, FIELD_KEY))
+                || self.pending.contains_key(&(font, id));
+            if !known {
+                self.ask_field(font, id, TaskPriority::Background);
+                asked += 1;
+            }
+        }
+        asked
+    }
+
+    pub fn field_stats(&self) -> FieldStats {
+        FieldStats {
+            inline: self.inline_fields,
+            on_jobs: self.job_fields,
+            pending: self.pending.len(),
+            evictions: self.atlas.evictions,
+        }
+    }
+
+    /// Notes that a run drew bitmaps while a field it needs is pending.
+    pub(crate) fn note_awaiting(&mut self) {
+        self.awaiting = true;
+    }
+
+    /// Whether a run drew bitmaps for a pending field since the last call.
+    pub(crate) fn take_awaiting(&mut self) -> bool {
+        std::mem::take(&mut self.awaiting)
+    }
+
+    /// Moves the atlas's use clock on: pages touched from now on count as newer than any
+    /// before. A tree calls it once a frame.
+    pub fn begin_frame(&mut self) {
+        self.atlas.clock += 1;
+    }
+
+    /// Marks the pages `cmds` draw from as used now, so eviction leaves them to last.
+    pub fn touch_pages(&mut self, cmds: &[DrawCmd]) {
+        for cmd in cmds {
+            match cmd {
+                DrawCmd::Glyph { page, .. }
+                | DrawCmd::GlyphShadow { page, .. }
+                | DrawCmd::FieldGlyph { page, .. } => self.atlas.touch(*page),
+                _ => {}
+            }
+        }
     }
 
     /// The outline of a glyph at [`FIELD_EM_PX`], unhinted, as a [`Shape`] in field texels,
@@ -1009,39 +1397,21 @@ impl TextSystem {
     }
 
     /// Makes the distance fields of every glyph `text` shapes to in `font` (the chain's head
-    /// when `None`) now, so drawing it later does not. A field takes a few hundred
-    /// microseconds; a game calls this behind a loading screen for its large text. Returns the
-    /// number of glyphs that have a field.
+    /// when `None`) now, so drawing it later does not, and waits for them (on the job pool's
+    /// workers when one is set). A game calls this behind a loading screen for its large text.
+    /// Returns the number of glyphs that have a field.
     pub fn prepare_fields(&mut self, font: Option<FontId>, text: &str) -> usize {
         let layout = self.layout_in(font, text, FIELD_EM_PX, None, TextAlign::Start);
+        for glyph in layout.lines.iter().flat_map(|l| &l.glyphs) {
+            self.request_field(glyph.font, glyph.id);
+        }
         let mut made = 0;
-        for line in &layout.lines {
-            for glyph in &line.glyphs {
-                if self.field_glyph(glyph.font, glyph.id).is_some() {
-                    made += 1;
-                }
+        for glyph in layout.lines.iter().flat_map(|l| &l.glyphs) {
+            if self.field_glyph(glyph.font, glyph.id).is_some() {
+                made += 1;
             }
         }
         made
-    }
-
-    fn make_field(&mut self, font: FontId, id: u16) -> Option<AtlasGlyph> {
-        let (shape, left, top, w, h) = self.field_shape(font, id)?;
-        let field = generate(&shape, w, h, f64::from(FIELD_RANGE) * 0.5 + 1.0);
-        if field.suspect > 0 {
-            return None;
-        }
-        let data = field.to_rgba8(f64::from(FIELD_RANGE));
-        let (page, x, y) = self.atlas.insert(4, w, h, &data)?;
-        Some(AtlasGlyph {
-            page,
-            x,
-            y,
-            w,
-            h,
-            left,
-            top,
-        })
     }
 
     fn rasterize_bitmap(&mut self, font: FontId, cell: u16, scale: u32) -> Option<AtlasGlyph> {

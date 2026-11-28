@@ -16,7 +16,7 @@ use crate::draw::{DrawCmd, DrawList, ImageId};
 use crate::geom::{Color, Rect, Size};
 use crate::loc::{LocArg, Strings};
 use crate::style::{States, Style, TextAlign};
-use crate::text::{FontId, TextSystem, FIELD_EM_PX, FIELD_RANGE};
+use crate::text::{FieldState, FontId, TextSystem, FIELD_EM_PX, FIELD_RANGE};
 
 /// Where a widget's text comes from.
 #[derive(Clone, Debug, PartialEq)]
@@ -322,6 +322,20 @@ impl PaintCx<'_> {
             .text_shadow
             .filter(|s| s.color.a > 0.0 && color.a > 0.0);
         let first = self.list.len();
+        // A run swaps to fields in one frame: while any field it needs is being made on a job,
+        // every glyph of it draws from hinted bitmaps (UI-18).
+        let rendering = self.style.text_rendering;
+        let mut fields = true;
+        for glyph in layout.lines.iter().flat_map(|l| &l.glyphs) {
+            if self.text.uses_field(glyph.font, size, rendering)
+                && self.text.request_field(glyph.font, glyph.id) == FieldState::Pending
+            {
+                fields = false;
+            }
+        }
+        if !fields {
+            self.text.note_awaiting();
+        }
         for line in &layout.lines {
             let start = match align {
                 _ if wrap => area.x + line.offset,
@@ -330,12 +344,12 @@ impl PaintCx<'_> {
                 TextAlign::End => area.right() - line.width,
             };
             let baseline = (top + line.baseline).round();
-            let rendering = self.style.text_rendering;
             for glyph in &line.glyphs {
                 // A distance-field glyph keeps its fractional pen position and scales its
                 // field's box from the field's em size.
-                if self.text.uses_field(glyph.font, size, rendering)
-                    && let Some(entry) = self.text.field_glyph(glyph.font, glyph.id)
+                if fields
+                    && self.text.uses_field(glyph.font, size, rendering)
+                    && let FieldState::Ready(entry) = self.text.request_field(glyph.font, glyph.id)
                 {
                     let k = size / FIELD_EM_PX;
                     let x = start + glyph.x + entry.left as f32 * k;

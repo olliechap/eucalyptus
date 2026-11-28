@@ -2326,6 +2326,7 @@ dependencies = [
  "euc_agent_surface",
  "euc_ecs",
  "euc_input",
+ "euc_kernel",
  "euc_materials",
  "euc_math",
  "euc_platform",
@@ -2347,8 +2348,11 @@ name = "euc_ui_core"
 version = "0.1.0"
 dependencies = [
  "euc_input",
+ "euc_kernel",
  "euc_math",
+ "euc_memory",
  "euc_reflect",
+ "euc_verify_harness",
  "serde",
  "swash",
  "taffy",
