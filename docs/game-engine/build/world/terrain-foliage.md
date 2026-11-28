@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), source tiles on disk (TERR-20, done), torn saves refused (TERR-31, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), source tiles on disk (TERR-20, done), torn saves refused (TERR-31, review), overlapping junctions merged (TERR-32, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -3619,6 +3619,158 @@ Still open:
 - The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Data formats).
+
+### TERR-32 Overlapping road junctions are merged
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | TERR-07, NAV-19, PROC-11 | review |
+
+**Goal.** Filed from NAV-19's Still open (#822). In PROC-11's reference world `pg_valley_1km`
+the three highways end at one town, and two of them cross 32 m before it; `find_junctions`
+made a junction at the crossing and another at the town, each 36.5 m across, so the second lay
+inside the first. The arms of the inner junction on the two crossing roads fell inside the outer
+one's span and got no lanes, so road 1, which starts at the town, joined nothing unless U-turns
+were on. Junctions whose discs overlap become one junction, with the union of their arms, a
+centre and radius set by a fixed rule, and a stable place in the list; every consumer of
+junctions (road meshes and pads, road data, navigation's lane cook) cooks the merged junction,
+and the lane cook's crossing check still passes on it.
+
+**Read first.** TERR-07 above (step 4, `find_junctions`; its Built paragraph on junctions:
+generated, not templates; ids are list indices). Module spec: What to build items 6 and 7,
+"Splines", Risks (junction complexity). NAV-06 and NAV-19 in navigation's build spec: the
+junction cook (`turn`, the straight, left, right and U-turn rules), `crossing_connectors`, and
+NAV-19's Still open. PROC-09 (highways end on their anchors) and PROC-24 (one height per town),
+and PROC-11 (`euc_procgen_bake/src/reference.rs`, `tests/reference.rs` and the golden
+`engine/content/world/reference/pg_valley_1km.golden.ron`). Code: `euc_terrain_cook`'s
+`src/junctions.rs` and `src/road_mesh.rs` (`extrude_roads`, `cook_road_data`);
+`euc_nav_build/src/lanes.rs` (`cook`, `turn`).
+
+**Change.**
+- `euc_terrain_cook/src/junctions.rs`: `find_junctions` clusters meetings as before
+  (`clustered_junctions`), then `merge_overlapping` merges junctions until none overlap; the
+  clearance rule is one function both paths use. Tests in the same file.
+- `euc_nav_build/src/lanes.rs`: two junction rules the merged junction needs (below); a test in
+  `tests/lanes.rs`. `lane_block.txt` does not change.
+- `euc_procgen_bake/tests/reference.rs` (NAV-19's test now asserts one junction and that every
+  road joins another without U-turns) and the re-blessed golden's `roads` line.
+- Module spec Implementation status; navigation's spec Implementation status (one clause);
+  `progress.md` terrain row and section.
+- No new crate, dependency, layer edge or setting; no API change.
+
+**API.** None changes. `find_junctions` keeps its signature; its result now holds no two
+junctions whose discs overlap, unless one passes over the other.
+
+**Steps.**
+1. **Which junctions merge.** Two junctions merge when their centres are closer on the ground
+   plane than the sum of their radii (touching discs do not merge), and they are one place:
+   they share a road, or their centres are within `max_height_gap_m` of each other in height.
+   A junction on a bridge over another keeps its own.
+2. **Rounds.** Each round finds the groups of junctions joined by overlaps (a sweep along x and
+   union-find, so it is not quadratic in a large world), folds each group in list order into its
+   first junction, and puts the merged junction in the first one's place; the others keep their
+   order. Rounds repeat until one merges nothing, since a merged disc can reach a further
+   junction. A junction no merge touches is returned bit for bit as before.
+3. **Centre and radius.** Folding two discs gives the smallest disc that holds both. If the
+   clearance rule (TERR-07 step 4: the half width over the tangent of half the narrowest gap
+   between arms, between one and six half widths, plus 0.5 m) needs more for the merged arms,
+   the radius grows to it.
+4. **Arms and spans.** Each road's meeting passes within the disc's diameter of one another are
+   one stretch of that road, anchored at its station nearest the centre. Its mouths are where it
+   leaves the disc (linear between stations), one each way, or none where the road ends inside;
+   its span runs between them. Arms sort by their bearing from the centre, then road, then way.
+   The centre's height is the dominant road's surface at its anchor.
+5. **Lane cook.** Run the merged junction through `cook_lane_chunks` and `crossing_connectors`.
+   The reference junction has two arms 13 degrees apart, and two of the cook's rules crossed
+   there; fix them:
+   - **Forks.** An arm's exits whose roads leave within 30 degrees of one another split the
+     lanes their turn takes from, left to right, and each share spreads over its exit's lanes as
+     a straight on does.
+   - **Hairpins.** A near U-turn into another arm on the right is made from the rightmost lane
+     into the rightmost lane, as a right turn is. A U-turn back into the same arm is unchanged.
+6. Re-bless `pg_valley_1km.golden.ron` and check that only the `roads` line moved.
+
+**Tests.** In `euc_terrain_cook/src/junctions.rs`:
+`two_junctions_whose_discs_overlap_merge_into_one` (two crossings 7 m apart, too far to cluster,
+with discs of 4.5 m: one junction of six arms, every mouth on the disc's edge, the main road open
+on both sides, and the pad and road data still cook);
+`junctions_whose_discs_do_not_overlap_stay_apart` (9 m apart: the clustered junctions come back
+unchanged); `a_junction_above_another_does_not_merge_with_it` (overlapping discs 6 m apart in
+height with no shared road stay two; with the gap opened they are one); and
+`random_road_networks_give_no_overlapping_junctions` (64 seeded networks of three to seven
+roads: no two output junctions overlap, the same roads give the same junctions to the bit,
+untouched junctions keep their order, every arm lies on its road, and every junction cooks into
+a pad and one road data record; merging must happen in the run). In
+`euc_nav_build/tests/lanes.rs`: `a_fork_splits_its_lanes_and_a_hairpin_turns_from_its_own_side`
+(a Y of four-lane roads 20 degrees apart: no crossing connectors with U-turns off or on, each
+stem lane takes one branch, each hairpin comes from one lane; it fails on the cook before this
+WP). In `euc_procgen_bake/tests/reference.rs`:
+`the_reference_junctions_cook_with_no_crossing_connectors` now asserts one junction of three arms
+and that every road both enters and leaves through a connector to another road, U-turns off or
+on.
+
+**Settings.** None. The 30-degree fork angle is a constant beside the cook's 30-degree turn
+threshold, which is not a setting either.
+
+**Done when.** `cargo test -p euc_terrain_cook -p euc_nav_build -p euc_procgen_bake` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** No `HashMap`, platform trigonometry or wall clock in either cook (`det::soft` for
+bearings; the lane cook orders headings without trigonometry). A junction no merge touches is
+unchanged to the bit. `lane_block.txt` is unchanged. Only the `roads` line of the reference
+golden moved.
+
+**Built (review).** As above. Provisional on: NAV-19 (review), whose `crossing_connectors` is the
+check this WP passes, and PROC-11 (review), whose reference world and golden it changes. TERR-07
+is `done`. Choices made here:
+- **Merge rather than drop or shrink.** Dropping the inner junction would leave road 1 starting
+  inside a junction with no arm of its own. Shrinking both until they part is not possible
+  here: both already sat at the clearance rule's cap, and the two roads' surfaces overlap for
+  the whole 32 m between the meetings, so they are one paved area.
+- **The smallest enclosing disc** is order-free for two discs, holds everything both junctions
+  covered (no road mesh is left inside either old disc), and needs no tuning. The reference
+  junction's radius is 52.7 m, against 36.5 m for each part; their union was already about
+  105 m long.
+- **Mouths at the disc's edge** for merged junctions only. A merged junction's centre is off
+  most roads, so "anchor plus or minus the radius" along the road (the rule for a plain
+  junction, exact for a road through the centre) could leave a mouth inside the disc or far
+  outside it. Plain junctions keep their rule, so every fixture and golden without an overlap
+  is unchanged.
+- **Merge only at one height.** Sharing a road, or centres within the height gap, decides "one
+  place", so an overpass's crossing above a junction stays separate, as meetings do.
+- **Ids stay list indices**, now with the merged junction in its first part's place. They stay
+  stable for one cook and not across edits, as TERR-07 chose.
+- **No cook version bumped.** Junctions feed no cached step: the tile, far and foliage steps
+  (`TERRAIN_STEP_VERSION`) read roads but not junctions, and their goldens did not move. Road
+  data has no processor or cache key yet, and the `MTRD` layout is unchanged.
+- **Two lane-cook rules changed, the smallest that pass.** The rules matched each pair of arms
+  alone, so two exits close together took the same lanes and crossed. The fork rule groups
+  exits by how close their roads leave, not by turn class: from road 1 one branch was a
+  straight on (26 degrees) and the other a turn (38 degrees). Exits 90 degrees apart, as on
+  the block, are never a fork, so its golden did not move. U-turns into the same arm keep
+  NAV-19's inside-lane rule, which NAV-19's person check covers.
+- **Golden change.** `pg_valley_1km.golden.ron`: `roads` goes from 2 junctions to 1, with a new
+  road data hash, cells unchanged at 18. The bake files, terrain record, tiles, far tiles and
+  foliage are byte for byte the same. The merged junction is centred at (-35.2, 54.3), 16 m from
+  the town, with radius 52.7 m and three arms: roads 0 and 2 arriving, road 1 leaving.
+
+Still open:
+- Meeting clustering (TERR-07) still ignores height: two meetings within 1.5 half widths of each
+  other join one junction even when one is 6 m above the other. Only the merge checks height.
+- Two arms 13 degrees apart at the reference town still overlap at their mouths by about a
+  metre: the clearance rule caps at six half widths. Junction templates (the P4 list) are the
+  real answer for shallow forks.
+- PROC-26 (in progress elsewhere) may move the reference highways' ends and need the golden
+  re-blessed again.
+- Person check: approve the re-blessed reference golden
+  `engine/content/world/reference/pg_valley_1km.golden.ron` (the `roads` line only: one junction
+  instead of two).
+- Person check: the lane cook's fork and right-hairpin rules (navigation's design, changed here
+  because the merged junction needs them).
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Splines), navigation's
+lane graphs.
 
 ## Module rules for implementers
 

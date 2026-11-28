@@ -2146,6 +2146,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_script_engine_api"
+version = "0.1.0"
+dependencies = [
+ "euc_ecs",
+ "euc_gameplay",
+ "euc_math",
+ "euc_reflect",
+ "euc_script",
+ "euc_script_bindgen",
+ "euc_weather",
+ "serde_json",
+]
+
+[[package]]
 name = "euc_settings"
 version = "0.1.0"
 dependencies = [

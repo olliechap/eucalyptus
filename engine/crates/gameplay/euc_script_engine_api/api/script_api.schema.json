@@ -1,0 +1,975 @@
+{
+  "format": "euc.reflect.schema_export",
+  "functions": [
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "ref",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "The base value of attribute `attribute` of `entity`, before modifiers.",
+      "fallible": true,
+      "id": "fdbb438d00a1f3a1",
+      "name": "base",
+      "owner": null,
+      "params": [
+        {
+          "name": "entity",
+          "pass": "value",
+          "schema": {},
+          "type": "Entity"
+        },
+        {
+          "name": "attribute",
+          "pass": "value",
+          "schema": {
+            "type": "integer"
+          },
+          "type": "u16"
+        }
+      ],
+      "path": "euc_gameplay::attributes::base",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "number"
+        },
+        "type": "f32"
+      },
+      "signature": "euc_gameplay::attributes::base(entity: Entity, attribute: u16) -> Result<f32>",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "ref",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "The current value (base and modifiers, clamped) of attribute `attribute` of `entity`.",
+      "fallible": true,
+      "id": "b4774961d8bad471",
+      "name": "current",
+      "owner": null,
+      "params": [
+        {
+          "name": "entity",
+          "pass": "value",
+          "schema": {},
+          "type": "Entity"
+        },
+        {
+          "name": "attribute",
+          "pass": "value",
+          "schema": {
+            "type": "integer"
+          },
+          "type": "u16"
+        }
+      ],
+      "path": "euc_gameplay::attributes::current",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "number"
+        },
+        "type": "f32"
+      },
+      "signature": "euc_gameplay::attributes::current(entity: Entity, attribute: u16) -> Result<f32>",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "ref",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "The current value of `target`'s health attribute (the one its `DamageTaker` names).",
+      "fallible": true,
+      "id": "4379bdd197447e3e",
+      "name": "health",
+      "owner": null,
+      "params": [
+        {
+          "name": "target",
+          "pass": "value",
+          "schema": {},
+          "type": "Entity"
+        }
+      ],
+      "path": "euc_gameplay::damage::health",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "number"
+        },
+        "type": "f32"
+      },
+      "signature": "euc_gameplay::damage::health(target: Entity) -> Result<f32>",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "ref",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "Whether `target` is a live entity that is not downed or dead: true for one without a `DamageTaker`, false for a despawned one.",
+      "fallible": false,
+      "id": "f7026cac0ce66bfe",
+      "name": "is_alive",
+      "owner": null,
+      "params": [
+        {
+          "name": "target",
+          "pass": "value",
+          "schema": {},
+          "type": "Entity"
+        }
+      ],
+      "path": "euc_gameplay::damage::is_alive",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "boolean"
+        },
+        "type": "bool"
+      },
+      "signature": "euc_gameplay::damage::is_alive(target: Entity) -> bool",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "mut",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "Brings a downed or dead target back with `health`. False when it takes no damage, has no attribute set, or `health` is not a finite number.",
+      "fallible": false,
+      "id": "02d716d679a73809",
+      "name": "revive",
+      "owner": null,
+      "params": [
+        {
+          "name": "target",
+          "pass": "value",
+          "schema": {},
+          "type": "Entity"
+        },
+        {
+          "name": "health",
+          "pass": "value",
+          "schema": {
+            "type": "number"
+          },
+          "type": "f32"
+        }
+      ],
+      "path": "euc_gameplay::damage::revive",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "boolean"
+        },
+        "type": "bool"
+      },
+      "signature": "euc_gameplay::damage::revive(target: Entity, health: f32) -> bool",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "ref",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "The day of the game year, `1..=365`.",
+      "fallible": true,
+      "id": "d854365d626aab6c",
+      "name": "day_of_year",
+      "owner": null,
+      "params": [],
+      "path": "euc_weather::time::day_of_year",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "integer"
+        },
+        "type": "u16"
+      },
+      "signature": "euc_weather::time::day_of_year() -> Result<u16>",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "ref",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "The hour of the game day, in `[0, 24)`.",
+      "fallible": true,
+      "id": "e5054ec5418ef438",
+      "name": "hour",
+      "owner": null,
+      "params": [],
+      "path": "euc_weather::time::hour",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "number"
+        },
+        "type": "f32"
+      },
+      "signature": "euc_weather::time::hour() -> Result<f32>",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "stable"
+        },
+        {
+          "key": "since",
+          "value": "0.1"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "ref",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "Game seconds since the epoch (midnight at the start of day 1 of year 0): the world clock's one stored value.",
+      "fallible": true,
+      "id": "403d5b60adb4e17f",
+      "name": "seconds",
+      "owner": null,
+      "params": [],
+      "path": "euc_weather::time::seconds",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "number"
+        },
+        "type": "f64"
+      },
+      "signature": "euc_weather::time::seconds() -> Result<f64>",
+      "since": "0.1",
+      "stability": "stable"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "ref",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "Whole game years since the epoch, from 0.",
+      "fallible": true,
+      "id": "aecc4f5434ec2bb7",
+      "name": "year",
+      "owner": null,
+      "params": [],
+      "path": "euc_weather::time::year",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "integer"
+        },
+        "type": "u32"
+      },
+      "signature": "euc_weather::time::year() -> Result<u32>",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "ref",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "Gust offset at `position` `altitude_m` above the ground, now, as a fraction of the mean speed: positive in a gust, negative in a lull. Zero without a wind field.",
+      "fallible": true,
+      "id": "8e12de7f1520a4a2",
+      "name": "gust",
+      "owner": null,
+      "params": [
+        {
+          "name": "position",
+          "pass": "value",
+          "schema": {
+            "$ref": "euc://schema/euc_math::Vec3/1"
+          },
+          "type": "euc_math::Vec3"
+        },
+        {
+          "name": "altitude_m",
+          "pass": "value",
+          "schema": {
+            "type": "number"
+          },
+          "type": "f32"
+        }
+      ],
+      "path": "euc_weather::wind::gust",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "number"
+        },
+        "type": "f32"
+      },
+      "signature": "euc_weather::wind::gust(position: euc_math::Vec3, altitude_m: f32) -> Result<f32>",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "ref",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "Wind speed in m/s (the length of [`velocity`]) at `position` `altitude_m` above the ground, now. Zero without a wind field.",
+      "fallible": true,
+      "id": "6d54a9d92dfa103c",
+      "name": "speed",
+      "owner": null,
+      "params": [
+        {
+          "name": "position",
+          "pass": "value",
+          "schema": {
+            "$ref": "euc://schema/euc_math::Vec3/1"
+          },
+          "type": "euc_math::Vec3"
+        },
+        {
+          "name": "altitude_m",
+          "pass": "value",
+          "schema": {
+            "type": "number"
+          },
+          "type": "f32"
+        }
+      ],
+      "path": "euc_weather::wind::speed",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "number"
+        },
+        "type": "f32"
+      },
+      "signature": "euc_weather::wind::speed(position: euc_math::Vec3, altitude_m: f32) -> Result<f32>",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "world",
+          "pass": "ref",
+          "type": "World"
+        }
+      ],
+      "deprecated": null,
+      "doc": "Wind velocity in m/s, world axes, at `position` (world metres) `altitude_m` above the ground, at the world clock's game time. Zero without a wind field.",
+      "fallible": true,
+      "id": "528397d0babe26f6",
+      "name": "velocity",
+      "owner": null,
+      "params": [
+        {
+          "name": "position",
+          "pass": "value",
+          "schema": {
+            "$ref": "euc://schema/euc_math::Vec3/1"
+          },
+          "type": "euc_math::Vec3"
+        },
+        {
+          "name": "altitude_m",
+          "pass": "value",
+          "schema": {
+            "type": "number"
+          },
+          "type": "f32"
+        }
+      ],
+      "path": "euc_weather::wind::velocity",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "$ref": "euc://schema/euc_math::Vec3/1"
+        },
+        "type": "euc_math::Vec3"
+      },
+      "signature": "euc_weather::wind::velocity(position: euc_math::Vec3, altitude_m: f32) -> Result<euc_math::Vec3>",
+      "since": null,
+      "stability": "experimental"
+    }
+  ],
+  "script_types": [
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "deprecated": null,
+      "doc": "An attribute's value.",
+      "id": "00159bba54adf174",
+      "kind": "value",
+      "path": "euc_gameplay::attributes::Attribute",
+      "schema": {
+        "$ref": "euc://schema/euc_gameplay::attributes::Attribute/1"
+      },
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "deprecated": null,
+      "doc": "An attribute's index in its set's layout.",
+      "id": "85d63d49af3ee959",
+      "kind": "value",
+      "path": "euc_gameplay::attributes::AttributeId",
+      "schema": {
+        "$ref": "euc://schema/euc_gameplay::attributes::AttributeId/1"
+      },
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "deprecated": null,
+      "doc": "One change to one attribute, from one source (an effect instance, an item, a buff).",
+      "id": "8cb2cb2bb7f06685",
+      "kind": "value",
+      "path": "euc_gameplay::attributes::AttributeModifier",
+      "schema": {
+        "$ref": "euc://schema/euc_gameplay::attributes::AttributeModifier/1"
+      },
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "deprecated": null,
+      "doc": "How a modifier changes an attribute.",
+      "id": "b893506fd86f52ef",
+      "kind": "value",
+      "path": "euc_gameplay::attributes::ModOp",
+      "schema": {
+        "$ref": "euc://schema/euc_gameplay::attributes::ModOp/1"
+      },
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "deprecated": null,
+      "doc": "A season of the year.",
+      "id": "2b7e465b56269a56",
+      "kind": "value",
+      "path": "euc_weather::clock::Season",
+      "schema": {
+        "$ref": "euc://schema/euc_weather::clock::Season/1"
+      },
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "deprecated": null,
+      "doc": "In-game time. `game_seconds` is the only stored clock; calendar values are derived. The fields are public so a snapshot, a save or a test can write them; [`Self::advance`] and the derived readers treat a negative or non-finite `game_seconds` as 0 and clamp `time_scale` to `0..=`[`MAX_TIME_SCALE`] (NaN reads as 0), so a bad write cannot produce a calendar value out of range.",
+      "id": "f93709b981d0d7b9",
+      "kind": "resource",
+      "path": "euc_weather::clock::WorldClock",
+      "schema": {
+        "$ref": "euc://schema/euc_weather::clock::WorldClock/1"
+      },
+      "since": null,
+      "stability": "experimental"
+    }
+  ],
+  "types": [
+    {
+      "attrs": [],
+      "kind": "struct",
+      "name": "Attribute",
+      "path": "euc_gameplay::attributes::Attribute",
+      "schema": {
+        "$id": "euc://schema/euc_gameplay::attributes::Attribute/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "type": "number"
+          },
+          "current": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "base",
+          "current"
+        ],
+        "title": "Attribute",
+        "type": "object"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "tuple_struct",
+      "name": "AttributeId",
+      "path": "euc_gameplay::attributes::AttributeId",
+      "schema": {
+        "$id": "euc://schema/euc_gameplay::attributes::AttributeId/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "0": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "0"
+        ],
+        "title": "AttributeId",
+        "type": "object"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "struct",
+      "name": "AttributeModifier",
+      "path": "euc_gameplay::attributes::AttributeModifier",
+      "schema": {
+        "$id": "euc://schema/euc_gameplay::attributes::AttributeModifier/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "attribute": {
+            "$ref": "euc://schema/euc_gameplay::attributes::AttributeId/1"
+          },
+          "magnitude": {
+            "type": "number"
+          },
+          "op": {
+            "$ref": "euc://schema/euc_gameplay::attributes::ModOp/1"
+          },
+          "priority": {
+            "description": "Picks between overrides: the highest wins, then the highest source.",
+            "type": "integer"
+          },
+          "source": {
+            "description": "Who added it, so it can be taken off with everything else from there.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attribute",
+          "op",
+          "magnitude",
+          "priority",
+          "source"
+        ],
+        "title": "AttributeModifier",
+        "type": "object"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "enum",
+      "name": "ModOp",
+      "path": "euc_gameplay::attributes::ModOp",
+      "schema": {
+        "$id": "euc://schema/euc_gameplay::attributes::ModOp/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "type": "null"
+              },
+              "variant": {
+                "const": "Add"
+              }
+            },
+            "required": [
+              "variant",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "type": "null"
+              },
+              "variant": {
+                "const": "Multiply"
+              }
+            },
+            "required": [
+              "variant",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "type": "null"
+              },
+              "variant": {
+                "const": "Override"
+              }
+            },
+            "required": [
+              "variant",
+              "payload"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "ModOp"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "struct",
+      "name": "Vec3",
+      "path": "euc_math::Vec3",
+      "schema": {
+        "$id": "euc://schema/euc_math::Vec3/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "z": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "z"
+        ],
+        "title": "Vec3",
+        "type": "object"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "enum",
+      "name": "Season",
+      "path": "euc_weather::clock::Season",
+      "schema": {
+        "$id": "euc://schema/euc_weather::clock::Season/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "type": "null"
+              },
+              "variant": {
+                "const": "Spring"
+              }
+            },
+            "required": [
+              "variant",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "type": "null"
+              },
+              "variant": {
+                "const": "Summer"
+              }
+            },
+            "required": [
+              "variant",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "type": "null"
+              },
+              "variant": {
+                "const": "Autumn"
+              }
+            },
+            "required": [
+              "variant",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "type": "null"
+              },
+              "variant": {
+                "const": "Winter"
+              }
+            },
+            "required": [
+              "variant",
+              "payload"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "Season"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "struct",
+      "name": "WorldClock",
+      "path": "euc_weather::clock::WorldClock",
+      "schema": {
+        "$id": "euc://schema/euc_weather::clock::WorldClock/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "game_seconds": {
+            "description": "Game seconds since the epoch, midnight at the start of day 1 of year 0. Never negative.",
+            "type": "number"
+          },
+          "paused": {
+            "description": "A paused clock ignores [`Self::advance`]; `time_scale` is kept for the resume.",
+            "type": "boolean"
+          },
+          "time_scale": {
+            "description": "Game seconds per second of tick time. 0 freezes the clock; 1 runs it 1:1.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "game_seconds",
+          "time_scale",
+          "paused"
+        ],
+        "title": "WorldClock",
+        "type": "object"
+      },
+      "version": 1
+    }
+  ],
+  "version": 1
+}
