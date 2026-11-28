@@ -1378,7 +1378,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-07 | doing |
+| P4 | M | REFL-07 | review |
 
 **Goal.** Scripting's bindgen, the graph editor's node palette and the agent catalogue need to
 know which reflected types are part of the script API, at what stability and since which
@@ -1502,6 +1502,73 @@ type, two kinds, `path` on a type, a private type; REFL-07's and REFL-17's docte
 on the other's output or order. Every refusal names the type. No ECS type or trait in
 `euc_reflect`. The registry's type and function behaviour and every existing test are
 unchanged. No serde type in a public signature (Module rule 4).
+
+**Built (review).** As above. `euc_reflect/src/script_type.rs` holds `ScriptTypeInfo`,
+`ScriptTypeKind`, `ScriptTypeId`, `ScriptType` and `ScriptTypeError`; `TypeRegistry` gains
+`register_script_type`, `register_script_info`, `script_types`, `script_types_of`,
+`script_type`, `script_type_by_id`, `resolve_script_type` and `script_type_count`; `FnId` and
+`ScriptTypeId` share one private FNV-1a function. `#[script_api]` takes structs and enums
+(`expand_type` in `euc_reflect_macros/src/script_api.rs`) and refuses `component`, `resource` and
+`event` on functions, blocks and methods. Tests: the fourteen in `tests/script_types.rs` named
+under Tests, `two_script_types_with_one_id_are_refused_naming_both` in `registry.rs`, the
+`script_type.rs` unit tests, the parser tests `type_refusals_name_the_type`,
+`kinds_are_refused_on_functions_blocks_and_methods` and
+`a_type_gets_script_type_and_keeps_its_tokens`, a runnable doctest and six `compile_fail`
+doctests on `script_api` (no `Reflect`, generic, two kinds, `path`, private, a kind on a
+function), each checked by hand to fail for its own reason. REFL-07's and REFL-17's doctests and
+tests are unchanged. Also: `#[derive(Reflect)]`'s impls carry `#[allow(deprecated)]`, so a
+`#[deprecated]` type no longer warns at its own derive (found by the deprecation fixture).
+Provisional on: REFL-07 and REFL-17 (review).
+
+Choices and why:
+- **A separate `ScriptTypeInfo`, not attrs on the `TypeInfo`.** The derive writes `TypeInfo`
+  and the attribute writes `impl ScriptType`, each from the item's own tokens. If the attribute
+  wrote into the `TypeInfo` it would have to run before the derive (order-dependent), or the
+  derive would need a `script_api` helper attribute, which clashes with the attribute macro's
+  name wherever both are in scope. Two impls from two macros have neither problem, and the
+  reflected description of a type does not change when it joins the script API.
+- **`ScriptType: Reflect`.** A type without `Reflect` is refused by the compiler with
+  `Reflect`'s own "is not a reflected type" message at the type, no macro check needed.
+- **A typed kind, not an attr.** `ScriptTypeKind` (`Value`, `Component`, `Resource`, `Event`,
+  `#[non_exhaustive]`) is what bindgen switches on; stability and since stay `Attr`s as item 18
+  says, read through `stability()` and `since()` like `FnInfo`'s. `component` is included
+  because the scripting spec's item 2 marks components too; `Value` is the default so a plain
+  data type needs no word.
+- **The kind is recorded, not checked against the ECS.** `euc_ecs` depends on `euc_reflect`, so
+  reflection cannot name `Resource` or `Event`, and generated code naming `::euc_ecs` would break
+  crates that do not link it. The check belongs on the ECS side (see Still open).
+- **The type's path, and an id like `FnId`.** A script type's path is its reflected path (pinned
+  with `#[reflect(path)]`; `#[script_api(path)]` on a type is refused so there is one pin), so
+  a type's methods and the type share one prefix. `ScriptTypeId` is FNV-1a 64 of the path with
+  `LocKey`'s constants, pinned by a golden, for saved graphs and bindings that want a number;
+  collisions are refused naming both paths, as for functions.
+- **`pub`, non-generic, struct or enum.** As for functions: the script API is public, and a
+  script names one concrete type. A generic type can be exposed through a non-generic wrapper.
+- **Explicit registration** (`register_script_type::<T>()`), as REFL-07: nothing before `main`,
+  no new crate. Registering a script type registers it and what it reaches as reflected types,
+  but only `T` as a script type: a field's type is not in the script API unless marked.
+- **The constant is a `&'static ScriptTypeInfo`**, so `register_script_type` needs no promotion
+  of a generic associated constant, and a tool can hold a `&'static` list of them.
+- **`#[allow(deprecated)]` on the generated impl** (and on the derive's), so marking a
+  deprecated type, which a stable API must be able to do, is warning-free under `-D warnings`.
+
+Still open:
+- No engine crate marks a type yet; the first adopters come with SCRIPT-05's bindgen.
+- ECS owner: tying `ScriptTypeKind::Resource`, `Event` and `Component` to `euc_ecs`'s own
+  traits needs an ECS-side hook, for example a `World`/`App` helper
+  `register_script_resource::<T: Resource + ScriptType>()` (and the event and component ones)
+  that asserts the kind and registers the type, or a debug check that every registered script
+  resource is a world resource. Reflection cannot do this without a dependency on ECS.
+- Script types in the schema export and the agent catalogue: added to REFL-18's scope.
+- A per-crate list of every marked type, if a game wants one, can be added later without
+  changing `ScriptTypeInfo` (as for functions).
+- Person check: the public API this adds to `euc_reflect` (`ScriptType`, `ScriptTypeInfo` and
+  its builders, `ScriptTypeKind` and its spellings, `ScriptTypeId`, `ScriptTypeError`, and the
+  `TypeRegistry` methods above), the `#[script_api(component | resource | event)]` spellings,
+  and the id contract: `ScriptTypeId` is FNV-1a 64 of the type's reflected path, pinned by a
+  golden in `tests/script_types.rs`.
+- Person check: REFL-18's scope gained the registry's script types.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### REFL-17 Calling a reflected function through `Value`
 
@@ -1718,7 +1785,9 @@ Still open:
 **Scope.** The registry's functions in the schema export (`FnInfo` as JSON: path, id,
 signature, parameters with their types' schemas, stability, since, docs, deprecation, in path
 order) and the engine-mcp catalogue (a read-only tool or resource listing them), so agents see
-the script API before SCRIPT-05's `script.api` exists. The tool lives in the agent-surface
+the script API before SCRIPT-05's `script.api` exists. The registry's script types (REFL-16:
+path, id, kind, stability, since, docs, deprecation and the type's schema, in path order) go in
+beside them. The tool lives in the agent-surface
 crates, not here. Filed by REFL-07.
 
 **Spec.** Module spec item 13 and `SchemaExport`; engine-mcp spec; scripting spec's agent
