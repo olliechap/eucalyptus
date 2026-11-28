@@ -92,10 +92,7 @@ pub mod ops {
     }
 
     #[euc_reflect::script_api(call)]
-    pub fn twice(
-        #[script_api(context)] first: &Host,
-        #[script_api(context)] second: &Host,
-    ) -> i64 {
+    pub fn twice(#[script_api(context)] first: &Host, #[script_api(context)] second: &Host) -> i64 {
         (first.log.len() + second.log.len()) as i64
     }
 
@@ -219,10 +216,19 @@ fn the_argument_count_is_checked_before_the_call() {
     let (mut host, clock) = (Host::default(), Clock { tick: 0 });
     let mut slots = [ContextSlot::new(&mut host), ContextSlot::shared(&clock)];
     let mut args = [String::from("a").as_value(), String::from("b").as_value()];
-    let err = call_err(
-        fn_info!(ops::note).call(&mut CallFrame::new(&mut args).with_context(&mut slots)),
+    let err =
+        call_err(fn_info!(ops::note).call(&mut CallFrame::new(&mut args).with_context(&mut slots)));
+    assert!(
+        matches!(
+            err,
+            CallError::Arity {
+                expected: 1,
+                found: 2,
+                ..
+            }
+        ),
+        "{err:?}"
     );
-    assert!(matches!(err, CallError::Arity { expected: 1, found: 2, .. }), "{err:?}");
     assert!(host.log.is_empty(), "nothing ran");
 }
 
@@ -269,7 +275,10 @@ fn an_err_is_a_call_error_and_ok_is_reflected() {
     );
     let unit = fn_info!(ops::must_be_positive);
     let mut args = [1i64.as_value()];
-    assert_eq!(unit.call(&mut CallFrame::new(&mut args)).unwrap(), Value::Unit);
+    assert_eq!(
+        unit.call(&mut CallFrame::new(&mut args)).unwrap(),
+        Value::Unit
+    );
     let mut args = [0i64.as_value()];
     assert!(matches!(
         call_err(unit.call(&mut CallFrame::new(&mut args))),
@@ -320,7 +329,10 @@ fn context_comes_from_the_frame_not_the_arguments() {
     );
     assert_eq!(info.params.len(), 1);
     assert_eq!(info.params[0].name, "text");
-    assert_eq!(info.signature(), "script_call::ops::note(text: &String) -> i64");
+    assert_eq!(
+        info.signature(),
+        "script_call::ops::note(text: &String) -> i64"
+    );
 
     let mut host = Host::default();
     let clock = Clock { tick: 7 };
@@ -387,9 +399,8 @@ fn a_missing_or_shared_context_is_refused_naming_the_parameter() {
 fn two_context_parameters_of_one_type_are_refused() {
     let host = Host::default();
     let mut slots = [ContextSlot::shared(&host)];
-    let err = call_err(
-        fn_info!(ops::twice).call(&mut CallFrame::new(&mut []).with_context(&mut slots)),
-    );
+    let err =
+        call_err(fn_info!(ops::twice).call(&mut CallFrame::new(&mut []).with_context(&mut slots)));
     assert_eq!(
         err,
         CallError::ContextOverlap {
@@ -417,9 +428,8 @@ fn receivers_are_downcast_from_dyn_reflect() {
     assert_eq!(gauge, meter(3.0, 4.0));
 
     let mut args = [9.0f32.as_value()];
-    let err = call_err(
-        method("set").call(&mut CallFrame::new(&mut args).with_receiver(&mut gauge)),
-    );
+    let err =
+        call_err(method("set").call(&mut CallFrame::new(&mut args).with_receiver(&mut gauge)));
     assert!(matches!(err, CallError::Failed { .. }), "{err:?}");
     assert_eq!(gauge, meter(3.0, 4.0));
 
@@ -432,9 +442,8 @@ fn receivers_are_downcast_from_dyn_reflect() {
 #[test]
 fn a_receiver_of_another_type_is_refused() {
     let mut other = Other { n: 1 };
-    let err = call_err(
-        method("level").call(&mut CallFrame::new(&mut []).with_receiver(&mut other)),
-    );
+    let err =
+        call_err(method("level").call(&mut CallFrame::new(&mut []).with_receiver(&mut other)));
     assert_eq!(
         err,
         CallError::ReceiverType {
@@ -444,9 +453,8 @@ fn a_receiver_of_another_type_is_refused() {
         }
     );
     let mut args = [1.0f32.as_value()];
-    let err = call_err(
-        method("set").call(&mut CallFrame::new(&mut args).with_receiver(&mut other)),
-    );
+    let err =
+        call_err(method("set").call(&mut CallFrame::new(&mut args).with_receiver(&mut other)));
     assert!(matches!(err, CallError::ReceiverType { .. }), "{err:?}");
     assert_eq!(other, Other { n: 1 });
 }
@@ -462,9 +470,8 @@ fn a_missing_or_extra_receiver_is_refused() {
     );
     let gauge = meter(1.0, 2.0);
     let mut args = [1.0f32.as_value()];
-    let err = call_err(
-        method("set").call(&mut CallFrame::new(&mut args).with_receiver_ref(&gauge)),
-    );
+    let err =
+        call_err(method("set").call(&mut CallFrame::new(&mut args).with_receiver_ref(&gauge)));
     assert_eq!(
         err,
         CallError::ReceiverNotMutable {
@@ -473,9 +480,8 @@ fn a_missing_or_extra_receiver_is_refused() {
     );
     let mut args = [1i64.as_value(), 2i64.as_value()];
     let mut gauge = gauge;
-    let err = call_err(
-        fn_info!(ops::add).call(&mut CallFrame::new(&mut args).with_receiver(&mut gauge)),
-    );
+    let err =
+        call_err(fn_info!(ops::add).call(&mut CallFrame::new(&mut args).with_receiver(&mut gauge)));
     assert_eq!(
         err,
         CallError::UnexpectedReceiver {

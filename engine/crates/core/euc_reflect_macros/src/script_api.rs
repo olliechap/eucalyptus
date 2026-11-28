@@ -406,7 +406,10 @@ impl Pass {
 enum Ret {
     Unit,
     Value,
-    Result { ok: Option<TokenStream>, err: Type },
+    Result {
+        ok: Option<TokenStream>,
+        err: Box<Type>,
+    },
 }
 
 /// A `Result<T, E>` return's `T` (`None` for `()`) and `E`, or `None` if `ty` is no `Result`.
@@ -625,7 +628,7 @@ fn fn_info_tokens(
                             quote!(#info .with_fallible()),
                             Ret::Result {
                                 ok: ok.map(|ok| concrete(ok.to_token_stream())),
-                                err: err.clone(),
+                                err: Box::new(err.clone()),
                             },
                         )
                     }
@@ -1045,14 +1048,62 @@ mod tests {
         let result = error(
             quote!(),
             quote!(
-                pub fn load() -> Result<i32, ()> {
+                pub fn load() -> io::Result<i32> {
                     Ok(1)
                 }
             ),
         );
         assert!(
-            result.contains("`load`: the return type is a `Result`"),
+            result.contains("`load`: the return type is a `Result` without both its arguments"),
             "{result}"
+        );
+        let result_param = error(
+            quote!(),
+            quote!(
+                pub fn take(r: Result<i32, ()>) {}
+            ),
+        );
+        assert!(
+            result_param.contains("`take`: parameter `r` is a `Result`"),
+            "{result_param}"
+        );
+        let by_value = error(
+            quote!(),
+            quote!(
+                pub fn tick(#[script_api(context)] clock: Clock) {}
+            ),
+        );
+        assert!(
+            by_value.contains("`tick`: parameter `clock` is a context parameter by value"),
+            "{by_value}"
+        );
+        let other_mark = error(
+            quote!(),
+            quote!(
+                pub fn tick(#[script_api(skip)] clock: &Clock) {}
+            ),
+        );
+        assert!(
+            other_mark.contains("`tick`: parameter `clock`: a parameter takes only"),
+            "{other_mark}"
+        );
+        let on_fn = error(
+            quote!(context),
+            quote!(
+                pub fn tick() {}
+            ),
+        );
+        assert!(
+            on_fn.contains("`tick`: `context` marks a parameter"),
+            "{on_fn}"
+        );
+        let on_self = error(
+            quote!(),
+            quote!(impl S { pub fn go(#[script_api(context)] &self) {} }),
+        );
+        assert!(
+            on_self.contains("`self` cannot be a context parameter"),
+            "{on_self}"
         );
         let private = error(
             quote!(),
@@ -1170,6 +1221,33 @@ mod tests {
             .map(|a| (a.key.as_str(), a.value.as_deref()))
             .collect();
         assert_eq!(keys, [("x", None), ("group", Some("b"))]);
+    }
+
+    #[test]
+    fn call_generates_a_thunk_and_only_call_does() {
+        let item = quote!(
+            pub fn add(a: i64, #[script_api(context)] host: &mut Host) -> Result<i64, E> {
+                Ok(a)
+            }
+        );
+        let plain = expand(quote!(), item.clone()).unwrap().to_string();
+        assert!(!plain.contains("with_call"), "{plain}");
+        assert!(plain.contains("with_fallible"), "{plain}");
+        assert!(plain.contains("with_context"), "{plain}");
+        // The mark is taken off the parameter.
+        assert!(!plain.contains("script_api (context)"), "{plain}");
+        let called = expand(quote!(call), item).unwrap().to_string();
+        assert!(called.contains("with_call"), "{called}");
+        assert!(called.contains("__ret_result"), "{called}");
+        let block = expand(
+            quote!(call),
+            quote!(impl S { pub fn get(&self) -> Self { todo!() } }),
+        )
+        .unwrap()
+        .to_string();
+        // In the nested thunk `Self` is the block's type.
+        assert!(block.contains("as_ref :: < S >"), "{block}");
+        assert!(block.contains("__ret (__euc_out)"), "{block}");
     }
 
     #[test]

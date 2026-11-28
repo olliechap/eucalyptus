@@ -322,7 +322,10 @@ impl FnInfo {
             ));
         }
         let mut out = format!("{}({})", self.path(), parts.join(", "));
-        let ret = self.ret.as_ref().map(|ret| signature_type(ret.param_type()));
+        let ret = self
+            .ret
+            .as_ref()
+            .map(|ret| signature_type(ret.param_type()));
         match (ret, self.fallible) {
             (Some(ret), false) => {
                 out.push_str(" -> ");
