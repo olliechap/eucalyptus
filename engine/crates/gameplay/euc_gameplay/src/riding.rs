@@ -324,10 +324,7 @@ fn seat_target(
     let attach = attach_of(world, mount, &seat.socket);
     let placement = seat_placement(world, mount, &attach, &seat.offset)?;
     let facing = world.get::<ModelFacing>(rider).map_or(0.0, |f| f.0);
-    let entity = qmul(
-        placement.rotation,
-        crate::movement::rotation_about(Vec3::UP, -facing),
-    );
+    let entity = qmul(placement.rotation, Quat::from_axis_angle(Vec3::UP, -facing));
     let yaw = yaw_of(entity);
     (finite_pos(placement.position) && yaw.is_finite()).then_some((placement.position, yaw))
 }
@@ -695,7 +692,7 @@ fn stand_up_with(world: &mut World, rider: Entity, at: Option<WorldPos>, notify:
     let feet = at.unwrap_or(t.position);
     let upright = WorldTransform {
         position: feet,
-        rotation: crate::movement::rotation_about(Vec3::UP, yaw),
+        rotation: Quat::from_axis_angle(Vec3::UP, yaw),
     };
     let _ = world.insert(rider, upright);
     if at.is_some() {

@@ -377,16 +377,19 @@ impl Drop for HullBuf {
     }
 }
 
-/// A [`Frame`]'s part points: in a fixed array for up to eight, else in the hull buffer.
+/// A [`Frame`]'s part points: in a fixed array for up to three (a ball, capsule or triangle),
+/// else in the hull buffer (a cuboid's eight corners too). Room for eight inline made every
+/// frame clear and move 192 bytes, which cost a ball's query about 10 ns (PHYS-42); a cuboid
+/// measures the same from the warm buffer.
 enum Pts {
-    Small([D3; 8], usize),
+    Small([D3; 3], usize),
     Hull(HullBuf),
 }
 
 impl Pts {
     fn with_room(n: usize) -> Pts {
-        if n <= 8 {
-            Pts::Small([[0.0; 3]; 8], 0)
+        if n <= 3 {
+            Pts::Small([[0.0; 3]; 3], 0)
         } else {
             Pts::Hull(HullBuf::take())
         }

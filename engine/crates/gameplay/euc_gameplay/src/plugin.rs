@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use euc_ecs::{Entity, SystemDesc, World};
 use euc_kernel::JobSystem;
-use euc_math::{Vec3, WorldPos};
+use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
     BodyHandle, CollisionEvent, PhysicsWorld, QueryFilter, SceneQuery, SimJobs, WorldTransform,
     PHYSICS_ACCESS, POSE_COLLIDERS, TRANSFORM_ACCESS,
@@ -306,7 +306,7 @@ fn movement(world: &mut World) {
         if yaw != 0.0 && d.movement.mode != MovementMode::Mantling {
             d.movement.facing_yaw = crate::movement::wrap_angle(d.movement.facing_yaw + yaw);
         }
-        let rotation = crate::movement::rotation_about(Vec3::UP, d.movement.facing_yaw);
+        let rotation = Quat::from_axis_angle(Vec3::UP, d.movement.facing_yaw);
         if d.crouch_changed {
             let _ = world.insert(d.entity, pawn_capsule(&d.params, d.movement.crouched));
         }
@@ -398,7 +398,7 @@ fn respawn(world: &mut World) {
             pawn,
             WorldTransform {
                 position: point.position,
-                rotation: crate::movement::rotation_about(Vec3::UP, point.yaw),
+                rotation: Quat::from_axis_angle(Vec3::UP, point.yaw),
             },
         );
         // A respawn is a cut, not a move: nothing draws the pawn or its camera on the way

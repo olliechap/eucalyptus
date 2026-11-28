@@ -252,8 +252,8 @@ pub fn look_dir(yaw: f32, pitch: f32) -> Vec3 {
 /// The view's rotation for `yaw` and `pitch`, as the camera uses it.
 pub fn look_rotation(yaw: f32, pitch: f32) -> Quat {
     let (a, b) = (
-        crate::movement::rotation_about(Vec3::UP, yaw),
-        crate::movement::rotation_about(Vec3::X, pitch),
+        Quat::from_axis_angle(Vec3::UP, yaw),
+        Quat::from_axis_angle(Vec3::X, pitch),
     );
     Quat {
         w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,

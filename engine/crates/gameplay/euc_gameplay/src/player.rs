@@ -1,7 +1,7 @@
 //! Players, controllers, pawns, possession and the game mode.
 
 use euc_ecs::{Component, Entity, Resource, World};
-use euc_math::{Vec3, WorldPos};
+use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{serde_math, RigidBody, WorldTransform};
 use serde::{Deserialize, Serialize};
 
@@ -128,7 +128,7 @@ pub fn spawn_player(
             pawn,
             WorldTransform {
                 position: feet,
-                rotation: crate::movement::rotation_about(Vec3::UP, yaw),
+                rotation: Quat::from_axis_angle(Vec3::UP, yaw),
             },
         )
         .map_err(dead)?;
