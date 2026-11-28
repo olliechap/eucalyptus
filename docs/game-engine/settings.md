@@ -164,10 +164,14 @@ greyed out, with the phase it arrives in, and `settings_set` refuses it. A choic
 way option by option: `rhi.backend` can be live with wgpu while Vulkan, which arrives in phase 4,
 stays greyed out until its option says `live: true`. To make a setting work:
 
-1. Read it in the module's crate, by its key: through the catalogue's resolved values, or through
-   a cvar registered under the same name.
+1. Read it by its key: through the catalogue's resolved values, or through a cvar registered
+   under the same name. Usually the module's own crate reads it, but any engine crate may:
+   `gameplay.competitive` is the gameplay framework's, and the RHI and terrain ground cover read
+   it.
 2. Set `live: true` in the module's settings file.
-3. Run the checks. The check fails if no source file of the module's crates names the key.
+3. Run the checks. The check fails if no source file of any engine crate
+   (`engine/crates/<group>/<crate>/src/`) names the key as a string literal, `"r.shadow.method"`.
+   It names the crates that read a setting only from outside its module (SET-13).
 
 A `Session` setting is never saved. It takes its value from the session: the values a session opens
 with (the studio's Play, `session_open`'s `settings`, a test, or a server's launch arguments), or
@@ -196,8 +200,10 @@ cargo run -p xtask -- check-settings rhi        # one module's problems
 `cargo test -p euc_knowledge` runs the same check. It fails on a file that does not read, a
 spec with no settings file, a duplicate key or prefix, a key outside its module's prefixes, a
 default or tier value outside its kind, a rule naming a setting that does not exist, a `spec`
-heading the spec does not have, a preset whose defaults break a rule, a live setting no crate
-reads, a saved value its declaration does not accept, a value file holding a `Session` key
+heading the spec does not have, a preset whose defaults break a rule, a live setting no engine
+crate reads, a setting constant whose key no settings file declares (a `&str` constant whose doc
+comment opens with its own value, `` /// `foliage.groundcover_distance_m` (live): … ``, under a
+module's prefix), a saved value its declaration does not accept, a value file holding a `Session` key
 (reported as a key of another scope), a saved value that is not offered, and a
 `first_launch` that is not an option of a player profile choice.
 

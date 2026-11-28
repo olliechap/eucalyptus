@@ -16,6 +16,7 @@
             default: false,
             scope: Session,
             phase: 3,
+            live: true,
             spec: "What to build",
         ),
         (
