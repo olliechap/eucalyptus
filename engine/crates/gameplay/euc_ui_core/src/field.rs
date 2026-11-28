@@ -1177,8 +1177,9 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
         }
     }
     // An edge where the fill does not change: overlapping contours. A real edge this near a
-    // texel centre always has the other side among its eight neighbours. The median is not
-    // asked, since near a concave corner it is rightly nearer than any edge.
+    // texel centre nearly always has the other side among its eight neighbours; where none
+    // does, the fill either side of the edge decides. The median is not asked, since near a
+    // concave corner it is rightly nearer than any edge.
     for j in 0..height {
         for i in 0..width {
             let t = texels[(j * width + i) as usize];
@@ -1196,7 +1197,15 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
                     changes |= fills[(y * i64::from(width) + x) as usize] != here;
                 }
             }
-            if !changes {
+            // A notch or spike thinner than a texel has no neighbour on its far side: ask the
+            // fill on either side of the nearest point of the nearest edge instead.
+            if !changes
+                && !on_outline(
+                    &edges,
+                    &fill_edges,
+                    (f64::from(i) + 0.5, f64::from(j) + 0.5),
+                )
+            {
                 suspect += 1;
             }
         }
@@ -1209,6 +1218,28 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
         texels: texels.into_iter().map(|t| t.map(|d| d as f32)).collect(),
         suspect,
     }
+}
+
+/// Whether the edge nearest `p` (ties to the lower index) has the fill on one side of its
+/// nearest point and not on the other: a real edge of the outline, not one inside the fill.
+/// The point is moved off the edge's ends by a twentieth of a texel, since at the tip of a
+/// spike or the root of a notch the two sides of an end both lie on one side of the fill.
+fn on_outline(edges: &[Edge], fill: &FillEdges, p: P) -> bool {
+    let mut nearest: Option<(SignedDistance, usize, f64)> = None;
+    for (k, edge) in edges.iter().enumerate() {
+        let (d, param) = edge.signed_distance(p);
+        if nearest.is_none_or(|(best, _, _)| d.less(best)) {
+            nearest = Some((d, k, param));
+        }
+    }
+    let Some((_, k, param)) = nearest else {
+        return false;
+    };
+    let seg = &edges[k].seg;
+    let length = len(sub(seg.end(), seg.start())).max(1e-9);
+    let inset = (0.05 / length).min(0.5);
+    let (left, right) = sides(fill, seg, param.clamp(inset, 1.0 - inset));
+    left != right
 }
 
 /// What the clash test reads of a texel: whether two channels or more are inside, and whether
