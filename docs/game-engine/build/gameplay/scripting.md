@@ -856,17 +856,142 @@ WP decides it or validates by a parser test of its own. No WASM runtime crate.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-05 | todo |
+| P4 | M | SCRIPT-05 | doing |
 
-**Scope.** Filed by SCRIPT-05. The first engine adopters of `#[script_api]`: the gameplay and
-world functions and types graphs already reach through hand-written bindings (and `world.wind`),
-one registration function per adopting crate, an engine registry assembled from them in one
-place that a tool crate links, and its bindgen output checked in with a `sync` test as the
-freshness check (the module spec's P2 checklist item "bindgen produce schemas and docs for
-gameplay types"). Each adopting crate's owner reviews what it marks `Stable`.
+**Goal.** The engine marks its first `#[script_api]` items, each adopting crate registers them
+with one function, and one tool crate assembles them into the engine's registry and keeps
+bindgen's output for it checked in: the schemas, the Markdown reference and the graph node
+descriptors of the engine's script API, the same bytes on every build, with a `sync` test that
+fails when they are stale and `EUC_BLESS=1` (or `xtask codegen`) to rewrite them. This is the
+module spec's P2 checklist item "bindgen produce schemas and docs for gameplay types" and the
+"Golden" row for the engine API. A change to a marked item is then a reviewed diff, and a
+change to a `Stable` one needs its crate owner's approval. Filed by SCRIPT-05.
 
-**Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Definition of done" (P2), "Golden"
-row of "Testing and acceptance criteria".
+**Read first.** Module spec "What to build" item 2, "One API, three execution paths", "Visual
+scripting", "Definition of done" (P2), "Testing and acceptance criteria" (Golden), invariant 8.
+This spec's SCRIPT-05 and SCRIPT-18 (Built paragraphs): `euc_script_bindgen/src/lib.rs`
+(`Bindgen`, `Generated::sync`), `euc_script/src/reflected.rs` (`reflected_pin_type`),
+`src/api.rs` (`HostBindings::add_registry`, `lend_self`), and the hand-written host surface
+graphs reach today: the core nodes `world.wind` and `world.time` (`src/nodes.rs`, `IrOp::Wind`
+and `IrOp::Time` in `src/interp.rs`, `ScriptEnv`), and the `wind_node_matches_wind_field_samples`
+test in `src/tests.rs`. Reflection build spec REFL-07, REFL-16, REFL-17, REFL-18 and REFL-19;
+the `#[script_api]` docs in `euc_reflect/src/lib.rs` and the thunk in
+`euc_reflect_macros/src/script_api.rs`. Weather: `euc_weather/src/lib.rs` (`WindField::sample`)
+and `src/clock.rs` (`WorldClock`, `Season`). Gameplay framework: `euc_gameplay/src/damage.rs`
+(`DamageTaker`, `LifeState`, `revive`) and `src/attributes.rs` (`AttributeSet`, `Attribute`,
+`ModOp`, `AttributeModifier`), and its spec's row "scripting: host API surface ... exported via
+`euc_reflect`".
+
+**What the engine marks, and why.** The engine has no hand-written `HostBindings` outside
+tests: graphs reach the engine through the core nodes `world.wind` and `world.time`, and games
+reach gameplay through bindings in their own crates. So the first adopters are the functions
+behind those nodes and the gameplay reads games bind most (health, life state, attributes):
+
+- `euc_weather` (owner: environment/weather): `euc_weather::wind::velocity`, `::speed` and
+  `::gust` (what `world.wind` outputs, at a position and an altitude, at the world clock's time),
+  `euc_weather::time::seconds`, `::hour`, `::day_of_year` and `::year` (`WorldClock`'s
+  readers); the script types `WorldClock` (resource) and `Season` (value).
+- `euc_gameplay` (owner: gameplay framework): `euc_gameplay::damage::health`, `::is_alive` and
+  `::revive` (the existing `revive`, marked in place), `euc_gameplay::attributes::current` and
+  `::base` (by attribute index); the script types `Attribute`, `AttributeId`, `ModOp` and
+  `AttributeModifier` (values).
+
+Every function takes the ECS `World` as its one host context parameter
+(`#[script_api(context)]`), so one lender serves the whole engine API (`lend_self::<World>`
+for a host whose context is the world). Paths are pinned with `path = ".."`, so moving a
+function between modules never breaks a saved graph. Everything is `Experimental` except
+`euc_weather::time::seconds`, the world clock's one stored value, which is `Stable` since 0.1.
+Graph-facing positions are `Vec3` in `f32` like `world.wind`'s pin: the large-world form
+(`WorldPos`) has no pin yet, which is one reason the wind functions stay `Experimental`.
+Not marked (owners outside this WP): ECS, physics, networking, kernel, online and packaging items.
+
+**Change.**
+- `euc_reflect_macros/src/script_api.rs`: the generated call thunk allows `deprecated`, so
+  `#[script_api(call)]` on a `#[deprecated]` function no longer warns (found by SCRIPT-05);
+  `euc_reflect/tests/deprecated_call.rs` denies the lint and calls such a function.
+- `euc_weather`: new `src/script_api.rs` (the marked functions and `register_script_api`),
+  `#[script_api]` on `WorldClock` and `Season` in `src/clock.rs`, exports in `src/lib.rs`,
+  `tests/script_api.rs`.
+- `euc_gameplay`: new `src/script_api.rs` (the marked functions and `register_script_api`),
+  `#[script_api]` on the attribute types in `src/attributes.rs` and on `revive` in
+  `src/damage.rs`, exports in `src/lib.rs`, `tests/script_api.rs`.
+- A new crate `crates/gameplay/euc_script_engine_api` (layer 5, side `tool`, `ships = false`):
+  `src/lib.rs` (`engine_registry`, `ENGINE_API_VERSION`, `generate`, `API_DIR`), the checked-in
+  output in `api/` (`script_api.schema.json`, `script_api.md`, `script_api.nodes.json`) and
+  `tests/api.rs`. Rows in `engine/Cargo.toml` and `engine/layers.ron` (no peer edge: it
+  depends only on lower layers).
+- `xtask codegen`: runs that crate's `sync` test with `EUC_BLESS=1`.
+- No change to `euc_script`, `euc_script_bindgen`, or the `world.wind` and `world.time` nodes:
+  the hand-written path stays, and a test proves the reflected functions give the node's bits.
+
+**API.**
+
+```rust
+// euc_weather (and the same shape in euc_gameplay)
+/// Adds this crate's script API (functions and script types) to `registry`.
+pub fn register_script_api(registry: &mut TypeRegistry) -> Result<(), ScriptApiError>;
+// euc_reflect: one error for a crate's registration function
+pub enum ScriptApiError { Function(FnRegisterError), Type(ScriptTypeError) } // From both
+
+// euc_script_engine_api
+pub const ENGINE_API_VERSION: ApiVersion;          // 0.1
+pub const API_DIR: &str;                           // "api", beside Cargo.toml
+/// Every engine crate's script API, in one registry.
+pub fn engine_registry() -> TypeRegistry;
+/// Bindgen's files for it.
+pub fn generate() -> Generated;
+```
+
+**Steps.**
+1. The thunk fix: `#[allow(deprecated)]` on the generated `__euc_call`, beside its existing
+   allows. Nothing else in the macro changes.
+2. `ScriptApiError` in `euc_reflect` (beside `FnRegisterError`), so each crate's registration
+   function returns one typed error; `From` both errors, `Display` says which item.
+3. Weather: the wind functions read the `WindField` resource (none reads as calm air, as
+   `world.wind` reads `None`) and the `WorldClock` resource's `game_seconds` (none is an error
+   naming it), sample at `WorldPos` from the `f32` position exactly as `IrOp::Wind` does, and
+   return the velocity, its length and the gust. The time functions read the `WorldClock`.
+4. Gameplay: `health` reads the target's `DamageTaker::health` attribute from its
+   `AttributeSet` (an error naming what is missing); `is_alive` is true for a live entity whose
+   `DamageTaker`, if any, is `Alive`; `revive` is the existing function with its `World`
+   parameter marked as context; `current` and `base` read an `AttributeSet` slot by index.
+5. The engine registry: `engine_registry` calls each crate's `register_script_api` in one
+   place. `generate` runs `Bindgen` with the title "Eucalyptus engine script API" at
+   `ENGINE_API_VERSION`. Output is canonical and in path order (SCRIPT-05), so registration
+   order does not matter.
+6. Freshness: `tests/api.rs` calls `generate().sync(API_DIR)`, so a stale file fails with the
+   first differing line and `EUC_BLESS=1` rewrites; `xtask codegen` is that test under
+   `EUC_BLESS=1`.
+
+**Tests.**
+- `euc_reflect/tests/deprecated_call.rs`: `a_deprecated_function_is_callable_without_warning`
+  (the file denies `deprecated` outside the call site).
+- `euc_weather/tests/script_api.rs`: `registers_the_wind_and_time_functions`,
+  `wind_functions_match_wind_field_samples`, `no_wind_field_reads_as_calm_air`,
+  `time_functions_read_the_world_clock`, `no_world_clock_is_an_error`.
+- `euc_gameplay/tests/script_api.rs`: `registers_the_damage_and_attribute_functions`,
+  `health_reads_the_damage_takers_attribute`, `is_alive_follows_life_state`,
+  `revive_through_the_registry_revives`, `attributes_read_by_index`,
+  `a_missing_attribute_set_is_an_error`.
+- `euc_script_engine_api/tests/api.rs`: `the_checked_in_api_is_fresh` (the `sync`),
+  `registration_order_does_not_change_the_output`, `every_engine_function_is_graph_callable`
+  (no refusals: every marked function has pins), `stable_items_are_listed` (the exact list of
+  `Stable` items, so promoting one is a visible test change),
+  `world_wind_node_and_reflected_wind_agree` (a graph that calls the reflected wind functions
+  through `add_registry` with `lend_self::<World>` and a graph using `world.wind` write the same
+  bits over a sweep of positions, altitudes and times), and
+  `a_graph_built_from_the_descriptors_compiles`.
+
+**Settings.** None. No module reads a new setting.
+
+**Done when.** `cargo test -p euc_reflect -p euc_weather -p euc_gameplay -p
+euc_script_engine_api`; `cargo run -p xtask -- codegen` leaves the tree clean;
+`cargo run -p xtask -- check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** Every `Stable` item is listed as a Person check for its crate owner; nothing in a
+networking, online, packaging, kernel, ECS, physics, MCP or web crate is marked; the
+hand-written nodes are unchanged and the parity test compares bits; the generated files are
+never hand-edited and are the same bytes on every run; the tool crate does not ship.
 
 ### SCRIPT-23 Plugin copies deduplicated across library loads
 
