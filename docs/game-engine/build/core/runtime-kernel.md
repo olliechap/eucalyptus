@@ -1408,6 +1408,18 @@ off, they send none.
 loop); [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) ("Network and session
 events").
 
+### KERN-36 A small scope's wake and wait floor
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | KERN-34 | todo |
+
+**Goal.** Filed by the KERN-34 review (`reviews/p4m-b14a-pr834-review.md`, N3). A scope of 32 small jobs on a 3-worker pool takes about 240 µs however little the jobs do, on main before KERN-34 as after it: the waiting thread's `finish_scope` sleeps in a 200 µs `wait_timeout` when it finds nothing to run (new queued work does not signal that condvar), and an idle worker has to be woken for each batch. Find where the floor comes from with the profiler hooks, and cut it: for example signal the scope's condvar when its last job lowers the count (it does) and wake a worker per batch rather than per job, or spin briefly before the timed wait. The deterministic and shuffle orders must not change.
+
+**Tests.** A release measurement of a 32-job scope and `parallel_for` before and after, interleaved, logged; the KERN-31 and KERN-34 order goldens and `scope_alloc.rs` unchanged; Miri on any changed wait path.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists
