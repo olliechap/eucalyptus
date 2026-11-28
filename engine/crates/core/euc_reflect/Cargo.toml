@@ -16,6 +16,8 @@ ships = true
 project-files = []
 
 [dependencies]
+# `Reflect` for the math value types (REFL-19): math has no dependencies, so its impls live here.
+euc_math = { workspace = true }
 euc_reflect_macros = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
