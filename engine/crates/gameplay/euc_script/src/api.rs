@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use euc_reflect::{FnInfo, TypeRegistry};
+
 use crate::graph::{PinType, Value};
+use crate::reflected::{self, LendContext, ReflectedFn};
 use crate::ScriptError;
 
 /// Version of the scripting API a graph was written against.
@@ -60,6 +63,17 @@ pub struct ApiItem {
     pub kind: ApiItemKind,
     pub stability: Stability,
     pub docs: String,
+}
+
+impl ApiItem {
+    /// The catalogue item of a `#[script_api(call)]` function (SCRIPT-18), named by its
+    /// [`FnInfo::path`], with pins from its parameters and return
+    /// ([`crate::reflected_pin_type`]). A function a graph cannot call is refused, with the
+    /// reason, as [`HostBindings::add_reflected`] refuses it. For tools that check graphs
+    /// against a catalogue without the host's bindings.
+    pub fn from_reflected(info: &'static FnInfo) -> Result<ApiItem, ScriptError> {
+        reflected::plan(info).map(|plan| plan.item)
+    }
 }
 
 /// Everything callable from scripts, with a version.
@@ -160,6 +174,8 @@ pub(crate) enum Binding<C> {
         set: Option<Setter<C>>,
     },
     Function(HostFn<C>),
+    /// A `#[script_api(call)]` function (SCRIPT-18).
+    Reflected(ReflectedFn<C>),
 }
 
 static NEXT_BINDINGS_ID: AtomicU64 = AtomicU64::new(1);
@@ -328,6 +344,60 @@ impl<C> HostBindings<C> {
             Binding::Function(call),
         );
         Ok(())
+    }
+
+    /// Adds a `#[script_api(call)]` function as a `host.call` item named by its path, lending
+    /// the host context `C` itself to its context parameters ([`reflected::lend_self`]). Its
+    /// pins come from its parameters and return, with stability and docs from its `FnInfo`;
+    /// `attr(pure)` makes it a pure node. Refused, with nothing added, when a graph cannot call
+    /// it: not marked `call`, a method with `self`, a `&mut` parameter, a parameter named `in`,
+    /// or a parameter or return no pin carries ([`crate::reflected_pin_type`]). Replaces an
+    /// item of the same name.
+    pub fn add_reflected(&mut self, info: &'static FnInfo) -> Result<(), ScriptError>
+    where
+        C: 'static,
+    {
+        self.add_reflected_with(info, reflected::lend_self::<C>)
+    }
+
+    /// [`HostBindings::add_reflected`] with the host's own lender, which lends what the
+    /// function's context parameters ask for: a world, resources, parts of `C`.
+    pub fn add_reflected_with(
+        &mut self,
+        info: &'static FnInfo,
+        lend: LendContext<C>,
+    ) -> Result<(), ScriptError> {
+        let plan = reflected::plan(info)?;
+        self.register(
+            plan.item,
+            Binding::Reflected(ReflectedFn {
+                info,
+                params: plan.params,
+                ret: plan.ret,
+                lend,
+            }),
+        );
+        Ok(())
+    }
+
+    /// Adds every function in `registry` marked `call`, in the registry's path order, each as
+    /// [`HostBindings::add_reflected_with`]. Functions without `call` are skipped; the others
+    /// a graph cannot call are left out and returned with the reason, in path order.
+    pub fn add_registry(
+        &mut self,
+        registry: &TypeRegistry,
+        lend: LendContext<C>,
+    ) -> Vec<(String, ScriptError)> {
+        let mut refused = Vec::new();
+        for info in registry.functions() {
+            if !info.is_callable() {
+                continue;
+            }
+            if let Err(err) = self.add_reflected_with(info, lend) {
+                refused.push((info.path(), err));
+            }
+        }
+        refused
     }
 
     /// Sets the docs and stability of a registered item.
