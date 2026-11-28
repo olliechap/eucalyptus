@@ -1078,6 +1078,7 @@ Still open:
 - Person check: KERN-24: run `server_tick_soak` (`cargo test -p euc_kernel --release --test server_soak -- --ignored --nocapture`, 60 s) on the reference machine against the fixed-step jitter row (tick start spacing at 128 Hz, ≤ 0.2 ms p99, hard limit 0.5 ms). A miss with plain sleep files the spin margin and its setting.
 - Person check: DIAG-09: run `cargo test --release -p euc_diagnostics --test bench -- --ignored bench_` on the reference machine and record the samples of `bench_counter_inc`, `bench_histogram` and `bench_aggregate` in `verify/baselines/reference/euc_diagnostics.json` (≤ 8 ns, ≤ 40 ns, ≤ 0.08 ms; hard limits 20 ns, 80 ns, 0.15 ms). A miss on the record benches points at `Metrics::record`'s per-call shard lookup.
 - Person check: BEH-23: `bench_perceive` on the reference runner against 0.35 / 0.5 ms; a miss there goes to a person as a budget question, with the floor split above.
+- Person check: PHYS-43: `bench_projectile_sweeps` (`cargo test --release -p euc_physics --test projectiles -- --ignored --exact bench_projectile_sweeps --nocapture`) on the reference runner, on the default path, against the `sweep_projectiles` row (1.0 ms hard limit); the 4-vCPU host's slowest round was 0.984 ms.
 
 ### VER-21 GPU tests fail when an adapter is required
 
