@@ -358,17 +358,18 @@ enum Turn {
     Straight,
     Left,
     Right,
+    UTurn,
 }
 
 /// Which way a vehicle turns from heading `d_in` to heading `d_out`: more than 30 degrees
-/// either way is a turn, and a U-turn turns left (from the inside lanes) whichever side the
+/// either way is a turn, and a U-turn turns left (from the inside lane) whichever side the
 /// traffic keeps to.
 fn turn(d_in: Vec3, d_out: Vec3) -> Turn {
     let flat = |d: Vec3| Vec3::new(d.x, 0.0, d.z).normalize_or_zero();
     let (a, b) = (flat(d_in), flat(d_out));
     let side = b.dot(right_of(a));
     if a.dot(b) < -0.7 {
-        Turn::Left
+        Turn::UTurn
     } else if side > 0.5 {
         Turn::Right
     } else if side < -0.5 {
@@ -521,25 +522,44 @@ fn cook(
                     if ai == bi && !settings.u_turns {
                         continue;
                     }
+                    let of = |v: &[(usize, usize)], k: LaneKind| -> Vec<(usize, usize)> {
+                        v.iter()
+                            .copied()
+                            .filter(|(c, l)| chunks[*c].lanes[*l].kind == k)
+                            .collect()
+                    };
+                    // Buses and bikes join the car lanes where the road ahead has none of
+                    // theirs (NAV-19).
+                    let falls_back = |k: LaneKind| {
+                        matches!(k, LaneKind::Bus | LaneKind::Bike) && of(outgoing, k).is_empty()
+                    };
                     for kind in LaneKind::ALL {
                         if kind.road_group().is_none() {
                             continue;
                         }
-                        let of = |v: &[(usize, usize)], k: LaneKind| -> Vec<(usize, usize)> {
-                            v.iter()
+                        // Each kind joins lanes of its own kind. A lane that falls back is
+                        // ranked with every lane joining the car lanes (the car lanes and the
+                        // other lanes falling back), so it turns only from its own side of
+                        // them; only the pairs from its own kind are kept.
+                        let fallback = falls_back(kind);
+                        let inc: Vec<(usize, usize)> = if fallback {
+                            incoming
+                                .iter()
                                 .copied()
-                                .filter(|(c, l)| chunks[*c].lanes[*l].kind == k)
+                                .filter(|(c, l)| {
+                                    let k = chunks[*c].lanes[*l].kind;
+                                    k == LaneKind::Car || falls_back(k)
+                                })
                                 .collect()
+                        } else {
+                            of(incoming, kind)
                         };
-                        // Each kind joins lanes of its own kind; buses and bikes join car lanes
-                        // where the road ahead has none of theirs.
-                        let inc = of(incoming, kind);
-                        let mut out = of(outgoing, kind);
-                        if out.is_empty() && matches!(kind, LaneKind::Bus | LaneKind::Bike) {
-                            out = of(outgoing, LaneKind::Car);
+                        let out = of(outgoing, if fallback { LaneKind::Car } else { kind });
+                        if !inc.iter().any(|(c, l)| chunks[*c].lanes[*l].kind == kind) {
+                            continue;
                         }
                         let (n, m) = (inc.len(), out.len());
-                        if n == 0 || m == 0 {
+                        if m == 0 {
                             continue;
                         }
                         let pairs =
@@ -557,11 +577,17 @@ fn cook(
                                 // Turns come from the lanes on their own side, leftmost to leftmost
                                 // or rightmost to rightmost, so turning lanes never cross.
                                 Turn::Left => (0..n.min(m)).map(|i| (i, i)).collect(),
+                                // A U-turn sweeps across the arm's other lanes, so only the
+                                // leftmost lane makes it, into the leftmost lane back (NAV-19).
+                                Turn::UTurn => BTreeSet::from([(0, 0)]),
                                 Turn::Right => {
                                     let k = n.min(m);
                                     (0..k).map(|i| (n - k + i, m - k + i)).collect()
                                 }
                             };
+                        let pairs = pairs
+                            .into_iter()
+                            .filter(|(i, _)| chunks[inc[*i].0].lanes[inc[*i].1].kind == kind);
                         for (i, k) in pairs {
                             let (from, to) = (inc[i], out[k]);
                             if from == to {
@@ -610,6 +636,98 @@ fn cook(
     Ok(chunks)
 }
 
+/// Two connectors of one junction arm whose curves cross: indices into the chunk's
+/// connectors, `a < b` (NAV-19).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub struct ConnectorCrossing {
+    pub chunk: LaneChunkKey,
+    pub a: usize,
+    pub b: usize,
+}
+
+/// Connectors that end this close to a place they share (a lane both leave or both join) only
+/// meet there, as merging traffic does.
+const SHARED_END_SLACK_M: f32 = 0.25;
+
+/// The connectors that break the junction cook's promise (NAV-19): two connectors from one arm
+/// that join lanes of the same kind never cross on the ground plane. A bus or bike lane that
+/// joins the car lanes ahead counts with the car lanes. Connectors joining different kinds may
+/// cross, as a car turning across a bus lane that goes on does. Curves that only meet where
+/// they leave or join the same place are not crossing. A connector whose lane ahead is not in
+/// `chunks` is skipped. Ascending.
+pub fn crossing_connectors(chunks: &[LaneChunk]) -> Vec<ConnectorCrossing> {
+    let mut kinds: BTreeMap<(LaneKey, i64), LaneKind> = BTreeMap::new();
+    for c in chunks {
+        for l in &c.lanes {
+            kinds.insert((l.key, s_cm(l.s_entry_m)), l.kind);
+        }
+    }
+    let flat = |p: Vec3| (p.x, p.z);
+    let mut out = Vec::new();
+    for c in chunks {
+        let joins: Vec<Option<LaneKind>> = c
+            .connectors
+            .iter()
+            .map(|x| kinds.get(&(x.to, s_cm(x.to_s_m))).copied())
+            .collect();
+        for (a, xa) in c.connectors.iter().enumerate() {
+            for (b, xb) in c.connectors.iter().enumerate().skip(a + 1) {
+                if xa.junction != xb.junction
+                    || xa.arm_in != xb.arm_in
+                    || joins[a].is_none()
+                    || joins[a] != joins[b]
+                {
+                    continue;
+                }
+                let mut shared = Vec::new();
+                let near = |p: Vec3, q: Vec3| (p - q).length() <= 0.01;
+                if let (Some(p), Some(q)) = (xa.points.first(), xb.points.first()) {
+                    if near(*p, *q) {
+                        shared.push(flat(*p));
+                    }
+                }
+                if let (Some(p), Some(q)) = (xa.points.last(), xb.points.last()) {
+                    if near(*p, *q) {
+                        shared.push(flat(*p));
+                    }
+                }
+                if polylines_cross(&xa.points, &xb.points, &shared) {
+                    out.push(ConnectorCrossing { chunk: c.key, a, b });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether two polylines cross properly on the ground plane away from the `shared` points.
+fn polylines_cross(a: &[Vec3], b: &[Vec3], shared: &[(f32, f32)]) -> bool {
+    let flat = |p: Vec3| (p.x, p.z);
+    let cross = |o: (f32, f32), p: (f32, f32), q: (f32, f32)| {
+        (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0)
+    };
+    for sa in a.windows(2) {
+        let (p0, p1) = (flat(sa[0]), flat(sa[1]));
+        for sb in b.windows(2) {
+            let (q0, q1) = (flat(sb[0]), flat(sb[1]));
+            let (d1, d2) = (cross(p0, p1, q0), cross(p0, p1, q1));
+            let (d3, d4) = (cross(q0, q1, p0), cross(q0, q1, p1));
+            if !(d1 * d2 < 0.0 && d3 * d4 < 0.0) {
+                continue;
+            }
+            let t = d3 / (d3 - d4);
+            let at = (p0.0 + (p1.0 - p0.0) * t, p0.1 + (p1.1 - p0.1) * t);
+            let by_shared = shared.iter().any(|s| {
+                ((at.0 - s.0).powi(2) + (at.1 - s.1).powi(2)).sqrt() <= SHARED_END_SLACK_M
+            });
+            if !by_shared {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,5 +745,20 @@ mod tests {
             1.0,
         );
         assert!(r > 6.0 && r < 10.0, "radius {r}");
+    }
+
+    #[test]
+    fn polylines_cross_unless_they_only_meet_where_they_share_an_end() {
+        let v = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+        let a = [v(0.0, 0.0), v(10.0, 10.0)];
+        let b = [v(0.0, 10.0), v(10.0, 0.0)];
+        assert!(polylines_cross(&a, &b, &[]));
+        // Two curves merging into one lane meet at its start only.
+        let c = [v(0.0, 2.0), v(5.0, 2.0), v(10.0, 10.0)];
+        let d = [v(0.0, 0.0), v(9.0, 1.0), v(10.0, 10.0)];
+        assert!(!polylines_cross(&c, &d, &[(10.0, 10.0)]));
+        // Side by side, they never meet.
+        let e = [v(0.0, 1.0), v(10.0, 11.0)];
+        assert!(!polylines_cross(&a, &e, &[]));
     }
 }
