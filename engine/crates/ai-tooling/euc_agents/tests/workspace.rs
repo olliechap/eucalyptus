@@ -722,3 +722,137 @@ fn a_workspace_that_does_not_open_fails_closed() {
     ws.remove().unwrap();
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+/// A repository with a workspace at `engine/`: its lock and two crates, and a nested workspace
+/// at `engine/fuzz/` with a lock of its own.
+fn locked_repo(name: &str) -> PathBuf {
+    let dir = repo(name);
+    write(
+        &dir,
+        "engine/Cargo.toml",
+        "[workspace]\nmembers = [\"crates/a\"]\n",
+    );
+    write(&dir, "engine/Cargo.lock", "version = 4\n");
+    write(
+        &dir,
+        "engine/crates/a/Cargo.toml",
+        "[package]\nname = \"a\"\n",
+    );
+    write(&dir, "engine/crates/a/src/lib.rs", "\n");
+    write(
+        &dir,
+        "engine/fuzz/Cargo.toml",
+        "[package]\nname = \"fuzz\"\n",
+    );
+    write(&dir, "engine/fuzz/Cargo.lock", "version = 4\n");
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "--quiet", "-m", "workspace"]);
+    dir
+}
+
+fn lock_set() -> Vec<String> {
+    [
+        "engine/Cargo.lock",
+        "engine/Cargo.toml",
+        "engine/crates",
+        "engine/fuzz",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// AGENT-16: a lock changed with a manifest of its workspace passes.
+#[test]
+fn a_lock_change_with_its_manifest_passes() {
+    let repo = locked_repo("lock-paired");
+    let ws = Workspace::create(&repo, "dep").unwrap();
+    write(
+        &ws.path,
+        "engine/Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"b\"\n",
+    );
+    write(
+        &ws.path,
+        "engine/crates/b/Cargo.toml",
+        "[package]\nname = \"b\"\n",
+    );
+    write(&ws.path, "engine/crates/b/src/lib.rs", "\n");
+    assert_eq!(ws.check_write_set(&lock_set()), Ok(()));
+    // The workspace's own manifest pairs it too, committed or not.
+    let ws2 = Workspace::create(&repo, "dep2").unwrap();
+    write(
+        &ws2.path,
+        "engine/Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"c\"\n",
+    );
+    write(
+        &ws2.path,
+        "engine/Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    );
+    git(&ws2.path, &["add", "."]);
+    git(&ws2.path, &["commit", "--quiet", "-m", "task work"]);
+    assert_eq!(ws2.check_write_set(&lock_set()), Ok(()));
+    main_index_untouched(&repo);
+}
+
+/// AGENT-16: a lock changed with no manifest of its workspace is a lock-only change, refused
+/// even though the set allows the lock, with the reason.
+#[test]
+fn a_lock_only_change_is_refused() {
+    let repo = locked_repo("lock-only");
+    let refused = |path: &str| Err(vec![format!("{path}: {}", euc_agents::UNPAIRED_LOCK)]);
+    let ws = Workspace::create(&repo, "update").unwrap();
+    write(&ws.path, "engine/Cargo.lock", "version = 4\n# bumped\n");
+    assert_eq!(
+        ws.check_write_set(&lock_set()),
+        refused("engine/Cargo.lock")
+    );
+    // Code but no manifest does not pair it.
+    write(&ws.path, "engine/crates/a/src/lib.rs", "pub fn a() {}\n");
+    assert_eq!(
+        ws.check_write_set(&lock_set()),
+        refused("engine/Cargo.lock")
+    );
+    // A manifest under a source folder is no manifest the gates read.
+    write(&ws.path, "engine/crates/a/src/x/Cargo.toml", "\n");
+    assert_eq!(
+        ws.check_write_set(&lock_set()),
+        refused("engine/Cargo.lock")
+    );
+    // The nested workspace's manifest pairs its own lock, not the engine's.
+    write(
+        &ws.path,
+        "engine/fuzz/Cargo.toml",
+        "[package]\nname = \"fuzz2\"\n",
+    );
+    assert_eq!(
+        ws.check_write_set(&lock_set()),
+        refused("engine/Cargo.lock")
+    );
+    write(&ws.path, "engine/fuzz/Cargo.lock", "version = 4\n# fuzz\n");
+    assert_eq!(
+        ws.check_write_set(&lock_set()),
+        refused("engine/Cargo.lock")
+    );
+    // With a manifest of its own workspace it passes.
+    write(
+        &ws.path,
+        "engine/crates/a/Cargo.toml",
+        "[package]\nname = \"a\"\nversion = \"0.2.0\"\n",
+    );
+    assert_eq!(ws.check_write_set(&lock_set()), Ok(()));
+    // A lock outside the set is refused as a path, as before.
+    let ws2 = Workspace::create(&repo, "outside").unwrap();
+    write(&ws2.path, "engine/Cargo.lock", "version = 4\n# bumped\n");
+    write(
+        &ws2.path,
+        "engine/crates/a/Cargo.toml",
+        "[package]\nname = \"a2\"\n",
+    );
+    assert_eq!(
+        ws2.check_write_set(&["engine/crates".to_string()]),
+        Err(vec!["engine/Cargo.lock".to_string()])
+    );
+    main_index_untouched(&repo);
+}

@@ -972,3 +972,49 @@ fn workspace_files_live_only_at_the_listed_roots() {
         );
     }
 }
+
+/// AGENT-16: every lock change raises the `dependency` gate, whether a manifest changes with it
+/// or not, and wherever the lock is.
+#[test]
+fn a_lock_change_always_raises_the_dependency_gate() {
+    let protected = ProtectedAreas::load(&project()).unwrap();
+    let file = |path: &str, before: &str, after: &str| FileChange {
+        path: path.into(),
+        before: Some(before.as_bytes().to_vec()),
+        after: Some(after.as_bytes().to_vec()),
+        oversized: false,
+    };
+    let lock = |path: &str| {
+        file(
+            path,
+            "version = 4\n",
+            "version = 4\n\n[[package]]\nname = \"rand\"\nversion = \"0.9.1\"\n",
+        )
+    };
+    let manifest = file(
+        "engine/crates/gameplay/euc_spin/Cargo.toml",
+        "[package]\nname = \"euc_spin\"\n\n[dependencies]\n",
+        "[package]\nname = \"euc_spin\"\n\n[dependencies]\nrand = \"0.9\"\n",
+    );
+    for files in [
+        vec![lock("engine/Cargo.lock")],
+        vec![lock("engine/Cargo.lock"), manifest],
+        vec![lock("Cargo.lock")],
+        vec![lock("engine/fuzz/Cargo.lock")],
+        vec![FileChange {
+            after: None,
+            ..lock("engine/Cargo.lock")
+        }],
+    ] {
+        let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+        let gates = required_gates(&ChangeSet { files }, &protected);
+        let dependency = gates
+            .iter()
+            .find(|g| g.id == "dependency")
+            .unwrap_or_else(|| panic!("{paths:?}: {gates:?}"));
+        assert!(
+            dependency.approvers.iter().any(|o| o == "licence-owner"),
+            "{paths:?}: {dependency:?}"
+        );
+    }
+}
