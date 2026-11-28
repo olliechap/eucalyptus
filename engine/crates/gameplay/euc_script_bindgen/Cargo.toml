@@ -16,6 +16,8 @@ euc_script = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+# A scratch folder per test (VER-35).
+euc_verify_harness = { workspace = true, default-features = false }
 euc_ecs = { workspace = true }
 
 [lints.rust]
