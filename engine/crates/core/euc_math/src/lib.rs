@@ -22,6 +22,8 @@ pub mod quant;
 #[cfg(test)]
 mod quat_tests;
 pub mod query;
+#[cfg(test)]
+mod rotation_tests;
 pub mod sight;
 pub mod soa;
 pub mod spline;
@@ -43,6 +45,8 @@ pub use soa::{Aabbx8, Vec3x8};
 pub use spline::{MathError, Spline, SplineKind};
 pub use volumes::{Containment, Frustum, Plane, Sphere};
 pub use world_quant::{CellFrame, QuantBits, QuantizedWorldPos};
+
+// `EulerOrder` is defined below, beside `Quat`.
 
 use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Range, Sub, SubAssign};
 
@@ -448,6 +452,169 @@ impl Quat {
             self
         }
     }
+
+    /// `self` scaled to unit length; the identity when its length is zero or not finite.
+    /// Divides each component by the length, the order the script nodes and world instances
+    /// used before MATH-15, so their bits are unchanged.
+    pub fn normalize_or_identity(self) -> Quat {
+        let len = (self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w).sqrt();
+        if len > 0.0 && len.is_finite() {
+            Quat {
+                x: self.x / len,
+                y: self.y / len,
+                z: self.z / len,
+                w: self.w / len,
+            }
+        } else {
+            Quat::IDENTITY
+        }
+    }
+
+    /// The rotation of three Euler angles in radians: `a` about the first axis `order` names,
+    /// `b` about the second, `c` about the third, each about the axis already turned by the ones
+    /// before (intrinsic), so the result is `A(a) * B(b) * C(c)`, evaluated left to right. With
+    /// [`EulerOrder::YXZ`] that is yaw about +Y (up), then pitch about +X, then roll about +Z
+    /// (the engine's yaw, pitch and roll; see [`EulerOrder::YAW_PITCH_ROLL`]).
+    ///
+    /// Each factor is [`Quat::from_axis_angle`] about a unit axis, so the sines and cosines are
+    /// `det`'s and simulation code may call it (MATH-15). An angle of zero gives a factor of
+    /// exactly the identity. Not renormalised: a product of unit quaternions is unit up to
+    /// rounding.
+    pub fn from_euler(order: EulerOrder, a: f32, b: f32, c: f32) -> Quat {
+        let [i, j, k] = order.axes();
+        Quat::from_axis_angle(UNIT_AXES[i], a)
+            * Quat::from_axis_angle(UNIT_AXES[j], b)
+            * Quat::from_axis_angle(UNIT_AXES[k], c)
+    }
+
+    /// The Euler angles `(a, b, c)` in radians with `Quat::from_euler(order, a, b, c)` the same
+    /// rotation as `self`: `a` and `c` in `[-PI, PI]`, `b` in `[-PI/2, PI/2]`. `self` need not be
+    /// unit length; a zero or non-finite quaternion gives meaningless or NaN angles.
+    ///
+    /// At gimbal lock (`b` within about 1e-6 of ±PI/2) only the sum or difference of `a` and
+    /// `c` is defined; `c` is then 0 and `a` carries the turn, so for [`EulerOrder::YXZ`] a
+    /// camera looking straight up or down keeps its yaw and has no roll. Near the lock the
+    /// angles lose precision (the rotation they rebuild does not).
+    ///
+    /// The direct quaternion method of Bernardes and Viollet (2022), on [`det::atan2`] and
+    /// `sqrt`, so strict mode gives the same bits on every platform.
+    pub fn to_euler(self, order: EulerOrder) -> (f32, f32, f32) {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let [p, q, r] = order.axes();
+        // The intrinsic order p, q, r is the extrinsic order r, q, p with the angles reversed.
+        let (i, j, k) = (r, q, p);
+        let sign = order.parity();
+        let v = [self.x, self.y, self.z];
+        let (a, b, c, d) = (
+            self.w - v[j],
+            v[i] + v[k] * sign,
+            v[j] + self.w,
+            v[k] * sign - v[i],
+        );
+        let middle = 2.0 * det::atan2((c * c + d * d).sqrt(), (a * a + b * b).sqrt());
+        let half_sum = det::atan2(b, a);
+        let half_diff = det::atan2(d, c);
+        const LOCK: f32 = 1e-6;
+        let (first, third) = if middle.abs() <= LOCK {
+            (0.0, 2.0 * half_sum)
+        } else if (middle - PI).abs() <= LOCK {
+            (0.0, 2.0 * half_diff)
+        } else {
+            (half_sum - half_diff, half_sum + half_diff)
+        };
+        (wrap_pi(third * sign), middle - FRAC_PI_2, wrap_pi(first))
+    }
+}
+
+/// `x` moved by a whole turn into `[-PI, PI]` when it is within a turn outside it.
+fn wrap_pi(x: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    if x > PI {
+        x - TAU
+    } else if x < -PI {
+        x + TAU
+    } else {
+        x
+    }
+}
+
+const UNIT_AXES: [Vec3; 3] = [
+    Vec3::new(1.0, 0.0, 0.0),
+    Vec3::new(0.0, 1.0, 0.0),
+    Vec3::new(0.0, 0.0, 1.0),
+];
+
+/// The axis order of Euler angles: the axes the three angles of [`Quat::from_euler`] turn
+/// about, first to last, each about the axis as the ones before left it (intrinsic). Only the
+/// six Tait-Bryan orders, each axis once; more may be added.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum EulerOrder {
+    XYZ,
+    XZY,
+    YXZ,
+    YZX,
+    ZXY,
+    ZYX,
+}
+
+impl EulerOrder {
+    /// Yaw about +Y (up), then pitch about +X, then roll about +Z: the angles a character
+    /// controller or camera reads in the engine's right-handed, Y-up, −Z-forward frame.
+    pub const YAW_PITCH_ROLL: EulerOrder = EulerOrder::YXZ;
+
+    /// Every order.
+    pub const ALL: [EulerOrder; 6] = [
+        EulerOrder::XYZ,
+        EulerOrder::XZY,
+        EulerOrder::YXZ,
+        EulerOrder::YZX,
+        EulerOrder::ZXY,
+        EulerOrder::ZYX,
+    ];
+
+    /// The axis indices (0 = X, 1 = Y, 2 = Z), first to last.
+    pub const fn axes(self) -> [usize; 3] {
+        match self {
+            EulerOrder::XYZ => [0, 1, 2],
+            EulerOrder::XZY => [0, 2, 1],
+            EulerOrder::YXZ => [1, 0, 2],
+            EulerOrder::YZX => [1, 2, 0],
+            EulerOrder::ZXY => [2, 0, 1],
+            EulerOrder::ZYX => [2, 1, 0],
+        }
+    }
+
+    /// +1 for an even permutation of the extrinsic order `to_euler` works in, −1 for an odd one.
+    fn parity(self) -> f32 {
+        let [p, q, r] = self.axes();
+        let (i, j, k) = (r as i32, q as i32, p as i32);
+        ((i - j) * (j - k) * (k - i) / 2) as f32
+    }
+}
+
+/// The Hamilton product: the rotation `rhs`, then `self`. The engine's one quaternion product
+/// (MATH-15); its operation order is the one every copy it replaced used, so their bits are
+/// unchanged. Not renormalised.
+impl Mul for Quat {
+    type Output = Quat;
+    #[inline]
+    fn mul(self, b: Quat) -> Quat {
+        let a = self;
+        Quat {
+            x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+            w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+        }
+    }
+}
+
+impl MulAssign for Quat {
+    #[inline]
+    fn mul_assign(&mut self, rhs: Quat) {
+        *self = *self * rhs;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -473,6 +640,24 @@ impl Transform {
     pub fn transform_point(&self, p: Vec3) -> Vec3 {
         let scaled = Vec3::new(p.x * self.scale.x, p.y * self.scale.y, p.z * self.scale.z);
         self.rotation.rotate(scaled) + self.translation
+    }
+
+    /// `self * child`: `child`'s transform taken into `self`'s space, so
+    /// `self.mul_transform(&child).transform_point(p)` is `self.transform_point(child.transform_point(p))`
+    /// up to rounding when the scale is uniform. Translation is `self.transform_point` of the
+    /// child's, rotation the product (not renormalised), scale the per-axis product. Under a
+    /// rotated non-uniform scale it is the usual TRS approximation, since a shear has no TRS
+    /// form. Only `+ - *`, so it is the same bits on every platform (MATH-15).
+    pub fn mul_transform(&self, child: &Transform) -> Transform {
+        Transform {
+            translation: self.transform_point(child.translation),
+            rotation: self.rotation * child.rotation,
+            scale: Vec3::new(
+                self.scale.x * child.scale.x,
+                self.scale.y * child.scale.y,
+                self.scale.z * child.scale.z,
+            ),
+        }
     }
 
     pub fn inverse(&self) -> Self {
@@ -504,6 +689,15 @@ impl Transform {
             rotation: inv_rot,
             scale: inv_scale,
         }
+    }
+}
+
+/// [`Transform::mul_transform`]: `parent * child`.
+impl Mul for Transform {
+    type Output = Transform;
+    #[inline]
+    fn mul(self, child: Transform) -> Transform {
+        self.mul_transform(&child)
     }
 }
 
