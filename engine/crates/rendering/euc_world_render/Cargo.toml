@@ -38,6 +38,8 @@ euc_geometry_build = { workspace = true }
 euc_geometry_format = { workspace = true }
 # PNG goldens and FLIP.
 euc_verify = { workspace = true }
+# A scratch cache folder per cook (VER-35).
+euc_verify_harness = { workspace = true, default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

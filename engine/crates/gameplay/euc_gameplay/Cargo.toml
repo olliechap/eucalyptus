@@ -47,6 +47,8 @@ disallowed_methods = "deny"
 disallowed_types = "deny"
 
 [dev-dependencies]
+# A scratch folder per test (VER-35).
+euc_verify_harness = { workspace = true, default-features = false }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 euc_platform = { workspace = true }

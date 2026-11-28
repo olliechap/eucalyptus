@@ -4,6 +4,7 @@
 //! - [`fixtures`]: a seeded synthetic world that is the same for a seed on every run.
 //! - [`assert_within`]: a tolerance check whose failure message is one line of JSON.
 //! - [`bench`]: benchmarks whose samples the perf gate compares with baselines.
+//! - [`scratch_dir`]: a fresh folder per test that no other test shares, removed on drop.
 //!
 //! ```ignore
 //! use euc_verify_harness::euc_test;
@@ -32,10 +33,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub use euc_verify_harness_macros::euc_test;
+pub use scratch::{scratch_dir, scratch_dir_in, ScratchDir};
 
 pub mod bench;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
+pub mod scratch;
 
 /// The environment variable naming the file test records are appended to.
 pub const TEST_LOG_ENV: &str = "EUC_VERIFY_TEST_LOG";

@@ -1,5 +1,5 @@
 //! PROC-20: a bake's splines written into terrain as `SplineRoad`s. The gate: highways from
-//! `road.highway@2` validate, cook through `RoadCurve` and `apply_roads` with the ground on
+//! `road.highway@3` validate, cook through `RoadCurve` and `apply_roads` with the ground on
 //! their surface, meet at junctions at every town they share (PROC-24: one height per town),
 //! and cook into road data; a
 //! re-bake keeps a road a person moved, and every road keeps its world id.
@@ -90,7 +90,7 @@ fn highway_graph() -> ProcGraph {
                 "points.anchors@1",
                 &[("points", ParamValue::List(towns))],
             ),
-            node(HIGHWAY, "road.highway@2", &[("speed_limit_mps", f(30.0))]),
+            node(HIGHWAY, "road.highway@3", &[("speed_limit_mps", f(30.0))]),
         ],
         edges: vec![
             link((GROUND, "height"), (HIGHWAY, "height")),
