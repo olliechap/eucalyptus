@@ -511,8 +511,8 @@ Measured on this container (4 cores), `CARGO_INCREMENTAL=0`, debug info off:
   and the main test step compiled 9 crates (units whose inputs a test had rewritten after they
   were built, and the crates after them); the rest is `test with debug info` (276, in its own
   folder, which it deletes after every run by design) and the determinism double run (199). What
-  is left is running the tests: 75 minutes of the test step on four cores. Every test result is
-  the same as from clean.
+  is left is running the tests: 75 minutes of the test step on four cores. Every step passed, as
+  from clean.
 
 Still open:
 - Person check: the key's inputs (`key.rs`: the files and the environment variables that change
