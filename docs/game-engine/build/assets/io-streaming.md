@@ -180,12 +180,130 @@ renderer's feedback; `Content` stops reading whole assets for streamed categorie
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | IO-01 | todo |
+| P4 | L | IO-01 | doing |
 
-**Scope.** Adapters over platform's `submit_reads` for io_uring and IOCP, with a parity test against
-the fallback.
+**Goal.** Package reads go through a platform read queue with batched submission and
+completion polling, on io_uring on Linux and on positional reads (`pread`) everywhere else, with
+a parity test that the two give the same bytes, the same completions and the same errors. A
+game chooses the backend with `io.backend` (`auto`, `portable`, `native`); `auto` uses io_uring
+when the kernel allows it and falls back to the portable path with one log line when a seccomp
+filter, `kernel.io_uring_disabled` or an old kernel refuses it. IOCP is split out to IO-18: it
+type-checks here but cannot run, and a completion port needs a design of its own (below).
 
-**Spec.** Task slicing step 9.
+**Read first.** Module spec: What to build item 1 (backend adapters), "Threading", the API
+sketch's `ReadBackend`, Testing (the backend parity row), Task slicing step 9 and the Known
+traps. Platform module spec: "File system primitives", the `PlatformFs` sketch (`submit_reads`,
+`poll_completions`, `ReadOp`, `Completion`), the IO row of Testing and the `bench_io_submit` and
+`bench_io_poll` budget rows. `euc_io`: `package.rs` (`Source::File`, `bytes_at`, `stored_read`),
+`sim.rs` (`ReadBackend`), `settings.rs`; `euc_asset_pipeline/src/content.rs` (`Content::open_with`).
+`euc_platform`: `storage.rs`, `crash.rs` (`guard_current_thread`, PLAT-20). AGENTS.md on
+async runtimes and DirectStorage (IO-08's).
+
+**Change.**
+- `euc_platform`: new `src/reads.rs` (the queue, its portable backend, the choice) and
+  `src/reads_uring.rs` (Linux x86_64 and aarch64: io_uring over raw `libc` syscalls); a
+  `tests/read_queue.rs` parity test. No new dependency: `libc` is already the crate's Unix
+  dependency.
+- `euc_io`: new `src/file_reads.rs` (`FileReads`, a pool of read queues, one checked out per
+  reading thread); `PackageReader`'s file source reads through it, and a read of several stored
+  blocks submits them as one batch; `PackageReader::open_with` and `PackageMount::open_with`
+  take the pool; `IoSettings::backend` and `IoSettings::file_reads`. `tests/native_reads.rs`
+  (the package parity test and the bench).
+- `euc_asset_pipeline/src/content.rs`: `Content::open_with` mounts a package file with the
+  settings' pool.
+- `io-streaming.settings.ron`: `io.backend`, live.
+- No new crate, no new layer edge (`euc_io` already depends on `euc_platform`).
+
+**API.**
+
+```rust
+// euc_platform::reads
+pub enum ReadBackendChoice { Auto, Portable, Native }      // parse("auto" | "portable" | "native")
+pub enum ReadBackendKind { Portable, IoUring }
+pub struct ReadOp { pub file: Arc<std::fs::File>, pub offset: u64, pub len: u32, pub buf: Vec<u8>, pub user: u64 }
+pub struct ReadCompletion { pub user: u64, pub buf: Vec<u8>, pub result: Result<u32, ReadError> }
+pub enum ReadError { Cancelled, Os(i32), Other(std::io::ErrorKind) }
+pub struct ReadQueue { .. }                                 // Send, not Sync: one owner
+impl ReadQueue {
+    pub fn new(choice: ReadBackendChoice, depth: u32) -> Result<Self, PlatformError>;
+    pub fn native_available() -> Result<(), String>;        // why not, for the log line
+    pub fn kind(&self) -> ReadBackendKind;
+    pub fn submit_reads(&mut self, ops: impl IntoIterator<Item = ReadOp>);
+    pub fn poll_completions(&mut self, out: &mut Vec<ReadCompletion>) -> usize;
+    pub fn wait_completions(&mut self, out: &mut Vec<ReadCompletion>, min: usize) -> usize;
+    pub fn cancel(&mut self, user: u64) -> bool;            // only reads not yet on the device
+    pub fn pending(&self) -> usize;
+}
+
+// euc_io
+pub struct FileReads { .. }
+impl FileReads {
+    pub fn shared(choice: ReadBackendChoice) -> Result<Arc<FileReads>, IoError>;
+    pub fn kind(&self) -> ReadBackendKind;
+    pub fn read_ranges(&self, file: &Arc<File>, ranges: &[(u64, u64)]) -> std::io::Result<Vec<Vec<u8>>>;
+}
+impl PackageReader { pub fn open_with(path: &Path, verify: VerifyMode, reads: Arc<FileReads>) -> Result<Self, IoError>; }
+impl PackageMount  { pub fn open_with(path: &Path, verify: VerifyMode, reads: Arc<FileReads>) -> Result<Self, IoError>; }
+impl IoSettings    { pub backend: ReadBackendChoice; pub fn file_reads(&self) -> Result<Arc<FileReads>, IoError>; }
+```
+
+**Steps.**
+1. The queue's contract, the same on every backend: a read fills `buf` (resized to `len`, then
+   cut to what was read) from `offset`; a short read on the device is continued until `len`
+   bytes or end of file, so `Ok(n)` with `n < len` means the file ended. Errors are the OS
+   error number (`Os`), so `EISDIR` on a directory and `EBADF` on a file opened for writing are
+   the same from `pread` and from io_uring. At most `depth` reads are on the device; the rest
+   wait in submission order. `cancel` completes a waiting read with `Cancelled`; a read on the
+   device finishes. Dropping the queue waits for the reads on the device, so the kernel never
+   writes into a freed buffer.
+2. Portable: positional reads (`FileExt::read_at` on Unix, `seek_read` on Windows) run in
+   `poll_completions` and `wait_completions` on the caller's thread, in submission order. No
+   thread is started.
+3. io_uring: `io_uring_setup` with `depth` entries, the three rings mapped, `IORING_OP_READV`
+   (every io_uring kernel has it, unlike `IORING_OP_READ`), one iovec per slot, `user_data` the
+   slot. `new` submits a `NOP` and waits for it, so a filter that allows setup but not enter is
+   found at start-up. No `SQPOLL`, so no kernel thread polls and none of ours is started.
+4. `Auto`: io_uring if `native_available`, else portable, with one `eprintln!` line naming the
+   reason (the crate has no logger; the line is printed once per process by `euc_io`).
+   `Native` where io_uring is refused (or on Windows and macOS until IO-18 and later) is an
+   error, so a test or a benchmark that asks for it never measures the fallback by mistake.
+5. `euc_io`: `FileReads` keeps idle queues; a reading thread takes one, submits all its
+   ranges, waits for them, and puts it back, so the IO threads never share a ring and need no
+   lock while reading. A short read of a package range is `UnexpectedEof`, as `read_exact` was.
+   `PackageReader`'s file source drops its `Mutex<File>`: reads no longer serialise on the
+   file's seek position, and `stored_read` submits every block of a read at once.
+   `PackageReader::open` keeps the portable path (tools, signing and package checks);
+   `Content` uses `io.backend`.
+
+**Tests.**
+- `euc_platform/tests/read_queue.rs`: `portable_reads_match_the_file` (whole, middle, a read
+  past the end that is short, one that starts past the end and is empty, zero length);
+  `io_uring_matches_portable` (the same batches through both, more reads than the depth, mixed
+  files, `EISDIR` and `EBADF`: identical completions by `user`, bytes and results);
+  `cancel_completes_waiting_reads_on_every_backend`; `dropping_a_queue_with_reads_on_the_device_is_safe`;
+  `native_is_an_error_where_it_is_refused` (Windows and macOS; on Linux when io_uring is
+  refused). Where io_uring is refused, the io_uring tests print `skipped: io_uring is not
+  available here (<reason>)` and pass; the portable half always runs.
+- `euc_io/tests/native_reads.rs`: `every_backend_reads_a_package_the_same` (a raw and a
+  compressed package, every level and a spread of ranges, through `Content`-like mounts on
+  `portable` and `native`, byte-identical; the native half skipped as above);
+  `io_backend_setting_is_read`; `a_truncated_package_file_errors_on_every_backend`;
+  `bench_package_reads` (takes `euc_verify_harness::bench::exclusive()`, prints MiB/s for each
+  backend on a streaming-like workload: 4 threads reading random 256 KiB ranges of a 64 MiB raw
+  package from the page cache; no threshold).
+
+**Settings.** `io.backend` (Enum `auto`, `portable`, `native`; default `auto`; scope Game;
+live).
+
+**Done when.** `cargo test -p euc_platform -p euc_io -p euc_asset_pipeline`;
+`cargo check -p euc_platform --target x86_64-pc-windows-gnu --no-default-features`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Every `unsafe` block has a `// SAFETY:` comment; the kernel never holds a pointer
+into a buffer the queue has given back or dropped (drop waits); the ring's head and tail use
+acquire and release as the io_uring ABI says. No async runtime, no new dependency, no thread
+started by the queue. The request model and `ReadBackend` are unchanged; consumers never see
+which backend ran.
 
 ### IO-08 GPU decompression and DirectStorage
 
@@ -875,6 +993,23 @@ its package.
 - Person check (carried from VER-31; delegated, Decision Maker, 2026-11-28: filed as VER-36 (the ruling's VER-35; renumbered because main took VER-35), reviews/done-sweep/batch30-ruling.md F1): approve the fixture's golden screenshot; its frame is unchanged, its colours now come from its package.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 9; carries: the starter check to VER-23 (P1), the golden to VER-36 (F1); record `reviews/done-sweep/IO-16.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
+
+### IO-18 IOCP read queue on Windows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | IO-07 | todo |
+
+**Scope.** Split from IO-07, which built the platform read queue with portable and io_uring
+backends: an IOCP backend for `euc_platform::ReadQueue` on Windows, overlapped `ReadFile` into
+the caller's buffers with completions from `GetQueuedCompletionStatusEx`, passing IO-07's parity
+test (`tests/read_queue.rs`) on a Windows machine. A file handle can be bound to only one
+completion port and must be opened with `FILE_FLAG_OVERLAPPED`, so the queue needs either one
+port per process shared by `euc_io`'s queues (completions routed by key) or files opened per
+queue; decide which here. IO-07's code type-checks for Windows but never ran there, so this WP
+is not merged on a type-check alone. Person check: the parity test and the bench on Windows.
+
+**Spec.** Task slicing step 9; platform module spec "File system primitives".
 
 ### IO-17 Streamed reads over HTTP
 
