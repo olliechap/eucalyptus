@@ -1582,7 +1582,7 @@ pub(crate) mod tests {
                 );
             }
         }
-        for c in ['K', 'N'] {
+        for c in ['K', 'N', '*'] {
             for size in [24.0, 48.0, 96.0, 200.0] {
                 let (mean, worst) = field_error(&mut text, &c.to_string(), size);
                 eprintln!("{c} at {size} px: mean {mean:.4}, worst {worst:.3}");
