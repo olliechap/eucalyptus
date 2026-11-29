@@ -291,3 +291,144 @@ fn findings_and_context_packs_are_checked() {
     // A gate that runs no hidden variant guards nothing.
     assert!(GateHidden::off().check_pack(&leaking).is_ok());
 }
+
+#[test]
+fn each_gate_kind_names_its_family() {
+    use euc_verify::gate::GateKind::*;
+    use euc_verify::hidden::families_for;
+    for (kind, family) in [
+        (Fuzz, Some("fuzz.")),
+        (Scenario, Some("scenario.")),
+        (Bot, Some("scenario.")),
+        (Property, Some("prop.")),
+        (Unit, None),
+        (Perf, None),
+        (Mutation, None),
+    ] {
+        assert_eq!(families_for(kind), family, "{kind:?}");
+    }
+}
+
+#[test]
+fn the_guard_holds_only_the_gates_families_and_counts_them() {
+    let p = project("hidden-gate-families");
+    // A second fuzz family of two variants, and a scenario family a fuzz gate never reads.
+    fs::create_dir_all(p.store.join("fuzz.u")).unwrap();
+    fs::write(p.store.join("fuzz.u/a"), b"second-fuzz-variant-91").unwrap();
+    fs::write(p.store.join("fuzz.u/b"), b"third-fuzz-variant-4410").unwrap();
+    fs::create_dir_all(p.store.join("scenario.s")).unwrap();
+    fs::write(p.store.join("scenario.s/a"), b"scenario-only-variant-55").unwrap();
+    let setup = ready(&p.store);
+    let fuzz = registry("Fuzz", true, "exit 0");
+    let hidden = prepare(&setup, &fuzz.gates()[0]).unwrap();
+    assert_eq!(
+        hidden.line().unwrap(),
+        format!("{}; 3 variants in 2 fuzz.* families", setup.line())
+    );
+    let guard = hidden.guard().expect("a guard for a ready store");
+    assert!(guard.check("x second-fuzz-variant-91 x").is_err());
+    assert!(guard.check("x third-fuzz-variant-4410 x").is_err());
+    assert!(guard.check("x scenario-only-variant-55 x").is_ok());
+    assert!(hidden.check("scenario-only-variant-55").is_ok());
+    assert!(hidden.check("third-fuzz-variant-4410").is_err());
+    let scenario = registry("Scenario", true, "exit 0");
+    let hidden = prepare(&setup, &scenario.gates()[0]).unwrap();
+    assert!(hidden
+        .line()
+        .unwrap()
+        .ends_with("; 1 variants in 1 scenario.* families"));
+    assert!(hidden.check("scenario-only-variant-55").is_err());
+    assert!(hidden.check("second-fuzz-variant-91").is_ok());
+    // Not configured: a line and no guard.
+    let skipped = prepare(&Setup::NotConfigured, &fuzz.gates()[0]).unwrap();
+    assert!(skipped.guard().is_none() && !skipped.passes_env());
+    assert_eq!(skipped.line(), Some(Setup::NotConfigured.line().as_str()));
+    assert!(skipped.check(&String::from_utf8_lossy(PLANTED)).is_ok());
+}
+
+#[test]
+fn scrubbing_withholds_only_the_gates_leaking_files() {
+    let p = project("hidden-gate-scrub");
+    let setup = ready(&p.store);
+    let registry = registry("Fuzz", true, "exit 0");
+    let gate = &registry.gates()[0];
+    let hidden = prepare(&setup, gate).unwrap();
+    let dir = p.root.join("run");
+    fs::create_dir_all(dir.join("gate.hidden.shots/deep")).unwrap();
+    let planted = String::from_utf8_lossy(PLANTED).into_owned();
+    let clean = "an ordinary log line\n";
+    fs::write(dir.join("gate.hidden.log"), format!("a {planted} b")).unwrap();
+    fs::write(dir.join("gate.hidden.retry1.log"), clean).unwrap();
+    fs::write(dir.join("gate.hidden.shots/deep/z.txt"), &planted).unwrap();
+    fs::write(dir.join("gate.hidden.shots/a.txt"), &planted).unwrap();
+    // Another gate's file and a file that only starts with the id are not this gate's.
+    fs::write(dir.join("gate.other.log"), &planted).unwrap();
+    fs::write(dir.join("gate.hiddenx.log"), &planted).unwrap();
+    let withheld = hidden.scrub_run(&dir, gate);
+    let names: Vec<&str> = withheld.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "gate.hidden.log",
+            "gate.hidden.shots/a.txt",
+            "gate.hidden.shots/deep/z.txt"
+        ]
+    );
+    for (name, leak) in &withheld {
+        assert_eq!(leak.variant.as_ref().unwrap().to_string(), "fuzz.t#0");
+        let text = fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(
+            text,
+            "withheld: this file held content of hidden variant fuzz.t#0 (raw). Hidden-variant \
+             output never leaves the gate host (VER-38, verification invariant 5).\n"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("gate.hidden.retry1.log")).unwrap(),
+        clean
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("gate.other.log")).unwrap(),
+        planted
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("gate.hiddenx.log")).unwrap(),
+        planted
+    );
+    // A gate without hidden variants scrubs nothing.
+    assert!(GateHidden::off().scrub_run(&dir, gate).is_empty());
+    assert_eq!(
+        fs::read_to_string(dir.join("gate.other.log")).unwrap(),
+        planted
+    );
+}
+
+#[test]
+fn the_withheld_finding_names_the_gate_and_what_was_held() {
+    let registry = registry("Fuzz", true, "exit 0");
+    let gate = &registry.gates()[0];
+    let draft = GateHidden::withheld_draft(gate, "gate.hidden.log held fuzz.t#0");
+    assert_eq!(
+        draft.message,
+        "gate.hidden: hidden-variant output withheld: gate.hidden.log held fuzz.t#0. The \
+         variant's source is kept off this machine's agents; rerun on the gate host to debug"
+    );
+    assert_eq!(draft.gate, Some(gate.id.clone()));
+    assert_eq!(
+        draft.identity,
+        ["gate.hidden", "hidden-variant output withheld"]
+    );
+    assert_eq!(draft.kind, euc_verify::finding::FindingKind::GateFailure);
+}
+
+#[test]
+fn a_pack_whose_crate_name_holds_a_variant_fails() {
+    let p = project("hidden-gate-pack-name");
+    let registry = registry("Fuzz", true, "exit 0");
+    let hidden = prepare(&ready(&p.store), &registry.gates()[0]).unwrap();
+    let pack = ContextPack {
+        crate_name: String::from_utf8_lossy(PLANTED).into_owned(),
+        excerpts: Vec::new(),
+    };
+    assert!(hidden.check_pack(&pack).is_err());
+}
