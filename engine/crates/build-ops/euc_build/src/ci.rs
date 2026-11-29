@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 
 /// The pre-merge pipeline, relative to the engine workspace.
 pub const PRE_MERGE: &str = "ci/pre-merge.ron";
+/// The default pipeline's id, the one in [`PRE_MERGE`]: its run ends with a bare `ci ok`, and
+/// any other pipeline's names itself (BUILD-27).
+pub const PRE_MERGE_ID: &str = "ci.pre-merge";
 /// The nightly pipeline: every gate at the Nightly trigger, through euc-verify.
 pub const NIGHTLY: &str = "ci/nightly.ron";
 /// Where `xtask ci` writes its report, relative to the engine workspace.
@@ -204,7 +207,10 @@ impl CiReport {
     }
 
     /// The run's last line when nothing failed: `ci ok`, naming every skipped step and why, as
-    /// in `ci ok (skipped: cargo deny, not installed)` (BUILD-19).
+    /// in `ci ok (skipped: cargo deny, not installed)` (BUILD-19), and the pipeline when it is
+    /// not the default ([`PRE_MERGE_ID`]), as in `ci ok (pipeline ci.nightly)` or
+    /// `ci ok (pipeline ci.nightly; skipped: ...)` (BUILD-27). The default pipeline's line with
+    /// nothing skipped is exactly `ci ok`.
     pub fn ok_line(&self) -> String {
         let skipped: Vec<String> = self
             .steps
@@ -215,10 +221,17 @@ impl CiReport {
                 None => s.name.clone(),
             })
             .collect();
-        if skipped.is_empty() {
+        let mut notes = Vec::new();
+        if self.pipeline != PRE_MERGE_ID {
+            notes.push(format!("pipeline {}", self.pipeline));
+        }
+        if !skipped.is_empty() {
+            notes.push(format!("skipped: {}", skipped.join("; ")));
+        }
+        if notes.is_empty() {
             "ci ok".to_string()
         } else {
-            format!("ci ok (skipped: {})", skipped.join("; "))
+            format!("ci ok ({})", notes.join("; "))
         }
     }
 }
@@ -469,7 +482,7 @@ mod tests {
     #[test]
     fn the_ok_line_names_every_skipped_step() {
         let pipeline = CiPipeline {
-            id: "fixture".into(),
+            id: PRE_MERGE_ID.into(),
             steps: vec![step("fmt"), step("cargo deny"), step("miri")],
         };
         let report = run_pipeline(&pipeline, &mut |s| match s.name.as_str() {
@@ -484,6 +497,36 @@ mod tests {
         );
         let report = run_pipeline(&pipeline, &mut |_| StepOutcome::passed(1));
         assert_eq!(report.ok_line(), "ci ok");
+    }
+
+    #[test]
+    fn a_non_default_pipeline_run_ends_with_its_id() {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        // The default is told apart by id, and the default file carries it.
+        let pre_merge = CiPipeline::load(&workspace, PRE_MERGE).unwrap();
+        assert_eq!(pre_merge.id, PRE_MERGE_ID);
+        let report = run_pipeline(&pre_merge, &mut |_| StepOutcome::passed(1));
+        assert_eq!(report.ok_line(), "ci ok");
+
+        let nightly = CiPipeline::load(&workspace, NIGHTLY).unwrap();
+        let report = run_pipeline(&nightly, &mut |_| StepOutcome::passed(1));
+        assert!(report.ok);
+        assert_eq!(report.ok_line(), "ci ok (pipeline ci.nightly)");
+
+        // Both notices in one parenthesis: the pipeline first, then every skipped step.
+        let pipeline = CiPipeline {
+            id: "ci.custom".into(),
+            steps: vec![step("fmt"), step("cargo deny"), step("web smoke")],
+        };
+        let report = run_pipeline(&pipeline, &mut |s| match s.name.as_str() {
+            "cargo deny" => StepOutcome::skipped("not installed"),
+            "web smoke" => StepOutcome::skipped("no Chromium"),
+            _ => StepOutcome::passed(1),
+        });
+        assert_eq!(
+            report.ok_line(),
+            "ci ok (pipeline ci.custom; skipped: cargo deny, not installed; web smoke, no Chromium)"
+        );
     }
 
     fn step(name: &str) -> PipelineStep {
