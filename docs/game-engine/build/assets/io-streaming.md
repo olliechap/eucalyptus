@@ -24,9 +24,12 @@
   stored blocks (`StoredRead::Blocks`) to a decode stage on kernel jobs at the spec's priorities
   (`Io::with_jobs`, `Content::open_with_jobs`, the client's `kernel.workers` pool), and
   `io.max_in_flight_mb` admits a read only when its stored and decoded sizes from the TOC fit.
+- IO-07 (review): package files are read through `euc_platform::ReadQueue`, on io_uring on
+  Linux or positional reads elsewhere, chosen by `io.backend` (`auto` falls back with a log line
+  where io_uring is refused); an IO thread submits all of a read's blocks at once.
 - **Missing:** dictionary training, LZ4, GPU decompression and DirectStorage (licence open),
-  io_uring/IOCP adapters, patch and DLC packages, drawing the overlay, streaming by distance.
-  Settings: 20 keys, 16 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
+  the IOCP backend (IO-18), patch and DLC packages, drawing the overlay, streaming by distance.
+  Settings: 21 keys, 17 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
   and `io.overlay` are unread).
 - IO-02 (done): adjacent byte ranges within `io.coalesce_gap_kb` share one device read, and
   prefetch reads are held to `io.prefetch_bandwidth_pct` beside more urgent reads.
@@ -180,7 +183,7 @@ renderer's feedback; `Content` stops reading whole assets for streamed categorie
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | IO-01 | doing |
+| P4 | L | IO-01 | review |
 
 **Goal.** Package reads go through a platform read queue with batched submission and
 completion polling, on io_uring on Linux and on positional reads (`pread`) everywhere else, with
@@ -304,6 +307,54 @@ into a buffer the queue has given back or dropped (drop waits); the ring's head 
 acquire and release as the io_uring ABI says. No async runtime, no new dependency, no thread
 started by the queue. The request model and `ReadBackend` are unchanged; consumers never see
 which backend ran.
+
+**Built (review).** As above. Provisional on: nothing (IO-01 is done).
+Choices made here:
+- **The OS calls live in platform, the pool in `euc_io`.** The module specs put io_uring and
+  IOCP in `euc_platform` (PLAT-D8) and the adapter in `euc_io`; platform had no `submit_reads`,
+  so this WP built the read queue there (`ReadQueue`) rather than an io-streaming-private ring.
+- **Raw `libc` syscalls, not the `io-uring` crate.** `libc` is already the crate's Unix
+  dependency, the backend uses one opcode, and the ring protocol is about 300 lines with every
+  `unsafe` block commented; a new crate would add a dependency to every game for that.
+  `IORING_OP_READV` rather than `READ`, so kernels from 5.1 work; no `SQPOLL`, so no thread
+  polls and none is started (nothing here needs `guard_current_thread`).
+- **Owned `Vec` buffers, not pinned page-aligned ones.** The queue owns each buffer until its
+  read completes and drop waits for the device, which keeps the API safe. Direct (unbuffered)
+  IO and registered buffers, which need aligned pools, are left for when a cold-read bench on
+  reference hardware asks for them.
+- **One queue per reading thread, from a pool**, instead of one ring shared by all IO threads:
+  no completion routing and no lock while the device works.
+- **Cancellation covers reads not yet on the device.** `IORING_OP_ASYNC_CANCEL` of a buffered
+  file read rarely wins the race, and the portable backend cannot cancel a `pread` in progress,
+  so the contract both keep is: waiting reads complete `Cancelled`, reads on the device finish.
+  `euc_io` cancels whole requests above this layer, as before.
+- **`native` is strict.** Where io_uring is refused it is an error, so a test or bench that asks
+  for it never measures the fallback by mistake; `auto` (the default) falls back with one
+  stderr line naming the reason. `PackageReader::open` (tools, signing, package checks) stays
+  portable; `Content` follows the setting.
+- **IOCP is IO-18.** It would type-check here (`x86_64-pc-windows-gnu`) but cannot run, and a
+  file handle binds to one completion port only, which needs a design of its own. On Windows
+  and macOS `auto` is portable (positional reads), which already drops the shared file lock.
+
+Checks: in this container (kernel 6.18) io_uring ran, so both halves of every parity test ran;
+`cargo check -p euc_platform --target x86_64-pc-windows-gnu --no-default-features` and the
+wasm32 check of `euc_io` pass. Miri did not run on this code: io_uring syscalls and file reads
+cannot run under it, and the tests that use them are `cfg(not(miri))`. Bench
+(`bench_package_reads`, 4 cores, page cache warm, 1,024 reads of 256 KiB from a 64 MiB raw
+package, best of three): before this WP (`Mutex<File>` and seek) 1,136 MiB/s on 1 IO thread and
+1,160 MiB/s on 4; after, on 1 thread portable 1,181 to 1,220 and io_uring 1,044 to 1,204; on 4
+threads portable 1,237 to 2,057 and io_uring 1,494 to 2,072 over four runs. The gain at 4
+threads is the lock that is gone; from the page cache io_uring completes reads inline and is not
+clearly faster on this machine.
+
+Still open:
+- Person check: the parity test and `bench_package_reads` on reference hardware with a cold
+  cache (the spec's gate "throughput bench on reference hardware"), to confirm `auto` should
+  prefer io_uring; if it does not win there, `auto` may better default to portable.
+- Person check: the `unsafe` in `reads_uring.rs` (module spec "Human review required": all
+  `unsafe` and backend changes).
+- Direct IO with aligned buffer pools and registered buffers; loose `DirMount` reads still use
+  `std::fs`.
 
 ### IO-08 GPU decompression and DirectStorage
 

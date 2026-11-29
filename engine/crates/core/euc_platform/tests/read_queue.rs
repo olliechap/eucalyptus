@@ -3,6 +3,8 @@
 //! an old kernel, or no io_uring on this OS), the io_uring half prints why and is skipped; the
 //! portable half always runs.
 
+// io_uring syscalls and file reads cannot run under Miri.
+#![cfg(not(miri))]
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use std::fs::File;
