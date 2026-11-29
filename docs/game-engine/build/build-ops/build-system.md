@@ -1293,7 +1293,7 @@ tests run in it. It changes `pre-merge.ron`, a protected path: qa-lead approval 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | doing |
+| P4 | S | — | review |
 
 **Goal.** Filed from APIPE-41's Still open (#837). A game, a browser client, a dedicated server
 and a shipped build checked by `check-ship-features` (BUILD-24) take engine crates without their
@@ -1302,8 +1302,8 @@ that builds their tests that way. The other crates with a `default` list passed 
 by hand, and nothing keeps them passing: a test that needs a default feature can land in any of
 them without saying so, and a new crate with defaults is never checked at all. One ci step
 builds every such crate's tests without default features, found from `cargo metadata` so new
-crates are covered with nothing to register, and runs them for the crates whose trimmed builds
-ship. A crate whose trimmed build is deliberately unsupported is allow-listed with its reason,
+crates are covered with nothing to register, and runs them too unless a run is too slow to pay
+twice. A crate whose trimmed build is deliberately unsupported is allow-listed with its reason,
 and an entry that no longer applies fails the check, as VER-35's allow-list does.
 
 **Read first.** The module spec's "CI graph as data" (BUILD-08), build profiles and BUILD-24
@@ -1315,19 +1315,19 @@ paragraphs; the Built paragraphs of APIPE-37 and APIPE-41 (asset-pipeline build 
 
 **Change.**
 - `xtask/src/no_default.rs` (new): the crates with a non-empty `default` list from `cargo
-  metadata --no-deps`, one `cargo test -p <crate> --no-default-features --no-run` per crate, or
-  without `--no-run` for the crates `--run` names; the allow-list `ALLOWED` (crate, reason); the
+  metadata --no-deps`, one `cargo test -p <crate> --no-default-features` per crate, with
+  `--no-run` for the crates `--build-only` names; the allow-list `ALLOWED` (crate, reason); the
   verdict.
 - `xtask/src/main.rs`: the `test-no-default` subcommand. `xtask/src/server.rs`: `local_metadata`
   is no longer test-only.
 - `engine/ci/pre-merge.ron`: one step, `test without default features`, running `xtask
-  test-no-default --run euc_asset_pipeline,euc_verify_harness`, in place of APIPE-41's `test no
+  test-no-default --build-only euc_audio`, in place of APIPE-41's `test no
   import` and `test harness without fixtures`. `test no mesh cook` and `test no mesh cook with
   opus` stay: they test feature sets between none and the defaults. `euc_build`'s
   `the_pre_merge_pipeline_reads` lists the step.
 - Docs: this WP, the module spec's Implementation status, `progress.md`, APIPE-41's Still open.
 
-**API.** None in a crate. `cargo run -p xtask -- test-no-default [--run <crate>[,<crate>...]]`.
+**API.** None in a crate. `cargo run -p xtask -- test-no-default [--build-only <crate>[,<crate>...]]`.
 
 **Steps.**
 1. List the workspace crates with a `default` list and build each one's tests with
@@ -1340,7 +1340,8 @@ paragraphs; the Built paragraphs of APIPE-37 and APIPE-41 (asset-pipeline build 
 
 **Tests.** In `xtask/src/no_default.rs`: `only_crates_with_a_default_list_are_checked`,
 `each_crate_is_its_own_invocation_built_or_run`, `a_failing_crate_fails_the_check_by_name`,
-`an_allowed_crate_may_fail_but_not_pass`, `an_entry_or_run_naming_no_crate_with_defaults_is_refused`,
+`an_allowed_crate_may_fail_but_not_pass`,
+`an_entry_or_build_only_naming_no_crate_with_defaults_is_refused`,
 `the_arguments_parse`, `every_entry_has_a_reason`, `the_workspace_plan_reads`. `euc_build`'s
 `the_pre_merge_pipeline_reads` names the new step.
 
@@ -1348,7 +1349,7 @@ paragraphs; the Built paragraphs of APIPE-37 and APIPE-41 (asset-pipeline build 
 
 **Done when.**
 - `cargo test -p xtask no_default` and `cargo test -p euc_build the_pre_merge_pipeline_reads`
-- `cargo run -p xtask -- test-no-default --run euc_asset_pipeline,euc_verify_harness`
+- `cargo run -p xtask -- test-no-default --build-only euc_audio`
 - `cargo run -p xtask -- ci`
 
 **Review.**
@@ -1361,6 +1362,47 @@ paragraphs; the Built paragraphs of APIPE-37 and APIPE-41 (asset-pipeline build 
 - The ci change is a person check (`engine/ci` is a protected area, owner qa-lead).
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph as data).
+
+**Built (review).** As the Change list says.
+- Provisional on: nothing (no dependencies). It builds on APIPE-41 (review), whose two
+  no-default-features steps it folds in.
+- **Sweep.** The workspace crates with a `default` list are `euc_asset_pipeline`, `euc_audio`,
+  `euc_audio_codec`, `euc_client`, `euc_input`, `euc_nav_build`, `euc_package`, `euc_platform`,
+  `euc_telemetry`, `euc_tls` and `euc_verify_harness`. Each one's tests build and pass with
+  `--no-default-features`, each crate on its own, so nothing needed fixing and no crate is in
+  another owner's area: the allow-list starts empty.
+- **Crates from `cargo metadata`.** `xtask test-no-default` reads `cargo metadata --no-deps
+  --offline` and takes every member whose `default` list is not empty, so a new crate with
+  defaults is checked with nothing to register; an empty `default = []` has nothing to trim and
+  is skipped.
+- **One invocation per crate.** Testing crates together unifies their features through
+  dev-dependencies (APIPE-41's finding), which would hide exactly this breakage; one
+  invocation per crate costs a feature resolve each but shares every dependency built with the
+  same features. The check runs every crate before its verdict, so one run lists every broken
+  crate, not only the first.
+- **Run, not only built.** A test can compile without a default feature and still need it at
+  run time, so each crate's tests are run (doc tests too) unless `--build-only` names it. Only
+  `euc_audio` is build-only: its `streaming` stream soak takes about 80 s here, and its
+  dev-dependencies turn Opus back on, so the run would repeat what `test` already ran. Every
+  other crate's run took under 20 s (`euc_platform`'s 14 s the longest).
+- **APIPE-41's steps.** `test no import` (`euc_asset_pipeline --no-default-features --tests`)
+  and `test harness without fixtures` are folded in: the same crates and features, now with the
+  pipeline's doc tests too, so the behaviour is the same or stronger. `test no mesh cook` and
+  `test no mesh cook with opus` stay, since they test feature sets between none and the defaults,
+  which this check does not choose.
+- **Allow-list.** `ALLOWED` in `xtask/src/no_default.rs`, (crate, reason). An allow-listed crate
+  is still built: if it passes, or names no crate with defaults, the check fails and says to
+  remove the entry, as VER-35's does. A failing crate not on the list fails the check with the
+  Cargo command to reproduce it.
+- **Time.** On 4 cores, dependencies warm from a previous run: the new step 83 s against 17 s for
+  the two steps it replaces, about 66 s more per ci run. TIME_FROM_CI
+- Still open:
+  - Person check: `engine/ci/pre-merge.ron` (protected, owner qa-lead): `test no import` and
+    `test harness without fixtures` are replaced by `test without default features`
+    (`xtask test-no-default --build-only euc_audio`).
+  - Only `--no-default-features` is checked, not each feature on its own (`cargo hack
+    --each-feature` style); a crate whose features combine badly is still caught only by its own
+    steps.
 
 ## Module rules for implementers
 
