@@ -192,6 +192,17 @@ impl VtGpu {
         }
     }
 
+    /// The atlas's linear, clamping sampler with no mips.
+    pub fn sampler(&self) -> Sampler {
+        self.sampler
+    }
+
+    /// A texture's `VtParams` uniform and indirection texture, which a material binds with the
+    /// atlas (REND-39).
+    pub fn resources(&self, id: VirtualTextureId) -> Option<(Buffer, Texture)> {
+        self.textures.get(&id).map(|t| (t.params, t.table))
+    }
+
     /// The bind group a texture is sampled through.
     pub fn bind_group(&self, id: VirtualTextureId) -> Option<BindGroup> {
         self.textures.get(&id).map(|t| t.group)

@@ -320,6 +320,10 @@
         // instances come from the material runtime (MAT-17).
         ("euc_post", "euc_materials"),
         ("euc_materials", "euc_renderer"),
+        // Virtual textures in the render graph (REND-39): VirtualTextureFeature is a render
+        // feature, and materials bind the textures it publishes and include its sampling WGSL.
+        ("euc_renderer_vt", "euc_renderer"),
+        ("euc_materials", "euc_renderer_vt"),
         ("euc_char_render", "euc_renderer"),
         // Character rendering skins its heroes through geometry's compute skinning and draws from its
         // deformed buffers; later its cloth implements geometry's ClothDeformSource (character-rendering

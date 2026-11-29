@@ -75,9 +75,42 @@ pub fn feedback_jitter(frame: u64, scale: u32) -> [f32; 2] {
     [halton(i, 2) - 0.5, halton(i, 3) - 0.5]
 }
 
+/// The pixel of each `scale × scale` block that writes the resolve's feedback in `frame`: the
+/// pixel under the feedback pass's sample spot ([`feedback_jitter`]), so over `scale²` frames
+/// the resolve asks for what the feedback pass would, a pixel centre at most half a pixel
+/// from its spot (REND-39).
+pub fn resolve_feedback_phase(frame: u64, scale: u32) -> [u32; 2] {
+    let scale = scale.max(1);
+    let [x, y] = feedback_jitter(frame, scale);
+    let pixel = |j: f32| (((j + 0.5) * scale as f32) as u32).min(scale - 1);
+    [pixel(x), pixel(y)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_resolve_phase_is_the_pixel_under_the_feedback_spot() {
+        for scale in [4u32, 8, 16] {
+            let mut cells = std::collections::BTreeSet::new();
+            for frame in 0..u64::from(scale * scale) {
+                let [px, py] = resolve_feedback_phase(frame, scale);
+                assert!(px < scale && py < scale);
+                let [jx, jy] = feedback_jitter(frame, scale);
+                // The spot, in pixels from the block's corner, lies in the pixel.
+                let (sx, sy) = ((jx + 0.5) * scale as f32, (jy + 0.5) * scale as f32);
+                assert!((px as f32..px as f32 + 1.0).contains(&sx), "{sx} {px}");
+                assert!((py as f32..py as f32 + 1.0).contains(&sy), "{sy} {py}");
+                cells.insert((px, py));
+            }
+            // scale² frames of Halton (2, 3) land in most of the block's pixels.
+            assert!(
+                4 * cells.len() as u32 >= 3 * scale * scale,
+                "scale {scale}: {cells:?}"
+            );
+        }
+    }
 
     #[test]
     fn words_round_trip_and_sort_as_keys() {

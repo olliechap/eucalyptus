@@ -19,12 +19,13 @@ use euc_renderer::deferred::{ready_pipeline, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::vis::{vis_resolve_layout_desc, MATERIAL_BIN_STRIDE};
 use euc_renderer::{
-    visbuffer_active, BufferRead, BuildContext, DebugView, DrawTemplate, GraphTextureDesc,
-    InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse,
-    ScenePipelines, TextureRead, TextureWrite, UseKind, View, ViewKind, GBUFFER_ALBEDO,
-    GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_BINS,
-    MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,
+    visbuffer_active, BufferRead, BufferWrite, BuildContext, DebugView, DrawTemplate,
+    GraphTextureDesc, InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature,
+    RenderGraph, ResourceUse, ScenePipelines, TextureRead, TextureWrite, UseKind, View, ViewKind,
+    GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL,
+    MATERIAL_BINS, MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,
 };
+use euc_renderer_vt::VT_FEEDBACK;
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindingResource, ColorTarget, Device, Format, GpuTimestamp,
     GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, RhiError, StoreOp, TextureRegion,
@@ -181,6 +182,13 @@ impl RenderFeature for MaterialFeature {
                 UseKind::Read,
             ));
         }
+        // Materials that sample a virtual texture write its feedback (REND-39), so the
+        // virtual texture feature, which creates the buffer, builds first.
+        uses.push(ResourceUse::new(
+            InsertionPoint::MaterialResolve,
+            VT_FEEDBACK,
+            UseKind::Write,
+        ));
         uses
     }
 
@@ -369,6 +377,7 @@ impl MaterialFeature {
         let view_layout = pipelines.view_layout;
         let resolved = self.resolved.clone();
         let timer = self.clock.as_ref().map(|c| (c.pool, c.written.clone()));
+        let writes_vt = draws.iter().any(|d| d.virtual_textures);
         graph.add_pass(
             MATERIAL_PASS,
             InsertionPoint::MaterialResolve,
@@ -389,6 +398,11 @@ impl MaterialFeature {
                 }
                 if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
                     pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
+                }
+                // The resolve and raster draws of materials with a virtual texture write
+                // feedback into the buffer the virtual texture feature reads after them.
+                if writes_vt && let Some(feedback) = pass.buffer(VT_FEEDBACK) {
+                    pass.write_buffer(feedback, BufferWrite::Storage);
                 }
                 let vis = resolve_mode.then(|| {
                     let ids = pass.texture(VIS_IDS)?;

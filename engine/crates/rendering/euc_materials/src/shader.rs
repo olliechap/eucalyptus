@@ -1442,6 +1442,40 @@ pub fn material_layout_desc(layout: &ParameterLayout) -> BindGroupLayoutDesc {
             BindingType::Sampler(SamplerKind::Filtering),
         ));
     }
+    // Virtual textures (REND-39), only in layouts that have them: the atlas sampler, the
+    // resolve's feedback buffer, then per parameter its `VtParams`, indirection texture and
+    // atlas. A layout without one is what it was.
+    if layout.virtual_textures > 0 {
+        let base = layout.virtual_texture_binding();
+        entries.push(BindGroupLayoutEntry::new(
+            base,
+            fragment,
+            BindingType::Sampler(SamplerKind::Filtering),
+        ));
+        entries.push(BindGroupLayoutEntry::new(
+            base + 1,
+            fragment,
+            BindingType::STORAGE_RW,
+        ));
+        for k in 0..layout.virtual_textures {
+            let b = base + 2 + 3 * k;
+            entries.push(BindGroupLayoutEntry::new(
+                b,
+                fragment,
+                BindingType::UniformBuffer,
+            ));
+            entries.push(BindGroupLayoutEntry::new(
+                b + 1,
+                fragment,
+                BindingType::TEXTURE_2D_UINT,
+            ));
+            entries.push(BindGroupLayoutEntry::new(
+                b + 2,
+                fragment,
+                BindingType::TEXTURE_2D,
+            ));
+        }
+    }
     BindGroupLayoutDesc::new("materials.instance", entries)
 }
 

@@ -1,0 +1,608 @@
+//! The virtual texturing render feature (REND-39): one page format's system, atlas and
+//! feedback in the renderer's frame.
+//!
+//! [`VirtualTextureFeature`] owns a [`VirtualTextureSystem`] and its [`VtGpu`]. Each frame, in
+//! `prepare`, it takes the feedback that has landed, runs [`VirtualTextureSystem::update`]
+//! against its page source and writes the frame's uploads; then it publishes what materials
+//! bind for each texture ([`VtBindingTable`]). Materials sample a texture with `vt_sample`
+//! through their own group 3, which the material system declares, and write feedback from the
+//! visibility buffer's resolve: one pixel of each `r.vt.feedback_scale`² block, at a phase that
+//! moves each frame ([`crate::resolve_feedback_phase`]), into the feedback buffer
+//! ([`VT_FEEDBACK`], [`crate::VtFeedbackHeader`]). There is no feedback raster pass.
+//!
+//! In the first main view of a frame, `vt.feedback_readback` (at `PostOpaque`, after the
+//! resolve and the translucent passes) reads the buffer in the frame's own command list and
+//! clears it; the read lands a frame or two later and `prepare` takes it without waiting. Other
+//! views write into the same buffer, so their pages are asked for too, and their words are
+//! read with the next main view's.
+//!
+//! Textures are added through [`VirtualTextures`], a handle the game keeps: by name, so a
+//! material instance names the texture it samples.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use euc_asset_db::AssetId;
+use euc_reflect::settings::SettingValue;
+use euc_renderer::{
+    BufferWrite, BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError,
+    RenderFeature, RenderGraph, ResourceUse, UseKind, View, ViewKind,
+};
+use euc_rhi::{AccessScope, Buffer, BufferDesc, BufferUsage, Device, Readback, Sampler, Texture};
+
+use crate::format::{VtHeader, VtIndex, VtPageFormat};
+use crate::gpu::{VtGpu, FEEDBACK_IN_FLIGHT};
+use crate::io::IoPageSource;
+use crate::layout::VirtualTextureId;
+use crate::shader::VtFeedbackHeader;
+use crate::system::{
+    PageArrival, PageSource, VirtualTextureSystem, VtSettings, VtStats, ATLAS_SIZE, FEEDBACK_SCALE,
+    MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME, PAGE_SIZE,
+};
+use crate::{PageKey, VtError};
+
+/// The feature's name; its counters are `vt.*`.
+pub const VT_FEATURE: &str = "vt";
+/// The resolve's feedback buffer in a view's graph: imported by [`VirtualTextureFeature`],
+/// written by material passes that sample a virtual texture (`BufferWrite::Storage` at
+/// `MaterialResolve`), read and cleared by [`VT_FEEDBACK_PASS`].
+pub const VT_FEEDBACK: &str = "vt.feedback";
+/// Reads the feedback buffer in the frame's list and clears its words, at `PostOpaque`.
+pub const VT_FEEDBACK_PASS: &str = "vt.feedback_readback";
+/// Frames a replaced feedback buffer is kept before it is destroyed.
+const RETIRE_FRAMES: u64 = 4;
+
+/// What a material binds for one virtual texture: its parameters, its indirection texture and
+/// the atlas of its page format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VtBinding {
+    pub id: VirtualTextureId,
+    pub params: Buffer,
+    pub table: Texture,
+    pub atlas: Texture,
+}
+
+/// Everything materials bind for virtual textures, published by [`VirtualTextureFeature`]
+/// each frame. `revision` changes whenever any handle in it does, so a material system
+/// rebuilds the groups that hold the old ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VtBindingTable {
+    pub revision: u64,
+    /// The atlas's sampler: linear, clamping, no mips.
+    pub sampler: Option<Sampler>,
+    /// The resolve's feedback buffer: [`VtFeedbackHeader`], then two words a cell.
+    pub feedback: Option<Buffer>,
+    /// Textures by the name they were added under.
+    pub textures: BTreeMap<String, VtBinding>,
+}
+
+/// The binding table, shared between the feature and the material system.
+pub type SharedVtBindings = Arc<Mutex<VtBindingTable>>;
+
+/// Where a feature's pages come from.
+pub enum VtPages {
+    /// Cooked textures stored as assets, read through the IO service
+    /// ([`VirtualTextures::add_streamed`]).
+    Io(IoPageSource),
+    /// Anything else: a test's model, a game's own store ([`VirtualTextures::add`]).
+    Custom(Box<dyn PageSource + Send>),
+}
+
+impl PageSource for VtPages {
+    fn request(&mut self, key: PageKey, priority: euc_io::IoPriority, deadline_frames: u32) {
+        match self {
+            VtPages::Io(s) => s.request(key, priority, deadline_frames),
+            VtPages::Custom(s) => s.request(key, priority, deadline_frames),
+        }
+    }
+
+    fn cancel(&mut self, key: PageKey) {
+        match self {
+            VtPages::Io(s) => s.cancel(key),
+            VtPages::Custom(s) => s.cancel(key),
+        }
+    }
+
+    fn poll(&mut self, out: &mut Vec<PageArrival>) {
+        match self {
+            VtPages::Io(s) => s.poll(out),
+            VtPages::Custom(s) => s.poll(out),
+        }
+    }
+}
+
+struct VtState {
+    system: VirtualTextureSystem,
+    pages: VtPages,
+    names: BTreeMap<String, VirtualTextureId>,
+    /// Added or removed since the last `prepare`: the GPU side follows there.
+    added: Vec<(String, VirtualTextureId)>,
+    removed: Vec<(String, VirtualTextureId)>,
+    /// Landed feedback kept for [`VirtualTextures::take_feedback`], while asked for.
+    keep_feedback: bool,
+    kept: Vec<(u64, Vec<u32>)>,
+}
+
+/// The game's handle on a [`VirtualTextureFeature`]: adds and removes textures by name and
+/// reads the system's state. Cheap to clone.
+#[derive(Clone)]
+pub struct VirtualTextures {
+    state: Arc<Mutex<VtState>>,
+    bindings: SharedVtBindings,
+}
+
+impl VirtualTextures {
+    fn lock(&self) -> MutexGuard<'_, VtState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Adds a texture whose pages the custom page source serves. Its GPU side is made in the
+    /// next frame's `prepare`; until then materials naming it sample their placeholder.
+    pub fn add(&self, name: &str, header: &VtHeader) -> Result<VirtualTextureId, VtError> {
+        let mut state = self.lock();
+        if state.names.contains_key(name) {
+            return Err(VtError::Layout(format!(
+                "a virtual texture named {name} exists"
+            )));
+        }
+        let id = state.system.add(header)?;
+        state.names.insert(name.to_string(), id);
+        state.added.push((name.to_string(), id));
+        Ok(id)
+    }
+
+    /// Adds a cooked texture stored as `asset`, whose header and index [`crate::VtOpen`] read.
+    /// Refused unless the feature reads pages through the IO service.
+    pub fn add_streamed(
+        &self,
+        name: &str,
+        asset: AssetId,
+        index: VtIndex,
+    ) -> Result<VirtualTextureId, VtError> {
+        let mut state = self.lock();
+        if !matches!(state.pages, VtPages::Io(_)) {
+            return Err(VtError::Io(
+                "this feature's pages do not come from the IO service".into(),
+            ));
+        }
+        if state.names.contains_key(name) {
+            return Err(VtError::Layout(format!(
+                "a virtual texture named {name} exists"
+            )));
+        }
+        let id = state.system.add(&index.header)?;
+        if let VtPages::Io(source) = &mut state.pages {
+            source.insert(id, asset, index);
+        }
+        state.names.insert(name.to_string(), id);
+        state.added.push((name.to_string(), id));
+        Ok(id)
+    }
+
+    /// Removes a texture: its slots are freed and its reads cancelled.
+    pub fn remove(&self, name: &str) {
+        let mut state = self.lock();
+        let Some(id) = state.names.remove(name) else {
+            return;
+        };
+        state.system.remove(id);
+        if let VtPages::Io(source) = &mut state.pages {
+            source.remove(id);
+        }
+        state.added.retain(|(_, a)| *a != id);
+        state.removed.push((name.to_string(), id));
+    }
+
+    pub fn id(&self, name: &str) -> Option<VirtualTextureId> {
+        self.lock().names.get(name).copied()
+    }
+
+    pub fn stats(&self) -> VtStats {
+        self.lock().system.stats().clone()
+    }
+
+    pub fn residency_hash(&self) -> u64 {
+        self.lock().system.residency_hash()
+    }
+
+    /// The table materials bind from ([`VtBindingTable`]).
+    pub fn bindings(&self) -> SharedVtBindings {
+        self.bindings.clone()
+    }
+
+    /// Keeps every feedback frame that lands from now on, for [`Self::take_feedback`]: tools
+    /// and tests that check what the resolve asked for. Off by default.
+    pub fn set_keep_feedback(&self, on: bool) {
+        let mut state = self.lock();
+        state.keep_feedback = on;
+        if !on {
+            state.kept.clear();
+        }
+    }
+
+    /// The feedback frames kept since the last call, oldest first: the frame each was written
+    /// in and its words, two a cell, rows in order.
+    pub fn take_feedback(&self) -> Vec<(u64, Vec<u32>)> {
+        std::mem::take(&mut self.lock().kept)
+    }
+
+    /// Runs `f` over the system: its page tables, slots and last frame.
+    pub fn with_system<R>(&self, f: impl FnOnce(&VirtualTextureSystem) -> R) -> R {
+        f(&self.lock().system)
+    }
+}
+
+/// The resolve's feedback buffer and the reads of it in flight.
+struct ResolveFeedback {
+    buffer: Buffer,
+    header: VtFeedbackHeader,
+    capacity: u64,
+    pending: Arc<Mutex<VecDeque<(u64, Readback)>>>,
+}
+
+/// Counters taken at the end of `prepare`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Counters {
+    textures: u64,
+    feedback_skipped: u64,
+    feedback_cells: u64,
+    memory_bytes: u64,
+}
+
+/// The render feature: see the module docs.
+pub struct VirtualTextureFeature {
+    settings: VtSettings,
+    format: VtPageFormat,
+    state: Arc<Mutex<VtState>>,
+    bindings: SharedVtBindings,
+    gpu: Option<VtGpu>,
+    feedback: Option<ResolveFeedback>,
+    retired: Vec<(u64, Buffer)>,
+    /// The frame whose main view last read the feedback.
+    read_frame: Option<u64>,
+    feedback_skipped: Arc<Mutex<u64>>,
+    counters: Counters,
+    stats: VtStats,
+    error: Option<String>,
+}
+
+impl VirtualTextureFeature {
+    pub const NAME: &'static str = VT_FEATURE;
+
+    /// A feature over one atlas of `format` pages, reading pages from `pages`.
+    pub fn new(settings: VtSettings, format: VtPageFormat, pages: VtPages) -> Self {
+        let state = VtState {
+            system: VirtualTextureSystem::new(settings, format),
+            pages,
+            names: BTreeMap::new(),
+            added: Vec::new(),
+            removed: Vec::new(),
+            keep_feedback: false,
+            kept: Vec::new(),
+        };
+        Self {
+            settings,
+            format,
+            state: Arc::new(Mutex::new(state)),
+            bindings: Arc::new(Mutex::new(VtBindingTable::default())),
+            gpu: None,
+            feedback: None,
+            retired: Vec::new(),
+            read_frame: None,
+            feedback_skipped: Arc::new(Mutex::new(0)),
+            counters: Counters::default(),
+            stats: VtStats::default(),
+            error: None,
+        }
+    }
+
+    /// The handle a game adds textures through.
+    pub fn handle(&self) -> VirtualTextures {
+        VirtualTextures {
+            state: self.state.clone(),
+            bindings: self.bindings.clone(),
+        }
+    }
+
+    pub fn format(&self) -> VtPageFormat {
+        self.format
+    }
+
+    /// The last GPU error, if the feature stopped on one.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    fn bindings(&self) -> MutexGuard<'_, VtBindingTable> {
+        self.bindings.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Makes and removes the GPU side of textures added and removed since the last frame.
+    fn follow_textures(&mut self, device: &Device, state: &mut VtState) -> Result<(), VtError> {
+        let Some(gpu) = &mut self.gpu else {
+            return Ok(());
+        };
+        let removed = std::mem::take(&mut state.removed);
+        let added = std::mem::take(&mut state.added);
+        if removed.is_empty() && added.is_empty() {
+            return Ok(());
+        }
+        let mut table = self.bindings.lock().unwrap_or_else(|p| p.into_inner());
+        for (name, id) in removed {
+            table.textures.remove(&name);
+            gpu.remove(device, id);
+        }
+        for (name, id) in &added {
+            let Some(header) = state.system.header(*id).copied() else {
+                continue;
+            };
+            gpu.add(device, *id, &header)?;
+            let (params, table_texture) = gpu.resources(*id).expect("just added");
+            table.textures.insert(
+                name.clone(),
+                VtBinding {
+                    id: *id,
+                    params,
+                    table: table_texture,
+                    atlas: gpu.atlas(),
+                },
+            );
+        }
+        // The new indirection textures start from the system's tables: the top mip was asked
+        // for when the texture was added, and may already be resident.
+        gpu.write_tables(device, &state.system)?;
+        table.revision += 1;
+        Ok(())
+    }
+
+    /// The feedback buffer sized for the first main view, and this frame's header in it.
+    fn follow_view(&mut self, device: &Device, views: &[View], frame: u64) -> Result<(), VtError> {
+        let main = views.iter().find(|v| v.kind == ViewKind::Main);
+        let header = match main {
+            Some(v) => VtFeedbackHeader::new(
+                v.alloc_width.max(v.width),
+                v.alloc_height.max(v.height),
+                self.settings.feedback_scale,
+                frame,
+            ),
+            None => VtFeedbackHeader {
+                enabled: 0,
+                ..VtFeedbackHeader::default()
+            },
+        };
+        let need = VtFeedbackHeader::BYTES + header.words_bytes().max(8);
+        let grow = self.feedback.as_ref().is_none_or(|f| f.capacity < need);
+        if grow {
+            let buffer = device
+                .create_buffer(&BufferDesc::new(
+                    "vt.feedback",
+                    need,
+                    BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+                ))
+                .map_err(|e| VtError::Gpu(e.to_string()))?;
+            if let Some(old) = self.feedback.take() {
+                self.retired.push((frame, old.buffer));
+            }
+            self.feedback = Some(ResolveFeedback {
+                buffer,
+                header,
+                capacity: need,
+                pending: Arc::new(Mutex::new(VecDeque::new())),
+            });
+            let mut table = self.bindings();
+            table.feedback = Some(buffer);
+            table.revision += 1;
+        }
+        let feedback = self.feedback.as_mut().expect("made above");
+        // A smaller view keeps the buffer; words past its cells stay zero.
+        feedback.header = header;
+        device
+            .write_buffer(feedback.buffer, 0, &header.to_bytes())
+            .map_err(|e| VtError::Gpu(e.to_string()))?;
+        let keep_after = frame.saturating_sub(RETIRE_FRAMES);
+        let (old, keep): (Vec<_>, Vec<_>) =
+            self.retired.drain(..).partition(|(at, _)| *at < keep_after);
+        self.retired = keep;
+        for (_, buffer) in old {
+            device.destroy_buffer(buffer);
+        }
+        Ok(())
+    }
+
+    /// The feedback reads that have landed, oldest first; never waits.
+    fn collect(&mut self, device: &Device) -> Vec<(u64, Vec<u32>)> {
+        let Some(feedback) = &self.feedback else {
+            return Vec::new();
+        };
+        device.poll();
+        let mut out = Vec::new();
+        let mut pending = feedback.pending.lock().unwrap_or_else(|p| p.into_inner());
+        while let Some((frame, read)) = pending.front_mut() {
+            let frame = *frame;
+            match read.try_take() {
+                None => break,
+                Some(result) => {
+                    pending.pop_front();
+                    if let Ok(bytes) = result {
+                        let words = bytes
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|c| u32::from_le_bytes(*c))
+                            .collect();
+                        out.push((frame, words));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn run_prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), VtError> {
+        let device = ctx.device;
+        if self.gpu.is_none() {
+            let gpu = VtGpu::new(device, self.settings, self.format)?;
+            let mut table = self.bindings();
+            table.sampler = Some(gpu.sampler());
+            table.revision += 1;
+            drop(table);
+            self.gpu = Some(gpu);
+        }
+        let landed = self.collect(device);
+        let state = self.state.clone();
+        let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
+        self.follow_textures(device, &mut state)?;
+        for (frame, words) in &landed {
+            state.system.submit_feedback(*frame, words);
+        }
+        if state.keep_feedback {
+            state.kept.extend(landed);
+        }
+        let VtState { system, pages, .. } = &mut *state;
+        let frame = system.update(ctx.frame, pages);
+        if let Some(gpu) = &self.gpu {
+            gpu.apply(device, frame)?;
+        }
+        self.stats = system.stats().clone();
+        let textures = system.textures().count() as u64;
+        drop(state);
+        self.follow_view(device, ctx.views, ctx.frame)?;
+        let header = self.feedback.as_ref().map(|f| f.header).unwrap_or_default();
+        self.counters = Counters {
+            textures,
+            feedback_skipped: *self
+                .feedback_skipped
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+            feedback_cells: u64::from(header.size[0]) * u64::from(header.size[1]),
+            memory_bytes: self.gpu.as_ref().map_or(0, VtGpu::memory_bytes)
+                + self.feedback.as_ref().map_or(0, |f| f.capacity),
+        };
+        Ok(())
+    }
+}
+
+impl RenderFeature for VirtualTextureFeature {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    /// Creates the feedback buffer, so it builds before the material passes that write it.
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![
+            ResourceUse::creates(VT_FEEDBACK),
+            ResourceUse::new(InsertionPoint::PostOpaque, VT_FEEDBACK, UseKind::Modify),
+        ]
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if self.error.is_some() {
+            return Ok(());
+        }
+        if let Err(e) = self.run_prepare(ctx) {
+            // Virtual textures stop; materials keep sampling what is resident.
+            eprintln!("renderer: virtual texturing stopped: {e}");
+            self.error = Some(e.to_string());
+        }
+        Ok(())
+    }
+
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        if view.kind == ViewKind::Shadow || self.error.is_some() {
+            return;
+        }
+        let Some(feedback) = &self.feedback else {
+            return;
+        };
+        graph.import_buffer(VT_FEEDBACK, feedback.buffer, AccessScope::COPY_DST);
+        // The first main view of the frame reads the words every view wrote since the last
+        // read, and clears them.
+        if view.kind != ViewKind::Main || self.read_frame == Some(ctx.frame) {
+            return;
+        }
+        self.read_frame = Some(ctx.frame);
+        let header = feedback.header;
+        let pending = feedback.pending.clone();
+        let skipped = self.feedback_skipped.clone();
+        let frame = ctx.frame;
+        let bytes = header.words_bytes();
+        graph.add_pass(
+            VT_FEEDBACK_PASS,
+            InsertionPoint::PostOpaque,
+            PassKind::Copy,
+            move |pass| {
+                let buffer = pass
+                    .buffer(VT_FEEDBACK)
+                    .map(|b| pass.write_buffer(b, BufferWrite::Copy));
+                pass.side_effect();
+                Box::new(move |ctx| {
+                    let Some(buffer) = buffer.and_then(|b| ctx.buffer(b)) else {
+                        return;
+                    };
+                    if header.enabled != 0 && bytes > 0 {
+                        let mut pending = pending.lock().unwrap_or_else(|p| p.into_inner());
+                        if pending.len() >= FEEDBACK_IN_FLIGHT {
+                            *skipped.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+                        } else if let Ok(read) =
+                            ctx.encoder
+                                .read_buffer(buffer, VtFeedbackHeader::BYTES, bytes)
+                        {
+                            pending.push_back((frame, read));
+                        }
+                    }
+                    ctx.encoder
+                        .clear_buffer(buffer, VtFeedbackHeader::BYTES, None);
+                })
+            },
+        );
+    }
+
+    fn settings(&self) -> &'static [&'static str] {
+        &[
+            FEEDBACK_SCALE,
+            ATLAS_SIZE,
+            PAGE_SIZE,
+            MAX_UPLOADS_PER_FRAME,
+            MAX_REQUESTS_IN_FLIGHT,
+        ]
+    }
+
+    /// `r.vt.feedback_scale` applies from the next frame. The atlas and page sizes and the
+    /// per-frame caps are read when the feature is made ([`VtSettings::from_lookup`]).
+    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        if key != FEEDBACK_SCALE {
+            return false;
+        }
+        let lookup = |k: &str| (k == FEEDBACK_SCALE).then(|| value.clone());
+        self.settings.feedback_scale = VtSettings::from_lookup(&lookup).feedback_scale;
+        true
+    }
+
+    fn counters(&self) -> Vec<(&'static str, u64)> {
+        let s = &self.stats;
+        let near_p95 = VtStats::percentile(&s.near_latency, 0.95).map_or(0, u64::from);
+        vec![
+            ("textures", self.counters.textures),
+            ("resident", s.resident as u64),
+            ("in_flight", s.in_flight as u64),
+            ("waiting", s.waiting as u64),
+            ("pages_asked", s.pages_asked as u64),
+            ("feedback_frames", s.feedback_frames),
+            ("feedback_age", s.feedback_age),
+            ("feedback_skipped", self.counters.feedback_skipped),
+            ("feedback_cells", self.counters.feedback_cells),
+            ("requested", s.requested_total),
+            ("uploaded", s.uploaded_total),
+            ("evicted", s.evicted_total),
+            ("cancelled", s.cancelled_total),
+            ("failed", s.failed_total),
+            ("dropped", s.dropped_total),
+            ("atlas_full", s.atlas_full_total),
+            ("page_latency_frames.p95", near_p95),
+            ("fallback_frames", s.fallback_frames),
+            ("fallback_worst", u64::from(s.worst_fallback())),
+            ("memory_bytes", self.counters.memory_bytes),
+            ("error", u64::from(self.error.is_some())),
+        ]
+    }
+}
