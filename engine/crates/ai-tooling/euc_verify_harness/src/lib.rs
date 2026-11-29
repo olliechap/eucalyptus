@@ -346,10 +346,15 @@ mod tests {
             })
         });
         assert!(second_slow.is_err(), "the second run was over its time");
+        let calls = std::sync::atomic::AtomicU32::new(0);
         let first_slow = std::panic::catch_unwind(|| {
-            run_deterministic(&meta, || std::thread::sleep(Duration::from_millis(80)))
+            run_deterministic(&meta, || {
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+            })
         });
-        assert!(first_slow.is_err());
+        assert!(first_slow.is_err(), "the first run was over its time");
         assert_eq!(run_deterministic(&meta, || 9), 9);
     }
 

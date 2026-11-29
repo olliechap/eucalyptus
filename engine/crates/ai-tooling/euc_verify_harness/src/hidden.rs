@@ -578,6 +578,7 @@ impl Guard {
     /// How many bytes of a variant, in a row, make a match.
     pub const WINDOW: usize = 12;
 
+    // mutants: equivalent new is the derived default by definition, so the default body is the same body
     pub fn new() -> Self {
         Self::default()
     }
@@ -768,6 +769,122 @@ fn decimal_streams(bytes: &[u8]) -> Vec<Vec<u8>> {
 mod tests {
     use super::*;
 
+    fn id(index: u32) -> VariantId {
+        VariantId {
+            family: Family::fuzz("t").unwrap(),
+            index,
+        }
+    }
+
+    #[test]
+    fn debug_and_display_never_show_what_is_held() {
+        let secret = Secret::new("tok-123");
+        assert_eq!(format!("{secret:?} {secret}"), "<redacted> <redacted>");
+        assert_eq!(secret.expose(), "tok-123");
+        let remote =
+            RemoteStore::new("https://h.example/p/", Some(Secret::new("tok-123"))).unwrap();
+        assert_eq!(
+            format!("{remote:?}"),
+            "RemoteStore { base: <redacted>, token: Some(<redacted>) }"
+        );
+        assert_eq!(
+            remote.secrets(),
+            ["https://h.example/p", "h.example", "tok-123"]
+        );
+        let dir = crate::scratch_dir("hidden_debug");
+        let local = LocalFolderStore::open(dir.path()).unwrap();
+        assert_eq!(format!("{local:?}"), "LocalFolderStore(<redacted>)");
+        let variant = Variant::new(id(2), b"secret bytes".to_vec());
+        assert_eq!(format!("{variant:?}"), "Variant(fuzz.t#2, 12 bytes)");
+        assert_eq!(
+            Leak {
+                variant: Some(id(2)),
+                how: "hex"
+            }
+            .to_string(),
+            "content of hidden variant fuzz.t#2 (hex)"
+        );
+        assert_eq!(
+            Leak {
+                variant: None,
+                how: "store secret"
+            }
+            .to_string(),
+            "where the hidden-variant store is"
+        );
+        let setup = Setup::Refused("why".into());
+        assert_eq!(format!("{setup:?}"), setup.line());
+        assert_eq!(setup.line(), "hidden variants: skipped, why");
+    }
+
+    #[test]
+    fn the_guard_counts_what_it_holds_and_keeps_each_secret_once() {
+        let mut guard = Guard::new();
+        assert!(guard.is_empty());
+        assert_eq!(format!("{guard:?}"), "Guard(0 variants, 0 secrets)");
+        guard.with_secret("abc");
+        assert!(guard.is_empty(), "a secret under four bytes is not held");
+        guard.with_secret(" abcd ");
+        guard.with_secret("abcd");
+        assert!(!guard.is_empty());
+        assert_eq!(format!("{guard:?}"), "Guard(0 variants, 1 secrets)");
+        assert!(guard.check("x abcd y").is_err());
+        let mut variants = Guard::new();
+        variants.with_variant(&Variant::new(id(0), b"0123456789abcdef".to_vec()));
+        variants.with_variant(&Variant::new(id(1), b"xy".to_vec()));
+        assert!(!variants.is_empty(), "a variant alone makes a guard");
+        assert_eq!(format!("{variants:?}"), "Guard(2 variants, 0 secrets)");
+    }
+
+    #[test]
+    fn a_local_store_keeps_its_folder_as_given_and_as_it_resolves() {
+        let dir = crate::scratch_dir("hidden_canonical");
+        let real = dir.join("real");
+        std::fs::create_dir(&real).unwrap();
+        // The folder named through `..`: the guard must know both spellings.
+        let roundabout = dir.join("real/../real");
+        let store = LocalFolderStore::open(&roundabout).unwrap();
+        let canonical = std::fs::canonicalize(&real).unwrap();
+        assert_eq!(
+            store.secrets(),
+            [
+                roundabout.to_string_lossy().into_owned(),
+                canonical.to_string_lossy().into_owned()
+            ]
+        );
+        let guard = Guard::for_store(&store);
+        assert!(guard.check(&format!("at {}", canonical.display())).is_err());
+    }
+
+    #[test]
+    fn a_folder_address_with_a_query_fragment_or_user_is_refused() {
+        let dir = crate::scratch_dir("hidden_file_address");
+        for address in [
+            format!("file://{}?x=1", dir.display()),
+            format!("file://{}#top", dir.display()),
+            format!("file://user@{}", dir.display()),
+        ] {
+            let pairs = [
+                (STORE_ENV, address.clone()),
+                (POLICY_ENV, format!("{POLICY_VERSION}:Signer")),
+            ];
+            let setup = Setup::from_lookup(|key| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.clone())
+            });
+            assert_eq!(
+                setup.line(),
+                format!(
+                    "hidden variants: skipped, {STORE_ENV} refused: a folder address is \
+                     file:///absolute/folder"
+                ),
+                "{address}"
+            );
+        }
+    }
+
     #[test]
     fn padding_and_indentation_are_not_windows() {
         assert!(!varied(b"            "));
@@ -792,6 +909,16 @@ mod tests {
             vec![vec![1, 2, 255, 7]]
         );
         assert!(decimal_streams(b"tick 12 of 300").is_empty());
+        // A short list is dropped, not joined to the next one.
+        assert!(decimal_streams(b"[1, 2] x [3, 4, 5]").is_empty());
+        // A number past a byte breaks the list on both sides.
+        assert!(decimal_streams(b"1, 2, 300, 4, 5").is_empty());
+        // A list ends at its last number, and what follows starts afresh.
+        assert_eq!(decimal_streams(b"1,2,3,4.5,6"), vec![vec![1, 2, 3, 4]]);
+        assert_eq!(
+            decimal_streams(b"9;8;7;6|5,4,3,2,1"),
+            vec![vec![9, 8, 7, 6], vec![5, 4, 3, 2, 1]]
+        );
     }
 
     #[test]

@@ -81,6 +81,7 @@ impl ScratchDir {
 
     /// Leaves the folder on disk and returns its path.
     pub fn keep(mut self) -> PathBuf {
+        // mutants: equivalent the path is taken out below, so the drop has no folder left to remove
         self.keep = true;
         std::mem::take(&mut self.path)
     }
