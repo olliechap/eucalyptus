@@ -19,8 +19,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::sync::{Mutex, PoisonError};
 
 use crate::finding::{
-    parse_test_failures, write_atomic, FindingDraft, FindingKind, FindingStore, Location,
-    ReproBundle,
+    parse_test_failures, write_atomic, FindingDraft, FindingKind, FindingStatus, FindingStore,
+    Location, Recorded, ReproBundle,
 };
 use crate::gate::{Gate, GateKind, GateRegistry, GateRun, SHOTS_ARG};
 use crate::golden::{FsGoldenStore, NoTasksDone, GPU_CLASS_ENV};
@@ -672,7 +672,22 @@ impl GateRunner {
             if let Some(repro) = &mut draft.repro {
                 repro.build = build.clone();
             }
-            let (finding, _) = store.record(draft, build)?;
+            let task_log = draft.log.clone();
+            let (finding, recorded) = store.record(draft, build)?;
+            // A new `Test` finding (mutation testing) becomes a task to strengthen the tests;
+            // a repeat counts on the finding that already has one.
+            if finding.kind == FindingKind::Test
+                && recorded == Recorded::New
+                && let Some(krate) = finding.suspected_crates.first()
+            {
+                let intent = crate::mutation::task_intent(&finding.id, &task_log, krate);
+                let title = format!("Strengthen {krate}'s tests: {}", finding.id);
+                if let Some(task) = self.board.file_follow_up(&title, &intent)
+                    && let Some(number) = task.strip_prefix("T-").and_then(|n| n.parse().ok())
+                {
+                    store.set_status(&finding.id, FindingStatus::Triaged(number))?;
+                }
+            }
             ids.push(finding.id);
         }
         Ok(ids)
@@ -770,6 +785,9 @@ pub fn findings_for(
         .map(|pair| pair[1].as_str())
         .collect();
     let mut drafts = Vec::new();
+    if gate.kind == GateKind::Mutation && result.outcome == GateOutcome::Fail {
+        drafts = crate::mutation::findings(gate, log, &evidence);
+    }
     if matches!(gate.kind, GateKind::Unit | GateKind::Property)
         && result.outcome == GateOutcome::Fail
     {
@@ -1092,6 +1110,135 @@ mod tests {
         };
         let drafts = findings_for(&gate, &timed_out, log, &registry, Vec::new());
         assert_eq!(drafts[0].kind, FindingKind::GateFailure);
+    }
+
+    /// The module spec's acceptance row (Anti-gaming): a mutation gate whose weak fixture suite
+    /// lets more than 20% of its mutants survive files a `Test` finding naming every survivor,
+    /// and one task; the same survivors the next night count on that finding, with no new task
+    /// (VER-37).
+    #[cfg(unix)]
+    #[test]
+    fn a_weak_mutation_suite_files_a_test_finding_and_a_task() {
+        let root = temp("mutation");
+        fs::write(root.join("mutants.log"), crate::mutation::tests::LOG).unwrap();
+        let registry = gates(&format!(
+            r#"[(id: "gate.mutation", kind: Mutation, scope: (always: true), triggers: [Nightly],
+                 owner: "qa", timeout_s: 60, flake_policy: (retries: Some(0)),
+                 run: Exec(program: "sh", args: ["-c", "cat '{}'; exit 1"]))]"#,
+            root.join("mutants.log").display()
+        ));
+        let store = FindingStore::for_project(&root, 50).unwrap();
+        let runner = GateRunner::new(&root, registry, VerifySettings::default())
+            .with_findings(store)
+            .with_board(euc_agents::TaskStore::for_project(&root));
+        let suite = TestSuite::all(Trigger::Nightly, runner.registry());
+        let report = runner.run(&suite, &BuildRef::default()).unwrap();
+        assert_eq!(report.results[0].outcome, GateOutcome::Fail);
+        assert_eq!(
+            report.results[0].findings.len(),
+            1,
+            "one weak crate, one finding"
+        );
+        let findings = FindingStore::for_project(&root, 50)
+            .unwrap()
+            .list()
+            .unwrap();
+        assert_eq!(findings.len(), 1);
+        let finding = &findings[0];
+        assert_eq!(finding.kind, FindingKind::Test);
+        assert_eq!(finding.severity, crate::finding::Severity::High);
+        assert_eq!(finding.suspected_crates, ["fixture_weak"]);
+        assert!(finding.message.contains("6 of 8"), "{}", finding.message);
+        let lines: Vec<u32> = finding.locations.iter().map(|l| l.line).collect();
+        assert_eq!(lines, [3, 7, 6]);
+        assert!(finding.log.iter().any(|l| l.contains("`n % 2` -> `n * 2`")));
+        let rerun = &finding.repro.as_ref().unwrap().rerun;
+        assert!(rerun.ends_with(&["--crate".to_string(), "fixture_weak".to_string()]));
+        let tasks = euc_agents::TaskStore::for_project(&root).list().unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].kind, euc_agents::TaskKind::Test);
+        assert!(tasks[0].title.contains("fixture_weak"));
+        // The task lists every survivor, one a line (a mutation run found this untested).
+        for wanted in [
+            "- survived: engine/crates/g/fixture_weak/src/lib.rs:3 cmp `sum > max` -> `sum <= max`\n",
+            "- survived: engine/crates/g/fixture_weak/src/lib.rs:7 arith `n % 2` -> `n * 2`\n",
+        ] {
+            assert!(tasks[0].intent.contains(wanted), "{}", tasks[0].intent);
+        }
+        assert!(tasks[0].intent.contains(&finding.id));
+        assert_eq!(
+            finding.gate.as_ref().map(|g| g.as_str()),
+            Some("gate.mutation")
+        );
+        assert_eq!(finding.status, FindingStatus::Triaged(tasks[0].id));
+        // The next night: the same survivors, one finding seen twice, still one task.
+        runner.run(&suite, &BuildRef::default()).unwrap();
+        let findings = FindingStore::for_project(&root, 50)
+            .unwrap()
+            .list()
+            .unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].occurrences, 2);
+        assert_eq!(
+            euc_agents::TaskStore::for_project(&root)
+                .list()
+                .unwrap()
+                .len(),
+            1
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A mutation run within the limit passes and files nothing; one that fails without a weak
+    /// suite (a build error) is a gate failure.
+    #[cfg(unix)]
+    #[test]
+    fn a_passing_mutation_gate_files_nothing() {
+        let root = temp("mutation_pass");
+        let registry = gates(
+            r#"[(id: "gate.mutation", kind: Mutation, scope: (always: true), triggers: [Nightly],
+                 owner: "qa", timeout_s: 60, flake_policy: (retries: Some(0)),
+                 run: Exec(program: "sh", args: ["-c",
+                   "echo 'mutation suite: euc_a survival 0.10 (1 of 10 survived, 0 unviable, 0 not run) within 0.20'"]))]"#,
+        );
+        let gate = registry.gates()[0].clone();
+        let store = FindingStore::for_project(&root, 50).unwrap();
+        let runner = GateRunner::new(&root, registry.clone(), VerifySettings::default())
+            .with_findings(store)
+            .with_board(euc_agents::TaskStore::for_project(&root));
+        let report = runner
+            .run(
+                &TestSuite::all(Trigger::Nightly, runner.registry()),
+                &BuildRef::default(),
+            )
+            .unwrap();
+        assert_eq!(report.results[0].outcome, GateOutcome::Pass);
+        assert!(FindingStore::for_project(&root, 50)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty());
+        let failed = GateResult {
+            gate: gate.id.clone(),
+            kind: gate.kind,
+            outcome: GateOutcome::Fail,
+            detail: "exited with 1".into(),
+            attempts: 1,
+            duration_ms: 10,
+            command: vec!["cargo".into(), "run".into()],
+            log: None,
+            findings: Vec::new(),
+        };
+        let drafts = findings_for(
+            &gate,
+            &failed,
+            "error: could not compile",
+            &registry,
+            Vec::new(),
+        );
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].kind, FindingKind::GateFailure);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A gate's process finds the capture folder in its environment, and what it writes there

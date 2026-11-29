@@ -297,6 +297,44 @@ fn measure_capture_costs_on_any_adapter() {
     }
 }
 
+/// LGT-34: the BC6H encode of LGT-31's 128² run-time capture (every mip, 8,190 blocks) with
+/// `r.gi.capture_bc6h_two_region` off and on, on any adapter with timestamps, printed and never
+/// recorded: the cost of the two-region search against LGT-32's mode 11 encoder. The capture
+/// alone, without LGT-31's relit capture, so each frame's encode is the run-time capture's.
+#[test]
+#[ignore = "prints the encode's timings on any adapter; records nothing"]
+fn measure_capture_encode_two_region() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let Some(device) = Device::headless_for_test() else {
+        println!("no adapter");
+        return;
+    };
+    println!("adapter: {}", device.info().name);
+    let samples = euc_verify_harness::bench::sample_count();
+    let mut medians = [0.0; 2];
+    for two_region in [false, true] {
+        let mut settings = LightingSettings::for_tier(QualityTier::High);
+        settings.capture_bc6h_two_region = two_region;
+        let mut bench = LightingBench::city(&device, settings, 1920, 1080, DAY_LUX, 0)
+            .expect("the benchmark scene builds");
+        bench.add_runtime_capture().expect("the run-time capture");
+        let frames = bench
+            .measure_captures(&device, samples)
+            .expect("the benchmark renders");
+        let encode = column(&frames, |t| t.encode);
+        medians[usize::from(two_region)] = median(encode.clone());
+        println!(
+            "capture encode, two-region {two_region}: median {:.4} ms over {} frames",
+            median(encode.clone()),
+            encode.len()
+        );
+    }
+    println!(
+        "two-region encode: {:.2}x mode 11's",
+        medians[1] / medians[0].max(f64::MIN_POSITIVE)
+    );
+}
+
 /// A benchmark body: its samples, or why this machine records none.
 type Bench = fn() -> Result<Vec<f64>, Unmeasurable>;
 
