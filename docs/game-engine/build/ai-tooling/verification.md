@@ -39,8 +39,11 @@
   scratch path check against tests that share one.
 - VER-07 (review): `euc_verify_harness::fuzz`, a deterministic stable fuzzer; 116 targets in 36
   decoder crates, a smoke in `cargo test` and `xtask fuzz` for the nightly `gate.fuzz`.
-- **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), mutation workers (VER-37), hidden variants (VER-38),
-  a command to lift a quarantine. Settings: 47 keys, 29 live.
+- VER-37 (review): `xtask mutants`, an in-repo `syn` mutator over the code a day's changes
+  touched; `FindingKind::Test` and a task for a crate whose tests let more than 20% of mutants
+  survive; the nightly `gate.mutation`.
+- **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), hidden variants (VER-38),
+  a command to lift a quarantine. Settings: 50 keys, 33 live.
 
 ## Work packages
 
