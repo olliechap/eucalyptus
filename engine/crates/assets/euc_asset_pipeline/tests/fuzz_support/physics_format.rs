@@ -1,18 +1,9 @@
-//! VER-07: fuzz targets for this crate's decoders (`euc_verify_harness::fuzz`). One test, so the
-//! counting allocator measures one input at a time. `cargo test` runs a short smoke; the nightly
-//! `xtask fuzz` runs each target for longer with a new seed.
+//! The cooked physics shape target (`.mphys`, `euc_physics_format`), run from this crate's
+//! `tests/fuzz.rs`: the asset pipeline cooks and reads these files, and the format crate belongs
+//! to physics, so its target lives here and uses only the format's public API (VER-07).
 
-use euc_memory::CountingAllocator;
 use euc_physics_format::*;
-use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
-
-#[global_allocator]
-static GLOBAL: CountingAllocator = CountingAllocator::new();
-
-const PROBE: AllocProbe = AllocProbe {
-    reset: || GLOBAL.reset_largest(),
-    largest: || GLOBAL.largest_allocation(),
-};
+use euc_verify_harness::fuzz::{round_trip, Target};
 
 const FP: [u8; 16] = *b"test-fingerprint";
 
@@ -96,8 +87,8 @@ fn decode_default(bytes: &[u8]) -> Result<(CookedHeader, CookedShape), FormatErr
     decode(bytes, &DecodeLimits::default())
 }
 
-#[test]
-fn fuzz_decoders() {
+/// The `.mphys` target: header, decode with default and with tight limits, round trip.
+pub fn target() -> Target {
     let mut files: Vec<Vec<u8>> = shapes().iter().map(|s| encode(s, FP).unwrap()).collect();
     files.push(
         encode(
@@ -120,16 +111,12 @@ fn fuzz_decoders() {
         max_triangles: 64,
         max_samples: 64,
     };
-    Fuzzer::new(Some(PROBE))
-        .target(
-            Target::new("physics_mphys", files, move |bytes| {
-                let _ = read_header(bytes);
-                round_trip(bytes, decode_default, |(header, shape)| {
-                    encode(shape, header.cook_fingerprint).unwrap()
-                });
-                let _ = decode(bytes, &tight);
-            })
-            .fixup(|b| reseal(b)),
-        )
-        .run_or_panic();
+    Target::new("physics_mphys", files, move |bytes| {
+        let _ = read_header(bytes);
+        round_trip(bytes, decode_default, |(header, shape)| {
+            encode(shape, header.cook_fingerprint).unwrap()
+        });
+        let _ = decode(bytes, &tight);
+    })
+    .fixup(|b| reseal(b))
 }

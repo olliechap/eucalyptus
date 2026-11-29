@@ -24,6 +24,9 @@ use euc_asset_pipeline::{
 use euc_memory::CountingAllocator;
 use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
 
+#[path = "fuzz_support/physics_format.rs"]
+mod physics_format;
+
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
 
@@ -475,5 +478,6 @@ fn fuzz_decoders() {
                 round_trip(bytes, ImportedMesh::from_bytes, ImportedMesh::to_bytes);
             },
         ))
+        .target(physics_format::target())
         .run_or_panic();
 }

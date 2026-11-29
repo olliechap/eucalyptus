@@ -1043,6 +1043,7 @@ dependencies = [
 name = "euc_asset_pipeline"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "euc_agent_surface",
  "euc_asset_db",
  "euc_asset_format",
@@ -1920,7 +1921,6 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "euc_memory",
- "euc_verify_harness",
  "thiserror 2.0.21",
 ]
 
