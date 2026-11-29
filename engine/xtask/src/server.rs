@@ -162,6 +162,19 @@ pub const LEAN: &[(&str, &[&str])] = &[
             "opusic-sys",
         ],
     ),
+    // Replicated voxel edits link the data crate and replication, never the voxel renderer or
+    // its GPU stack, so a dedicated server builds them (VOX-08d; reviews/p4m-b16-vox08-plan-ruling.md
+    // V20).
+    (
+        "euc_voxel_net",
+        &[
+            "euc_voxel",
+            "euc_renderer",
+            "euc_rhi",
+            "euc_materials",
+            "wgpu",
+        ],
+    ),
     // What a 2D top-down game builds on besides the client: top-down movement and the tilemap
     // link no 3D world and no Opus (KERN-16, AUD-12). Regression guards: the 2D starter lives in
     // its own repository and is proved by its own checks, not by these rows (MCP-18).
@@ -230,9 +243,13 @@ pub const WEB_LEAN: &[(&str, &[&str], &[&str])] = &[
 pub fn check_server(root: &Path) -> Result<(usize, usize, usize), String> {
     let json = metadata(root)?;
     let servers = check_metadata(&json);
-    let lean = match (check_lean(&json, LEAN), check_web_lean(&json, WEB_LEAN)) {
-        (Ok(lean), Ok(web)) => Ok(lean + web),
-        (lean, web) => Err([lean.err(), web.err()]
+    let lean = match (
+        check_lean(&json, LEAN),
+        check_web_lean(&json, WEB_LEAN),
+        check_unfinished(&json, UNFINISHED),
+    ) {
+        (Ok(lean), Ok(web), Ok(unfinished)) => Ok(lean + web + unfinished),
+        (lean, web, unfinished) => Err([lean.err(), web.err(), unfinished.err()]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -247,6 +264,121 @@ pub fn check_server(root: &Path) -> Result<(usize, usize, usize), String> {
             .collect::<Vec<_>>()
             .join("\n")),
     }
+}
+
+/// Features that hold unfinished code no shipped build may turn on, by crate: only the crate's own
+/// tests do, through a dev-dependency on itself. `euc_voxel_net`'s `unfinished-sync` holds the
+/// voxel server and follow until VOX-08e adds catch-up (VOX-08d, the ruling's R2).
+pub const UNFINISHED: &[(&str, &str)] = &[("euc_voxel_net", "unfinished-sync")];
+
+/// Checks that no workspace crate's normal build, with its default features, turns on any
+/// feature in `rules`: the crate's own default features do not hold it, and no crate that links
+/// it asks for it through a normal dependency. A crate's dev-dependencies do not count; they
+/// build only its tests. `Ok` carries the number of rules checked; `Err` lists one line per
+/// build that turns one on, with its path.
+pub fn check_unfinished(json: &Value, rules: &[(&str, &str)]) -> Result<usize, String> {
+    let meta = Metadata::parse(json)?;
+    let mut errors = Vec::new();
+    for (crate_name, feature) in rules {
+        let Some(owner) = meta
+            .members
+            .iter()
+            .find(|id| meta.packages[*id].name == *crate_name)
+        else {
+            return Err(format!("{crate_name} is not a workspace crate"));
+        };
+        if !meta.packages[owner].features.contains_key(*feature) {
+            errors.push(format!("{crate_name} has no feature \"{feature}\""));
+            continue;
+        }
+        // Any crate that names the feature, default or not, in a dependency entry or its own
+        // feature table (reviews/p4m-b16d-pr864-review.md C2): a build with that crate's
+        // non-default feature on would ship the unfinished code. The owner's dev-dependency on
+        // itself is the one allowed edge.
+        let owner_package = &meta.packages[owner];
+        let unfinished = |requested: &str| {
+            feature_closure(owner_package, &BTreeSet::from([requested.to_string()]))
+                .contains(*feature)
+        };
+        for member in &meta.members {
+            let package = &meta.packages[member];
+            let mut keys = Vec::new();
+            for dep in package.deps.iter().filter(|d| d.package == *crate_name) {
+                keys.push(dep.key.as_str());
+                if member == owner && dep.dev {
+                    continue;
+                }
+                for requested in dep.features.iter().filter(|f| unfinished(f)) {
+                    errors.push(format!(
+                        "{} names {crate_name}'s unfinished \"{feature}\" in its {}dependency \
+                         on it (features = [\"{requested}\"])",
+                        package.name,
+                        if dep.dev { "dev-" } else { "" }
+                    ));
+                }
+            }
+            for (name, entries) in &package.features {
+                for entry in entries {
+                    let Some((key, requested)) = entry.split_once('/') else {
+                        continue;
+                    };
+                    let key = key.strip_suffix('?').unwrap_or(key);
+                    if keys.contains(&key) && unfinished(requested) {
+                        errors.push(format!(
+                            "{} feature \"{name}\" names {crate_name}'s unfinished \
+                             \"{feature}\": \"{entry}\"",
+                            package.name
+                        ));
+                    }
+                }
+            }
+        }
+        for member in &meta.members {
+            let package = &meta.packages[member];
+            let defaults = if package.features.contains_key("default") {
+                BTreeSet::from(["default".to_string()])
+            } else {
+                BTreeSet::new()
+            };
+            let (parents, enabled) = meta.walk(member, defaults, false, Platforms::All);
+            if !parents.contains_key(owner) {
+                continue;
+            }
+            if feature_closure(&meta.packages[owner], &enabled[owner]).contains(*feature) {
+                let mut path = meta.path(&parents, owner);
+                if path.len() == 1 {
+                    path.push("(its default features)".to_string());
+                }
+                errors.push(format!(
+                    "{} turns on {crate_name}'s unfinished \"{feature}\": {}",
+                    package.name,
+                    path.join(" -> ")
+                ));
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(rules.len())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// The features `requested` turns on in `package`, its own feature table followed.
+fn feature_closure(package: &Package, requested: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut on = BTreeSet::new();
+    let mut stack: Vec<String> = requested.iter().cloned().collect();
+    while let Some(feature) = stack.pop() {
+        if !on.insert(feature.clone()) {
+            continue;
+        }
+        for entry in package.features.get(&feature).into_iter().flatten() {
+            if !entry.contains('/') && !entry.starts_with("dep:") {
+                stack.push(entry.clone());
+            }
+        }
+    }
+    on
 }
 
 /// Checks that each crate in `rules`, built with no default features, links none of its listed
@@ -1379,6 +1511,99 @@ mod tests {
         assert!(err.contains("euc_sim -> euc_platform -> winit"), "{err}");
     }
 
+    /// A voxel crate whose `unfinished` feature only its own tests turn on, a game crate that
+    /// links it asking for `game_asks`, and the voxel crate's defaults.
+    fn unfinished_workspace(game_asks: &[&str], voxel_default: &[&str]) -> Value {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "game",
+                Some("shared"),
+                json!({}),
+                &[("voxel_net", false, true, game_asks)],
+                &[],
+            )
+            .add(
+                "voxel_net",
+                Some("shared"),
+                json!({"default": voxel_default, "via": ["unfinished"], "unfinished": []}),
+                &[],
+                &[],
+            );
+        fixture.dev_dep("voxel_net", "voxel_net", true, &["unfinished"]);
+        fixture.json()
+    }
+
+    #[test]
+    fn an_unfinished_feature_only_the_crates_own_tests_turn_on_passes() {
+        let rules = &[("voxel_net", "unfinished")];
+        assert_eq!(
+            check_unfinished(&unfinished_workspace(&[], &[]), rules),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn an_unfinished_feature_a_build_turns_on_is_refused() {
+        let rules = &[("voxel_net", "unfinished")];
+        let err = check_unfinished(&unfinished_workspace(&["via"], &[]), rules).unwrap_err();
+        assert!(
+            err.contains("game turns on voxel_net's unfinished"),
+            "{err}"
+        );
+        assert!(err.contains("game -> voxel_net"), "{err}");
+        let err = check_unfinished(&unfinished_workspace(&[], &["unfinished"]), rules).unwrap_err();
+        assert!(err.contains("voxel_net -> (its default features)"), "{err}");
+        assert!(
+            check_unfinished(&unfinished_workspace(&[], &[]), &[("voxel_net", "gone")]).is_err()
+        );
+    }
+
+    /// C2: a crate's non-default feature that asks for the unfinished one is refused too, as
+    /// is a dependency entry that names it, default or not, and through `?/` on an optional
+    /// dependency; the owner's dev-dependency on itself stays the one allowed edge.
+    #[test]
+    fn an_unfinished_feature_a_non_default_feature_names_is_refused() {
+        let rules = &[("voxel_net", "unfinished")];
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "game",
+                Some("shared"),
+                json!({"vox": ["voxel_net/via"], "maybe": ["voxel_net?/unfinished"]}),
+                &[("voxel_net", false, true, &[])],
+                &[],
+            )
+            .add(
+                "voxel_net",
+                Some("shared"),
+                json!({"via": ["unfinished"], "unfinished": []}),
+                &[],
+                &[],
+            );
+        fixture.dev_dep("voxel_net", "voxel_net", true, &["unfinished"]);
+        let err = check_unfinished(&fixture.json(), rules).unwrap_err();
+        assert!(
+            err.contains("game feature \"vox\" names voxel_net's unfinished"),
+            "{err}"
+        );
+        assert!(err.contains("\"voxel_net?/unfinished\""), "{err}");
+        assert!(!err.contains("voxel_net names"), "{err}");
+        // A dev-dependency of another crate that asks for it is refused as well.
+        let mut fixture = Fixture::new();
+        fixture.add("tool", Some("tool"), json!({}), &[], &[]).add(
+            "voxel_net",
+            Some("shared"),
+            json!({"unfinished": []}),
+            &[],
+            &[],
+        );
+        fixture.dev_dep("tool", "voxel_net", true, &["unfinished"]);
+        let err = check_unfinished(&fixture.json(), rules).unwrap_err();
+        assert!(err.contains("tool names voxel_net's unfinished"), "{err}");
+        assert!(err.contains("dev-dependency"), "{err}");
+    }
+
     #[test]
     fn a_clean_workspace_passes() {
         // Default features are off on the shared edge, so platform's client-only `window`
@@ -1985,7 +2210,7 @@ mod tests {
             "only {runtime} crates checked for a runtime"
         );
         assert!(checked > 20, "only {checked} shared crates");
-        assert_eq!(lean, LEAN.len() + WEB_LEAN.len());
+        assert_eq!(lean, LEAN.len() + WEB_LEAN.len() + UNFINISHED.len());
     }
 
     /// PLAT-11: gilrs is a macOS-only dependency of `euc_platform` and of nothing else, so a
