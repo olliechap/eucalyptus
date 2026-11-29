@@ -58,7 +58,7 @@
   with bench rows for capture faces, the prefilter, the encode and the relight (LGT-31, done).
 - Baked time keys blended at run time: a keyed probe volume and keyed lightmap atlases read as
   the two keys nearest the sun by LGT-31's rule, probes through `lighting.probe_blend` and
-  lightmaps in the lightmap pass, with only the pair on the GPU (LGT-36, review).
+  lightmaps in the lightmap pass, with only the pair on the GPU (LGT-36, done).
 - Baked lighting streamed from cooked cells: `baked_lighting` and `baked_lighting_key` payloads
   written by the bake, each active cell's probes a page of one paged probe buffer found by
   position and blended across borders, its atlas and receivers placed, only the sun's pair of
@@ -3678,7 +3678,7 @@ bytes `eucalyptus-cook light bake` gives.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-22, LGT-21, LGT-23, LGT-31 | review |
+| P4 | M | LGT-22, LGT-21, LGT-23, LGT-31 | done |
 
 **Goal.** A game that bakes its cells at several times of day sees its baked lighting follow the
 sun: the probes and the lightmaps the renderer reads are the two baked keys nearest the sun's
@@ -3893,16 +3893,18 @@ Still open:
   keys narrow it.
 - No budget row: the probe blend runs only when the sun moves, and the second key's cost is in
   the lightmap pass, which has no row of its own yet.
-- Person check: **PSO changes (listed loudly)**. One new compute pipeline,
+- Person check (delegated, Decision Maker, 2026-11-29): approved, reviews/done-sweep/batch33-ruling.md P8; a project with a cooked PSO cache warms `lighting.lightmap` again, for the release note. **PSO changes (listed loudly)**. One new compute pipeline,
   `lighting.probe_blend` (a uniform record, two read-only storage buffers and the read-write
   probe buffer), made when a keyed volume first blends; **`lighting.lightmap`'s group 2 gains
   three textures (bindings 7 to 9) and its fragment shader reads a second key**, so that PSO
   changes. No material, G-buffer, resolve or forward shader changes, so **no material hash
   changes and no re-cook**.
-- Person check: the defaults of `r.gi.time_key_blend` (on), `r.gi.time_key_hysteresis_deg` (1°)
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch33-ruling.md P8. The defaults of `r.gi.time_key_blend` (on), `r.gi.time_key_hysteresis_deg` (1°)
   and `r.gi.probe_blend_step` (1/256).
-- Person check: the goldens and costs were measured on lavapipe only.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- Person check (delegated, Decision Maker, 2026-11-29): the run Carried to VER-23 (reviews/done-sweep/batch33-ruling.md P1); the costs Carried to VER-20 (reviews/done-sweep/batch33-ruling.md P2). The goldens and costs were measured on lavapipe only.
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 3, with `reviews/done-sweep/retro-b33-prs.md`; the PSO change and the defaults decided (P8); carries: the real-GPU run to VER-23 (P1), the costs to VER-20 (P2); record `reviews/done-sweep/LGT-36.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### LGT-37 Baked probe volumes and lightmaps streamed from cooked cells
 

@@ -2642,7 +2642,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-32 | review |
+| P4 | M | REND-32 | done |
 
 **Goal.** A compact static instance costs 32 bytes on the GPU, its record and nothing else:
 `SCENE_WGSL`'s accessors (REND-32) decode it in place from its cell's entry wherever a shader
@@ -2758,13 +2758,15 @@ Choices made here:
   few that move or are skinned; static instances are most of a streamed world.
 
 Still open:
-- The `eucalyptus` board was not updated: its MCP server does not connect in this container.
-- Person check: a run on real GPU hardware, including the cost of decoding compact instances
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The `eucalyptus` board was not updated: its MCP server does not connect in this container.
+- Person check (delegated, Decision Maker, 2026-11-29): the run Carried to VER-23 (reviews/done-sweep/batch33-ruling.md P1); the decode cost Carried to VER-20 (reviews/done-sweep/batch33-ruling.md P2). A run on real GPU hardware, including the cost of decoding compact instances
   in vertex shaders against the expanded path (lavapipe only here; no golden added or changed).
-- Person check: every material module's hash changed again (the standard opaque module's is
+- Person check (delegated, Decision Maker, 2026-11-29): approved, reviews/done-sweep/batch33-ruling.md P8: cooked PSO payloads are cooked again, for the release note. Every material module's hash changed again (the standard opaque module's is
   pinned again in `euc_materials`): cooked PSO payloads must be cooked again before use.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (GPU scene, static instances).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 11, with `reviews/done-sweep/retro-b33-prs.md`; the material hash change approved (P8); carries: the real-GPU run to VER-23 (P1), the decode cost to VER-20 (P2); record `reviews/done-sweep/REND-34.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### REND-33 Static instances: the precision row and `bench_rebase`
 
@@ -2845,7 +2847,7 @@ is a benchmark the perf gate reads.
 **Review.** The benchmark measures CPU and bytes, not GPU time, and the row says so. The FLIP part
 of the row holds as written only with the origin near the camera: read the curve.
 
-**Built (review).** As above. Provisional on: REND-34 (review). Measured on lavapipe and the
+**Built (review).** As above. Provisional on: REND-34 (done). Measured on lavapipe and the
 2.1 GHz container:
 - **Checker.** FLIP mean 0.0046 (p99 0.13) with the origin at the camera. Against the camera's
   distance from the origin:
@@ -3100,7 +3102,7 @@ three separate instances each and 0.58 ms and 721 KB as one part each. The share
 bytes for each part between moved records because the upload coalesces records closer than 8
 slots.
 
-Provisional on: REND-37 (review) and REND-34 (review), whose record and full-layout split this
+Provisional on: REND-37 (review) and REND-34 (done), whose record and full-layout split this
 uses.
 
 Choices:

@@ -853,7 +853,7 @@ loss of the shot's input frame made the server fire it after its predicted tick,
 each snapshot to the shooter lost in an unbroken run from the judging tick, each measured per
 shot. With no such loss, the hard limit is that plus 1 tick, as before. The soak also judges the
 return leg on its own: from the judging to the confirm's arrival, less the lost run, at most the
-link's one-way latency and jitter + 1 tick on loopback. Built by NETC-51 (review).
+link's one-way latency and jitter + 1 tick on loopback. Built by NETC-51 (done).
 
 ## Open-source starting points
 

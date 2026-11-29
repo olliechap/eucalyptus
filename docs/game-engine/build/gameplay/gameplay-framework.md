@@ -2586,7 +2586,7 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-51 | review |
+| P4m | S | GAME-51 | done |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md` S3). GAME-51's `SprintStamina` gates only pawns the movement step steps; predicted pawns carry `ExternalStep` on both sides and `euc_gameplay_net`'s pawn step never reads it. So a player's pawn sprints without limit online with a frozen meter, an unowned server bot is limited, and a pawn handed from a bot to a player keeps a meter that no longer moves. Predict the meter: carry it in the pawn's predicted mirrors on a grid both sides share, step it in the pawn step, and drop GAME-51's one-time warning.
 
@@ -2595,6 +2595,8 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 **Built.** `NetSprintParams` (sent on a change) and `NetSprint` (the meter, lossless), both predicted and `OwnerOnly`, in `euc_gameplay_net`; `gameplay_net.pawn` gates the intent through `SprintStamina::gate` at the point `gameplay.movement` does offline and stores the meter in both; `gameplay_net.hand_over` captures `NetSprint` on every hand-over to prediction and removes it on every hand-back. `Stamina::from_parts` and `parts` in `euc_gameplay_stamina`. The GAME-51 warning, `STAMINA_UNPREDICTED` and the public `SprintStaminaUnpredicted` are removed. The new types move the gameplay registry's `schema_hash` from `0x97c362d6996e446e` to `0xd0643df1100146b2`, so builds before and after refuse each other's `Hello` (`the_sprint_mirrors_move_the_schema_hash`); no pinned hash, golden or recorded replay names these types. At most 71 bits per owned pawn per tick on the owner's snapshot (spec, movement). Tests: `tests/sprint_stamina.rs`.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 17, reviewed in `reviews/p4m-b14b-pr836-review.md` (APPROVE); its `schema_hash` approval G4 stands (Q5); record `reviews/done-sweep/GAME-53.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### GAME-54 A camera frame with a running shake allocates nothing
 

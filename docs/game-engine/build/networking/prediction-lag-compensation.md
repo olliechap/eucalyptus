@@ -3447,7 +3447,7 @@ is green.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-32 | review |
+| P4m | S | NETC-32 | done |
 
 **Goal.** The first 10 minute in-process soak with the confirm rows judged (main 087e3463,
 `--minutes 10 --clients 16 --seed 1`) failed `hit_confirms` alone: 2 of 26874 confirms took 12
@@ -3505,6 +3505,8 @@ reviewer's ruling.
   upstream drops: the shot at 3540 is fired a tick late, `late_fire` 1, and losing its judging
   snapshot too makes it a tick later, run 1); the short soak judges the residual row and
   `fails_on` covers it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 18, reviewed in `reviews/netc51-pr711-review.md` (RR1, M1 to M5 met); the 10-minute 16-client soak passed at the same engine code (`ci-logs/done-sweep/extra-b32.log` L1735 to L1853, L1821); record `reviews/done-sweep/NETC-51.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### NETC-33 A press counter for one-tick taps
 

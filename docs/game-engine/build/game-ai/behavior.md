@@ -651,6 +651,7 @@ hardware.
 
 Still open:
 - Person check: BEH-23: `bench_perceive` on the reference runner against 0.35 / 0.5 ms; a miss there goes to a person as a budget question, with the floor split above.
+- Held (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/batch33-ruling.md Amendment: BEH-23 stays at `review` until the reference-runner `bench_perceive` sample is recorded, as `reviews/beh23-limit-ruling.md` §5.3 asks. That sample is its gate; the 4-vCPU container measured a 0.5835 ms median at f176a02d against the 0.5 ms hard limit (`ci-logs/done-sweep/extra-b33-2.log` L68).
 
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception, budgets).
 

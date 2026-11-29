@@ -646,7 +646,7 @@ folded B4 to B6 into AGENT-21.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AGENT-20 | review |
+| P4m | S | AGENT-20 | done |
 
 **Goal.** Filed by the #715 review (`reviews/p4m-b8-pr715-review.md`, S4). The gates follow
 includes only from `.rs` files that are in the change, so a change to an included file alone
@@ -704,6 +704,8 @@ gates are missed at the AGENT-20 head), `trailing-tokens-payload` and `trailing-
 (each raises `unsafe`; both missed at fedfe929) and `data-file-is-not-rust` (a listed false
 positive), and `an_oversized_unclaimed_file_in_a_crate_fails_closed` (in a crate, beside
 `Cargo.toml` and outside every crate; a doc does not).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 15, reviewed in `reviews/p4m-b9-pr731-review.md` (B1 fixed and CLEAR at cac8b082; S10 filed as AGENT-22); record `reviews/done-sweep/AGENT-21.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### AGENT-22 Manifests and docs are known kinds only outside source folders
 
