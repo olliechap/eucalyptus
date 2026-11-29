@@ -1268,8 +1268,8 @@ impl PackedInstance {
     /// The squared distance from `p` to the instance's bounds.
     pub fn box_distance2(&self, p: [f32; 3]) -> f32 {
         let mut d2 = 0.0f32;
-        for k in 0..3 {
-            let e = (self.lo[k] - p[k]).max(p[k] - self.hi[k]).max(0.0);
+        for (k, &x) in p.iter().enumerate() {
+            let e = (self.lo[k] - x).max(x - self.hi[k]).max(0.0);
             d2 += e * e;
         }
         d2
