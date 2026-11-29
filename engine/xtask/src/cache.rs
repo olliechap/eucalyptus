@@ -120,8 +120,11 @@ impl Ctx {
         let target = target.unwrap_or_else(|| target_guard::target_dir(&workspace));
         let cache = cache_root().ok_or("no cache folder: set EUC_CACHE_DIR")?;
         let settings = euc_build::BuildSettings::load(&workspace.join(".."));
-        let key_text = KeyInputs::gather(&workspace)?.text();
         let tree = SourceTree::of(&workspace);
+        let checkout = tree
+            .as_ref()
+            .map_or(workspace.as_path(), |t| t.root.as_path());
+        let key_text = KeyInputs::gather(&workspace, checkout)?.text();
         let path_packages = path_packages(&workspace).unwrap_or_default();
         let mut allowed_roots = vec![workspace.clone()];
         if let Some(tree) = &tree {
