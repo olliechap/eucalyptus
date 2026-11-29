@@ -18,6 +18,17 @@ fn is_child() -> bool {
 /// Runs the child test `name` in a new process of this binary with `env` set; returns its
 /// output. Fails unless exactly that test ran and passed.
 fn run_child(name: &str, env: &[(&str, &str)]) -> String {
+    let (status, text) = child(name, env);
+    assert!(status.success(), "child {name} failed:\n{text}");
+    assert!(
+        text.contains("1 passed"),
+        "child {name} did not run:\n{text}"
+    );
+    text
+}
+
+/// Runs the child test `name` with `env` set; returns how it ended and its output.
+fn child(name: &str, env: &[(&str, &str)]) -> (std::process::ExitStatus, String) {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", name, "--nocapture", "--test-threads", "1"])
@@ -51,12 +62,7 @@ fn run_child(name: &str, env: &[(&str, &str)]) -> String {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(out.status.success(), "child {name} failed:\n{text}");
-    assert!(
-        text.contains("1 passed"),
-        "child {name} did not run:\n{text}"
-    );
-    text
+    (out.status, text)
 }
 
 #[test]
@@ -252,4 +258,117 @@ fn child_keep() {
     let parent = std::env::var("ENV_KEEP_PARENT").unwrap();
     let dir = euc_verify_harness::scratch_dir_in(Path::new(&parent), "kept");
     println!("scratch at {}", dir.display());
+}
+
+#[test]
+fn an_input_past_the_hang_time_ends_the_run_with_its_reproducer() {
+    let (status, out) = child(
+        "child_hang",
+        &[("EUC_FUZZ_HANG_S", "1"), ("EUC_FUZZ_CASES", "5")],
+    );
+    assert_eq!(status.code(), Some(101), "{out}");
+    let line = out
+        .lines()
+        .find_map(|l| l.find("fuzz failure: target=slow ").map(|at| &l[at..]))
+        .unwrap_or_else(|| panic!("no failure line:\n{out}"));
+    assert!(line.contains(" case=1 kind=hang "), "{line}");
+    assert!(out.contains("  ran past its time"), "{out}");
+    let file = line.split("reproducer=").nth(1).unwrap();
+    let kept = std::fs::read(file).expect("the watchdog wrote the input");
+    assert_eq!(
+        line.split(" len=")
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap(),
+        kept.len().to_string()
+    );
+    let _ = std::fs::remove_dir_all(Path::new(file).parent().unwrap());
+    assert!(!out.contains("never reached"), "{out}");
+}
+
+#[test]
+fn child_hang() {
+    use euc_verify_harness::fuzz::{Fuzzer, Target};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    if !is_child() {
+        return;
+    }
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    Fuzzer::new(None)
+        .target(Target::new("slow", [vec![1u8, 2, 3]], |_| {
+            if CALLS.fetch_add(1, Ordering::SeqCst) == 1 {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+        }))
+        .run();
+    println!("never reached");
+}
+
+#[test]
+fn time_between_inputs_is_not_a_hang() {
+    run_child(
+        "child_slow_fixup",
+        &[("EUC_FUZZ_HANG_S", "1"), ("EUC_FUZZ_CASES", "3")],
+    );
+}
+
+#[test]
+fn child_slow_fixup() {
+    use euc_verify_harness::fuzz::{Fuzzer, Target};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    if !is_child() {
+        return;
+    }
+    static FIXUPS: AtomicU32 = AtomicU32::new(0);
+    // The fixup runs before an input is timed: a slow one after a quick input is no hang.
+    let report = Fuzzer::new(None)
+        .target(Target::new("quick", [vec![1u8]], |_| {}).fixup(|_| {
+            if FIXUPS.fetch_add(1, Ordering::SeqCst) == 1 {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+            }
+        }))
+        .run();
+    assert_eq!(report.runs[0].cases, 3);
+    assert!(report.failures.is_empty(), "{report}");
+}
+
+#[test]
+fn a_hidden_variant_that_hangs_prints_its_id_only() {
+    let store = scratch_dir("env_hidden_hang");
+    std::fs::create_dir_all(store.join("fuzz.stuck")).unwrap();
+    let planted = b"STUCK-HIDDEN-VARIANT-551\x01\x02";
+    std::fs::write(store.join("fuzz.stuck/a"), planted).unwrap();
+    let address = format!("file://{}", store.display());
+    let (status, out) = child(
+        "child_hidden_hang",
+        &[
+            ("EUC_FUZZ_HANG_S", "1"),
+            ("EUC_HIDDEN_VARIANTS", &address),
+            ("EUC_HIDDEN_VARIANTS_POLICY", "1:Env Signer"),
+        ],
+    );
+    assert_eq!(status.code(), Some(101), "{out}");
+    assert!(
+        out.contains("fuzz failure: target=stuck variant=fuzz.stuck#0 kind=hang\n"),
+        "{out}"
+    );
+    assert!(!out.contains("STUCK-HIDDEN"), "{out}");
+    assert!(!out.contains(&store.display().to_string()), "{out}");
+}
+
+#[test]
+fn child_hidden_hang() {
+    use euc_verify_harness::fuzz::{Fuzzer, Target};
+    if !is_child() {
+        return;
+    }
+    Fuzzer::new(None)
+        .target(Target::new("stuck", [vec![0u8]], |bytes| {
+            if bytes.starts_with(b"STUCK") {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+        }))
+        .run();
 }

@@ -677,6 +677,7 @@ fn install_quiet_hook() {
     ONCE.get_or_init(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
+            // mutants: equivalent the default is only taken while this thread's locals are torn down, when no input runs
             if FUZZING.try_with(Cell::get).unwrap_or(false) {
                 let place = info
                     .location()
@@ -762,6 +763,7 @@ impl Watchdog {
             hidden,
             since: Instant::now(),
         });
+        // mutants: equivalent the watchdog never sleeps past the hang time, so it sees the input in time unwoken
         wake.notify_one();
     }
 
@@ -1319,6 +1321,130 @@ mod tests {
         };
         assert!(some.keeps("skinned_mesh_v2"));
         assert!(!some.keeps("texture"));
+    }
+
+    #[test]
+    fn failures_print_the_line_xtask_fuzz_reads() {
+        assert_eq!(
+            FailureKind::Panic("boom at a.rs:3".into()).to_string(),
+            "panicked: boom at a.rs:3"
+        );
+        assert_eq!(
+            FailureKind::Alloc {
+                bytes: 9000,
+                bound: 100
+            }
+            .to_string(),
+            "asked for 9000 bytes in one allocation, over its bound of 100"
+        );
+        assert_eq!(FailureKind::Hang.to_string(), "ran past its time");
+        assert_eq!(FailureKind::Hang.label(), "hang");
+        let hidden = FailureKind::Hidden {
+            kind: "panic",
+            place: Some("src/a.rs:9".into()),
+        };
+        assert_eq!(hidden.label(), "panic");
+        assert_eq!(
+            hidden.to_string(),
+            "a hidden variant failed: panic at src/a.rs:9 (its message, sizes and bytes are withheld)"
+        );
+        assert_eq!(
+            FailureKind::Hidden {
+                kind: "alloc",
+                place: None
+            }
+            .to_string(),
+            "a hidden variant failed: alloc (its message, sizes and bytes are withheld)"
+        );
+        let krate = std::env::var("CARGO_PKG_NAME").unwrap();
+        let public = Failure {
+            target: "png".into(),
+            seed: 0x2a,
+            case: Some(7),
+            kind: FailureKind::Alloc {
+                bytes: 9000,
+                bound: 100,
+            },
+            input_len: 12,
+            reproducer: Some(PathBuf::from("/k/r.bin")),
+            variant: None,
+        };
+        assert_eq!(
+            public.to_string(),
+            format!(
+                "fuzz failure: target=png seed=0x2a case=7 kind=alloc len=12 reproducer=/k/r.bin\n  \
+                 asked for 9000 bytes in one allocation, over its bound of 100\n  replay: \
+                 EUC_FUZZ_TARGET=png EUC_FUZZ_REPLAY=/k/r.bin cargo test -p {krate} --test fuzz"
+            )
+        );
+        let replayed = Failure {
+            case: None,
+            reproducer: None,
+            kind: FailureKind::Hang,
+            ..public.clone()
+        };
+        assert_eq!(
+            replayed.to_string(),
+            format!(
+                "fuzz failure: target=png seed=0x2a case=replay kind=hang len=12 reproducer=none\n  \
+                 ran past its time\n  replay: EUC_FUZZ_TARGET=png cargo test -p {krate} --test fuzz"
+            )
+        );
+        let id = VariantId {
+            family: Family::fuzz("png").unwrap(),
+            index: 3,
+        };
+        let secret = Failure::hidden(
+            "png",
+            id,
+            FailureKind::Hidden {
+                kind: "hang",
+                place: None,
+            },
+        );
+        assert_eq!(
+            (
+                secret.seed,
+                secret.case,
+                secret.input_len,
+                &secret.reproducer
+            ),
+            (0, None, 0, &None)
+        );
+        assert_eq!(
+            secret.to_string(),
+            format!(
+                "fuzz failure: target=png variant=fuzz.png#3 kind=hang\n  a hidden variant failed: \
+                 hang (its message, sizes and bytes are withheld)\n  replay on the gate host: \
+                 EUC_FUZZ_TARGET=png EUC_FUZZ_HIDDEN=3 cargo test -p {krate} --test fuzz"
+            )
+        );
+        let report = Report {
+            runs: vec![
+                TargetRun {
+                    target: "png".into(),
+                    cases: 200,
+                    millis: 31,
+                    failed: true,
+                },
+                TargetRun {
+                    target: "wav".into(),
+                    cases: 5,
+                    millis: 0,
+                    failed: false,
+                },
+            ],
+            failures: vec![replayed.clone()],
+            hidden: "hidden variants: skipped".into(),
+        };
+        assert_eq!(
+            report.to_string(),
+            format!(
+                "fuzz hidden variants: skipped\nfuzz target png: 200 inputs in 31 ms, FAILED\n\
+                 fuzz target wav: 5 inputs in 0 ms\n{replayed}\n"
+            )
+        );
+        assert_eq!(Report::default().to_string(), "");
     }
 
     #[test]
