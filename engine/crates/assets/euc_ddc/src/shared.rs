@@ -21,6 +21,35 @@ pub trait SharedCache: Send + Sync + 'static {
     fn contains(&self, key: &CacheKey) -> Result<bool, DdcError>;
     /// Stores `entry` under `key`, replacing what is there.
     fn put(&self, key: &CacheKey, entry: &[u8]) -> Result<(), DdcError>;
+
+    /// Whether each of `keys` is stored, one answer per key in order. A network backend
+    /// answers many keys in a few round trips (APIPE-22); the default asks [`contains`] for
+    /// each.
+    ///
+    /// [`contains`]: SharedCache::contains
+    fn contains_many(&self, keys: &[CacheKey]) -> Result<Vec<bool>, DdcError> {
+        keys.iter().map(|key| self.contains(key)).collect()
+    }
+
+    /// Stores `entry` under `key` unless an entry is there already; true when it stored it.
+    /// A writer's local hit uses it to fill the shared cache without replacing what another
+    /// machine put. The default asks [`contains`] and then puts.
+    ///
+    /// [`contains`]: SharedCache::contains
+    fn put_if_absent(&self, key: &CacheKey, entry: &[u8]) -> Result<bool, DdcError> {
+        if self.contains(key)? {
+            return Ok(false);
+        }
+        self.put(key, entry).map(|()| true)
+    }
+
+    /// Whether writes to this cache should leave the cook worker: true for a network store,
+    /// whose writes go to a background queue
+    /// ([`DerivedDataCache::with_shared_queue`](crate::DerivedDataCache::with_shared_queue)).
+    /// A folder share writes on the worker.
+    fn write_behind(&self) -> bool {
+        false
+    }
 }
 
 /// A shared cache in a folder every machine can reach: a network share, a synced folder, or a
@@ -106,9 +135,10 @@ impl SharedCache for FolderShare {
 /// Opens the shared cache `ddc.shared_url` names, or `None` when it is empty.
 ///
 /// An address is a folder: `file:///abs/path`, an absolute path (a UNC path on Windows), or a
-/// path relative to `project_root`. Any other scheme (`s3://`, `https://`) is an error that says
-/// so: the object-store backend is not built (APIPE-22). `create` makes a missing folder, for a
-/// machine that writes to the share.
+/// path relative to `project_root`. Any other scheme is an error that says so: the object-store
+/// and HTTP backends (`s3://`, `https://`) are `euc_ddc_remote::open_shared`, which takes these
+/// forms too (APIPE-22). `create` makes a missing folder, for a machine that writes to the
+/// share.
 pub fn open_shared(
     url: &str,
     project_root: &Path,
@@ -134,8 +164,8 @@ pub fn open_shared(
         return Err(DdcError::SharedUrl {
             url: url.into(),
             reason: format!(
-                "{scheme} shared caches are not built yet; use a folder every machine can \
-                 reach (a path or file:///path)"
+                "{scheme} shared caches are opened by euc_ddc_remote; this opener takes a \
+                 folder every machine can reach (a path or file:///path)"
             ),
         });
     } else {
@@ -183,7 +213,8 @@ mod tests {
         for url in ["s3://bucket/ddc", "https://cache.example/ddc"] {
             let err = open_shared(url, &project, false).err().unwrap();
             assert!(
-                matches!(err, DdcError::SharedUrl { .. }) && err.to_string().contains("not built"),
+                matches!(err, DdcError::SharedUrl { .. })
+                    && err.to_string().contains("euc_ddc_remote"),
                 "{err}"
             );
         }

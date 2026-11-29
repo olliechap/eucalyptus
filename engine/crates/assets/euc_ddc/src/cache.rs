@@ -1,11 +1,11 @@
 //! The cache itself: a local folder of hashed entries with a size cap, and an optional shared
 //! cache behind it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime};
 
 use crate::key::{hex, CacheKey};
 use crate::shared::SharedCache;
@@ -22,6 +22,13 @@ const HEADER: usize = 4 + 32 + 8;
 /// Shared-cache errors in a row after which a cache stops asking it, so an unplugged share
 /// costs a few failed reads and not one per step.
 const SHARED_ERROR_LIMIT: u32 = 8;
+
+/// The write queue a write-behind shared cache gets from [`DerivedDataCache::with_shared`]:
+/// `ddc.shared_write_queue_mb`'s default.
+pub const DEFAULT_SHARED_QUEUE_BYTES: u64 = 512 << 20;
+
+/// How long dropping a cache waits for its queued shared writes before it gives up on them.
+pub const DROP_FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A cache failure.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -68,6 +75,14 @@ pub struct DdcStats {
     pub bytes_down: u64,
     /// Bytes written to the shared cache.
     pub bytes_up: u64,
+    /// Keys asked about in batches ([`DerivedDataCache::lookup_shared`]).
+    pub shared_lookups: u64,
+    /// Local misses a batch had already said the shared cache lacks, answered with no request
+    /// (they are in `shared_misses` too).
+    pub shared_known_misses: u64,
+    /// Shared writes dropped: the write queue was full, the shared cache had gone offline, or
+    /// the cache closed before they were sent. Each costs a later miss, never a failed cook.
+    pub shared_dropped: u64,
 }
 
 impl DdcStats {
@@ -97,6 +112,9 @@ impl DdcStats {
             shared_errors: self.shared_errors - before.shared_errors,
             bytes_down: self.bytes_down - before.bytes_down,
             bytes_up: self.bytes_up - before.bytes_up,
+            shared_lookups: self.shared_lookups - before.shared_lookups,
+            shared_known_misses: self.shared_known_misses - before.shared_known_misses,
+            shared_dropped: self.shared_dropped - before.shared_dropped,
         }
     }
 }
@@ -162,18 +180,192 @@ struct Inner {
     sizes: BTreeMap<CacheKey, u64>,
 }
 
+fn lock_inner(inner: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
+    inner.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Counts a shared-cache result: a success clears the run of errors, a failure adds to it.
+fn record<T>(inner: &Mutex<Inner>, errors: &AtomicU32, result: Result<T, DdcError>) -> Option<T> {
+    match result {
+        Ok(value) => {
+            errors.store(0, Ordering::Relaxed);
+            Some(value)
+        }
+        Err(_) => {
+            errors.fetch_add(1, Ordering::Relaxed);
+            lock_inner(inner).stats.shared_errors += 1;
+            None
+        }
+    }
+}
+
+/// Sends one write to the shared cache and counts it: a put, or a put only if the key is
+/// absent (a writer's backfill).
+fn send_write(
+    inner: &Mutex<Inner>,
+    errors: &AtomicU32,
+    cache: &dyn SharedCache,
+    write: &Write,
+) -> bool {
+    let stored = if write.if_absent {
+        record(inner, errors, cache.put_if_absent(&write.key, &write.entry))
+    } else {
+        record(inner, errors, cache.put(&write.key, &write.entry)).map(|()| true)
+    };
+    if stored == Some(true) {
+        let mut inner = lock_inner(inner);
+        inner.stats.shared_puts += 1;
+        inner.stats.bytes_up += write.entry.len() as u64;
+    }
+    stored.is_some()
+}
+
+/// One write for the shared cache.
+struct Write {
+    key: CacheKey,
+    entry: Vec<u8>,
+    /// Only if the key is absent: a writer's local hit, not a fresh cook.
+    if_absent: bool,
+}
+
+#[derive(Default)]
+struct QueueState {
+    writes: VecDeque<Write>,
+    bytes: u64,
+    /// The writer thread is sending a write it has taken off the queue.
+    busy: bool,
+    stop: bool,
+}
+
+/// Shared writes off the cook worker (APIPE-22): one thread sends them in order, so a network
+/// store's latency never holds up a step. The queue is capped in bytes; a write that does not
+/// fit is dropped and counted, which costs a later miss and never a wait.
+struct WriteQueue {
+    state: Arc<(Mutex<QueueState>, Condvar)>,
+    cap: u64,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WriteQueue {
+    fn start(
+        cache: Arc<dyn SharedCache>,
+        inner: Arc<Mutex<Inner>>,
+        errors: Arc<AtomicU32>,
+        cap: u64,
+    ) -> Option<Self> {
+        let state = Arc::new((Mutex::new(QueueState::default()), Condvar::new()));
+        let shared = Arc::clone(&state);
+        let thread = std::thread::Builder::new()
+            .name("ddc-shared-writes".into())
+            .spawn(move || {
+                let (lock, wake) = &*shared;
+                loop {
+                    let write = {
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while state.writes.is_empty() && !state.stop {
+                            state = wake.wait(state).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if state.stop {
+                            break;
+                        }
+                        let Some(write) = state.writes.pop_front() else {
+                            continue;
+                        };
+                        state.busy = true;
+                        write
+                    };
+                    if errors.load(Ordering::Relaxed) >= SHARED_ERROR_LIMIT {
+                        lock_inner(&inner).stats.shared_dropped += 1;
+                    } else {
+                        send_write(&inner, &errors, cache.as_ref(), &write);
+                    }
+                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    state.busy = false;
+                    state.bytes -= (write.entry.len() as u64).min(state.bytes);
+                    wake.notify_all();
+                }
+                // Stopped with writes still queued: they are dropped.
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let left = state.writes.len() as u64;
+                state.writes.clear();
+                state.bytes = 0;
+                wake.notify_all();
+                drop(state);
+                lock_inner(&inner).stats.shared_dropped += left;
+            })
+            .ok()?;
+        Some(Self {
+            state,
+            cap,
+            thread: Some(thread),
+        })
+    }
+
+    /// Queues a write; false when it does not fit.
+    fn push(&self, write: Write) -> bool {
+        let (lock, wake) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let size = write.entry.len() as u64;
+        if state.stop || state.bytes.saturating_add(size) > self.cap {
+            return false;
+        }
+        state.bytes += size;
+        state.writes.push_back(write);
+        wake.notify_all();
+        true
+    }
+
+    fn pending(&self) -> (u64, u64) {
+        let state = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            state.writes.len() as u64 + u64::from(state.busy),
+            state.bytes,
+        )
+    }
+
+    fn flush(&self, timeout: Duration) -> bool {
+        let (lock, wake) = &*self.state;
+        let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (state, _) = wake
+            .wait_timeout_while(state, timeout, |s| {
+                !s.stop && (!s.writes.is_empty() || s.busy)
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        state.writes.is_empty() && !state.busy
+    }
+}
+
+impl Drop for WriteQueue {
+    fn drop(&mut self) {
+        self.flush(DROP_FLUSH_TIMEOUT);
+        {
+            let (lock, wake) = &*self.state;
+            lock.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
+            wake.notify_all();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 struct Shared {
     cache: Arc<dyn SharedCache>,
     write: bool,
     /// Errors in a row; at [`SHARED_ERROR_LIMIT`] the shared cache is left alone.
-    errors: AtomicU32,
+    errors: Arc<AtomicU32>,
+    /// What the last batch said about keys not yet read: present (true) or absent (false).
+    /// A read or a write takes its key out, so this holds only keys still to be cooked.
+    known: Mutex<BTreeMap<CacheKey, bool>>,
+    /// Writes off the cook worker, for a writer over a write-behind cache.
+    queue: Option<WriteQueue>,
 }
 
 /// The cache: local entries on disk, and an optional shared cache read on a local miss.
 pub struct DerivedDataCache {
     root: PathBuf,
     max_bytes: u64,
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
     shared: Option<Shared>,
 }
 
@@ -211,7 +403,7 @@ impl DerivedDataCache {
         Ok(Self {
             root: root.to_path_buf(),
             max_bytes: max_bytes.max(1),
-            inner: Mutex::new(Inner { stats, sizes }),
+            inner: Arc::new(Mutex::new(Inner { stats, sizes })),
             shared: None,
         })
     }
@@ -220,13 +412,115 @@ impl DerivedDataCache {
     /// finds; with `write`, everything this cache stores or serves is written to it as well.
     /// Leave `write` off on developer and agent machines, so a broken toolchain cannot poison
     /// the cache everyone reads (`ddc.shared_write`).
-    pub fn with_shared(mut self, cache: Arc<dyn SharedCache>, write: bool) -> Self {
+    ///
+    /// A cache that asks for it ([`SharedCache::write_behind`], a network store) gets a write
+    /// queue of [`DEFAULT_SHARED_QUEUE_BYTES`]; see [`with_shared_queue`](Self::with_shared_queue).
+    pub fn with_shared(self, cache: Arc<dyn SharedCache>, write: bool) -> Self {
+        self.with_shared_queue(cache, write, DEFAULT_SHARED_QUEUE_BYTES)
+    }
+
+    /// [`with_shared`](Self::with_shared) with a write queue of `queue_bytes`
+    /// (`ddc.shared_write_queue_mb`). A writer over a write-behind cache sends its writes from
+    /// one background thread, so no cook worker waits on the network; a write that would take
+    /// the queue past `queue_bytes` is dropped and counted (`shared_dropped`). 0, a folder
+    /// share and a reader write on the calling thread, as APIPE-09 does.
+    pub fn with_shared_queue(
+        mut self,
+        cache: Arc<dyn SharedCache>,
+        write: bool,
+        queue_bytes: u64,
+    ) -> Self {
+        let errors = Arc::new(AtomicU32::new(0));
+        let queue = (write && queue_bytes > 0 && cache.write_behind())
+            .then(|| {
+                WriteQueue::start(
+                    Arc::clone(&cache),
+                    Arc::clone(&self.inner),
+                    Arc::clone(&errors),
+                    queue_bytes,
+                )
+            })
+            .flatten();
         self.shared = Some(Shared {
             cache,
             write,
-            errors: AtomicU32::new(0),
+            errors,
+            known: Mutex::new(BTreeMap::new()),
+            queue,
         });
         self
+    }
+
+    /// Waits up to `timeout` for queued shared writes to be sent; true when none are left. A
+    /// cook calls it before it reports, so a CI job does not exit with uploads still queued.
+    /// Without a queue it returns true at once.
+    pub fn flush_shared(&self, timeout: Duration) -> bool {
+        self.shared
+            .as_ref()
+            .and_then(|s| s.queue.as_ref())
+            .is_none_or(|q| q.flush(timeout))
+    }
+
+    /// Shared writes queued and not yet sent: entries and bytes.
+    pub fn shared_pending(&self) -> (u64, u64) {
+        self.shared
+            .as_ref()
+            .and_then(|s| s.queue.as_ref())
+            .map_or((0, 0), WriteQueue::pending)
+    }
+
+    /// Asks the shared cache about many keys at once, before they are read: every key the
+    /// local cache lacks (and, for a writer, the rest too, to know which local entries to
+    /// upload) goes in one [`SharedCache::contains_many`]. A later [`get`](Self::get) of a key
+    /// the shared cache lacks counts a miss with no request, so a cold cook of many steps costs
+    /// a few batched round trips rather than one request a step. Returns how many local
+    /// misses the shared cache holds. A failed batch counts one shared error and changes
+    /// nothing else.
+    pub fn lookup_shared(&self, keys: &[CacheKey]) -> usize {
+        let Some(shared) = self.live_shared() else {
+            return 0;
+        };
+        let asked: Vec<CacheKey> = {
+            let inner = self.lock();
+            let mut asked: Vec<CacheKey> = keys
+                .iter()
+                .filter(|key| shared.write || !inner.sizes.contains_key(key))
+                .copied()
+                .collect();
+            asked.sort_unstable();
+            asked.dedup();
+            asked
+        };
+        if asked.is_empty() {
+            return 0;
+        }
+        self.lock().stats.shared_lookups += asked.len() as u64;
+        let Some(answers) = self.shared_result(shared, shared.cache.contains_many(&asked)) else {
+            return 0;
+        };
+        if answers.len() != asked.len() {
+            return 0;
+        }
+        let local: Vec<bool> = {
+            let inner = self.lock();
+            asked.iter().map(|k| inner.sizes.contains_key(k)).collect()
+        };
+        let mut known = shared.known.lock().unwrap_or_else(|e| e.into_inner());
+        let mut hits = 0;
+        for ((key, there), local) in asked.into_iter().zip(answers).zip(local) {
+            known.insert(key, there);
+            hits += usize::from(there && !local);
+        }
+        hits
+    }
+
+    /// What the last batch said about `key`, taken out.
+    fn take_known(shared: &Shared, key: &CacheKey) -> Option<bool> {
+        shared
+            .known
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key)
     }
 
     /// The shared cache's description and whether this cache writes to it.
@@ -255,7 +549,7 @@ impl DerivedDataCache {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        lock_inner(&self.inner)
     }
 
     /// Whether the local cache holds `key`.
@@ -271,17 +565,7 @@ impl DerivedDataCache {
     }
 
     fn shared_result<T>(&self, shared: &Shared, result: Result<T, DdcError>) -> Option<T> {
-        match result {
-            Ok(value) => {
-                shared.errors.store(0, Ordering::Relaxed);
-                Some(value)
-            }
-            Err(_) => {
-                shared.errors.fetch_add(1, Ordering::Relaxed);
-                self.lock().stats.shared_errors += 1;
-                None
-            }
-        }
+        record(&self.inner, &shared.errors, result)
     }
 
     /// The bytes stored under `key`, checked against their hash. A local miss asks the shared
@@ -324,6 +608,16 @@ impl DerivedDataCache {
 
     /// A local miss: the shared cache's entry if it has a whole one, kept locally.
     fn get_shared(&self, key: &CacheKey) -> Option<Vec<u8>> {
+        // A batch already said the shared cache lacks it: a miss with no request.
+        if let Some(shared) = self.live_shared() {
+            if Self::take_known(shared, key) == Some(false) {
+                let mut inner = self.lock();
+                inner.stats.misses += 1;
+                inner.stats.shared_misses += 1;
+                inner.stats.shared_known_misses += 1;
+                return None;
+            }
+        }
         // `None`: not asked or the read failed; `Some(None)`: asked, and it has no entry.
         let asked = self
             .live_shared()
@@ -360,19 +654,31 @@ impl DerivedDataCache {
         let Some(shared) = self.live_shared().filter(|s| s.write) else {
             return;
         };
-        if self.shared_result(shared, shared.cache.contains(key)) == Some(false) {
-            self.put_shared(shared, key, entry);
+        match Self::take_known(shared, key) {
+            // A batch saw it there: nothing to send.
+            Some(true) => {}
+            // A batch saw it missing: a plain put, with no check first.
+            Some(false) => self.put_shared(shared, key, entry, false),
+            None => self.put_shared(shared, key, entry, true),
         }
     }
 
-    fn put_shared(&self, shared: &Shared, key: &CacheKey, entry: &[u8]) {
-        if self
-            .shared_result(shared, shared.cache.put(key, entry))
-            .is_some()
-        {
-            let mut inner = self.lock();
-            inner.stats.shared_puts += 1;
-            inner.stats.bytes_up += entry.len() as u64;
+    /// Sends a write to the shared cache: through the queue when there is one, else here.
+    fn put_shared(&self, shared: &Shared, key: &CacheKey, entry: &[u8], if_absent: bool) {
+        let write = Write {
+            key: *key,
+            entry: entry.to_vec(),
+            if_absent,
+        };
+        match &shared.queue {
+            Some(queue) => {
+                if !queue.push(write) {
+                    self.lock().stats.shared_dropped += 1;
+                }
+            }
+            None => {
+                send_write(&self.inner, &shared.errors, shared.cache.as_ref(), &write);
+            }
         }
     }
 
@@ -403,7 +709,8 @@ impl DerivedDataCache {
         self.store_local(key, &entry)?;
         self.lock().stats.puts += 1;
         if let Some(shared) = self.live_shared().filter(|s| s.write) {
-            self.put_shared(shared, key, &entry);
+            Self::take_known(shared, key);
+            self.put_shared(shared, key, &entry, false);
         }
         Ok(())
     }
@@ -678,6 +985,233 @@ mod tests {
         assert_eq!(ddc.get(&key(200)), None);
         assert_eq!(ddc.stats().shared_errors, errors);
         let _ = std::fs::remove_dir_all(local);
+    }
+
+    /// An in-memory shared cache that counts its calls, can hold its writes until released and
+    /// says whether it wants write-behind.
+    #[derive(Default)]
+    struct Memory {
+        entries: Mutex<BTreeMap<CacheKey, Vec<u8>>>,
+        calls: Mutex<Vec<&'static str>>,
+        behind: bool,
+        /// While true, `put` waits.
+        hold: Mutex<bool>,
+        released: Condvar,
+    }
+
+    impl Memory {
+        fn calls(&self, name: &str) -> usize {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| **c == name)
+                .count()
+        }
+        fn release(&self) {
+            *self.hold.lock().unwrap() = false;
+            self.released.notify_all();
+        }
+    }
+
+    impl SharedCache for Memory {
+        fn describe(&self) -> String {
+            "memory".into()
+        }
+        fn get(&self, key: &CacheKey) -> Result<Option<Vec<u8>>, DdcError> {
+            self.calls.lock().unwrap().push("get");
+            Ok(self.entries.lock().unwrap().get(key).cloned())
+        }
+        fn contains(&self, key: &CacheKey) -> Result<bool, DdcError> {
+            self.calls.lock().unwrap().push("contains");
+            Ok(self.entries.lock().unwrap().contains_key(key))
+        }
+        fn contains_many(&self, keys: &[CacheKey]) -> Result<Vec<bool>, DdcError> {
+            self.calls.lock().unwrap().push("contains_many");
+            let entries = self.entries.lock().unwrap();
+            Ok(keys.iter().map(|k| entries.contains_key(k)).collect())
+        }
+        fn put(&self, key: &CacheKey, entry: &[u8]) -> Result<(), DdcError> {
+            let mut hold = self.hold.lock().unwrap();
+            while *hold {
+                hold = self.released.wait(hold).unwrap();
+            }
+            drop(hold);
+            self.calls.lock().unwrap().push("put");
+            self.entries.lock().unwrap().insert(*key, entry.to_vec());
+            Ok(())
+        }
+        fn write_behind(&self) -> bool {
+            self.behind
+        }
+    }
+
+    #[test]
+    fn lookup_shared_remembers_misses_and_put_forgets() {
+        let local = scratch("lookup");
+        let memory = Arc::new(Memory::default());
+        memory.entries.lock().unwrap().insert(key(1), frame(b"one"));
+        let reader = DerivedDataCache::open(&local, 1 << 20)
+            .unwrap()
+            .with_shared(memory.clone(), false);
+        reader.put(&key(9), b"local").unwrap();
+        // Key 9 is local, so a reader does not ask about it; 1 is there, 2 and 3 are not.
+        assert_eq!(
+            reader.lookup_shared(&[key(1), key(2), key(3), key(9), key(2)]),
+            1
+        );
+        assert_eq!(memory.calls("contains_many"), 1);
+        assert_eq!(reader.stats().shared_lookups, 3);
+        // A known miss asks nothing; a known hit is read.
+        assert_eq!(reader.get(&key(2)), None);
+        assert_eq!(memory.calls("get"), 0);
+        assert_eq!(reader.get(&key(1)).as_deref(), Some(b"one".as_slice()));
+        assert_eq!(memory.calls("get"), 1);
+        let stats = reader.stats();
+        assert_eq!(
+            (
+                stats.shared_known_misses,
+                stats.shared_misses,
+                stats.shared_hits
+            ),
+            (1, 1, 1)
+        );
+        // What a batch said is used once: a second read of 2 asks again.
+        assert_eq!(reader.get(&key(2)), None);
+        assert_eq!(memory.calls("get"), 1 + 1);
+        // A put forgets what the batch said about its key.
+        reader.lookup_shared(&[key(3)]);
+        reader.put(&key(3), b"three").unwrap();
+        assert_eq!(reader.get(&key(3)).as_deref(), Some(b"three".as_slice()));
+        assert_eq!(reader.stats().shared_known_misses, 1);
+        let _ = std::fs::remove_dir_all(local);
+    }
+
+    #[test]
+    fn a_writer_asks_about_local_hits_and_uploads_only_the_missing() {
+        let local = scratch("lookup-w");
+        DerivedDataCache::open(&local, 1 << 20)
+            .unwrap()
+            .put(&key(1), b"one")
+            .unwrap();
+        DerivedDataCache::open(&local, 1 << 20)
+            .unwrap()
+            .put(&key(2), b"two")
+            .unwrap();
+        let memory = Arc::new(Memory::default());
+        memory.entries.lock().unwrap().insert(key(1), frame(b"one"));
+        let writer = DerivedDataCache::open(&local, 1 << 20)
+            .unwrap()
+            .with_shared(memory.clone(), true);
+        // Both keys are local, yet a writer asks: it uploads what the shared cache lacks.
+        assert_eq!(writer.lookup_shared(&[key(1), key(2)]), 0);
+        assert_eq!(writer.stats().shared_lookups, 2);
+        writer.get(&key(1)).unwrap();
+        writer.get(&key(2)).unwrap();
+        // 1 was there (nothing sent); 2 was not (a plain put, no check first).
+        assert_eq!((memory.calls("contains"), memory.calls("put")), (0, 1));
+        assert_eq!(writer.stats().shared_puts, 1);
+        let _ = std::fs::remove_dir_all(local);
+    }
+
+    #[test]
+    fn write_behind_puts_leave_the_worker_and_flush() {
+        let local = scratch("behind");
+        let memory = Arc::new(Memory {
+            behind: true,
+            hold: Mutex::new(true),
+            ..Memory::default()
+        });
+        let writer = DerivedDataCache::open(&local, 1 << 20)
+            .unwrap()
+            .with_shared(memory.clone(), true);
+        // The shared cache is holding every put, yet the worker's put returns at once.
+        writer.put(&key(1), b"one").unwrap();
+        writer.put(&key(2), b"two").unwrap();
+        assert_eq!(writer.shared_pending().0, 2);
+        assert!(!writer.flush_shared(Duration::from_millis(20)));
+        assert_eq!(writer.stats().shared_puts, 0);
+        memory.release();
+        assert!(writer.flush_shared(Duration::from_secs(10)));
+        assert_eq!(writer.shared_pending(), (0, 0));
+        let stats = writer.stats();
+        assert_eq!(
+            (stats.puts, stats.shared_puts, stats.shared_dropped),
+            (2, 2, 0)
+        );
+        assert_eq!(memory.entries.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(local);
+    }
+
+    #[test]
+    fn a_full_write_queue_drops_and_counts() {
+        let local = scratch("full");
+        let memory = Arc::new(Memory {
+            behind: true,
+            hold: Mutex::new(true),
+            ..Memory::default()
+        });
+        // Room for about two framed entries of 100 bytes.
+        let writer = DerivedDataCache::open(&local, 1 << 20)
+            .unwrap()
+            .with_shared_queue(memory.clone(), true, 300);
+        for n in 0..5 {
+            writer.put(&key(n), &[n as u8; 100]).unwrap();
+        }
+        // One may be in the writer's hands; the rest wait or were dropped. Nothing failed.
+        let dropped = writer.stats().shared_dropped;
+        assert!(dropped >= 2, "{dropped}");
+        assert_eq!(writer.stats().puts, 5);
+        memory.release();
+        assert!(writer.flush_shared(Duration::from_secs(10)));
+        let stats = writer.stats();
+        assert_eq!(stats.shared_puts + stats.shared_dropped, 5);
+        // A reader and a zero queue never start a thread: the put is synchronous.
+        let sync = DerivedDataCache::open(&scratch("full-sync"), 1 << 20)
+            .unwrap()
+            .with_shared_queue(
+                Arc::new(Memory {
+                    behind: true,
+                    ..Memory::default()
+                }),
+                true,
+                0,
+            );
+        sync.put(&key(1), b"x").unwrap();
+        assert_eq!(sync.stats().shared_puts, 1);
+        let _ = std::fs::remove_dir_all(local);
+        let _ = std::fs::remove_dir_all(scratch("full-sync"));
+    }
+
+    #[test]
+    fn dropping_the_cache_sends_what_is_queued() {
+        let local = scratch("drop");
+        let memory = Arc::new(Memory {
+            behind: true,
+            ..Memory::default()
+        });
+        {
+            let writer = DerivedDataCache::open(&local, 1 << 20)
+                .unwrap()
+                .with_shared(memory.clone(), true);
+            for n in 0..20 {
+                writer.put(&key(n), b"entry").unwrap();
+            }
+        }
+        assert_eq!(memory.entries.lock().unwrap().len(), 20);
+        let _ = std::fs::remove_dir_all(local);
+    }
+
+    #[test]
+    fn put_if_absent_default_checks_first() {
+        let memory = Memory::default();
+        assert!(memory.put_if_absent(&key(1), b"a").unwrap());
+        assert!(!memory.put_if_absent(&key(1), b"b").unwrap());
+        assert_eq!(memory.entries.lock().unwrap()[&key(1)], b"a");
+        assert_eq!(
+            Memory::default().contains_many(&[key(1)]).unwrap(),
+            vec![false]
+        );
     }
 
     #[test]
