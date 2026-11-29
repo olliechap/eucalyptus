@@ -833,12 +833,7 @@ pub fn cargo_test(
         }
         if started.elapsed() > timeout {
             timed_out = true;
-            #[cfg(unix)]
-            {
-                let _ = Command::new("kill")
-                    .args(["-KILL", &format!("-{}", child.id())])
-                    .status();
-            }
+            kill_group(child.id());
             let _ = child.kill();
             break child.wait().map_err(|e| e.to_string())?;
         }
@@ -1145,6 +1140,22 @@ fn setting(project: &Path, key: &str, default: f64) -> f64 {
         .and_then(|value| value.as_f64())
         .filter(|v| v.is_finite() && *v >= 0.0)
         .unwrap_or(default)
+}
+
+/// Kills the process group `leader` leads (cargo and every test process under it). The `--`
+/// matters: util-linux's `kill` reads `-KILL -<pgid>` as two signal names, returns 0 and kills
+/// nothing, which left every timed-out mutant's tests running forever (VER-39).
+pub fn kill_group(leader: u32) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{leader}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(unix))]
+    let _ = leader;
 }
 
 /// Sets the modified time of every file `mutants` change to now, so the baseline rebuilds them.
@@ -1591,6 +1602,39 @@ fn main() { run(); }
         // A trait's `Self` and an impl's generics have no default.
         let generic = mutants("impl<T> W<T> { fn get(&self) -> T { self.0 } }\ntrait A { fn make() -> Self { loop {} } }\n");
         assert!(!generic.iter().any(|m| m.op == Op::Return), "{generic:#?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_suite_leaves_no_process_behind() {
+        // A leader with a child of its own that would outlive it, as cargo and a test do.
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 600 & wait"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut leader = command.spawn().unwrap();
+        let group = format!("-{}", leader.id());
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", "--", &group])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(alive());
+        // As `cargo_test` does on a timeout: the group, then the leader itself.
+        kill_group(leader.id());
+        let _ = leader.kill();
+        let _ = leader.wait();
+        let started = Instant::now();
+        while alive() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!alive(), "the group's sleep outlived the kill");
     }
 
     #[test]
