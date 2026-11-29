@@ -1152,6 +1152,186 @@ fn taa_history_memory_matches_its_budget_and_the_lock_can_be_left_out() {
     assert_eq!(scaled.get(TAA_LOCK), expected(true).get(TAA_LOCK));
 }
 
+/// Post's GPU memory at one output size, read from the pool, the compiled graph and the RHI
+/// (POST-22).
+#[derive(Debug)]
+struct PostMemory {
+    /// Each `post.*` history pair, both halves (the pool).
+    history: std::collections::BTreeMap<String, u64>,
+    /// The physical textures the graph aliases post's transients into, at their aliased peak:
+    /// every slot that holds a `post.*` texture, counted whole even when a renderer texture
+    /// shares it.
+    transients: u64,
+    /// Slots post shares with a renderer texture (counted whole in `transients`).
+    shared_slots: usize,
+    /// Post's transient buffers (the histogram).
+    transient_buffers: u64,
+    /// Textures and buffers post made itself (the grading and look LUTs, the exposure state,
+    /// uniforms, the dummy and the lens dirt), by their `post.` labels in the RHI.
+    owned: u64,
+}
+
+impl PostMemory {
+    fn total(&self) -> u64 {
+        self.history.values().sum::<u64>() + self.transients + self.transient_buffers + self.owned
+    }
+
+    fn report(&self, case: &str) {
+        let mb = |b: u64| b as f64 / 1e6;
+        let pairs: Vec<String> = self
+            .history
+            .iter()
+            .map(|(n, b)| format!("{n} {:.1}", mb(*b)))
+            .collect();
+        eprintln!(
+            "post memory {case}: total {:.1} MB = pairs [{}] + transients {:.1} ({} slots shared) + transient buffers {:.3} + owned {:.3}",
+            mb(self.total()),
+            pairs.join(", "),
+            mb(self.transients),
+            self.shared_slots,
+            mb(self.transient_buffers),
+            mb(self.owned),
+        );
+    }
+}
+
+/// The bytes of a graph JSON desc (`"3840x2160 Rgba16Float mips 1"`), as the RHI sizes it.
+fn graph_desc_bytes(desc: &str) -> u64 {
+    let parts: Vec<&str> = desc.split(' ').collect();
+    let (w, h) = parts[0].split_once('x').expect("size");
+    let formats = [
+        Format::R8Unorm,
+        Format::Rg8Unorm,
+        Format::Rgba8Unorm,
+        Format::Rgba8UnormSrgb,
+        Format::Bgra8Unorm,
+        Format::Bgra8UnormSrgb,
+        Format::R16Uint,
+        Format::R16Float,
+        Format::Rg16Float,
+        Format::Rgba16Float,
+        Format::R32Uint,
+        Format::Rg32Uint,
+        Format::Rgba32Uint,
+        Format::R32Float,
+        Format::Rg32Float,
+        Format::Rgba32Float,
+        Format::Rgb10a2Unorm,
+        Format::Rg11b10Ufloat,
+        Format::Depth16Unorm,
+        Format::Depth32Float,
+        Format::Depth24PlusStencil8,
+    ];
+    let format = formats
+        .into_iter()
+        .find(|f| format!("{f:?}") == parts[1])
+        .unwrap_or_else(|| panic!("format {desc}"));
+    let mips: u16 = parts[3].parse().expect("mips");
+    GraphTextureDesc::new(w.parse().unwrap(), h.parse().unwrap(), format)
+        .with_mips(mips)
+        .bytes()
+}
+
+/// Renders a wall in front of the sky at `output` with `stack` (no captures, so nothing but
+/// post's own resources carries a `post.` label) and measures post's GPU memory.
+fn post_memory(stack: PostStack, output: [u32; 2]) -> Option<PostMemory> {
+    let device = Device::headless_for_test()?;
+    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    let feature = PostFeature::new();
+    feature.handle().set_stack(stack);
+    r.add_feature(Box::new(feature)).expect("post");
+    let mesh = r
+        .scene_mut()
+        .meshes_mut()
+        .upload(&device, &MeshData::cube(0.5))
+        .expect("mesh");
+    let cube = r.scene_mut().meshes_mut().single(mesh).expect("geometry");
+    let mut desc = InstanceDesc::new(cube, at(2.0, 0.0, -10.0));
+    desc.scale = Vec3::new(8.0, 8.0, 1.0);
+    r.scene_mut().spawn(desc).expect("instance");
+    let v = View::perspective(ViewId(0), at(0.0, 0.0, 0.0), 1.0, output[0], output[1])
+        .looking_at(at(0.0, 0.0, -1.0));
+    for frame in 0..3 {
+        r.render(&FrameInput {
+            views: std::slice::from_ref(&v),
+            time: frame as f32 / 60.0,
+        })
+        .expect("frame");
+    }
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+    let history = r
+        .pool()
+        .history_bytes()
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("post."))
+        .collect();
+    let graph: serde_json::Value = serde_json::from_str(r.graph_json()?).expect("graph json");
+    let mut slots: std::collections::BTreeMap<u64, (u64, bool, bool)> = Default::default();
+    let mut transient_buffers = 0;
+    for resource in graph["resources"].as_array().expect("resources") {
+        let name = resource["name"].as_str().unwrap_or_default();
+        let desc = resource["desc"].as_str().unwrap_or_default();
+        // Graph names carry their view (`view0/post.color`).
+        let is_post = name.rsplit('/').next().unwrap_or(name).starts_with("post.");
+        if let Some(slot) = resource["slot"].as_u64() {
+            let entry = slots.entry(slot).or_default();
+            entry.0 = entry.0.max(graph_desc_bytes(desc));
+            if is_post {
+                entry.1 = true;
+            } else {
+                entry.2 = true;
+            }
+        } else if is_post && let Some(bytes) = desc.strip_prefix("buffer ") {
+            transient_buffers += bytes
+                .trim_end_matches(" bytes")
+                .parse::<u64>()
+                .expect("buffer size");
+        }
+    }
+    let post_slots = slots.values().filter(|s| s.1);
+    Some(PostMemory {
+        history,
+        transients: post_slots.clone().map(|s| s.0).sum(),
+        shared_slots: post_slots.filter(|s| s.2).count(),
+        transient_buffers,
+        owned: r.device().labelled_bytes("post."),
+    })
+}
+
+/// POST-22: post's GPU memory at a 4K output, in the three cases the ruling names: native with
+/// the thin-feature lock, native with the lock off (the Low preset's `r.post.taa_lock_native`),
+/// and a render scale of 0.67 (the games' default), where the lock is always kept. The history
+/// pairs must be what `taa_history_bytes` says. The totals are printed for the spec's budget
+/// rows; the hard limit is not asserted here (POST-22 carries the gap, see the build spec).
+#[test]
+fn post_gpu_memory_at_4k() {
+    const OUTPUT: [u32; 2] = [3840, 2160];
+    let pairs = |lock: bool| -> std::collections::BTreeMap<String, u64> {
+        taa_history_bytes(OUTPUT, lock)
+            .into_iter()
+            .filter_map(|(name, bytes)| Some((name.to_string(), bytes?)))
+            .collect()
+    };
+    let stack = PostStack::default();
+    assert!(stack.taa.enabled && stack.bloom.enabled);
+    let Some(native) = post_memory(stack.clone(), OUTPUT) else {
+        return;
+    };
+    native.report("4K native, lock on");
+    assert_eq!(native.history, pairs(true));
+    let mut off = stack.clone();
+    assert!(off.apply_setting(TAA_LOCK_NATIVE, &SettingValue::Bool(false)));
+    let without = post_memory(off, OUTPUT).expect("rig");
+    without.report("4K native, lock off");
+    assert_eq!(without.history, pairs(false));
+    let mut scaled = stack;
+    assert!(scaled.apply_setting("r.post.scale", &SettingValue::Float(0.67)));
+    let scaled = post_memory(scaled, OUTPUT).expect("rig");
+    scaled.report("4K at scale 0.67, lock on");
+    assert_eq!(scaled.history, pairs(true));
+    assert!(without.total() < native.total());
+}
+
 /// POST-17 (PR 710 review S8): turning `r.post.taa_lock_native` off on a running view frees its
 /// lock pair within the pool's grace (8 frames), with no cut or resize; turning TAA off frees
 /// every TAA pair; turning the lock back on makes it again.
