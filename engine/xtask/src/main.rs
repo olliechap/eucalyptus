@@ -8,6 +8,7 @@ mod cross_build;
 mod debug_test;
 mod determinism;
 mod filing;
+mod fuzz;
 mod gpu;
 mod hot;
 mod layers;
@@ -40,6 +41,7 @@ fn main() {
         Some("debug-test") => debug_test(),
         Some("determinism") => check_determinism(),
         Some("determinism-net") => check_determinism_net(),
+        Some("fuzz") => run_fuzz(args.collect()),
         Some("miri") => miri(args.collect()),
         Some("check-plan") => check_plan(),
         Some("loc-keys") => loc_keys(args.collect()),
@@ -74,6 +76,7 @@ fn main() {
             );
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- determinism-net");
+            eprintln!("       {}", fuzz::USAGE);
             eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
             eprintln!("       cargo run -p xtask -- check-plan");
             eprintln!(
@@ -1125,6 +1128,18 @@ fn verify(command: &[&str], args: Vec<String>) {
 /// by `euc_verify_bots`' `net-soak` in the profile xtask itself was built in, so the nightly
 /// gate's `cargo run --release -p xtask -- soak net` runs the soak optimised in the release
 /// target the perf gate already builds.
+/// The nightly fuzz run over every crate's `tests/fuzz.rs` (VER-07).
+fn run_fuzz(args: Vec<String>) {
+    let result = fuzz::FuzzArgs::parse(args).and_then(|args| fuzz::fuzz(&workspace_root(), &args));
+    match result {
+        Ok(code) => std::process::exit(code),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn soak(args: Vec<String>) {
     let Some((kind, rest)) = args.split_first() else {
         eprintln!("usage: cargo run -p xtask -- soak net [--transport loopback|udp] [net-soak's arguments]");
