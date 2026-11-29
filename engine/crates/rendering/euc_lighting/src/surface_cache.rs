@@ -20,6 +20,11 @@ use crate::feature::SunState;
 use crate::lights::GpuLight;
 use crate::mesh_cards::{CardAxis, MeshCards};
 use crate::mesh_sdf::MeshSdf;
+use crate::radiance_cache::CpuRadianceCache;
+use crate::sdf_clipmap::{
+    ClipLevel, ClipSource, ClipView, ClipmapSettings, SdfClipmap, Traced, WorldBounds,
+    CLIPMAP_LEVELS,
+};
 use crate::settings::LightingSettings;
 use crate::LightingError;
 
@@ -32,14 +37,12 @@ pub const SURFACE_CACHE_BYTES_PER_TEXEL: u64 = 60;
 /// The longest shadow or bounce ray, metres: the spec's 200 m, past which the radiance cache
 /// answers (LGT-39).
 pub const SURFACE_CACHE_TRACE_M: f32 = 200.0;
-/// Most instances the cache holds; the trace walks them all (no acceleration until LGT-39).
+/// Most instances the cache holds.
 pub const MAX_GI_INSTANCES: usize = 4096;
 /// Size of the fixed set of cosine-weighted bounce directions.
 pub const BOUNCE_DIRECTIONS: usize = 64;
 /// The smallest card side, texels: residency never halves a card below it.
 pub const MIN_CARD_TEXELS: u32 = 4;
-/// Most sphere-tracing steps a ray takes through one field.
-pub const TRACE_STEPS: u32 = 64;
 /// Most levels a card's resolution is halved by distance and bias together.
 pub const MAX_CARD_LEVEL: u32 = 8;
 /// Share of the new estimate a later update of a texel's indirect light takes.
@@ -518,6 +521,8 @@ pub struct SurfaceCacheSettings {
     /// Distance at which cards drop to half resolution, doubling a level each time
     /// (`r.gi.surface_cache_lod_distance_m`).
     pub lod_distance_m: f32,
+    /// The global distance-field clipmap every ray traces (`r.gi.sdf_clipmap_*`, LGT-39).
+    pub clipmap: ClipmapSettings,
 }
 
 impl SurfaceCacheSettings {
@@ -528,6 +533,10 @@ impl SurfaceCacheSettings {
             lod_bias: s.surface_cache_lod_bias,
             bounce_rays: s.surface_cache_bounce_rays,
             lod_distance_m: s.surface_cache_lod_distance_m,
+            clipmap: ClipmapSettings {
+                resolution: s.sdf_clipmap_resolution,
+                voxel_m: s.sdf_clipmap_voxel_m,
+            },
         }
     }
 }
@@ -597,6 +606,13 @@ pub struct FramePlan {
     pub updates: Vec<usize>,
     pub tiles: Vec<[u32; 4]>,
     pub texels: u64,
+    /// World boxes whose surfaces or card radiance changed this frame: instances placed, moved
+    /// or removed, and instances whose cards were (re)uploaded. The radiance cache refreshes the
+    /// probes near them first.
+    pub changed: Vec<WorldBounds>,
+    /// Clipmap storage cells composed this frame, for the GPU to upload
+    /// ([`SdfClipmap::take_dirty`]).
+    pub clip_dirty: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -647,11 +663,17 @@ pub struct SurfaceCache {
     cards: Vec<ResidentCard>,
     frame: u64,
     stats: SurfaceCacheStats,
+    /// The global distance-field clipmap the traces read (LGT-39).
+    clipmap: SdfClipmap,
+    /// Instance bounds changed since the last plan.
+    changed: Vec<WorldBounds>,
 }
 
 impl SurfaceCache {
     pub fn new(settings: SurfaceCacheSettings) -> Self {
         Self {
+            clipmap: SdfClipmap::new(settings.clipmap),
+            changed: Vec::new(),
             settings,
             meshes: BTreeMap::new(),
             next_mesh: 0,
@@ -681,7 +703,34 @@ impl SurfaceCache {
                 p.level = None;
             }
         }
+        if settings.clipmap.clamped() != self.settings.clipmap.clamped() {
+            self.clipmap = SdfClipmap::new(settings.clipmap);
+        }
         self.settings = settings;
+    }
+
+    /// The global distance-field clipmap.
+    pub fn clipmap(&self) -> &SdfClipmap {
+        &self.clipmap
+    }
+
+    /// The clipmap's source for a placed instance.
+    fn source<'a>(&'a self, instance: &GiInstance) -> ClipSource<'a> {
+        ClipSource {
+            position: instance.position,
+            columns: rotation_columns(instance.rotation),
+            scale: instance.scale,
+            sdf: &self.meshes[&instance.mesh.0].sdf,
+        }
+    }
+
+    /// Notes that an instance's region changed, for the clipmap and the radiance cache.
+    fn note_change(&mut self, instance: &GiInstance) {
+        if self.meshes.contains_key(&instance.mesh.0) {
+            let b = self.source(instance).bounds();
+            self.clipmap.invalidate(b);
+            self.changed.push(b);
+        }
     }
 
     pub fn atlas_size(&self) -> [u32; 2] {
@@ -731,7 +780,7 @@ impl SurfaceCache {
 
     /// Removes a mesh and every instance of it.
     pub fn remove_mesh(&mut self, id: GiMeshId) {
-        if self.meshes.remove(&id.0).is_none() {
+        if !self.meshes.contains_key(&id.0) {
             return;
         }
         let keys: Vec<u64> = self
@@ -743,6 +792,7 @@ impl SurfaceCache {
         for key in keys {
             self.remove_instance(key);
         }
+        self.meshes.remove(&id.0);
         self.mesh_generation += 1;
     }
 
@@ -765,6 +815,13 @@ impl SurfaceCache {
                 "more than {MAX_GI_INSTANCES} GI instances"
             )));
         }
+        if let Some(old) = self.instances.get(&key).map(|p| p.instance) {
+            if old == instance {
+                return Ok(());
+            }
+            self.note_change(&old);
+        }
+        self.note_change(&instance);
         match self.instances.get_mut(&key) {
             Some(p) if p.instance.mesh == instance.mesh => p.instance = instance,
             _ => {
@@ -784,6 +841,9 @@ impl SurfaceCache {
     }
 
     pub fn remove_instance(&mut self, key: u64) {
+        if let Some(old) = self.instances.get(&key).map(|p| p.instance) {
+            self.note_change(&old);
+        }
         self.free_instance(key);
         self.instances.remove(&key);
     }
@@ -950,6 +1010,28 @@ impl SurfaceCache {
             let [w, h] = self.atlas.size();
             u64::from(w) * u64::from(h)
         };
+        // The clipmap, around the camera, after this frame's changes.
+        let mut changed = std::mem::take(&mut self.changed);
+        let mut fresh: Vec<u64> = uploaded.iter().map(|(k, _)| *k).collect();
+        fresh.dedup();
+        for key in fresh {
+            let instance = self.instances[&key].instance;
+            changed.push(self.source(&instance).bounds());
+        }
+        {
+            let sources: Vec<ClipSource<'_>> = self
+                .instances
+                .values()
+                .map(|p| ClipSource {
+                    position: p.instance.position,
+                    columns: rotation_columns(p.instance.rotation),
+                    scale: p.instance.scale,
+                    sdf: &self.meshes[&p.instance.mesh.0].sdf,
+                })
+                .collect();
+            self.clipmap.update(camera, &sources);
+        }
+        let clip_dirty = self.clipmap.take_dirty();
         self.stats = SurfaceCacheStats {
             meshes: self.meshes.len() as u32,
             instances: self.instances.len() as u32,
@@ -968,6 +1050,8 @@ impl SurfaceCache {
             updates,
             tiles,
             texels,
+            changed,
+            clip_dirty,
         }
     }
 
@@ -1085,7 +1169,21 @@ impl SurfaceCache {
             });
             first += count;
         }
-        PackedScene { instances, fields }
+        PackedScene {
+            instances,
+            fields,
+            levels: self.clipmap.levels(origin),
+        }
+    }
+
+    /// The clipmap as this frame's traces read it.
+    pub(crate) fn clip_view(&self, scene: &PackedScene) -> ClipView<'_> {
+        ClipView {
+            voxels: self.clipmap.voxels(),
+            lists: self.clipmap.lists(),
+            levels: scene.levels,
+            resolution: self.clipmap.settings().resolution,
+        }
     }
 
     /// The field of a packed field index.
@@ -1149,6 +1247,8 @@ pub(crate) struct PackedScene {
     pub instances: Vec<PackedInstance>,
     /// Mesh ids in field order.
     pub fields: Vec<u32>,
+    /// The clipmap's levels relative to the origin.
+    pub levels: [ClipLevel; CLIPMAP_LEVELS],
 }
 
 /// The rotation's matrix columns.
@@ -1250,68 +1350,38 @@ pub(crate) struct TraceHit {
     pub instance: usize,
 }
 
-/// Sphere-traces `o + t·d` for `t` in `(0, tmax)` through every instance's field; the nearest
-/// hit.
+/// Traces `o + t·d` for `t` in `[0, tmax]` through the global distance-field clipmap, reading
+/// the exact fields of the instances it lists near surfaces (LGT-39).
 pub(crate) fn trace(
     cache: &SurfaceCache,
     scene: &PackedScene,
     o: [f32; 3],
     d: [f32; 3],
     tmax: f32,
-) -> Option<TraceHit> {
-    let mut best = tmax;
-    let mut hit = None;
-    for (i, inst) in scene.instances.iter().enumerate() {
-        let f = cache.field(scene, inst.field);
-        let om = inst.mesh_point(o);
-        let dm = inst.mesh_dir(d);
-        let lo = f.lattice_min;
-        let hi = f.lattice_max();
-        let mut t0 = 0.0f32;
-        let mut t1 = best * inst.inv_scale;
-        for k in 0..3 {
-            let inv = 1.0 / safe_dir(dm[k]);
-            let a = (lo[k] - om[k]) * inv;
-            let b = (hi[k] - om[k]) * inv;
-            t0 = t0.max(a.min(b));
-            t1 = t1.min(a.max(b));
-        }
-        if t0 > t1 {
-            continue;
-        }
-        let eps = 0.25 * f.voxel;
-        let mut t = t0;
-        for _ in 0..TRACE_STEPS {
-            let p = add(om, scale(dm, t));
-            let dist = f.sample(p);
-            if dist < eps {
-                best = t * inst.scale;
-                hit = Some(TraceHit {
-                    t: best,
-                    instance: i,
-                });
-                break;
-            }
-            t += dist.max(eps);
-            if t > t1 {
-                break;
-            }
-        }
-    }
-    hit
+) -> Traced {
+    cache
+        .clip_view(scene)
+        .trace(o, d, tmax, |i, p| instance_distance(cache, scene, i, p))
 }
 
-/// A direction component kept off zero, so a slab test never divides 0 by 0.
-pub(crate) fn safe_dir(v: f32) -> f32 {
-    if v.abs() < 1e-8 {
-        if v < 0.0 {
-            -1e-8
-        } else {
-            1e-8
-        }
-    } else {
-        v
-    }
+/// Whether camera-relative `p` is inside any instance the clipmap lists there.
+pub(crate) fn inside(cache: &SurfaceCache, scene: &PackedScene, p: [f32; 3]) -> bool {
+    cache
+        .clip_view(scene)
+        .inside(p, |i, q| instance_distance(cache, scene, i, q))
+}
+
+/// Packed instance `i`'s field distance at camera-relative `p`, metres, and its hit threshold (a
+/// quarter of its voxel).
+fn instance_distance(
+    cache: &SurfaceCache,
+    scene: &PackedScene,
+    i: usize,
+    p: [f32; 3],
+) -> (f32, f32) {
+    let inst = &scene.instances[i];
+    let f = cache.field(scene, inst.field);
+    (f.sample(inst.mesh_point(p)) * inst.scale, 0.25 * inst.voxel)
 }
 
 /// The field's normal at mesh-space `p`: central differences half a voxel apart.
@@ -1381,6 +1451,18 @@ impl CpuSurfaceCache {
 
     /// Uploads the plan's new cards and relights its tiles.
     pub fn apply(&mut self, cache: &SurfaceCache, plan: &FramePlan, lighting: &CacheLighting) {
+        self.apply_with(cache, plan, lighting, None);
+    }
+
+    /// [`Self::apply`], with bounce rays that leave the clipmap reading `radiance` (the radiance
+    /// cache after [`CpuRadianceCache::begin_frame`] for this frame) instead of the sky.
+    pub fn apply_with(
+        &mut self,
+        cache: &SurfaceCache,
+        plan: &FramePlan,
+        lighting: &CacheLighting,
+        radiance: Option<&CpuRadianceCache>,
+    ) {
         let w = self.size[0] as usize;
         for &i in &plan.uploads {
             let card = cache.cards()[i];
@@ -1429,8 +1511,8 @@ impl CpuSurfaceCache {
                 for lx in 0..SURFACE_CACHE_TILE {
                     let (x, y) = (tile[0] + lx, tile[1] + ly);
                     let inst = index[&cache.cards()[tile[2] as usize].instance];
-                    if let Some(out) =
-                        self.light_texel(cache, &scene, &frame, &previous, tile, inst, x, y)
+                    if let Some(out) = self
+                        .light_texel(cache, &scene, &frame, &previous, radiance, tile, inst, x, y)
                     {
                         lit.push(out);
                     }
@@ -1485,6 +1567,7 @@ impl CpuSurfaceCache {
         scene: &PackedScene,
         frame: &FrameInputs,
         previous: &[[f32; 4]],
+        radiance: Option<&CpuRadianceCache>,
         tile: &[u32; 4],
         inst_index: usize,
         x: u32,
@@ -1514,7 +1597,12 @@ impl CpuSurfaceCache {
         // The sun.
         if frame.sun_on {
             let ndl = dot(n, frame.to_sun);
-            if ndl > 0.0 && trace(cache, scene, o, frame.to_sun, SURFACE_CACHE_TRACE_M).is_none() {
+            if ndl > 0.0
+                && !matches!(
+                    trace(cache, scene, o, frame.to_sun, SURFACE_CACHE_TRACE_M),
+                    Traced::Hit { .. }
+                )
+            {
                 direct = add(direct, scale(frame.sun, ndl));
             }
         }
@@ -1550,7 +1638,10 @@ impl CpuSurfaceCache {
             if attenuation <= 0.0 {
                 continue;
             }
-            if trace(cache, scene, o, l, (dist - bias).max(0.0)).is_some() {
+            if matches!(
+                trace(cache, scene, o, l, (dist - bias).max(0.0)),
+                Traced::Hit { .. }
+            ) {
                 continue;
             }
             direct = add(
@@ -1573,15 +1664,20 @@ impl CpuSurfaceCache {
         for r in 0..rays {
             let s = frame.dirs[r as usize];
             let d = normalize(add(add(scale(t, s[0]), scale(b, s[1])), scale(n, s[2])));
+            let sky = if d[1] >= 0.0 {
+                frame.sky_up
+            } else {
+                frame.sky_down
+            };
             let l = match trace(cache, scene, o, d, SURFACE_CACHE_TRACE_M) {
-                None => {
-                    if d[1] >= 0.0 {
-                        frame.sky_up
-                    } else {
-                        frame.sky_down
-                    }
+                Traced::Miss => sky,
+                // Beyond the clipmap: the radiance cache where it has probes, else the sky.
+                Traced::Escaped { t } => radiance
+                    .and_then(|rc| rc.sample(add(o, scale(d, t)), d))
+                    .unwrap_or(sky),
+                Traced::Hit { t, instance } => {
+                    self.hit_radiance(cache, scene, previous, o, d, TraceHit { t, instance })
                 }
-                Some(hit) => self.hit_radiance(cache, scene, previous, o, d, hit),
             };
             sum = add(sum, l);
         }
@@ -1602,7 +1698,7 @@ impl CpuSurfaceCache {
 
     /// The radiance at a hit: the hit instance's lit card facing its normal best whose capture
     /// there is within two voxels of the hit, last frame's value; none without one.
-    fn hit_radiance(
+    pub(crate) fn hit_radiance(
         &self,
         cache: &SurfaceCache,
         scene: &PackedScene,

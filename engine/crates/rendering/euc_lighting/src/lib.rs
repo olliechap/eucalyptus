@@ -32,10 +32,13 @@ pub mod mesh_sdf;
 mod probe_keys;
 pub mod probe_pages;
 pub mod probes;
+pub mod radiance_cache;
+mod radiance_cache_gpu;
 #[cfg(feature = "reference")]
 pub mod reference;
 mod reflections;
 mod runtime_captures;
+pub mod sdf_clipmap;
 pub mod settings;
 pub mod shaders;
 pub mod shadow;
@@ -75,9 +78,15 @@ pub use mesh_cards::{CardAxis, MeshCard, MeshCards};
 pub use mesh_sdf::MeshSdf;
 pub use probe_pages::{PageTable, PagedCell, PagedProbes, ProbeCellDesc, ProbePageStats};
 pub use probes::{bake_probes, ProbeBakeDesc, ProbeVolume, ShL2};
+pub use radiance_cache::{
+    CpuRadianceCache, ProbeLevel, RadianceCache, RadianceCacheSettings, RadianceCacheStats,
+    RadiancePlan,
+};
+pub use radiance_cache_gpu::{RadianceCacheGpu, RADIANCE_CACHE_PROBES, RADIANCE_CACHE_UPDATE_PASS};
 #[doc(hidden)]
 pub use runtime_captures::gpu_bc6h_encode;
 pub use runtime_captures::{PREFILTER_SAMPLES, RUNTIME_CAPTURE_VIEW};
+pub use sdf_clipmap::{ClipmapSettings, ClipmapStats, SdfClipmap};
 pub use settings::{
     AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod,
 };
@@ -91,8 +100,9 @@ pub use surface_cache::{
     SurfaceCacheStats,
 };
 pub use surface_cache_gpu::{
-    SurfaceCacheGpu, SURFACE_CACHE_COMBINE_PASS, SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_RADIANCE,
-    SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF, SURFACE_CACHE_TRACE_WGSL,
+    SurfaceCacheGpu, GI_SDF_CLIPMAP, GI_SDF_CLIPMAP_LISTS, SURFACE_CACHE_COMBINE_PASS,
+    SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_RADIANCE, SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF,
+    SURFACE_CACHE_TRACE_WGSL,
 };
 pub use time_keys::{KeyBlend, TimeKeyStats};
 pub use volume::{ShL1, VolumeData, VolumeGrid, VOLUME_PASS};

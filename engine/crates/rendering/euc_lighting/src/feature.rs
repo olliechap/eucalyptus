@@ -85,10 +85,15 @@ use crate::probe_pages::{
     ProbePages,
 };
 use crate::probes::{cube_face_rotation, ProbeVolume, ShL2};
+use crate::radiance_cache::{RadianceCache, RadianceCacheSettings, RadianceCacheStats};
+use crate::radiance_cache_gpu::{
+    RadianceCacheGpu, RADIANCE_CACHE_PROBES, RADIANCE_CACHE_UPDATE_PASS,
+};
 use crate::reflections::{add_ssr_pass, SsrPass};
 use crate::runtime_captures::{
     mip_views, read_bc6h_slot, CaptureUpdate, SlotTarget, SlotWrite, RUNTIME_CAPTURE_VIEW,
 };
+use crate::sdf_clipmap::ClipmapStats;
 use crate::settings::{
     AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod, KEYS,
 };
@@ -107,8 +112,8 @@ use crate::surface_cache::{
     SurfaceCacheSettings, SurfaceCacheStats,
 };
 use crate::surface_cache_gpu::{
-    SurfaceCacheGpu, SURFACE_CACHE_COMBINE_PASS, SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_RADIANCE,
-    SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF,
+    SurfaceCacheGpu, GI_SDF_CLIPMAP, GI_SDF_CLIPMAP_LISTS, SURFACE_CACHE_COMBINE_PASS,
+    SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_RADIANCE, SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF,
 };
 use crate::time_keys::TimeKeyStats;
 use crate::timing::GpuTimer;
@@ -367,6 +372,10 @@ struct Shared {
     surface_cache: SurfaceCache,
     /// Its GPU atlas, made the first frame it runs.
     surface_cache_gpu: Option<SurfaceCacheGpu>,
+    /// SDF GI's radiance cache (LGT-39): the probe windows and the schedule.
+    radiance_cache: RadianceCache,
+    /// Its GPU probes, made the first frame it runs.
+    radiance_cache_gpu: Option<RadianceCacheGpu>,
 }
 
 impl Shared {
@@ -451,6 +460,8 @@ impl Default for Shared {
             lightmaps: LightmapStore::default(),
             surface_cache: SurfaceCache::new(SurfaceCacheSettings::default()),
             surface_cache_gpu: None,
+            radiance_cache: RadianceCache::new(RadianceCacheSettings::default()),
+            radiance_cache_gpu: None,
         }
     }
 }
@@ -1132,6 +1143,25 @@ impl LightingHandle {
     /// What the surface cache held and did as of the last frame it ran.
     pub fn surface_cache_stats(&self) -> SurfaceCacheStats {
         self.lock().surface_cache.stats()
+    }
+
+    /// What the radiance cache held and did as of the last frame it ran (LGT-39).
+    pub fn radiance_cache_stats(&self) -> RadianceCacheStats {
+        self.lock().radiance_cache.stats()
+    }
+
+    /// What the global distance-field clipmap held and did as of the last frame it ran.
+    pub fn sdf_clipmap_stats(&self) -> ClipmapStats {
+        self.lock().surface_cache.clipmap().stats()
+    }
+
+    /// The radiance cache's probe buffer words, read back from the GPU; empty before it first
+    /// ran.
+    pub fn read_radiance_cache(&self, device: &Device) -> Result<Vec<u32>, LightingError> {
+        match &self.lock().radiance_cache_gpu {
+            Some(gpu) => gpu.read(device),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// The surface cache's resident cards as of the last frame it ran.
@@ -3160,10 +3190,13 @@ impl LightingFeature {
         let mut s = self.shared.lock();
         if !s.settings.surface_cache || s.surface_cache.is_empty() {
             // Off, the atlas goes back; it is made again when the cache next runs.
-            if !s.settings.surface_cache
-                && let Some(old) = s.surface_cache_gpu.take()
-            {
-                old.destroy(device);
+            if !s.settings.surface_cache {
+                if let Some(old) = s.surface_cache_gpu.take() {
+                    old.destroy(device);
+                }
+                if let Some(old) = s.radiance_cache_gpu.take() {
+                    old.destroy(device);
+                }
             }
             return Ok(());
         }
@@ -3187,7 +3220,25 @@ impl LightingFeature {
                 sky: s.ecs_sky.or(s.sky).unwrap_or_default(),
                 lights: self.surface_cache_lights.clone(),
             };
+            // The radiance cache (LGT-39) follows the same camera and the same changes.
+            let rc_settings = RadianceCacheSettings::from_lighting(&s.settings);
+            s.radiance_cache.set_settings(rc_settings);
+            let rc_plan = s.radiance_cache.plan(&plan);
             let shared = &mut *s;
+            if shared
+                .radiance_cache_gpu
+                .as_ref()
+                .is_some_and(|g| !g.fits(&shared.radiance_cache))
+                && let Some(old) = shared.radiance_cache_gpu.take()
+            {
+                old.destroy(device);
+            }
+            if shared.radiance_cache_gpu.is_none() {
+                shared.radiance_cache_gpu = Some(
+                    RadianceCacheGpu::new(device, shaders, &shared.radiance_cache)
+                        .map_err(lighting_err)?,
+                );
+            }
             if shared.surface_cache_gpu.is_none() {
                 shared.surface_cache_gpu = Some(
                     SurfaceCacheGpu::new(device, shaders, &shared.surface_cache)
@@ -3195,8 +3246,19 @@ impl LightingFeature {
                 );
             }
             let gpu = shared.surface_cache_gpu.as_mut().expect("made above");
+            let rc_gpu = shared.radiance_cache_gpu.as_mut().expect("made above");
+            rc_gpu.begin_frame(device, &rc_plan).map_err(lighting_err)?;
             let dispatch = gpu
-                .prepare(device, &shared.surface_cache, &plan, &lighting)
+                .prepare(
+                    device,
+                    &shared.surface_cache,
+                    &plan,
+                    &lighting,
+                    Some(rc_gpu.binding(&rc_plan)),
+                )
+                .map_err(lighting_err)?;
+            let rc_dispatch = rc_gpu
+                .prepare(device, gpu, &rc_plan)
                 .map_err(lighting_err)?;
             if let Some(dispatch) = dispatch {
                 for (name, combine) in [
@@ -3223,8 +3285,33 @@ impl LightingFeature {
                     );
                 }
             }
+            if let Some(rc) = rc_dispatch {
+                let timer = self.timer.clone();
+                graph.add_pass(
+                    RADIANCE_CACHE_UPDATE_PASS,
+                    InsertionPoint::PreDepth,
+                    PassKind::Compute { async_ok: false },
+                    move |pass| {
+                        pass.side_effect();
+                        Box::new(move |ctx| {
+                            rc.record(ctx.encoder, timer.pass(RADIANCE_CACHE_UPDATE_PASS));
+                        })
+                    },
+                );
+            }
+        }
+        if let Some(gpu) = &s.radiance_cache_gpu {
+            graph.import_buffer(
+                RADIANCE_CACHE_PROBES,
+                gpu.probes_buffer(),
+                AccessScope::SHADER_READ,
+            );
         }
         if let Some(gpu) = &s.surface_cache_gpu {
+            if let Some((voxels, lists)) = gpu.clipmap_buffers() {
+                graph.import_buffer(GI_SDF_CLIPMAP, voxels, AccessScope::SHADER_READ);
+                graph.import_buffer(GI_SDF_CLIPMAP_LISTS, lists, AccessScope::SHADER_READ);
+            }
             graph.import_texture(
                 SURFACE_CACHE_RADIANCE,
                 gpu.radiance_texture(),

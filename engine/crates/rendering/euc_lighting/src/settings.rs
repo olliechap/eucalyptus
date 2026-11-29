@@ -52,6 +52,11 @@ pub const SURFACE_CACHE_UPDATE_TEXELS: &str = "r.gi.surface_cache_update_texels"
 pub const SURFACE_CACHE_LOD_BIAS: &str = "r.gi.surface_cache_lod_bias";
 pub const SURFACE_CACHE_BOUNCE_RAYS: &str = "r.gi.surface_cache_bounce_rays";
 pub const SURFACE_CACHE_LOD_DISTANCE: &str = "r.gi.surface_cache_lod_distance_m";
+pub const SDF_CLIPMAP_RESOLUTION: &str = "r.gi.sdf_clipmap_resolution";
+pub const SDF_CLIPMAP_VOXEL: &str = "r.gi.sdf_clipmap_voxel_m";
+pub const RADIANCE_CACHE_PROBES: &str = "r.gi.radiance_cache_probes";
+pub const RADIANCE_CACHE_SPACING: &str = "r.gi.radiance_cache_spacing_m";
+pub const RADIANCE_CACHE_UPDATE_PROBES: &str = "r.gi.radiance_cache_update_probes";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -104,6 +109,11 @@ pub const KEYS: &[&str] = &[
     SURFACE_CACHE_LOD_BIAS,
     SURFACE_CACHE_BOUNCE_RAYS,
     SURFACE_CACHE_LOD_DISTANCE,
+    SDF_CLIPMAP_RESOLUTION,
+    SDF_CLIPMAP_VOXEL,
+    RADIANCE_CACHE_PROBES,
+    RADIANCE_CACHE_SPACING,
+    RADIANCE_CACHE_UPDATE_PROBES,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -310,6 +320,17 @@ pub struct LightingSettings {
     /// Distance at which cards drop to half resolution, a level a doubling past it
     /// (`r.gi.surface_cache_lod_distance_m`).
     pub surface_cache_lod_distance_m: f32,
+    /// Voxels a side of each level of the global distance-field clipmap
+    /// (`r.gi.sdf_clipmap_resolution`, LGT-39).
+    pub sdf_clipmap_resolution: u32,
+    /// The clipmap's finest voxel, metres (`r.gi.sdf_clipmap_voxel_m`).
+    pub sdf_clipmap_voxel_m: f32,
+    /// Radiance cache probes a side of each level (`r.gi.radiance_cache_probes`, LGT-39).
+    pub radiance_cache_probes: u32,
+    /// The radiance cache's finest probe spacing, metres (`r.gi.radiance_cache_spacing_m`).
+    pub radiance_cache_spacing_m: f32,
+    /// Radiance cache probes traced a frame (`r.gi.radiance_cache_update_probes`).
+    pub radiance_cache_update_probes: u32,
 }
 
 impl Default for LightingSettings {
@@ -389,6 +410,13 @@ impl LightingSettings {
             surface_cache_lod_bias: pick([1, 1, 0, 0]),
             surface_cache_bounce_rays: pick([4, 4, 8, 8]),
             surface_cache_lod_distance_m: 16.0,
+            // Both tiers' clipmaps and probe windows reach 256 m a side at their coarsest.
+            sdf_clipmap_resolution: pick([64, 64, 128, 128]),
+            sdf_clipmap_voxel_m: if pick([0, 0, 1, 1]) == 1 { 0.25 } else { 0.5 },
+            radiance_cache_probes: pick([16, 16, 32, 32]),
+            radiance_cache_spacing_m: if pick([0, 0, 1, 1]) == 1 { 1.0 } else { 2.0 },
+            // About an eighth of the probes a frame.
+            radiance_cache_update_probes: pick([2048, 2048, 16_384, 16_384]),
         }
     }
 
@@ -421,6 +449,21 @@ impl LightingSettings {
                 .filter(|v| v.is_finite())
                 .map(|v| self.surface_cache_lod_distance_m = (v as f32).clamp(1.0, 1000.0))
                 .is_some(),
+            SDF_CLIPMAP_RESOLUTION => set(&mut self.sdf_clipmap_resolution, int(32, 128)),
+            SDF_CLIPMAP_VOXEL => value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| self.sdf_clipmap_voxel_m = (v as f32).clamp(0.0625, 4.0))
+                .is_some(),
+            RADIANCE_CACHE_PROBES => set(&mut self.radiance_cache_probes, int(8, 32)),
+            RADIANCE_CACHE_SPACING => value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| self.radiance_cache_spacing_m = (v as f32).clamp(0.25, 8.0))
+                .is_some(),
+            RADIANCE_CACHE_UPDATE_PROBES => {
+                set(&mut self.radiance_cache_update_probes, int(64, 131_072))
+            }
             SHADOW_METHOD => value
                 .as_str()
                 .and_then(ShadowMethod::parse)
