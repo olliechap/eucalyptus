@@ -2552,7 +2552,9 @@ dependencies = [
 name = "euc_vfx_graph"
 version = "0.1.0"
 dependencies = [
+ "euc_memory",
  "euc_reflect",
+ "euc_verify_harness",
  "serde",
  "thiserror 2.0.21",
 ]
