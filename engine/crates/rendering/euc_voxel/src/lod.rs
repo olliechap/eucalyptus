@@ -10,7 +10,7 @@
 use euc_renderer::{GeometryId, MeshData, MeshHandle, Renderer, MAX_LODS};
 
 use crate::mesh::heightfield_mesh;
-use crate::{HeightField, PixelImage, UvMap, VoxelError, VoxelParams};
+use crate::{render_err, HeightField, PixelImage, UvMap, VoxelError, VoxelParams};
 
 /// One coarse level of a height field.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +45,7 @@ impl VoxelLod {
             )));
         }
         if [image.width, image.height] != uv.texture
-            || !image.contains([uv.origin[0], uv.origin[1], w, h])
+            || !contains(image, [uv.origin[0], uv.origin[1], w, h])
         {
             return Err(VoxelError::Image(format!(
                 "the {}x{} image does not hold the field at {:?}",
@@ -197,7 +197,7 @@ pub(crate) fn upload_levels(
                 for (handle, _) in uploaded {
                     meshes.remove(handle);
                 }
-                return Err(err.into());
+                return Err(render_err(err));
             }
         }
     }
@@ -210,9 +210,15 @@ pub(crate) fn upload_levels(
             for (handle, _) in uploaded {
                 meshes.remove(handle);
             }
-            Err(err.into())
+            Err(render_err(err))
         }
     }
+}
+
+/// Whether `region` (x, y, width, height) lies inside `image`.
+fn contains(image: &PixelImage<'_>, region: [u32; 4]) -> bool {
+    let [x, y, w, h] = region.map(u64::from);
+    w > 0 && h > 0 && x + w <= u64::from(image.width) && y + h <= u64::from(image.height)
 }
 
 #[cfg(test)]

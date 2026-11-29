@@ -4,7 +4,9 @@
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::{InstanceDesc, Renderer, RendererDesc};
 use euc_rhi::Device;
-use euc_voxel::{ChunkGeometries, HeightField, UvMap, VoxelChunks, VoxelEdit, VoxelParams};
+use euc_voxel::{
+    ChunkGeometries, ChunkMeshing, HeightField, UvMap, VoxelChunks, VoxelEdit, VoxelParams,
+};
 
 #[test]
 fn chunk_geometries_swap_and_free() {

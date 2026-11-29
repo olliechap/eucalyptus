@@ -29,9 +29,9 @@
 
 use euc_renderer::MeshData;
 
-use crate::chunk::{ChunkCoord, VoxelChunks, MAX_CHUNK_LODS};
 use crate::chunk_lod::{ChunkLodAtlas, ChunkLods};
 use crate::{Atlas, HeightField, PixelImage, UvMap, VoxelError, VoxelParams};
+use crate::{ChunkCoord, ChunkMeshing, VoxelChunks, MAX_CHUNK_LODS};
 
 /// The magic at the start of a baked field.
 pub const BAKED_MAGIC: [u8; 4] = *b"MVXB";
@@ -52,7 +52,7 @@ pub struct BakedVoxels {
     pub lod_levels: u32,
     pub params: VoxelParams,
     /// Image 0 is the field's texels; images 1 to `lod_levels` each level's averages, of the
-    /// sizes [`VoxelChunks::lod_image_sizes`] gives. The meshes' UVs point into it.
+    /// sizes [`ChunkMeshing::lod_image_sizes`] gives. The meshes' UVs point into it.
     pub atlas: Atlas,
     /// Every chunk, row by row: its meshes (finest first) and their errors, positions relative to
     /// the chunk's corner. `texels` is empty and `fine` is `None`: the texels are in the atlas.
@@ -150,7 +150,7 @@ impl BakedVoxels {
     }
 
     /// Where the field's texels and each level's image are in [`Self::atlas`], for
-    /// [`VoxelChunks::rebuild_lods`] on `chunks` ([`Self::chunks`]).
+    /// [`ChunkMeshing::rebuild_lods`] on `chunks` ([`Self::chunks`]).
     pub fn lod_atlas(&self, chunks: &VoxelChunks) -> Result<ChunkLodAtlas, VoxelError> {
         let [x, y, _, _] = self.field_rect()?;
         let field = UvMap {

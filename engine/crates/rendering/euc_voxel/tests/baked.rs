@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use euc_renderer::MeshData;
 use euc_voxel::{
-    bake_field, Atlas, BakedVoxels, ChunkCoord, ChunkLodAtlas, ChunkLods, EditOp, EditShape,
-    HeightField, PixelImage, VoxelChunks, VoxelEdit, VoxelError, VoxelParams, BAKED_VERSION,
+    bake_field, Atlas, BakedVoxels, ChunkCoord, ChunkLodAtlas, ChunkLods, ChunkMeshing, EditOp,
+    EditShape, HeightField, PixelImage, VoxelChunks, VoxelEdit, VoxelError, VoxelParams,
+    BAKED_VERSION,
 };
 
 /// A seeded stream, so the tests are the same on every run and machine.
