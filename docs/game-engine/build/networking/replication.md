@@ -1395,7 +1395,7 @@ policy's `Drop` acts at once). The module spec's Implementation status has the w
 - `RelevancyMode::Spatial` is the default and withholds an entity that is not global, owned (when
   its class is owner-always), forced or placed in range. The shared test `Session`, the netcode
   plugin tests and `euc_gameplay_net`'s harness set `Everyone`, until GAME-41 gives the pawn its
-  inputs. From GAME-41 (review): `euc_gameplay_net`'s harness now runs in spatial mode,
+  inputs. From GAME-41 (done): `euc_gameplay_net`'s harness now runs in spatial mode,
   fed by `gameplay_net.publish_interest`.
 - `NetOrigin(WorldPos)` places an entity; `set_view` or the `NetViews` resource (which wins under
   the plugin) places a client. A 2D grid of 128 m columns, no hashing, behind a crate-private

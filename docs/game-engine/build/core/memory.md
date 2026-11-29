@@ -28,7 +28,7 @@
 - `src/tags.rs`, `src/profile.rs`: the fixed tags and the dynamic tag registry, budgets over a
   tag's subtree, `BudgetProfile` with four built-in profiles, `MemoryConfig` and
   `MemorySystem::configure`, and the `FrameOwner` the game client holds to call `end_frame`
-  (MEM-13, review). Diagnostics reads the profile files and settings (`memory_config`). A fifth
+  (MEM-13, done). Diagnostics reads the profile files and settings (`memory_config`). A fifth
   profile, `web`, which `auto` picks on wasm32, and `linear_memory_bytes` (MEM-18, review).
 - **Missing:** a server-side caller of `end_frame` (the kernel's tick loop),
   naming leak sites, `no_alloc_scope!`, the staging ledger, pressure history,
@@ -583,7 +583,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MEM-06 | review |
+| P4 | M | MEM-06 | done |
 
 **Goal.** A game boots with a memory budget for every subsystem that fits the machine it runs
 on, without writing a line of configuration, and a game that needs more of one subsystem
@@ -840,17 +840,17 @@ memory_frame`, `cargo check` of the fuzz target on its nightly, `xtask check-set
 `euc_memory` on its pinned nightly and passed.
 
 Still open:
-- Person check: the budget values in the four built-in profiles (spec, Human review required),
+- Person check (delegated, Decision Maker, 2026-11-29): approved as the engine's starting defaults, reviews/done-sweep/batch31-ruling.md P8; the measured tuning carried to VER-20, reviews/done-sweep/batch31-ruling.md P2. The budget values in the four built-in profiles (spec, Human review required),
   in particular `console` using `pc_high`'s numbers and the server's split.
-- Person check: protected-area review of `euc_memory` by the `architect` role or a delegated
+- Person check (delegated, Decision Maker, 2026-11-29): met, the architect sign-off below, reviews/done-sweep/batch31-ruling.md Q2; the Windows run carried to VER-23, reviews/done-sweep/batch31-ruling.md P1. Protected-area review of `euc_memory` by the `architect` role or a delegated
   reviewer: the registry's statics and its lock (never held with the state lock), the
   `sysconf` and `GlobalMemoryStatusEx` calls (`GlobalMemoryStatusEx` has only been type-checked
   on this Linux machine), and the budget walk up a tag's ancestors.
-- Person check: `euc_client` now depends on `euc_memory` directly (L0 under the client; no
+- Person check (delegated, Decision Maker, 2026-11-29): met, reviews/done-sweep/batch31-ruling.md Q3. `euc_client` now depends on `euc_memory` directly (L0 under the client; no
   layer rule changed), and `euc_diagnostics` on `ron`.
-- Person check: `cargo deny check` was not run here (not installed); `ron` was already a
+- Person check (delegated, Decision Maker, 2026-11-29): met, reviews/done-sweep/batch31-ruling.md Q3: `cargo deny` passes in the ci at edf7aee2. `cargo deny check` was not run here (not installed); `ron` was already a
   workspace dependency.
-- The kernel's half: `run_server` claiming the `FrameOwner` and ending a frame each tick, and
+- (Delegated, Decision Maker, 2026-11-29: filed as KERN-37, reviews/done-sweep/batch31-ruling.md F1.) The kernel's half: `run_server` claiming the `FrameOwner` and ending a frame each tick, and
   `JobSystem::submit` charging a job's allocations to `JobDesc::tag`. Neither is in this WP (the
   kernel belongs to other open work); until then a server's refusals clear only by MEM-09's
   rule. A kernel WP should be filed for both.
@@ -858,6 +858,10 @@ Still open:
   `init(Vec<MemoryBudget>)`; which name the spec takes is the open docs question of the
   protected review.
 - Studio: the Memory panel's tag tree can now be drawn from `parent`.
+
+Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/crates/core/euc_memory` `src/budget.rs`, `src/budget_tests.rs`, `src/lib.rs`, `src/profile.rs`, `src/tags.rs` (692f4c3c, #727), approved, reviews/done-sweep/retro-MEM-13.md
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 11; the built-in budget values approved as starting defaults (P8); filing: KERN-37, memory's kernel half (F1); carries: the budget peaks to VER-20 (P2), the Windows run to VER-23 (P1); record `reviews/done-sweep/MEM-13.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### MEM-07 v2 in-house allocators
 

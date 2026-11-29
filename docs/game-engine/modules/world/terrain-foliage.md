@@ -174,7 +174,7 @@ out of the content folder, that is itself a link, or that leads out through `..`
 nothing written. `save` and `write_source_dir` still trust the folder they are given as a root;
 a production save under a game's content (the studio, an MCP tool) uses the content form.
 
-Writes from generators (PROC-21, procedural generation's build spec, review): the
+Writes from generators (PROC-21, procedural generation's build spec, done): the
 `TerrainSourceWriter` the procedural-generation row of Integration points asks for, in
 `euc_terrain_cook` beside `SourceSet`. It takes heights and layer weights as `SourceSamples` on the
 source lattice of one tile resolution and writes whole cells only; a part (a tile's heights, or one

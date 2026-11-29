@@ -171,6 +171,12 @@ impl Component for CharacterMovement {}
 /// saved registers it. On a networked pawn prediction steps it too (GAME-53): `euc_gameplay_net`
 /// carries the meter and its params in the pawn's predicted mirrors and gates the owner's sprint
 /// through [`SprintStamina::gate`] at the same point, on the server and the owner's client.
+///
+/// While a pawn is predicted, its meter follows the server's `NetSprint` mirror: the pawn step
+/// overwrites `meter` from it every tick, on both sides. So a game that refills the meter
+/// directly (a pickup, say) has no effect on a predicted pawn until prediction hands it back;
+/// a server-side way to set the meter is GAME-55's. The params, by contrast, follow this
+/// component live.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SprintStamina {
     pub params: StaminaParams,

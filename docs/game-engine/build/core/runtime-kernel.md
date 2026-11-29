@@ -1420,6 +1420,26 @@ events").
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
 
+### KERN-37 Memory's kernel half: a server's memory frame and jobs charged to their tag
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MEM-13 | todo |
+
+**Goal.** Filed by the MEM-13 done ruling (`reviews/done-sweep/batch31-ruling.md` F1). MEM-13's open kernel half and
+`reviews/done-sweep/conformance-ruling-2.md` C2, which MEM-13's entry says "a kernel WP should
+be filed for". `run_server` claims `MemorySystem::claim_frame` when it starts (and, if another
+owner holds it, runs without one, as a second client does) and calls `FrameOwner::end_frame` once
+a tick; `JobSystem::submit` and the scope spawns run a job's closure under its `JobDesc::tag`
+(`euc_memory::with_tag`), so its allocations are charged there.
+
+**Tests.** A server run of N ticks ends N memory frames and a refusal decays by the hold; a job
+tagged `MemTag::Audio` that allocates shows in `tag_stats(MemTag::Audio)`; the KERN-31 and
+KERN-34 order goldens unchanged.
+
+**Spec.** [memory.md](../../modules/core/memory.md) ("Budgets and pressure"),
+[runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop, jobs).
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists

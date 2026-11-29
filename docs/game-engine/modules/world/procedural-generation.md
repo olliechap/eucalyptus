@@ -146,7 +146,7 @@ stands further than the output's `drift_m` from where it was made, is reported w
 element as a suggestion and not applied. A lock keeps its element even when generation no longer
 makes it.
 
-Bake writers into terrain (PROC-21, review): a bake file's output may name a `TerrainTarget`
+Bake writers into terrain (PROC-21, done): a bake file's output may name a `TerrainTarget`
 (`Heights`, `Layer(id)`, `Foliage { templates }`), and `BakeResult::write_terrain` writes it from the
 bake's own files: a height field's samples into source tile heights and a mask, rounded onto 0 to 255,
 into one layer's weights, through terrain's `TerrainSourceWriter` (the interface request below, built

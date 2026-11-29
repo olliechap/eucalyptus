@@ -255,6 +255,7 @@ fn scene(client: fn(&mut World)) -> Scene {
             anim: false,
             anim_server_only: false,
             anim_predict: None,
+            before_anim_predict: None,
         },
     )
 }

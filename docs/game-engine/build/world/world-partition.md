@@ -2821,7 +2821,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MEM-06, WPART-14, WPART-24 | review |
+| P4 | M | MEM-06, WPART-14, WPART-24 | done |
 
 **Goal.** Follow-up from MEM-06, which built `euc_memory::CellArenas` and left the partition
 unchanged. A cell's staged data lives in an arena of its own under `MemTag::World`, opened when
@@ -2951,9 +2951,13 @@ nothing spawned; memory's settings reach the arenas and the stats agree with the
 and given all of it back). The instance tests now run their expansions out of the arena.
 
 Still open:
-- Person check: `euc_memory` is a protected area: review `ArenaSlice`, `CellArena::store_slice`, `CellArena::slice` and `CellArenas::used_bytes` (`cells.rs`), and the two `unsafe` blocks in `slice`.
-- Person check: MEM-06 (review): carried; this WP is provisional on it.
+- Person check (delegated, Decision Maker, 2026-11-29): met, the architect sign-off below, reviews/done-sweep/batch31-ruling.md Q2. `euc_memory` is a protected area: review `ArenaSlice`, `CellArena::store_slice`, `CellArena::slice` and `CellArenas::used_bytes` (`cells.rs`), and the two `unsafe` blocks in `slice`.
+- Person check (delegated, Decision Maker, 2026-11-29): met, MEM-06 is done, reviews/done-sweep/batch31-ruling.md Q3. MEM-06 (review): carried; this WP is provisional on it.
 - WPART-30: payload kinds staging in the arena, and eviction on Hard pressure.
+
+Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/crates/core/euc_memory` `src/cells.rs` (`ArenaSlice`, `store_slice`, `slice`, `used_bytes`) and `src/lib.rs` (7cb0b00a, #602), approved, reviews/done-sweep/retro-WPART-22.md
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 13; record `reviews/done-sweep/WPART-22.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### WPART-30 Payload kinds stage in the cell's arena; evict on pressure
 
@@ -3120,7 +3124,7 @@ timeline and stats); `tests/pressure_memory.rs` (with `Memory`, a World budget t
 sheds the margin, the charge and the level fall, and `Fixed` is not moved by memory).
 
 Still open:
-- Person check: WPART-22 (review) and MEM-13 (review): carried; this WP is provisional on them, and on MEM-06's protected `cells.rs` review through WPART-22.
+- Person check: WPART-22 (done) and MEM-13 (done): carried; this WP is provisional on them, and on MEM-06's protected `cells.rs` review through WPART-22.
 - Person check: the Critical rule lets a cell go before its proxy is on screen, which can show a hole for the fade; confirm that order against module invariant 2.
 - Terrain's and navigation's kinds staging their decoded data in the arena: their modules' change, not built here.
 - A setting to turn the pressure response off or move it to other levels: none added; the levels follow memory's `mem.pressure_*` settings and the tags' budgets.
@@ -3345,7 +3349,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-09, GEOM-16 | review |
+| P4 | M | WPART-09, GEOM-16 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-09 done ruling (`reviews/done-sweep/batch13-ruling-b.md` B7). A client render
 feature that draws `HlodRuntime::shown()`: the proxy mesh through geometry and the descriptor's
@@ -3495,9 +3499,13 @@ Still open:
 - Textured proxies: the cook's baked material atlas (v2), and the night emissive mask.
 - Proxies as GPU scene instances, culled on the GPU, once the scene has a per-instance dither fade.
 - The 20-camera goldens on the P4 game's own dense city, which belong to the game.
-- Person check: WPART-09 (carried): look at proxies fading in a viewport now that this feature draws them.
-- Person check: approve the eight golden PNGs in `crates/rendering/euc_world_render/tests/goldens/`, and run `tests/hlod.rs` on real GPU hardware (the goldens hold for lavapipe only).
-- Person check: the new crate's row and three peer edges in `engine/layers.ron` (protected). No budget row names the crate yet, so `budgets-sync --write` adds no baseline for it.
+- Person check (delegated, Decision Maker, 2026-11-29): carried to VER-23, reviews/done-sweep/batch31-ruling.md P1. WPART-09 (carried): look at proxies fading in a viewport now that this feature draws them.
+- Person check (delegated, Decision Maker, 2026-11-29): the goldens approved into `goldens` (delegated qa-lead approval), reviews/done-sweep/batch31-ruling.md P6; the real-GPU run carried to VER-23, reviews/done-sweep/batch31-ruling.md P1. Approve the eight golden PNGs in `crates/rendering/euc_world_render/tests/goldens/`, and run `tests/hlod.rs` on real GPU hardware (the goldens hold for lavapipe only).
+- Person check (delegated, Decision Maker, 2026-11-29): met, the architect sign-off below, reviews/done-sweep/batch31-ruling.md Q2. The new crate's row and three peer edges in `engine/layers.ron` (protected). No budget row names the crate yet, so `budgets-sync --write` adds no baseline for it.
+
+Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/layers.ron` row `"euc_world_render": 3` and `("euc_world_render", "euc_world")`, `("euc_world_render", "euc_geometry")`, `("euc_world_render", "euc_renderer")` (d00136be, #599), approved, reviews/done-sweep/retro-b31-prs.md
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 7; the eight goldens approved into `goldens` (P6); carry: the WPART-09 viewport look and `hlod.rs` on real GPU to VER-23 (P1); record `reviews/done-sweep/WPART-27.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### WPART-28 Cook a world's HLOD from `eucalyptus-cook` through the Cooker's runner
 
@@ -3733,7 +3741,7 @@ generated 2 × 2 leaf city (16 houses) seen from 300 m:
 - With `world.hlod_shadows` off, the cascade and a spot map are the same bit for bit as with no
   hook and no `with_impostors`; on, the proxy casts in both.
 
-Provisional on: WPART-27 (review), LGT-19 (review), and through them GEOM-16 to GEOM-26.
+Provisional on: WPART-27 (done), LGT-19 (done), and through them GEOM-16 to GEOM-26.
 Choices made here, for a person to confirm:
 - **A hook in geometry, not a layer edge.** Lighting must not know cells and world partition's
   render crate should not reach into lighting's passes; geometry already holds what a CPU-culled

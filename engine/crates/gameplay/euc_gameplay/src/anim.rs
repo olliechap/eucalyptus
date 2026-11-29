@@ -9,7 +9,7 @@
 //!   tick's graph reads that tick's movement (ANIM-21). It writes the movement state into
 //!   every pawn's `AnimGraphInstance` ([`write_anim_params`]) and turns foot IK off in the air.
 
-use euc_animation::{placement_of, AnimGraphInstance, FootIk, RootMotionDelta};
+use euc_animation::{placement_of, AnimGraphInstance, FootIk, ParamValue, RootMotionDelta};
 use euc_ecs::{Entity, World};
 use euc_math::{Quat, Vec3};
 
@@ -58,7 +58,9 @@ fn mode_index(mode: MovementMode) -> u32 {
 }
 
 /// Writes the movement state into a graph's parameters. Parameters the graph does not
-/// declare, or declares with another kind, are left alone.
+/// declare, or declares with another kind, are left alone, and are checked before the write so
+/// that skipping one allocates nothing (the setters' errors carry the name as a `String`;
+/// ANIM-23).
 pub fn write_anim_params(m: &CharacterMovement, graph: &mut AnimGraphInstance) {
     let v = m.velocity;
     let local = Quat::from_axis_angle(Vec3::UP, m.facing_yaw)
@@ -73,11 +75,13 @@ pub fn write_anim_params(m: &CharacterMovement, graph: &mut AnimGraphInstance) {
         ("stamina", m.stamina),
     ];
     for (name, value) in floats {
-        if value.is_finite() {
+        if value.is_finite() && matches!(graph.param(name), Some(ParamValue::Float(_))) {
             let _ = graph.set_float(name, value);
         }
     }
-    let _ = graph.set_int("mode", mode_index(m.mode));
+    if matches!(graph.param("mode"), Some(ParamValue::Int(_))) {
+        let _ = graph.set_int("mode", mode_index(m.mode));
+    }
     let bools = [
         ("grounded", m.grounded),
         ("hanging", m.hanging),
@@ -93,7 +97,9 @@ pub fn write_anim_params(m: &CharacterMovement, graph: &mut AnimGraphInstance) {
         ("external", m.mode == MovementMode::External),
     ];
     for (name, value) in bools {
-        let _ = graph.set_bool(name, value);
+        if matches!(graph.param(name), Some(ParamValue::Bool(_))) {
+            let _ = graph.set_bool(name, value);
+        }
     }
 }
 
