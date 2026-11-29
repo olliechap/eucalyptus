@@ -1522,7 +1522,7 @@ doctests on `script_api` (no `Reflect`, generic, two kinds, `path`, private, a k
 function), each checked by hand to fail for its own reason. REFL-07's and REFL-17's doctests and
 tests are unchanged. Also: `#[derive(Reflect)]`'s impls carry `#[allow(deprecated)]`, so a
 `#[deprecated]` type no longer warns at its own derive (found by the deprecation fixture).
-Provisional on: REFL-07 and REFL-17 (review).
+Provisional on: REFL-07 and REFL-17 (done).
 
 Choices and why:
 - **A separate `ScriptTypeInfo`, not attrs on the `TypeInfo`.** The derive writes `TypeInfo`
@@ -1578,7 +1578,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-07 | review |
+| P4 | M | REFL-07 | done |
 
 **Goal.** A tool that holds only an `FnInfo` and some `Value`s can call the function: the graph
 interpreter (`script.graph.interpret_in_pie`), agent tools and a console, none of which can use
@@ -1771,14 +1771,16 @@ Still open:
 - A method on a component that also wants `&mut World` as context cannot be called with the
   component borrowed out of that world; an ECS-side helper (take the component out, call, put
   it back, or a command buffer as context) is ECS's change.
-- Person check: the public API this adds to `euc_reflect` (`CallFrame`, `ContextSlot`,
+- Person check (delegated, Decision Maker, 2026-11-29): accepted as built, reviews/done-sweep/batch31-ruling.md P5. The public API this adds to `euc_reflect` (`CallFrame`, `ContextSlot`,
   `ContextInfo`, `CallError`, `CallFn`, `FnInfo::call`, `is_callable`, `FnInfo::context`,
   `fallible`, `call` and their builders, `ReflectError::Call`), the `#[script_api(call)]` and
   `#[script_api(context)]` spellings, and `signature()`'s `-> Result<T>` form for fallible
   functions (a compat checker's input).
-- Person check: `ReflectError` is not `#[non_exhaustive]` and gains a variant; no crate in the
+- Person check (delegated, Decision Maker, 2026-11-29): accepted as built, reviews/done-sweep/batch31-ruling.md P5. `ReflectError` is not `#[non_exhaustive]` and gains a variant; no crate in the
   workspace matches it exhaustively.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 6; the public API, the spellings and `ReflectError` accepted as built (P5); record `reviews/done-sweep/REFL-17.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### REFL-18 Functions in the schema export and the agent catalogue
 

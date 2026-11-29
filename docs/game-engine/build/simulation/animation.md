@@ -123,7 +123,7 @@ from one biped play on another.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | APIPE-04 | review |
+| P3a | L | APIPE-04 | done |
 
 **Goal.** Clip and graph cook processors, a `.mclip` format with notifies stored in the clip, and
 graph hot reload in the editor. Keep the pipeline's range quantisation; ACL needs a person's
@@ -146,6 +146,8 @@ is allocated, and the value buffer is sized exactly. Test: `morph_weights_decode
 64 KiB; the old code allocated 24 MB; a clip just under the budget still decodes). The same
 expansion in the pipeline's own `CompressedClip::decode` and `to_ir` is for the filing the ruling
 names (APIPE-29 "Bounded clip decode"), not this fix.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 8 and Q4: #539 (59cd25b4) resolves `reviews/done-sweep/batch11-ruling-b.md` B2, approved in `reviews/b11-fixes-pr539-review.md` E3; record `reviews/done-sweep/ANIM-06.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### ANIM-07 LOD update rates
 
@@ -743,7 +745,7 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ANIM-09 | review |
+| P4 | M | ANIM-09 | done |
 
 **Goal.** Filed by ANIM-09, which built the animation side. Gameplay's vaults and mantles follow a planned path (`euc_gameplay/src/movement.rs`, `LedgePath`) and play no montage. Let a game author a vault or mantle as a root-motion montage with a `MotionWarp` whose target is the path's landing point, so the body's motion and the capsule's agree; the pawn follows the warped root motion in a movement mode that does not add gravity or ground snapping to it, and falls back to the path when the warp cannot be placed. Doors: an interaction that plays a door montage warped to a point and facing in front of the handle, and fires the door's open on a notify. Generic test rigs only.
 
@@ -821,9 +823,11 @@ Still open:
 - A blocked approach stops the montage with a fixed 0.1 s blend.
 
 Person check:
-- `gameplay.warped_moves` (between `gameplay.root_motion` and `gameplay.movement`) and `gameplay.warped_starts` (between `gameplay.movement` and `physics.pose_colliders`) are new systems in `GameplayPlugin` with the animation hook's access.
-- `InteractOutcome` gained `Approaching`; nothing outside `euc_gameplay` matches on it exhaustively.
-- `TraversalMontages` and `WarpedMove` are registered for snapshots (`euc_gameplay::TraversalMontages`, `euc_gameplay::WarpedMove`).
+- (Delegated, Decision Maker, 2026-11-29: decided as built, reviews/done-sweep/batch31-ruling.md P10.) `gameplay.warped_moves` (between `gameplay.root_motion` and `gameplay.movement`) and `gameplay.warped_starts` (between `gameplay.movement` and `physics.pose_colliders`) are new systems in `GameplayPlugin` with the animation hook's access.
+- (Delegated, Decision Maker, 2026-11-29: decided as built, reviews/done-sweep/batch31-ruling.md P10.) `InteractOutcome` gained `Approaching`; nothing outside `euc_gameplay` matches on it exhaustively.
+- (Delegated, Decision Maker, 2026-11-29: decided as built, reviews/done-sweep/batch31-ruling.md P10.) `TraversalMontages` and `WarpedMove` are registered for snapshots (`euc_gameplay::TraversalMontages`, `euc_gameplay::WarpedMove`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 17; its checks decided as built (P10); record `reviews/done-sweep/ANIM-24.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### ANIM-25 Mount and dismount in gameplay
 

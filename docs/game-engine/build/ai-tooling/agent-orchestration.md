@@ -765,7 +765,10 @@ listed with none, so a batch could miss them. Read that form too, the bullets up
 blank line or heading, and treat a bullet that is marked met, decided or carried as closed.
 
 **Tests.** A fixture WP with a bare `Person check:` list shows each bullet under
-`--accept-order`; a bullet marked carried does not show.
+`--accept-order`; a bullet marked carried does not show. Two more fixtures, from the batch 31
+done ruling (`reviews/done-sweep/batch31-ruling.md` Q3): a "Still open:" heading, a blank line, then "- Person check:" bullets
+(LGT-22's shape) lists each check; and "- Still open:" siblings with "- Person check:" siblings
+under a bulleted Built paragraph (NARR-16's shape) lists each check.
 
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (`plan --accept-order`), AGENT-15.
 

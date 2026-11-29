@@ -57,7 +57,7 @@
 - Instancing at volume (GEOM-15, done): after each cull pass the batcher regroups every bin
   into one instanced draw per geometry and LOD on the GPU; `InstanceCulling` gives instances a
   LOD bias and a draw distance range; `InstanceBatch` spawns one mesh at many transforms.
-- The mesh and impostor cross-fade (GEOM-25, done; GEOM-26, review): over `geo.imposter_fade_m`
+- The mesh and impostor cross-fade (GEOM-25, done; GEOM-26, done): over `geo.imposter_fade_m`
   past the impostor distance both draw, split by one screen door, in main views, shadow views
   and the `visbuffer` id raster.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software
@@ -2015,7 +2015,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-25 | review |
+| P4 | M | GEOM-25 | done |
 
 **Goal.** The mesh and impostor cross-fade (GEOM-25) wherever GEOM-25 kept the hard switch: an
 instance in its fade band casts a shadow split between its mesh and its impostor by the same
@@ -2168,13 +2168,15 @@ Still open:
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- Measure the id raster with and without the fade's `discard` on real GPU hardware; if it costs,
+- (Delegated, Decision Maker, 2026-11-29: carried to VER-20, reviews/done-sweep/batch31-ruling.md P2.) Measure the id raster with and without the fade's `discard` on real GPU hardware; if it costs,
   fading records get groups of their own.
-- Watch a fading caster's shadow on real GPU hardware with TAA and shadow filtering: the screen
+- (Delegated, Decision Maker, 2026-11-29: carried to VER-23, reviews/done-sweep/batch31-ruling.md P1.) Watch a fading caster's shadow on real GPU hardware with TAA and shadow filtering: the screen
   door is in shadow texels, so PCF blurs it into a partial shadow, which is the intent.
-- A run of `tests/impostor.rs` and `tests/visbuffer.rs` on real GPU hardware. No golden is added.
+- (Delegated, Decision Maker, 2026-11-29: carried to VER-23, reviews/done-sweep/batch31-ruling.md P1.) A run of `tests/impostor.rs` and `tests/visbuffer.rs` on real GPU hardware. No golden is added.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (Imposters).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 2; carries: the `discard` cost to VER-20 (P2), the look and the real-GPU tests to VER-23 (P1); record `reviews/done-sweep/GEOM-26.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### GEOM-27 A shadow view over the foliage block no longer crashes lavapipe
 

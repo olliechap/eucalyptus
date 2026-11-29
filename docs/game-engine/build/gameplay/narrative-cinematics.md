@@ -35,7 +35,7 @@
   the `narrative.challenge` system; `stream`: sequences as streaming sources (NARR-08, done).
 - `challenge` routes, points, pickups and score challenges, ghosts recorded beside a result and
   raced as a slot, ghosts kept with the best result, the scripted racer, and the challenge
-  tools behind `NarrativeSurface::with_challenge_tools` (NARR-16, review).
+  tools behind `NarrativeSurface::with_challenge_tools` (NARR-16, done).
 - `challenge` cylinder gates taken by a racer passing right through in one tick, and points
   standings that rank finishers not yet placed by score, then time (NARR-19, review).
 - **Missing:** game-defined tracks. Settings: 11 keys, 4 live.
@@ -596,7 +596,7 @@ Filed by the NARR-01 done ruling (`reviews/done-sweep/batch2-ruling-a.md` A9).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NARR-08 | review |
+| P4 | M | NARR-08 | done |
 
 **Goal.** What NARR-08 left out of races and challenges, except saving a run part way (split
 into NARR-17): branching routes, score and collectible challenges, ghosts recorded beside a
@@ -839,12 +839,14 @@ bytes a tick (108 KB a minute at 60 Hz).
   changes NARR-08's results, so it is noted here, not changed. Filed and built as NARR-19.
 - Still open: ghost orientation (a game can face a ghost along its motion), replicated ghosts
   and online leaderboards (P4m follow-ups, not filed here).
-- Person check: the result golden `tests/golden/time_trial.mchr` written again at
+- Person check (delegated, Decision Maker, 2026-11-29): approved, reviews/done-sweep/batch31-ruling.md P9. The result golden `tests/golden/time_trial.mchr` written again at
   `CHALLENGE_RESULT_VERSION` 2 (NARR-08's bytes kept as `tests/golden/time_trial_v1.mchr`, which
   still loads), and the new ghost golden `tests/golden/slalom.mcgh`.
-- Person check: `CHALLENGE_VERSION`, `CHALLENGE_RESULT_VERSION` and the records version all go
+- Person check (delegated, Decision Maker, 2026-11-29): approved, reviews/done-sweep/batch31-ruling.md P9. `CHALLENGE_VERSION`, `CHALLENGE_RESULT_VERSION` and the records version all go
   to 2; each loads its version 1.
-- The board was not updated: the `eucalyptus` MCP server does not connect in this container.
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The board was not updated: the `eucalyptus` MCP server does not connect in this container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 12; the goldens and versions approved (P9); `cargo test -p euc_narrative --all-features` run in `ci-logs/done-sweep/extra-b31.log`; record `reviews/done-sweep/NARR-16.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### NARR-17 Saving a challenge run part way
 
