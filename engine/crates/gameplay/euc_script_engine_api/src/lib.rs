@@ -11,12 +11,22 @@
 //! context is the world adds the whole API with
 //! `bindings.add_registry(&engine_registry(), euc_script::lend_self::<World>)`.
 //!
+//! The engine's own graphs (SCRIPT-24) are a graph set like a game's: `.mgraph` sources and a
+//! manifest under [`GRAPHS_DIR`], compiled against the engine API with the `World` as context
+//! and emitted through the cook's step runner by [`build_engine_graphs`]. The module is checked
+//! in under `tests/graphs/`; `tests/graphs.rs` keeps it fresh and `cargo run -p xtask --
+//! codegen` writes it again under `target/codegen/script/graphs`.
+//!
 //! A tool crate (side `tool`, not shipped): a game links its own registration code, and the
 //! engine crates it uses register into the game's registry the same way.
 
+use std::path::Path;
+
+use euc_ddc::StepRunner;
+use euc_ecs::World;
 use euc_reflect::{ScriptApiError, TypeRegistry};
-use euc_script::ApiVersion;
-use euc_script_bindgen::{Bindgen, Generated};
+use euc_script::{lend_self, ApiVersion, HostBindings};
+use euc_script_bindgen::{Bindgen, Generated, GraphBuild, GraphSet, RustGraphs, GRAPHS_MANIFEST};
 
 /// The engine script API's version, written into the generated files.
 pub const ENGINE_API_VERSION: ApiVersion = ApiVersion::new(0, 1);
@@ -59,4 +69,55 @@ pub fn generate() -> Generated {
     Bindgen::new(&registry, ENGINE_API_VERSION)
         .with_title(ENGINE_API_TITLE)
         .generate()
+}
+
+/// Where the engine's own graph set lives, relative to this crate's `Cargo.toml`.
+pub const GRAPHS_DIR: &str = "graphs";
+
+/// The engine's own graph set: its manifest under [`GRAPHS_DIR`].
+pub fn engine_graph_set() -> Result<GraphSet, String> {
+    GraphSet::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(GRAPHS_DIR)
+            .join(GRAPHS_MANIFEST),
+    )
+}
+
+/// Bindings with the whole engine API for a host whose context is the `World`.
+///
+/// # Panics
+/// When the engine registry has an item the bindings refuse: a bug the tests catch.
+pub fn engine_bindings() -> HostBindings<World> {
+    let mut bindings = HostBindings::new(ENGINE_API_VERSION);
+    let refused = bindings.add_registry(&engine_registry(), lend_self::<World>);
+    assert!(
+        refused.is_empty(),
+        "engine script API items refused: {refused:?}"
+    );
+    bindings
+}
+
+/// The engine set's [`RustGraphs`]: the manifest's, with every engine function callable
+/// directly. Weather's functions are in a private module, re-exported at their pinned paths, so
+/// each is called at its script path.
+pub fn engine_rust_graphs(set: &GraphSet, registry: &TypeRegistry) -> RustGraphs {
+    let mut graphs = set.rust_graphs().with_registry(registry);
+    for info in registry.functions() {
+        let path = info.path();
+        if path.starts_with("euc_weather::") && !set.manifest().rust_paths.contains_key(&path) {
+            graphs = graphs.with_rust_path(&path, &path);
+        }
+    }
+    graphs
+}
+
+/// Compiles and emits the engine's own graphs through `runner`.
+pub fn build_engine_graphs(runner: &StepRunner) -> Result<GraphBuild, String> {
+    let set = engine_graph_set()?;
+    let registry = engine_registry();
+    set.build(
+        engine_rust_graphs(&set, &registry),
+        engine_bindings().api(),
+        runner,
+    )
 }

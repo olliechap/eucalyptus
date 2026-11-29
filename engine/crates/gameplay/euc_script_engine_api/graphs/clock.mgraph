@@ -1,0 +1,202 @@
+(
+    graph_version: 1,
+    api_version: (
+        major: 0,
+        minor: 1,
+    ),
+    nodes: [
+        (
+            id: 1,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_weather::time::seconds",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 2,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_weather::time::hour",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 3,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_weather::time::day_of_year",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 4,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_weather::time::year",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 5,
+            kind: "event.tick",
+            pos: (0.0, 0.0),
+            params: {},
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 6,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "seconds",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 7,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "hour",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 8,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "day_of_year",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 9,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "year",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+    ],
+    links: [
+        (
+            from: (
+                node: 5,
+                pin: "then",
+            ),
+            to: (
+                node: 6,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 1,
+                pin: "result",
+            ),
+            to: (
+                node: 6,
+                pin: "value",
+            ),
+        ),
+        (
+            from: (
+                node: 6,
+                pin: "then",
+            ),
+            to: (
+                node: 7,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 2,
+                pin: "result",
+            ),
+            to: (
+                node: 7,
+                pin: "value",
+            ),
+        ),
+        (
+            from: (
+                node: 7,
+                pin: "then",
+            ),
+            to: (
+                node: 8,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 3,
+                pin: "result",
+            ),
+            to: (
+                node: 8,
+                pin: "value",
+            ),
+        ),
+        (
+            from: (
+                node: 8,
+                pin: "then",
+            ),
+            to: (
+                node: 9,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 4,
+                pin: "result",
+            ),
+            to: (
+                node: 9,
+                pin: "value",
+            ),
+        ),
+    ],
+    variables: [
+        (
+            name: "seconds",
+            ty: Float,
+            default: None,
+        ),
+        (
+            name: "hour",
+            ty: Float,
+            default: None,
+        ),
+        (
+            name: "day_of_year",
+            ty: Int,
+            default: None,
+        ),
+        (
+            name: "year",
+            ty: Int,
+            default: None,
+        ),
+    ],
+    groups: [],
+)

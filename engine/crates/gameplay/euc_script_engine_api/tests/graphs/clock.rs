@@ -1,7 +1,7 @@
 //! Graph `clock` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0xd475bffc41965d55`, back end version 1.
+//! Source asset `ad7eda00f63dc1fa8a465176c201490d`, program fingerprint `0xd475bffc41965d55`, back end version 1.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]

@@ -37,9 +37,10 @@ fn main() -> ExitCode {
     if failed {
         return ExitCode::FAILURE;
     }
+    let sets = manifests.len();
     println!(
-        "graphs ok: {graphs} compiled graphs in {} sets are fresh",
-        manifests.len()
+        "graphs ok: {graphs} compiled graphs in {sets} graph {} are fresh",
+        if sets == 1 { "set" } else { "sets" }
     );
     ExitCode::SUCCESS
 }

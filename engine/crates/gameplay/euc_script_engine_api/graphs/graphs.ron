@@ -1,0 +1,11 @@
+// The engine's own graph set (SCRIPT-24): graphs over the engine script API, compiled to Rust
+// for a host whose context is the ECS `World`. `tests/graphs.rs` keeps the sources and the
+// module fresh (`EUC_BLESS=1`), and `xtask check-graphs -p euc_script_engine_api` checks the
+// module as a shipping build does.
+(
+    context: "euc_ecs::World",
+    out: "../tests/graphs",
+    // `revive` is re-exported at the crate root.
+    rust_paths: { "euc_gameplay::damage::revive": "euc_gameplay::revive" },
+    graphs: { "clock": "clock.mgraph", "damage": "damage.mgraph", "wind": "wind.mgraph" },
+)

@@ -16,8 +16,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use crate::{
-    DiagnosticSite, GraphCompiler, GraphDiagnostic, GraphProgram, RustEmit, ScriptApi,
-    ScriptGraph, ScriptHost, ScriptModuleId, Severity, EMIT_VERSION, GRAPH_EXTENSION,
+    DiagnosticSite, GraphCompiler, GraphDiagnostic, GraphProgram, RustEmit, ScriptApi, ScriptGraph,
+    ScriptHost, ScriptModuleId, Severity, EMIT_VERSION, GRAPH_EXTENSION,
 };
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
@@ -148,7 +148,8 @@ impl ScriptSurface {
     fn emit_rust(&mut self, args: Args<'_>) -> Result<Value, ToolError> {
         let (graph, program) = match (args.str("program_id"), args.str("graph")) {
             (Some(id), None) => {
-                let Some((_, graph, program)) = self.programs.iter().find(|(known, _, _)| known == id)
+                let Some((_, graph, program)) =
+                    self.programs.iter().find(|(known, _, _)| known == id)
                 else {
                     return Err(ToolError::not_found(
                         format!("program `{id}`"),
@@ -588,7 +589,12 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["script_compile", "script_errors", "script_reload", "script_emit_rust"]
+            [
+                "script_compile",
+                "script_errors",
+                "script_reload",
+                "script_emit_rust"
+            ]
         );
         let mut reg = Registry::new(Grants::only([Permission::AssetRead]));
         reg.register(ScriptSurface::new(&root)).unwrap();
@@ -632,7 +638,10 @@ mod tests {
         )
         .unwrap();
         let named_source = named["source"].as_str().unwrap();
-        assert!(named_source.contains("CompiledGraph<crate::GameCtx>"), "{named_source}");
+        assert!(
+            named_source.contains("CompiledGraph<crate::GameCtx>"),
+            "{named_source}"
+        );
         assert!(named_source.contains("\"door\""), "{named_source}");
         // Refusals: an unknown id, both or neither input, a bad name, a graph that fails.
         assert!(call(&mut reg, "script_emit_rust", json!({ "program_id": "00" })).is_err());
