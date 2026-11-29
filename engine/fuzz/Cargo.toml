@@ -30,6 +30,8 @@ euc_audio_codec = { path = "../crates/audio/euc_audio_codec" }
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
 # MEM-13 (memory_profile): the budget profile reader.
 euc_diagnostics = { path = "../crates/core/euc_diagnostics" }
+# VOX-08b (mvce_decode): a region's chunk edits, with the fixture euc_voxel_data's tests use.
+euc_voxel_data = { path = "../crates/rendering/euc_voxel_data" }
 
 [lib]
 path = "src/lib.rs"
@@ -105,6 +107,13 @@ bench = false
 [[bin]]
 name = "mreg_from_bytes"
 path = "fuzz_targets/mreg_from_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mvce_decode"
+path = "fuzz_targets/mvce_decode.rs"
 test = false
 doc = false
 bench = false

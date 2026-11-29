@@ -5,7 +5,7 @@
 | Module spec | [rendering/voxel.md](../../modules/rendering/voxel.md) |
 | Crates | `euc_voxel` (L3), `euc_voxel_data` (L1, shared, VOX-08a), `euc_voxel_bake` (L3, tool side) |
 | Level now | v1, with run-time edits and chunked rebuilds (VOX-05), chunk LODs (VOX-07), texel edits (VOX-09) and the bake processor (VOX-06) in review |
-| Next level | v2: replicated edits (VOX-08a to VOX-08d, P4m; VOX-08a and VOX-08c in review), the bake processor (VOX-06), the agent surface (VOX-10) |
+| Next level | v2: replicated edits (VOX-08a to VOX-08d, P4m; VOX-08a to VOX-08c in review), the bake processor (VOX-06), the agent surface (VOX-10) |
 | Checked against | `main` at `24aa012` |
 
 ## Where the code stands
@@ -40,8 +40,12 @@
   The data model (height fields, chunks, edits and their encoding) is in `euc_voxel_data`, a
   shared crate a dedicated server links, re-exported by `euc_voxel`, whose meshing is the
   `ChunkMeshing` trait (VOX-08a, review).
+  `VoxelChunks::apply_within` applies an edit's slice inside a region, a region's chunk edits
+  encode as `MVCE` (`encode_chunk_edits`, `decode_chunk_edits`, a region-bounded decoder for
+  bytes from the network), a catch-up loads with `load_region_edits`, and `region_base_hash`
+  is a region's fixed FNV-1a-64 base hash; the edit types derive `Reflect` (VOX-08b, review).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades,
-  replicated edits (VOX-08b to VOX-08d), the agent surface (VOX-10).
+  replicated edits (VOX-08d), the agent surface (VOX-10).
 
 v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08d under P4m.
 
@@ -1151,7 +1155,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-08a | todo |
+| P4m | S | VOX-08a | review |
 
 **Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1). The render-free data
 additions the net crate needs, in `euc_voxel_data`, testable without the network. The
@@ -1188,6 +1192,89 @@ allocation at most k times the input, as `euc_replication/tests/alloc.rs`);
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md); the ruling's V1, V6, V7, V11, V16 and
 its tests list (Data, 08b); the expansion's "`MVCE` chunk-edits encoding" and "Clipping".
+
+**Built (review).** `euc_voxel_data/src/region.rs` and `src/chunk.rs`, with no new normal
+dependency and no `engine/layers.ron` change.
+- `VoxelEdit::bounds` is `pub`, unchanged (x0, y0, x1, y1, ends exclusive, in `u64`).
+- `VoxelChunks::apply_within(edit, rect) -> EditReceipt`: `apply` with its box intersected with
+  `rect`; `apply` now calls the same private loop, so its behaviour and bytes are unchanged.
+- `VoxelEdit`, `EditShape` and `EditOp` derive `Reflect` under pinned paths
+  `euc_voxel_data::VoxelEdit`, `euc_voxel_data::EditShape` and `euc_voxel_data::EditOp`;
+  `ChunkEdits` keeps `euc_voxel::ChunkEdits`.
+- `ChunkRegion` (`new(field, chunk_size, rect, texels)`, `VoxelChunks::region(rect)`; `chunks`,
+  `contains`, `chunk_area`, `chunk_count`, `max_encoded_len`): a rectangle of whole chunks inside
+  the field, chunks of 1 to `MAX_REGION_CHUNK_SIZE` (256) pixels, at most 65,535 chunks with
+  coordinates that fit a `u16`.
+- `MVCE` (`CHUNK_EDITS_MAGIC`, `CHUNK_EDITS_VERSION` = 1): `encode_chunk_edits(region, edits)
+  -> Result<Vec<u8>, VoxelError>` and `decode_chunk_edits(bytes, region) -> Result<Vec<ChunkEdits>,
+  VoxelError>`, the layout the expansion gives, only edited chunks listed. The decoder refuses
+  each case the scope lists, plus another magic or version, a chunk count above the region's
+  chunks, every count above the bytes left (checked before anything is reserved), and a chunk
+  listed with no edit; the encoder refuses the same entries through the same check, so each
+  region state has one encoding. `VoxelChunks::region_edits(region)` and
+  `load_region_edits(region, edits)` (absolute: unlisted chunks go back to their base; all
+  checked first, so a refusal changes nothing). `load_chunk_edits`' checks moved into a private
+  `check_chunk_edits` that the region load also runs; its behaviour is unchanged.
+- The base hash: `fnv1a64(bytes)`, `region_base_hash(field, texels, rect)` and
+  `VoxelChunks::region_base_hash(rect)` (over the chunks' base, so edits do not move it), over
+  the rect's four `u32`s, a texels byte, every height as an `i32` (-1 a hole) row by row, then
+  every RGBA row by row when texels are held.
+- `euc_reflect` now reflects `i8` and `i16` (as `Value::I32`): `EditOp::Raise(i16)` needed it for
+  the derive. Reflection spec, Implementation status (VOX-08b).
+
+Tests: `tests/replication.rs` has `apply_within_regions_equals_apply` (64 fixed edits, every
+shape by every op, across the regions' corners, past the field's edges, over the narrow last
+chunks and with `u32::MAX` shapes, plus 400 seeded, on region tilings and a tiling that cuts
+chunks, with 0 and 2 levels; state and receipt equal after every edit),
+`mvce_round_trips_and_has_one_encoding` (the layout pinned byte for byte),
+`the_encoder_refuses_entries_the_decoder_would`, `a_region_is_whole_chunks_inside_the_field`,
+`catch_up_then_batches_equals_live`, `region_base_hash_vectors` (FNV-1a's own vectors and pinned
+region hashes, each checked against an independent implementation when written) and
+`edit_types_reflect_under_their_pinned_paths`. `tests/alloc.rs` (no libtest harness, a
+`CountingAllocator`) has `damaged_mvce_never_panics_and_reserves_no_more_than_it_holds` (every
+case the ruling lists, every truncation and trailing byte of 38 good inputs) and
+`mvce_seeded_damage_is_refused_or_reencodes_identically` (100,000 seeded mutations through the fuzz
+target's own entry; one allocation at most 4 times the input plus 256 bytes, all held at most 5
+times). The fuzz target `mvce_decode` in `engine/fuzz` calls the tests' fixture
+(`tests/common/mod.rs`, by path, as the replication targets do); `tests/fuzz_seeds.rs` writes and
+checks its four seeds. `euc_reflect/tests/derive.rs`: `narrow_signed_integers_round_trip`. Every
+existing `euc_voxel`, `euc_voxel_bake` and `euc_reflect` test and golden is unchanged. Module
+spec, Implementation status (VOX-08b).
+
+Provisional on: VOX-08a (review).
+
+Choices, each made here:
+- **The coders take the region.** The expansion sketched `encode_chunk_edits(&[ChunkEdits])`
+  and `decode_chunk_edits(bytes)`; V11 gives the decoder the region, and the encoder takes it
+  too, so the two share one check and "one encoding" holds by construction, not by a test alone.
+- **A region is whole chunks.** `ChunkRegion` refuses a rect that cuts a chunk, so "a chunk
+  outside the rect" is exact; `apply_within` takes any rect, since a slice needs no chunks.
+- **Unedited chunks are never listed**, and a listed one with no edit is refused: one encoding
+  for an unedited chunk, and the smallest entry (18 bytes) bounds the chunk count.
+- **Reflect paths at the crate root**, `euc_voxel_data::…`, not the default `…::edit::…` and not
+  `euc_voxel::…`: the types are new to reflection with no saved name to keep, and the root is
+  where they are named; `ChunkEdits` keeps its older pin.
+- **`i16` reflected in `euc_reflect`** rather than a hand-written `Reflect` for `EditOp`: a
+  hand-written impl would be `Opaque`, which the replay privacy check refuses ("not described").
+  This touches `euc_reflect` (L0, the reflection spec's), which is not a protected path.
+- **The base hash includes the rect and whether texels are held**, so a client with the right
+  heights but a different region layout or no texels still mismatches.
+- **`fnv1a64` is public**, so the net crate's descriptor checks use the same hash.
+
+Still open:
+- Deferred to VOX-08d, which has the net crate: the fuzz target `voxel_page_assembly` and its
+  seeds. Page assembly (`VoxelRegionPage`'s `page`, `pages` and `seq`, the follow's
+  `Assembling` state, V12's page bounds) lives in `euc_voxel_net`, which does not exist yet; the
+  data side it ends in (decode, then `load_region_edits`) is in `mvce_decode`, which loads every
+  accepted input twice as a catch-up. `catch_up_then_batches_equals_live` is built here on the
+  data alone (the server's batches and seqs kept by the test); the same over the network is
+  08d's late-joiner tests. The `client_rpc` voxel seeds also need 08d's registry.
+- Person check: the change to `euc_reflect` (a new `Reflect` for `i8` and `i16`), outside the
+  voxel crates.
+- Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
+  these containers.
+- The VER-07 per-crate fuzz test (`tests/fuzz.rs`) was not extended: neither the ruling nor
+  the expansion asks for it.
 
 ### VOX-08c Server field source from the bake
 
