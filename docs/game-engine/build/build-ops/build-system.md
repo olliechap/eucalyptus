@@ -502,7 +502,17 @@ Measured on this container (4 cores), `CARGO_INCREMENTAL=0`, debug info off:
   `cache restore` 1.6 s (34.8 s with `cargo run` building xtask first) and the tests 5.1 s with
   nothing compiled; in another worktree of the same commit, restore 1.0 s (0.38 GiB, third-party
   only) and the tests 16.9 s against 28.6 s from clean there (xtask built for the restore).
-FULL_GATE_NUMBERS
+- The full gate (`xtask ci`; cargo-deny ran, Miri and the browser smoke were skipped as not
+  installed) at 0fc9d6a: from a clean target `ci ok` in 6309 s, leaving 27 GiB of target.
+  `cache snapshot` (the a9afe15 rule) took 185 s and stored 26.15 GiB of it (less `ci`, `tmp` and
+  uplifted copies) in 6.28 GiB, 2508 of 2531 workspace units reusable. After `rm -rf target`,
+  `cache restore` put back 27780 files in 61.5 s. The gate from there: `ci ok`, the same skips,
+  5007 s. Its compile lines fell from 2375 to 520: clippy took 1.5 s instead of about 20 minutes
+  and the main test step compiled 9 crates (units whose inputs a test had rewritten after they
+  were built, and the crates after them); the rest is `test with debug info` (276, in its own
+  folder, which it deletes after every run by design) and the determinism double run (199). What
+  is left is running the tests: 75 minutes of the test step on four cores. Every test result is
+  the same as from clean.
 
 Still open:
 - Person check: the key's inputs (`key.rs`: the files and the environment variables that change
