@@ -23,6 +23,7 @@ members = [
     "crates/assets/euc_asset_pipeline",
     "crates/rendering/euc_rhi",
     "crates/rendering/euc_renderer",
+    "crates/rendering/euc_renderer_vt",
     "crates/rendering/euc_materials",
     "crates/rendering/euc_post",
     "crates/rendering/euc_vfx",
@@ -142,6 +143,7 @@ euc_ddc_remote = { path = "crates/assets/euc_ddc_remote" }
 euc_asset_pipeline = { path = "crates/assets/euc_asset_pipeline", default-features = false }
 euc_rhi = { path = "crates/rendering/euc_rhi" }
 euc_renderer = { path = "crates/rendering/euc_renderer" }
+euc_renderer_vt = { path = "crates/rendering/euc_renderer_vt" }
 euc_materials = { path = "crates/rendering/euc_materials" }
 euc_post = { path = "crates/rendering/euc_post" }
 euc_vfx = { path = "crates/rendering/euc_vfx" }

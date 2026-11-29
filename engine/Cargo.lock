@@ -2099,6 +2099,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_renderer_vt"
+version = "0.1.0"
+dependencies = [
+ "euc_asset_db",
+ "euc_io",
+ "euc_kernel",
+ "euc_memory",
+ "euc_reflect",
+ "euc_rhi",
+ "euc_verify_harness",
+ "thiserror 2.0.21",
+ "web-time",
+]
+
+[[package]]
 name = "euc_replication"
 version = "0.1.0"
 dependencies = [
