@@ -115,8 +115,98 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_world_follows_its_description() {
+        let desc = SyntheticWorldDesc {
+            entities: 2000,
+            moving: 0.25,
+            extent_m: 10.0,
+            tick_hz: 4,
+        };
+        let mut world = seeded_world(3, &desc);
+        let all = world.entities_with::<Position>();
+        assert_eq!(all.len(), 2000);
+        assert_eq!(world.entities_with::<Mass>().len(), 2000);
+        let mut low = [f32::MAX; 3];
+        let mut high = [f32::MIN; 3];
+        for &entity in &all {
+            let position = world.get::<Position>(entity).unwrap().0;
+            for axis in 0..3 {
+                assert!((-5.0..=5.0).contains(&position[axis]), "{position:?}");
+                low[axis] = low[axis].min(position[axis]);
+                high[axis] = high[axis].max(position[axis]);
+            }
+            let mass = world.get::<Mass>(entity).unwrap().0;
+            assert!((1.0..=100.0).contains(&mass), "{mass}");
+        }
+        // The cube is filled on both sides of the origin.
+        for axis in 0..3 {
+            assert!(low[axis] < -4.0 && high[axis] > 4.0, "{low:?} {high:?}");
+        }
+        let masses: Vec<f32> = all
+            .iter()
+            .map(|&e| world.get::<Mass>(e).unwrap().0)
+            .collect();
+        assert!(masses.iter().any(|m| *m > 90.0) && masses.iter().any(|m| *m < 10.0));
+        let moving = world.entities_with::<Velocity>();
+        // A quarter moves, give or take the draw.
+        assert!((400..600).contains(&moving.len()), "{}", moving.len());
+        let before: Vec<([f32; 3], [f32; 3])> = moving
+            .iter()
+            .map(|&e| {
+                let velocity = world.get::<Velocity>(e).unwrap().0;
+                assert!(
+                    velocity.iter().all(|v| (-2.0..=2.0).contains(v)),
+                    "{velocity:?}"
+                );
+                (world.get::<Position>(e).unwrap().0, velocity)
+            })
+            .collect();
+        assert!(before.iter().any(|(_, v)| v[0] < -1.5));
+        assert!(before.iter().any(|(_, v)| v[0] > 1.5));
+        // One tick at 4 Hz moves each mover by a quarter of its velocity.
+        world.run_fixed_ticks(1);
+        for (&entity, (position, velocity)) in moving.iter().zip(&before) {
+            let now = world.get::<Position>(entity).unwrap().0;
+            for axis in 0..3 {
+                let expected = position[axis] + velocity[axis] * 0.25;
+                assert!((now[axis] - expected).abs() < 1e-5, "{now:?} {expected}");
+            }
+        }
+        // Every component is reflected, so snapshots and state hashes see it.
+        let snapshot = world.snapshot_ron().unwrap();
+        for name in COMPONENTS {
+            assert!(snapshot.contains(name), "{name} is not in the snapshot");
+        }
+        assert_eq!(
+            seeded_world(
+                3,
+                &SyntheticWorldDesc {
+                    moving: 0.0,
+                    ..desc.clone()
+                }
+            )
+            .entities_with::<Velocity>()
+            .len(),
+            0
+        );
+        assert_eq!(
+            seeded_world(
+                3,
+                &SyntheticWorldDesc {
+                    moving: 1.0,
+                    ..desc
+                }
+            )
+            .entities_with::<Velocity>()
+            .len(),
+            2000
+        );
+    }
 
     #[test]
     fn the_same_seed_gives_the_same_world_and_ticks() {

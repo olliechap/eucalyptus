@@ -995,12 +995,52 @@ pub fn resolve_base(repo: &Path, base: Option<&str>) -> Result<(String, String),
     Ok((sha, "a day before HEAD's commit".into()))
 }
 
-/// Every mutant of the changed crate sources, by crate.
-pub fn find_mutants(
-    repo: &Path,
-    changed: &ChangedLines,
-) -> Result<BTreeMap<String, Vec<Mutant>>, String> {
+/// The comment that marks a line whose mutants cannot change behaviour (VER-39), followed by
+/// the reason: `// mutants: equivalent <reason>`, at the end of the line or alone on the line
+/// above it. The comment must be the line's first `//` outside a string, so a doc comment or a
+/// string that mentions it marks nothing.
+pub const EQUIVALENT_MARK: &str = "mutants: equivalent";
+
+/// The lines `source` marks equivalent, each with its reason, and the lines of markers that give
+/// no reason, which are not honoured.
+pub fn equivalent_lines(source: &str) -> (BTreeMap<u32, String>, Vec<u32>) {
+    let mut marked = BTreeMap::new();
+    let mut unexplained = Vec::new();
+    for (index, text) in source.lines().enumerate() {
+        let line = index as u32 + 1;
+        // The first `//` outside a string literal on the line.
+        let Some(at) = text.match_indices("//").map(|(i, _)| i).find(|&i| {
+            let before = &text[..i];
+            (before.matches('"').count() - before.matches("\\\"").count()) % 2 == 0
+        }) else {
+            continue;
+        };
+        let comment = &text[at + 2..];
+        let Some(reason) = comment.trim_start().strip_prefix(EQUIVALENT_MARK) else {
+            continue;
+        };
+        if !comment.starts_with(' ') || comment.starts_with("/") {
+            continue;
+        }
+        let reason = reason.trim();
+        if reason.is_empty() {
+            unexplained.push(line);
+            continue;
+        }
+        let alone = text[..at].trim().is_empty();
+        marked.insert(if alone { line + 1 } else { line }, reason.to_string());
+    }
+    (marked, unexplained)
+}
+
+/// The mutants of the changed crate sources and, by crate, a note for each line an equivalent
+/// marker kept from mutation and each marker that was not honoured, for the run to print.
+pub type FoundMutants = (BTreeMap<String, Vec<Mutant>>, Vec<(String, String)>);
+
+/// Every mutant of the changed crate sources, by crate, with the equivalent markers' notes.
+pub fn find_mutants(repo: &Path, changed: &ChangedLines) -> Result<FoundMutants, String> {
     let mut out: BTreeMap<String, Vec<Mutant>> = BTreeMap::new();
+    let mut notes = Vec::new();
     let mut names: BTreeMap<String, Option<String>> = BTreeMap::new();
     for (file, lines) in changed {
         let Some(dir) = crate_dir_of(file) else {
@@ -1021,12 +1061,37 @@ pub fn find_mutants(
             continue; // deleted
         };
         match mutants_in(&source, file, &name, lines) {
-            Ok(found) if !found.is_empty() => out.entry(name).or_default().extend(found),
-            Ok(_) => {}
+            Ok(mut found) => {
+                let (marked, unexplained) = equivalent_lines(&source);
+                for line in unexplained.iter().filter(|l| lines.contains(l)) {
+                    notes.push((
+                        name.clone(),
+                        format!(
+                            "mutants: {file}:{line} has `// {EQUIVALENT_MARK}` with no reason; not honoured"
+                        ),
+                    ));
+                }
+                for (line, reason) in &marked {
+                    let before = found.len();
+                    found.retain(|m| m.line != *line);
+                    let skipped = before - found.len();
+                    if skipped > 0 {
+                        notes.push((
+                            name.clone(),
+                            format!(
+                                "mutants: equivalent {file}:{line} ({skipped} skipped): {reason}"
+                            ),
+                        ));
+                    }
+                }
+                if !found.is_empty() {
+                    out.entry(name).or_default().extend(found);
+                }
+            }
             Err(err) => println!("mutants: skipped {err}"),
         }
     }
-    Ok(out)
+    Ok((out, notes))
 }
 
 /// Copies the repository at `from` into `to` without `.git` or `target` folders, keeping each
@@ -1098,7 +1163,7 @@ pub fn mutants(engine: &Path, args: &MutantsArgs) -> Result<i32, String> {
         ],
     )?;
     let changed = parse_diff(&diff);
-    let found = find_mutants(&repo, &changed)?;
+    let (found, notes) = find_mutants(&repo, &changed)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -1131,6 +1196,12 @@ pub fn mutants(engine: &Path, args: &MutantsArgs) -> Result<i32, String> {
         changed.len(),
         by_crate.len()
     );
+    // Only the crates this run looks at, so a marker anywhere else does not crowd the log.
+    for (krate, note) in &notes {
+        if args.crates.is_empty() || args.crates.contains(krate) {
+            println!("{note}");
+        }
+    }
     if args.list {
         for mutant in by_crate.values().flatten() {
             println!("{} {}", mutant.krate, mutant.describe());
@@ -1472,6 +1543,63 @@ fn main() { run(); }
     }
 
     #[test]
+    fn equivalent_markers_skip_their_line() {
+        let source = "pub fn f(a: u32, b: u32) -> u32 {
+    let x = a + b; // mutants: equivalent the sum is only compared with itself
+    // mutants: equivalent shifted out below
+    let y = a * b;
+    let z = a - b; // mutants: equivalent
+    /// // mutants: equivalent a doc comment marks nothing
+    let s = \"// mutants: equivalent in a string\"; let w = a ^ b;
+    x + y + z + w + s.len() as u32
+}
+";
+        let (marked, unexplained) = equivalent_lines(source);
+        assert_eq!(
+            marked,
+            [
+                (2, "the sum is only compared with itself".to_string()),
+                (4, "shifted out below".to_string()),
+            ]
+            .into()
+        );
+        assert_eq!(unexplained, vec![5]);
+        let root = temp("equivalent");
+        let file = "engine/crates/g/c/src/lib.rs";
+        fs::create_dir_all(root.join("engine/crates/g/c/src")).unwrap();
+        fs::write(
+            root.join("engine/crates/g/c/Cargo.toml"),
+            "[package]\nname = \"c\"\n",
+        )
+        .unwrap();
+        fs::write(root.join(file), source).unwrap();
+        let changed: ChangedLines = [(file.to_string(), all_lines(source))].into();
+        let (found, notes) = find_mutants(&root, &changed).unwrap();
+        let lines: BTreeSet<u32> = found["c"].iter().map(|m| m.line).collect();
+        assert!(!lines.contains(&2) && !lines.contains(&4), "{lines:?}");
+        // The marker without a reason, the doc comment and the string are not honoured.
+        assert!(lines.contains(&5) && lines.contains(&7), "{lines:?}");
+        assert_eq!(
+            notes,
+            vec![
+                (
+                    "c".to_string(),
+                    format!("mutants: {file}:5 has `// mutants: equivalent` with no reason; not honoured")
+                ),
+                (
+                    "c".to_string(),
+                    format!("mutants: equivalent {file}:2 (1 skipped): the sum is only compared with itself")
+                ),
+                (
+                    "c".to_string(),
+                    format!("mutants: equivalent {file}:4 (1 skipped): shifted out below")
+                ),
+            ]
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_selection_is_the_same_for_a_seed() {
         let source = "pub fn f(a: u32) -> u32 {\n".to_string()
             + &(0..40)
@@ -1597,7 +1725,8 @@ pub fn is_even(n: u32) -> bool {
         for name in ["fixture_weak", "fixture_strong"] {
             let file = format!("engine/crates/g/{name}/src/lib.rs");
             let changed: ChangedLines = [(file, all_lines(FIXTURE_LIB))].into();
-            let found = find_mutants(&root, &changed).unwrap();
+            let (found, notes) = find_mutants(&root, &changed).unwrap();
+            assert!(notes.is_empty(), "{notes:?}");
             let mutants = &found[name];
             // `+`, `>`, `%`, `==` and the two bodies' defaults (two each).
             assert_eq!(mutants.len(), 8, "{mutants:#?}");
