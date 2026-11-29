@@ -258,8 +258,10 @@ impl BakedCellLighting {
             if channels > PROBE_SHADOW_LIGHTS
                 || !(p.spacing_m.is_finite() && p.spacing_m > 0.0)
                 || p.dims.contains(&0)
-                || p.dims.iter().map(|d| u64::from(*d)).product::<u64>()
-                    > u64::from(crate::probes::MAX_PROBES)
+                || p.dims
+                    .iter()
+                    .try_fold(1u64, |n, d| n.checked_mul(u64::from(*d)))
+                    .is_none_or(|n| n > u64::from(crate::probes::MAX_PROBES))
             {
                 return Err(bad("an unsound probe grid"));
             }

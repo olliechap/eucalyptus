@@ -39,7 +39,7 @@
   `euc_reflect` 0 and 5, `euc_gameplay` 0 and 1. The kernel, platform, diagnostics, transport and
   audio read the clock by design.
 - **Missing:** the editor, console and cook-worker profiles, the committed build-time baseline,
-  the codegen tools (schema, cvars, bindgen) and `check-hot-reload` in the pre-merge pipeline, the forge hook, a cache shared across machines (BUILD-34), remote execution. Settings: 8 keys,
+  the codegen tools (schema, cvars, bindgen) and `check-hot-reload` in the pre-merge pipeline, the forge hook, a cache shared across machines (BUILD-35), remote execution. Settings: 8 keys,
   7 live (`build.jobs`, `build.sccache`, `build.affected_tests`, `build.pre_merge_timeout_min`,
   and BUILD-10's `build.snapshot_keep`, `build.snapshot_max_gib`, `build.sccache_max_gib`).
 
@@ -343,7 +343,7 @@ warm target instead of compiling every third-party crate again, and a machine wi
 compiled crates between its checkouts. Both are opt-in, both are local to one machine, and neither
 can give a stale build: when anything that changes build outputs differs, the result is a cache
 miss. The remote half (a cache shared across machines, for agents on many hosts and cook workers)
-is BUILD-34.
+is BUILD-35.
 
 **Read first.** Module spec: What to build items 6 and 15, "Cache key", "Data formats" (cache
 config, warm snapshot), task slicing step 8, Evolution path v2, BUILD-D5. `docs/agents.md` ("Several
@@ -463,7 +463,7 @@ unchanged, with or without sccache.
 **Built (review).** `xtask cache snapshot|restore|prune|status|env` in `xtask/src/cache.rs`
 (`cache/key.rs`, `cache/archive.rs`, `cache/tests.rs`); `BuildSettings` reads the three new
 settings; CONTRIBUTING ("Warm builds"), `docs/agents.md` ("Start warm, not clean"). The remote
-half is BUILD-34. The `eucalyptus` MCP server did not connect, so the board was not updated.
+half is BUILD-35. The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Provisional on: none (BUILD-07 is done).
 
@@ -526,7 +526,7 @@ Still open:
   A follow-up WP if the measured time is worth it.
 - Third-party units keep their build times, so on a machine whose `CARGO_HOME` sources were
   unpacked after the snapshot was built Cargo rebuilds them (a miss, not an error). That matters
-  for BUILD-34's shared snapshots.
+  for BUILD-35's shared snapshots.
 - A unit is current when each of its inputs is older than its start, Cargo's own rule. A file whose
   time is set back after a build defeats that, as it defeats Cargo itself. A first version judged
   units against the newest file of the whole tree; the gate's own tests rewrite tracked fixtures
@@ -1484,7 +1484,124 @@ tests run in it. It changes `pre-merge.ron`, a protected path: qa-lead approval 
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md), KERN-32.
 
-### BUILD-34 Remote compile cache and shared snapshots
+### BUILD-34 Every crate's tests build without default features, and CI keeps it so
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | review |
+
+**Goal.** Filed from APIPE-41's Still open (#837). A game, a browser client, a dedicated server
+and a shipped build checked by `check-ship-features` (BUILD-24) take engine crates without their
+default features, but only `euc_asset_pipeline` and `euc_verify_harness` have a pre-merge step
+that builds their tests that way. The other crates with a `default` list passed APIPE-41's sweep
+by hand, and nothing keeps them passing: a test that needs a default feature can land in any of
+them without saying so, and a new crate with defaults is never checked at all. One ci step
+builds every such crate's tests without default features, found from `cargo metadata` so new
+crates are covered with nothing to register, and runs them too unless a run is too slow to pay
+twice. A crate whose trimmed build is deliberately unsupported is allow-listed with its reason,
+and an entry that no longer applies fails the check, as VER-35's allow-list does.
+
+**Read first.** The module spec's "CI graph as data" (BUILD-08), build profiles and BUILD-24
+paragraphs; the Built paragraphs of APIPE-37 and APIPE-41 (asset-pipeline build spec), BUILD-24
+(this file) and VER-35 (verification build spec); `engine/ci/pre-merge.ron` and
+`euc_build/src/ci.rs` (`the_pre_merge_pipeline_reads`); `xtask/src/main.rs` (`ci`) and
+`xtask/src/scratch_guard.rs` (VER-35's allow-list: an entry that matches nothing fails);
+`xtask/src/server.rs` (`local_metadata`, `LEAN`, `WEB_LEAN`).
+
+**Change.**
+- `xtask/src/no_default.rs` (new): the crates with a non-empty `default` list from `cargo
+  metadata --no-deps`, one `cargo test -p <crate> --no-default-features` per crate, with
+  `--no-run` for the crates `--build-only` names; the allow-list `ALLOWED` (crate, reason); the
+  verdict.
+- `xtask/src/main.rs`: the `test-no-default` subcommand. `xtask/src/server.rs`: `local_metadata`
+  is no longer test-only.
+- `engine/ci/pre-merge.ron`: one step, `test without default features`, running `xtask
+  test-no-default --build-only euc_audio`, in place of APIPE-41's `test no
+  import` and `test harness without fixtures`. `test no mesh cook` and `test no mesh cook with
+  opus` stay: they test feature sets between none and the defaults. `euc_build`'s
+  `the_pre_merge_pipeline_reads` lists the step.
+- Docs: this WP, the module spec's Implementation status, `progress.md`, APIPE-41's Still open.
+
+**API.** None in a crate. `cargo run -p xtask -- test-no-default [--build-only <crate>[,<crate>...]]`.
+
+**Steps.**
+1. List the workspace crates with a `default` list and build each one's tests with
+   `--no-default-features --no-run`; run them where cheap. Fix breakage in crates this WP may
+   edit by gating tests on their features (APIPE-41's way, without weakening an assertion); list
+   breakage in other owners' crates in `ALLOWED` with "owner to fix".
+2. The subcommand, with unit tests over a fixture metadata document.
+3. The ci step, timed against the two steps it replaces and against the whole run.
+4. The docs.
+
+**Tests.** In `xtask/src/no_default.rs`: `only_crates_with_a_default_list_are_checked`,
+`each_crate_is_its_own_invocation_built_or_run`, `a_failing_crate_fails_the_check_by_name`,
+`an_allowed_crate_may_fail_but_not_pass`,
+`an_entry_or_build_only_naming_no_crate_with_defaults_is_refused`,
+`the_arguments_parse`, `every_entry_has_a_reason`, `the_workspace_plan_reads`. `euc_build`'s
+`the_pre_merge_pipeline_reads` names the new step.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p xtask no_default` and `cargo test -p euc_build the_pre_merge_pipeline_reads`
+- `cargo run -p xtask -- test-no-default --build-only euc_audio`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- The crates come from `cargo metadata`, not a list: a new crate with defaults is checked.
+- One invocation per crate, so dev-dependencies of one crate cannot turn another's defaults back
+  on.
+- The two folded steps' behaviour is kept or strengthened (same crates, same features, every test
+  target run).
+- An allow-list entry that no longer applies fails the check.
+- The ci change is a person check (`engine/ci` is a protected area, owner qa-lead).
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph as data).
+
+**Built (review).** As the Change list says.
+- Provisional on: nothing (no dependencies). It builds on APIPE-41 (review), whose two
+  no-default-features steps it folds in.
+- **Sweep.** The workspace crates with a `default` list are `euc_asset_pipeline`, `euc_audio`,
+  `euc_audio_codec`, `euc_client`, `euc_input`, `euc_nav_build`, `euc_package`, `euc_platform`,
+  `euc_telemetry`, `euc_tls` and `euc_verify_harness`. Each one's tests build and pass with
+  `--no-default-features`, each crate on its own, so nothing needed fixing and no crate is in
+  another owner's area: the allow-list starts empty.
+- **Crates from `cargo metadata`.** `xtask test-no-default` reads `cargo metadata --no-deps
+  --offline` and takes every member whose `default` list is not empty, so a new crate with
+  defaults is checked with nothing to register; an empty `default = []` has nothing to trim and
+  is skipped.
+- **One invocation per crate.** Testing crates together unifies their features through
+  dev-dependencies (APIPE-41's finding), which would hide exactly this breakage; one
+  invocation per crate costs a feature resolve each but shares every dependency built with the
+  same features. The check runs every crate before its verdict, so one run lists every broken
+  crate, not only the first.
+- **Run, not only built.** A test can compile without a default feature and still need it at
+  run time, so each crate's tests are run (doc tests too) unless `--build-only` names it. Only
+  `euc_audio` is build-only: its `streaming` stream soak takes about 80 s here, and its
+  dev-dependencies turn Opus back on, so the run would repeat what `test` already ran. Every
+  other crate's run took under 20 s (`euc_platform`'s 14 s the longest).
+- **APIPE-41's steps.** `test no import` (`euc_asset_pipeline --no-default-features --tests`)
+  and `test harness without fixtures` are folded in: the same crates and features, now with the
+  pipeline's doc tests too, so the behaviour is the same or stronger. `test no mesh cook` and
+  `test no mesh cook with opus` stay, since they test feature sets between none and the defaults,
+  which this check does not choose.
+- **Allow-list.** `ALLOWED` in `xtask/src/no_default.rs`, (crate, reason). An allow-listed crate
+  is still built: if it passes, or names no crate with defaults, the check fails and says to
+  remove the entry, as VER-35's does. A failing crate not on the list fails the check with the
+  Cargo command to reproduce it.
+- **Time.** On 4 cores, dependencies warm from a previous run: the new step 83 s against 17 s for
+  the two steps it replaces, about 66 s more per ci run.
+  In a full `xtask ci` from a clean target it took 107 s, after the `test` step's 92 minutes
+  (the two steps it replaces took about 17 s), so it adds about 1.5 minutes to a two-hour run.
+- Still open:
+  - Person check: `engine/ci/pre-merge.ron` (protected, owner qa-lead): `test no import` and
+    `test harness without fixtures` are replaced by `test without default features`
+    (`xtask test-no-default --build-only euc_audio`).
+  - Only `--no-default-features` is checked, not each feature on its own (`cargo hack
+    --each-feature` style); a crate whose features combine badly is still caught only by its own
+    steps.
+
+### BUILD-35 Remote compile cache and shared snapshots
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|

@@ -94,6 +94,18 @@ impl ProcDdc {
             .finish()
     }
 
+    /// Reads one entry's bytes as [`ProcDdc`] reads every entry it gets from the cache, which
+    /// may be shared with other machines. Never panics; an `Err` is what the cache counts as
+    /// rejected. Public for tools that inspect a cache and for the fuzz targets (VER-07).
+    pub fn decode_entry(entry: &[u8]) -> Result<NodeOutputs, ProcError> {
+        decode(entry)
+    }
+
+    /// The entry [`ProcDdc`] writes for a piece's outputs: what [`Self::decode_entry`] reads.
+    pub fn encode_entry(outputs: &NodeOutputs) -> Result<Vec<u8>, ProcError> {
+        encode(outputs)
+    }
+
     /// The piece's outputs, if the cache has a whole entry for it.
     pub(crate) fn get(&self, piece: &[u8; 32]) -> Option<NodeOutputs> {
         let Some(bytes) = self.ddc.get(&Self::key(piece)) else {

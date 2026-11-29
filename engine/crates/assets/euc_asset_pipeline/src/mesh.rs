@@ -787,16 +787,7 @@ fn encode_mesh(mesh: &MeshIr, meshlets: Option<&Meshlets>) -> Result<Vec<u8>, As
     }
     for (j, wt) in mesh.joints.iter().zip(&mesh.weights) {
         w.put(j);
-        // Quantise so the four weights still sum to exactly 65535.
-        let mut q = wt.map(unorm16);
-        let sum: i32 = q.iter().map(|v| i32::from(*v)).sum();
-        let (big, _) = q
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, v)| **v)
-            .unwrap_or((0, &0));
-        q[big] = (i32::from(q[big]) + 65535 - sum).clamp(0, 65535) as u16;
-        w.put(&q);
+        w.put(&quantize_weights(*wt));
     }
     for i in &mesh.indices {
         if flags & WIDE_INDICES != 0 {
@@ -845,6 +836,28 @@ fn encode_mesh(mesh: &MeshIr, meshlets: Option<&Meshlets>) -> Result<Vec<u8>, As
         }
     }
     Ok(w.finish())
+}
+
+/// Four skin weights as unorm16 that sum to exactly 65535: the rounding error goes to the
+/// largest. Weights that sum to more than that error can absorb (past about 2) are first scaled
+/// down in proportion, so the written weights always sum to one and writing a decoded mesh
+/// again gives the same bytes.
+fn quantize_weights(weights: [f32; 4]) -> [u16; 4] {
+    let mut q = weights.map(unorm16);
+    let sum: u64 = q.iter().map(|v| u64::from(*v)).sum();
+    let big = |q: &[u16; 4]| {
+        q.iter()
+            .enumerate()
+            .max_by_key(|(_, v)| **v)
+            .map_or(0, |(i, _)| i)
+    };
+    if sum - u64::from(q[big(&q)]) > 65535 {
+        q = q.map(|v| ((u64::from(v) * 65535 + sum / 2) / sum) as u16);
+    }
+    let sum: i32 = q.iter().map(|v| i32::from(*v)).sum();
+    let at = big(&q);
+    q[at] = (i32::from(q[at]) + 65535 - sum).clamp(0, 65535) as u16;
+    q
 }
 
 /// Offsets as snorm16 of the largest component: the scale, then three values per vertex. An

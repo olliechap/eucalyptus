@@ -30,8 +30,10 @@ blake3 = { workspace = true, optional = true }
 # The unit tests encode.
 euc_audio_codec = { path = ".", features = ["encode"] }
 blake3 = { workspace = true }
-# `tests/whole_decode.rs` measures the largest allocation (AUD-17).
+# `tests/whole_decode.rs` measures the largest allocation (AUD-17), as do the fuzz targets.
 euc_memory = { workspace = true }
+# The fuzz targets (VER-07).
+euc_verify_harness = { workspace = true, default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

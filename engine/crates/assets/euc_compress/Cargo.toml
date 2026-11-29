@@ -21,6 +21,11 @@ zstd-safe = { workspace = true }
 zstd-sys = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# The fuzz targets (VER-07).
+euc_verify_harness = { workspace = true }
+euc_memory = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

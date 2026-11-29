@@ -163,13 +163,14 @@ impl ClusterMesh {
         self.clusters.iter().map(|c| c.level + 1).max().unwrap_or(0)
     }
 
-    /// Triangles in the source mesh (level 0).
+    /// Triangles in the source mesh (level 0); `u32::MAX` when that does not fit, which only
+    /// clusters sharing their indices can make.
     pub fn source_triangles(&self) -> u32 {
         self.clusters
             .iter()
             .filter(|c| c.level == 0)
             .map(Cluster::triangle_count)
-            .sum()
+            .fold(0u32, u32::saturating_add)
     }
 
     /// Whether cluster `index` is drawn for `cut`: its own error is within the threshold and
@@ -239,6 +240,12 @@ impl ClusterMesh {
             }
             if c.section >= self.section_count {
                 return bad(format!("cluster {n} names section {}", c.section));
+            }
+            if c.level == u16::MAX {
+                return bad(format!(
+                    "cluster {n} is at level {}, past the last",
+                    c.level
+                ));
             }
             let sphere = |s: &Sphere| finite3(&s.center) && s.radius.is_finite() && s.radius >= 0.0;
             if !sphere(&c.bounds)

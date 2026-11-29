@@ -41,6 +41,9 @@ euc_post = { workspace = true }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
+# The fuzz targets (VER-07).
+euc_verify_harness = { workspace = true }
+euc_memory = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -40,6 +40,8 @@ euc_world_cook = { workspace = true }
 euc_verify = { workspace = true }
 # LGT-30's size budget row records its sample through the perf gate's bench log.
 euc_verify_harness = { workspace = true }
+# The fuzz targets (VER-07).
+euc_memory = { workspace = true }
 # The goldens compare bakes with the path-traced reference (LGT-03), which only tests turn on.
 euc_lighting = { workspace = true, features = ["reference"] }
 # LGT-23's goldens draw a receiver at the LOD geometry's cull picks.

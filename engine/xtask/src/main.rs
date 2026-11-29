@@ -9,11 +9,13 @@ mod cross_build;
 mod debug_test;
 mod determinism;
 mod filing;
+mod fuzz;
 mod gpu;
 mod hot;
 mod layers;
 mod lockfile;
 mod manifest;
+mod no_default;
 mod plan;
 mod proto;
 mod provenance;
@@ -42,6 +44,7 @@ fn main() {
         Some("debug-test") => debug_test(),
         Some("determinism") => check_determinism(),
         Some("determinism-net") => check_determinism_net(),
+        Some("fuzz") => run_fuzz(args.collect()),
         Some("miri") => miri(args.collect()),
         Some("check-plan") => check_plan(),
         Some("loc-keys") => loc_keys(args.collect()),
@@ -58,12 +61,16 @@ fn main() {
         Some("instr") => verify(&["instr"], args.collect()),
         Some("starter-check") => starter_check(args.collect()),
         Some("soak") => soak(args.collect()),
+        Some("test-no-default") => test_no_default(args.collect()),
         Some("web") => web(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       {}", cache::USAGE);
             eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- debug-test");
+            eprintln!(
+                "       cargo run -p xtask -- test-no-default [--build-only <crate>[,<crate>...]]"
+            );
             eprintln!(
                 "       cargo run -p xtask -- soak net [--transport loopback|udp] [--minutes N] [--clients N] [--seed S] [--flood RATE[:PAYLOAD]] [--scratch]"
             );
@@ -77,6 +84,7 @@ fn main() {
             );
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- determinism-net");
+            eprintln!("       {}", fuzz::USAGE);
             eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
             eprintln!("       cargo run -p xtask -- check-plan");
             eprintln!(
@@ -320,6 +328,19 @@ fn debug_test() {
         Ok(()) => println!("debug-test ok, and {} is removed", target.display()),
         Err(err) => {
             eprintln!("debug-test: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Builds and runs every workspace crate's tests without its default features, one crate at a
+/// time; the crates `--build-only` names are only built (BUILD-34, `no_default`).
+fn test_no_default(args: Vec<String>) {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    match no_default::check(&workspace_root(), &cargo, &args) {
+        Ok(line) => println!("{line}"),
+        Err(err) => {
+            eprintln!("test-no-default: {err}");
             std::process::exit(1);
         }
     }
@@ -1136,6 +1157,18 @@ fn verify(command: &[&str], args: Vec<String>) {
 /// by `euc_verify_bots`' `net-soak` in the profile xtask itself was built in, so the nightly
 /// gate's `cargo run --release -p xtask -- soak net` runs the soak optimised in the release
 /// target the perf gate already builds.
+/// The nightly fuzz run over every crate's `tests/fuzz.rs` (VER-07).
+fn run_fuzz(args: Vec<String>) {
+    let result = fuzz::FuzzArgs::parse(args).and_then(|args| fuzz::fuzz(&workspace_root(), &args));
+    match result {
+        Ok(code) => std::process::exit(code),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn soak(args: Vec<String>) {
     let Some((kind, rest)) = args.split_first() else {
         eprintln!("usage: cargo run -p xtask -- soak net [--transport loopback|udp] [net-soak's arguments]");

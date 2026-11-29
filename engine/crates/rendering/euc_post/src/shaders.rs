@@ -43,9 +43,29 @@ struct PostParams {
     hdr: vec4<f32>,
 };
 struct ViewFlags {
-    // History valid, exposure snap, reactive mask bound, bloom levels.
+    // History valid (TAA: bit 1 also when last frame's thin-feature lock is valid), exposure
+    // snap, reactive mask bound, bloom levels.
     flags: vec4<u32>,
 };
+
+// TAA's colour history alpha (`TAA_HISTORY`, POST-22): the history length n, a whole number
+// from 1 to 127, plus half the thin-feature lock, which steps by 1/8. So 16 * alpha is the
+// integer 16 n + 8 lock, exact in Rgba16Float (`taa_history_alpha` on the CPU).
+fn taa_history_alpha(n: f32, lock: f32) -> f32 {
+    return n + 0.5 * lock;
+}
+fn taa_history_code(alpha: f32) -> f32 {
+    return round(max(alpha, 0.0) * 16.0);
+}
+// The history length of a colour history alpha.
+fn taa_history_n(alpha: f32) -> f32 {
+    return floor(taa_history_code(alpha) / 16.0);
+}
+// The thin-feature lock of a colour history alpha.
+fn taa_history_lock(alpha: f32) -> f32 {
+    let code = taa_history_code(alpha);
+    return (code - 16.0 * floor(code / 16.0)) / 8.0;
+}
 struct ExposureState {
     ev100: f32,
     exposure: f32,
@@ -271,14 +291,18 @@ pub const TAA_WGSL: &str = r#"
 @group(1) @binding(7) var<storage, read> state: ExposureState;
 @group(1) @binding(8) var<uniform> params: PostParams;
 @group(1) @binding(9) var<uniform> view_flags: ViewFlags;
-// Last frame's thin-feature lock and the motion it was set with.
+// The motion last frame's thin-feature locks were set with (Rg16Float); the lock itself is in
+// the colour history's alpha with the history length (`taa_history_alpha`, POST-22).
 @group(1) @binding(10) var lock_history: texture_2d<f32>;
 
 struct TaaOut {
+    // Colour, then `taa_history_alpha` of the history length and the lock (1 when set, falling
+    // by LOCK_DECAY a frame).
     @location(0) color: vec4<f32>,
+    // `history_distance` of the closest depth (R16Float, POST-22).
     @location(1) depth: f32,
-    // Lock (1 when set, falling by LOCK_DECAY a frame) and the motion it was set with.
-    @location(2) lock: vec4<f32>,
+    // The motion the lock was set with.
+    @location(2) lock_motion: vec2<f32>,
 };
 
 // A thin-feature lock lasts eight frames past the last ridge: long enough for the jitter to land
@@ -314,6 +338,19 @@ fn view_distance(d: f32) -> f32 {
         return near / d;
     }
     return near * far / (near + d * (far - near));
+}
+
+// The depth history (`TAA_DEPTH`, R16Float, POST-22) holds the linear view distance, which half
+// floats keep to 2^-11 of itself up to 65 km, not the device depth (which loses its precision
+// near an orthographic camera and far from a perspective one). 0 is the sky; a surface is kept
+// at least 1e-4 m so it never reads as sky, and past HISTORY_DISTANCE_MAX it reads as that.
+const HISTORY_DISTANCE_MAX: f32 = 65504.0;
+
+fn history_distance(d: f32) -> f32 {
+    if (d <= 0.0) {
+        return 0.0;
+    }
+    return clamp(view_distance(d), 1e-4, HISTORY_DISTANCE_MAX);
 }
 
 fn ndc_of(uv: vec2<f32>) -> vec2<f32> {
@@ -404,14 +441,15 @@ fn sample_weight(d: vec2<f32>) -> f32 {
 struct Resolved {
     color: vec4<f32>,
     depth: f32,
-    lock: vec4<f32>,
+    lock_motion: vec2<f32>,
 };
 
 // Runs at the output size. The colour, depth, motion and reactive inputs are at the render size
 // (`u_view.viewport`), the history at the output size (`u_view.output`). Only the reconstruction
 // filter is behind `scaled` (TAAU): the nearer-surface rule, the thin-feature lock and its
 // release run at native resolution too (POST-14).
-fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
+// Without `keep_lock` (`fs_taa_nolock`) no lock is read or written.
+fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     // Before a spatial upscaler TAA resolves at the render size, its history there too.
     let at_render = params.taa.w != 0.0;
     let out_size = select(u_view.output.xy, u_view.viewport.xy, at_render);
@@ -494,21 +532,30 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
     let inside = all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0));
     if (view_flags.flags.x != 0u && inside) {
         let prev_p = clamp(vec2<i32>(prev_uv * hist_size), vec2<i32>(0), hist_last);
-        let prev_depth = textureLoad(history_depth, prev_p, 0).r;
-        let prev_lock = textureLoad(lock_history, prev_p, 0);
-        lock_motion = prev_lock.yz;
-        let lock_live = prev_lock.x > 0.0
+        // Last frame's view distance here (0 for the sky).
+        let prev_distance = textureLoad(history_depth, prev_p, 0).r;
+        let prev_alpha = textureLoad(history_tex, prev_p, 0).a;
+        // Last frame's lock counts only while its lock history is valid (bit 1 of the flags).
+        let lock_valid = keep_lock && (view_flags.flags.x & 2u) != 0u;
+        let prev_lock = select(0.0, taa_history_lock(prev_alpha), lock_valid);
+        lock_motion = textureLoad(lock_history, prev_p, 0).xy;
+        let lock_live = prev_lock > 0.0
             && reactive <= 0.0
-            && length((motion - prev_lock.yz) * out_size) <= LOCK_MAX_DIVERGENCE;
-        lock = select(0.0, prev_lock.x, lock_live);
+            && length((motion - lock_motion) * out_size) <= LOCK_MAX_DIVERGENCE;
+        lock = select(0.0, prev_lock, lock_live);
         var force_clip = false;
         // Where this surface was last frame, if it did not move: its depth then.
-        var visible = (depth <= 0.0) == (prev_depth <= 0.0);
+        var visible = (depth <= 0.0) == (prev_distance <= 0.0);
         if (visible && depth > 0.0) {
             let world = u_view.inv_view_proj * vec4<f32>(ndc_of(uv), depth, 1.0);
             let prev_clip = u_view.prev_view_proj * vec4<f32>(world.xyz / world.w, 1.0);
-            let expected = view_distance(prev_clip.z / prev_clip.w);
-            let found = view_distance(prev_depth);
+            // Clamped as the history stores it.
+            let expected = clamp(
+                view_distance(prev_clip.z / prev_clip.w),
+                1e-4,
+                HISTORY_DISTANCE_MAX,
+            );
+            let found = prev_distance;
             visible = abs(found - expected) <= params.taa.z * expected + 0.01;
             if (!visible) {
                 if (lock_live && found < expected) {
@@ -526,7 +573,7 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
             }
         }
         if (visible) {
-            hist_len = textureLoad(history_tex, prev_p, 0).a;
+            hist_len = taa_history_n(prev_alpha);
             let h = to_ycocg(sample_history(prev_uv, hist_size, hist_scale, at_render) * exposure);
             var clipped = clip_aabb(h, box_lo, box_hi);
             if (lock > 0.0 && !force_clip) {
@@ -549,9 +596,6 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
     let wc = alpha / (1.0 + max(dot(current * exposure, LUMA) - 1.0, 0.0));
     let wh = (1.0 - alpha) / (1.0 + max(dot(history * exposure, LUMA) - 1.0, 0.0));
     let blended = (current * wc + history * wh) / max(wc + wh, 1e-6);
-    var out: Resolved;
-    out.color = vec4<f32>(max(blended, vec3<f32>(0.0)), n);
-    out.depth = depth;
     // A jittered sample lands on a feature thinner than a pixel only now and then, and the
     // frames between would clip it away. A ridge in this frame's samples locks the pixel's
     // history against clipping for a while, unless the reactive mask is set there.
@@ -560,7 +604,13 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
         next_lock = 1.0;
         lock_motion = motion;
     }
-    out.lock = vec4<f32>(next_lock, lock_motion, 0.0);
+    if (!keep_lock) {
+        next_lock = 0.0;
+    }
+    var out: Resolved;
+    out.color = vec4<f32>(max(blended, vec3<f32>(0.0)), taa_history_alpha(n, next_lock));
+    out.depth = history_distance(depth);
+    out.lock_motion = lock_motion;
     return out;
 }
 
@@ -571,11 +621,12 @@ fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
     let r = resolve(
         pos,
         params.taa.w == 0.0 && any(u_view.viewport.xy != u_view.output.xy),
+        true,
     );
     var out: TaaOut;
     out.color = r.color;
     out.depth = r.depth;
-    out.lock = r.lock;
+    out.lock_motion = r.lock_motion;
     return out;
 }
 
@@ -585,10 +636,11 @@ struct TaaOutNoLock {
 };
 
 // Native TAA without the thin-feature lock (`r.post.taa_lock_native` off, POST-17): the lock
-// history is the zero dummy, so no lock is ever live, and none is written.
+// history is the zero dummy and no lock is read, and none is written: the colour history's alpha
+// carries a lock of 0.
 @fragment
 fn fs_taa_nolock(@builtin(position) pos: vec4<f32>) -> TaaOutNoLock {
-    let r = resolve(pos, false);
+    let r = resolve(pos, false, false);
     var out: TaaOutNoLock;
     out.color = r.color;
     out.depth = r.depth;
@@ -796,7 +848,8 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         out = clamp(out + vec3<f32>(n * params.lens0.w * 2.0 * sqrt(l * (1.0 - l))), vec3<f32>(0.0), vec3<f32>(1.0));
     }
     if (params.tone.w == 1.0) {
-        out = vec3<f32>(clamp(texel.a / max(params.taa.y, 1.0), 0.0, 1.0));
+        // The history length, decoded from TAA's packed alpha (`taa_history_alpha`).
+        out = vec3<f32>(clamp(taa_history_n(texel.a) / max(params.taa.y, 1.0), 0.0, 1.0));
     }
     // The output transform (`output::HdrOutput::encode`).
     if (params.tone.z > 1.5) {

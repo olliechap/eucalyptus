@@ -466,7 +466,7 @@ What worked, and what cost time:
   builds"). Third-party crates come back; Cargo builds the worktree's own crates. After a clean
   `xtask ci`, `cargo run -q -p xtask -- cache snapshot` saves the target for the next agent. The
   gate itself still runs from a clean target; a cache folder lives on one machine, so a fresh
-  container starts empty until BUILD-34 adds a shared one.
+  container starts empty until BUILD-35 adds a shared one.
 - **Never name a model** in commit messages or pull request bodies.
 - **Provenance trailers go in the last paragraph.** When a commit carries `Task:`, `Harness:` or
   `Gates:`, put them in the message's final paragraph, together with `Co-Authored-By` and any other

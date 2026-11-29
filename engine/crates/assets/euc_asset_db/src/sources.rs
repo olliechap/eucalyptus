@@ -162,7 +162,12 @@ fn parse_day(text: &str) -> Option<u64> {
     let year: i64 = parts.next()?.parse().ok()?;
     let month: i64 = parts.next()?.parse().ok()?;
     let day: i64 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    // `YYYY`: a year of more digits overflows the arithmetic below.
+    if parts.next().is_some()
+        || !(0..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+    {
         return None;
     }
     let y = if month <= 2 { year - 1 } else { year };
@@ -172,7 +177,7 @@ fn parse_day(text: &str) -> Option<u64> {
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days).ok().map(|days| days * 86_400_000)
+    u64::try_from(days).ok()?.checked_mul(86_400_000)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -414,6 +419,17 @@ mod tests {
         assert_eq!(parse_day("2026-10-16"), Some(1_792_108_800_000));
         assert_eq!(parse_day("2026-13-01"), None);
         assert_eq!(parse_day("16/10/2026"), None);
+        assert_eq!(parse_day("9999-12-31"), Some(253_402_214_400_000));
+        // VER-07 `assetdb_source_list`: a year past four digits overflowed the day arithmetic
+        // and panicked in a debug build; it is refused.
+        assert_eq!(parse_day("2026666666666-10-16"), None);
+        assert_eq!(parse_day("10000-01-01"), None);
+        let list: SourceList = SourceList::parse(
+            r#"{"generated":"2026666666666-10-16","set":"","files":[]}"#,
+            "x",
+        )
+        .unwrap();
+        assert!(list.generated_unix_ms().is_err());
         assert_eq!(
             vendor_of("https://www.kenney.nl/assets/furniture-kit").as_deref(),
             Some("kenney.nl")

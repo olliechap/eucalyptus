@@ -1253,6 +1253,9 @@ impl MissionJournal {
         if let QuestNodeKind::Checkpoint(checkpoint) = graph.parts.nodes[i as usize].1 {
             let mut queued: Vec<u32> = self.dirty.iter().map(|r| r.0 .1).collect();
             queued.sort_unstable();
+            // One snapshot per checkpoint node, the newest, as a saved journal must hold: a
+            // journal patched on load can latch a checkpoint node it already has a snapshot of.
+            self.snapshots.retain(|s| s.node != i);
             self.snapshots.push(Snapshot {
                 checkpoint,
                 node: i,

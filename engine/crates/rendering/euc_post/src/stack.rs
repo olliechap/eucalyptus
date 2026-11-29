@@ -102,7 +102,9 @@ pub struct TaaSettings {
     /// Clip box half-width in standard deviations (`r.post.taa_gamma`).
     pub gamma: f32,
     /// Frames of history a pixel may accumulate; the current frame's weight never drops below
-    /// one over this.
+    /// one over this. Used as a whole number from 1 to `TAA_MAX_HISTORY` (127): a fraction is
+    /// dropped, so the history length packed in the colour history's alpha stays exact
+    /// (POST-22).
     pub max_history: f32,
     /// Halton phases before the jitter sequence repeats.
     pub phases: u32,
@@ -695,18 +697,81 @@ mod tests {
         let mb = |size, lock| {
             crate::taa_history_bytes(size, lock).map(|(_, b)| b.map(|b| b as f64 / 1e6))
         };
-        // Rgba16Float pairs are 8 bytes a texel twice, R32Float 4 twice.
+        // Rgba16Float pairs are 8 bytes a texel twice, Rg16Float 4 twice and R16Float 2 twice
+        // (POST-22 moved the lock to Rg16Float and the depth to R16Float).
         let at_4k = mb([3840, 2160], true);
         assert_eq!(
             at_4k.map(|b| b.map(|b| (b * 10.0).round() / 10.0)),
-            [Some(132.7), Some(66.4), Some(132.7)]
+            [Some(132.7), Some(33.2), Some(66.4)]
         );
         let at_1080 = mb([1920, 1080], true);
         assert_eq!(
             at_1080.map(|b| b.map(|b| (b * 10.0).round() / 10.0)),
-            [Some(33.2), Some(16.6), Some(33.2)]
+            [Some(33.2), Some(8.3), Some(16.6)]
         );
         assert_eq!(mb([3840, 2160], false)[2], None);
+    }
+
+    /// POST-22: every history length and lock the TAA shader can write survives the colour
+    /// history's Rgba16Float alpha exactly, and the shader packs and decodes as the CPU does.
+    #[test]
+    fn the_taa_history_alpha_round_trips_every_length_and_lock() {
+        use crate::{taa_history_alpha, taa_history_decode, TAA_MAX_HISTORY};
+        let mut pairs = 0;
+        for n in 1..=TAA_MAX_HISTORY as u32 {
+            for step in 0..=8u32 {
+                let (n, lock) = (n as f32, step as f32 / 8.0);
+                let alpha = taa_history_alpha(n, lock);
+                // Integer-coded: 16 alpha is 16 n + 8 lock.
+                assert_eq!(alpha * 16.0, (16 * n as u32 + step) as f32);
+                let stored = euc_rhi::f16_to_f32(euc_rhi::f32_to_f16(alpha));
+                assert_eq!(stored, alpha, "n {n} lock {lock} is not exact in f16");
+                assert_eq!(taa_history_decode(stored), (n, lock));
+                pairs += 1;
+            }
+        }
+        assert_eq!(pairs, 127 * 9);
+        // The lock steps the shader writes are those multiples of 1/8.
+        assert!(crate::shaders::TAA_WGSL.contains("const LOCK_DECAY: f32 = 0.125;"));
+        // The shader's packing and decoding are the CPU's.
+        let common = crate::shaders::COMMON_WGSL;
+        assert!(common.contains("return n + 0.5 * lock;"));
+        assert!(common.contains("return round(max(alpha, 0.0) * 16.0);"));
+        assert!(common.contains("return floor(taa_history_code(alpha) / 16.0);"));
+        assert!(common.contains("return (code - 16.0 * floor(code / 16.0)) / 8.0;"));
+    }
+
+    /// POST-22: the depth history holds a view distance at R16Float. From 0.1 mm to 65 km (any
+    /// projection: orthographic, or perspective at 1, 10 and 30 km with the smallest near
+    /// plane, since the stored value is the distance, not the device depth) it keeps every
+    /// distance within a hundredth of the disocclusion test's tolerance,
+    /// `depth_tolerance * d + 0.01` m, and the sky's 0 stays 0.
+    #[test]
+    fn the_taa_depth_history_keeps_view_distance_within_the_disocclusion_tolerance() {
+        let tolerance = PostStack::default().taa.depth_tolerance;
+        assert!(crate::shaders::TAA_WGSL.contains("const HISTORY_DISTANCE_MAX: f32 = 65504.0;"));
+        assert!(crate::shaders::TAA_WGSL
+            .contains("return clamp(view_distance(d), 1e-4, HISTORY_DISTANCE_MAX);"));
+        let mut d = 1e-4f32;
+        let mut checked = 0;
+        while d <= 65504.0 {
+            let stored = euc_rhi::f16_to_f32(euc_rhi::f32_to_f16(d));
+            assert!(stored > 0.0, "{d} reads as sky");
+            let error = (stored - d).abs();
+            assert!(
+                error <= 0.01 * (tolerance * d + 0.01),
+                "{d} m stored as {stored}"
+            );
+            d *= 1.01;
+            checked += 1;
+        }
+        assert!(checked > 1500);
+        for km in [1.0f32, 10.0, 30.0] {
+            let d = km * 1000.0;
+            let stored = euc_rhi::f16_to_f32(euc_rhi::f32_to_f16(d));
+            assert!((stored - d).abs() / d <= 2f32.powi(-11), "{km} km");
+        }
+        assert_eq!(euc_rhi::f16_to_f32(euc_rhi::f32_to_f16(0.0)), 0.0);
     }
 
     #[test]

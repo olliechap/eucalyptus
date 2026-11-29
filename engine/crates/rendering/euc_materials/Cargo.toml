@@ -31,8 +31,10 @@ serde_json = { workspace = true }
 # Scenes from source, through the importers (KERN-18).
 euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 euc_lighting = { workspace = true }
-# The counting allocator of the decal steady-state test (REND-30).
+# The counting allocator of the decal steady-state test (REND-30) and the fuzz targets.
 euc_memory = { workspace = true }
+# The fuzz targets (VER-07).
+euc_verify_harness = { workspace = true }
 # The shared visibility-buffer test scene (MAT-03).
 euc_renderer = { workspace = true, features = ["test-scene"] }
 
