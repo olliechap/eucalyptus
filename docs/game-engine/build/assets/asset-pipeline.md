@@ -1570,13 +1570,179 @@ No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | APIPE-09 | todo |
+| P4 | M | APIPE-09 | doing |
 
-**Scope.** A `SharedCache` backend for an S3-compatible object store or a plain HTTP cache
-(`s3://`, `https://` in `ddc.shared_url`), over a blocking HTTP client through `euc_tls` with no
-async runtime; batched existence checks (`bench_ddc_remote_batch`); write-back off the cook
-worker; credentials from the environment of CI and farm workers only, never from a project file.
-Gate: the write-policy tests of APIPE-09 against a loopback server, and the remote lookup budget.
+**Goal.** `ddc.shared_url` may name an S3-compatible bucket (`s3://bucket/prefix`) or a plain
+HTTP cache (`https://host/path`, and `http://` on a trusted network), as well as a folder. The
+backend is one more `SharedCache`: cache keys, entry bytes and the integrity check are unchanged,
+so a remote entry is byte for byte what a folder share holds. Existence checks are batched, so a
+cook asks about all its source keys in a few round trips rather than one per key. Writes go to a
+background queue, so no cook worker waits on the network. Credentials come from the
+environment of the machine (CI and farm workers), never from a project file, and are never
+logged. Any remote failure is a miss: the cook goes on with the local cache, and only a writer
+that cannot reach the cache when it opens fails.
+
+**Read first.** Module spec: "Derived-data cache" (write policy, integrity), the settings table
+(`ddc.*`), the budgets row `bench_ddc_remote_batch`, task slicing step 11. APIPE-09 above (its
+Decisions and Built paragraphs: the trait, the write policy, the eight-error offline rule,
+synchronous writes) and APIPE-30 (`host_tag`; nothing here changes keys). PROC-25 (procgen
+follows `ddc.shared_*`: it is handed the cooker's cache, so it gets the remote backend with no
+change). TERR-30's bounded reads (every length checked against a cap before allocating).
+`euc_ddc/src/{cache,shared}.rs`; `euc_tls/src/{lib,stream}.rs` (`TlsClient`, `TlsRoots`,
+`TlsStream`; the blocking client); AGENTS.md's TLS and async-runtime rules;
+`euc_online/src/http1.rs` (the online client's sans-IO HTTP/1.1 reader, which this WP does not
+link: it is in a networking crate another agent owns).
+
+**Change.**
+- New crate `engine/crates/assets/euc_ddc_remote` (L1, shared, `unsafe_code = "forbid"`, the
+  determinism lints): `http.rs` (a blocking HTTP/1.1 client over `TcpStream` or `euc_tls`),
+  `sigv4.rs` (AWS Signature Version 4 over `sha2`, already in the lock), `address.rs` (parsing
+  `ddc.shared_url` and the environment), `remote.rs` (`RemoteShare`, the `SharedCache`
+  implementation), `lib.rs` (`open_shared`), and `tests/` with a std-only loopback server.
+- `euc_ddc`: three provided methods on `SharedCache` (`contains_many`, `put_if_absent`,
+  `write_behind`), `DerivedDataCache::lookup_shared`, the write-behind queue and
+  `flush_shared`, and three counters on `DdcStats`.
+- `euc_asset_pipeline`: a `remote` feature (default on, native only) that opens the shared
+  cache through `euc_ddc_remote`; `settings.rs` reads the three new keys; `cook.rs` batches the
+  source keys' lookup before dispatch and drains the write queue at the end of a cook;
+  `tests/remote_ddc.rs` (the write-policy tests against the loopback server) and
+  `tests/bench_ddc_remote.rs` (`bench_ddc_remote_batch`).
+- `asset-pipeline.settings.ron`: `ddc.shared_timeout_ms`, `ddc.shared_connections`,
+  `ddc.shared_write_queue_mb`, all live; `ddc.shared_url`'s help names the new forms.
+- `engine/layers.ron` (protected): `euc_ddc_remote` at layer 1 and the peer edge
+  `("euc_asset_pipeline", "euc_ddc_remote")`. `xtask/src/server.rs`: `euc_ddc_remote` and
+  `rustls` in the lean `euc_asset_pipeline` row's forbidden list.
+- Docs: the module spec's Crate(s) row, Derived-data cache notes and Implementation status;
+  `progress.md`.
+
+**API.**
+
+```rust
+// euc_ddc
+pub trait SharedCache: Send + Sync + 'static {
+    // describe, get, contains, put as before
+    /// One answer per key, in order. Default: `contains` for each.
+    fn contains_many(&self, keys: &[CacheKey]) -> Result<Vec<bool>, DdcError>;
+    /// Stores `entry` unless the key is there; true when it stored it. Default: contains, put.
+    fn put_if_absent(&self, key: &CacheKey, entry: &[u8]) -> Result<bool, DdcError>;
+    /// Whether writes should leave the cook worker (a network store). Default false.
+    fn write_behind(&self) -> bool;
+}
+impl DerivedDataCache {
+    pub fn with_shared_queue(self, cache: Arc<dyn SharedCache>, write: bool, queue_bytes: u64) -> Self;
+    pub fn lookup_shared(&self, keys: &[CacheKey]) -> usize;      // shared hits among local misses
+    pub fn flush_shared(&self, timeout: Duration) -> bool;         // queue drained in time
+    pub fn shared_pending(&self) -> (u64, u64);                    // (entries, bytes) queued
+}
+pub struct DdcStats { /* … */ pub shared_lookups: u64, pub shared_known_misses: u64,
+    pub shared_dropped: u64 }
+
+// euc_ddc_remote
+pub const MAX_REMOTE_ENTRY_BYTES: u64;                             // 2 GiB, a safety constant
+pub struct RemoteOptions { pub timeout: Duration, pub connections: usize,
+    pub max_entry_bytes: u64, pub roots: Option<TlsRoots> }
+pub struct RemoteEnv { /* the named variables only */ }
+impl RemoteEnv {
+    pub fn from_process() -> Self;                                 // reads only the names below
+    pub fn from_pairs<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self;
+}
+pub enum RemoteKind { Http, S3 }
+pub struct RemoteShare { /* endpoint, kind, client, credentials (redacted in Debug) */ }
+impl RemoteShare {
+    pub fn open(url: &str, write: bool, options: &RemoteOptions, env: &RemoteEnv)
+        -> Result<Self, DdcError>;
+    pub fn kind(&self) -> RemoteKind;
+}
+impl SharedCache for RemoteShare { /* all seven methods; write_behind is true */ }
+/// Folders through `euc_ddc::open_shared`, `http(s)://` and `s3://` here.
+pub fn open_shared(url: &str, project_root: &Path, write: bool, options: &RemoteOptions,
+    env: &RemoteEnv) -> Result<Option<Arc<dyn SharedCache>>, DdcError>;
+```
+
+**Steps.**
+1. Addresses. `https://host[:port]/base` and `http://…`: objects at
+   `<base>/v1/entries/ab/<key hex>`, the folder layout. `s3://bucket/prefix` with optional
+   `?region=…&endpoint=…&style=path|virtual`; anything else in the query is refused. Region from
+   the address, then `AWS_REGION`, `AWS_DEFAULT_REGION`, then `us-east-1`; endpoint from the
+   address, then `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL`, then
+   `https://s3.<region>.amazonaws.com`; style virtual-host on AWS for a bucket name that is a DNS
+   label, path-style otherwise. A user or password in any address is refused: credentials go in
+   the environment.
+2. Credentials. `RemoteEnv::from_process` reads only `AWS_ACCESS_KEY_ID`,
+   `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`, `AWS_DEFAULT_REGION`,
+   `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL`, `EUC_DDC_HTTP_TOKEN` (a bearer token for an HTTP
+   cache) and `EUC_DDC_CA_FILE` (PEM roots for a studio CA). S3 with no keys reads anonymously;
+   a writer with no keys is refused at open. A key or token is never sent over plain `http://`
+   unless the host is a loopback address. Secrets are held in a type whose `Debug` prints
+   `<redacted>`, and no error text includes a header.
+3. The client. One request at a time per connection, `Connection: keep-alive`, a fresh
+   connection on a stale one (one retry when the server closed it before any byte of the
+   answer). Connect, read and write time out at `ddc.shared_timeout_ms`. A response head is at
+   most 16 KiB and 64 headers; a body is `Content-Length` or chunked, and either is checked
+   against `max_entry_bytes` before anything is allocated (and allocation grows with what
+   arrives, never past the declared length). HEAD, 204 and 304 have no body. TLS through
+   `euc_tls::TlsClient` with the OS roots, or `EUC_DDC_CA_FILE`'s, or the options' roots (tests).
+4. SigV4. Canonical request with the URI path encoded per S3, sorted query, signed headers
+   `host;x-amz-content-sha256;x-amz-date` (plus `x-amz-security-token` and `if-none-match` when
+   sent), `UNSIGNED-PAYLOAD` never: the payload's SHA-256 is signed. The date comes from the wall
+   clock (the one allowed clock read, as for a certificate). Checked against AWS's published
+   GET example with its published example keys.
+5. Operations. `get` is GET: 200 is the entry, 404 a miss, anything else an error. `contains` is
+   HEAD (200 / 404). `put` is PUT (replaces, so a writer's put mends a corrupt entry).
+   `put_if_absent` is PUT with `If-None-Match: *`; 412 means it was there. `contains_many`
+   splits the keys over up to `ddc.shared_connections` threads, each pipelining HEADs over one
+   connection in windows of 64 (a HEAD answer has no body, so the answers read back in order),
+   reconnecting to resend unanswered requests if the server closes the connection.
+6. The cache. `lookup_shared` asks the shared cache about every key the local cache lacks in
+   one `contains_many`; keys it lacks are remembered, so their `get` counts a shared miss with
+   no request (`shared_known_misses`). A put forgets the key. With a `write_behind` backend,
+   puts and a writer's backfill (`put_if_absent`) go to one background thread through a queue
+   capped at `ddc.shared_write_queue_mb`; a full queue drops the write and counts it
+   (`shared_dropped`): it costs a later miss, never a wait. The writer thread updates
+   `shared_puts`, `bytes_up`, `shared_errors` and the offline count as synchronous writes do.
+   `flush_shared` waits for the queue; dropping the cache flushes with a bound and stops the
+   thread. A folder share keeps APIPE-09's synchronous writes.
+7. The cooker. `Cooker::with_settings` opens through `euc_ddc_remote::open_shared` with the
+   settings and `RemoteEnv::from_process()`. A writer probes the remote at open (a HEAD that
+   must answer 200 or 404), so a CI cook with wrong keys or an unreachable cache fails before it
+   cooks; a reader does not probe. `cook_sources` calls `lookup_shared` with every job's source
+   key before dispatch. `cook` drains the queue before it reports, and the report's shared line
+   adds dropped writes and any left pending.
+
+**Tests.** Loopback server: std `TcpListener`, one thread a connection, an in-memory object map,
+switches for failure modes, a request log (method, path, headers) for asserting what was sent.
+- `euc_ddc`: `lookup_shared_remembers_misses_and_put_forgets`,
+  `write_behind_puts_leave_the_worker_and_flush`, `a_full_write_queue_drops_and_counts`,
+  `put_if_absent_default_and_backfill`.
+- `euc_ddc_remote` unit: address forms and refusals (credentials in the URL, unknown query
+  keys, http with a key off loopback), environment precedence, SigV4 against the AWS example,
+  `Debug` redaction, response-head and chunk parsing with hostile input.
+- `euc_ddc_remote/tests/loopback.rs`: hits, misses, `contains_many` over many keys with the
+  server closing every few requests, timeouts (a server that never answers: an error within the
+  timeout), bad responses (garbage head, 500, 403), an oversize declared length and an oversize
+  chunked body refused before allocation, `put_if_absent` and 412, S3 path-style requests
+  signed with the example keys (the server checks the headers are there), anonymous S3 reads,
+  HTTPS through `euc_tls`'s self-signed certificate.
+- `euc_asset_pipeline/tests/remote_ddc.rs`, APIPE-09's write-policy tests against the loopback
+  server: a writer fills it and a reader reads through; a reader never writes; a corrupt remote
+  entry is a miss and is not kept; a writer's local hit backfills; an unreachable remote takes
+  the cache offline after eight errors and the cook still succeeds; a writer that cannot reach
+  the remote fails at open.
+- `bench_ddc_remote_batch` (`euc_verify_harness::bench::exclusive()`): `lookup_shared` of 1,000
+  keys, half present, against the loopback server; records samples and asserts the hard limit.
+
+**Settings.** `ddc.shared_timeout_ms` (Int 100 to 600000, default 5000),
+`ddc.shared_connections` (Int 1 to 64, default 8), `ddc.shared_write_queue_mb` (Int 0 to
+65536, default 512; 0 writes synchronously), all `live: true`. `MAX_REMOTE_ENTRY_BYTES` stays a
+constant (settings.md "What stays a constant": a safety bound, not a deployment choice).
+
+**Done when.** `cargo test -p euc_ddc -p euc_ddc_remote -p euc_asset_pipeline`; `cargo run -p
+xtask -- check-deps`, `check-server`, `check-settings`, `check-plan`, `budgets-sync --check`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No test reaches the network beyond loopback; no key in the repository but AWS's
+published example keys; no async runtime in `cargo tree -p euc_ddc_remote`; `euc_tls` used
+through its public API only; a remote failure never fails a reader's cook.
 
 **Spec.** Task slicing step 11; [Derived-data cache](../../modules/assets/asset-pipeline.md#derived-data-cache).
 
