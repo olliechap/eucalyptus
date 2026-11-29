@@ -8,6 +8,11 @@
 #[path = "../../crates/networking/euc_replication/tests/common/mod.rs"]
 pub mod repl_common;
 
+/// The voxel target's fixture (VOX-08b): `euc_voxel_data`'s `tests/common`, so the seeds its
+/// `tests/fuzz_seeds.rs` writes (`seeds/mvce_decode`) open here exactly as they do there.
+#[path = "../../crates/rendering/euc_voxel_data/tests/common/mod.rs"]
+pub mod voxel_common;
+
 use std::sync::Arc;
 
 use euc_ecs::World;

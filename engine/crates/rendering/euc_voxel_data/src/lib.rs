@@ -8,6 +8,13 @@
 //! Chunks may hold the field's texels ([`VoxelChunks::with_texels`]), which
 //! [`EditOp::Paint`] and [`EditOp::Blend`] change.
 //!
+//! A replicated field is cut into regions of whole chunks ([`ChunkRegion`], VOX-08b): an edit
+//! is applied within each region it reaches ([`VoxelChunks::apply_within`]), a client catching up
+//! on a region loads its chunk edits as one `MVCE` encoding ([`encode_chunk_edits`],
+//! [`decode_chunk_edits`], a decoder for bytes from the network), and a region's base hash
+//! ([`region_base_hash`]) catches a server and a client whose base fields differ. The network
+//! plumbing is `euc_voxel_net`'s (VOX-08d).
+//!
 //! A dedicated server reads its base field from the cooked bake (`MVXB`) with [`BakedBase::read`]
 //! (VOX-08c), the same reader `euc_voxel`'s baked decoder uses for the base.
 //!
@@ -20,6 +27,7 @@
 mod baked;
 mod chunk;
 mod edit;
+mod region;
 
 pub use baked::{
     baked_error, lod_image_sizes, read_baked_prefix, BakedBase, BakedPrefix, BAKED_FLAG_BOTTOM,
@@ -32,6 +40,10 @@ pub use chunk::{
 pub use edit::{
     decode_edits, encode_edits, EditOp, EditReceipt, EditShape, VoxelEdit, EDITS_MAGIC,
     EDITS_VERSION, EDITS_VERSION_HEIGHTS,
+};
+pub use region::{
+    decode_chunk_edits, encode_chunk_edits, fnv1a64, region_base_hash, ChunkRegion,
+    CHUNK_EDITS_MAGIC, CHUNK_EDITS_VERSION, MAX_REGION_CHUNK_SIZE,
 };
 
 use thiserror::Error;

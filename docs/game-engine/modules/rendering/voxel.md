@@ -42,6 +42,8 @@
 
 **Review (server field source from the bake, VOX-08c).** A dedicated server reads its base field from the same cooked `MVXB` file the clients load: `euc_voxel_data::BakedBase::read` parses the header, the heights and holes, and the atlas, checked as the clients' reader checks them, and stops before the chunks' meshes; it gives the field, the chunk layout, the meshing parameters and the field's texels (the atlas's image 0), and `BakedBase::chunks` the live chunks with the texels held and nothing waiting to rebuild, equal to `BakedVoxels::chunks` from the same bytes. `BakedVoxels::decode` reads the same base through the same reader and then the meshes, so there is one parser for the base, not two; `BAKED_MAGIC` and `BAKED_VERSION` moved with it and `euc_voxel` re-exports them. A server never checks the meshes, so a file whose meshes are damaged loads on the server and is refused by the clients; any file a client decodes gives the server the same base. No byte or golden changed.
 
+**Review (voxel data for replication, VOX-08b).** `euc_voxel_data` holds what a replicated field needs, render-free and testable without the network. `VoxelEdit::bounds` is public: an edit's clipped box (x0, y0, x1, y1, ends exclusive), worked in `u64`, whose area a server caps. `VoxelChunks::apply_within(edit, rect)` is `apply` on only the pixels inside `rect`: over rectangles that tile the field it gives exactly what `apply` gives once, state and receipt, so a client applying each region's slice of an edit changes every pixel once (`Raise` and `Blend` are not idempotent). `VoxelEdit`, `EditShape` and `EditOp` derive `Reflect` under the pinned paths `euc_voxel_data::VoxelEdit`, `euc_voxel_data::EditShape` and `euc_voxel_data::EditOp`, so the replay privacy check can walk a replicated list (`EditOp::Raise`'s `i16` needed `euc_reflect` to reflect `i8` and `i16`); `ChunkEdits` keeps `euc_voxel::ChunkEdits`. A region is a `ChunkRegion`: a rectangle of whole chunks inside the field (`VoxelChunks::region(rect)`; chunks of at most `MAX_REGION_CHUNK_SIZE`, 256, pixels a side, so an index is a `u16`). Its chunk edits encode as `MVCE` (`encode_chunk_edits(region, edits)`, `decode_chunk_edits(bytes, region)`, `CHUNK_EDITS_VERSION` 1): `"MVCE"`, `u16` version, `u32` chunk size, `u16` chunk count, then per edited chunk in `ChunkCoord` order its `u16` column and row, a `u32` column count with a `u16` index and an `i32` height (-1 a hole) each, and a `u32` texel count with a `u16` index and RGBA each, all little-endian. The decoder is a hostile-input parser that never panics: given the region it expects, it refuses another magic or version, a chunk size of 0 or another than the region's, a chunk count above the region's chunks or the bytes left, a chunk outside the region and chunks that repeat or are out of order, a column or texel count above the chunk's own area (narrow edge chunks included) or the bytes left, a chunk listed with no edit, an index out of order or at or past its chunk's area, a height outside -1 to 65,535, texels when the field holds none, a short read and trailing bytes; the encoder refuses the same entries, so an accepted input re-encodes to the same bytes, and it reserves no more than its input holds (one allocation at most 4 times the input, everything held at most 5 times, tested with a counting allocator over 100,000 seeded mutations). `VoxelChunks::region_edits` gives what a server encodes for a catch-up and `load_region_edits` loads one, absolute: every chunk of the region is put back to its base and its entry laid on top, checked first, so a refusal changes nothing. A catch-up taken at a region's sequence number followed by the batches after it, applied with `apply_within`, ends in the server's state whatever the client held before. The region base hash (`region_base_hash(field, texels, rect)`, and `VoxelChunks::region_base_hash(rect)` over the chunks' base, unchanged by edits) is FNV-1a-64 (`fnv1a64`) over the rect's four `u32`s, a byte for whether texels are held, each pixel's height as an `i32` (-1 a hole) row by row, then with texels each pixel's RGBA row by row; it is fixed, with test vectors, and catches content or build mismatches, not attacks (the server is trusted). The fuzz target `mvce_decode` in `engine/fuzz` decodes with the tests' own fixture, with seeds in `engine/fuzz/seeds/mvce_decode` checked by `tests/fuzz_seeds.rs`. The wire types, page assembly, the field descriptor and the network are VOX-08d's. No byte or golden changed.
+
 **Still to do.** A mesher without T-junctions whose rectangles share corners, for a bigger cut in vertices than sharing gives greedy rectangles (sharing a per-pixel mesh would leave about a quarter of the vertices), replicated edits, facades other than the oblique box (signs, fences and trees are columns with relief), and an agent surface (VOX-10).
 
 ## Purpose and scope
@@ -71,7 +73,7 @@ Pixel art is drawn flat. A game that wants the same art in 3D (a voxel take on a
 3. Oblique boxes. Built.
 4. Extruded sprite figures and sheet frames. Built.
 5. Index-shared vertices and merging across heights; LODs for far areas.
-6. Run-time edits with chunked rebuilds (v2). Built (VOX-05, done); chunk LODs built (VOX-07, done); texel edits built (VOX-09, done); the data model in a crate a dedicated server links (VOX-08a, review); the server's base field read from the bake (VOX-08c, review); replication is VOX-08b to VOX-08d (split from VOX-08 by `reviews/p4m-b16-vox08-plan-ruling.md`).
+6. Run-time edits with chunked rebuilds (v2). Built (VOX-05, done); chunk LODs built (VOX-07, done); texel edits built (VOX-09, done); the data model in a crate a dedicated server links (VOX-08a, review); the server's base field read from the bake (VOX-08c, review); the data replication needs, regions, `MVCE` and the base hash (VOX-08b, review); replication is VOX-08d (split from VOX-08 by `reviews/p4m-b16-vox08-plan-ruling.md`).
 7. An asset processor that bakes meshes (VOX-06, review), and the agent surface (VOX-10).
 
 ## Public API sketch
@@ -119,6 +121,28 @@ pub struct ChunkGeometries { /* chunk -> geometry */ }
 pub trait ChunkMeshing { /* chunk_mesh, rebuild, lod_image_sizes, chunk_lods, rebuild_lods */ }
 impl ChunkMeshing for VoxelChunks { /* ... */ }
 impl VoxelChunks { pub fn clear_dirty(&mut self); }   // public: a server never meshes
+
+// Voxel data for replication (VOX-08b, euc_voxel_data).
+impl VoxelEdit { pub fn bounds(&self, width: u32, height: u32) -> Option<[u32; 4]>; }  // x0, y0, x1, y1
+impl VoxelChunks {
+    pub fn apply_within(&mut self, edit: &VoxelEdit, rect: [u32; 4]) -> EditReceipt;
+    pub fn region(&self, rect: [u32; 4]) -> Result<ChunkRegion, VoxelError>;
+    pub fn region_edits(&self, region: &ChunkRegion) -> Vec<ChunkEdits>;
+    pub fn load_region_edits(&mut self, region: &ChunkRegion, edits: &[ChunkEdits]) -> Result<EditReceipt, VoxelError>;
+    pub fn region_base_hash(&self, rect: [u32; 4]) -> Result<u64, VoxelError>;
+}
+pub struct ChunkRegion { /* field, chunk size, whole-chunk rect, texels held */ }
+impl ChunkRegion {
+    pub fn new(field: [u32; 2], chunk_size: u32, rect: [u32; 4], texels: bool) -> Result<Self, VoxelError>;
+    pub fn chunks(&self) -> impl Iterator<Item = ChunkCoord> + '_;
+    pub fn chunk_area(&self, chunk: ChunkCoord) -> Option<u32>;
+    pub fn max_encoded_len(&self) -> usize;
+}
+pub fn encode_chunk_edits(region: &ChunkRegion, edits: &[ChunkEdits]) -> Result<Vec<u8>, VoxelError>;  // MVCE
+pub fn decode_chunk_edits(bytes: &[u8], region: &ChunkRegion) -> Result<Vec<ChunkEdits>, VoxelError>;
+pub const CHUNK_EDITS_VERSION: u16 = 1;
+pub fn region_base_hash(field: &HeightField, texels: Option<&PixelImage>, rect: [u32; 4]) -> Result<u64, VoxelError>;
+pub fn fnv1a64(bytes: &[u8]) -> u64;
 
 // Chunk LODs (VOX-07): every level of a chunk closes on its own.
 impl VoxelChunks {

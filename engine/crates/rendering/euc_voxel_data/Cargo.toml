@@ -16,6 +16,15 @@ ships = true
 euc_reflect = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# tests/alloc.rs bounds what the MVCE decoder allocates (VOX-08b).
+euc_memory = { workspace = true }
+
+# The allocation count runs alone, without libtest's threads.
+[[test]]
+name = "alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

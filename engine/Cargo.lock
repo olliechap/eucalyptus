@@ -2610,6 +2610,7 @@ dependencies = [
 name = "euc_voxel_data"
 version = "0.1.0"
 dependencies = [
+ "euc_memory",
  "euc_reflect",
  "thiserror 2.0.21",
 ]
