@@ -157,6 +157,9 @@ pub struct HlodRuntime {
     proxy_levels: u16,
     shown: Vec<HlodDraw>,
     held: BTreeSet<CellId>,
+    /// The held cells whose standing-in proxy is still loading: no resident representative
+    /// exists yet, so not even memory pressure may let them go (invariant 2, WPART-33).
+    held_loading: BTreeSet<CellId>,
     counters: HlodCounters,
     /// Scratch: this tick's proxies in range, with the distance to the nearest source.
     near: BTreeMap<CellId, f64>,
@@ -333,6 +336,13 @@ impl HlodRuntime {
     /// it is in range and not yet fully faded in.
     pub fn holds(&self, cell: CellId) -> bool {
         self.held.contains(&cell)
+    }
+
+    /// Whether `cell` is held because the proxy that will stand in for it is still loading,
+    /// not only for its fade. Such a hold is kept even at Critical pressure, where a fade hold
+    /// is dropped (WPART-33): letting the cell go would leave nothing resident for it.
+    pub fn holds_for_load(&self, cell: CellId) -> bool {
+        self.held_loading.contains(&cell)
     }
 
     /// The cells held this tick, ascending.
@@ -838,6 +848,7 @@ impl HlodRuntime {
     /// range, usable, and not yet fully faded in.
     fn find_held(&mut self) {
         self.held.clear();
+        self.held_loading.clear();
         let full = self.config.fade_ticks;
         // `track_live` ran this tick: `active` is the streamer's active cells.
         let mut released = std::mem::take(&mut self.released);
@@ -876,6 +887,7 @@ impl HlodRuntime {
             }
             if nearest_loading == Some(true) {
                 wait = true;
+                self.held_loading.insert(cell);
             }
             if wait {
                 self.held.insert(cell);
