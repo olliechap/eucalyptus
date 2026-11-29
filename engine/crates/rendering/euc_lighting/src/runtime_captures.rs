@@ -11,10 +11,10 @@
 //! are in, so a slot never holds a half-updated capture.
 //!
 //! When the pool is BC6H (LGT-32), the prefilter writes into an encode source instead, and
-//! `capture_encode` encodes every mip (mip 0 from the staging cube) to BC6H blocks, mode 11,
-//! as the texture cook's `bc6h_encode_block_mode11` does, into a buffer copied into the slot.
-//! The cook's `bc6h_encode_block` also writes two-region modes (LGT-33); the GPU stays on
-//! mode 11, and every reader decodes both.
+//! `capture_encode` encodes every mip (mip 0 from the staging cube) to BC6H blocks into a
+//! buffer copied into the slot: as the texture cook's `bc6h_encode_block` does (mode 11 or a
+//! two-region mode, LGT-34) while `r.gi.capture_bc6h_two_region` is on, else as its
+//! `bc6h_encode_block_mode11` does (LGT-32). Each is its own pipeline, made when first needed.
 //!
 //! A baked capture with light terms (LGT-31) is relit into its slot by
 //! [`CaptureUpdate::add_relight_pass`]: its terms go up into a terms texture, and
@@ -41,7 +41,7 @@ use crate::captures::{
 };
 use crate::gpu::{f32_bytes, layout};
 use crate::shaders::{
-    CAPTURE_COMMON_WGSL, CAPTURE_DOWNSAMPLE_WGSL, CAPTURE_ENCODE_WGSL, CAPTURE_FACE_WGSL,
+    capture_encode_wgsl, CAPTURE_COMMON_WGSL, CAPTURE_DOWNSAMPLE_WGSL, CAPTURE_FACE_WGSL,
     CAPTURE_PREFILTER_WGSL, CAPTURE_RELIGHT_WGSL,
 };
 use crate::timing::GpuTimer;
@@ -64,8 +64,9 @@ const MAX_TERMS: usize = FIXED_TERMS + MAX_SUN_KEYS;
 pub(crate) enum SlotWrite {
     /// A pool of halves (LGT-24): one storage view a mip over all its layers.
     Halves(Vec<TextureView>),
-    /// A BC6H pool (LGT-32): blocks encoded on the GPU and copied in.
-    Bc6h,
+    /// A BC6H pool (LGT-32): blocks encoded on the GPU and copied in, with the two-region
+    /// modes or mode 11 only (`r.gi.capture_bc6h_two_region`, LGT-34).
+    Bc6h { two_region: bool },
 }
 
 /// Where a capture's prefiltered mips go: the pool, how it is written, and the slot.
@@ -144,8 +145,9 @@ pub(crate) struct CaptureUpdate {
     face: (PipelineHandle, BindGroupLayout),
     down: (PipelineHandle, BindGroupLayout),
     prefilter: (PipelineHandle, BindGroupLayout),
-    /// `capture_encode`, made when a capture first goes into a BC6H pool.
-    encode: Option<(PipelineHandle, BindGroupLayout)>,
+    /// `capture_encode`, mode 11 only and with the two-region modes (LGT-34), each made when a
+    /// capture first goes into a BC6H pool with it.
+    encode: [Option<(PipelineHandle, BindGroupLayout)>; 2],
     /// `capture_relight` (LGT-31), made when a capture is first relit.
     relight: Option<(PipelineHandle, BindGroupLayout)>,
     terms: Option<TermsTexture>,
@@ -271,7 +273,7 @@ impl CaptureUpdate {
             face,
             down,
             prefilter,
-            encode: None,
+            encode: [None, None],
             relight: None,
             terms: None,
             sampler,
@@ -289,11 +291,13 @@ impl CaptureUpdate {
         device: &Device,
         shaders: &ShaderLibrary,
         face: u32,
+        two_region: bool,
     ) -> Result<((PipelineHandle, BindGroupLayout), EncodeTargets), RenderError> {
-        if self.encode.is_none() {
-            self.encode = Some(encode_pipeline(device, shaders)?);
+        let variant = &mut self.encode[usize::from(two_region)];
+        if variant.is_none() {
+            *variant = Some(encode_pipeline(device, shaders, two_region)?);
         }
-        let encode = self.encode.expect("made above");
+        let encode = variant.expect("made above");
         if let Some(t) = &self.targets
             && t.face == face
         {
@@ -415,8 +419,8 @@ impl CaptureUpdate {
         let target = target.filter(|_| f.last);
         // A BC6H pool: the prefilter writes the encode source, and the encode reads it.
         let encode = match target.as_ref().map(|t| &t.write) {
-            Some(SlotWrite::Bc6h) => {
-                let (pipeline, targets) = self.encode_targets(device, shaders, size)?;
+            Some(&SlotWrite::Bc6h { two_region }) => {
+                let (pipeline, targets) = self.encode_targets(device, shaders, size, two_region)?;
                 write_encode_records(device, self.params, &targets)?;
                 Some((pipeline, targets))
             }
@@ -531,8 +535,8 @@ impl CaptureUpdate {
                             );
                             mips.clone()
                         }
-                        (SlotWrite::Bc6h, Some((_, t))) => t.levels.clone(),
-                        (SlotWrite::Bc6h, None) => return,
+                        (SlotWrite::Bc6h { .. }, Some((_, t))) => t.levels.clone(),
+                        (SlotWrite::Bc6h { .. }, None) => return,
                     };
                     ctx.encoder.begin_compute_pass(&ComputePassDesc {
                         label: "lighting.capture_prefilter".to_string(),
@@ -681,8 +685,8 @@ impl CaptureUpdate {
         }
         device.write_buffer(self.params, relight_weights_record(), &f32_bytes(&w))?;
         let encode = match &target.write {
-            SlotWrite::Bc6h => {
-                let (pipeline, targets) = self.encode_targets(device, shaders, face)?;
+            &SlotWrite::Bc6h { two_region } => {
+                let (pipeline, targets) = self.encode_targets(device, shaders, face, two_region)?;
                 write_encode_records(device, self.params, &targets)?;
                 Some((pipeline, targets))
             }
@@ -702,8 +706,8 @@ impl CaptureUpdate {
         }
         let dst: Vec<TextureView> = match (&target.write, &encode) {
             (SlotWrite::Halves(views), _) => views.clone(),
-            (SlotWrite::Bc6h, Some((_, t))) => t.levels.clone(),
-            (SlotWrite::Bc6h, None) => return Ok(()),
+            (SlotWrite::Bc6h { .. }, Some((_, t))) => t.levels.clone(),
+            (SlotWrite::Bc6h { .. }, None) => return Ok(()),
         };
         let (params, timer) = (self.params, self.timer.clone());
         graph.add_pass(
@@ -902,10 +906,12 @@ fn relight_pipeline(
 }
 
 /// `lighting.capture_encode` (LGT-32): a record, a half 2D-array texture read by `textureLoad`,
-/// and the block buffer.
+/// and the block buffer; with the two-region modes, `lighting.capture_encode_two_region`
+/// (LGT-34), the same layout.
 fn encode_pipeline(
     device: &Device,
     shaders: &ShaderLibrary,
+    two_region: bool,
 ) -> Result<(PipelineHandle, BindGroupLayout), RenderError> {
     let c = ShaderStages::COMPUTE;
     let group = layout(
@@ -928,8 +934,12 @@ fn encode_pipeline(
         device,
         shaders,
         PipelineDesc::Compute(ComputePipelineDesc {
-            label: "lighting.capture_encode".into(),
-            shader: shaders.stage(CAPTURE_ENCODE_WGSL, "capture_encode"),
+            label: if two_region {
+                "lighting.capture_encode_two_region".into()
+            } else {
+                "lighting.capture_encode".into()
+            },
+            shader: shaders.stage(&capture_encode_wgsl(two_region), "capture_encode"),
             layouts: vec![group],
             push_constant_bytes: 0,
         }),
@@ -940,7 +950,7 @@ fn encode_pipeline(
 /// Encodes `texels` (`width` × `height`, row-major, both multiples of 4) to BC6H blocks on the
 /// GPU with the encoder run-time captures use (LGT-32), blocks row-major. The texels go up as
 /// halves first, as a capture's prefiltered mips are; for the tests that hold it to the texture
-/// cook's `bc6h_encode_block_mode11`.
+/// cook's `bc6h_encode_block` (`two_region`, LGT-34) or `bc6h_encode_block_mode11`.
 #[doc(hidden)]
 pub fn gpu_bc6h_encode(
     device: &Device,
@@ -948,6 +958,7 @@ pub fn gpu_bc6h_encode(
     width: u32,
     height: u32,
     texels: &[[f32; 3]],
+    two_region: bool,
 ) -> Result<Vec<[u8; 16]>, RenderError> {
     let bad = RenderError::BadTexture;
     if !width.is_multiple_of(4) || !height.is_multiple_of(4) || width == 0 || height == 0 {
@@ -956,7 +967,7 @@ pub fn gpu_bc6h_encode(
     if texels.len() != (width * height) as usize {
         return Err(bad(format!("{} texels for {width}x{height}", texels.len())));
     }
-    let (pipeline, group) = encode_pipeline(device, shaders)?;
+    let (pipeline, group) = encode_pipeline(device, shaders, two_region)?;
     let texture = device.create_texture(&TextureDesc::d2(
         "lighting.bc6h_encode_test",
         width,
@@ -1080,6 +1091,62 @@ pub(crate) fn read_bc6h_slot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shaders::CAPTURE_ENCODE_WGSL;
+
+    /// The two-region modes' tables as `CAPTURE_ENCODE_WGSL` must hold them (LGT-34), from
+    /// `euc_asset_format`'s: each mode's code, precisions and first run and count of runs, the
+    /// runs (field, first bit, count), the partitions and region 1's anchors.
+    fn two_region_tables() -> String {
+        use euc_asset_format::bc::{BC6H_ANCHORS, BC6H_MODES, BC6H_PARTITIONS};
+        use std::fmt::Write as _;
+        let modes = &BC6H_MODES[..10];
+        let runs: Vec<u32> = modes
+            .iter()
+            .flat_map(|m| m.layout.iter())
+            .map(|&(field, lo, len)| u32::from(field) | u32::from(lo) << 8 | u32::from(len) << 16)
+            .collect();
+        let mut out = format!("const ENC_MODES = array<vec4<u32>, {}>(\n", modes.len());
+        let mut first = 0u32;
+        for m in modes {
+            let d = m.delta_bits;
+            let _ = writeln!(
+                out,
+                "    vec4<u32>({:#x}u, {}u, {:#x}u, {:#x}u),",
+                m.code | m.code_bits << 8,
+                m.base_bits,
+                d[0] | d[1] << 8 | d[2] << 16,
+                u32::from(m.transformed) | first << 8 | (m.layout.len() as u32) << 16
+            );
+            first += m.layout.len() as u32;
+        }
+        let list = |out: &mut String, name: &str, values: &[u32], hex: bool| {
+            let _ = writeln!(out, ");\nconst {name} = array<u32, {}>(", values.len());
+            for row in values.chunks(8) {
+                let cells: Vec<String> = row
+                    .iter()
+                    .map(|v| if hex { format!("{v:#x}u") } else { format!("{v}u") })
+                    .collect();
+                let _ = writeln!(out, "    {},", cells.join(", "));
+            }
+        };
+        list(&mut out, "ENC_RUNS", &runs, true);
+        let partitions: Vec<u32> = BC6H_PARTITIONS.iter().map(|&p| u32::from(p)).collect();
+        list(&mut out, "ENC_PARTITIONS", &partitions, true);
+        let anchors: Vec<u32> = BC6H_ANCHORS.iter().map(|&a| u32::from(a)).collect();
+        list(&mut out, "ENC_ANCHORS", &anchors, false);
+        out.push_str(");\n");
+        out
+    }
+
+    #[test]
+    fn capture_encode_tables_match_the_format() {
+        let tables = two_region_tables();
+        assert!(
+            CAPTURE_ENCODE_WGSL.contains(&tables),
+            "CAPTURE_ENCODE_WGSL's two-region tables differ from euc_asset_format's; they \
+             should read:\n{tables}"
+        );
+    }
 
     #[test]
     fn block_rows_are_256_bytes_and_mips_follow_each_other() {
