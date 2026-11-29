@@ -1,0 +1,951 @@
+//! Fuzzing on stable Rust (VER-07): a coverage-free, structure-aware mutator over seed corpora,
+//! deterministic from a seed, with a check per input for panics, oversized allocations and hangs.
+//!
+//! A crate fuzzes its decoders from one test in `tests/fuzz.rs`, so its binary measures one input
+//! at a time through the binary's own counting allocator:
+//!
+//! ```ignore
+//! use euc_memory::CountingAllocator;
+//! use euc_verify_harness::fuzz::{AllocProbe, Fuzzer, Target};
+//!
+//! #[global_allocator]
+//! static GLOBAL: CountingAllocator = CountingAllocator::new();
+//! const PROBE: AllocProbe = AllocProbe {
+//!     reset: || GLOBAL.reset_largest(),
+//!     largest: || GLOBAL.largest_allocation(),
+//! };
+//!
+//! #[test]
+//! fn fuzz_decoders() {
+//!     Fuzzer::new(Some(PROBE))
+//!         .target(Target::new("mted", seeds(), |bytes| {
+//!             euc_verify_harness::fuzz::round_trip(bytes, decode_edits, |e| encode_edits(e))
+//!         }))
+//!         .run_or_panic();
+//! }
+//! ```
+//!
+//! Input `i` of a target depends only on the seed, the target's name and `i`: the first inputs are
+//! the seeds unchanged, the rest are seeds with one to eight mutations. So a failure reproduces
+//! from the seed and its case number, and the reproducer file it leaves (in a kept
+//! [`scratch_dir`](crate::scratch_dir) named `fuzz-<target>`) reproduces with no seed at all:
+//! `EUC_FUZZ_TARGET=<target> EUC_FUZZ_REPLAY=<file> cargo test -p <crate> --test fuzz`.
+//!
+//! `cargo test` runs [`SMOKE_CASES`] inputs a target. The nightly gate (`xtask fuzz`) runs each
+//! target for a time with a new seed each night, in release with overflow checks on. There is no
+//! coverage feedback: `cargo fuzz` on a nightly (`engine/fuzz/`) remains the deeper tool, and
+//! these targets are the floor every decoder gets on the pinned stable toolchain.
+
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::fmt::{self, Debug};
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// The seed, a `u64` in decimal or `0x` hex. Without it every run uses [`DEFAULT_SEED`].
+pub const SEED_ENV: &str = "EUC_FUZZ_SEED";
+/// Inputs per target, the seeds included.
+pub const CASES_ENV: &str = "EUC_FUZZ_CASES";
+/// Wall-clock seconds per target. Set, it replaces the count (unless the count is set too, and
+/// then whichever comes first ends the target).
+pub const SECONDS_ENV: &str = "EUC_FUZZ_SECONDS";
+/// Run only the targets whose name contains this text.
+pub const TARGET_ENV: &str = "EUC_FUZZ_TARGET";
+/// A reproducer file: run only it, once, on each target the filter keeps.
+pub const REPLAY_ENV: &str = "EUC_FUZZ_REPLAY";
+/// Seconds one input may take before it counts as a hang (`verify.fuzz_hang_s`).
+pub const HANG_ENV: &str = "EUC_FUZZ_HANG_S";
+/// A folder: each input is written to `<folder>/<target>.bin` before it runs, so an input that
+/// aborts the process (an allocation the machine refuses) is on disk afterwards.
+pub const TRACE_ENV: &str = "EUC_FUZZ_TRACE";
+
+/// Inputs a target runs in `cargo test`.
+pub const SMOKE_CASES: u64 = 200;
+/// The default of `verify.fuzz_hang_s`.
+pub const HANG_SECONDS: u64 = 10;
+/// The seed when [`SEED_ENV`] is not set.
+pub const DEFAULT_SEED: u64 = 0x5eed_f022_0007;
+/// The longest input the mutator makes, unless a target says otherwise.
+pub const DEFAULT_MAX_LEN: usize = 1 << 20;
+
+/// Reads the largest single allocation the test binary's counting allocator saw since the last
+/// reset (`euc_memory::CountingAllocator`), through two functions so this crate needs no
+/// dependency on the allocator's crate.
+#[derive(Clone, Copy)]
+pub struct AllocProbe {
+    pub reset: fn(),
+    pub largest: fn() -> u64,
+}
+
+impl Debug for AllocProbe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AllocProbe")
+    }
+}
+
+/// The largest single allocation one input may cause: `floor` bytes, or `per_byte` times the
+/// input's length when that is more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocBound {
+    pub floor: u64,
+    pub per_byte: u64,
+}
+
+impl AllocBound {
+    /// 1 MiB, or 16 times the input. A decoder whose output is larger than its input by design
+    /// (a decompressor, a block-compressed texture) says so with its own bound.
+    pub const DEFAULT: Self = Self {
+        floor: 1 << 20,
+        per_byte: 16,
+    };
+
+    /// The bound for an input of `len` bytes.
+    pub fn limit(&self, len: usize) -> u64 {
+        self.floor.max(self.per_byte.saturating_mul(len as u64))
+    }
+}
+
+impl Default for AllocBound {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// splitmix64: the same numbers on every machine for a seed.
+#[derive(Clone, Debug)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A number in `0..n`, or 0 when `n` is 0.
+    pub fn below(&mut self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (self.next_u64() % n as u64) as usize
+        }
+    }
+
+    /// True one time in `n`.
+    pub fn one_in(&mut self, n: u32) -> bool {
+        self.below(n.max(1) as usize) == 0
+    }
+}
+
+/// FNV-1a of a target's name, so two targets with one seed get different inputs.
+fn name_hash(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The random stream for input `case` of `target` under `seed`.
+pub fn case_rng(seed: u64, target: &str, case: u64) -> Rng {
+    let mut mix = Rng::new(seed ^ name_hash(target));
+    let base = mix.next_u64();
+    let mut rng = Rng::new(base ^ case.wrapping_mul(0xd6e8_feb8_6659_fd93));
+    rng.next_u64();
+    rng
+}
+
+/// A mutated copy of one of `seeds`, at most `max_len` bytes long.
+pub fn mutate(rng: &mut Rng, seeds: &[Vec<u8>], max_len: usize) -> Vec<u8> {
+    let mut bytes = if seeds.is_empty() {
+        Vec::new()
+    } else {
+        seeds[rng.below(seeds.len())].clone()
+    };
+    // Mostly one or two changes, sometimes up to eight: a decoder's checks are layered, and an
+    // input that breaks many at once stops at the first.
+    let most = 1 + rng.below(8);
+    let changes = 1 + rng.below(most);
+    for _ in 0..changes {
+        mutate_once(rng, &mut bytes, seeds);
+    }
+    bytes.truncate(max_len);
+    bytes
+}
+
+/// Values decoders treat specially as counts, lengths, offsets and tags.
+fn interesting(rng: &mut Rng, width: usize, len: usize) -> u64 {
+    let max = if width >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (width * 8)) - 1
+    };
+    let half = max >> 1;
+    match rng.below(12) {
+        0 => 0,
+        1 => 1,
+        2 => max,
+        3 => half,
+        4 => half + 1,
+        5 => max - 1,
+        6 => len as u64,
+        7 => (len as u64).wrapping_add(1),
+        8 => rng.below(17) as u64,
+        9 => 1 << rng.below(width * 8),
+        10 => u64::from(u32::MAX) & max,
+        _ => rng.next_u64() & max,
+    }
+}
+
+fn mutate_once(rng: &mut Rng, bytes: &mut Vec<u8>, seeds: &[Vec<u8>]) {
+    let len = bytes.len();
+    match rng.below(10) {
+        // Flip a bit.
+        0 if len > 0 => {
+            let at = rng.below(len);
+            bytes[at] ^= 1 << rng.below(8);
+        }
+        // Overwrite a byte.
+        1 if len > 0 => {
+            let at = rng.below(len);
+            bytes[at] = rng.next_u64() as u8;
+        }
+        // An interesting integer, little-endian, over 1, 2, 4 or 8 bytes.
+        2 | 3 if len > 0 => {
+            let width = [1usize, 2, 4, 8][rng.below(4)].min(len);
+            let at = rng.below(len - width + 1);
+            let value = interesting(rng, width, len);
+            bytes[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
+        }
+        // Add or take a little from an integer: lengths one past or short of their data.
+        4 if len > 0 => {
+            let width = [1usize, 2, 4, 8][rng.below(4)].min(len);
+            let at = rng.below(len - width + 1);
+            let mut word = [0u8; 8];
+            word[..width].copy_from_slice(&bytes[at..at + width]);
+            let delta = 1 + rng.below(16) as u64;
+            let value = if rng.one_in(2) {
+                u64::from_le_bytes(word).wrapping_add(delta)
+            } else {
+                u64::from_le_bytes(word).wrapping_sub(delta)
+            };
+            bytes[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
+        }
+        // Cut the tail.
+        5 if len > 0 => {
+            let at = rng.below(len);
+            bytes.truncate(at);
+        }
+        // Insert random bytes, or a run of one byte.
+        6 => {
+            let at = rng.below(len + 1);
+            let longest = if rng.one_in(4) { 256 } else { 16 };
+            let count = 1 + rng.below(longest);
+            let run = rng.one_in(2);
+            let fill = rng.next_u64() as u8;
+            let insert: Vec<u8> = (0..count)
+                .map(|_| if run { fill } else { rng.next_u64() as u8 })
+                .collect();
+            bytes.splice(at..at, insert);
+        }
+        // Delete a range.
+        7 if len > 0 => {
+            let at = rng.below(len);
+            let count = 1 + rng.below((len - at).min(64));
+            bytes.drain(at..at + count);
+        }
+        // Copy a range of the input over or into another place in it.
+        8 if len > 1 => {
+            let from = rng.below(len);
+            let count = 1 + rng.below((len - from).min(256));
+            let chunk = bytes[from..from + count].to_vec();
+            let to = rng.below(len);
+            if rng.one_in(2) {
+                bytes.splice(to..to, chunk);
+            } else {
+                let end = (to + count).min(len);
+                bytes[to..end].copy_from_slice(&chunk[..end - to]);
+            }
+        }
+        // Splice: this input's head and another seed's tail.
+        9 if !seeds.is_empty() => {
+            let other = &seeds[rng.below(seeds.len())];
+            let at = rng.below(len + 1);
+            let from = rng.below(other.len() + 1);
+            bytes.truncate(at);
+            bytes.extend_from_slice(&other[from..]);
+        }
+        // An empty input with nothing to change: grow it.
+        _ => {
+            let count = 1 + rng.below(16);
+            bytes.extend((0..count).map(|_| rng.next_u64() as u8));
+        }
+    }
+}
+
+/// Decodes `bytes`; if they decode, writes the value, decodes what was written and writes that
+/// again, and panics unless both writes are the same bytes and the first decodes. Comparing the
+/// written bytes rather than the values needs no `PartialEq` and is not fooled by a NaN.
+pub fn round_trip<T, E: Debug>(
+    bytes: &[u8],
+    decode: impl Fn(&[u8]) -> Result<T, E>,
+    encode: impl Fn(&T) -> Vec<u8>,
+) {
+    let Ok(value) = decode(bytes) else {
+        return;
+    };
+    let first = encode(&value);
+    let again = match decode(&first) {
+        Ok(again) => again,
+        Err(err) => panic!(
+            "round trip: the {} bytes written from a decoded value do not decode: {err:?}",
+            first.len()
+        ),
+    };
+    let second = encode(&again);
+    if first != second {
+        let at = first
+            .iter()
+            .zip(&second)
+            .position(|(a, b)| a != b)
+            .unwrap_or(first.len().min(second.len()));
+        panic!(
+            "round trip: writing a decoded value twice gave different bytes ({} then {} bytes, \
+             first difference at byte {at})",
+            first.len(),
+            second.len()
+        );
+    }
+}
+
+type RunFn = Box<dyn Fn(&[u8])>;
+type FixupFn = Box<dyn Fn(&mut Vec<u8>)>;
+
+/// One decoder under test: its name, its seeds and what one input runs.
+pub struct Target {
+    name: String,
+    seeds: Vec<Vec<u8>>,
+    run: RunFn,
+    fixup: Option<FixupFn>,
+    bound: AllocBound,
+    max_len: usize,
+}
+
+impl Target {
+    /// `run` decodes one input; it fails the target by panicking (an `assert!` of a property, or a
+    /// bug). Returning normally, whatever the decoder answered, is a pass.
+    pub fn new(
+        name: &str,
+        seeds: impl IntoIterator<Item = Vec<u8>>,
+        run: impl Fn(&[u8]) + 'static,
+    ) -> Self {
+        Self {
+            name: name.to_string(),
+            seeds: seeds.into_iter().collect(),
+            run: Box::new(run),
+            fixup: None,
+            bound: AllocBound::DEFAULT,
+            max_len: DEFAULT_MAX_LEN,
+        }
+    }
+
+    /// Re-seals what a mutation breaks before the code worth reaching (a checksum, a hash, a
+    /// length header). It runs on every input, the seeds included, before the input runs.
+    pub fn fixup(mut self, fixup: impl Fn(&mut Vec<u8>) + 'static) -> Self {
+        self.fixup = Some(Box::new(fixup));
+        self
+    }
+
+    pub fn alloc_bound(mut self, bound: AllocBound) -> Self {
+        self.bound = bound;
+        self
+    }
+
+    pub fn max_len(mut self, bytes: usize) -> Self {
+        self.max_len = bytes;
+        self
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Input `case` under `seed`, after the fixup: what the run of that case decodes.
+    pub fn input(&self, seed: u64, case: u64) -> Vec<u8> {
+        let mut bytes = match usize::try_from(case).ok().and_then(|c| self.seeds.get(c)) {
+            Some(seed_bytes) => seed_bytes.clone(),
+            None => mutate(
+                &mut case_rng(seed, &self.name, case),
+                &self.seeds,
+                self.max_len,
+            ),
+        };
+        if let Some(fixup) = &self.fixup {
+            fixup(&mut bytes);
+        }
+        bytes
+    }
+}
+
+/// How a run goes, read from the environment by [`Config::from_env`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub seed: u64,
+    /// Inputs per target, the seeds included. `None` with `seconds` set runs until the time.
+    pub cases: Option<u64>,
+    pub seconds: Option<u64>,
+    pub filter: Option<String>,
+    pub replay: Option<PathBuf>,
+    pub hang_s: u64,
+    pub trace: Option<PathBuf>,
+}
+
+impl Default for Config {
+    /// The `cargo test` smoke: [`SMOKE_CASES`] inputs a target from [`DEFAULT_SEED`].
+    fn default() -> Self {
+        Self {
+            seed: DEFAULT_SEED,
+            cases: Some(SMOKE_CASES),
+            seconds: None,
+            filter: None,
+            replay: None,
+            hang_s: HANG_SECONDS,
+            trace: None,
+        }
+    }
+}
+
+fn parse_u64(text: &str) -> Option<u64> {
+    let text = text.trim();
+    match text.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => text.parse().ok(),
+    }
+}
+
+impl Config {
+    /// The smoke, changed by whatever of the `EUC_FUZZ_*` variables are set. A variable that does
+    /// not parse panics, so a typo in a nightly command does not quietly run the smoke.
+    pub fn from_env() -> Self {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let number = |key: &str| {
+            lookup(key).filter(|v| !v.is_empty()).map(|v| {
+                parse_u64(&v).unwrap_or_else(|| panic!("{key}={v:?} is not a whole number"))
+            })
+        };
+        let mut config = Self::default();
+        if let Some(seed) = number(SEED_ENV) {
+            config.seed = seed;
+        }
+        let cases = number(CASES_ENV);
+        let seconds = number(SECONDS_ENV);
+        config.cases = match (cases, seconds) {
+            (None, Some(_)) => None,
+            (Some(cases), _) => Some(cases),
+            (None, None) => Some(SMOKE_CASES),
+        };
+        config.seconds = seconds;
+        config.filter = lookup(TARGET_ENV).filter(|v| !v.is_empty());
+        config.replay = lookup(REPLAY_ENV)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        if let Some(hang) = number(HANG_ENV) {
+            config.hang_s = hang.max(1);
+        }
+        config.trace = lookup(TRACE_ENV)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        config
+    }
+
+    fn keeps(&self, name: &str) -> bool {
+        self.filter.as_deref().is_none_or(|f| name.contains(f))
+    }
+}
+
+/// What went wrong with one input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The panic's message and where it was raised.
+    Panic(String),
+    /// The largest single allocation and the bound it passed.
+    Alloc { bytes: u64, bound: u64 },
+    /// The input ran past `verify.fuzz_hang_s`. Reported by the watchdog, which then ends the
+    /// process, so a [`Report`] never holds one; it is here for the printed line.
+    Hang,
+}
+
+impl FailureKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Panic(_) => "panic",
+            Self::Alloc { .. } => "alloc",
+            Self::Hang => "hang",
+        }
+    }
+}
+
+impl fmt::Display for FailureKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Panic(message) => write!(f, "panicked: {message}"),
+            Self::Alloc { bytes, bound } => {
+                write!(f, "asked for {bytes} bytes in one allocation, over its bound of {bound}")
+            }
+            Self::Hang => f.write_str("ran past its time"),
+        }
+    }
+}
+
+/// One failing input, with the file that replays it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub target: String,
+    pub seed: u64,
+    /// The input's number under the seed, or `None` for a replayed file.
+    pub case: Option<u64>,
+    pub kind: FailureKind,
+    pub input_len: usize,
+    pub reproducer: Option<PathBuf>,
+}
+
+impl fmt::Display for Failure {
+    /// One line `xtask fuzz` reads, then the detail and the replay command.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let case = self
+            .case
+            .map_or_else(|| "replay".to_string(), |c| c.to_string());
+        let file = self
+            .reproducer
+            .as_deref()
+            .map_or_else(|| "none".to_string(), |p| p.display().to_string());
+        writeln!(
+            f,
+            "fuzz failure: target={} seed={:#x} case={case} kind={} len={} reproducer={file}",
+            self.target,
+            self.seed,
+            self.kind.label(),
+            self.input_len
+        )?;
+        writeln!(f, "  {}", self.kind)?;
+        write!(f, "  replay: {}", replay_command(&self.target, self.reproducer.as_deref()))
+    }
+}
+
+fn replay_command(target: &str, file: Option<&Path>) -> String {
+    let krate = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "<crate>".to_string());
+    match file {
+        Some(file) => format!(
+            "{TARGET_ENV}={target} {REPLAY_ENV}={} cargo test -p {krate} --test fuzz",
+            file.display()
+        ),
+        None => format!("{TARGET_ENV}={target} cargo test -p {krate} --test fuzz"),
+    }
+}
+
+/// What one target ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetRun {
+    pub target: String,
+    pub cases: u64,
+    pub millis: u64,
+    pub failed: bool,
+}
+
+/// What a run did: each target's count and every failure, reproducers written.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub runs: Vec<TargetRun>,
+    pub failures: Vec<Failure>,
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for run in &self.runs {
+            writeln!(
+                f,
+                "fuzz target {}: {} inputs in {} ms{}",
+                run.target,
+                run.cases,
+                run.millis,
+                if run.failed { ", FAILED" } else { "" }
+            )?;
+        }
+        for failure in &self.failures {
+            writeln!(f, "{failure}")?;
+        }
+        Ok(())
+    }
+}
+
+thread_local! {
+    /// Whether this thread is running a fuzz input: its panics are recorded, not printed.
+    static FUZZING: Cell<bool> = const { Cell::new(false) };
+    /// The message and place of this thread's last panic while fuzzing.
+    static LAST_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Installs, once, a panic hook that keeps quiet about panics on a fuzzing thread and records
+/// them, and hands every other panic to the hook it replaced.
+fn install_quiet_hook() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        let previous = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            if FUZZING.try_with(Cell::get).unwrap_or(false) {
+                let place = info
+                    .location()
+                    .map(|l| format!(" at {}:{}", l.file(), l.line()))
+                    .unwrap_or_default();
+                let message = payload_text(info.payload());
+                let _ = LAST_PANIC.try_with(|p| *p.borrow_mut() = Some(format!("{message}{place}")));
+            } else {
+                previous(info);
+            }
+        }));
+    });
+}
+
+fn payload_text(payload: &dyn Any) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "a panic with a non-text payload".to_string()
+    }
+}
+
+/// The case the watchdog is timing.
+struct Running {
+    target: String,
+    seed: u64,
+    case: Option<u64>,
+    input: Vec<u8>,
+    since: Instant,
+}
+
+#[derive(Default)]
+struct WatchState {
+    running: Option<Running>,
+    done: bool,
+}
+
+/// A thread that ends the process when one input runs past the hang time, after writing the
+/// input to a reproducer and printing the failure.
+struct Watchdog {
+    shared: Arc<(Mutex<WatchState>, Condvar)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watchdog {
+    fn start(hang: Duration) -> Self {
+        let shared = Arc::new((Mutex::new(WatchState::default()), Condvar::new()));
+        let theirs = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("fuzz-watchdog".into())
+            .spawn(move || watch(&theirs, hang))
+            .expect("start the fuzz watchdog");
+        Self {
+            shared,
+            thread: Some(thread),
+        }
+    }
+
+    fn begin(&self, target: &str, seed: u64, case: Option<u64>, input: &[u8]) {
+        let (lock, wake) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.running = Some(Running {
+            target: target.to_string(),
+            seed,
+            case,
+            input: input.to_vec(),
+            since: Instant::now(),
+        });
+        wake.notify_one();
+    }
+
+    fn end(&self) {
+        let (lock, _) = &*self.shared;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).running = None;
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        let (lock, wake) = &*self.shared;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).done = true;
+        wake.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn watch(shared: &(Mutex<WatchState>, Condvar), hang: Duration) {
+    let (lock, wake) = shared;
+    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if state.done {
+            return;
+        }
+        let wait = match &state.running {
+            None => hang,
+            Some(running) => {
+                let spent = running.since.elapsed();
+                if spent >= hang {
+                    let running = state.running.take().expect("checked above");
+                    drop(state);
+                    let failure = Failure {
+                        reproducer: keep_reproducer(&running.target, running.seed, running.case, &running.input),
+                        target: running.target,
+                        seed: running.seed,
+                        case: running.case,
+                        kind: FailureKind::Hang,
+                        input_len: running.input.len(),
+                    };
+                    eprintln!("{failure}");
+                    std::process::exit(101);
+                }
+                hang - spent
+            }
+        };
+        state = wake
+            .wait_timeout(state, wait)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+}
+
+/// Writes a failing input into a kept scratch folder and returns its path.
+fn keep_reproducer(target: &str, seed: u64, case: Option<u64>, input: &[u8]) -> Option<PathBuf> {
+    let dir = crate::scratch_dir(&format!("fuzz-{target}")).keep();
+    let name = match case {
+        Some(case) => format!("seed-{seed:x}-case-{case}.bin"),
+        None => "replay.bin".to_string(),
+    };
+    let path = dir.join(name);
+    std::fs::write(&path, input).ok().map(|()| path)
+}
+
+/// A set of targets and the probe that measures their allocations.
+pub struct Fuzzer {
+    probe: Option<AllocProbe>,
+    targets: Vec<Target>,
+}
+
+impl Fuzzer {
+    /// `probe` is the binary's counting allocator; with `None` nothing bounds allocations.
+    pub fn new(probe: Option<AllocProbe>) -> Self {
+        Self {
+            probe,
+            targets: Vec::new(),
+        }
+    }
+
+    pub fn target(mut self, target: Target) -> Self {
+        assert!(
+            self.targets.iter().all(|t| t.name != target.name),
+            "two fuzz targets named {}",
+            target.name
+        );
+        self.targets.push(target);
+        self
+    }
+
+    /// Runs as the `EUC_FUZZ_*` variables say ([`Config::from_env`]).
+    pub fn run(self) -> Report {
+        self.run_with(&Config::from_env())
+    }
+
+    /// Runs, then panics with every failure and its replay command if any target failed. Prints
+    /// the per-target counts (visible with `--nocapture`, which `xtask fuzz` passes).
+    pub fn run_or_panic(self) {
+        let report = self.run();
+        println!("{report}");
+        assert!(report.failures.is_empty(), "\n{report}");
+    }
+
+    pub fn run_with(self, config: &Config) -> Report {
+        install_quiet_hook();
+        let watchdog = Watchdog::start(Duration::from_secs(config.hang_s.max(1)));
+        let mut report = Report::default();
+        let replay = config.replay.as_ref().map(|path| {
+            std::fs::read(path)
+                .unwrap_or_else(|err| panic!("{REPLAY_ENV}={}: {err}", path.display()))
+        });
+        for target in self.targets.iter().filter(|t| config.keeps(&t.name)) {
+            let started = Instant::now();
+            let mut run = TargetRun {
+                target: target.name.clone(),
+                cases: 0,
+                millis: 0,
+                failed: false,
+            };
+            if let Some(bytes) = &replay {
+                run.cases = 1;
+                if let Some(kind) = self.check(target, config, &watchdog, None, bytes) {
+                    run.failed = true;
+                    report.failures.push(Failure {
+                        target: target.name.clone(),
+                        seed: config.seed,
+                        case: None,
+                        kind,
+                        input_len: bytes.len(),
+                        reproducer: Some(config.replay.clone().expect("replaying")),
+                    });
+                }
+            } else {
+                let deadline = config.seconds.map(|s| started + Duration::from_secs(s));
+                let cases = config
+                    .cases
+                    .map(|c| c.max(target.seeds.len() as u64));
+                let mut case = 0u64;
+                loop {
+                    if cases.is_some_and(|c| case >= c)
+                        || deadline.is_some_and(|d| Instant::now() >= d)
+                        || (cases.is_none() && deadline.is_none())
+                    {
+                        break;
+                    }
+                    let input = target.input(config.seed, case);
+                    let outcome = self.check(target, config, &watchdog, Some(case), &input);
+                    case += 1;
+                    if let Some(kind) = outcome {
+                        run.failed = true;
+                        report.failures.push(Failure {
+                            target: target.name.clone(),
+                            seed: config.seed,
+                            case: Some(case - 1),
+                            kind,
+                            input_len: input.len(),
+                            reproducer: keep_reproducer(&target.name, config.seed, Some(case - 1), &input),
+                        });
+                        break;
+                    }
+                }
+                run.cases = case;
+            }
+            run.millis = started.elapsed().as_millis() as u64;
+            report.runs.push(run);
+        }
+        drop(watchdog);
+        report
+    }
+
+    /// Runs one input: `None` when it passes.
+    fn check(
+        &self,
+        target: &Target,
+        config: &Config,
+        watchdog: &Watchdog,
+        case: Option<u64>,
+        input: &[u8],
+    ) -> Option<FailureKind> {
+        if let Some(dir) = &config.trace {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(dir.join(format!("{}.bin", target.name)), input);
+        }
+        watchdog.begin(&target.name, config.seed, case, input);
+        if let Some(probe) = self.probe {
+            (probe.reset)();
+        }
+        FUZZING.with(|f| f.set(true));
+        let outcome = panic::catch_unwind(AssertUnwindSafe(|| (target.run)(input)));
+        FUZZING.with(|f| f.set(false));
+        let largest = self.probe.map(|probe| (probe.largest)());
+        watchdog.end();
+        if let Err(payload) = outcome {
+            let message = LAST_PANIC
+                .with(|p| p.borrow_mut().take())
+                .unwrap_or_else(|| payload_text(payload.as_ref()));
+            return Some(FailureKind::Panic(message));
+        }
+        let bound = target.bound.limit(input.len());
+        match largest {
+            Some(bytes) if bytes > bound => Some(FailureKind::Alloc { bytes, bound }),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutations_stay_under_the_length_and_change_the_input() {
+        let seeds = vec![(0u8..200).collect::<Vec<u8>>()];
+        let mut changed = 0;
+        for case in 0..2000 {
+            let mut rng = case_rng(7, "t", case);
+            let out = mutate(&mut rng, &seeds, 150);
+            assert!(out.len() <= 150);
+            if out != seeds[0] {
+                changed += 1;
+            }
+        }
+        // Truncation to 150 alone changes every input here; the check is that nothing panics
+        // and the length holds. Without the cap most inputs still differ.
+        assert_eq!(changed, 2000);
+        let mut differ = 0;
+        for case in 0..2000 {
+            let mut rng = case_rng(7, "t", case);
+            if mutate(&mut rng, &seeds, usize::MAX) != seeds[0] {
+                differ += 1;
+            }
+        }
+        assert!(differ > 1900, "{differ} of 2000 changed");
+    }
+
+    #[test]
+    fn empty_seeds_and_empty_inputs_are_handled() {
+        for case in 0..500 {
+            let mut rng = case_rng(1, "empty", case);
+            let _ = mutate(&mut rng, &[], 64);
+            let _ = mutate(&mut rng, &[Vec::new()], 64);
+        }
+    }
+
+    #[test]
+    fn the_environment_sets_the_run() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert_eq!(Config::from_lookup(env(&[])), Config::default());
+        let nightly = Config::from_lookup(env(&[(SEED_ENV, "0x10"), (SECONDS_ENV, "30")]));
+        assert_eq!(nightly.seed, 16);
+        assert_eq!(nightly.cases, None);
+        assert_eq!(nightly.seconds, Some(30));
+        let both = Config::from_lookup(env(&[(CASES_ENV, "5"), (SECONDS_ENV, "30")]));
+        assert_eq!(both.cases, Some(5));
+        let filtered = Config::from_lookup(env(&[(TARGET_ENV, "mted"), (HANG_ENV, "0")]));
+        assert_eq!(filtered.filter.as_deref(), Some("mted"));
+        assert_eq!(filtered.hang_s, 1);
+    }
+
+    #[test]
+    fn bounds_scale_with_the_input() {
+        let bound = AllocBound {
+            floor: 100,
+            per_byte: 4,
+        };
+        assert_eq!(bound.limit(10), 100);
+        assert_eq!(bound.limit(1000), 4000);
+        assert_eq!(bound.limit(usize::MAX), u64::MAX);
+    }
+}

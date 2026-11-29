@@ -36,6 +36,7 @@ pub use euc_verify_harness_macros::euc_test;
 pub use scratch::{scratch_dir, scratch_dir_in, ScratchDir};
 
 pub mod bench;
+pub mod fuzz;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 pub mod scratch;
