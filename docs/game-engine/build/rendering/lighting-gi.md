@@ -2229,6 +2229,11 @@ fallback").
   the spike is small enough (Person check below). A game turns it on or off with
   `r.gi.capture_bc6h_two_region`; every reader decodes both, so a pool can hold blocks of either.
 - **Relit captures** (LGT-31) take the same key: their encode is the same pass.
+  `relit_slot_matches_the_cpu_relight` (`euc_lighting_bake`) now holds a BC6H relit slot at
+  High to `bc6h_encode_block` of the CPU twin: 282 of 510 blocks bit for bit (the others are
+  blocks of other halves, where the GPU's sum of the terms rounds to the next half, as LGT-31
+  found), and the slot's error against the twin is the cook encoding's (worst 0.2141, mean
+  0.0123), where mode 11's was a worst of 0.3738.
 - **PSO change.** **`lighting.capture_encode`'s shader changes** (the constant and the
   dead branch: its hash moves, its work does not), and **one new compute pipeline,
   `lighting.capture_encode_two_region`**, with the same layout (a uniform record, a half
