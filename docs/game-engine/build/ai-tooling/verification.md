@@ -42,6 +42,9 @@
 - VER-37 (review): `xtask mutants`, an in-repo `syn` mutator over the code a day's changes
   touched; `FindingKind::Test` and a task for a crate whose tests let more than 20% of mutants
   survive; the nightly `gate.mutation`.
+- VER-39 (review): `euc_verify_harness`'s tests kill every mutant over the whole crate but those
+  on lines marked equivalent; equivalent markers, `--file` and `--skip` in `xtask mutants`, and
+  its timed-out suites killed whole.
 - **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), a signed hidden-variant policy and store (VER-38 built the mechanism),
   a command to lift a quarantine. Settings: 50 keys, 33 live.
 
@@ -1290,7 +1293,10 @@ operators, the copy, the report, its Still open list) and VER-38 (the store, `Gu
 - `xtask mutants`: a line marked `// mutants: equivalent <reason>` (on the line, or alone on the
   line above) makes no mutants; the run prints how many it skipped and where, so a marker is
   seen in every report. A marker with no reason is not honoured. This is VER-37's Still open
-  per-line allow list.
+  per-line allow list. `--file F` keeps only mutants in matching files and `--skip N` resumes a
+  run cut off after its Nth mutant; both make a whole-crate run practical in pieces. The files a
+  suite mutates are touched before its baseline, and a timed-out suite's whole process group is
+  killed (see Built: two bugs the reproduction found).
 - Not changed: networking, online, packaging, kernel, ECS, physics, MCP and web crates; the
   mutator's operators and sampling; `verify.mutation_survival_max`.
 
@@ -1298,8 +1304,14 @@ operators, the copy, the report, its Still open list) and VER-38 (the store, `Gu
 
 ```rust
 pub const EQUIVALENT_MARK: &str = "mutants: equivalent";
-/// Line -> reason, for each line a marker covers (its own line, or the next when it stands alone).
-pub fn equivalent_lines(source: &str) -> BTreeMap<u32, String>;
+/// Line -> reason for each line a marker covers (its own line, or the next when it stands
+/// alone), and the lines of markers with no reason, which are not honoured.
+pub fn equivalent_lines(source: &str) -> (BTreeMap<u32, String>, Vec<u32>);
+pub type FoundMutants = (BTreeMap<String, Vec<Mutant>>, Vec<(String, String)>); // + notes by crate
+pub fn find_mutants(repo: &Path, changed: &ChangedLines) -> Result<FoundMutants, String>;
+pub fn touch_sources(repo: &Path, mutants: &[Mutant]) -> Result<(), String>;
+pub fn kill_group(leader: u32);   // `kill -KILL -- -<pgid>`
+pub struct MutantsArgs { /* … */ pub files: Vec<String>, pub skip: usize }  // --file, --skip
 ```
 
 **Steps.**
@@ -1331,6 +1343,92 @@ mutant silently (the run prints every skip).
 
 **Spec.** Module spec "Anti-gaming" (mutation testing), "Testing and acceptance criteria"
 (Anti-gaming row).
+
+**Built (review).**
+- **Provisional on:** VER-37 (review), whose mutator this extends and measures with, and VER-38
+  (review), whose guard and store it tests; through them VER-07 and VER-35 (review).
+- **Reproduced over the whole crate.** `--base eb32f366^` (the commit before the harness was
+  first added, as `mer_verify_harness`; a later base sees the rename as changed lines only) and
+  `--max` above the workspace total, since sampling happens before `--crate` filters, put every
+  line of the harness in scope: 514 mutants then. **Before** (the old tests; the first 242
+  mutants, `bench.rs`, `fixtures.rs` and `fuzz.rs` up to the watchdog, ran before a container
+  restart cut the run): 96 of 231 tested survived, **42%** (`bench.rs` 26 of 74, `fixtures.rs`
+  13 of 22, `fuzz.rs` 57 of 135). VER-37's sample had found 12 of 22. The rest of the crate was
+  first measured part way through the work: 22 of 174 in `hidden.rs`, `lib.rs` and
+  `scratch.rs`. **After** (the whole crate, 518 mutants with the new private helpers, 9 more on
+  lines marked equivalent): 481 killed (10 by timeout), 36 unviable, 1 survivor, the hidden
+  run's guard feed, then marked equivalent: **0 of 482 unmarked, survival 0.002 before that
+  last marker**, against `verify.mutation_survival_max` 0.20. The after run took 36 min on four
+  cores once the orphan bug below was fixed (about 3 s a mutant; 20 to 30 s with the orphans).
+- **What the survivors were.** Untested outputs (`Display`/`Debug` of failures, reports, leaks,
+  stores and guards; the bench log lines; the median the bench prints), the fuzzer's stream
+  (splitmix64's shifts and xors, the name hash, `case_rng`, every mutation operator and
+  `interesting` value: now pinned against reference splitmix64 and FNV-1a values and a golden
+  digest of 6,500 mutated inputs), every path that reads the environment (`Config::from_env`,
+  `Fuzzer::run`, `Setup::from_env`, `EUC_VERIFY_PERF_SAMPLES`, both bench logs, the test log,
+  `EUC_VERIFY_KEEP_SCRATCH`), the watchdog (start, end, stop, the hang line of a public and a
+  hidden input), the panic hook's hand-off to the previous hook, the calibration loop's work,
+  the fixture world's ranges and drift, `TargetRun.failed` on replays and hidden failures, the
+  hidden variant's fixup, the decimal-stream edges, the canonical store folder as a secret, and
+  a file address with a query but no user.
+- **How the environment is tested.** The crate forbids `unsafe`, so a test cannot set a variable
+  in its own process (`set_var` is unsafe on edition 2024, and other test threads read the
+  environment). `tests/environment.rs` reruns its own binary with the variables set and one
+  child test selected (`--exact`); a child test returns at once unless the child marker is set,
+  so plain `cargo test` passes over it. The watchdog's hang path, which ends the process, is
+  tested the same way.
+- **Refactors, no behaviour change.** To test outputs the env-reading wrappers do not expose,
+  `bench` gained private `samples_from`, `median`, `sample_line`, `append_line`, `record_in`,
+  `record_counted_in`, `calibration_work` and `model_of`; each public function does what it
+  did. No production behaviour of the harness changed.
+- **Two real bugs, in `xtask mutants` (VER-37's runner).** First, a timed-out mutant's tests
+  were never killed: the runner ran `kill -KILL -<pgid>`, which util-linux's `kill` (the one in
+  these containers) reads as two signal names, exits 0 and kills nothing; only cargo died, and
+  its test processes ran on, spinning, for the rest of the run. Load climbed to 18 on four
+  cores, an infinite-allocation mutant's orphan was killed by the kernel for memory, and the
+  orphans may account for some of the container restarts. `kill_group` now passes `--` before
+  the group; `a_timed_out_suite_leaves_no_process_behind` fails without it. Second, a run cut off mid-mutant (here by a container restart)
+  leaves a build of the mutant in `target/mutants/target`. The next run's fresh copy keeps the
+  checkout's modified times, older than that build, so cargo took it as up to date and the next
+  baseline tested the mutant (it hung). `touch_sources` now stamps the files a suite mutates
+  before its baseline; `the_files_to_mutate_are_touched_before_the_baseline`.
+- **Equivalent markers** (VER-37's Still open allow list). `// mutants: equivalent <reason>`,
+  at the end of a line or alone on the line above, makes no mutants on that line; the run prints
+  every line it skipped and why, and a marker without a reason is reported and ignored. Only the
+  line's first `//` outside a string counts, so doc comments and strings mark nothing. Eight
+  lines carry one (9 mutants):
+  - `fuzz.rs` panic hook, `unwrap_or(false)`: taken only while the thread's locals are torn down.
+  - `fuzz.rs` `Watchdog::begin`, `notify_one`: the watchdog never sleeps past the hang time.
+  - `fuzz.rs` `watch`, `drop(state)` before a hang exits: the process exits next.
+  - `fuzz.rs` `watch`, `hang - spent`: a begin wakes it with nothing spent; only a spurious wake
+    could tell `+` apart.
+  - `fuzz.rs` `run_with`, `drop(watchdog)`: dropped at the function's end anyway.
+  - `fuzz.rs` `run_hidden`, `hidden.add(&variant)`: defence in depth. No failure text holds a
+    variant's bytes today, so dropping the feed changes nothing visible; `Hidden::add` and the
+    withholding it feeds are tested directly
+    (`a_hidden_failure_that_would_show_a_fetched_variant_is_withheld`).
+  - `hidden.rs` `Guard::new`: is `Self::default()`.
+  - `scratch.rs` `ScratchDir::keep`, `self.keep = true` (2): the path is moved out first, so the
+    drop has nothing to remove.
+- **`--file` and `--skip`.** `--file F` keeps mutants in matching files (the `euc_verify` run
+  covers `hidden.rs` alone, at about 95 s a mutant); `--skip N` resumes a run cut off after
+  `mutant N/...`. The rerun line carries `--file`.
+- **`euc_verify::hidden`.** __VERIFY__
+- **Tests added:** unit tests in `bench` (8), `fixtures` (1), `fuzz` (8), `hidden` (4) and
+  `lib` (5), with stronger existing ones; new `tests/environment.rs` (9 parent tests and their
+  children) and `tests/panic_hook.rs`; one more each in `tests/fuzzer.rs` and `tests/hidden.rs`
+  and stronger assertions in both; 5 more in `euc_verify/tests/hidden_gate.rs`; `xtask`
+  `equivalent_markers_skip_their_line`, `the_files_to_mutate_are_touched_before_the_baseline`
+  and `a_timed_out_suite_leaves_no_process_behind`.
+- **Still open:**
+  - The golden digests in `fuzz::tests::the_mutator_is_pinned` make any change to the mutator a
+    deliberate one: a change there changes every reproducer's input, and the test says so.
+  - Equivalent markers are trusted text; a reviewer reads each reason. Person check: the marker
+    as the allow-list mechanism, and the eight reasons above.
+  - The container restarted four times during the runs (resources were normal each time: a
+    5-second memory, process and disk log showed nothing), so the runs were split with `--file`
+    and `--skip`; the whole-crate figure is the sum of those pieces.
+  - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 ### VER-08 Visual classifier checks
 
