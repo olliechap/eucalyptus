@@ -1250,6 +1250,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_ddc_remote"
+version = "0.1.0"
+dependencies = [
+ "euc_ddc",
+ "euc_ddc_remote",
+ "euc_tls",
+ "euc_verify_harness",
+ "sha2",
+]
+
+[[package]]
 name = "euc_diagnostics"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,38 @@
+[package]
+name = "euc_ddc_remote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The object-store and HTTP shared caches behind the derived-data cache (APIPE-22): one more
+# `euc_ddc::SharedCache`, over a blocking HTTP/1.1 client on std `TcpStream` and `euc_tls`, with
+# no async runtime. Native only: a browser build reads its cooked package and caches nothing.
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[features]
+# `loopback::LoopbackServer`: a std-only HTTP server in memory for tests of this crate and its
+# users. Never in a shipping build.
+loopback = ["euc_tls/server"]
+
+[dependencies]
+euc_ddc = { workspace = true }
+euc_tls = { workspace = true, features = ["client"] }
+# SigV4 signs with SHA-256 and HMAC-SHA-256 (HMAC is written here over sha2).
+sha2 = { workspace = true }
+
+[dev-dependencies]
+euc_ddc_remote = { path = ".", features = ["loopback"] }
+euc_verify_harness = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared: the determinism lints apply. The one wall-clock read is the SigV4 request date, which
+# is allowed where it is; timeouts are on the sockets.
+disallowed_methods = "deny"
+disallowed_types = "deny"
