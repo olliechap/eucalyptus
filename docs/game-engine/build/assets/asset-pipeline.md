@@ -2770,7 +2770,9 @@ Still open:
   `test no import`, and the new `test no mesh cook with opus` and `test harness without fixtures`.
 - Only the pipeline and the harness are held in CI; the other nine crates pass today but no step
   builds them without default features. A check that every crate with a `default` list has a
-  trimmed test step, or is listed as exempt, would keep that, and is not built.
+  trimmed test step, or is listed as exempt, would keep that, and is not built. Filed and built
+  as BUILD-34 (review), which folds `test no import` and `test harness without fixtures` into
+  its step.
 
 ## Module rules for implementers
 

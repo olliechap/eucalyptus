@@ -14,6 +14,7 @@ mod hot;
 mod layers;
 mod lockfile;
 mod manifest;
+mod no_default;
 mod plan;
 mod proto;
 mod provenance;
@@ -58,11 +59,15 @@ fn main() {
         Some("instr") => verify(&["instr"], args.collect()),
         Some("starter-check") => starter_check(args.collect()),
         Some("soak") => soak(args.collect()),
+        Some("test-no-default") => test_no_default(args.collect()),
         Some("web") => web(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- debug-test");
+            eprintln!(
+                "       cargo run -p xtask -- test-no-default [--build-only <crate>[,<crate>...]]"
+            );
             eprintln!(
                 "       cargo run -p xtask -- soak net [--transport loopback|udp] [--minutes N] [--clients N] [--seed S] [--flood RATE[:PAYLOAD]] [--scratch]"
             );
@@ -312,6 +317,19 @@ fn debug_test() {
         Ok(()) => println!("debug-test ok, and {} is removed", target.display()),
         Err(err) => {
             eprintln!("debug-test: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Builds and runs every workspace crate's tests without its default features, one crate at a
+/// time; the crates `--build-only` names are only built (BUILD-34, `no_default`).
+fn test_no_default(args: Vec<String>) {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    match no_default::check(&workspace_root(), &cargo, &args) {
+        Ok(line) => println!("{line}"),
+        Err(err) => {
+            eprintln!("test-no-default: {err}");
             std::process::exit(1);
         }
     }
