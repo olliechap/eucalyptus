@@ -27,6 +27,9 @@ fn the_registered_components_and_their_delta_paths() {
         // Raw `f32` fields; sent once.
         ("NetPawnRig", false),
         ("NetMovementParams", false),
+        // Raw `f32` fields: owner only; the params sent once (GAME-53).
+        ("NetSprintParams", false),
+        ("NetSprint", false),
         // `NetEntity` is not yet one word (TRAN-22 review, N3).
         ("NetWeaponBinding", false),
         // A varint.
@@ -131,4 +134,25 @@ fn the_opted_in_components_write_the_same_bits_by_either_path() {
     agree::<euc_gameplay_net::NetProjectile>("NetProjectile");
     agree::<euc_gameplay_net::NetLoadout>("NetLoadout");
     agree::<euc_netcode::SpawnKey>("SpawnKey");
+}
+
+/// GAME-53 adds `NetSprintParams` and `NetSprint`, which moves the registry's `schema_hash`:
+/// `Hello` carries it, so a build from before GAME-53 and one after it refuse each other with
+/// `SchemaMismatch` (replication's `hello_rules_on_the_client` and `hello_rules_on_the_server`
+/// prove the refusal on the wire). The class table is the game's and does not move.
+#[test]
+fn the_sprint_mirrors_move_the_schema_hash() {
+    /// `schema_hash` of this registry at 97c362d (before GAME-53).
+    const BEFORE_GAME_53: u64 = 0x97c3_62d6_996e_446e;
+    let mut builder = ReplicationRegistryBuilder::default();
+    GameplayNetPlugin::register_replication(&mut builder).unwrap();
+    let mut world = World::new(WorldDesc::default());
+    let registry = builder.finish(&mut world).unwrap();
+    assert_ne!(registry.schema_hash(), BEFORE_GAME_53);
+    match registry.check_remote(BEFORE_GAME_53, registry.class_table_hash()) {
+        Err(euc_replication::ReplicationError::SchemaMismatch { local, remote }) => {
+            assert_eq!((local, remote), (registry.schema_hash(), BEFORE_GAME_53));
+        }
+        other => panic!("a build from before GAME-53 was not refused: {other:?}"),
+    }
 }

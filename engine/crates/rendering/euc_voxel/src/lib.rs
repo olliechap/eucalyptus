@@ -52,7 +52,7 @@ pub use atlas::{Atlas, ATLAS_PADDING, DEFAULT_MAX_ATLAS_SIDE};
 pub use baked::{bake_field, BakedVoxels, BAKED_MAGIC, BAKED_VERSION};
 pub use chunk::{
     ChunkCoord, ChunkEdits, ChunkGeometries, ChunkParams, ChunkSwap, VoxelChunks, CHUNK_LODS,
-    CHUNK_SIZE, MAX_CHUNK_LODS, REBUILD_COLUMNS,
+    CHUNK_SIZE, MAX_CHUNK_LODS, REBUILD_COLUMNS, UNRECORDED_CHUNK_SIZE,
 };
 pub use chunk_lod::{ChunkLodAtlas, ChunkLods, LodRebuild};
 pub use edit::{
@@ -83,6 +83,19 @@ pub enum VoxelError {
     Params(String),
     #[error("renderer: {0}")]
     Render(String),
+    /// Chunk edits taken at one `voxel.chunk_size` loaded into chunks of another (VOX-11).
+    /// `recorded` is false for edits written before they recorded their size, which were taken
+    /// at [`UNRECORDED_CHUNK_SIZE`].
+    #[error(
+        "chunk edits for {chunk:?} were saved at chunk size {saved}{}; these chunks are {current}",
+        if *recorded { "" } else { " (not recorded: saved before VOX-11)" }
+    )]
+    ChunkSize {
+        chunk: [i32; 2],
+        saved: u32,
+        recorded: bool,
+        current: u32,
+    },
 }
 
 impl From<RenderError> for VoxelError {

@@ -79,7 +79,6 @@ mod projectile;
 mod record;
 mod seats;
 mod sight;
-mod stamina;
 mod validation;
 mod weapon;
 
@@ -92,7 +91,7 @@ pub use anim_lod::{ANIM_LOD_FOCUS, ANIM_LOD_PIN};
 pub use interest::{NetViewKind, PUBLISH_INTEREST};
 pub use mirror::{
     load_movement, on_grid, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion,
-    NetPawnRig, NetShoulder,
+    NetPawnRig, NetShoulder, NetSprint, NetSprintParams,
 };
 pub use outcome::{PendingOutcomes, MAX_PENDING_PER_CLIENT};
 pub use plugin::{
@@ -111,7 +110,6 @@ pub use seats::{
     BOT_FRAMES,
 };
 pub use sight::{make_networked_smoke, NetSightBlocker, FOLLOW_SIGHT_BLOCKERS};
-pub use stamina::{SprintStaminaUnpredicted, STAMINA_UNPREDICTED};
 pub use validation::{
     envelope, envelopes, fire_limits, mode_code, validation_coverage, MODES, PUBLISH_LIMITS,
 };

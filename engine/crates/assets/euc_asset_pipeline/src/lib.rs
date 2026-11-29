@@ -1192,6 +1192,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
     #[test]
     fn png_encode_round_trips() {
         let rgba = [255, 0, 0, 255, 0, 255, 0, 128];

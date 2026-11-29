@@ -62,6 +62,11 @@ harness = false
 name = "removals_alloc"
 harness = false
 
+# KERN-34: a parallel wave's kernel jobs allocate nothing; the count runs alone.
+[[test]]
+name = "wave_alloc"
+harness = false
+
 [[test]]
 name = "rollback_alloc"
 harness = false

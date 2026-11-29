@@ -837,6 +837,7 @@ pub(crate) mod tests {
     use serde_json::{json, Value};
 
     use super::*;
+    #[cfg(import)]
     use crate::encode_png;
 
     /// A frame of Aseprite's export: where it is in the image, where it goes in its source.
@@ -865,7 +866,15 @@ pub(crate) mod tests {
         doc
     }
 
+    /// The frames of [`strip`] without its image, for a sheet refused before its image is read.
+    pub(crate) fn strip_frames(n: u32) -> Vec<Value> {
+        (0..n)
+            .map(|i| frame([i * 2, 0, 2, 2], [0, 0], [2, 2], 100 + i))
+            .collect()
+    }
+
     /// `n` 2x2 frames side by side, frame `i` filled with grey `(i + 1) * 40`.
+    #[cfg(import)]
     pub(crate) fn strip(n: u32) -> (Vec<u8>, Vec<Value>) {
         let w = 2 * n;
         let mut rgba = vec![0u8; (w * 2 * 4) as usize];
@@ -876,12 +885,10 @@ pub(crate) mod tests {
                 rgba[i..i + 4].copy_from_slice(&[v, v, v, 255]);
             }
         }
-        let frames = (0..n)
-            .map(|i| frame([i * 2, 0, 2, 2], [0, 0], [2, 2], 100 + i))
-            .collect();
-        (encode_png(w, 2, &rgba).unwrap(), frames)
+        (encode_png(w, 2, &rgba).unwrap(), strip_frames(n))
     }
 
+    #[cfg(import)]
     fn import(
         doc: &Value,
         files: &BTreeMap<&str, Vec<u8>>,
@@ -909,11 +916,35 @@ pub(crate) mod tests {
         )
     }
 
+    /// The error a sheet is refused with before its image is read, so with or without the
+    /// source importers (APIPE-41).
+    fn refused(doc: &Value, settings: &[(&str, SettingValue)]) -> String {
+        let mut importer = ImporterMeta {
+            name: "sprite_sheet".into(),
+            version: SPRITE_SHEET_IMPORTER_VERSION,
+            ..ImporterMeta::default()
+        };
+        for (k, v) in settings {
+            importer.settings.insert((*k).into(), v.clone());
+        }
+        let json = serde_json::to_vec(doc).unwrap();
+        import_sprite_sheet(
+            "chars/hero.sheet.json",
+            &json,
+            Some(&importer),
+            &mut |rel| panic!("{rel} is read, but the sheet should be refused before its image"),
+        )
+        .unwrap_err()
+        .to_string()
+    }
+
+    #[cfg(import)]
     fn files(png: Vec<u8>) -> BTreeMap<&'static str, Vec<u8>> {
         BTreeMap::from([("chars/hero.png", png)])
     }
 
     /// The grey of texel (x, y) of a sheet, or 0 when transparent.
+    #[cfg(import)]
     fn grey(sheet: &SpriteSheetIr, x: u32, y: u32) -> u8 {
         let i = ((y * sheet.texture_size[0] + x) * 4) as usize;
         if sheet.rgba[i + 3] == 0 {
@@ -924,6 +955,7 @@ pub(crate) mod tests {
     }
 
     /// The table entry that clip `c`, direction `d`, frame `f` draws.
+    #[cfg(import)]
     fn shown(sheet: &SpriteSheetIr, c: usize, d: usize, f: usize) -> SheetFrame {
         let SheetLayout::Table { frames, runs } = &sheet.layout else {
             panic!("the importer writes a table");
@@ -932,6 +964,7 @@ pub(crate) mod tests {
     }
 
     /// The grey of a frame's top-left texel.
+    #[cfg(import)]
     fn grey_of(sheet: &SpriteSheetIr, frame: SheetFrame) -> u8 {
         grey(sheet, frame.rect[0], frame.rect[1])
     }
@@ -940,6 +973,8 @@ pub(crate) mod tests {
         json!({ "name": name, "from": from, "to": to, "direction": "forward", "color": "#000000ff" })
     }
 
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
     #[test]
     fn aseprite_array_and_hash_give_the_same_sheet() {
         let (png, frames) = strip(3);
@@ -976,6 +1011,8 @@ pub(crate) mod tests {
         assert_eq!(from_array.clips[0].durations_ms, [100, 101, 102]);
     }
 
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
     #[test]
     fn trimmed_frames_keep_their_place_in_the_anchor() {
         // One 2x2 image placed at (1, 1) of a 4x4 frame: the texture is the image, and the
@@ -992,6 +1029,8 @@ pub(crate) mod tests {
         assert_eq!(sheet.clips[0].name, "default");
     }
 
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
     #[test]
     fn direction_rows_come_from_tag_names() {
         let (png, frames) = strip(8);
@@ -1035,6 +1074,8 @@ pub(crate) mod tests {
 
     /// Two clips of two directions draw their own frames: clip `c`, direction `d`, frame `f`
     /// is the exported frame its tag names.
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
     #[test]
     fn clips_and_directions_draw_their_frames() {
         let (png, frames) = strip(6);
@@ -1072,6 +1113,8 @@ pub(crate) mod tests {
         assert_eq!(runs[1], [vec![2, 3], vec![4, 5]]);
     }
 
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
     #[test]
     fn merged_duplicates_share_a_frame() {
         // Aseprite's "Merge duplicates" gives frames 0 and 2 one rect.
@@ -1090,6 +1133,8 @@ pub(crate) mod tests {
         assert_eq!(runs[0], [vec![0, 1, 0]]);
     }
 
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
     #[test]
     fn frames_sharing_a_rect_keep_their_anchors() {
         // One rect trimmed to two places of a 4x4 source: two table entries with one rect, in
@@ -1126,35 +1171,30 @@ pub(crate) mod tests {
 
     #[test]
     fn a_clip_missing_a_row_is_refused() {
-        let (png, frames) = strip(3);
         let tags = vec![tag("walk/0", 0, 0), tag("walk/1", 1, 1), tag("run/0", 2, 2)];
-        let doc = aseprite(frames, json!({ "frameTags": tags }));
-        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        let doc = aseprite(strip_frames(3), json!({ "frameTags": tags }));
+        let err = refused(&doc, &[]);
         assert!(err.contains("\"run\" has no row 1"), "{err}");
         // Rows of different lengths are refused too.
-        let (png, frames) = strip(3);
         let tags = vec![tag("walk/0", 0, 1), tag("walk/1", 2, 2)];
-        let doc = aseprite(frames, json!({ "frameTags": tags }));
-        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        let doc = aseprite(strip_frames(3), json!({ "frameTags": tags }));
+        let err = refused(&doc, &[]);
         assert!(err.contains("different frame counts"), "{err}");
     }
 
     #[test]
     fn direction_counts_follow_rend22() {
-        let (png, frames) = strip(3);
         let tags: Vec<Value> = (0..3).map(|d| tag(&format!("walk/{d}"), d, d)).collect();
-        let doc = aseprite(frames, json!({ "frameTags": tags }));
-        let err = import(&doc, &files(png.clone()), &[])
-            .unwrap_err()
-            .to_string();
+        let doc = aseprite(strip_frames(3), json!({ "frameTags": tags }));
+        let err = refused(&doc, &[]);
         assert!(err.contains("3 direction rows"), "{err}");
         // The setting overrides the count, and must itself be one REND-22 accepts.
-        let err = import(&doc, &files(png), &[("directions", SettingValue::Int(3))])
-            .unwrap_err()
-            .to_string();
+        let err = refused(&doc, &[("directions", SettingValue::Int(3))]);
         assert!(err.contains("setting directions"), "{err}");
     }
 
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
     #[test]
     fn events_and_modes_come_from_tags() {
         let (png, frames) = strip(6);
@@ -1197,6 +1237,8 @@ pub(crate) mod tests {
         assert!(import(&doc, &files(png), &[]).is_err());
     }
 
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
     #[test]
     fn anchor_from_slice_setting_or_default() {
         let (png, frames) = strip(1);
@@ -1222,20 +1264,19 @@ pub(crate) mod tests {
 
     #[test]
     fn non_aseprite_sheet_is_refused() {
-        let (png, frames) = strip(1);
-        let mut doc = aseprite(frames, json!({}));
+        let mut doc = aseprite(strip_frames(1), json!({}));
         doc["meta"]["app"] = json!("https://example.com/other-tool");
-        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        let err = refused(&doc, &[]);
         assert!(err.contains("chars/hero.sheet.json"), "{err}");
         assert!(err.contains("other-tool"), "{err}");
     }
 
     #[test]
     fn rotated_frames_are_refused() {
-        let (png, mut frames) = strip(1);
+        let mut frames = strip_frames(1);
         frames[0]["rotated"] = json!(true);
         let doc = aseprite(frames, json!({}));
-        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        let err = refused(&doc, &[]);
         assert!(err.contains("rotated"), "{err}");
     }
 
@@ -1258,11 +1299,14 @@ pub(crate) mod tests {
         // Too many bytes.
         let big = vec![b' '; MAX_SHEET_JSON_BYTES + 1];
         assert!(import_sprite_sheet("a.sheet.json", &big, None, &mut |_| unreachable!()).is_err());
-        // An image wider than a texture may be.
-        let png = encode_png(8193, 1, &vec![255u8; 8193 * 4]).unwrap();
-        let doc = aseprite(vec![frame([0, 0, 1, 1], [0, 0], [1, 1], 100)], json!({}));
-        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
-        assert!(err.contains("8193x1, larger than 8192 a side"), "{err}");
+        // An image wider than a texture may be, which only its decoded header shows.
+        #[cfg(import)]
+        {
+            let png = encode_png(8193, 1, &vec![255u8; 8193 * 4]).unwrap();
+            let doc = aseprite(vec![frame([0, 0, 1, 1], [0, 0], [1, 1], 100)], json!({}));
+            let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+            assert!(err.contains("8193x1, larger than 8192 a side"), "{err}");
+        }
     }
 
     #[test]
@@ -1300,31 +1344,31 @@ pub(crate) mod tests {
     fn hostile_numbers_are_refused_not_wrapped() {
         // A direction row past 15.
         for name in ["a/16", "a/4294967295", "a/99999999999999999999"] {
-            let (png, frames) = strip(1);
-            let doc = aseprite(frames, json!({ "frameTags": [tag(name, 0, 0)] }));
-            let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+            let doc = aseprite(strip_frames(1), json!({ "frameTags": [tag(name, 0, 0)] }));
+            let err = refused(&doc, &[]);
             assert!(err.contains("direction row is at most 15"), "{name}: {err}");
         }
         // An anchor slice past i32.
-        let (png, frames) = strip(1);
         let doc = aseprite(
-            frames,
+            strip_frames(1),
             json!({ "slices": [{ "name": "anchor", "keys": [
                 { "frame": 0, "bounds": { "x": 2147483647u32, "y": 0, "w": 1, "h": 1 },
                   "pivot": { "x": 1, "y": 0 } }
             ] }] }),
         );
-        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        let err = refused(&doc, &[]);
         assert!(err.contains("anchor"), "{err}");
         // A direction past f32.
-        let (png, frames) = strip(1);
-        let doc = aseprite(frames, json!({}));
+        let doc = aseprite(strip_frames(1), json!({}));
         let set = [("direction_first", SettingValue::Float(1e39))];
-        assert!(import(&doc, &files(png), &set).is_err());
-        // A record whose texture size overflows.
-        let mut ir = SpriteSheetIr::decode(&sheet_record()).unwrap();
-        ir.texture_size = [u32::MAX, u32::MAX];
-        assert!(SpriteSheetIr::decode(&ir.encode()).is_err());
+        refused(&doc, &set);
+        // A record whose texture size overflows; the record comes from an imported sheet.
+        #[cfg(import)]
+        {
+            let mut ir = SpriteSheetIr::decode(&sheet_record()).unwrap();
+            ir.texture_size = [u32::MAX, u32::MAX];
+            assert!(SpriteSheetIr::decode(&ir.encode()).is_err());
+        }
         // A clip whose length overflows plays without wrapping.
         let clip = ClipIr {
             name: "long".into(),
@@ -1342,12 +1386,15 @@ pub(crate) mod tests {
         let _ = clip.events_between(u64::MAX - 10, u64::MAX);
     }
 
+    #[cfg(import)]
     fn sheet_record() -> Vec<u8> {
         let (png, frames) = strip(1);
         let (sheet, _) = import(&aseprite(frames, json!({})), &files(png), &[]).unwrap();
         sheet.encode()
     }
 
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
     #[test]
     fn frames_outside_every_tag_warn() {
         let (png, frames) = strip(4);
@@ -1365,23 +1412,26 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sheet_image_must_be_a_png() {
-        let (png, frames) = strip(1);
-        let mut doc = aseprite(frames, json!({}));
+        let mut doc = aseprite(strip_frames(1), json!({}));
         doc["meta"]["image"] = json!("hero.jpg");
-        let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+        let err = refused(&doc, &[]);
         assert!(err.contains("not a PNG"), "{err}");
     }
 
     #[test]
     fn image_outside_the_folder_is_refused() {
         for image in ["../hero.png", "/abs/hero.png", "sub/../../hero.png", ""] {
-            let (png, frames) = strip(1);
-            let mut doc = aseprite(frames, json!({}));
+            let mut doc = aseprite(strip_frames(1), json!({}));
             doc["meta"]["image"] = json!(image);
-            let err = import(&doc, &files(png), &[]).unwrap_err().to_string();
+            let err = refused(&doc, &[]);
             assert!(err.contains("meta.image"), "{image}: {err}");
         }
-        // A file below the folder is fine.
+    }
+
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
+    #[test]
+    fn image_below_the_folder_is_read() {
         let (png, frames) = strip(1);
         let mut doc = aseprite(frames, json!({}));
         doc["meta"]["image"] = json!("./art/hero.png");
@@ -1389,6 +1439,8 @@ pub(crate) mod tests {
         assert!(import(&doc, &files, &[]).is_ok());
     }
 
+    // Needs the source importers (APIPE-41).
+    #[cfg(import)]
     #[test]
     fn sheet_records_round_trip() {
         let (png, frames) = strip(2);

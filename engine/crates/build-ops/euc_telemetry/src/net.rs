@@ -20,7 +20,10 @@
 //!   or by `euc_client`'s `online` mapping. Message text is never read.
 //!
 //! With the `net` feature, `From` impls and helpers build the inputs from `euc_transport` and
-//! `euc_netcode` types. Without it the crate links no networking crate.
+//! `euc_netcode` types, and two drivers step the reporters from a host's endpoint once a tick
+//! (TELE-23): [`ClientNetTelemetry`] beside a client's connection and [`ServerNetTelemetry`] in a
+//! dedicated server's loop. They emit only what the reporters emit, under the same consent
+//! checks. Without the feature the crate links no networking crate.
 
 use crate::{valid_region, EventClass, Prop, TelemetryClient, TelemetryError};
 
@@ -761,9 +764,12 @@ impl ServerNetReporter {
 #[cfg(feature = "net")]
 mod adapters {
     use euc_netcode::{InterpolationClock, LocalSeats, PredictionStats};
-    use euc_transport::{DisconnectReason, Endpoint, TransportStats};
+    use euc_transport::{
+        ConnectionId, ConnectionState, DisconnectReason, Endpoint, TransportEvents, TransportStats,
+    };
 
-    use super::{DisconnectCode, LinkSample, PredictionSample};
+    use super::{DisconnectCode, LinkSample, NetReporter, PredictionSample, ServerNetReporter};
+    use crate::TelemetryClient;
 
     impl From<&TransportStats> for LinkSample {
         fn from(s: &TransportStats) -> Self {
@@ -829,7 +835,134 @@ mod adapters {
     pub fn server_bots(seats: &LocalSeats) -> u32 {
         u32::try_from(seats.len()).unwrap_or(u32::MAX)
     }
+
+    /// A client's network telemetry (TELE-23): a [`NetReporter`] stepped from the client's
+    /// endpoint. The host owns one beside its connection and calls
+    /// [`step`](Self::step) once a tick, after its `Endpoint::poll`. It finds the client's one
+    /// connection on the endpoint and reports its life: `net.connect` when it comes up (with the
+    /// handshake measured from the first step that saw it connecting), `net.stats` and, when
+    /// the host passes its prediction counters, `net.prediction` once per
+    /// `1 / telemetry.perf_hz` seconds while it is up, and `net.disconnect` with the
+    /// [`DisconnectCode`] of transport's reason when it ends. A later connection is a new life.
+    ///
+    /// The connection id is a local handle: it is held here to follow the connection and never
+    /// reaches an event, and neither does an address or a token. Consent is the reporter's:
+    /// without it, or with `telemetry.upload` off, nothing is kept.
+    #[derive(Clone, Debug, Default)]
+    pub struct ClientNetTelemetry {
+        reporter: NetReporter,
+        /// The connection followed, and whether it has connected.
+        link: Option<(ConnectionId, bool)>,
+    }
+
+    impl ClientNetTelemetry {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Steps the reporter once: `events` are what this tick's `Endpoint::poll` produced on
+        /// `endpoint`, and `prediction` the client's prediction counters and interpolation
+        /// clock when it predicts. They are read only when a sample is due. Returns how many
+        /// events the sink kept.
+        pub fn step(
+            &mut self,
+            telemetry: &TelemetryClient,
+            endpoint: &Endpoint,
+            events: &TransportEvents,
+            prediction: Option<(&PredictionStats, &InterpolationClock)>,
+            now_s: f64,
+        ) -> usize {
+            let mut kept = 0;
+            if let Some((id, _)) = self.link
+                && let Some((_, reason)) = events.disconnected.iter().find(|(d, _)| *d == id)
+            {
+                self.link = None;
+                let code = DisconnectCode::from(*reason);
+                kept += usize::from(self.reporter.disconnected(telemetry, now_s, code) == Ok(true));
+            }
+            if self.link.is_none() {
+                let Some(conn) = endpoint.connections().find(|c| !c.id().is_local_seat()) else {
+                    return kept;
+                };
+                match conn.state() {
+                    ConnectionState::Connecting | ConnectionState::Challenged => {
+                        self.reporter.connecting(now_s);
+                        self.link = Some((conn.id(), false));
+                    }
+                    // First seen up: connected now, with no handshake to measure.
+                    ConnectionState::Connected => self.link = Some((conn.id(), false)),
+                    _ => return kept,
+                }
+            }
+            let Some((id, up)) = self.link else {
+                return kept;
+            };
+            let Some(conn) = endpoint.connection(id).filter(|c| c.is_connected()) else {
+                return kept;
+            };
+            if !up {
+                self.link = Some((id, true));
+                let mtu = conn.stats().mtu;
+                kept += usize::from(self.reporter.connected(telemetry, now_s, mtu) == Ok(true));
+                // The first sample after a connect only opens its window.
+            }
+            if self.reporter.due(telemetry, now_s) {
+                let link = LinkSample::from(conn.stats());
+                let prediction = prediction.map(|(p, c)| PredictionSample::from_netcode(p, c));
+                kept += self
+                    .reporter
+                    .sample(telemetry, now_s, &link, prediction.as_ref());
+            }
+            kept
+        }
+    }
+
+    /// A dedicated server's network telemetry (TELE-23): a [`ServerNetReporter`] stepped from
+    /// the server's endpoint. The server loop owns one and calls [`step`](Self::step) once a
+    /// tick, after its `Endpoint::poll`, with a [`TelemetryClient`] opened under the operator's
+    /// configuration and [`SessionId::for_this_run`](crate::SessionId::for_this_run). It counts
+    /// the remote clients that connected and left (a local seat is neither) and emits
+    /// `net.server` once every [`SERVER_REPORT_S`](super::SERVER_REPORT_S) seconds over
+    /// [`server_links`] and [`server_bots`]. It emits nothing about one connection.
+    #[derive(Clone, Debug, Default)]
+    pub struct ServerNetTelemetry {
+        reporter: ServerNetReporter,
+    }
+
+    impl ServerNetTelemetry {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Steps the reporter once: `events` are what this tick's `Endpoint::poll` produced on
+        /// `endpoint`, and `seats` the server's local seats. Returns whether the sink kept a
+        /// `net.server` event.
+        pub fn step(
+            &mut self,
+            telemetry: &TelemetryClient,
+            endpoint: &Endpoint,
+            events: &TransportEvents,
+            seats: &LocalSeats,
+            now_s: f64,
+        ) -> bool {
+            for id in &events.connected {
+                if !id.is_local_seat() {
+                    self.reporter.connected();
+                }
+            }
+            for (id, reason) in &events.disconnected {
+                if !id.is_local_seat() {
+                    self.reporter.disconnected(DisconnectCode::from(*reason));
+                }
+            }
+            if !self.reporter.due(now_s) {
+                return false;
+            }
+            self.reporter
+                .report(telemetry, now_s, server_links(endpoint), server_bots(seats))
+        }
+    }
 }
 
 #[cfg(feature = "net")]
-pub use adapters::{server_bots, server_links};
+pub use adapters::{server_bots, server_links, ClientNetTelemetry, ServerNetTelemetry};
