@@ -714,6 +714,9 @@ Still open:
 - The binding table is one page format's; a renderer with sRGB colour and linear data adds two
   features, and their names must differ (a second feature would need its own `VT_FEATURE`
   name and graph names: REND-40 adds formats).
+- A virtual texture material writes feedback through a `read_write` storage buffer in its
+  fragment stage, which WebGL2 and WebGPU's compatibility mode do not have: there its pipeline
+  fails to build and the default material draws the instance.
 - Person check: the two peer edges in `engine/layers.ron` (a protected file).
 - Person check: the parity and cost figures on hardware other than lavapipe.
 
