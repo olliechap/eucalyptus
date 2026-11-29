@@ -158,15 +158,6 @@ fn angle(a: Quat, b: Quat) -> f32 {
     2.0 * dot.abs().min(1.0).acos()
 }
 
-fn mul(a: Quat, b: Quat) -> Quat {
-    Quat {
-        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-    }
-}
-
 /// Largest per-bone distance (m) and angle (rad) between two model-space poses.
 fn pose_gap(a: &[Transform], b: &[Transform]) -> (f32, f32) {
     a.iter().zip(b).fold((0.0f32, 0.0f32), |(d, r), (x, y)| {
@@ -183,8 +174,8 @@ fn step_excess(a: (&[Transform], &[Transform]), b: (&[Transform], &[Transform]))
     for i in 0..a.0.len() {
         let da = a.1[i].translation - a.0[i].translation;
         let db = b.1[i].translation - b.0[i].translation;
-        let ra = mul(a.1[i].rotation, a.0[i].rotation.inverse());
-        let rb = mul(b.1[i].rotation, b.0[i].rotation.inverse());
+        let ra = a.1[i].rotation * a.0[i].rotation.inverse();
+        let rb = b.1[i].rotation * b.0[i].rotation.inverse();
         out.0 = out.0.max((da - db).length());
         out.1 = out.1.max(angle(ra, rb));
     }

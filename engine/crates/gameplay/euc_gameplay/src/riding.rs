@@ -324,19 +324,9 @@ fn seat_target(
     let attach = attach_of(world, mount, &seat.socket);
     let placement = seat_placement(world, mount, &attach, &seat.offset)?;
     let facing = world.get::<ModelFacing>(rider).map_or(0.0, |f| f.0);
-    let entity = qmul(placement.rotation, Quat::from_axis_angle(Vec3::UP, -facing));
+    let entity = placement.rotation * Quat::from_axis_angle(Vec3::UP, -facing);
     let yaw = yaw_of(entity);
     (finite_pos(placement.position) && yaw.is_finite()).then_some((placement.position, yaw))
-}
-
-/// `a` then `b`: the Hamilton product `a · b`.
-fn qmul(a: Quat, b: Quat) -> Quat {
-    Quat {
-        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-    }
 }
 
 fn finite_pos(p: WorldPos) -> bool {

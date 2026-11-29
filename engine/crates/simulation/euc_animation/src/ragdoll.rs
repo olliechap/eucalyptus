@@ -6,7 +6,7 @@ use euc_math::{Quat, Transform, Vec3, WorldPos};
 use euc_physics::{PhysicsError, PhysicsWorld, Ragdoll, RagdollBone, RagdollDesc, RagdollLimits};
 use serde::{Deserialize, Serialize};
 
-use crate::math::{compose, qmul, qnorm};
+use crate::math::{compose, qnorm};
 use crate::{AnimError, BoneFlag, Placement, Pose, Skeleton};
 
 /// A bone's world position and rotation.
@@ -194,7 +194,7 @@ impl RagdollRig {
             .zip(&before)
             .map(|((p1, q1), (p0, q0))| {
                 let linear = p1.relative_to(*p0) * (1.0 / dt_s);
-                let mut d = qnorm(qmul(*q1, q0.inverse()));
+                let mut d = qnorm(*q1 * q0.inverse());
                 if d.w < 0.0 {
                     d = Quat {
                         x: -d.x,
@@ -232,7 +232,7 @@ impl RagdollRig {
                 let m = model[*j as usize];
                 (
                     placement.to_world(m.translation),
-                    qnorm(qmul(placement.rotation, m.rotation)),
+                    qnorm(placement.rotation * m.rotation),
                 )
             })
             .collect()
@@ -280,7 +280,7 @@ impl RagdollRig {
                 i,
                 Transform {
                     translation: placement.to_model(*p),
-                    rotation: qnorm(qmul(unplace, *q)),
+                    rotation: qnorm(unplace * (*q)),
                     scale: Vec3::ONE,
                 },
             ));
@@ -293,7 +293,7 @@ impl RagdollRig {
             };
             let mut local = pose.local(j);
             if let Some((i, t)) = target[j] {
-                local.rotation = qnorm(qmul(parent.rotation.inverse(), t.rotation));
+                local.rotation = qnorm(parent.rotation.inverse() * t.rotation);
                 if self.desc.bones[i].parent.is_none() {
                     let d = t.translation - parent.translation;
                     let inv = parent.rotation.inverse().rotate(d);

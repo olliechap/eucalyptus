@@ -7,8 +7,8 @@ mod common;
 
 use common::capture::Frame;
 use common::rig::{
-    at, bits, constant, down, graph_a, hit, neighbourhood_edge, oct_decode, pixel_of, quat_mul,
-    ray, settings, srgb_decode, srgb_encode, swizzle, view, Scene, SIZE,
+    at, bits, constant, down, graph_a, hit, neighbourhood_edge, oct_decode, pixel_of, ray,
+    settings, srgb_decode, srgb_encode, swizzle, view, Scene, SIZE,
 };
 use euc_materials::decal::twin::{self, Sample, Texel};
 use euc_materials::{
@@ -123,7 +123,7 @@ impl FloorAndBox {
 /// Decal A: down with a 20° tilt about Z, 1.2 × 1.2 m.
 fn desc_a(material: MaterialId) -> DecalDesc {
     let tilt = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 20f32.to_radians());
-    let mut d = DecalDesc::new(material, at(0.3, 0.0, -0.2), quat_mul(tilt, down()));
+    let mut d = DecalDesc::new(material, at(0.3, 0.0, -0.2), tilt * down());
     d.size_m = Vec3::new(1.2, 1.2, 1.0);
     d
 }

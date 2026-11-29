@@ -22,7 +22,7 @@ use euc_ecs::{ChildOf, Component, Entity, QueryState, With, Without, World};
 use euc_math::Transform;
 use euc_physics::WorldTransform;
 
-use crate::math::{compose, qmul, qnorm};
+use crate::math::{compose, qnorm};
 use crate::{placement_of, AnimGraphInstance, AnimStats, Pose};
 
 /// System name, after [`crate::EVALUATE`].
@@ -142,7 +142,7 @@ impl Sockets {
                 follower,
                 WorldTransform {
                     position: placement.to_world(local.translation),
-                    rotation: qnorm(qmul(placement.rotation, local.rotation)),
+                    rotation: qnorm(placement.rotation * local.rotation),
                 },
             );
         }

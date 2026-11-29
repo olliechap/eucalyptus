@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use euc_math::{Quat, Transform, Vec3, WorldPos};
 use serde::{Deserialize, Serialize};
 
-use crate::math::{compose, qfrom, qmul, qnorm, vfinite, vfrom, vmul};
+use crate::math::{compose, qfrom, qnorm, vfinite, vfrom, vmul};
 use crate::{AnimError, Placement, Pose, Skeleton};
 
 /// The humanoid slots a [`HumanoidMap`] may fill. `hips` sets the proportion scale.
@@ -220,7 +220,7 @@ impl Skeleton {
         let t = self.socket_model(name, &model)?;
         Some((
             placement.to_world(t.translation),
-            qnorm(qmul(placement.rotation, t.rotation)),
+            qnorm(placement.rotation * t.rotation),
         ))
     }
 
@@ -304,8 +304,8 @@ impl Retarget {
                 continue;
             }
             let (src_rest, dst_rest) = (&from.bind_local[s], &to.bind_local[j]);
-            let delta = qmul(src_rest.rotation.inverse(), pose.rotation[s]);
-            let rotation = qnorm(qmul(dst_rest.rotation, delta));
+            let delta = src_rest.rotation.inverse() * pose.rotation[s];
+            let rotation = qnorm(dst_rest.rotation * delta);
             let moved = (pose.translation[s] - src_rest.translation) * self.scale;
             let ratio = |v: f32, rest: f32| if rest.abs() > 1e-6 { v / rest } else { 1.0 };
             let grow = Vec3::new(

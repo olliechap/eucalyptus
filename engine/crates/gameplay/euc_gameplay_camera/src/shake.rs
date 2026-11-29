@@ -8,7 +8,7 @@
 //! or `PawnInput`. [`ShakeSettings`] scales it, and reduced motion turns it off.
 
 use euc_ecs::Resource;
-use euc_math::{det, Quat, Vec3};
+use euc_math::{det, EulerOrder, Quat, Vec3};
 use euc_reflect::settings::{Resolved, SettingValue};
 use serde::{Deserialize, Serialize};
 
@@ -188,13 +188,9 @@ pub fn shake_offset(shakes: &[RunningShake], now_s: f64, scale: f32) -> ShakeOff
             m * channel(s, 5, t),
         );
     }
-    let rotation = crate::quat_mul(
-        crate::quat_mul(
-            Quat::from_axis_angle(Vec3::UP, yaw),
-            Quat::from_axis_angle(Vec3::X, pitch),
-        ),
-        Quat::from_axis_angle(Vec3::Z, roll),
-    );
+    // Yaw about up, pitch about X, roll about Z: `yaw * pitch * roll`, the same bits as the
+    // products of `from_axis_angle` it was (MATH-15).
+    let rotation = Quat::from_euler(EulerOrder::YAW_PITCH_ROLL, yaw, pitch, roll);
     ShakeOffset {
         rotation,
         translation,

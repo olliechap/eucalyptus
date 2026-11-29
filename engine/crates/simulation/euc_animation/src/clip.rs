@@ -15,7 +15,7 @@ use euc_ecs::Component;
 use euc_math::{Quat, Transform, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::math::{name_id, nlerp, qalign, qfrom, qmul, qnorm, slerp, wrap_angle, yaw_of};
+use crate::math::{name_id, nlerp, qalign, qfrom, qnorm, slerp, wrap_angle, yaw_of};
 use crate::{AnimError, BoneFlag, Pose, Retarget, Skeleton};
 
 /// Longest clip the cook accepts, in seconds. Cinematics use a sequence of clips.
@@ -588,7 +588,7 @@ impl AnimClip {
     fn root_model(&self, skeleton: &Skeleton, time_s: f32) -> (Vec3, f32) {
         let (t, r) = self.root_at(skeleton, time_s);
         let o = &skeleton.origin;
-        (o.transform_point(t), yaw_of(qmul(o.rotation, r)))
+        (o.transform_point(t), yaw_of(o.rotation * r))
     }
 
     /// Root motion between two times in one pass of the clip (`t0 <= t1`), in the character's
@@ -644,9 +644,9 @@ impl AnimClip {
         let (t0, r0) = self.root_at(skeleton, 0.0);
         let (_, r) = self.root_at(skeleton, time_s);
         let o = skeleton.origin.rotation;
-        let yaw = wrap_angle(yaw_of(qmul(o, r)) - yaw_of(qmul(o, r0)));
+        let yaw = wrap_angle(yaw_of(o * r) - yaw_of(o * r0));
         let unturn = Quat::from_axis_angle(Vec3::UP, -yaw);
-        let local = qmul(o.inverse(), qmul(unturn, qmul(o, pose.rotation[joint])));
+        let local = o.inverse() * (unturn * (o * pose.rotation[joint]));
         pose.translation[joint] = t0;
         pose.rotation[joint] = qnorm(local);
     }

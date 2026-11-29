@@ -107,6 +107,10 @@ pub const CORE_NODE_KINDS: &[(&str, &str)] = &[
         "quat.from_euler",
         "The rotation of Euler degrees: x pitch, y yaw, z roll, applied roll, pitch, then yaw",
     ),
+    (
+        "quat.to_euler",
+        "Euler degrees of a rotation: x pitch, y yaw, z roll, as quat.from_euler reads them",
+    ),
     ("quat.mul", "a * b: rotate by b, then by a"),
     ("quat.rotate", "vector rotated by rotation"),
     ("quat.inverse", "The opposite rotation"),
@@ -524,6 +528,11 @@ pub(crate) fn shape(
             vec![pin("degrees", Vec3)],
             vec![pin("rotation", Quat)],
             NodeOp::Unary(UnaryOp::QuatFromEuler),
+        ),
+        "quat.to_euler" => pure(
+            vec![pin("rotation", Quat)],
+            vec![pin("degrees", Vec3)],
+            NodeOp::Unary(UnaryOp::QuatToEuler),
         ),
         "quat.mul" => binary(Quat, Quat, BinaryOp::QuatMul),
         "quat.rotate" => pure(

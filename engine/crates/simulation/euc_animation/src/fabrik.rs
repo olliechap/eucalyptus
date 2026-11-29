@@ -7,7 +7,7 @@
 use euc_math::{Quat, Transform, Vec3};
 
 use crate::ik::global;
-use crate::math::{compose, qfrom_to, qmul, qnorm, vfinite};
+use crate::math::{compose, qfrom_to, qnorm, vfinite};
 use crate::{AnimError, BoneFlag, Pose, Skeleton};
 
 /// Most joints a [`FabrikIk`] chain may have, root and tip included.
@@ -232,8 +232,8 @@ impl FabrikIk {
         for i in 0..n - 1 {
             let from = (original[i + 1] - original[i]).normalize_or_zero();
             let to = (p[i + 1] - p[i]).normalize_or_zero();
-            let turned = qnorm(qmul(qfrom_to(from, to), model[i].rotation));
-            let local = qnorm(qmul(parent_rot.inverse(), turned));
+            let turned = qnorm(qfrom_to(from, to) * model[i].rotation);
+            let local = qnorm(parent_rot.inverse() * turned);
             if !(local.x.is_finite()
                 && local.y.is_finite()
                 && local.z.is_finite()

@@ -76,6 +76,8 @@ pub enum UnaryOp {
     QuatInverse,
     /// Euler degrees (pitch, yaw, roll) to a rotation, `yaw * pitch * roll`.
     QuatFromEuler,
+    /// A rotation to Euler degrees (pitch, yaw, roll), the inverse of `QuatFromEuler`.
+    QuatToEuler,
     TransformInverse,
 }
 

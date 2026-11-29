@@ -8,7 +8,7 @@
 use euc_math::{Quat, Transform, Vec3};
 
 use crate::ik::{global, IkCtx, IkGoal, IkSolver, TwoBoneIk};
-use crate::math::{compose, qfrom_to, qmul, qnorm, slerp, vfinite};
+use crate::math::{compose, qfrom_to, qnorm, slerp, vfinite};
 use crate::{AnimError, BoneFlag, Pose, Skeleton};
 
 /// Most points an aim offset blends.
@@ -219,7 +219,7 @@ impl LookAt {
             .parent(j)
             .map_or(skeleton.origin, |p| global(pose, skeleton, p));
         // New model rotation `turn * g`, back into the parent's space.
-        let local = qnorm(qmul(parent.rotation.inverse(), qmul(turn, g.rotation)));
+        let local = qnorm(parent.rotation.inverse() * (turn * g.rotation));
         if !(local.x.is_finite() && local.w.is_finite()) {
             return Err(AnimError::IkDiverged);
         }
@@ -303,7 +303,7 @@ impl HandIk {
         }
         let [_, forearm, hand] = self.chain;
         let parent = global(pose, skeleton, forearm).rotation;
-        let held = qnorm(qmul(parent.inverse(), target.rotation));
+        let held = qnorm(parent.inverse() * target.rotation);
         let r = &mut pose.rotation[hand as usize];
         *r = slerp(*r, held, w);
         pose.flags[hand as usize] = BoneFlag::Ik;
@@ -330,7 +330,7 @@ mod tests {
     fn bent(skeleton: &Skeleton, joint: &str, axis: Vec3, angle: f32) -> Pose {
         let mut pose = Pose::rest(skeleton);
         let j = skeleton.find(joint).unwrap() as usize;
-        pose.rotation[j] = qmul(pose.rotation[j], Quat::from_axis_angle(axis, angle));
+        pose.rotation[j] *= Quat::from_axis_angle(axis, angle);
         pose
     }
 
@@ -342,7 +342,7 @@ mod tests {
         let lean = |yaw: f32, pitch: f32| {
             let mut pose = bent(&skeleton, "spine", Vec3::Y, yaw + 0.1);
             let j = skeleton.find("spine").unwrap() as usize;
-            pose.rotation[j] = qmul(pose.rotation[j], Quat::from_axis_angle(Vec3::X, -pitch));
+            pose.rotation[j] *= Quat::from_axis_angle(Vec3::X, -pitch);
             pose
         };
         let r = 1.0f32;
@@ -372,7 +372,7 @@ mod tests {
         let spine = skeleton.find("spine").unwrap() as usize;
         let calf = skeleton.find("calf_l").unwrap() as usize;
         let yaw_of = |pose: &Pose| {
-            let f = qmul(base.rotation[spine].inverse(), pose.rotation[spine]).rotate(Vec3::Z);
+            let f = (base.rotation[spine].inverse() * pose.rotation[spine]).rotate(Vec3::Z);
             f.x.atan2(f.z)
         };
         let mut right = base.clone();

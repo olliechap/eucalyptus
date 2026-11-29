@@ -24,6 +24,8 @@
 > quaternion product, normalise and nlerp helpers in `euc_netcode/src/smooth.rs` until
 > `euc_math` adds `Quat` multiplication (and normalise); then those helpers go. A note for the
 > math owner, not a Decided item.
+> MATH-15 added both (`Quat * Quat`, `Quat::normalize_or_identity`); netcode's helpers are its
+> owner's to remove.
 
 ## Work packages
 
@@ -885,6 +887,182 @@ Still open:
   renderer owner wants one route; its bits would not change.
 - Person check: run `cargo test -p euc_math --lib from_axis_angle_strict_bits_are_pinned` on an ARM
   machine and on Windows (VER-23's cross-platform run) and see the same hash.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+### MATH-15 One quaternion product, from-Euler and transform compose
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | review |
+
+**Goal.** One quaternion product, one Euler-angle pair (`Quat::from_euler` and its inverse
+`Quat::to_euler`) and one transform composition, in `euc_math` and on `det`, so scripts,
+gameplay, the camera, animation and world placement share one deterministic implementation
+instead of a dozen copies. Every caller that already had a copy gets the bits it got before.
+Filed from SCRIPT-20's Still open (scripting build spec); the same move MATH-11 made for slerp
+and MATH-14 for `from_axis_angle`.
+
+**Read first.** This module's spec: "Deterministic mode", the `Quat` and `Transform` sketches in
+the API section (`from_euler(order: EulerOrder, a, b, c)`, `mul_transform`) and module rule 1
+(right-handed, Y up, −Z forward). The Built paragraphs of MATH-11 and MATH-14 above, GAME-48
+(gameplay-framework build spec) and SCRIPT-20 (scripting build spec). `euc_math/src/lib.rs`
+(`Quat`, `Transform`) and `det.rs`: outside strict mode each `det::` function is the platform's
+own, so routing through `det` keeps the old bits there. `euc_script/src/rotation.rs` and
+`interp.rs` (SCRIPT-20's product, normalise, Euler and compose) and `tests/rotation_strict.rs`
+(the pinned strict hash). The copies, found by grep for the Hamilton product's `w` row
+(`a.w * b.w - a.x * b.x - ...`) and for Euler and compose helpers over the workspace:
+
+| Site | What | Side | What happens |
+|---|---|---|---|
+| `euc_script/src/rotation.rs` `mul`, `normalize`, `from_euler_degrees`, `transform_mul` | product, normalise, Euler (`yaw * pitch * roll`), compose | simulation (graphs on the fixed tick) | onto `euc_math`, bit for bit; the degree and non-finite guards stay |
+| `euc_gameplay_camera` `quat_mul` (public), `shake.rs` | product; shake's `(yaw * pitch) * roll` | frame (camera) | callers use `*`; shake is `from_euler`, bit for bit; `quat_mul` stays one release as a deprecated wrapper |
+| `euc_gameplay` `riding.rs` `qmul`, `aim.rs` `look_rotation` | product | simulation | `*`, bit for bit |
+| `euc_animation/src/math.rs` `qmul`, `compose`; `tests/net.rs` `mul` | product; TRS compose with its own renormalise | simulation | `*` and `mul_transform`, bit for bit; animation's `qnorm` stays |
+| `euc_world/src/instance.rs` `quat_mul`, `quat_normalised` | product, normalise | world placement | `*` and `normalize_or_identity`, bit for bit |
+| `euc_vfx` `decal.rs` `mul`, `attach.rs` `quat_mul`; `euc_client` `scene_spawn.rs` `quat_mul`; `euc_iso` `figure.rs` `qmul`; `euc_materials` test rig `quat_mul`; `euc_script` test fixture `spin` | product | render, spawn, tests | `*`, bit for bit |
+| `euc_netcode/src/smooth.rs` `quat_mul`, `compose`; `euc_physics` `ecs.rs` `quat_mul_normalized`, `query.rs`, `ragdoll.rs` `qmul`, `tests/tick_interp.rs`, `tests/ragdoll.rs` | product (the same four expressions) | simulation, replicated | not touched: networking and physics belong to another agent this round; listed for their owners |
+
+**Change.** `euc_math/src/lib.rs` (`Mul`/`MulAssign for Quat`, `Quat::normalize_or_identity`,
+`EulerOrder`, `Quat::from_euler`, `Quat::to_euler`, `Transform::mul_transform`,
+`Mul for Transform`) and new `src/rotation_tests.rs`. `euc_script`: `rotation.rs` keeps only
+the degree helpers, `interp.rs` calls `euc_math`, a new `quat.to_euler` node (`ir.rs`,
+`nodes.rs`, `interp.rs`) and its test in `tests/rotation_pins.rs`. The copies in the table go,
+mechanically. No settings, no layer edges, no new dependencies.
+
+**API.**
+
+```rust
+impl Mul for Quat { type Output = Quat; }   // Hamilton product: `rhs` first, then `self`
+impl MulAssign for Quat {}
+impl Quat {
+    /// Divided by its length; the identity for a zero or non-finite length.
+    pub fn normalize_or_identity(self) -> Quat;
+    /// Intrinsic: `A(a) * B(b) * C(c)`, each factor `from_axis_angle` (so `det`).
+    pub fn from_euler(order: EulerOrder, a: f32, b: f32, c: f32) -> Quat;
+    /// The inverse: `b` in [-PI/2, PI/2], `a` and `c` in [-PI, PI]; at gimbal lock `c` is 0.
+    pub fn to_euler(self, order: EulerOrder) -> (f32, f32, f32);
+}
+#[non_exhaustive]
+pub enum EulerOrder { XYZ, XZY, YXZ, YZX, ZXY, ZYX }
+impl EulerOrder {
+    pub const YAW_PITCH_ROLL: EulerOrder;   // YXZ: yaw about +Y, pitch about +X, roll about +Z
+    pub const ALL: [EulerOrder; 6];
+    pub const fn axes(self) -> [usize; 3];
+}
+impl Transform {
+    /// `self * child`: translation `self.transform_point(child.translation)`, rotation the
+    /// product, scale per axis.
+    pub fn mul_transform(&self, child: &Transform) -> Transform;
+}
+impl Mul for Transform { type Output = Transform; }
+```
+
+`Transform::inverse` and `transform_point` already exist and use only `+ - * /`, so they stay as
+they are. `Quat::look_to` (in the spec's sketch) is not built here: see Built.
+
+**Steps.**
+1. `Mul for Quat` with the copies' four expressions in their order; `normalize_or_identity` as
+   the script's and world's `normalize`. Test them against verbatim copies over awkward inputs.
+2. `from_euler` as three `from_axis_angle` factors multiplied left to right, which is exactly
+   what the script's `from_euler_degrees` and the camera shake did; `to_euler` by Bernardes and
+   Viollet's direct method on `det::atan2` and `sqrt`.
+3. `mul_transform` as the script's `transform_mul`.
+4. The script nodes call them; `tests/rotation_strict.rs`'s hash must not move. Add
+   `quat.to_euler` if it is a thin wrapper.
+5. Replace each copy in the table that gives the same bits; keep and list any that does not.
+6. Run the suites of every crate touched and every crate with a strict-mode golden.
+
+**Tests.** In `euc_math` (`rotation_tests.rs`): `product_is_the_old_formula_bit_for_bit` (about
+145,000 pairs of unit, unnormalised, tiny, huge, zero, signed-zero, infinite and NaN quaternions,
+`*` and `*=`); `product_composes_rotations_right_first`; `normalize_or_identity_is_the_old_function_bit_for_bit`;
+`from_euler_is_the_det_formula_bit_for_bit` (all six orders, 4,096 angle triples from signed
+zeros, multiples of π/2, ±∞, NaN and seeded values to ±8π, in both modes);
+`from_euler_keeps_the_old_script_bits_outside_strict_mode` (against the script's function with
+the platform's `sin` and `cos`, as before MATH-14); `from_euler_follows_the_axis_conventions`;
+`euler_round_trips_away_from_gimbal_lock` (angles back within 2e-4 rad with the middle angle at
+least 0.05 rad from the lock, 24,000 cases; any rotation back within 2e-6 per component up to
+sign, 24,000 cases); `euler_at_gimbal_lock_keeps_the_rotation_and_puts_the_turn_first`;
+`to_euler_reads_single_axis_turns_and_ignores_length`; `euler_strict_bits_are_pinned` (FNV-1a
+hashes of strict-mode `from_euler` and `to_euler` results, NaN canonicalised);
+`mul_transform_is_the_old_composition_bit_for_bit`; `compose_then_inverse_round_trips`. In
+`euc_script`: `to_euler_node_round_trips_from_euler`; `strict_rotation_nodes_are_pinned`
+unchanged.
+
+**Settings.** None.
+
+**Done when.** The tests above pass; the suites of `euc_math`, `euc_script`,
+`euc_script_bindgen`, `euc_animation`, `euc_gameplay`, `euc_gameplay_camera`,
+`euc_gameplay_weapons`, `euc_gameplay_topdown`, `euc_world`, `euc_vfx`, `euc_iso`,
+`euc_client`, `euc_materials`, `euc_env_water`, `euc_physics`, `euc_netcode` and
+`euc_gameplay_net` pass with no golden changed; `cargo run -p xtask -- ci` passes.
+
+**Review.** Each replaced copy is the same expressions in the same order (or a provably equal
+rewrite, stated); the reference tests run both modes; no pinned hash or golden moves.
+
+**Built (review).** As above: the product, `normalize_or_identity`, `EulerOrder`,
+`from_euler`, `to_euler` and `mul_transform` in `euc_math`, tested in `src/rotation_tests.rs`;
+the script nodes and every copy in the table outside networking and physics call them.
+Provisional on: MATH-11 and MATH-14 (review; `from_euler` builds on `from_axis_angle`'s `det`
+route), SCRIPT-20 (review). Choices made here:
+
+- **The spec's signature, with glam's meaning.** `from_euler(order, a, b, c)` takes the angles
+  in the order the axes are named and is intrinsic (`A(a) * B(b) * C(c)`), as the module spec
+  sketches it and as glam's `EulerRot` reads, so `from_euler(YXZ, yaw, pitch, roll)` is the
+  outline's `(order, yaw, pitch, roll)` and SCRIPT-20's `yaw * pitch * roll`.
+  `EulerOrder::YAW_PITCH_ROLL` names that order for gameplay. Only the six Tait-Bryan orders;
+  the enum is `#[non_exhaustive]` so proper Euler (`XYX` and so on) or extrinsic forms can come
+  later without breaking callers.
+- **`from_euler` is three `from_axis_angle` factors, multiplied left to right.** That is exactly
+  what the script node and the camera shake computed, so both keep their bits; an angle of 0 is
+  exactly the identity factor, which is how the script node keeps its "non-finite angle counts as
+  no turn" guard with no extra branch. A closed-form product of half-angle sines and cosines
+  would save a few multiplies but change every caller's bits.
+- **`to_euler` by Bernardes and Viollet (2022)**, the direct quaternion method scipy uses: one
+  algorithm for all six orders, only `det::atan2` and `sqrt` (no `asin`, which `det` lacks), and it
+  needs no unit input. At gimbal lock (the middle angle within 1e-6 of ±π/2) the last angle is 0
+  and the first carries the turn, so a yaw-pitch-roll camera looking straight up keeps its yaw.
+  Round trips: angles within 2e-4 rad at least 0.05 rad from the lock, rotations within 2e-6.
+- **`normalize_or_identity`, not `normalize`.** The name says what a zero gives. It is the
+  script's and world's function (divide by the length); `euc_iso`'s figure `qnorm` (multiplies by
+  `1 / n`) and animation's `qnorm` (`1 / sqrt(dot)`, a 1e-20 floor) give different bits and keep
+  their own.
+- **Copies replaced only where the bits match, and each proved.** Every product copy outside
+  networking and physics is the same four expressions (some list `w` first, which changes no
+  bit), so each became `*`; nested calls kept their grouping (`a * (b * c)` where the copy had
+  `qmul(a, qmul(b, c))`). Animation's `compose` is `mul_transform` plus its own `qnorm` on the
+  rotation: its translation `parent.t + rotate(scale ⊙ t)` is `rotate(t ⊙ scale) + parent.t`
+  bit for bit, since IEEE `+` and `*` are commutative. The camera shake is `from_euler` exactly.
+- **Two yaw-pitch products stay products.** Gameplay's `aim::look_rotation` and the camera rig's
+  `yaw * pitch` are `from_euler(YXZ, yaw, pitch, 0.0)` mathematically, but multiplying by the
+  identity roll factor can turn a `-0.0` component into `+0.0`, so they use `*` and not
+  `from_euler`.
+- **`euc_gameplay_camera::quat_mul` is deprecated, not deleted.** It is public; games outside
+  this repository may call it. It is now `a * b`.
+- **`quat.to_euler` is built; `quat.look_to` is not.** The first is three lines over
+  `Quat::to_euler` (degrees, laid out as `quat.from_euler` reads them). `Quat::look_to` would
+  need new math: a basis-to-quaternion conversion exists only privately in `spline.rs`
+  (`rotation_from`, orthonormal input only), and a public one has to choose what a zero or
+  up-parallel `forward` gives. Not a thin wrapper, so it stays open.
+- **No golden moved.** SCRIPT-20's `strict_rotation_nodes_are_pinned` (`15578453476350865670`)
+  passes unchanged, as do GAME-48's trace hash and every suite in Done when. The new strict
+  pins (`0xbb409551cd9ecf35` for `from_euler`, `0x907546743e75e286` for `to_euler`) were taken
+  on x86-64 Linux.
+
+Still open:
+- Netcode's `smooth.rs` `quat_mul` and `compose`, and physics' `ecs.rs` `quat_mul_normalized`,
+  `query.rs`'s inline product, `ragdoll.rs` `qmul` and the products in its `tick_interp.rs` and
+  `ragdoll.rs` tests are the same expressions as `Quat * Quat` and can become `*` with no bit
+  change; their owners' crates were out of scope this round (the NETC-04 note above asked for
+  exactly this).
+- `Quat::look_to(forward, up)` from the spec's sketch, built on `spline.rs`'s `rotation_from`
+  once its degenerate inputs are decided; then a `quat.look_to` node.
+- `euc_iso::rotation_about` (MATH-14's listing) and its figure `qnorm`, and animation's `qnorm`,
+  could move onto `euc_math` as deliberate bit changes by their owners.
+- Remove the deprecated `euc_gameplay_camera::quat_mul` after a release.
+- Person check: the Euler convention (angles in axis order, intrinsic; `YAW_PITCH_ROLL` = `YXZ`)
+  and the gimbal-lock choice (last angle 0, first carries the turn).
+- Person check: run `cargo test -p euc_math --lib euler_strict_bits_are_pinned` on ARM and
+  Windows (VER-23's cross-platform run) and see the same hashes.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ## Module rules for implementers

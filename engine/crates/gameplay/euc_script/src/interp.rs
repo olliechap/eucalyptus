@@ -304,12 +304,15 @@ impl<C> Run<'_, C> {
                 self.part(p[2]),
                 self.part(p[3]),
             )),
-            Compound::Quat => Value::Quat(rotation::normalize(Quat {
-                x: self.part(p[0]),
-                y: self.part(p[1]),
-                z: self.part(p[2]),
-                w: self.part(p[3]),
-            })),
+            Compound::Quat => Value::Quat(
+                Quat {
+                    x: self.part(p[0]),
+                    y: self.part(p[1]),
+                    z: self.part(p[2]),
+                    w: self.part(p[3]),
+                }
+                .normalize_or_identity(),
+            ),
             Compound::Transform => Value::Transform(Transform {
                 translation: self.vec3(p[0]),
                 rotation: self.quat(p[1]),
@@ -493,6 +496,7 @@ impl<C> Run<'_, C> {
                     UnaryOp::QuatFromEuler => {
                         Value::Quat(rotation::from_euler_degrees(self.vec3(*a)))
                     }
+                    UnaryOp::QuatToEuler => Value::Vec3(rotation::to_euler_degrees(self.quat(*a))),
                     UnaryOp::TransformInverse => Value::Transform(self.transform(*a).inverse()),
                 };
                 self.set(*dst, v);
@@ -699,15 +703,14 @@ impl<C> Run<'_, C> {
             BinaryOp::Vec4Sub => Value::Vec4(self.vec4(a) - self.vec4(b)),
             BinaryOp::Vec4Scale => Value::Vec4(self.vec4(a) * self.part(b)),
             BinaryOp::Vec4Dot => Value::Float(f64::from(self.vec4(a).dot(self.vec4(b)))),
-            BinaryOp::QuatMul => Value::Quat(rotation::mul(self.quat(a), self.quat(b))),
+            BinaryOp::QuatMul => Value::Quat(self.quat(a) * self.quat(b)),
             BinaryOp::QuatRotate => Value::Vec3(self.quat(a).rotate(self.vec3(b))),
             BinaryOp::QuatFromAxisAngle => {
                 Value::Quat(rotation::from_axis_degrees(self.vec3(a), self.part(b)))
             }
-            BinaryOp::TransformMul => Value::Transform(rotation::transform_mul(
-                &self.transform(a),
-                &self.transform(b),
-            )),
+            BinaryOp::TransformMul => {
+                Value::Transform(self.transform(a).mul_transform(&self.transform(b)))
+            }
             BinaryOp::TransformPoint => {
                 Value::Vec3(self.transform(a).transform_point(self.vec3(b)))
             }

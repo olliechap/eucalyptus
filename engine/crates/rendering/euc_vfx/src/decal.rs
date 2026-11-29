@@ -291,7 +291,7 @@ pub fn place(
     } else {
         Quat::IDENTITY
     };
-    let mut desc = DecalDesc::new(variant.material, position, mul(arc_from_z(n), roll));
+    let mut desc = DecalDesc::new(variant.material, position, arc_from_z(n) * roll);
     desc.size_m = variant.size_m;
     desc.sort = variant.sort;
     desc.angle_fade = variant.angle_fade;
@@ -312,15 +312,6 @@ pub(crate) fn arc_from_z(n: Vec3) -> Quat {
         y: y / len,
         z: 0.0,
         w: w / len,
-    }
-}
-
-fn mul(a: Quat, b: Quat) -> Quat {
-    Quat {
-        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
     }
 }
 
