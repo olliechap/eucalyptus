@@ -38,7 +38,7 @@ fn tiny() -> QuestGraph {
 
 /// Ghosts and challenge results seal their body with a trailing blake3: magic, a `u16` version,
 /// the body, then its hash.
-fn reseal_trailing(bytes: &mut Vec<u8>) {
+fn reseal_trailing(bytes: &mut [u8]) {
     if bytes.len() >= 6 + 32 {
         let end = bytes.len() - 32;
         let hash = blake3::hash(&bytes[6..end]);
@@ -47,7 +47,7 @@ fn reseal_trailing(bytes: &mut Vec<u8>) {
 }
 
 /// Cooked missions hash their body into bytes 6..38.
-fn reseal_mission(bytes: &mut Vec<u8>) {
+fn reseal_mission(bytes: &mut [u8]) {
     if bytes.len() >= 38 {
         let hash = blake3::hash(&bytes[38..]);
         bytes[6..38].copy_from_slice(hash.as_bytes());
@@ -176,24 +176,36 @@ fn fuzz_decoders() {
                     }
                 }
             })
-            .fixup(reseal_trailing),
+            .fixup(|b| reseal_trailing(b)),
         )
         .target(
             Target::new("narrative_challenge_result", results, |bytes| {
-                round_trip(bytes, ChallengeResult::from_bytes, ChallengeResult::to_bytes);
+                round_trip(
+                    bytes,
+                    ChallengeResult::from_bytes,
+                    ChallengeResult::to_bytes,
+                );
                 if let Ok(result) = ChallengeResult::from_bytes(bytes) {
                     let _ = result.subject_result().map(|r| r.finish_time());
                     let _ = result.beats(&result);
                 }
             })
-            .fixup(reseal_trailing),
+            .fixup(|b| reseal_trailing(b)),
         )
         // Records hold results and ghosts whole, each sealed by its own hash; mutations reach
         // the record framing, and the targets above reach the blobs.
-        .target(Target::new("narrative_challenge_records", records, |bytes| {
-            round_trip(bytes, ChallengeRecords::from_bytes, ChallengeRecords::to_bytes);
-            let _ = ChallengeRecords::from_bytes_version(bytes, 1);
-        }))
+        .target(Target::new(
+            "narrative_challenge_records",
+            records,
+            |bytes| {
+                round_trip(
+                    bytes,
+                    ChallengeRecords::from_bytes,
+                    ChallengeRecords::to_bytes,
+                );
+                let _ = ChallengeRecords::from_bytes_version(bytes, 1);
+            },
+        ))
         .target(
             Target::new("narrative_mission", missions, |bytes| {
                 round_trip(bytes, QuestGraph::from_bytes, QuestGraph::to_bytes);
@@ -207,25 +219,29 @@ fn fuzz_decoders() {
                     }
                 }
             })
-            .fixup(reseal_mission),
+            .fixup(|b| reseal_mission(b)),
         )
-        .target(Target::new("narrative_journal_save", journals, move |bytes| {
-            let graph = &journal_graph;
-            let _ = MissionJournal::saved_mission(bytes);
-            round_trip(
-                bytes,
-                |b| MissionJournal::from_save_bytes(graph, b).map(|load| load.journal),
-                MissionJournal::to_save_bytes,
-            );
-            // A loaded journal is played on.
-            if let Ok(load) = MissionJournal::from_save_bytes(graph, bytes) {
-                let mut j = load.journal;
-                let mut effects = Vec::new();
-                for event in heist_events() {
-                    let _ = j.apply_event(graph, event, &mut effects);
+        .target(Target::new(
+            "narrative_journal_save",
+            journals,
+            move |bytes| {
+                let graph = &journal_graph;
+                let _ = MissionJournal::saved_mission(bytes);
+                round_trip(
+                    bytes,
+                    |b| MissionJournal::from_save_bytes(graph, b).map(|load| load.journal),
+                    MissionJournal::to_save_bytes,
+                );
+                // A loaded journal is played on.
+                if let Ok(load) = MissionJournal::from_save_bytes(graph, bytes) {
+                    let mut j = load.journal;
+                    let mut effects = Vec::new();
+                    for event in heist_events() {
+                        let _ = j.apply_event(graph, event, &mut effects);
+                    }
                 }
-            }
-        }))
+            },
+        ))
         .target(Target::new("narrative_net_journal", nets, move |bytes| {
             round_trip(bytes, net_decode, net_bytes);
             if let Ok(net) = net_decode(bytes) {

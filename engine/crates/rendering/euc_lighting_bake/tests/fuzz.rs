@@ -38,7 +38,11 @@ fn room(face: u32) -> CaptureDesc {
 /// A grid floor with lightmap UVs its author made: x and z over the side.
 fn floor_with_uvs() -> LightmapMesh {
     let grid = LightmapMesh::grid([4.0, 4.0], 2);
-    let uvs = grid.positions.iter().map(|p| [p[0] / 4.0, p[2] / 4.0]).collect();
+    let uvs = grid
+        .positions
+        .iter()
+        .map(|p| [p[0] / 4.0, p[2] / 4.0])
+        .collect();
     grid.with_uvs(uvs)
 }
 
@@ -61,7 +65,8 @@ fn receivers() -> Vec<Vec<u8>> {
     };
     let mut two = one.clone();
     two.meshes.push(floor_with_uvs());
-    two.instances.push(LightmapInstance::at(1, [5.0, 0.0, -2.0]));
+    two.instances
+        .push(LightmapInstance::at(1, [5.0, 0.0, -2.0]));
     two.instances.push(LightmapInstance::at(0, [0.0, 3.0, 0.0]));
     [one, two].iter().map(LightmapReceivers::encode).collect()
 }
@@ -172,7 +177,10 @@ fn card_settings() -> Vec<Vec<u8>> {
 }
 
 fn meshes() -> Vec<Vec<u8>> {
-    let tri = LightmapMesh::new(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], vec![0, 2, 1]);
+    let tri = LightmapMesh::new(
+        vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        vec![0, 2, 1],
+    );
     [tri, LightmapMesh::grid([2.0, 3.0], 2), floor_with_uvs()]
         .iter()
         .map(LightmapMesh::encode)
@@ -197,8 +205,8 @@ fn uvs() -> Vec<Vec<u8>> {
         indices: Vec::new(),
         uvs: Vec::new(),
     };
-    let laid = generate_lightmap_uvs(&LightmapMesh::grid([2.0, 2.0], 2), &UvSettings::new(8.0))
-        .unwrap();
+    let laid =
+        generate_lightmap_uvs(&LightmapMesh::grid([2.0, 2.0], 2), &UvSettings::new(8.0)).unwrap();
     [empty, laid].iter().map(LightmapUvs::encode).collect()
 }
 
@@ -250,9 +258,13 @@ fn fuzz_decoders() {
     }
 
     Fuzzer::new(Some(PROBE))
-        .target(Target::new("light_bake_probe_settings", probe_settings, |bytes| {
-            round_trip(bytes, ProbeBakeSettings::decode, ProbeBakeSettings::encode);
-        }))
+        .target(Target::new(
+            "light_bake_probe_settings",
+            probe_settings,
+            |bytes| {
+                round_trip(bytes, ProbeBakeSettings::decode, ProbeBakeSettings::encode);
+            },
+        ))
         .target(Target::new("light_bake_receivers", receivers, |bytes| {
             round_trip(bytes, LightmapReceivers::decode, LightmapReceivers::encode);
             if let Ok(r) = LightmapReceivers::decode(bytes) {
@@ -262,37 +274,69 @@ fn fuzz_decoders() {
                 let _ = r.add_to_scene(&mut scene, &vec![grey; r.instances.len()]);
             }
         }))
-        .target(Target::new("light_bake_lightmap_settings", lightmap_settings, |bytes| {
-            round_trip(bytes, LightmapSettings::decode, LightmapSettings::encode);
-        }))
-        .target(Target::new("light_bake_static_lighting", static_lighting, |bytes| {
-            round_trip(bytes, StaticLighting::decode, |s| {
-                s.encode().expect("a decoded payload encodes")
-            });
-            if let Ok(s) = StaticLighting::decode(bytes) {
-                for l in &s.lights {
-                    let _ = l.lumens();
+        .target(Target::new(
+            "light_bake_lightmap_settings",
+            lightmap_settings,
+            |bytes| {
+                round_trip(bytes, LightmapSettings::decode, LightmapSettings::encode);
+            },
+        ))
+        .target(Target::new(
+            "light_bake_static_lighting",
+            static_lighting,
+            |bytes| {
+                round_trip(bytes, StaticLighting::decode, |s| {
+                    s.encode().expect("a decoded payload encodes")
+                });
+                if let Ok(s) = StaticLighting::decode(bytes) {
+                    for l in &s.lights {
+                        let _ = l.lumens();
+                    }
                 }
-            }
-        }))
-        .target(Target::new("light_bake_sdf_settings", sdf_settings, |bytes| {
-            round_trip(bytes, MeshSdfSettings::decode, MeshSdfSettings::encode);
-        }))
-        .target(Target::new("light_bake_capture_settings", capture_settings, |bytes| {
-            round_trip(bytes, CaptureBakeSettings::decode, CaptureBakeSettings::encode);
-        }))
+            },
+        ))
+        .target(Target::new(
+            "light_bake_sdf_settings",
+            sdf_settings,
+            |bytes| {
+                round_trip(bytes, MeshSdfSettings::decode, MeshSdfSettings::encode);
+            },
+        ))
+        .target(Target::new(
+            "light_bake_capture_settings",
+            capture_settings,
+            |bytes| {
+                round_trip(
+                    bytes,
+                    CaptureBakeSettings::decode,
+                    CaptureBakeSettings::encode,
+                );
+            },
+        ))
         .target(Target::new("light_bake_scene", scenes, |bytes| {
             round_trip(bytes, BakeScene::decode, BakeScene::encode);
         }))
-        .target(Target::new("light_bake_card_settings", card_settings, |bytes| {
-            round_trip(bytes, SurfaceCardSettings::decode, SurfaceCardSettings::encode);
-        }))
+        .target(Target::new(
+            "light_bake_card_settings",
+            card_settings,
+            |bytes| {
+                round_trip(
+                    bytes,
+                    SurfaceCardSettings::decode,
+                    SurfaceCardSettings::encode,
+                );
+            },
+        ))
         .target(Target::new("light_bake_mesh", meshes, |bytes| {
             round_trip(bytes, LightmapMesh::decode, LightmapMesh::encode);
         }))
-        .target(Target::new("light_bake_uv_settings", uv_settings, |bytes| {
-            round_trip(bytes, UvSettings::decode, UvSettings::encode);
-        }))
+        .target(Target::new(
+            "light_bake_uv_settings",
+            uv_settings,
+            |bytes| {
+                round_trip(bytes, UvSettings::decode, UvSettings::encode);
+            },
+        ))
         .target(Target::new("light_bake_uvs", uvs, |bytes| {
             round_trip(bytes, LightmapUvs::decode, LightmapUvs::encode);
         }))

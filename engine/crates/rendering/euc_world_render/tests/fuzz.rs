@@ -34,7 +34,12 @@ fn desc() -> HlodDesc {
 }
 
 fn quad(submeshes: Vec<Submesh>, normals: bool) -> MeshIr {
-    let positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let positions = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
     MeshIr {
         name: "proxy".into(),
         normals: if normals {
@@ -80,15 +85,19 @@ fn fuzz_decoders() {
     Fuzzer::new(Some(PROBE))
         // No round trip: a proxy mesh is drawn, never written back; its bytes are the cooked
         // mesh's (`MSH2`), whose own writer is the asset pipeline's.
-        .target(Target::new("world_render_hlod_proxy", proxies, move |bytes| {
-            if let Ok(mesh) = ProxyMesh::decode(bytes, &desc, &NoHlodAssets) {
-                // What the upload reads: every submesh's triangles.
-                for s in &mesh.submeshes {
-                    let start = s.first_index as usize;
-                    let tris = &mesh.indices[start..start + s.index_count as usize];
-                    assert!(tris.iter().all(|i| (*i as usize) < mesh.vertices.len()));
+        .target(Target::new(
+            "world_render_hlod_proxy",
+            proxies,
+            move |bytes| {
+                if let Ok(mesh) = ProxyMesh::decode(bytes, &desc, &NoHlodAssets) {
+                    // What the upload reads: every submesh's triangles.
+                    for s in &mesh.submeshes {
+                        let start = s.first_index as usize;
+                        let tris = &mesh.indices[start..start + s.index_count as usize];
+                        assert!(tris.iter().all(|i| (*i as usize) < mesh.vertices.len()));
+                    }
                 }
-            }
-        }))
+            },
+        ))
         .run_or_panic();
 }

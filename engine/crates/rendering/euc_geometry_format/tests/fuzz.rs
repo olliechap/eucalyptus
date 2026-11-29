@@ -167,20 +167,24 @@ fn fuzz_decoders() {
     }
 
     Fuzzer::new(Some(PROBE))
-        .target(Target::new("geometry_cluster_mesh", cluster_meshes, |bytes| {
-            round_trip(bytes, decode, encode);
-            if let Ok(mesh) = decode(bytes) {
-                // What the runtime does next: pick a level and draw it.
-                let _ = mesh.level_count();
-                let _ = mesh.source_triangles();
-                let _ = mesh.cut_indices(&Cut::Error(0.1));
-                let _ = mesh.select(&Cut::View {
-                    eye: [3.0, 1.0, -2.0],
-                    error_per_distance: 0.05,
-                });
-                let _ = mesh.coarsest_indices();
-            }
-        }))
+        .target(Target::new(
+            "geometry_cluster_mesh",
+            cluster_meshes,
+            |bytes| {
+                round_trip(bytes, decode, encode);
+                if let Ok(mesh) = decode(bytes) {
+                    // What the runtime does next: pick a level and draw it.
+                    let _ = mesh.level_count();
+                    let _ = mesh.source_triangles();
+                    let _ = mesh.cut_indices(&Cut::Error(0.1));
+                    let _ = mesh.select(&Cut::View {
+                        eye: [3.0, 1.0, -2.0],
+                        error_per_distance: 0.05,
+                    });
+                    let _ = mesh.coarsest_indices();
+                }
+            },
+        ))
         .target(Target::new("geometry_fallback", fallbacks, |bytes| {
             round_trip(bytes, FallbackMesh::decode, FallbackMesh::encode);
             if let Ok(mesh) = FallbackMesh::decode(bytes) {

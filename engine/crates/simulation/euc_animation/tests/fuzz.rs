@@ -40,8 +40,20 @@ fn clips(skeleton: &Skeleton) -> Vec<Vec<u8>> {
         notify(0.5, NotifyKind::ActionFinished("stride".into())),
     ];
     vec![
-        cook_clip(&biped_cycle("still", 0.0, 0.0, 0.0), skeleton, &settings, &[]).unwrap(),
-        cook_clip(&biped_cycle("walk", 0.5, 0.6, 1.2), skeleton, &settings, &notifies).unwrap(),
+        cook_clip(
+            &biped_cycle("still", 0.0, 0.0, 0.0),
+            skeleton,
+            &settings,
+            &[],
+        )
+        .unwrap(),
+        cook_clip(
+            &biped_cycle("walk", 0.5, 0.6, 1.2),
+            skeleton,
+            &settings,
+            &notifies,
+        )
+        .unwrap(),
     ]
 }
 

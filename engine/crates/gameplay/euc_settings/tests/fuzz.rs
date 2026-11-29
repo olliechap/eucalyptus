@@ -78,7 +78,8 @@ fn fuzz_decoders() {
     ]);
     // A roaming copy as `export_roaming` writes it, and one carrying rows that do not roam.
     let mut home = store(&catalogue);
-    home.set("ui.subtitles.size", SettingValue::Int(150)).unwrap();
+    home.set("ui.subtitles.size", SettingValue::Int(150))
+        .unwrap();
     home.set("snd.music_db", SettingValue::Float(-6.0)).unwrap();
     let exported = home.export_roaming().unwrap();
     let roaming = seeds(&[
@@ -112,17 +113,21 @@ fn fuzz_decoders() {
     let shared = Rc::new(shared);
     let (r1, r2, r3) = (shared.clone(), shared.clone(), shared);
     Fuzzer::new(Some(PROBE))
-        .target(Target::new("settings_game_values", game_values, move |bytes| {
-            // The same text as two module files: a key in both is an error, not a panic.
-            let t = text(bytes);
-            let _ = GameValues::from_files(&[("a.ron", &t), ("b.ron", &t)]);
-            if let Ok(values) = GameValues::from_files(&[("a.ron", &t)]) {
-                let mut store = r1.borrow_mut();
-                let _ = store.set_game_values(values.values());
-                let _ = store.resolved();
-                store.set_game_values(&Default::default());
-            }
-        }))
+        .target(Target::new(
+            "settings_game_values",
+            game_values,
+            move |bytes| {
+                // The same text as two module files: a key in both is an error, not a panic.
+                let t = text(bytes);
+                let _ = GameValues::from_files(&[("a.ron", &t), ("b.ron", &t)]);
+                if let Ok(values) = GameValues::from_files(&[("a.ron", &t)]) {
+                    let mut store = r1.borrow_mut();
+                    let _ = store.set_game_values(values.values());
+                    let _ = store.resolved();
+                    store.set_game_values(&Default::default());
+                }
+            },
+        ))
         .target(Target::new("settings_roaming", roaming, move |bytes| {
             let mut store = r2.borrow_mut();
             store.import_profile(empty).unwrap();

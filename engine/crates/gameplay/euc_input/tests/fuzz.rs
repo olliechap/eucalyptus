@@ -175,7 +175,11 @@ fn frame_recordings(schema: &InputSchema) -> Vec<Vec<u8>> {
     vec![empty.encode(schema).unwrap(), rich.encode(schema).unwrap()]
 }
 
-fn write_redundant(frames: &[InputFrame], baseline: Option<&InputFrame>, schema: &InputSchema) -> Vec<u8> {
+fn write_redundant(
+    frames: &[InputFrame],
+    baseline: Option<&InputFrame>,
+    schema: &InputSchema,
+) -> Vec<u8> {
     let mut buf = vec![0u8; 4096];
     let mut w = BitWriter::new(&mut buf);
     InputFrame::write_redundant(frames, baseline, &mut w, schema).unwrap();
@@ -219,27 +223,35 @@ fn fuzz_decoders() {
         .target(Target::new("input_raw_recording", raw, |bytes| {
             round_trip(bytes, InputRecording::decode, InputRecording::encode);
         }))
-        .target(Target::new("input_frame_recording", recorded, move |bytes| {
-            let schema = &record_schema;
-            round_trip(
-                bytes,
-                |b| InputFrameRecording::decode(b, schema),
-                |rec| rec.encode(schema).unwrap(),
-            );
-            // A loaded recording is replayed and compared next.
-            if let Ok(rec) = InputFrameRecording::decode(bytes, schema) {
-                let _ = rec.replay_source();
-                assert!(InputFrameRecording::diff(&rec, &rec).is_none());
-            }
-        }))
-        .target(Target::new("input_redundant_frames", packed, move |bytes| {
-            for base in [None, Some(&baseline)] {
+        .target(Target::new(
+            "input_frame_recording",
+            recorded,
+            move |bytes| {
+                let schema = &record_schema;
                 round_trip(
                     bytes,
-                    |b| InputFrame::read_redundant(base, &mut BitReader::new(b), &schema),
-                    |frames| write_redundant(frames, base, &schema),
+                    |b| InputFrameRecording::decode(b, schema),
+                    |rec| rec.encode(schema).unwrap(),
                 );
-            }
-        }))
+                // A loaded recording is replayed and compared next.
+                if let Ok(rec) = InputFrameRecording::decode(bytes, schema) {
+                    let _ = rec.replay_source();
+                    assert!(InputFrameRecording::diff(&rec, &rec).is_none());
+                }
+            },
+        ))
+        .target(Target::new(
+            "input_redundant_frames",
+            packed,
+            move |bytes| {
+                for base in [None, Some(&baseline)] {
+                    round_trip(
+                        bytes,
+                        |b| InputFrame::read_redundant(base, &mut BitReader::new(b), &schema),
+                        |frames| write_redundant(frames, base, &schema),
+                    );
+                }
+            },
+        ))
         .run_or_panic();
 }

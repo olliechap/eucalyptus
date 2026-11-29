@@ -23,9 +23,7 @@ fn edit_lists() -> Vec<Vec<u8>> {
         VoxelEdit::set(3, 4, Some(7)),
         VoxelEdit::set(0, 0, None),
         VoxelEdit {
-            shape: EditShape::Rect {
-                rect: [1, 2, 5, 3],
-            },
+            shape: EditShape::Rect { rect: [1, 2, 5, 3] },
             op: EditOp::Raise(-2),
         },
         VoxelEdit {

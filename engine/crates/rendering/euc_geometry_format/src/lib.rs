@@ -242,7 +242,10 @@ impl ClusterMesh {
                 return bad(format!("cluster {n} names section {}", c.section));
             }
             if c.level == u16::MAX {
-                return bad(format!("cluster {n} is at level {}, past the last", c.level));
+                return bad(format!(
+                    "cluster {n} is at level {}, past the last",
+                    c.level
+                ));
             }
             let sphere = |s: &Sphere| finite3(&s.center) && s.radius.is_finite() && s.radius >= 0.0;
             if !sphere(&c.bounds)

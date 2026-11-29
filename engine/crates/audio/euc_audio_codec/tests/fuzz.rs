@@ -105,14 +105,10 @@ fn fuzz_decoders() {
                 return;
             };
             match format.codec {
-                MediaCodec::Pcm16 => round_trip(
-                    bytes,
-                    |b| decode_media(b).map(|(pcm, format)| (pcm, format)),
-                    |(pcm, format)| {
-                        encode_media(MediaCodec::Pcm16, pcm, format.channels, format.sample_rate)
-                            .unwrap()
-                    },
-                ),
+                MediaCodec::Pcm16 => round_trip(bytes, decode_media, |(pcm, format)| {
+                    encode_media(MediaCodec::Pcm16, pcm, format.channels, format.sample_rate)
+                        .unwrap()
+                }),
                 // Re-encoding ADPCM is lossy, so a second encode need not match the first:
                 // decode only, whole and a block at a time as the mixer does.
                 MediaCodec::ImaAdpcm => {

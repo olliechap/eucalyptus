@@ -1920,6 +1920,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "euc_memory",
+ "euc_verify_harness",
  "thiserror 2.0.21",
 ]
 
@@ -2415,7 +2416,9 @@ dependencies = [
  "euc_asset_db",
  "euc_ecs",
  "euc_math",
+ "euc_memory",
  "euc_reflect",
+ "euc_verify_harness",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

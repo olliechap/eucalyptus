@@ -17,10 +17,15 @@ const PROBE: AllocProbe = AllocProbe {
 };
 
 const GUARD: &str = include_str!("../examples/neutral.brain.ron");
-const SMALL: &str = r#"(version: 1, name: "small", trees: [("t", Task(name: "wait", params: {"ticks": Num(1)}))])"#;
+const SMALL: &str =
+    r#"(version: 1, name: "small", trees: [("t", Task(name: "wait", params: {"ticks": Num(1)}))])"#;
 
 fn brain(text: &str) -> BrainAsset {
-    BrainAsset::cook(&BrainAssetDef::from_ron(text).unwrap(), &BtTaskRegistry::new()).unwrap()
+    BrainAsset::cook(
+        &BrainAssetDef::from_ron(text).unwrap(),
+        &BtTaskRegistry::new(),
+    )
+    .unwrap()
 }
 
 fn cover() -> Vec<Vec<u8>> {
@@ -32,9 +37,27 @@ fn cover() -> Vec<Vec<u8>> {
         lean_right,
     };
     let points = vec![
-        point(0.0, Vec3::new(1.0, 0.0, 0.0), CoverHeight::Low, false, false),
-        point(3.5, Vec3::new(0.0, 0.0, -1.0), CoverHeight::High, true, false),
-        point(-1e5, Vec3::new(0.6, 0.0, 0.8), CoverHeight::High, true, true),
+        point(
+            0.0,
+            Vec3::new(1.0, 0.0, 0.0),
+            CoverHeight::Low,
+            false,
+            false,
+        ),
+        point(
+            3.5,
+            Vec3::new(0.0, 0.0, -1.0),
+            CoverHeight::High,
+            true,
+            false,
+        ),
+        point(
+            -1e5,
+            Vec3::new(0.6, 0.0, 0.8),
+            CoverHeight::High,
+            true,
+            true,
+        ),
     ];
     vec![
         CoverIndex::new(Vec::new()).to_bytes(),
@@ -115,7 +138,12 @@ fn fuzz_decoders() {
             if let Ok(index) = CoverIndex::from_bytes(bytes) {
                 let mut found = Vec::new();
                 let threat = WorldPos(DVec3::new(10.0, 1.0, 10.0));
-                index.query(WorldPos(DVec3::new(0.0, 0.0, 0.0)), 50.0, &[threat], &mut found);
+                index.query(
+                    WorldPos(DVec3::new(0.0, 0.0, 0.0)),
+                    50.0,
+                    &[threat],
+                    &mut found,
+                );
                 for (id, point) in index.points() {
                     let _ = point.protection(threat);
                     let _ = index.is_destroyed(id);

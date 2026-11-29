@@ -37,7 +37,10 @@ fn fix_blob(bytes: &mut Vec<u8>) {
 fn blobs() -> Vec<Vec<u8>> {
     vec![
         encode_blob(BytecodeTarget::Wgsl, b""),
-        encode_blob(BytecodeTarget::Wgsl, b"@compute @workgroup_size(1) fn main() {}"),
+        encode_blob(
+            BytecodeTarget::Wgsl,
+            b"@compute @workgroup_size(1) fn main() {}",
+        ),
         encode_blob(BytecodeTarget::SpirV, &[0x03, 0x02, 0x23, 0x07, 0, 1, 0, 0]),
         encode_blob(BytecodeTarget::MetalLib, &[0xff; 40]),
     ]

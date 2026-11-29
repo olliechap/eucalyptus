@@ -67,9 +67,10 @@ fn fuzz_decoders() {
                     scale: 1.0,
                 });
                 let (_, screen) = ui.push_screen(ScreenLayer::Hud);
-                let props = TemplateProps::default()
-                    .entity("pawn", pawn)
-                    .value("pause_label", PropValue::Text(TextSource::Raw("Pause".into())));
+                let props = TemplateProps::default().entity("pawn", pawn).value(
+                    "pause_label",
+                    PropValue::Text(TextSource::Raw("Pause".into())),
+                );
                 let _ = template.instantiate(&mut ui, screen, &factory, &props);
             }
         }))

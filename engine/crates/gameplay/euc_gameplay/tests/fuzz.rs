@@ -127,7 +127,7 @@ fn saves() -> Vec<Vec<u8>> {
 }
 
 /// Re-frames a mutated file: the payload length and the trailing hash.
-fn reseal(bytes: &mut Vec<u8>) {
+fn reseal(bytes: &mut [u8]) {
     if bytes.len() < HEADER_LEN + HASH_LEN {
         return;
     }
@@ -148,9 +148,13 @@ fn fuzz_decoders() {
     Fuzzer::new(Some(PROBE))
         .target(
             Target::new("gameplay_save", seeds, move |bytes| {
-                round_trip(bytes, |b| codec.decode(b), |game| codec.encode(game).unwrap());
+                round_trip(
+                    bytes,
+                    |b| codec.decode(b),
+                    |game| codec.encode(game).unwrap(),
+                );
             })
-            .fixup(reseal),
+            .fixup(|b| reseal(b)),
         )
         .run_or_panic();
 }

@@ -5,8 +5,8 @@
 use euc_asset_format::{CookedTexture, TextureFormat, TextureUsage};
 use euc_lighting::{
     BakedAtlasLayout, BakedCellLighting, BakedChannelLight, BakedKeyLighting, BakedProbeGrid,
-    BakedReceiver, CaptureBox, CaptureDesc, CaptureLight, CaptureTerms, CardAxis, Lightmap, MeshCard, MeshCards, MeshSdf,
-    ProbeVolume, ReflectionCapture, ShL2,
+    BakedReceiver, CaptureBox, CaptureDesc, CaptureLight, CaptureTerms, CardAxis, Lightmap,
+    MeshCard, MeshCards, MeshSdf, ProbeVolume, ReflectionCapture, ShL2,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
@@ -250,7 +250,9 @@ fn sdfs() -> Vec<MeshSdf> {
     let empty = MeshSdf {
         two_sided: true,
         bricks: [1, 1, 1],
-        index: vec![euc_lighting::mesh_sdf::MESH_SDF_EMPTY | euc_lighting::mesh_sdf::MESH_SDF_INSIDE | 2],
+        index: vec![
+            euc_lighting::mesh_sdf::MESH_SDF_EMPTY | euc_lighting::mesh_sdf::MESH_SDF_INSIDE | 2,
+        ],
         data: Vec::new(),
         ..plane.clone()
     };
@@ -322,17 +324,22 @@ fn fuzz_decoders() {
         }))
         .target(Target::new("lighting_baked_cell", cell_seeds, |bytes| {
             round_trip(bytes, BakedCellLighting::decode, BakedCellLighting::encode);
-            if let Ok(c) = BakedCellLighting::decode(bytes) {
-                if let Some(l) = &c.lightmap {
-                    let _ = l.to_lightmap();
-                }
+            if let Ok(BakedCellLighting {
+                lightmap: Some(l), ..
+            }) = BakedCellLighting::decode(bytes)
+            {
+                let _ = l.to_lightmap();
             }
         }))
         .target(Target::new("lighting_baked_key", key_seeds, |bytes| {
             round_trip(bytes, BakedKeyLighting::decode, BakedKeyLighting::encode);
         }))
         .target(Target::new("lighting_capture", capture_seeds, |bytes| {
-            round_trip(bytes, ReflectionCapture::from_bytes, ReflectionCapture::to_bytes);
+            round_trip(
+                bytes,
+                ReflectionCapture::from_bytes,
+                ReflectionCapture::to_bytes,
+            );
             if let Ok(c) = ReflectionCapture::from_bytes(bytes) {
                 let _ = c.sample(Vec3::new(0.3, 0.8, -0.5), 1.5);
                 let _ = c.weight(WorldPos::ORIGIN);
