@@ -468,7 +468,7 @@ fn unit_reads_outside(
         tree.files.contains(&p) || ctx.allowed_roots.iter().any(|r| p.starts_with(r))
     };
     for file in dep_files {
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        let Ok(text) = std::fs::read_to_string(file) else {
             return true;
         };
         // Cargo runs rustc for a workspace member in the workspace folder, so its paths there
