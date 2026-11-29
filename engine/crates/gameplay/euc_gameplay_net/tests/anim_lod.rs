@@ -261,23 +261,112 @@ fn the_viewer_follows_the_predicted_pawns_rig_and_pins_come_and_go_with_predicti
     assert!(w.resource::<AnimLodViewer>().is_none(), "the viewer stayed");
 }
 
-/// An offline world (no `GameplayNetPlugin`, so no `CameraLodViewer`) never gets a viewer from
-/// its camera: its simulation cannot depend on where the camera is.
+/// ANIM-22 changed this contract: an offline world (no `GameplayNetPlugin`) gets a viewer from
+/// its camera, as `GameplayPlugin` gives every world a `CameraLodViewer`, and its simulation
+/// still cannot depend on where the camera is: a pawn `gameplay.movement` steps is pinned at
+/// Full and makes its root motion every tick, 20 m from the camera.
 #[test]
-fn an_offline_world_with_a_camera_gets_no_viewer() {
-    let (mut world, _) = game_world(None);
+fn an_offline_world_with_a_camera_gets_a_viewer_and_pins_its_pawns() {
+    let (mut world, course) = game_world(None);
     AnimationPlugin::default().install(&mut world);
+    let (_, pawn) = euc_gameplay::spawn_player(
+        &mut world,
+        euc_gameplay::PlayerId(1),
+        euc_gameplay::ControllerKind::Bot,
+        euc_gameplay::MovementParams::default(),
+        course.ladder,
+        0.0,
+    )
+    .unwrap();
+    world
+        .insert(pawn, AnimGraphInstance::new(rooted()))
+        .unwrap();
     let rig = world.spawn();
     world.insert(rig, CameraRig::default()).unwrap();
-    world
-        .insert(
+    let at = course.ladder.offset(Vec3::new(0.0, 20.0, 0.0));
+    world.insert(rig, view_at(at)).unwrap();
+    assert!(world.resource::<euc_gameplay::CameraLodViewer>().is_some());
+    let mut moves = 0;
+    for _ in 0..12 {
+        world.run_schedule();
+        assert_eq!(
+            world.resource::<AnimLodViewer>().map(|v| v.0),
+            Some(world.get::<CameraView>(rig).unwrap().position),
+            "the offline world has no viewer at its camera"
+        );
+        assert_eq!(
+            world.get::<AnimLodPin>(pawn),
+            Some(&AnimLodPin(AnimLod::Full))
+        );
+        assert!(
+            world.get::<AnimLodState>(pawn).is_none(),
+            "the pawn left Full"
+        );
+        moves += usize::from(
+            world
+                .get::<RootMotionDelta>(pawn)
+                .is_some_and(|d| *d != RootMotionDelta::default()),
+        );
+    }
+    assert_eq!(moves, 12, "root motion on {moves} of 12 ticks");
+}
+
+/// ANIM-22 B2: a server world, dedicated or listen, never gets a viewer, even with a camera in
+/// it, and `euc_gameplay`'s offline pins stand down there.
+#[test]
+fn a_server_world_with_a_camera_gets_no_viewer() {
+    let mut scene = Scene::with(
+        1,
+        CLEAN,
+        false,
+        Setup {
+            script: still,
+            client,
+            server: |world, _, _| AnimationPlugin::default().install(world),
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    let npc = {
+        let mut w = scene.server_world.lock().unwrap();
+        let rig = w.spawn();
+        w.insert(rig, CameraRig::default()).unwrap();
+        w.insert(
             rig,
-            view_at(euc_math::WorldPos::ORIGIN.offset(Vec3::new(0.0, 2.0, 0.0))),
+            view_at(euc_math::WorldPos::ORIGIN.offset(Vec3::new(0.0, 20.0, 0.0))),
         )
         .unwrap();
-    for _ in 0..3 {
-        world.run_schedule();
+        // A character with a hit zone, which an offline world would pin at Full.
+        let npc = w.spawn();
+        w.insert(
+            npc,
+            euc_physics::WorldTransform::at(euc_math::WorldPos::ORIGIN),
+        )
+        .unwrap();
+        w.insert(npc, AnimGraphInstance::new(rooted())).unwrap();
+        let zone = w.spawn();
+        w.insert(
+            zone,
+            euc_gameplay::HitZoneCollider {
+                owner: npc,
+                zone: euc_gameplay::HitZone::Head,
+            },
+        )
+        .unwrap();
+        npc
+    };
+    scene.frames(6);
+    let w = scene.server_world.lock().unwrap();
+    assert!(
+        w.get::<AnimLodPin>(npc).is_none(),
+        "the server pinned a character"
+    );
+    assert!(w.resource::<euc_gameplay::NetworkedAnimLod>().is_some());
+    assert!(w.resource::<euc_gameplay::CameraLodViewer>().is_none());
+    assert!(w.resource::<AnimLodViewer>().is_none());
+    for &p in &scene.pawns {
+        assert!(w.get::<AnimLodPin>(p).is_none(), "the server pinned a pawn");
     }
-    assert!(world.resource::<euc_gameplay::CameraLodViewer>().is_none());
-    assert!(world.resource::<AnimLodViewer>().is_none());
+    let c = scene.clients[0].world.lock().unwrap();
+    assert!(c.resource::<euc_gameplay::CameraLodViewer>().is_some());
 }

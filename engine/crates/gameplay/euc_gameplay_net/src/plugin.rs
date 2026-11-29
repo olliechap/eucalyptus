@@ -202,12 +202,16 @@ impl GameplayNetPlugin {
     /// pawns' mirrors, filling netcode's validation limits from the weapon library and each pawn's
     /// params (GAME-14), and feeding replication's interest management (`NetOrigin`, and each
     /// owner's view and team in `NetViews`, GAME-41); on a client, giving replicated pawns their
-    /// gameplay components, following the ones it does not predict, opting in to `euc_gameplay`'s
-    /// animation LOD viewer and pinning predicted characters at Full (ANIM-18). Install it after
+    /// gameplay components, following the ones it does not predict, keeping `euc_gameplay`'s
+    /// animation LOD viewer and pinning predicted characters at Full (ANIM-18). On both sides
+    /// `euc_gameplay`'s offline LOD pins stand down, and a server has no viewer (ANIM-22). Install it after
     /// `euc_physics::PhysicsPlugin` and `euc_gameplay::GameplayPlugin`.
     pub fn install(&self, world: &mut World) {
         world.insert_resource(self.intent.clone());
         world.insert_resource(NetPawnParams(self.params.clone()));
+        // `euc_gameplay`'s offline LOD pins stand down on both sides (ANIM-22): a server has no
+        // viewer, and a client's pins are this crate's (`gameplay_net.anim_lod_pin`).
+        world.insert_resource(euc_gameplay::NetworkedAnimLod);
         if self.side == NetSide::Client {
             world.insert_resource(crate::weapon::PredictedEffects::default());
             world.insert_resource(crate::weapon::HitClaims::default());
@@ -232,6 +236,14 @@ impl GameplayNetPlugin {
         );
         match self.side {
             NetSide::Server => {
+                // A server, dedicated or listen, evaluates every character at Full: it takes
+                // away the viewer `GameplayPlugin` gave the world (ANIM-22).
+                if world.resource::<euc_gameplay::CameraLodViewer>().is_some() {
+                    let _ = world.remove_resource::<euc_gameplay::CameraLodViewer>();
+                }
+                if world.resource::<euc_animation::AnimLodViewer>().is_some() {
+                    let _ = world.remove_resource::<euc_animation::AnimLodViewer>();
+                }
                 world.add_system_before(MOVEMENT, desc(HAND_OVER), hand_over);
                 // Before movement, and so before netcode's prediction systems and anti-cheat's
                 // validators (GAME-14).
@@ -291,8 +303,9 @@ impl GameplayNetPlugin {
                 );
                 // Predicted characters pinned at Full, and named as the focus of the
                 // animation LOD viewer that `gameplay.camera` or the frame presenter writes
-                // from the camera (ANIM-18). Only a client opts in to a viewer: a server
-                // evaluates every character at Full, and an offline world sets none.
+                // from the camera (ANIM-18). A client keeps the viewer `GameplayPlugin` gives
+                // every world, and these pins replace the offline ones (ANIM-22); a server
+                // evaluates every character at Full and has none.
                 world.insert_resource(euc_gameplay::CameraLodViewer::new());
                 let mut pins = crate::anim_lod::LodPins::default();
                 world.add_system_before(

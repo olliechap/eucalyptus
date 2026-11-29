@@ -258,20 +258,32 @@ fn the_camera_follows_the_drawn_pawn() {
     }
 }
 
-/// ANIM-18: the camera's owner writes animation's LOD viewer, only in a world that opts in
-/// with a `CameraLodViewer`: from `gameplay.camera` under `Tick`, from the presenter under
-/// `Frame`. Offline worlds do not opt in, so their simulation never depends on the camera.
+/// ANIM-18: the camera's owner writes animation's LOD viewer, only in a world with a
+/// `CameraLodViewer`: from `gameplay.camera` under `Tick`, from the presenter under `Frame`.
+/// ANIM-22: `GameplayPlugin` gives every world one, offline ones too, so an offline world gets a
+/// viewer with no opt-in; a world that removes its `CameraLodViewer` (the opt-out) gets none.
 #[test]
 fn the_lod_viewer_follows_the_camera_only_where_a_world_opts_in() {
     use euc_animation::AnimLodViewer;
     let offline = {
         let mut h = harness(CameraRig::default(), false);
+        assert!(
+            h.world.resource::<CameraLodViewer>().is_some(),
+            "an offline world has no CameraLodViewer"
+        );
+        for _ in 0..3 {
+            h.step(MoveIntent::forward_at(0.0));
+            let viewer = h.world.resource::<AnimLodViewer>().expect("a viewer").0;
+            assert_eq!(viewer, view(&h).position);
+        }
+        h.world.remove_resource::<CameraLodViewer>().unwrap();
+        h.world.remove_resource::<AnimLodViewer>().unwrap();
         for _ in 0..3 {
             h.step(MoveIntent::forward_at(0.0));
         }
         h.world.resource::<AnimLodViewer>().copied()
     };
-    assert_eq!(offline, None, "a world that did not opt in got a viewer");
+    assert_eq!(offline, None, "a world that opted out got a viewer");
 
     let mut tick = harness(CameraRig::default(), false);
     tick.world.insert_resource(CameraLodViewer::new());
