@@ -16,10 +16,10 @@ use euc_asset_pipeline::ir::{
 use euc_asset_pipeline::wire::Writer;
 use euc_asset_pipeline::{
     compress_clip, decode_audio, decode_cooked_mesh, decode_cooked_mesh_with_meshlets,
-    decode_material, decode_skeleton, encode_cooked_mesh, encode_cooked_mesh_with,
-    placeholder_material, placeholder_mesh, placeholder_scene, AnimSettings, AnimationIr,
-    CompressedClip, CookedScene, CookedSceneTexture, ImportedMesh, MaterialIr, MeshIr,
-    MorphTargetIr, PcmWav, Pixels, SceneIr, SkeletonIr, TextureIr, TextureUsage,
+    decode_material, decode_skeleton, encode_cooked_mesh_with, placeholder_material,
+    placeholder_mesh, placeholder_scene, AnimSettings, AnimationIr, CompressedClip, CookedScene,
+    CookedSceneTexture, ImportedMesh, MaterialIr, MeshIr, MorphTargetIr, PcmWav, Pixels, SceneIr,
+    SkeletonIr, TextureIr, TextureUsage,
 };
 use euc_memory::CountingAllocator;
 use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
@@ -73,12 +73,20 @@ fn encode_mesh(mesh: &MeshIr, meshlets: Option<&euc_asset_pipeline::Meshlets>) -
     encode_cooked_mesh_with(mesh, meshlets).expect("a decoded mesh encodes")
 }
 
+/// A cooked mesh with its meshlets where this build can make them (`cfg(mesh)`), else without.
+fn cooked_mesh(mesh: &MeshIr) -> Result<Vec<u8>, euc_asset_pipeline::AssetError> {
+    #[cfg(mesh)]
+    return euc_asset_pipeline::encode_cooked_mesh(mesh);
+    #[cfg(not(mesh))]
+    return encode_cooked_mesh_with(mesh, None);
+}
+
 fn meshes() -> Vec<Vec<u8>> {
     vec![
         encode_cooked_mesh_with(&MeshIr::default(), None).unwrap(),
-        encode_cooked_mesh(&placeholder_mesh()).unwrap(),
+        cooked_mesh(&placeholder_mesh()).unwrap(),
         encode_cooked_mesh_with(&placeholder_mesh(), None).unwrap(),
-        encode_cooked_mesh(&skinned_triangle()).unwrap(),
+        cooked_mesh(&skinned_triangle()).unwrap(),
     ]
 }
 
