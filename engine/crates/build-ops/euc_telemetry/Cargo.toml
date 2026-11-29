@@ -58,6 +58,11 @@ required-features = ["debuginfo"]
 name = "net_adapters"
 required-features = ["net"]
 
+# The host drivers over an in-memory client and server (TELE-23).
+[[test]]
+name = "net_host"
+required-features = ["net"]
+
 [lints.rust]
 unsafe_code = "forbid"
 

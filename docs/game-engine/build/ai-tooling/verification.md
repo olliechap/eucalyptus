@@ -1119,6 +1119,8 @@ Still open:
 - Person check: LGT-33: `bc6h_every_mode_matches_the_gpu` (`euc_renderer` tests/texture.rs) on real GPU hardware
 - Person check: APIPE-14/APIPE-39: `bench_bc7_4k` on a 16-core reference machine against the 4K cook row (1.5 s target, 4 s hard limit); 4.14 s median on 4 cores here (`ci-logs/done-sweep/extra-b27-benches.log`:34)
 - Person check: ECS-10: run `bench_rollback_restore` (0.1 ms / 0.2 ms), `bench_rollback_capture_10k_x8` (0.25 ms / 0.5 ms) and `bench_rollback_restore_10k_x8` (1 ms / 2 ms) on the reference machine against their rows (`verify/baselines/reference/euc_ecs.json`). The container measured 0.048 ms, 0.32 to 0.38 ms and 0.55 ms. A result over a hard limit reopens ECS-10 as a defect; one over its target goes to a person as a budget question (a budget change or a layout WP).
+- Person check: VER-29: record bench_emit's baseline on the reference machine
+- Person check: VER-29: `euc_transport`'s `bench_load_16x60_sans_io` and `euc_anticheat`'s `bench_motion` (`bench_ac_16`, `bench_ac_150x60`) measure a budgeted time but only print it; on the reference machine, decide with each module's owner whether each becomes a recorded row against its spec's budget, so a budgeted bench does not stay untracked.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -1498,11 +1500,25 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-26 | todo |
+| P4m | S | VER-26 | review |
 
 **Goal.** Filed by VER-26 from its inventory ([bench-wall-time-asserts.md](bench-wall-time-asserts.md)). Each listed assertion that holds a bench to a wall time, or waits on a helper thread's progress, becomes a recorded row (README rule 11) or gets a WP of its own. An entry that belongs to a plain test, or that checks a count, is struck off the list with the reason. No assertion is removed or loosened to pass: `euc_replication/tests/bench.rs`'s "the writer fell behind" stays (VER-26).
 
 **Done when.** Every entry on the list is marked: a recorded row, a WP, or struck off with the reason.
+
+**Built (review).** Every entry on [bench-wall-time-asserts.md](bench-wall-time-asserts.md) is
+marked in place (ruling `reviews/p4m-b14-plan-ruling.md`, V1 to V4). One becomes a recorded row:
+`euc_telemetry`'s `bench_emit` is now an ignored bench that holds `exclusive()` and records the
+time per emit in ns as `euc_telemetry::bench_emit`, against the module spec's existing row (≤ 200
+ns, hard limit 1 µs), and `emit_keeps_every_event_in_a_ring_with_room` keeps the functional checks
+in every `cargo test` with no timing. The row's reference baseline was already listed with no
+samples, so `verify/baselines` is unchanged; recording it is carried to VER-20 ("VER-29: record
+bench_emit's baseline on the reference machine"). `euc_platform` net.rs's three 5 s waits (875,
+894 and 1049 in the inventory; 924, 943 and 1098 at 97f8c069) get PLAT-28. The rest are struck off
+with their reasons, `lagcomp.rs` 182 and 567, `euc_transport/tests/bench.rs:472` and
+`euc_anticheat/tests/bench.rs:960` included; the last two measure a budgeted time but only print
+it, and VER-20 carries them as candidates for recorded rows. No assertion is removed or loosened
+elsewhere, and replication's "the writer fell behind" stays (VER-26).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (benchmarks and budgets).
 

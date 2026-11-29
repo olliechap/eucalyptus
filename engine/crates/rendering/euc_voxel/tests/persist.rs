@@ -2,13 +2,15 @@
 //! deltas (WPART-13) and a save of them, with nothing voxel-specific in `euc_world`. Each chunk
 //! is owned by an authored entity whose component holds the chunk's `ChunkEdits`, cooked empty.
 //! VOX-09: painted texels ride the same component, and a component cooked before `ChunkEdits`
-//! had texels still loads.
+//! had texels still loads. VOX-11: a save made at one chunk size is refused at another.
 
 use euc_asset_db::AssetId;
 use euc_ecs::{Component, EntityGuid, World, WorldDesc};
+use euc_reflect::patch::{Patch, PatchOp, Path, PathSeg};
 use euc_reflect::{FromReflect, Reflect, Value};
 use euc_voxel::{
     ChunkCoord, ChunkEdits, EditOp, EditShape, HeightField, PixelImage, VoxelChunks, VoxelEdit,
+    VoxelError,
 };
 use euc_world::{
     payload_kind_hash, Activation, CellDelta, CellDeltas, CellId, CellState, CellStreamer,
@@ -54,8 +56,8 @@ fn base_colours() -> Vec<u8> {
 }
 
 /// The voxel chunks of the authored ground, holding its colours when `texels`.
-fn base_chunks(texels: bool) -> VoxelChunks {
-    let chunks = VoxelChunks::new(base(), CHUNK).unwrap();
+fn base_chunks(texels: bool, size: u32) -> VoxelChunks {
+    let chunks = VoxelChunks::new(base(), size).unwrap();
     if !texels {
         return chunks;
     }
@@ -65,34 +67,38 @@ fn base_chunks(texels: bool) -> VoxelChunks {
         .unwrap()
 }
 
-/// `value` without its `texels` field, as a value cooked before VOX-09 is.
+/// `value` without its `texels` and `chunk_size` fields, as a value cooked before VOX-09 is.
 fn without_texels(value: Value) -> Value {
+    without_texels_or_size(value, true)
+}
+
+/// `value` without its `chunk_size` fields (VOX-11), and without `texels` too when `texels`.
+fn without_texels_or_size(value: Value, texels: bool) -> Value {
     match value {
         Value::Struct { name, fields } => Value::Struct {
             name,
             fields: fields
                 .into_iter()
-                .map(|(n, v)| (n, without_texels(v)))
-                .filter(|(n, _)| n != "texels")
+                .map(|(n, v)| (n, without_texels_or_size(v, texels)))
+                .filter(|(n, _)| !(texels && n == "texels") && n != "chunk_size")
                 .collect(),
         },
         other => other,
     }
 }
 
-/// The cooked cell: one entity per chunk, each with empty edits for its chunk; with `old`, the
-/// components are cooked without `texels`, as before VOX-09.
-fn rig_parts_cooked(old: bool) -> (WorldManifest, ScriptedIo) {
-    let chunks = VoxelChunks::new(base(), CHUNK).unwrap();
+/// The cooked cell: one entity per chunk of `size` pixels, each with empty edits for its chunk,
+/// which record no chunk size; with `old`, the components are cooked without `texels` or
+/// `chunk_size`, as before VOX-09.
+fn rig_parts_cooked(old: bool, size: u32) -> (WorldManifest, ScriptedIo) {
+    let chunks = VoxelChunks::new(base(), size).unwrap();
     let mut payload = EntityPayloadBuilder::new();
     for c in chunks.chunks() {
         let state = VoxelChunkState {
-            edits: ChunkEdits {
-                chunk: [c.x as i32, c.y as i32],
-                columns: Vec::new(),
-                ..Default::default()
-            },
+            edits: chunks.chunk_edits(c),
         };
+        assert_eq!(state.edits.chunk, [c.x as i32, c.y as i32]);
+        assert_eq!(state.edits.chunk_size, 0);
         let value = if old {
             without_texels(state.to_value())
         } else {
@@ -130,6 +136,8 @@ struct Game {
     voxels: Option<VoxelChunks>,
     /// The chunks hold the ground's colours (VOX-09).
     texels: bool,
+    /// `voxel.chunk_size` in this build of the game.
+    size: u32,
 }
 
 impl Game {
@@ -139,7 +147,12 @@ impl Game {
 
     /// A game whose chunks hold texels, on a cell cooked before or after VOX-09.
     fn with(deltas: Option<CellDeltas>, texels: bool, old_cook: bool) -> Self {
-        let (manifest, io) = rig_parts_cooked(old_cook);
+        Self::sized(deltas, texels, old_cook, CHUNK)
+    }
+
+    /// A game built with `size`-pixel chunks, its cell cooked at that size.
+    fn sized(deltas: Option<CellDeltas>, texels: bool, old_cook: bool, size: u32) -> Self {
+        let (manifest, io) = rig_parts_cooked(old_cook, size);
         let mut activation = Activation::new(PartitionRole::Client);
         activation.enable_persistence().unwrap();
         if let Some(deltas) = deltas {
@@ -153,6 +166,7 @@ impl Game {
             tick: 0,
             voxels: None,
             texels,
+            size,
         }
     }
 
@@ -175,17 +189,23 @@ impl Game {
 
     /// Loads the cell, then builds the voxel chunks from the base and each chunk entity's edits.
     fn load(&mut self) {
+        self.try_load().unwrap();
+    }
+
+    /// [`Self::load`], handing back the first chunk's refusal.
+    fn try_load(&mut self) -> Result<(), VoxelError> {
         self.streamer.set_wanted(cell(), true, None);
         self.settle();
         assert_eq!(self.streamer.state(cell()), CellState::Active);
-        let mut voxels = base_chunks(self.texels);
+        let mut voxels = base_chunks(self.texels, self.size);
         for c in voxels.chunks().collect::<Vec<_>>() {
             let entity = self.world.guid_entity(EntityGuid(guid(c))).unwrap();
             let state = self.world.get::<VoxelChunkState>(entity).unwrap();
             assert_eq!(state.edits.chunk, [c.x as i32, c.y as i32]);
-            voxels.load_chunk_edits(&state.edits).unwrap();
+            voxels.load_chunk_edits(&state.edits)?;
         }
         self.voxels = Some(voxels);
+        Ok(())
     }
 
     /// Edits the live voxels and copies each edited chunk's edits into its entity.
@@ -339,7 +359,7 @@ fn scorching() -> Vec<VoxelEdit> {
 }
 
 fn scorched() -> VoxelChunks {
-    let mut chunks = base_chunks(true);
+    let mut chunks = base_chunks(true, CHUNK);
     chunks.apply_all(&scorching());
     chunks
 }
@@ -427,4 +447,103 @@ fn chunk_edits_cooked_before_texels_still_load() {
     quiet.edit(&[]);
     quiet.unload();
     assert!(quiet.activation.capture_deltas(&quiet.world).is_empty());
+}
+
+/// The cell deltas a live game would save, as GAME-45 writes and reads them.
+fn save(game: &Game) -> CellDeltas {
+    let mut deltas = CellDeltas::new();
+    for (c, d) in game.activation.capture_deltas(&game.world).iter() {
+        deltas.set(c, CellDelta::decode(&d.encode().unwrap()).unwrap());
+    }
+    deltas
+}
+
+#[test]
+fn a_save_made_at_one_chunk_size_is_refused_at_another() {
+    // VOX-11: the game shipped 16-pixel chunks, then changed `voxel.chunk_size` and recooked.
+    let mut game = Game::new(None);
+    game.load();
+    game.edit(&digging());
+    let saved = save(&game);
+    // Every edited chunk's patch carries the size it was taken at, since the cook records none.
+    let delta = saved.get(cell()).unwrap();
+    for patch in delta.changed.values() {
+        assert!(format!("{patch:?}").contains("chunk_size"), "{patch:?}");
+    }
+
+    for size in [8, 32] {
+        let mut later = Game::sized(Some(saved.clone()), false, false, size);
+        match later.try_load() {
+            Err(VoxelError::ChunkSize {
+                saved,
+                current,
+                recorded,
+                ..
+            }) => {
+                assert_eq!((saved, current, recorded), (CHUNK, size, true));
+            }
+            other => panic!("a save at {CHUNK} loaded at {size}: {other:?}"),
+        }
+    }
+    // The same size still loads it, onto the same pixels.
+    let mut same = Game::sized(Some(saved), false, false, CHUNK);
+    same.load();
+    assert_eq!(same.field(), &edited_field());
+}
+
+#[test]
+fn a_save_from_before_chunk_sizes_were_recorded_loads_only_at_the_default() {
+    // A save written before VOX-11: its components have no `chunk_size`. Its edits were taken
+    // at the default size then, 32.
+    let unrecorded = euc_voxel::UNRECORDED_CHUNK_SIZE;
+    let mut game = Game::sized(None, false, true, unrecorded);
+    game.load();
+    game.edit(&digging());
+    let saved = save(&game);
+    let mut deltas = CellDeltas::new();
+    for (c, d) in saved.iter() {
+        let mut d = d.clone();
+        for patches in d.changed.values_mut() {
+            strip_chunk_size(patches);
+        }
+        deltas.set(c, d);
+    }
+    // At the default it loads as before.
+    let mut same = Game::sized(Some(deltas.clone()), false, true, unrecorded);
+    same.load();
+    assert_eq!(same.field(), &edited_field());
+    // At another size it is refused: it cannot be told from a save made at that size.
+    let mut later = Game::sized(Some(deltas), false, true, CHUNK);
+    match later.try_load() {
+        Err(
+            err @ VoxelError::ChunkSize {
+                saved,
+                current,
+                recorded: false,
+                ..
+            },
+        ) => {
+            assert_eq!((saved, current), (unrecorded, CHUNK));
+            assert!(err.to_string().contains("not recorded"), "{err}");
+        }
+        other => panic!("an unrecorded save loaded at {CHUNK}: {other:?}"),
+    }
+}
+
+/// Takes `chunk_size` out of a saved component's patch, as a save written before VOX-11 has it.
+fn strip_chunk_size(patches: &mut std::collections::BTreeMap<String, Patch>) {
+    let names_size = |path: &Path| {
+        path.segments()
+            .last()
+            .is_some_and(|s| *s == PathSeg::Field("chunk_size".into()))
+    };
+    for patch in patches.values_mut() {
+        patch.ops.retain_mut(|op| match op {
+            PatchOp::Set { path, value } | PatchOp::Replace { path, value } => {
+                *value = without_texels_or_size(value.clone(), false);
+                !names_size(path)
+            }
+            _ => true,
+        });
+    }
 }

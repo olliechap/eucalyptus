@@ -40,20 +40,28 @@ fn bench_msdf() {
         let started = Instant::now();
         let mut made = 0;
         for &(font, id) in &ids {
-            made += usize::from(sys.field_glyph(font, id).is_some());
+            let field = euc_verify_harness::bench::counted(|| sys.field_glyph(font, id));
+            made += usize::from(field.is_some());
         }
         let per = started.elapsed().as_secs_f64() * 1e6 / ids.len() as f64;
         assert!(
-            made + 2 >= ids.len(),
+            made == ids.len(),
             "{made} of {} glyphs have fields",
             ids.len()
         );
         per
     };
     std::hint::black_box(run());
+    // Instructions per glyph under `xtask instr` (callgrind), which do not move with the
+    // container's load as the times do.
+    euc_verify_harness::bench::count_from_here();
     let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
         .map(|_| run())
         .collect();
+    euc_verify_harness::bench::record_counted(
+        concat!(env!("CARGO_PKG_NAME"), "::bench_msdf"),
+        "glyph",
+    );
     euc_verify_harness::bench::record(
         concat!(env!("CARGO_PKG_NAME"), "::bench_msdf"),
         "µs",
@@ -69,33 +77,43 @@ fn fnv(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
-/// The hash of the engine font's printable ASCII fields. The generator's bytes are the same on
-/// every platform (only `+ - * /` and `sqrt` in `f64`), so this holds everywhere; a change to
-/// the generator that moves a byte changes it, on purpose or not. UI-18's speed-ups left it as
-/// UI-10 made it.
+/// The hash of the engine font's printable ASCII fields but `K` and `N`, in that order. The
+/// generator's bytes are the same on every platform (only `+ - * /` and `sqrt` in `f64`), so
+/// this holds everywhere; a change to the generator that moves a byte changes it, on purpose or
+/// not. UI-18's and UI-19's speed-ups left it as UI-10 made it.
 const LATIN_FIELDS: u64 = 0xbe02_27df_9ce3_c9af;
+
+/// The hash of the fields of `K` and `N`, which have had fields since UI-19 (before, a texel
+/// at a notch or spike thinner than a texel looked like an edge inside the fill to the
+/// generator, so they drew from coverage bitmaps).
+const K_N_FIELDS: u64 = 0x471a_792f_9b54_efcc;
 
 #[test]
 fn latin_field_bytes_are_pinned() {
     let mut sys = TextSystem::new();
     sys.add_font("ui", font()).unwrap();
-    let layout = sys.layout_in(None, &latin(), 48.0, None, TextAlign::Start);
+    let text = latin();
+    let layout = sys.layout_in(None, &text, 48.0, None, TextAlign::Start);
+    let glyphs: Vec<_> = layout.lines.iter().flat_map(|l| &l.glyphs).collect();
+    assert_eq!(glyphs.len(), text.len(), "one glyph a character");
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut k_n = 0xcbf2_9ce4_8422_2325u64;
     let mut made = 0;
-    for g in layout.lines.iter().flat_map(|l| &l.glyphs) {
+    for (g, c) in glyphs.iter().zip(text.chars()) {
         let Some(e) = sys.field_glyph(g.font, g.id) else {
             continue;
         };
         made += 1;
         let page = &sys.atlas().pages()[usize::from(e.page)];
-        fnv(
-            &mut hash,
-            &[e.w as u8, e.h as u8, e.left as u8, e.top as u8],
-        );
-        fnv(&mut hash, &page.region_pixels([e.x, e.y, e.w, e.h]));
+        let into = if c == 'K' || c == 'N' {
+            &mut k_n
+        } else {
+            &mut hash
+        };
+        fnv(into, &[e.w as u8, e.h as u8, e.left as u8, e.top as u8]);
+        fnv(into, &page.region_pixels([e.x, e.y, e.w, e.h]));
     }
-    // `K` and `N` have no field: the generator finds them suspect (`Field::suspect`) and they
-    // draw from coverage bitmaps, as they have since UI-10.
-    assert_eq!(made, 92);
+    assert_eq!(made, text.len(), "every printable ASCII glyph has a field");
     assert_eq!(hash, LATIN_FIELDS, "the field bytes moved: {hash:#018x}");
+    assert_eq!(k_n, K_N_FIELDS, "the bytes of K and N moved: {k_n:#018x}");
 }

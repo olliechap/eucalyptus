@@ -121,14 +121,21 @@ fn main() {
     // pool grows to the peaks it meets, which depend on how the threads are scheduled.
     w.insert_resource(euc_physics::SimJobs::new(2));
     let pool = std::sync::Arc::clone(&w.resource::<euc_physics::SimJobs>().unwrap().0);
-    assert_eq!(pool.reserved(), (0, 0), "a new pool is not reserved");
+    assert_eq!(
+        pool.reserved(),
+        euc_kernel::Reservation::default(),
+        "a new pool is not reserved"
+    );
     let (mut allocs, mut frees) = (0, 0);
     for round in 0..20u32 {
         let before = GLOBAL.report();
         perceiver.run(&mut w);
         let after = GLOBAL.report();
         if round == 0 {
-            let (depth, states) = pool.reserved();
+            let euc_kernel::Reservation {
+                queue_depth: depth,
+                scope_states: states,
+            } = pool.reserved();
             assert!(
                 depth > 0 && states > 0,
                 "the perceiver reserved the replaced pool on its first tick there: {depth}, {states}"

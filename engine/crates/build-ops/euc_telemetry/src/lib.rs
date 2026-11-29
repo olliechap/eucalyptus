@@ -76,7 +76,7 @@ pub use ingest::{
     LOCAL_REGION,
 };
 #[cfg(feature = "net")]
-pub use net::{server_bots, server_links};
+pub use net::{server_bots, server_links, ClientNetTelemetry, ServerNetTelemetry};
 pub use net::{
     DisconnectCode, LinkSample, NetReporter, OnlineCall, OnlineFailure, OnlineService,
     OnlineStatus, PredictionSample, ServerNetReporter, SessionAction, SessionEvent,

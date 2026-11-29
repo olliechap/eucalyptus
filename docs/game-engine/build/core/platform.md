@@ -1754,6 +1754,26 @@ Still open:
   (DevTools shows them in IndexedDB `euc`/`files` and gone from local storage); with IndexedDB
   blocked (site data blocked in settings), the console warns and saves fall back to local storage.
 
+### PLAT-28 The UDP tests wait on readiness, not the wall clock
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | VER-29 | todo |
+
+**Goal.** Filed by VER-29 (`reviews/p4m-b14-plan-ruling.md`, Q3 and V4) from VER-26's inventory
+([bench-wall-time-asserts.md](../ai-tooling/bench-wall-time-asserts.md)). Three waits in
+`euc_platform/src/net.rs`'s tests (lines 875, 894 and 1049 in the inventory; `wait_for`,
+`poll_all` and `long_datagrams_are_truncated_to_the_slot` at 924, 943 and 1098 on 97f8c069) spin
+with `yield_now` until datagrams arrive and fail after 5 s of wall time. A wall-clock threshold in a
+unit test breaks README rule 11, and a slow or loaded machine fails them for no fault. Replace each
+with a readiness signal (block on the socket's readiness with a bounded timeout, as the IO thread's
+`poll(2)` or `epoll` does) or a bounded poll count, not a longer timeout, so the tests fail on a
+datagram that never comes and never on a machine's speed.
+
+**Tests.** The same tests pass with the waits replaced; none reads `Instant` for a threshold.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (networking sockets).
+
 ## Module rules for implementers
 
 1. `pump_events` returns within its budget and never blocks on the OS queue.

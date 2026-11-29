@@ -427,6 +427,7 @@ mod tests {
                 submitted: 40,
                 completed: 38,
                 panicked: 1,
+                boxed_spawns: 0,
             },
         );
         pages.sample(&registry, &metrics);

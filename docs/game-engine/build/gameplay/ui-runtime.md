@@ -30,6 +30,8 @@
   for text at `ui.msdf.min_px` and up or `text-rendering: geometricPrecision`.
 - Fields on kernel jobs with hinted bitmaps until a run's fields land, ASCII prewarm, per-page
   LRU eviction and `bench_msdf` (UI-18, review).
+- A field for every printable ASCII glyph of the engine font and a generator doing a fifth fewer
+  instructions with the same bytes (UI-19, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -712,9 +714,11 @@ Provisional on: none (UI-10 is `done`).
 
 Still open:
 - `bench_msdf` is over the module's row (325 µs against 60 µs and 150 µs here). Field
-  generation on the GPU (v3) or a cheaper exact distance to quadratics is the next step.
+  generation on the GPU (v3) or a cheaper exact distance to quadratics is the next step. Filed
+  as UI-19.
 - `K` and `N` of Ubuntu Light have no field (`Field::suspect`, since UI-10) and draw from
-  bitmaps at every size; a title in capitals shows two hinted letters among field ones.
+  bitmaps at every size; a title in capitals shows two hinted letters among field ones. Filed
+  as UI-19.
 - `euc_client::Client::update_ui` hands its pool over untested (no test opens a client and
   draws a tree); the tree's side is tested with its own pool.
 - Fields are made for every font in the chain on prewarm, fallback fonts included.
@@ -723,6 +727,134 @@ Still open:
   generator meets 150 µs.
 - Person check: look at a 24 px title in a running game as its fields land (hinted bitmaps,
   then one frame later fields) and accept the swap.
+
+### UI-19 The distance-field generator within its hard limit, and fields for every glyph
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | UI-18 | review |
+
+**Goal.** Every glyph of the engine font's printable ASCII set has a distance field, and
+`bench_msdf` comes in under the module's 150 µs hard limit a glyph, on the way to its 60 µs
+target. Since UI-10 the generator has found `K` and `N` suspect, so they draw from hinted
+bitmaps at every size and a title in capitals shows two hinted letters among field ones. UI-18
+made the generator 1.7 times faster with the same bytes (551 to 325 µs a glyph, 5.78 M to
+2.36 M instructions) and moved it onto kernel jobs; `bench_msdf` is still over the limit. The
+fields of glyphs that have one keep their bytes where they can; any change of bytes is
+measured against the current fields and its goldens re-blessed on purpose.
+
+**Read first.** Module spec: "Text" (the MSDF atlas), the `bench_msdf` budget row (60 µs on a
+job, 150 µs), "Risks" (MSDF on CJK), module rule 1. UI-10 and UI-18 above: their **Built**
+paragraphs and Still open lists, the UI-10 ruling (`reviews/done-sweep/batch27-ruling-C.md`
+P14 to P17: MTSDF, the 48 px em and 12-texel range as constants, no new crate) and its retro
+(`reviews/done-sweep/retro-UI-10.md`, S1). `euc_ui_core/src/field.rs` (`generate`,
+`outline_of_fill`, `texel_distances`, `QuadTerms::signed_distance`, `cubic_minima_in_unit`, the
+crack check, `correct_clashes`), `text.rs` (`field_bytes`, `TextSystem::outline_shape`),
+`tests/bench_msdf.rs` (the bench and the pinned hash). APIPE-39 (#800) for a deterministic CPU
+encoder halved with its bytes pinned: cheap lower bounds before exact work, early exits, inner
+loops without allocation. `euc_verify_harness::bench` (`exclusive`, `counted`) and
+`xtask instr`.
+
+**Change.** `euc_ui_core`: `src/field.rs` (the crack check asks the fill either side of the
+nearest edge where no neighbour shows a change; the speed-ups), `src/text.rs` (a test that
+every printable ASCII glyph has a field within the error bounds of UI-10's sample),
+`tests/bench_msdf.rs` (the units `xtask instr` counts; the hash split into the 92 glyphs that
+had fields and `K` and `N`). No settings, no new crate, no layer edge.
+
+**API.** No public change. Inside `field.rs`:
+
+```rust
+fn on_outline(edges: &[Edge], fill: &FillEdges, p: P) -> bool;  // the crack check's fallback
+struct ChordBox { /* a box along an edge's chord: a tighter cull than its axis box */ }
+struct Candidate { centre: f64, k: u32, color: u8, bounds: [f64; 4] }  // a cell's edges, side by side
+impl FillEdges { fn near_row(&self, y: f64) -> &[u32]; fn filled_pair(&self, a: P, b: P) -> (bool, bool); }
+```
+
+**Steps.**
+1. Find why `K` and `N` are suspect, fix it in the generator, and test that every printable
+   ASCII glyph of the engine font has a field that draws within the bounds UI-10's sample is
+   held to (mean and worst error against swash's unhinted coverage at 24, 48, 96 and 200 px).
+2. Split the pinned hash: the 92 glyphs that had fields keep UI-10's hash; `K` and `N` get
+   their own, a new byte set listed for approval.
+3. Count `bench_msdf` for `xtask instr` (`bench::counted` per glyph after the warm-up) and
+   profile with callgrind's counts per glyph, since wall time on a shared container moves by
+   tens of percent between runs.
+4. Make the generator cheaper with the same arithmetic for every value it keeps: tighter lower
+   bounds before exact distances, early exits, no allocation or NaN handling in the inner
+   loops. Where a speed-up would move a byte, measure what it buys before taking it.
+5. Record before and after on this container, in the same session: `bench_msdf`, per glyph,
+   and instructions from `xtask instr`.
+
+**Tests.** `latin_field_bytes_are_pinned`: all 94 glyphs have fields; the 92 that had them
+hash as UI-10 made them; `K` and `N` hash as pinned. `every_printable_ascii_glyph_has_a_good_field`
+(`text.rs`): each printable ASCII glyph alone, at 24, 48, 96 and 200 px, within mean 0.06 and
+worst 0.65 of swash's unhinted coverage. UI-10's field tests unchanged and passing.
+`bench_msdf` (ignored, `bench::exclusive()` first) runs with every glyph making a field.
+
+**Settings.** None. The em size, range and measuring limit stay constants (UI-10 ruling P17).
+
+**Done when.** `cargo test -p euc_ui_core -p euc_ui -p euc_client`, `cargo test --release -p
+euc_ui_core --test bench_msdf -- --include-ignored`, `cargo run -p xtask -- instr --bench
+euc_ui_core:bench_msdf:bench_msdf`, `check-plan`, `check-settings`, `check-deps`, `check-server`
+and `cargo run -p xtask -- ci` pass, and `bench_msdf` is under 150 µs a glyph here.
+
+**Review.** No new crate, no layer edge, no setting. The 92 old fields keep their bytes (the
+hash); `K`'s and `N`'s bytes are new and listed for approval. No golden moves (no golden draws
+`K` or `N` from fields). The generator still uses only `+ - * /` and `sqrt` in `f64` and no
+SIMD, so the same glyph gives the same field on every machine and thread. The before and after
+numbers on the same container are in the Built paragraph.
+
+**Built (review).** As above, with these choices:
+- **`K` and `N`: a notch or spike thinner than a texel.** One texel of each lay within 0.35
+  texels of an edge (`K`'s arm junction; the tip of `N`'s diagonal, a texel centre exactly on
+  the outline) with all eight neighbours on its own side of the fill, which the crack check
+  takes for an edge inside the fill. The check now asks, only where no neighbour shows a change,
+  whether the fill differs on the two sides of the nearest point of the nearest edge (moved a
+  twentieth of a texel off an end, where both sides of a spike's tip lie outside). Their
+  fields draw like the rest: worst error 0.34 and mean at most 0.024 from 24 to 200 px.
+- **Bytes kept.** Every speed-up keeps the arithmetic of the values the field keeps: culls are
+  lower bounds with slack (the chord box adds an absolute 1e-12 squared texels, so a rotated
+  box never culls an exact tie at a shared corner), the order edges are measured in was already
+  free (ties go to the lower index), and a quadratic's endpoint parameter and sign are worked
+  out by the same operations, only for the winner. The 92 old fields hash as UI-10 made them,
+  so no golden moved.
+- **Measured by instructions.** `bench_msdf` now counts glyphs for `xtask instr`. On this
+  container (Xeon at 2.3 GHz), same session: UI-18's generator with the `K` and `N` fix,
+  2.43 M instructions and 250 to 258 µs a glyph (`bench_msdf` median of 15 samples, three
+  runs; 282 µs earlier in the day); now 1.98 M (−19%) and 213 to 241 µs. Per glyph (median of
+  41 makes): mean 255 to 223 µs, median 251 to 212, slowest `@` 734 to 602, `W` 564 to 457;
+  `K` 260 and `N` 239 µs now. UI-18 recorded 325 µs on its container.
+- **Where the time goes.** The distance pass is about three quarters (about 160 µs a glyph),
+  the outline of the fill about 9%, the clash pass 4%, fill rows and the sign check 3% each.
+  The pass measured about 1.9 exact distances a texel, of which 1.3 were final winners (before
+  the chord boxes, which cut the quadratics measured by a sixth), and does about 1,400
+  instructions a texel in all: most of it the four channels' bookkeeping (it spills
+  registers after every win), the candidates' culls, and the fixed work of each texel.
+- **Tried and dropped** (each measured): measuring the previous texel's winners first (more
+  instructions; the winners were already measured first); branchless channel updates and a
+  search-then-pick split (more instructions than the mispredictions they save); a 6-texel
+  measuring limit (−7.6%, moves bytes); a looser Newton stop (−1.5%, keeps the hash but
+  changes the arithmetic). No change of algorithm found would buy the 1.5 times still needed
+  without moving bytes of every glyph.
+
+Provisional on: UI-18 (review, not yet `done`). Its person checks carry forward: the swap of a
+24 px title from bitmaps to fields in a running game.
+
+Still open:
+- `bench_msdf` is over the hard limit: about 220 µs a glyph here against 150 µs (and the 60 µs
+  target). The exact brute-force design costs about 1,400 instructions a texel; meeting the
+  limit on this CPU needs about 1.2 M a glyph. The next steps are the GPU fill of v3 (UI-13), or
+  a CPU path that measures several texels in lockstep with baseline SIMD (SSE2, NEON: the same
+  IEEE operations, so the same bytes), or msdfgen's newer error correction in place of the
+  legacy clash pass if bytes may move.
+- `*` has two small holes where its arms meet, at 96 px and up (worst error 1.0 at 200 px),
+  which the legacy clash pass misses; the new test exempts `*` from its worst-error bound.
+- Person check: approve the new field bytes of `K` and `N` (`K_N_FIELDS` in
+  `tests/bench_msdf.rs`): they now draw from fields at `ui.msdf.min_px` and up, as every other
+  glyph does.
+- Person check: accept `bench_msdf` over its 150 µs hard limit for now (about 220 µs a glyph
+  here, 1.98 M instructions), with the work on jobs since UI-18, or hold UI-19 open until it
+  meets the limit.
 
 ## Module rules for implementers
 

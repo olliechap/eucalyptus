@@ -49,7 +49,7 @@ pub use agent_surface::{KernelSurface, SessionKernel};
 pub use latency::{
     FramePacingHook, LatencyLog, LatencyMarkers, LatencyPoint, GPU_DONE_DEPTH, LATENCY_SPANS,
 };
-pub use scope::{RowBuffers, Scope};
+pub use scope::{Reservation, RowBuffers, Scope, INLINE_JOB_BYTES, MAX_RESERVED_QUEUE_BYTES};
 pub use server::{
     LoopClock, ManualLoopClock, ManualTime, ServerRunSummary, SystemLoopClock, TickReport,
 };
@@ -106,6 +106,11 @@ pub struct JobStats {
     pub submitted: u64,
     pub completed: u64,
     pub panicked: u64,
+    /// [`Scope::spawn`] calls whose closure did not fit the job's inline slot (more than
+    /// [`INLINE_JOB_BYTES`] bytes, or aligned to more than 16) and went in a box (KERN-34). The
+    /// zero-allocation tests assert it stays 0, so a capture that grows past the slot fails a
+    /// test.
+    pub boxed_spawns: u64,
 }
 
 /// What a profiler sees of the job system. Every method does nothing by default, so an
@@ -307,8 +312,11 @@ impl JobHandle {
 
 /// What a queued job runs.
 enum Work {
-    /// A closure in a box: [`JobSystem::spawn`] and [`Scope::spawn`].
+    /// A closure in a box: [`JobSystem::spawn`], and [`Scope::spawn`] for a closure too large
+    /// for the inline slot.
     Boxed(Box<dyn FnOnce() + Send>),
+    /// A scoped closure held in the job itself, with no box (KERN-34): [`Scope::spawn`].
+    Inline(scope::InlineJob),
     /// One part of a batch ([`JobSystem::parallel_for`], [`JobSystem::parallel_chunks_mut`]),
     /// which allocates nothing (KERN-31).
     Part(scope::Part),
@@ -346,6 +354,11 @@ impl Job {
             // A part catches its own panic and hands it to its scope.
             Work::Part(part) => {
                 part.run(shared);
+                Status::Done
+            }
+            // So does an inline scoped job.
+            Work::Inline(job) => {
+                job.run(shared, name);
                 Status::Done
             }
         };
@@ -397,6 +410,8 @@ struct Shared {
     submitted: AtomicU64,
     completed: AtomicU64,
     panicked: AtomicU64,
+    /// Scoped spawns that fell back to a box (KERN-34): [`JobStats::boxed_spawns`].
+    boxed_spawns: AtomicU64,
     profiler: Profiler,
     /// Scope states [`JobSystem::scope`] reuses, at most [`scope::SCOPE_STATES_KEPT`] (KERN-31).
     scope_states: Mutex<Vec<Arc<scope::ScopeState>>>,
@@ -603,6 +618,7 @@ impl JobSystem {
             submitted: self.shared.submitted.load(Ordering::Relaxed),
             completed: self.shared.completed.load(Ordering::Relaxed),
             panicked: self.shared.panicked.load(Ordering::Relaxed),
+            boxed_spawns: self.shared.boxed_spawns.load(Ordering::Relaxed),
         }
     }
 

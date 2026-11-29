@@ -1888,6 +1888,18 @@ when all of them decode.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, reviewed in batches 5 and 6a (`reviews/p4m-b5-pr695-review-a.md`, `-b.md`, `reviews/p4m-b6a-pr706-review-ecs.md`), B1 fixed on main and B2 answered by the full ci; the four ignored batch 5 tests passed in release (`ci-logs/done-sweep/extra-b27-benches.log`); record `reviews/done-sweep/ECS-32.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
+### ECS-33 A parallel wave's own allocations
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | KERN-34 | todo |
+
+**Goal.** Filed by the KERN-34 plan ruling (`reviews/p4m-b14-plan-ruling.md`, K6). Since KERN-34 a parallel wave's kernel jobs allocate nothing (`tests/wave_alloc.rs`: a warm wave on a reserved pool makes exactly the allocations the same wave makes with no pool). What is left is the ECS's own: `run_prepared` gets each system's call as a `Box<dyn FnOnce>` from `RunSystem::prepare` and pushes the calls into a fresh `Vec`, and `run_wave` builds a fresh `Vec` of slots, every wave (51 allocations a warm schedule run with four systems in one wave, 80 with eight). Keep the calls and slots in buffers the world reuses, and run a prepared system without boxing its call, so a warm wave allocates nothing.
+
+**Tests.** `wave_alloc.rs` asserts 0 allocations a warm run on a reserved pool, in every pool mode, with `boxed_spawns` still 0.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
+
 ## Module rules for implementers
 
 From the module spec's invariants; put them in every ECS prompt.

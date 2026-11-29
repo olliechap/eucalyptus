@@ -508,7 +508,10 @@ impl Perceiver {
                     .as_ref()
                     .is_some_and(|p| std::ptr::eq(p.as_ptr(), std::sync::Arc::as_ptr(&jobs.0)));
                 if !same_pool || parts > self.reserved_parts {
-                    jobs.0.reserve(parts, 1);
+                    jobs.0.reserve(euc_kernel::Reservation {
+                        queue_depth: parts,
+                        scope_states: 1,
+                    });
                     self.reserved_parts = if same_pool {
                         parts.max(self.reserved_parts)
                     } else {

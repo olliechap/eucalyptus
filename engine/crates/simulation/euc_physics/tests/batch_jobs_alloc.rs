@@ -64,7 +64,10 @@ fn main() {
     for workers in [0, 3] {
         let jobs = JobSystem::new(workers);
         // Room for one batch's jobs and its one scope, and every worker started (KERN-31).
-        jobs.reserve(chunks as usize, 1);
+        jobs.reserve(euc_kernel::Reservation {
+            queue_depth: chunks as usize,
+            scope_states: 1,
+        });
         let filter = QueryFilter::default();
         let mut out = Vec::with_capacity(COUNT);
         let mut hits = vec![None; COUNT];
