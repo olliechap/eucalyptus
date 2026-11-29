@@ -1259,6 +1259,79 @@ Still open:
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 
+### VER-39 The verification harness's tests kill their mutants
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VER-37, VER-38 | doing |
+
+**Goal.** `euc_verify_harness` holds the tools that check everyone else's code: the fuzzer, the
+bench guard, `scratch_dir`, `#[euc_test]`'s runner and the hidden-variant guard. VER-37's first
+measured run let 12 of its 22 sampled mutants survive: a mixing function could lose its shifts,
+the watchdog could stop waking, a failed run could report success, and no test would notice.
+Weak tests there are the worst place to have them, because a broken checker passes everything
+it checks. Every mutant `xtask mutants` makes in the harness, over the whole crate and not a
+sample, is killed by a test or written down as equivalent with its reason, and the survival rate
+ends well under `verify.mutation_survival_max` (0.20). The runner's half of the hidden-variant
+guard (`euc_verify::hidden`) gets the same treatment, since a weak scrubber leaks variants.
+
+**Read first.** Module spec: "Anti-gaming" (mutation testing, hidden variants), invariant 5.
+This build spec: VER-07 (the fuzzer), VER-35 (`scratch_dir`), VER-37 (`xtask mutants`: the
+operators, the copy, the report, its Still open list) and VER-38 (the store, `Guard` and
+`euc_verify::hidden`), each with its Built paragraph. `xtask/src/mutants.rs`;
+`euc_verify_harness/src/{lib,bench,fixtures,fuzz,hidden,scratch}.rs` and its `tests/`;
+`euc_verify/src/hidden.rs` and `tests/hidden_gate.rs`.
+
+**Change.**
+- `euc_verify_harness`: new or stronger tests, in its `tests/` and its modules' unit tests, one
+  or more per surviving mutant. Production code changes only where a survivor shows a real bug,
+  each with a regression test and named in the Built paragraph.
+- `euc_verify`: the same for `src/hidden.rs`, in `tests/hidden_gate.rs` or unit tests.
+- `xtask mutants`: a line marked `// mutants: equivalent <reason>` (on the line, or alone on the
+  line above) makes no mutants; the run prints how many it skipped and where, so a marker is
+  seen in every report. A marker with no reason is not honoured. This is VER-37's Still open
+  per-line allow list.
+- Not changed: networking, online, packaging, kernel, ECS, physics, MCP and web crates; the
+  mutator's operators and sampling; `verify.mutation_survival_max`.
+
+**API.** No public API changes in the harness or `euc_verify`. In `xtask/src/mutants.rs`:
+
+```rust
+pub const EQUIVALENT_MARK: &str = "mutants: equivalent";
+/// Line -> reason, for each line a marker covers (its own line, or the next when it stands alone).
+pub fn equivalent_lines(source: &str) -> BTreeMap<u32, String>;
+```
+
+**Steps.**
+1. Reproduce. `cargo run --release -p xtask -- mutants --base <the commit before the harness was
+   added> --crate euc_verify_harness --max <above the total>` puts every line of the harness in
+   scope and runs every mutant. Record the survivors (file, line, operator) and the rate.
+2. For each survivor, add or strengthen a test that fails on it: exact outputs over "is it
+   non-empty", the boundary on each side of a comparison, error paths, the effect of each
+   deleted statement. Where none can, because the mutant cannot change behaviour, mark the line
+   with its reason.
+3. The same for `euc_verify::hidden` (`--crate euc_verify`, its file only).
+4. Rerun both, record the before and after rates here.
+
+**Tests.** New tests named for the behaviour they pin, in the files listed under Change; `xtask`
+`mutants::tests::equivalent_markers_skip_their_line` (a marker on the line and above it skips
+that line's mutants and no other, and a marker without a reason skips nothing).
+
+**Settings.** None.
+
+**Done when.** From `engine/`: `cargo test -p euc_verify_harness`, `cargo test -p euc_verify`,
+`cargo test -p xtask mutants`, the harness run of step 1 and the `euc_verify` run of step 3 with
+no survivor that is not marked equivalent, `cargo run -p xtask -- check-plan`, `check-settings`,
+`check-deps`, `check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** A reviewer checks that each new test fails on its mutant for the reason it names,
+not by accident (a timeout or a panic elsewhere); that each equivalent marker's reason holds;
+that no production behaviour changed except the bugs named; and that the marker cannot hide a
+mutant silently (the run prints every skip).
+
+**Spec.** Module spec "Anti-gaming" (mutation testing), "Testing and acceptance criteria"
+(Anti-gaming row).
+
 ### VER-08 Visual classifier checks
 
 | Milestone | Size | Depends on | Status |
