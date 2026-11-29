@@ -102,6 +102,14 @@ use crate::shadow::{
     group_casters, pick_shadowed, point_shadow, split_near, spot_shadow, switch_groups, Caster,
     ImpostorRuns, ShadowMap,
 };
+use crate::surface_cache::{
+    CacheLighting, GiInstance, GiMeshDesc, GiMeshId, ResidentCard, SurfaceCache,
+    SurfaceCacheSettings, SurfaceCacheStats,
+};
+use crate::surface_cache_gpu::{
+    SurfaceCacheGpu, SURFACE_CACHE_COMBINE_PASS, SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_RADIANCE,
+    SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF,
+};
 use crate::time_keys::TimeKeyStats;
 use crate::timing::GpuTimer;
 use crate::volume::{VolumeData, VolumeGrid, VOLUME_PASS};
@@ -355,6 +363,10 @@ struct Shared {
     /// The capture pool and what its slots hold, as of the last view built, for
     /// [`LightingHandle::read_reflection_capture`].
     capture_pool: Option<(CaptureArray, CaptureResidency)>,
+    /// SDF GI's surface cache (LGT-09): the scene, the atlas layout and the schedule.
+    surface_cache: SurfaceCache,
+    /// Its GPU atlas, made the first frame it runs.
+    surface_cache_gpu: Option<SurfaceCacheGpu>,
 }
 
 impl Shared {
@@ -437,6 +449,8 @@ impl Default for Shared {
             runtime: RuntimeCaptures::default(),
             capture_pool: None,
             lightmaps: LightmapStore::default(),
+            surface_cache: SurfaceCache::new(SurfaceCacheSettings::default()),
+            surface_cache_gpu: None,
         }
     }
 }
@@ -1094,6 +1108,46 @@ impl LightingHandle {
         Ok(())
     }
 
+    /// Registers a mesh for SDF GI's surface cache (LGT-09): its cards, its distance field and
+    /// the cards' captures ([`crate::surface_cache::capture_cards`]).
+    pub fn add_gi_mesh(&self, desc: GiMeshDesc) -> Result<GiMeshId, LightingError> {
+        self.lock().surface_cache.add_mesh(desc)
+    }
+
+    /// Removes a GI mesh and every instance of it.
+    pub fn remove_gi_mesh(&self, id: GiMeshId) {
+        self.lock().surface_cache.remove_mesh(id);
+    }
+
+    /// Places (or moves) a GI instance under `key`. The surface cache lights its cards while
+    /// `r.gi.method` is `sdf` (or `hwrt`, until LGT-10).
+    pub fn set_gi_instance(&self, key: u64, instance: GiInstance) -> Result<(), LightingError> {
+        self.lock().surface_cache.set_instance(key, instance)
+    }
+
+    pub fn remove_gi_instance(&self, key: u64) {
+        self.lock().surface_cache.remove_instance(key);
+    }
+
+    /// What the surface cache held and did as of the last frame it ran.
+    pub fn surface_cache_stats(&self) -> SurfaceCacheStats {
+        self.lock().surface_cache.stats()
+    }
+
+    /// The surface cache's resident cards as of the last frame it ran.
+    pub fn surface_cache_cards(&self) -> Vec<ResidentCard> {
+        self.lock().surface_cache.cards().to_vec()
+    }
+
+    /// The surface cache's radiance atlas, row-major, read back from the GPU; empty before it
+    /// first ran.
+    pub fn read_surface_cache(&self, device: &Device) -> Result<Vec<[f32; 4]>, LightingError> {
+        match &self.lock().surface_cache_gpu {
+            Some(gpu) => gpu.read_radiance(device),
+            None => Ok(Vec::new()),
+        }
+    }
+
     pub fn settings(&self) -> LightingSettings {
         self.lock().settings
     }
@@ -1749,6 +1803,10 @@ pub struct LightingFeature {
     probe_pages: ProbePages,
     /// What the pages hold this frame; `None` while the buffer holds the flat volume.
     paged: Option<PagedFrame>,
+    /// This frame's point and spot lights, for the surface cache (LGT-09).
+    surface_cache_lights: Vec<LightDesc>,
+    /// The frame the surface cache last planned, so it runs once a frame.
+    surface_cache_frame: Option<u64>,
 }
 
 /// The generation of `id` among `placed`, if it is there.
@@ -1833,6 +1891,8 @@ impl LightingFeature {
             probe_keys: ProbeKeys::default(),
             probe_pages: ProbePages::default(),
             paged: None,
+            surface_cache_lights: Vec::new(),
+            surface_cache_frame: None,
         }
     }
 
@@ -2779,6 +2839,12 @@ impl RenderFeature for LightingFeature {
             }
             (all, probes, emitter_parts)
         };
+        // The surface cache's lights (LGT-09): point and spot lights, by key order.
+        self.surface_cache_lights = lights
+            .iter()
+            .filter(|(_, d)| matches!(d.kind, LightKind::Point | LightKind::Spot { .. }))
+            .map(|(_, d)| *d)
+            .collect();
         self.lights.begin_frame();
         self.directional.clear();
         self.shadow_candidates.clear();
@@ -3080,6 +3146,98 @@ impl RenderFeature for LightingFeature {
 }
 
 impl LightingFeature {
+    /// Plans the surface cache and adds its two passes in the first main view built a frame,
+    /// while it is on and holds instances; imports its radiance atlas and scene into every
+    /// view's scope then. Off, or empty, it adds nothing.
+    fn surface_cache_passes(
+        &mut self,
+        device: &Device,
+        shaders: &ShaderLibrary,
+        graph: &mut RenderGraph,
+        view: &View,
+        frame: u64,
+    ) -> Result<(), RenderError> {
+        let mut s = self.shared.lock();
+        if !s.settings.surface_cache || s.surface_cache.is_empty() {
+            // Off, the atlas goes back; it is made again when the cache next runs.
+            if !s.settings.surface_cache
+                && let Some(old) = s.surface_cache_gpu.take()
+            {
+                old.destroy(device);
+            }
+            return Ok(());
+        }
+        let lighting_err = |e: LightingError| RenderError::BadTexture(e.to_string());
+        // Planned from the frame's first main (or editor) view: run-time capture views build
+        // before it, and their positions are not where the player is.
+        if self.surface_cache_frame != Some(frame) && view.kind != ViewKind::Capture {
+            self.surface_cache_frame = Some(frame);
+            let settings = SurfaceCacheSettings::from_lighting(&s.settings);
+            s.surface_cache.set_settings(settings);
+            let stale = s
+                .surface_cache_gpu
+                .as_ref()
+                .is_some_and(|g| g.size() != s.surface_cache.atlas_size());
+            if stale && let Some(old) = s.surface_cache_gpu.take() {
+                old.destroy(device);
+            }
+            let plan = s.surface_cache.plan(view.position);
+            let lighting = CacheLighting {
+                sun: s.sun,
+                sky: s.ecs_sky.or(s.sky).unwrap_or_default(),
+                lights: self.surface_cache_lights.clone(),
+            };
+            let shared = &mut *s;
+            if shared.surface_cache_gpu.is_none() {
+                shared.surface_cache_gpu = Some(
+                    SurfaceCacheGpu::new(device, shaders, &shared.surface_cache)
+                        .map_err(lighting_err)?,
+                );
+            }
+            let gpu = shared.surface_cache_gpu.as_mut().expect("made above");
+            let dispatch = gpu
+                .prepare(device, &shared.surface_cache, &plan, &lighting)
+                .map_err(lighting_err)?;
+            if let Some(dispatch) = dispatch {
+                for (name, combine) in [
+                    (SURFACE_CACHE_LIGHT_PASS, false),
+                    (SURFACE_CACHE_COMBINE_PASS, true),
+                ] {
+                    let dispatch = dispatch.clone();
+                    let timer = self.timer.clone();
+                    graph.add_pass(
+                        name,
+                        InsertionPoint::PreDepth,
+                        PassKind::Compute { async_ok: false },
+                        move |pass| {
+                            pass.side_effect();
+                            Box::new(move |ctx| {
+                                let stamps = timer.pass(name);
+                                if combine {
+                                    dispatch.record_combine(ctx.encoder, stamps);
+                                } else {
+                                    dispatch.record_light(ctx.encoder, stamps);
+                                }
+                            })
+                        },
+                    );
+                }
+            }
+        }
+        if let Some(gpu) = &s.surface_cache_gpu {
+            graph.import_texture(
+                SURFACE_CACHE_RADIANCE,
+                gpu.radiance_texture(),
+                TextureState::Undefined,
+            );
+            if let (Some(scene), Some(sdf)) = (gpu.scene_buffer(), gpu.sdf_buffer()) {
+                graph.import_buffer(SURFACE_CACHE_SCENE, scene, AccessScope::SHADER_READ);
+                graph.import_buffer(SURFACE_CACHE_SDF, sdf, AccessScope::SHADER_READ);
+            }
+        }
+        Ok(())
+    }
+
     fn build_view(
         &mut self,
         view: &View,
@@ -3117,6 +3275,8 @@ impl LightingFeature {
             }
         }
         let model_names = self.models.1.clone();
+        // SDF GI's surface cache (LGT-09), once a frame, before any view's passes.
+        self.surface_cache_passes(device, ctx.shaders, graph, view, ctx.frame)?;
         let origin = ctx.scene.origin();
         let (w, h) = (view.width, view.height);
         let paged = self.paged;

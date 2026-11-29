@@ -1,0 +1,1189 @@
+//! The surface cache on the GPU (LGT-09): the atlas layers, the scene and field buffers, and
+//! the two compute passes that relight a plan's tiles. [`CpuSurfaceCache`] is the twin: the
+//! WGSL below does its arithmetic in the same order.
+//!
+//! [`CpuSurfaceCache`]: crate::surface_cache::CpuSurfaceCache
+
+use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::RenderError;
+use euc_rhi::{
+    f16_to_f32, f32_to_f16, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
+    BufferDesc, BufferUsage, CommandEncoder, ComputePassDesc, ComputePipelineDesc, Device, Format,
+    PassTimestamps, PipelineDesc, PipelineHandle, SampleKind, ShaderLibrary, ShaderStages,
+    StorageAccess, Texture, TextureDesc, TextureRegion, TextureUsage, ViewDimension,
+};
+
+use crate::gpu::layout;
+use crate::lights::GpuLight;
+use crate::mesh_sdf::{MESH_SDF_BRICK_SAMPLES, MESH_SDF_EMPTY};
+use crate::surface_cache::{
+    CacheLighting, FrameInputs, FramePlan, SurfaceCache, BOUNCE_DIRECTIONS, SURFACE_CACHE_TRACE_M,
+};
+use crate::timing::GpuTimer;
+use crate::LightingError;
+
+/// Direct and indirect irradiance per atlas texel, row-major.
+pub type Irradiance = (Vec<[f32; 4]>, Vec<[f32; 4]>);
+
+/// The pass that lights a plan's card texels: direct and indirect irradiance.
+pub const SURFACE_CACHE_LIGHT_PASS: &str = "lighting.surface_cache_light";
+/// The pass that writes their radiance.
+pub const SURFACE_CACHE_COMBINE_PASS: &str = "lighting.surface_cache_combine";
+/// The radiance atlas (`Rgba16Float`, rgb nits, a = 1 where a valid texel was lit), imported
+/// into every view's scope while the cache runs.
+pub const SURFACE_CACHE_RADIANCE: &str = "lighting.surface_cache.radiance";
+/// The instances and resident cards (`array<vec4<u32>>`, layout in
+/// [`SURFACE_CACHE_TRACE_WGSL`]).
+pub const SURFACE_CACHE_SCENE: &str = "lighting.surface_cache.scene";
+/// The mesh fields: records, brick indices and bricks (`array<u32>`).
+pub const SURFACE_CACHE_SDF: &str = "lighting.surface_cache.sdf";
+
+/// Words a field record takes in [`SURFACE_CACHE_SDF`].
+const FIELD_WORDS: usize = 16;
+/// `vec4<u32>`s an instance takes in [`SURFACE_CACHE_SCENE`].
+const INSTANCE_VEC4S: usize = 5;
+/// `vec4<u32>`s a card takes.
+const CARD_VEC4S: usize = 3;
+/// Bytes of the frame uniform: six `vec4`s and the directions.
+const FRAME_BYTES: u64 = 16 * (6 + BOUNCE_DIRECTIONS as u64);
+/// Workgroups along x before the dispatch wraps to y.
+const DISPATCH_X: u32 = 32_768;
+
+/// The trace and the card read, for any pass that binds the cache's `frame`, `scene`, `sdf`,
+/// `albedo_tex`, `normal_depth_tex` and `radiance_tex` (the radiance cache, LGT-39).
+///
+/// `scene`: instance `i` at `5 i`: three rotation columns with scale, inverse scale and voxel
+/// in `.w`, the camera-relative position, then `(field, first card, cards, 0)`; card `c` at
+/// `frame.counts.z + 3 c`: its box's min and max (mesh space), then `(x | y << 16, w | h << 16,
+/// axis | lit << 8, instance)`. `sdf`: field `f`'s 16 words at `16 f` (lattice min, voxel,
+/// lattice max, band in voxels, bricks, index offset, brick offset, two-sided), its brick index
+/// and its bricks (four snorm samples a word).
+pub const SURFACE_CACHE_TRACE_WGSL: &str = r#"
+const SC_PI: f32 = 3.14159265;
+const SC_NONE: u32 = 0xffffffffu;
+const SC_EMPTY: u32 = 0x80000000u;
+const SC_INSIDE: u32 = 0x40000000u;
+const SC_STEPS: u32 = 64u;
+
+struct ScFrame {
+    // Direction to the sun, w 1 when it shines.
+    to_sun: vec4<f32>,
+    // Colour times lux.
+    sun: vec4<f32>,
+    sky_up: vec4<f32>,
+    sky_down: vec4<f32>,
+    // Lights, instances, first card's vec4, bounce rays.
+    counts: vec4<u32>,
+    // Frame, atlas width, atlas height, tiles.
+    misc: vec4<u32>,
+    dirs: array<vec4<f32>, 64>,
+};
+
+struct ScInstance {
+    c0: vec3<f32>,
+    c1: vec3<f32>,
+    c2: vec3<f32>,
+    scale: f32,
+    inv_scale: f32,
+    voxel: f32,
+    pos: vec3<f32>,
+    field: u32,
+    card_first: u32,
+    card_count: u32,
+};
+
+struct ScCard {
+    lo: vec3<f32>,
+    hi: vec3<f32>,
+    at: vec2<u32>,
+    size: vec2<u32>,
+    axis: u32,
+    lit: bool,
+    instance: u32,
+};
+
+struct ScHit {
+    t: f32,
+    instance: u32,
+};
+
+fn sc_f(w: u32) -> f32 {
+    return bitcast<f32>(w);
+}
+
+fn sc_v3(v: vec4<u32>) -> vec3<f32> {
+    return vec3<f32>(bitcast<f32>(v.x), bitcast<f32>(v.y), bitcast<f32>(v.z));
+}
+
+fn sc_instance(i: u32) -> ScInstance {
+    let a = scene[i * 5u];
+    let b = scene[i * 5u + 1u];
+    let c = scene[i * 5u + 2u];
+    let d = scene[i * 5u + 3u];
+    let e = scene[i * 5u + 4u];
+    return ScInstance(sc_v3(a), sc_v3(b), sc_v3(c), sc_f(a.w), sc_f(b.w), sc_f(c.w), sc_v3(d),
+        e.x, e.y, e.z);
+}
+
+fn sc_card(c: u32) -> ScCard {
+    let base = frame.counts.z + c * 3u;
+    let a = scene[base];
+    let b = scene[base + 1u];
+    let m = scene[base + 2u];
+    return ScCard(sc_v3(a), sc_v3(b), vec2<u32>(m.x & 0xffffu, m.x >> 16u),
+        vec2<u32>(m.y & 0xffffu, m.y >> 16u), m.z & 0xffu, ((m.z >> 8u) & 1u) == 1u, m.w);
+}
+
+fn sc_dot(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+fn sc_normalize(a: vec3<f32>) -> vec3<f32> {
+    let l = sqrt(sc_dot(a, a));
+    if (l > 0.0) {
+        return a * (1.0 / l);
+    }
+    return vec3<f32>(0.0);
+}
+
+fn sc_to_world_dir(inst: ScInstance, v: vec3<f32>) -> vec3<f32> {
+    return inst.c0 * v.x + inst.c1 * v.y + inst.c2 * v.z;
+}
+
+fn sc_to_mesh_dir(inst: ScInstance, v: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(sc_dot(inst.c0, v), sc_dot(inst.c1, v), sc_dot(inst.c2, v));
+}
+
+fn sc_to_world(inst: ScInstance, p: vec3<f32>) -> vec3<f32> {
+    return sc_to_world_dir(inst, p * inst.scale) + inst.pos;
+}
+
+fn sc_to_mesh(inst: ScInstance, p: vec3<f32>) -> vec3<f32> {
+    return sc_to_mesh_dir(inst, p - inst.pos) * inst.inv_scale;
+}
+
+fn sc_field_lo(f: u32) -> vec3<f32> {
+    let b = f * 16u;
+    return vec3<f32>(sc_f(sdf[b]), sc_f(sdf[b + 1u]), sc_f(sdf[b + 2u]));
+}
+
+fn sc_field_hi(f: u32) -> vec3<f32> {
+    let b = f * 16u;
+    return vec3<f32>(sc_f(sdf[b + 4u]), sc_f(sdf[b + 5u]), sc_f(sdf[b + 6u]));
+}
+
+fn sc_field_voxel(f: u32) -> f32 {
+    return sc_f(sdf[f * 16u + 3u]);
+}
+
+// MeshSdf::sample, word for word.
+fn sc_field_sample(f: u32, p: vec3<f32>) -> f32 {
+    let base = f * 16u;
+    var lo = sc_field_lo(f);
+    var hi = sc_field_hi(f);
+    let voxel = sc_f(sdf[base + 3u]);
+    let band = sc_f(sdf[base + 7u]);
+    let bricks = vec3<u32>(sdf[base + 8u], sdf[base + 9u], sdf[base + 10u]);
+    let index_off = sdf[base + 11u];
+    let brick_off = sdf[base + 12u];
+    let n = bricks * 7u + vec3<u32>(1u);
+    var pp = p;
+    var outside = 0.0;
+    var u = vec3<f32>(0.0);
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        let c = clamp(pp[k], lo[k], hi[k]);
+        outside = outside + (pp[k] - c) * (pp[k] - c);
+        u[k] = clamp((c - lo[k]) / voxel, 0.0, f32(n[k] - 1u));
+    }
+    if (outside > 0.0) {
+        return sqrt(outside) + band * voxel;
+    }
+    let b = min(vec3<u32>(u / 7.0), bricks - vec3<u32>(1u));
+    let entry = sdf[index_off + b.x + bricks.x * (b.y + bricks.y * b.z)];
+    if ((entry & SC_EMPTY) != 0u) {
+        let d = f32(entry & 0xffffu) * voxel;
+        return select(d, -d, (entry & SC_INSIDE) != 0u);
+    }
+    let lp = u - vec3<f32>(b * 7u);
+    let i0 = min(vec3<u32>(lp), vec3<u32>(6u));
+    let fr = lp - vec3<f32>(i0);
+    let words = brick_off + entry * 128u;
+    var acc = 0.0;
+    for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+        let o = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, corner >> 2u);
+        var w = 1.0;
+        w = w * select(1.0 - fr.x, fr.x, o.x == 1u);
+        w = w * select(1.0 - fr.y, fr.y, o.y == 1u);
+        w = w * select(1.0 - fr.z, fr.z, o.z == 1u);
+        let q = i0 + o;
+        let s = q.x + 8u * (q.y + 8u * q.z);
+        let word = sdf[words + s / 4u];
+        let shift = 24u - 8u * (s % 4u);
+        let v = f32(bitcast<i32>(word << shift) >> 24u);
+        acc = acc + w * (v / 127.0 * band * voxel);
+    }
+    return acc;
+}
+
+fn sc_safe(v: f32) -> f32 {
+    if (abs(v) < 1e-8) {
+        return select(1e-8, -1e-8, v < 0.0);
+    }
+    return v;
+}
+
+// The nearest hit of o + t d for t in (0, tmax) through every instance's field.
+fn sdf_trace(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> ScHit {
+    var best = tmax;
+    var hit = ScHit(tmax, SC_NONE);
+    for (var i = 0u; i < frame.counts.y; i = i + 1u) {
+        let inst = sc_instance(i);
+        let f = inst.field;
+        let om = sc_to_mesh(inst, o);
+        let dm = sc_to_mesh_dir(inst, d);
+        var lo = sc_field_lo(f);
+        var hi = sc_field_hi(f);
+        var omv = om;
+        var dmv = dm;
+        var t0 = 0.0;
+        var t1 = best * inst.inv_scale;
+        for (var k = 0u; k < 3u; k = k + 1u) {
+            let inv = 1.0 / sc_safe(dmv[k]);
+            let a = (lo[k] - omv[k]) * inv;
+            let b = (hi[k] - omv[k]) * inv;
+            t0 = max(t0, min(a, b));
+            t1 = min(t1, max(a, b));
+        }
+        if (t0 > t1) {
+            continue;
+        }
+        let eps = 0.25 * sc_field_voxel(f);
+        var t = t0;
+        for (var s = 0u; s < SC_STEPS; s = s + 1u) {
+            let p = om + dm * t;
+            let dist = sc_field_sample(f, p);
+            if (dist < eps) {
+                best = t * inst.scale;
+                hit = ScHit(best, i);
+                break;
+            }
+            t = t + max(dist, eps);
+            if (t > t1) {
+                break;
+            }
+        }
+    }
+    return hit;
+}
+
+fn sc_field_normal(f: u32, p: vec3<f32>) -> vec3<f32> {
+    let e = 0.5 * sc_field_voxel(f);
+    var g = vec3<f32>(0.0);
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        var a = p;
+        var b = p;
+        a[k] = a[k] + e;
+        b[k] = b[k] - e;
+        g[k] = sc_field_sample(f, a) - sc_field_sample(f, b);
+    }
+    return sc_normalize(g);
+}
+
+fn sc_axis_dir(axis: u32) -> vec3<f32> {
+    var d = vec3<f32>(0.0);
+    d[axis / 2u] = select(-1.0, 1.0, axis % 2u == 0u);
+    return d;
+}
+
+// The atlas texel of `card` that sees mesh-space `pm`, if its capture there is valid and within
+// two voxels of it along the card's axis; SC_NONE otherwise. Texels as x + y * width.
+fn sc_card_texel(card: ScCard, pm: vec3<f32>, voxel: f32) -> u32 {
+    let k = card.axis / 2u;
+    let ua = (k + 1u) % 3u;
+    let va = (k + 2u) % 3u;
+    var lo = card.lo;
+    var hi = card.hi;
+    var p = pm;
+    let fu = (p[ua] - lo[ua]) / max(hi[ua] - lo[ua], 1e-6);
+    let fv = (p[va] - lo[va]) / max(hi[va] - lo[va], 1e-6);
+    let i = min(u32(max(floor(fu * f32(card.size.x)), 0.0)), card.size.x - 1u);
+    let j = min(u32(max(floor(fv * f32(card.size.y)), 0.0)), card.size.y - 1u);
+    let at = card.at + vec2<u32>(i, j);
+    let a = textureLoad(albedo_tex, vec2<i32>(at), 0);
+    if (a.a < 0.5) {
+        return SC_NONE;
+    }
+    let depth = textureLoad(normal_depth_tex, vec2<i32>(at), 0).w;
+    let extent = hi[k] - lo[k];
+    var hit_depth = p[k] - lo[k];
+    if (card.axis % 2u == 0u) {
+        hit_depth = hi[k] - p[k];
+    }
+    if (abs(depth * extent - hit_depth) <= 2.0 * voxel) {
+        return at.x + at.y * frame.misc.y;
+    }
+    return SC_NONE;
+}
+
+// The radiance at a hit: its instance's lit card facing the field's normal best that sees it.
+fn card_radiance(o: vec3<f32>, d: vec3<f32>, hit: ScHit) -> vec3<f32> {
+    let inst = sc_instance(hit.instance);
+    let pm = sc_to_mesh(inst, o + d * hit.t);
+    let nm = sc_field_normal(inst.field, pm);
+    let voxel = sc_field_voxel(inst.field);
+    var best = -1.0;
+    var best_at = SC_NONE;
+    for (var c = inst.card_first; c < inst.card_first + inst.card_count; c = c + 1u) {
+        let card = sc_card(c);
+        if (!card.lit) {
+            continue;
+        }
+        let facing = sc_dot(nm, sc_axis_dir(card.axis));
+        if (facing <= 0.1 || (best_at != SC_NONE && facing <= best)) {
+            continue;
+        }
+        let at = sc_card_texel(card, pm, voxel);
+        if (at == SC_NONE) {
+            continue;
+        }
+        best = facing;
+        best_at = at;
+    }
+    if (best_at == SC_NONE) {
+        return vec3<f32>(0.0);
+    }
+    let w = frame.misc.y;
+    return textureLoad(radiance_tex, vec2<i32>(i32(best_at % w), i32(best_at / w)), 0).rgb;
+}
+"#;
+
+/// The light pass's bindings and entry.
+const LIGHT_WGSL: &str = r#"
+struct ScLight {
+    pos_range: vec4<f32>,
+    color: vec4<f32>,
+    dir_kind: vec4<f32>,
+    cone: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: ScFrame;
+@group(0) @binding(1) var<storage, read> lights: array<ScLight>;
+@group(0) @binding(2) var<storage, read> scene: array<vec4<u32>>;
+@group(0) @binding(3) var<storage, read> sdf: array<u32>;
+@group(0) @binding(4) var<storage, read> tiles: array<vec4<u32>>;
+@group(0) @binding(5) var albedo_tex: texture_2d<f32>;
+@group(0) @binding(6) var normal_depth_tex: texture_2d<f32>;
+@group(0) @binding(7) var radiance_tex: texture_2d<f32>;
+@group(0) @binding(8) var<storage, read_write> lighting: array<vec4<f32>>;
+
+fn sc_card_point(card: ScCard, i: u32, j: u32, depth: f32) -> vec3<f32> {
+    let k = card.axis / 2u;
+    let ua = (k + 1u) % 3u;
+    let va = (k + 2u) % 3u;
+    var lo = card.lo;
+    var hi = card.hi;
+    var p = vec3<f32>(0.0);
+    p[ua] = lo[ua] + (f32(i) + 0.5) / f32(card.size.x) * (hi[ua] - lo[ua]);
+    p[va] = lo[va] + (f32(j) + 0.5) / f32(card.size.y) * (hi[va] - lo[va]);
+    let extent = hi[k] - lo[k];
+    if (card.axis % 2u == 0u) {
+        p[k] = hi[k] - depth * extent;
+    } else {
+        p[k] = lo[k] + depth * extent;
+    }
+    return p;
+}
+
+fn sc_bounce_rotation(x: u32, y: u32) -> vec2<f32> {
+    let k = (x * 37u + y * 101u + frame.misc.x * 29u) % 64u;
+    let e = frame.dirs[16u + k / 2u];
+    return select(e.xy, e.zw, (k % 2u) == 1u);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn surface_cache_light(@builtin(workgroup_id) wg: vec3<u32>,
+                       @builtin(local_invocation_id) lid: vec3<u32>) {
+    let index = wg.x + wg.y * 32768u;
+    if (index >= frame.misc.w) {
+        return;
+    }
+    let tile = tiles[index];
+    let card = sc_card(tile.z);
+    let x = tile.x + lid.x;
+    let y = tile.y + lid.y;
+    if (x >= card.at.x + card.size.x || y >= card.at.y + card.size.y) {
+        return;
+    }
+    let at = x + y * frame.misc.y;
+    let albedo = textureLoad(albedo_tex, vec2<i32>(i32(x), i32(y)), 0);
+    if (albedo.a < 0.5) {
+        lighting[at * 2u] = vec4<f32>(0.0);
+        lighting[at * 2u + 1u] = vec4<f32>(0.0);
+        return;
+    }
+    let inst = sc_instance(card.instance);
+    let nd = textureLoad(normal_depth_tex, vec2<i32>(i32(x), i32(y)), 0);
+    let pm = sc_card_point(card, x - card.at.x, y - card.at.y, nd.w);
+    let p = sc_to_world(inst, pm);
+    let n = sc_normalize(sc_to_world_dir(inst, nd.xyz));
+    let bias = 2.0 * inst.voxel;
+    let o = p + n * bias;
+    var direct = vec3<f32>(0.0);
+    if (frame.to_sun.w > 0.5) {
+        let ndl = sc_dot(n, frame.to_sun.xyz);
+        if (ndl > 0.0 && sdf_trace(o, frame.to_sun.xyz, TRACE_M).instance == SC_NONE) {
+            direct = direct + frame.sun.xyz * ndl;
+        }
+    }
+    for (var li = 0u; li < frame.counts.x; li = li + 1u) {
+        let light = lights[li];
+        let to_light = light.pos_range.xyz - p;
+        let dist2 = sc_dot(to_light, to_light);
+        let range = light.pos_range.w;
+        if (dist2 >= range * range) {
+            continue;
+        }
+        let dist = sqrt(dist2);
+        let l = to_light * (1.0 / max(dist, 1e-5));
+        let ndl = sc_dot(n, l);
+        if (ndl <= 0.0) {
+            continue;
+        }
+        let ratio = dist2 / (range * range);
+        let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+        var attenuation = window * window / max(dist2, 1e-4);
+        if (u32(light.dir_kind.w) == 1u) {
+            let a = clamp(sc_dot(-l, light.dir_kind.xyz) * light.cone.y + light.cone.z, 0.0, 1.0);
+            attenuation = attenuation * (a * a);
+        }
+        if (attenuation <= 0.0) {
+            continue;
+        }
+        if (sdf_trace(o, l, max(dist - bias, 0.0)).instance != SC_NONE) {
+            continue;
+        }
+        direct = direct + light.color.xyz * (attenuation * ndl);
+    }
+    // One bounce.
+    let sgn = select(-1.0, 1.0, n.z >= 0.0);
+    let fa = -1.0 / (sgn + n.z);
+    let fb = n.x * n.y * fa;
+    let t0 = vec3<f32>(1.0 + sgn * n.x * n.x * fa, sgn * fb, -sgn * n.x);
+    let b0 = vec3<f32>(fb, sgn + n.y * n.y * fa, -n.y);
+    let cs = sc_bounce_rotation(x, y);
+    let t = t0 * cs.x + b0 * cs.y;
+    let b = b0 * cs.x - t0 * cs.y;
+    let rays = max(frame.counts.w, 1u);
+    var sum = vec3<f32>(0.0);
+    for (var r = 0u; r < rays; r = r + 1u) {
+        let s = frame.dirs[r];
+        let d = sc_normalize(t * s.x + b * s.y + n * s.z);
+        let hit = sdf_trace(o, d, TRACE_M);
+        var radiance = frame.sky_down.xyz;
+        if (d.y >= 0.0) {
+            radiance = frame.sky_up.xyz;
+        }
+        if (hit.instance != SC_NONE) {
+            radiance = card_radiance(o, d, hit);
+        }
+        sum = sum + radiance;
+    }
+    let estimate = sum * (SC_PI / f32(rays));
+    var indirect = estimate;
+    if (tile.w == 0u) {
+        let old = lighting[at * 2u + 1u].xyz;
+        indirect = old + (estimate - old) * BOUNCE_BLEND;
+    }
+    lighting[at * 2u] = vec4<f32>(direct, 0.0);
+    lighting[at * 2u + 1u] = vec4<f32>(indirect, 0.0);
+}
+"#;
+
+/// The combine pass.
+const COMBINE_WGSL: &str = r#"
+@group(0) @binding(0) var<uniform> frame: ScFrame;
+@group(0) @binding(1) var<storage, read> scene: array<vec4<u32>>;
+@group(0) @binding(2) var<storage, read> tiles: array<vec4<u32>>;
+@group(0) @binding(3) var albedo_tex: texture_2d<f32>;
+@group(0) @binding(4) var emissive_tex: texture_2d<f32>;
+@group(0) @binding(5) var<storage, read> lighting: array<vec4<f32>>;
+@group(0) @binding(6) var radiance_out: texture_storage_2d<rgba16float, write>;
+
+fn sc_card(c: u32) -> ScCard {
+    let base = frame.counts.z + c * 3u;
+    let m = scene[base + 2u];
+    return ScCard(vec3<f32>(0.0), vec3<f32>(0.0), vec2<u32>(m.x & 0xffffu, m.x >> 16u),
+        vec2<u32>(m.y & 0xffffu, m.y >> 16u), m.z & 0xffu, ((m.z >> 8u) & 1u) == 1u, m.w);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn surface_cache_combine(@builtin(workgroup_id) wg: vec3<u32>,
+                         @builtin(local_invocation_id) lid: vec3<u32>) {
+    let index = wg.x + wg.y * 32768u;
+    if (index >= frame.misc.w) {
+        return;
+    }
+    let tile = tiles[index];
+    let card = sc_card(tile.z);
+    let x = tile.x + lid.x;
+    let y = tile.y + lid.y;
+    if (x >= card.at.x + card.size.x || y >= card.at.y + card.size.y) {
+        return;
+    }
+    let at = x + y * frame.misc.y;
+    let a = textureLoad(albedo_tex, vec2<i32>(i32(x), i32(y)), 0);
+    var result = vec4<f32>(0.0);
+    if (a.a >= 0.5) {
+        let e = lighting[at * 2u].xyz + lighting[at * 2u + 1u].xyz;
+        let emissive = textureLoad(emissive_tex, vec2<i32>(i32(x), i32(y)), 0).xyz;
+        result = vec4<f32>(a.xyz * e * (1.0 / SC_PI) + emissive, 1.0);
+    }
+    textureStore(radiance_out, vec2<i32>(i32(x), i32(y)), result);
+}
+"#;
+
+/// The struct and constants the combine pass shares with the trace (it binds no `sdf`).
+const COMBINE_PRELUDE: &str = r#"
+const SC_PI: f32 = 3.14159265;
+struct ScFrame {
+    to_sun: vec4<f32>,
+    sun: vec4<f32>,
+    sky_up: vec4<f32>,
+    sky_down: vec4<f32>,
+    counts: vec4<u32>,
+    misc: vec4<u32>,
+    dirs: array<vec4<f32>, 64>,
+};
+struct ScCard {
+    lo: vec3<f32>,
+    hi: vec3<f32>,
+    at: vec2<u32>,
+    size: vec2<u32>,
+    axis: u32,
+    lit: bool,
+    instance: u32,
+};
+"#;
+
+/// A compute pipeline and its one group's layout.
+type Pipeline = (PipelineHandle, BindGroupLayout);
+
+/// A growable GPU buffer.
+#[derive(Default)]
+struct Grown {
+    buffer: Option<(Buffer, u64)>,
+}
+
+impl Grown {
+    fn ensure(
+        &mut self,
+        device: &Device,
+        label: &str,
+        bytes: u64,
+        usage: BufferUsage,
+    ) -> Result<Buffer, LightingError> {
+        let bytes = bytes.max(16);
+        if let Some((b, size)) = self.buffer {
+            if size >= bytes {
+                return Ok(b);
+            }
+            device.destroy_buffer(b);
+        }
+        let size = bytes.next_power_of_two();
+        let b = device.create_buffer(&BufferDesc::new(label, size, usage))?;
+        self.buffer = Some((b, size));
+        Ok(b)
+    }
+
+    fn get(&self) -> Option<Buffer> {
+        self.buffer.map(|(b, _)| b)
+    }
+
+    fn destroy(&mut self, device: &Device) {
+        if let Some((b, _)) = self.buffer.take() {
+            device.destroy_buffer(b);
+        }
+    }
+}
+
+/// What one frame's two dispatches bind, copyable into a graph pass.
+#[derive(Clone)]
+pub(crate) struct SurfaceCacheDispatch {
+    light: (PipelineHandle, BindGroupLayout),
+    combine: (PipelineHandle, BindGroupLayout),
+    light_bindings: Vec<BindingResource>,
+    combine_bindings: Vec<BindingResource>,
+    groups: [u32; 2],
+}
+
+impl SurfaceCacheDispatch {
+    pub(crate) fn record_light(
+        &self,
+        encoder: &mut CommandEncoder,
+        stamps: Option<PassTimestamps>,
+    ) {
+        Self::record(
+            encoder,
+            SURFACE_CACHE_LIGHT_PASS,
+            self.light,
+            &self.light_bindings,
+            self.groups,
+            stamps,
+        );
+    }
+
+    pub(crate) fn record_combine(
+        &self,
+        encoder: &mut CommandEncoder,
+        stamps: Option<PassTimestamps>,
+    ) {
+        Self::record(
+            encoder,
+            SURFACE_CACHE_COMBINE_PASS,
+            self.combine,
+            &self.combine_bindings,
+            self.groups,
+            stamps,
+        );
+    }
+
+    fn record(
+        encoder: &mut CommandEncoder,
+        label: &str,
+        (pipeline, group): (PipelineHandle, BindGroupLayout),
+        bindings: &[BindingResource],
+        groups: [u32; 2],
+        timestamps: Option<PassTimestamps>,
+    ) {
+        encoder.begin_compute_pass(&ComputePassDesc {
+            label: label.to_string(),
+            timestamps,
+        });
+        encoder.set_pipeline(pipeline);
+        encoder.bind_transient(
+            0,
+            &BindGroupDesc::sequential(label, group, bindings.to_vec()),
+        );
+        encoder.dispatch(groups[0], groups[1], 1);
+        encoder.end_compute_pass();
+    }
+}
+
+/// The surface cache's GPU resources: the atlas layers, the buffers and the two pipelines.
+pub struct SurfaceCacheGpu {
+    size: [u32; 2],
+    albedo: Texture,
+    normal_depth: Texture,
+    emissive: Texture,
+    radiance: Texture,
+    lighting: Buffer,
+    frame: Buffer,
+    lights: Grown,
+    scene: Grown,
+    sdf: Grown,
+    tiles: Grown,
+    /// The cache's mesh generation the field buffer holds.
+    sdf_generation: Option<u64>,
+    light: (PipelineHandle, BindGroupLayout),
+    combine: (PipelineHandle, BindGroupLayout),
+}
+
+impl SurfaceCacheGpu {
+    /// The atlas and pipelines for `cache`'s atlas size.
+    pub fn new(
+        device: &Device,
+        shaders: &ShaderLibrary,
+        cache: &SurfaceCache,
+    ) -> Result<Self, LightingError> {
+        let size = cache.atlas_size();
+        let texture = |label: &str, format: Format, usage: TextureUsage| {
+            device.create_texture(&TextureDesc::d2(label, size[0], size[1], format, usage))
+        };
+        let sampled = TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC;
+        let albedo = texture("lighting.surface_cache.albedo", Format::Rgba8Unorm, sampled)?;
+        let normal_depth = texture(
+            "lighting.surface_cache.normal_depth",
+            Format::Rgba16Float,
+            sampled,
+        )?;
+        let emissive = texture(
+            "lighting.surface_cache.emissive",
+            Format::Rgba16Float,
+            sampled,
+        )?;
+        let radiance = texture(
+            SURFACE_CACHE_RADIANCE,
+            Format::Rgba16Float,
+            sampled | TextureUsage::STORAGE,
+        )?;
+        let lighting = device.create_buffer(&BufferDesc::new(
+            "lighting.surface_cache.lighting",
+            u64::from(size[0]) * u64::from(size[1]) * 32,
+            BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+        ))?;
+        let frame = device.create_buffer(&BufferDesc::new(
+            "lighting.surface_cache.frame",
+            FRAME_BYTES,
+            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+        ))?;
+        let (light, combine) = pipelines(device, shaders)?;
+        Ok(Self {
+            size,
+            albedo,
+            normal_depth,
+            emissive,
+            radiance,
+            lighting,
+            frame,
+            lights: Grown::default(),
+            scene: Grown::default(),
+            sdf: Grown::default(),
+            tiles: Grown::default(),
+            sdf_generation: None,
+            light,
+            combine,
+        })
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    /// The radiance atlas ([`SURFACE_CACHE_RADIANCE`]).
+    pub fn radiance_texture(&self) -> Texture {
+        self.radiance
+    }
+
+    /// The scene buffer ([`SURFACE_CACHE_SCENE`]), once a frame was prepared.
+    pub fn scene_buffer(&self) -> Option<Buffer> {
+        self.scene.get()
+    }
+
+    /// The field buffer ([`SURFACE_CACHE_SDF`]), once a frame was prepared.
+    pub fn sdf_buffer(&self) -> Option<Buffer> {
+        self.sdf.get()
+    }
+
+    /// Uploads the plan's new cards and the frame's scene; the dispatches to record, or `None`
+    /// when the plan relights nothing.
+    pub(crate) fn prepare(
+        &mut self,
+        device: &Device,
+        cache: &SurfaceCache,
+        plan: &FramePlan,
+        lighting: &CacheLighting,
+    ) -> Result<Option<SurfaceCacheDispatch>, LightingError> {
+        if cache.atlas_size() != self.size {
+            return Err(LightingError::BadMeshCards(format!(
+                "an atlas of {:?} for a cache of {:?}",
+                self.size,
+                cache.atlas_size()
+            )));
+        }
+        // Card attributes.
+        for &i in &plan.uploads {
+            let card = cache.cards()[i];
+            let capture = cache.card_attributes(i);
+            let region = TextureRegion {
+                origin: [card.at[0], card.at[1], 0],
+                extent: [card.size[0], card.size[1], 1],
+                ..TextureRegion::full(card.size[0], card.size[1])
+            };
+            let mut albedo = Vec::with_capacity(capture.texels.len() * 4);
+            let mut normal_depth = Vec::with_capacity(capture.texels.len() * 8);
+            let mut emissive = Vec::with_capacity(capture.texels.len() * 8);
+            let unorm = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let half = |v: f32| f32_to_f16(v).to_le_bytes();
+            for t in &capture.texels {
+                if t.valid {
+                    albedo.extend([
+                        unorm(t.albedo[0]),
+                        unorm(t.albedo[1]),
+                        unorm(t.albedo[2]),
+                        255,
+                    ]);
+                } else {
+                    albedo.extend([0u8; 4]);
+                }
+                for v in [t.normal[0], t.normal[1], t.normal[2], t.depth] {
+                    normal_depth.extend(half(v));
+                }
+                for v in [t.emissive[0], t.emissive[1], t.emissive[2], 0.0] {
+                    emissive.extend(half(v));
+                }
+            }
+            device.write_texture(self.albedo, &region, &albedo, None)?;
+            device.write_texture(self.normal_depth, &region, &normal_depth, None)?;
+            device.write_texture(self.emissive, &region, &emissive, None)?;
+        }
+        if plan.tiles.is_empty() {
+            return Ok(None);
+        }
+        // Fields, when the set of meshes changed.
+        if self.sdf_generation != Some(cache.mesh_generation()) {
+            let words = pack_fields(cache);
+            let sdf = self.sdf.ensure(
+                device,
+                SURFACE_CACHE_SDF,
+                words.len() as u64 * 4,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            )?;
+            device.write_buffer(sdf, 0, &u32_bytes(&words))?;
+            self.sdf_generation = Some(cache.mesh_generation());
+        }
+        // The scene.
+        let packed = cache.pack(plan.origin);
+        let mut scene: Vec<[u32; 4]> = Vec::with_capacity(
+            packed.instances.len() * INSTANCE_VEC4S + cache.cards().len() * CARD_VEC4S,
+        );
+        let mut instance_index = std::collections::BTreeMap::new();
+        for (i, inst) in packed.instances.iter().enumerate() {
+            instance_index.insert(inst.key, i as u32);
+            let c = inst.columns;
+            let f = f32::to_bits;
+            scene.push([f(c[0][0]), f(c[0][1]), f(c[0][2]), f(inst.scale)]);
+            scene.push([f(c[1][0]), f(c[1][1]), f(c[1][2]), f(inst.inv_scale)]);
+            scene.push([f(c[2][0]), f(c[2][1]), f(c[2][2]), f(inst.voxel)]);
+            scene.push([
+                f(inst.position[0]),
+                f(inst.position[1]),
+                f(inst.position[2]),
+                0,
+            ]);
+            scene.push([inst.field, inst.card_first, inst.card_count, 0]);
+        }
+        let cards_at = scene.len() as u32;
+        for card in cache.cards() {
+            let inst = &packed.instances[instance_index[&card.instance] as usize];
+            let mesh_card = cache
+                .field_cards(&packed, inst.field)
+                .card(card.axis)
+                .copied()
+                .expect("a resident card is one of its mesh's");
+            let f = f32::to_bits;
+            let (lo, hi) = (mesh_card.obb_min, mesh_card.obb_max);
+            scene.push([f(lo[0]), f(lo[1]), f(lo[2]), 0]);
+            scene.push([f(hi[0]), f(hi[1]), f(hi[2]), 0]);
+            scene.push([
+                card.at[0] | card.at[1] << 16,
+                card.size[0] | card.size[1] << 16,
+                card.axis.index() as u32 | u32::from(card.lit) << 8,
+                instance_index[&card.instance],
+            ]);
+        }
+        let scene_buffer = self.scene.ensure(
+            device,
+            SURFACE_CACHE_SCENE,
+            scene.len() as u64 * 16,
+            BufferUsage::STORAGE | BufferUsage::COPY_DST,
+        )?;
+        device.write_buffer(scene_buffer, 0, &u32_bytes(scene.as_flattened()))?;
+        // The frame.
+        let inputs = FrameInputs::new(plan, lighting, cache.settings().bounce_rays);
+        let mut lights: Vec<GpuLight> = inputs.lights.clone();
+        let light_count = lights.len() as u32;
+        if lights.is_empty() {
+            lights.push(GpuLight::EMPTY);
+        }
+        let light_bytes: Vec<u8> = lights
+            .iter()
+            .flat_map(|l| [l.pos_range, l.color, l.dir_kind, l.cone])
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let lights_buffer = self.lights.ensure(
+            device,
+            "lighting.surface_cache.lights",
+            light_bytes.len() as u64,
+            BufferUsage::STORAGE | BufferUsage::COPY_DST,
+        )?;
+        device.write_buffer(lights_buffer, 0, &light_bytes)?;
+        let tiles = plan.tiles.len() as u32;
+        let tile_buffer = self.tiles.ensure(
+            device,
+            "lighting.surface_cache.tiles",
+            u64::from(tiles) * 16,
+            BufferUsage::STORAGE | BufferUsage::COPY_DST,
+        )?;
+        device.write_buffer(tile_buffer, 0, &u32_bytes(plan.tiles.as_flattened()))?;
+        let mut record: Vec<u8> = Vec::with_capacity(FRAME_BYTES as usize);
+        let v4 = |out: &mut Vec<u8>, v: [f32; 3], w: f32| {
+            for x in [v[0], v[1], v[2], w] {
+                out.extend(x.to_le_bytes());
+            }
+        };
+        v4(
+            &mut record,
+            inputs.to_sun,
+            if inputs.sun_on { 1.0 } else { 0.0 },
+        );
+        v4(&mut record, inputs.sun, 0.0);
+        v4(&mut record, inputs.sky_up, 0.0);
+        v4(&mut record, inputs.sky_down, 0.0);
+        for v in [
+            light_count,
+            packed.instances.len() as u32,
+            cards_at,
+            inputs.rays,
+        ] {
+            record.extend(v.to_le_bytes());
+        }
+        for v in [plan.frame as u32, self.size[0], self.size[1], tiles] {
+            record.extend(v.to_le_bytes());
+        }
+        for d in &inputs.dirs {
+            for x in d {
+                record.extend(x.to_le_bytes());
+            }
+        }
+        device.write_buffer(self.frame, 0, &record)?;
+        let sdf = self.sdf.get().expect("written above");
+        let groups = [tiles.min(DISPATCH_X), tiles.div_ceil(DISPATCH_X)];
+        Ok(Some(SurfaceCacheDispatch {
+            light: self.light,
+            combine: self.combine,
+            light_bindings: vec![
+                BindingResource::buffer(self.frame),
+                BindingResource::buffer(lights_buffer),
+                BindingResource::buffer(scene_buffer),
+                BindingResource::buffer(sdf),
+                BindingResource::buffer(tile_buffer),
+                BindingResource::Texture(self.albedo),
+                BindingResource::Texture(self.normal_depth),
+                BindingResource::Texture(self.radiance),
+                BindingResource::buffer(self.lighting),
+            ],
+            combine_bindings: vec![
+                BindingResource::buffer(self.frame),
+                BindingResource::buffer(scene_buffer),
+                BindingResource::buffer(tile_buffer),
+                BindingResource::Texture(self.albedo),
+                BindingResource::Texture(self.emissive),
+                BindingResource::buffer(self.lighting),
+                BindingResource::Texture(self.radiance),
+            ],
+            groups,
+        }))
+    }
+
+    /// Prepares and runs a frame's update on its own submission (tests and tools; the feature
+    /// adds the same dispatches to its graph).
+    pub fn update(
+        &mut self,
+        device: &Device,
+        cache: &SurfaceCache,
+        plan: &FramePlan,
+        lighting: &CacheLighting,
+    ) -> Result<(), LightingError> {
+        self.update_timed(device, cache, plan, lighting, None)
+    }
+
+    /// [`Self::update`], with each pass timed by `timer` when given (read it with
+    /// [`GpuTimer::read`] after).
+    pub fn update_timed(
+        &mut self,
+        device: &Device,
+        cache: &SurfaceCache,
+        plan: &FramePlan,
+        lighting: &CacheLighting,
+        timer: Option<&GpuTimer>,
+    ) -> Result<(), LightingError> {
+        if let Some(dispatch) = self.prepare(device, cache, plan, lighting)? {
+            if let Some(t) = timer {
+                t.begin_frame();
+            }
+            device.submit_with("lighting.surface_cache", |encoder| {
+                dispatch.record_light(
+                    encoder,
+                    timer.and_then(|t| t.pass(SURFACE_CACHE_LIGHT_PASS)),
+                );
+                dispatch.record_combine(
+                    encoder,
+                    timer.and_then(|t| t.pass(SURFACE_CACHE_COMBINE_PASS)),
+                );
+                if let Some(t) = timer {
+                    t.resolve(encoder);
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// The radiance atlas, row-major.
+    pub fn read_radiance(&self, device: &Device) -> Result<Vec<[f32; 4]>, LightingError> {
+        let data = device.read_texture(self.radiance, 0, 0)?;
+        Ok(data
+            .bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| {
+                let h = |i: usize| f16_to_f32(u16::from_le_bytes([c[i], c[i + 1]]));
+                [h(0), h(2), h(4), h(6)]
+            })
+            .collect())
+    }
+
+    /// Direct and indirect irradiance per texel, row-major.
+    pub fn read_irradiance(&self, device: &Device) -> Result<Irradiance, LightingError> {
+        let n = u64::from(self.size[0]) * u64::from(self.size[1]);
+        let bytes = device.read_buffer(self.lighting, 0, n * 32)?;
+        let mut direct = Vec::with_capacity(n as usize);
+        let mut indirect = Vec::with_capacity(n as usize);
+        for (i, c) in bytes.as_chunks::<16>().0.iter().enumerate() {
+            let v =
+                [0, 1, 2, 3].map(|k| f32::from_le_bytes(c[k * 4..k * 4 + 4].try_into().unwrap()));
+            if i % 2 == 0 {
+                direct.push(v);
+            } else {
+                indirect.push(v);
+            }
+        }
+        Ok((direct, indirect))
+    }
+
+    pub fn destroy(mut self, device: &Device) {
+        for t in [self.albedo, self.normal_depth, self.emissive, self.radiance] {
+            device.destroy_texture(t);
+        }
+        device.destroy_buffer(self.lighting);
+        device.destroy_buffer(self.frame);
+        for g in [
+            &mut self.lights,
+            &mut self.scene,
+            &mut self.sdf,
+            &mut self.tiles,
+        ] {
+            g.destroy(device);
+        }
+    }
+}
+
+fn u32_bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+/// Every field as one word array: 16-word records in field order, then each field's index
+/// (stored brick numbers unchanged: its records say where its bricks start), then its bricks.
+fn pack_fields(cache: &SurfaceCache) -> Vec<u32> {
+    let fields = cache.fields_in_order();
+    let mut records = Vec::with_capacity(fields.len() * FIELD_WORDS);
+    let mut tail: Vec<u32> = Vec::new();
+    let base = (fields.len() * FIELD_WORDS) as u32;
+    for f in &fields {
+        let index_off = base + tail.len() as u32;
+        tail.extend(&f.index);
+        let brick_off = base + tail.len() as u32;
+        for brick in f.data.as_chunks::<MESH_SDF_BRICK_SAMPLES>().0 {
+            for w in brick.as_chunks::<4>().0 {
+                tail.push(u32::from_le_bytes([
+                    w[0] as u8, w[1] as u8, w[2] as u8, w[3] as u8,
+                ]));
+            }
+        }
+        let hi = f.lattice_max();
+        let b = f32::to_bits;
+        records.extend([
+            b(f.lattice_min[0]),
+            b(f.lattice_min[1]),
+            b(f.lattice_min[2]),
+            b(f.voxel),
+            b(hi[0]),
+            b(hi[1]),
+            b(hi[2]),
+            b(f.band_voxels),
+            f.bricks[0],
+            f.bricks[1],
+            f.bricks[2],
+            index_off,
+            brick_off,
+            u32::from(f.two_sided),
+            0,
+            0,
+        ]);
+    }
+    debug_assert!(fields.iter().all(|f| {
+        f.index.iter().all(|e| {
+            e & MESH_SDF_EMPTY != 0 || (*e as usize) < f.data.len() / MESH_SDF_BRICK_SAMPLES
+        })
+    }));
+    records.extend(tail);
+    records
+}
+
+fn pipelines(
+    device: &Device,
+    shaders: &ShaderLibrary,
+) -> Result<(Pipeline, Pipeline), RenderError> {
+    let c = ShaderStages::COMPUTE;
+    let texture = BindingType::SampledTexture {
+        sample: SampleKind::Float { filterable: false },
+        dimension: ViewDimension::D2,
+        multisampled: false,
+    };
+    let light_layout = layout(
+        device,
+        SURFACE_CACHE_LIGHT_PASS,
+        &[
+            (c, BindingType::UniformBuffer),
+            (c, BindingType::STORAGE_READ),
+            (c, BindingType::STORAGE_READ),
+            (c, BindingType::STORAGE_READ),
+            (c, BindingType::STORAGE_READ),
+            (c, texture),
+            (c, texture),
+            (c, texture),
+            (c, BindingType::STORAGE_RW),
+        ],
+    )?;
+    // Module-scope declarations are order-free in WGSL: the trace reads the light pass's
+    // bindings.
+    let light_source = format!(
+        "const TRACE_M: f32 = {SURFACE_CACHE_TRACE_M:?};\nconst BOUNCE_BLEND: f32 = {:?};\n{LIGHT_WGSL}{SURFACE_CACHE_TRACE_WGSL}",
+        crate::surface_cache::BOUNCE_BLEND,
+    );
+    let light = ready_pipeline(
+        device,
+        shaders,
+        PipelineDesc::Compute(ComputePipelineDesc {
+            label: SURFACE_CACHE_LIGHT_PASS.into(),
+            shader: shaders.stage(&light_source, "surface_cache_light"),
+            layouts: vec![light_layout],
+            push_constant_bytes: 0,
+        }),
+    )?;
+    let combine_layout = layout(
+        device,
+        SURFACE_CACHE_COMBINE_PASS,
+        &[
+            (c, BindingType::UniformBuffer),
+            (c, BindingType::STORAGE_READ),
+            (c, BindingType::STORAGE_READ),
+            (c, texture),
+            (c, texture),
+            (c, BindingType::STORAGE_READ),
+            (
+                c,
+                BindingType::StorageTexture {
+                    format: Format::Rgba16Float,
+                    access: StorageAccess::WriteOnly,
+                    dimension: ViewDimension::D2,
+                },
+            ),
+        ],
+    )?;
+    let combine = ready_pipeline(
+        device,
+        shaders,
+        PipelineDesc::Compute(ComputePipelineDesc {
+            label: SURFACE_CACHE_COMBINE_PASS.into(),
+            shader: shaders.stage(
+                &format!("{COMBINE_PRELUDE}{COMBINE_WGSL}"),
+                "surface_cache_combine",
+            ),
+            layouts: vec![combine_layout],
+            push_constant_bytes: 0,
+        }),
+    )?;
+    Ok(((light, light_layout), (combine, combine_layout)))
+}

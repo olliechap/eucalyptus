@@ -47,6 +47,11 @@ pub const PROBE_PAGE_SEAMS: &str = "r.gi.probe_page_seams";
 pub const STREAM_KEY_READS: &str = "r.gi.stream_key_reads";
 pub const CAPTURE_STREAM_READS: &str = "r.gi.capture_stream_reads";
 pub const CAPTURE_STREAM_HYSTERESIS: &str = "r.gi.capture_stream_hysteresis_m";
+pub const SURFACE_CACHE_BUDGET: &str = "r.gi.surface_cache_budget";
+pub const SURFACE_CACHE_UPDATE_TEXELS: &str = "r.gi.surface_cache_update_texels";
+pub const SURFACE_CACHE_LOD_BIAS: &str = "r.gi.surface_cache_lod_bias";
+pub const SURFACE_CACHE_BOUNCE_RAYS: &str = "r.gi.surface_cache_bounce_rays";
+pub const SURFACE_CACHE_LOD_DISTANCE: &str = "r.gi.surface_cache_lod_distance_m";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -94,6 +99,11 @@ pub const KEYS: &[&str] = &[
     STREAM_KEY_READS,
     CAPTURE_STREAM_READS,
     CAPTURE_STREAM_HYSTERESIS,
+    SURFACE_CACHE_BUDGET,
+    SURFACE_CACHE_UPDATE_TEXELS,
+    SURFACE_CACHE_LOD_BIAS,
+    SURFACE_CACHE_BOUNCE_RAYS,
+    SURFACE_CACHE_LOD_DISTANCE,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -285,6 +295,21 @@ pub struct LightingSettings {
     /// `r.gi.capture_slots` are chosen, 0 to 64 (LGT-27), so a view on a border does not swap
     /// two captures back and forth.
     pub capture_stream_hysteresis_m: f32,
+    /// `r.gi.method` is `sdf`, or `hwrt` (which falls back to software tracing until LGT-10):
+    /// the surface cache runs for registered GI instances (LGT-09). The resolve still reads
+    /// [`GiMethod::Screen`] until LGT-41.
+    pub surface_cache: bool,
+    /// GPU memory for the surface cache's atlas, MB (`r.gi.surface_cache_budget`).
+    pub surface_cache_budget_mb: u32,
+    /// Card texels relit a frame (`r.gi.surface_cache_update_texels`).
+    pub surface_cache_update_texels: u32,
+    /// Times every card's resolution is halved (`r.gi.surface_cache_lod_bias`).
+    pub surface_cache_lod_bias: u32,
+    /// Bounce rays a card texel traces each time it is lit (`r.gi.surface_cache_bounce_rays`).
+    pub surface_cache_bounce_rays: u32,
+    /// Distance at which cards drop to half resolution, a level a doubling past it
+    /// (`r.gi.surface_cache_lod_distance_m`).
+    pub surface_cache_lod_distance_m: f32,
 }
 
 impl Default for LightingSettings {
@@ -357,6 +382,13 @@ impl LightingSettings {
             stream_key_reads: 8,
             capture_stream_reads: 8,
             capture_stream_hysteresis_m: 2.0,
+            // Medium is `sdf`; High and Ultra are `hwrt`, which runs as `sdf` until LGT-10.
+            surface_cache: tier != QualityTier::Low,
+            surface_cache_budget_mb: pick([64, 128, 256, 256]),
+            surface_cache_update_texels: pick([131_072, 131_072, 524_288, 524_288]),
+            surface_cache_lod_bias: pick([1, 1, 0, 0]),
+            surface_cache_bounce_rays: pick([4, 4, 8, 8]),
+            surface_cache_lod_distance_m: 16.0,
         }
     }
 
@@ -372,8 +404,22 @@ impl LightingSettings {
         match key {
             GI_METHOD => value
                 .as_str()
-                .and_then(GiMethod::parse)
-                .map(|m| self.gi_method = m)
+                .and_then(|v| GiMethod::parse(v).map(|m| (m, matches!(v, "sdf" | "hwrt"))))
+                .map(|(m, cache)| {
+                    self.gi_method = m;
+                    self.surface_cache = cache;
+                })
+                .is_some(),
+            SURFACE_CACHE_BUDGET => set(&mut self.surface_cache_budget_mb, int(32, 1024)),
+            SURFACE_CACHE_UPDATE_TEXELS => {
+                set(&mut self.surface_cache_update_texels, int(4096, 4_194_304))
+            }
+            SURFACE_CACHE_LOD_BIAS => set(&mut self.surface_cache_lod_bias, int(0, 3)),
+            SURFACE_CACHE_BOUNCE_RAYS => set(&mut self.surface_cache_bounce_rays, int(1, 16)),
+            SURFACE_CACHE_LOD_DISTANCE => value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| self.surface_cache_lod_distance_m = (v as f32).clamp(1.0, 1000.0))
                 .is_some(),
             SHADOW_METHOD => value
                 .as_str()
