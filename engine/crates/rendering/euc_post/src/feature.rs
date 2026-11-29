@@ -61,14 +61,37 @@ pub const EXPOSURE: &str = "post.exposure";
 pub const EXPOSURE_BYTES: u64 = 80;
 /// The luminance histogram (256 `u32` bins of EV100 from -10 to +20).
 pub const HISTOGRAM: &str = "post.histogram";
-/// Per-view TAA history (Rgba16Float: colour, history length in alpha). Read
-/// `"post.taa.current"` for this frame's anti-aliased HDR.
+/// Per-view TAA history (Rgba16Float: colour, and in alpha the history length `n` with the
+/// thin-feature lock packed as [`taa_history_alpha`]: `n + lock / 2`, so `16 * alpha` is the
+/// integer `16 n + 8 lock`, `n` a whole number from 1 to [`TAA_MAX_HISTORY`] and the lock a
+/// multiple of 1/8). Decode it with [`taa_history_decode`]. Read `"post.taa.current"` for this
+/// frame's anti-aliased HDR.
 pub const TAA_HISTORY: &str = "post.taa";
-/// Per-view history of the depth TAA saw, for disocclusion.
+/// The longest TAA history a pixel may keep: `TaaSettings::max_history` is clamped to 1..=127
+/// and rounded down to a whole number, so [`TAA_HISTORY`]'s packed alpha stays exact in
+/// Rgba16Float (POST-22).
+pub const TAA_MAX_HISTORY: f32 = 127.0;
+/// Per-view history of the depth TAA saw, for disocclusion: the closest depth of each pixel's
+/// 3x3 as a linear view distance in metres (R16Float; 0 for the sky, held to 1e-4 m and
+/// 65504 m), since POST-22. It held the reverse-Z device depth at R32Float before.
 pub const TAA_DEPTH: &str = "post.taa_depth";
-/// Per-view history of TAA's thin-feature lock (Rgba16Float: lock, then the motion it was set
-/// with), at native resolution and under render scale.
+/// Per-view history of the motion TAA's thin-feature locks were set with (Rg16Float), at native
+/// resolution and under render scale. The lock itself is in [`TAA_HISTORY`]'s alpha (POST-22).
 pub const TAA_LOCK: &str = "post.taa_lock";
+
+/// [`TAA_HISTORY`]'s alpha for a history length `n` (a whole number, 1 to [`TAA_MAX_HISTORY`])
+/// and a thin-feature lock (0 to 1 in steps of 1/8): `n + lock / 2`, as the TAA shader packs it.
+pub fn taa_history_alpha(n: f32, lock: f32) -> f32 {
+    n + 0.5 * lock
+}
+
+/// The history length and the thin-feature lock of a [`TAA_HISTORY`] alpha, as the TAA shader
+/// and the history-length debug view decode it.
+pub fn taa_history_decode(alpha: f32) -> (f32, f32) {
+    let code = (alpha.max(0.0) * 16.0).round();
+    let n = (code / 16.0).floor();
+    (n, (code - 16.0 * n) / 8.0)
+}
 /// HDR after bloom, before exposure and grading (Rgba16Float).
 pub const POST_COLOR: &str = "post.color";
 /// The scene HDR upscaled bilinearly to the output size, when the view renders below it and
@@ -93,6 +116,11 @@ const MATERIAL_FRAME_STRIDE: u64 = 256;
 
 /// The grading LUT (a 3D `Rgba16Float` texture, baked on the GPU when the grade changes).
 pub const GRADE_LUT: &str = "post.grade_lut";
+
+/// [`TAA_LOCK`]'s format: the two motion components a lock was set with (POST-22).
+const TAA_LOCK_FORMAT: Format = Format::Rg16Float;
+/// [`TAA_DEPTH`]'s format: a view distance (POST-22).
+const TAA_DEPTH_FORMAT: Format = Format::R16Float;
 
 const PARAMS_BYTES: u64 = 272;
 /// `GradeParams` in the bake shader: seven `vec4`s.
@@ -684,7 +712,7 @@ impl PostFeature {
             0.0,
             0.0,
             s.taa.gamma,
-            s.taa.max_history.max(1.0),
+            s.taa.max_history.clamp(1.0, TAA_MAX_HISTORY).floor(),
             s.taa.depth_tolerance,
             if taa_at_render { 1.0 } else { 0.0 },
             s.bloom.threshold.max(0.0),
@@ -1016,16 +1044,16 @@ fn taa_keeps_lock(stack: &PostStack, render: [u32; 2], output: [u32; 2]) -> bool
 }
 
 /// GPU memory one TAA view's history pairs take at an output size, both halves of each pair,
-/// as the RHI sizes them: [`TAA_HISTORY`] (Rgba16Float), [`TAA_DEPTH`] (R32Float) and
-/// [`TAA_LOCK`] (Rgba16Float), the lock `None` when the view does not keep it. The budget
+/// as the RHI sizes them: [`TAA_HISTORY`] (Rgba16Float), [`TAA_DEPTH`] (R16Float) and
+/// [`TAA_LOCK`] (Rg16Float), the lock `None` when the view does not keep it. The budget
 /// rows in post's Performance budgets come from this, and `tests/gpu.rs` checks it against
 /// what the pool allocates (POST-17).
 pub fn taa_history_bytes(output: [u32; 2], lock: bool) -> [(&'static str, Option<u64>); 3] {
     let pair = |format| 2 * GraphTextureDesc::new(output[0], output[1], format).bytes();
     [
         (TAA_HISTORY, Some(pair(Format::Rgba16Float))),
-        (TAA_DEPTH, Some(pair(Format::R32Float))),
-        (TAA_LOCK, lock.then(|| pair(Format::Rgba16Float))),
+        (TAA_DEPTH, Some(pair(TAA_DEPTH_FORMAT))),
+        (TAA_LOCK, lock.then(|| pair(TAA_LOCK_FORMAT))),
     ]
 }
 
@@ -1216,8 +1244,8 @@ impl RenderFeature for PostFeature {
                 taa_layout,
                 hdr,
                 &[
-                    ColorTarget::new(Format::R32Float),
-                    ColorTarget::new(Format::Rgba16Float),
+                    ColorTarget::new(TAA_DEPTH_FORMAT),
+                    ColorTarget::new(TAA_LOCK_FORMAT),
                 ],
             )?,
             taa_nolock: fullscreen(
@@ -1227,7 +1255,7 @@ impl RenderFeature for PostFeature {
                 "fs_taa_nolock",
                 taa_layout,
                 hdr,
-                &[ColorTarget::new(Format::R32Float)],
+                &[ColorTarget::new(TAA_DEPTH_FORMAT)],
             )?,
             taa_layout,
             down_first: fullscreen(
@@ -1739,12 +1767,12 @@ impl RenderFeature for PostFeature {
             let history =
                 graph.history_texture(view.id, TAA_HISTORY, hist_desc(Format::Rgba16Float));
             let depth_history =
-                graph.history_texture(view.id, TAA_DEPTH, hist_desc(Format::R32Float));
+                graph.history_texture(view.id, TAA_DEPTH, hist_desc(TAA_DEPTH_FORMAT));
             // The thin-feature lock, at native resolution and under render scale (POST-14),
             // unless `r.post.taa_lock_native` is off and this view renders at its output size:
             // then no lock pair is made (POST-17).
             let lock_history = taa_keeps_lock(stack, [w, h], [ow, oh])
-                .then(|| graph.history_texture(view.id, TAA_LOCK, hist_desc(Format::Rgba16Float)));
+                .then(|| graph.history_texture(view.id, TAA_LOCK, hist_desc(TAA_LOCK_FORMAT)));
             let taa_pipe = if lock_history.is_some() {
                 gpu.taa
             } else {
@@ -1798,18 +1826,19 @@ impl RenderFeature for PostFeature {
                         // A lock pair made this frame (the setting turned on, or render scale
                         // left native) starts empty: the zero dummy, never last frame's
                         // garbage, and the colour history carries on (POST-17).
-                        let prev_lock = match previous_lock {
+                        let (prev_lock, lock_valid) = match previous_lock {
                             Some(lock) if valid && ctx.resources.history_valid(lock) => {
                                 let Some(r) = texture(ctx, Some(lock)) else {
                                     return;
                                 };
-                                r
+                                (r, true)
                             }
-                            _ => BindingResource::Texture(dummy),
+                            _ => (BindingResource::Texture(dummy), false),
                         };
                         let reactive = texture(ctx, reactive);
+                        // Bit 1: last frame's lock, in the colour history's alpha, counts.
                         let words: Vec<u8> = [
-                            u32::from(valid),
+                            u32::from(valid) | (u32::from(lock_valid) << 1),
                             u32::from(reset),
                             u32::from(reactive.is_some()),
                         ]
