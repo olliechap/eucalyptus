@@ -142,7 +142,14 @@ fn an_allocation_past_the_bound_fails_and_one_inside_it_passes() {
         FailureKind::Alloc { bytes, bound } => assert!(bytes > bound && bound == 1000),
         ref other => panic!("{other:?}"),
     }
-    let _ = std::fs::remove_dir_all(greedy.failures[0].reproducer.as_ref().unwrap().parent().unwrap());
+    let _ = std::fs::remove_dir_all(
+        greedy.failures[0]
+            .reproducer
+            .as_ref()
+            .unwrap()
+            .parent()
+            .unwrap(),
+    );
 }
 
 #[test]
@@ -174,7 +181,9 @@ fn a_round_trip_that_writes_different_bytes_fails() {
     // A faithful codec: length-prefixed bytes.
     let decode = |b: &[u8]| -> Result<Vec<u8>, String> {
         let (&n, rest) = b.split_first().ok_or("empty")?;
-        rest.get(..n as usize).map(<[u8]>::to_vec).ok_or("short".into())
+        rest.get(..n as usize)
+            .map(<[u8]>::to_vec)
+            .ok_or("short".into())
     };
     let encode = |v: &Vec<u8>| {
         let mut out = vec![v.len() as u8];

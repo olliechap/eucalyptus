@@ -499,7 +499,10 @@ impl fmt::Display for FailureKind {
         match self {
             Self::Panic(message) => write!(f, "panicked: {message}"),
             Self::Alloc { bytes, bound } => {
-                write!(f, "asked for {bytes} bytes in one allocation, over its bound of {bound}")
+                write!(
+                    f,
+                    "asked for {bytes} bytes in one allocation, over its bound of {bound}"
+                )
             }
             Self::Hang => f.write_str("ran past its time"),
         }
@@ -537,7 +540,11 @@ impl fmt::Display for Failure {
             self.input_len
         )?;
         writeln!(f, "  {}", self.kind)?;
-        write!(f, "  replay: {}", replay_command(&self.target, self.reproducer.as_deref()))
+        write!(
+            f,
+            "  replay: {}",
+            replay_command(&self.target, self.reproducer.as_deref())
+        )
     }
 }
 
@@ -607,7 +614,8 @@ fn install_quiet_hook() {
                     .map(|l| format!(" at {}:{}", l.file(), l.line()))
                     .unwrap_or_default();
                 let message = payload_text(info.payload());
-                let _ = LAST_PANIC.try_with(|p| *p.borrow_mut() = Some(format!("{message}{place}")));
+                let _ =
+                    LAST_PANIC.try_with(|p| *p.borrow_mut() = Some(format!("{message}{place}")));
             } else {
                 previous(info);
             }
@@ -706,7 +714,12 @@ fn watch(shared: &(Mutex<WatchState>, Condvar), hang: Duration) {
                     let running = state.running.take().expect("checked above");
                     drop(state);
                     let failure = Failure {
-                        reproducer: keep_reproducer(&running.target, running.seed, running.case, &running.input),
+                        reproducer: keep_reproducer(
+                            &running.target,
+                            running.seed,
+                            running.case,
+                            &running.input,
+                        ),
                         target: running.target,
                         seed: running.seed,
                         case: running.case,
@@ -806,9 +819,7 @@ impl Fuzzer {
                 }
             } else {
                 let deadline = config.seconds.map(|s| started + Duration::from_secs(s));
-                let cases = config
-                    .cases
-                    .map(|c| c.max(target.seeds.len() as u64));
+                let cases = config.cases.map(|c| c.max(target.seeds.len() as u64));
                 let mut case = 0u64;
                 loop {
                     if cases.is_some_and(|c| case >= c)
@@ -828,7 +839,12 @@ impl Fuzzer {
                             case: Some(case - 1),
                             kind,
                             input_len: input.len(),
-                            reproducer: keep_reproducer(&target.name, config.seed, Some(case - 1), &input),
+                            reproducer: keep_reproducer(
+                                &target.name,
+                                config.seed,
+                                Some(case - 1),
+                                &input,
+                            ),
                         });
                         break;
                     }
