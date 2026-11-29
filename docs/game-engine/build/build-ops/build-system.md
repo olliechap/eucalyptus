@@ -336,7 +336,7 @@ stubs that exec missing tools with a clear error.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | BUILD-07 | doing |
+| P4 | L | BUILD-07 | review |
 
 **Goal.** A new worktree, a fresh container or a `rm -rf target` before the gate starts from a
 warm target instead of compiling every third-party crate again, and a machine with sccache shares
@@ -350,9 +350,10 @@ config, warm snapshot), task slicing step 8, Evolution path v2, BUILD-D5. `docs/
 agents at once": one target directory per checkout, NETC-27) and `xtask/src/target_guard.rs`;
 `CONTRIBUTING.md` (the gate, `CARGO_INCREMENTAL=0`, debug info off); `euc_build::profile`
 (`BuildSettings`, `BuildHost::sccache_installed`, BUILD-07); `euc_compress` (the one zstd wrapper).
-Cargo's freshness rules: a registry or git unit is fresh by its version and checksum; a path
-(workspace) unit is fresh when its dep-info is newer than every source file, and its unit hash is
-the same in every checkout of the workspace, which is why NETC-27 happened.
+Cargo's freshness rules: a unit is fresh when its fingerprint hash matches and its dep-info is
+newer than every input it lists; a third-party unit's inputs are fixed by the lock, a path
+(workspace) unit's are the checkout's files, and a path unit's hash is the same in every checkout
+of the workspace, which is why NETC-27 happened.
 
 **Change.** New `engine/xtask/src/cache.rs` (the key, the archive, snapshot, restore, prune,
 status, the sccache report) and `engine/xtask/src/cache/` for its parts if it grows; the `cache`
@@ -383,11 +384,13 @@ subcommand in `xtask/src/main.rs`; three settings in `euc_build::BuildSettings`
   (`.euc-checkout`) and Cargo's lock files. Each file is stored as zstd frames of at most 128 KiB
   (the largest window `euc_compress` decodes) in a few pack files, with an index of path, mode,
   modification time, size and blake3. Restore checks every file's hash.
-- *Workspace crates.* Third-party units are safe to reuse whenever the key matches: Cargo judges
-  them by version and checksum. A workspace unit is judged by file times, and its test binaries
-  carry the checkout's absolute paths (`CARGO_MANIFEST_DIR`), so the index marks each file that
-  belongs to a workspace unit (by the unit hash in its `.fingerprint/<package>-<hash>` folder)
-  and whether that unit is *current*: started after the newest file of the source tree changed.
+- *Workspace crates.* Third-party units are safe to reuse whenever the key matches: the lock
+  fixes their sources by checksum or commit. A workspace unit is judged by file times, and its
+  test binaries carry the checkout's absolute paths (`CARGO_MANIFEST_DIR`), so the index marks
+  each file that belongs to a workspace unit (by the unit hash in its `.fingerprint/<package>-<hash>`
+  folder) and whether that unit is *current*: Cargo's own rule at snapshot time, every input it
+  lists (dep-info, `rerun-if-changed`) older than the unit's start, and every input a file of the
+  source tree or under the target, `CARGO_HOME` or the sysroot.
   Restore keeps workspace units only when the checkout is at the same absolute path and its
   source tree (every tracked and untracked, not ignored file, by content) hashes the same as at
   snapshot time; it then keeps the current ones and gives them the restore time, so Cargo sees
@@ -456,6 +459,73 @@ win and leave nothing behind.
 Cargo, and workspace units are kept only on an identical tree at the same path. Restore is atomic
 and safe beside other worktrees. Disk stays within the settings. `xtask ci` and its results are
 unchanged, with or without sccache.
+
+**Built (review).** `xtask cache snapshot|restore|prune|status|env` in `xtask/src/cache.rs`
+(`cache/key.rs`, `cache/archive.rs`, `cache/tests.rs`); `BuildSettings` reads the three new
+settings; CONTRIBUTING ("Warm builds"), `docs/agents.md` ("Start warm, not clean"). The remote
+half is BUILD-34. The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Provisional on: none (BUILD-07 is done).
+
+Choices, and why:
+- *No new third-party crate.* Packs go through `euc_compress` (the one zstd wrapper; `zstd` is
+  decided) and the key through `blake3`, both already workspace dependencies. A tar crate or the
+  `tar`/`zstd` programs would be a new dependency or not portable to Windows.
+- *Frames of 128 KiB.* `euc_compress` decodes no window above 128 KiB; level 3. The engine's test
+  target shrinks about 3.6 times (0.53 GiB to 0.14 GiB for xtask's tests; the full gate below).
+- *XXH64 for the per-file check, blake3 for the key and tree.* xtask runs in the dev profile, where
+  blake3's portable code hashes about 20 MB/s (measured: 11 s for 200 MB) and made restore of
+  0.53 GiB take 9 s; XXH64 is 60 lines in `archive.rs`, checked against the reference values, and
+  guards against damage, which is all it is for (the cache folder is the user's own).
+- *Workspace units: same folder, same tree, current by Cargo's rule, inputs in the tree.* Cargo judges path units
+  by file times and bakes the folder into them, so this is the narrowest rule that cannot hand back
+  a stale crate. The fixture test proves the three ways it can go wrong (edited source, moved
+  checkout, an ignored input) rebuild the crate. Reusing unchanged workspace crates across trees
+  would need each unit's inputs hashed at snapshot time: a follow-up, below.
+- *Uplifted copies are not stored.* Cargo links `target/debug/<bin>` again from `deps` even for a
+  fresh unit (checked here), so storing them would only double their size.
+- *Not in the key:* `RUSTC_WRAPPER` (sccache returns rustc's bytes) and `RUSTUP_TOOLCHAIN` (rustup
+  sets it for what it runs; `rustc -vV` names the toolchain), which otherwise made `cargo run` and a
+  direct `xtask` run miss each other. Files in the checkout are named by their path in it, so
+  worktrees share a key.
+- *A miss exits 0* so a script can always run `restore` before building; `--require` exits 3.
+  Restore refuses a non-empty target unless `--replace`, because replacing it is the user's call.
+  `--workspace` lets another checkout's built xtask restore a new worktree without first building
+  xtask there (about 30 s).
+- *sccache is not wired into `xtask ci`.* `cache env` prints the lines; `xtask build` and
+  `hot-build` already use it when `build.sccache` is on, unchanged. Cargo has no stable cache
+  shared between checkouts, so sccache is that cache.
+
+Measured on this container (4 cores), `CARGO_INCREMENTAL=0`, debug info off:
+- `cargo test -p xtask` (195 + 1 tests, all pass every way): clean 36.1 s; `cache snapshot` 3.2 s
+  (6.8 s with `cargo run`), 0.53 GiB of target stored in 0.14 GiB; after `rm -rf target`,
+  `cache restore` 1.6 s (34.8 s with `cargo run` building xtask first) and the tests 5.1 s with
+  nothing compiled; in another worktree of the same commit, restore 1.0 s (0.38 GiB, third-party
+  only) and the tests 16.9 s against 28.6 s from clean there (xtask built for the restore).
+FULL_GATE_NUMBERS
+
+Still open:
+- Person check: the key's inputs (`key.rs`: the files and the environment variables that change
+  outputs). A variable that changes outputs and is in neither the key nor Cargo's fingerprints
+  would give a stale third-party crate.
+- Person check: CONTRIBUTING's "Warm builds" and `docs/agents.md`'s new paragraph, which tell
+  agents how to start.
+- Workspace crates of another tree or folder are always rebuilt. Keeping the unchanged ones needs
+  each unit's inputs hashed at snapshot time and checked at restore (dep-info and
+  `rerun-if-changed`), and a check that nothing baked the old folder in (`CARGO_MANIFEST_DIR`).
+  A follow-up WP if the measured time is worth it.
+- Third-party units keep their build times, so on a machine whose `CARGO_HOME` sources were
+  unpacked after the snapshot was built Cargo rebuilds them (a miss, not an error). That matters
+  for BUILD-34's shared snapshots.
+- A unit is current when each of its inputs is older than its start, Cargo's own rule. A file whose
+  time is set back after a build defeats that, as it defeats Cargo itself. A first version judged
+  units against the newest file of the whole tree; the gate's own tests rewrite tracked fixtures
+  (same bytes, new times), which left 306 of 2531 workspace units reusable. Per unit, 2508 are.
+- sccache is not installed here: `cache env` and `status` ran only in the "not installed" case.
+- Linux only; macOS and Windows (where `--replace` from `cargo run` cannot move the running
+  program's folder; `--workspace` is the way there) were not run.
+- No layer map change: xtask gains `euc_compress` and `blake3` (workspace dependencies) and the
+  dev-dependency `euc_verify_harness`.
 
 ### BUILD-11 Remote execution for rustc
 

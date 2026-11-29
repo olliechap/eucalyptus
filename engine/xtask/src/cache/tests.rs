@@ -54,15 +54,13 @@ fn uplifted_copies_and_incremental_state_are_not_stored() {
 }
 
 #[test]
-fn dep_info_paths_read_escaped_spaces() {
+fn dep_info_inputs_are_the_prerequisites_with_escaped_spaces() {
     let text = "/t/deps/a-0123456789abcdef.rmeta: /w/src/lib.rs /w/my\\ dir/x.rs\n\n/w/src/lib.rs:\n# env-dep:X=1\n";
     assert_eq!(
-        dep_info_paths(text),
+        dep_info_inputs(text),
         [
-            PathBuf::from("/t/deps/a-0123456789abcdef.rmeta"),
             PathBuf::from("/w/src/lib.rs"),
-            PathBuf::from("/w/my dir/x.rs"),
-            PathBuf::from("/w/src/lib.rs"),
+            PathBuf::from("/w/my dir/x.rs")
         ]
     );
 }

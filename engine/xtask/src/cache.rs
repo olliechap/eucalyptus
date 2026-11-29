@@ -4,12 +4,13 @@
 //! so a new worktree, a fresh clone or a `rm -rf target` before the gate starts warm. Nothing
 //! here may give a stale build: when anything that changes outputs differs, restore misses.
 //!
-//! Cargo judges a third-party (registry or git) unit by its version and checksum, which the
-//! key's lock file fixes, so those units are always restored. It judges a workspace (path) unit
-//! by file times, and that unit's test binaries carry the checkout's absolute paths, so those
-//! are restored only into the same folder with the same source tree, and only the units that
-//! started after the newest source file changed and read nothing outside the checkout, the
-//! target, Cargo's home and the toolchain. They get the restore time, so Cargo finds them newer
+//! A third-party (registry or git) unit's sources are fixed by the key's lock file (checksums and
+//! commits), so those units are always restored, with their own times; Cargo still compares them
+//! with the sources under `CARGO_HOME`. A workspace (path) unit is judged by file times alone, and
+//! its test binaries carry the checkout's absolute paths, so those are restored only into the
+//! same folder with the same source tree, and only the units Cargo would have judged fresh when
+//! the snapshot was taken, with every input a file of the tree or under the target, Cargo's home
+//! or the toolchain. They get the restore time, so Cargo finds them newer
 //! than their sources. Everything else Cargo builds again. See the module spec's BUILD-10 notes.
 
 pub mod archive;
@@ -382,16 +383,15 @@ fn plan(ctx: &Ctx) -> Result<Plan, String> {
             continue;
         };
         let keep = ctx.tree.as_ref().is_some_and(|tree| {
-            unit_is_current(&ctx.target.join(dir), tree.newest)
-                && !unit_reads_outside(
-                    ctx,
-                    tree,
-                    dep_files
-                        .get(&(profile.clone(), hash.to_string()))
-                        .map_or(&[][..], Vec::as_slice),
-                    &ctx.target.join(dir),
-                    package_dir,
-                )
+            unit_keepable(
+                ctx,
+                tree,
+                dep_files
+                    .get(&(profile.clone(), hash.to_string()))
+                    .map_or(&[][..], Vec::as_slice),
+                &ctx.target.join(dir),
+                package_dir,
+            )
         });
         units.insert((profile, hash.to_string()), keep);
     }
@@ -438,85 +438,111 @@ fn plan(ctx: &Ctx) -> Result<Plan, String> {
     })
 }
 
-/// A unit started after the newest source file changed: every file in its fingerprint folder
-/// (Cargo writes `invoked.timestamp` as the unit starts) is newer than `newest`.
-fn unit_is_current(fingerprint: &Path, newest: SystemTime) -> bool {
-    let Ok(read) = std::fs::read_dir(fingerprint) else {
-        return false;
-    };
-    let mut any = false;
-    for entry in read.flatten() {
-        match entry.metadata().and_then(|m| m.modified()) {
-            Ok(time) if time > newest => any = true,
-            _ => return false,
-        }
-    }
-    any
-}
-
-/// Whether a workspace unit lists an input that is neither a file of the source tree nor under
-/// an allowed root: in its dep-info files or its build script's `rerun-if-changed` paths.
-fn unit_reads_outside(
+/// Whether a workspace unit can be kept for its own source tree: Cargo would judge it fresh
+/// now, and nothing it read lies outside what the tree's hash covers. That is Cargo's own rule,
+/// applied while the snapshot is taken: every input the unit lists (its dep-info files when its
+/// fingerprint checks them, its build script's `rerun-if-changed` paths) exists, is a file of the
+/// source tree or under an allowed root, and is older than the unit's start (the oldest file in
+/// its fingerprint folder; Cargo writes `invoked.timestamp` as the unit starts). A fingerprint
+/// this does not understand keeps nothing.
+fn unit_keepable(
     ctx: &Ctx,
     tree: &SourceTree,
     dep_files: &[PathBuf],
     fingerprint: &Path,
     package_dir: &Path,
 ) -> bool {
-    let allowed = |p: &Path| {
-        let p = normalise(p);
-        tree.files.contains(&p) || ctx.allowed_roots.iter().any(|r| p.starts_with(r))
+    let Ok(read) = std::fs::read_dir(fingerprint) else {
+        return false;
     };
-    for file in dep_files {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            return true;
+    let mut start: Option<SystemTime> = None;
+    let mut jsons = Vec::new();
+    for entry in read.flatten() {
+        let Ok(time) = entry.metadata().and_then(|m| m.modified()) else {
+            return false;
         };
-        // Cargo runs rustc for a workspace member in the workspace folder, so its paths there
-        // are relative to it.
-        if dep_info_paths(&text)
-            .iter()
-            .any(|p| !allowed(&ctx.workspace.join(p)))
-        {
-            return true;
+        start = Some(start.map_or(time, |s| s.min(time)));
+        let path = entry.path();
+        if path.extension().is_some_and(|x| x == "json") {
+            jsons.push(path);
         }
     }
-    // A build script's rerun-if-changed paths, relative to its package.
-    if let Ok(read) = std::fs::read_dir(fingerprint) {
-        for entry in read.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|x| x != "json") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                return true;
+    let Some(start) = start else {
+        return false;
+    };
+    if jsons.is_empty() {
+        return false;
+    }
+    let mut inputs: Vec<PathBuf> = Vec::new();
+    let mut checks_dep_info = false;
+    for path in jsons {
+        let Some(json) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        else {
+            return false;
+        };
+        for local in json["local"].as_array().into_iter().flatten() {
+            let Some(kind) = local.as_object().and_then(|o| o.keys().next()) else {
+                return false;
             };
-            let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
-                return true;
-            };
-            for local in json["local"].as_array().into_iter().flatten() {
-                for p in local["RerunIfChanged"]["paths"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| p.as_str())
-                {
-                    if !allowed(&package_dir.join(p)) {
-                        return true;
+            match kind.as_str() {
+                "CheckDepInfo" => checks_dep_info = true,
+                "RerunIfChanged" => {
+                    for p in local["RerunIfChanged"]["paths"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                    {
+                        let Some(p) = p.as_str() else {
+                            return false;
+                        };
+                        inputs.push(package_dir.join(p));
                     }
                 }
+                // Values Cargo compares itself: a package's file times, an environment variable.
+                "Precalculated" | "RerunIfEnvChanged" => {}
+                _ => return false,
             }
         }
     }
-    false
+    if checks_dep_info {
+        if dep_files.is_empty() {
+            return false;
+        }
+        for file in dep_files {
+            let Ok(text) = std::fs::read_to_string(file) else {
+                return false;
+            };
+            // Cargo runs rustc for a workspace member in the workspace folder, so its paths
+            // there are relative to it.
+            inputs.extend(
+                dep_info_inputs(&text)
+                    .into_iter()
+                    .map(|p| ctx.workspace.join(p)),
+            );
+        }
+    }
+    inputs.iter().all(|input| {
+        let input = normalise(input);
+        let inside =
+            tree.files.contains(&input) || ctx.allowed_roots.iter().any(|r| input.starts_with(r));
+        inside
+            && std::fs::metadata(&input)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t < start)
+    })
 }
 
-/// The paths a Makefile-style dep-info file names, targets and prerequisites alike.
-pub fn dep_info_paths(text: &str) -> Vec<PathBuf> {
+/// The prerequisites a Makefile-style dep-info file names: on each rule line, the paths after
+/// the targets (the tokens ending in `:`), with `\ ` read as a space.
+pub fn dep_info_inputs(text: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for line in text.lines() {
         if line.starts_with('#') || line.trim().is_empty() {
             continue;
         }
+        let mut tokens = Vec::new();
         let mut token = String::new();
         let mut chars = line.chars().peekable();
         while let Some(c) = chars.next() {
@@ -526,16 +552,20 @@ pub fn dep_info_paths(text: &str) -> Vec<PathBuf> {
                 }
                 ' ' => {
                     if !token.is_empty() {
-                        out.push(PathBuf::from(token.trim_end_matches(':')));
-                        token.clear();
+                        tokens.push(std::mem::take(&mut token));
                     }
                 }
                 _ => token.push(c),
             }
         }
         if !token.is_empty() {
-            out.push(PathBuf::from(token.trim_end_matches(':')));
+            tokens.push(token);
         }
+        // Everything after the last target (a token ending in `:`) is a prerequisite.
+        let Some(last_target) = tokens.iter().rposition(|t| t.ends_with(':')) else {
+            continue;
+        };
+        out.extend(tokens[last_target + 1..].iter().map(PathBuf::from));
     }
     out
 }
