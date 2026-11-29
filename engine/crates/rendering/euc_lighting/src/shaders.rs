@@ -2808,15 +2808,23 @@ fn capture_prefilter(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-/// `capture_encode` (LGT-32): BC6H unsigned, mode 11, one thread a 4×4 block of one face of
-/// a half texture, written to a buffer of blocks laid out for a buffer-to-texture copy. The
-/// steps are the texture cook's `bc6h_encode_block_mode11` in its order (LGT-33 keeps the GPU
-/// on mode 11; the cook's `bc6h_encode_block` also writes two-region modes): the half patterns, the
-/// principal axis and bounding-box candidates, two least-squares refits, endpoint nudges, the
-/// first-index swap. The steps WGSL does not pin down are done in integers so they match the CPU
-/// on every GPU: the half patterns, the 64/31 scale (a correctly rounded division), Rust's
-/// round-half-away and the 64-bit error sums. The power iteration and least squares keep the
-/// CPU's float steps (WGSL's division and `sqrt` are not correctly rounded everywhere).
+/// `capture_encode` (LGT-32, LGT-34): BC6H unsigned, one thread a 4×4 block of one face of a
+/// half texture, written to a buffer of blocks laid out for a buffer-to-texture copy. The
+/// steps are the texture cook's in its order: `bc6h_encode_block_mode11` (the half patterns,
+/// the principal axis and bounding-box candidates, two least-squares refits, endpoint nudges,
+/// the first-index swap), then, where the source sets `ENC_TWO_REGION` (see
+/// [`capture_encode_wgsl`]), `bc6h_encode_block`'s two-region search and choice. The steps WGSL
+/// does not pin down are done in integers so they match the CPU on every GPU: the half
+/// patterns, the 64/31 scale (a correctly rounded division), Rust's round-half-away, every
+/// palette and the 64-bit error sums and their conversion to f32. The power iteration, the
+/// partition score and the least squares keep the CPU's float steps (WGSL's division and
+/// `sqrt` are not correctly rounded everywhere).
+/// `capture_encode`'s source: [`CAPTURE_ENCODE_WGSL`] with `ENC_TWO_REGION` set (LGT-34). Off,
+/// the two-region search is dead code and the encoder is LGT-32's mode 11 encoder.
+pub fn capture_encode_wgsl(two_region: bool) -> String {
+    format!("const ENC_TWO_REGION: bool = {two_region};\n{CAPTURE_ENCODE_WGSL}")
+}
+
 pub const CAPTURE_ENCODE_WGSL: &str = r#"
 struct CaptureEncodeParams {
     // x: blocks across a face, y: buffer row stride in blocks, z: the mip's first block in the
@@ -2984,6 +2992,540 @@ fn enc_corner(low: vec3<f32>, high: vec3<f32>, mask: u32, flip: bool) -> vec3<f3
         out[c] = select(low[c], high[c], (((mask >> c) & 1u) == 1u) != flip);
     }
     return out;
+}
+
+// --- Two-region modes (LGT-34) ---
+//
+// `bc6h_two_region` of euc_asset_pipeline step for step, after the mode 11 search and only when
+// the pipeline's source sets ENC_TWO_REGION: every partition scored by a line through each
+// region (from the region's sums, in the CPU's order of additions), the best two (the lower
+// partition on equal scores) fitted in the ten modes when the best score is below mode 11's
+// error, two least-squares refits, the anchors' swaps, two rounds of nudges; the block with
+// less error than mode 11's is written. Integers where WGSL leaves floats loose: quantisation's
+// rounding, palettes, errors (64 bits as two words), the first of equal errors and the 64-bit
+// error's conversion to f32. The power iteration, the score and the least squares keep the CPU's
+// float steps, as the mode 11 search does.
+//
+// Modes 1 to 10. ENC_MODES: x code | code bits << 8, y base bits, z delta bits r | g << 8 |
+// b << 16, w transformed | first run << 8 | runs << 16. ENC_RUNS: field (endpoint w, x, y, z
+// × 3 + channel) | first bit << 8 | count << 16. Written from euc_asset_format's BC6H_MODES,
+// BC6H_PARTITIONS and BC6H_ANCHORS (`capture_encode_tables_match_the_format` holds them equal).
+const ENC_MODES = array<vec4<u32>, 10>(
+    vec4<u32>(0x200u, 10u, 0x50505u, 0x130001u),
+    vec4<u32>(0x201u, 7u, 0x60606u, 0x171301u),
+    vec4<u32>(0x502u, 11u, 0x40405u, 0x122a01u),
+    vec4<u32>(0x506u, 11u, 0x40504u, 0x143c01u),
+    vec4<u32>(0x50au, 11u, 0x50404u, 0x145001u),
+    vec4<u32>(0x50eu, 9u, 0x50505u, 0x136401u),
+    vec4<u32>(0x512u, 8u, 0x50506u, 0x137701u),
+    vec4<u32>(0x516u, 8u, 0x50605u, 0x158a01u),
+    vec4<u32>(0x51au, 8u, 0x60505u, 0x159f01u),
+    vec4<u32>(0x51eu, 6u, 0x60606u, 0x17b400u),
+);
+const ENC_RUNS = array<u32, 203>(
+    0x10407u, 0x10408u, 0x1040bu, 0xa0000u, 0xa0001u, 0xa0002u, 0x50003u, 0x1040au,
+    0x40007u, 0x50004u, 0x1000bu, 0x4000au, 0x50005u, 0x1010bu, 0x40008u, 0x50006u,
+    0x1020bu, 0x50009u, 0x1030bu, 0x10507u, 0x1040au, 0x1050au, 0x70000u, 0x1000bu,
+    0x1010bu, 0x10408u, 0x70001u, 0x10508u, 0x1020bu, 0x10407u, 0x70002u, 0x1030bu,
+    0x1050bu, 0x1040bu, 0x60003u, 0x40007u, 0x60004u, 0x4000au, 0x60005u, 0x40008u,
+    0x60006u, 0x60009u, 0xa0000u, 0xa0001u, 0xa0002u, 0x50003u, 0x10a00u, 0x40007u,
+    0x40004u, 0x10a01u, 0x1000bu, 0x4000au, 0x40005u, 0x10a02u, 0x1010bu, 0x40008u,
+    0x50006u, 0x1020bu, 0x50009u, 0x1030bu, 0xa0000u, 0xa0001u, 0xa0002u, 0x40003u,
+    0x10a00u, 0x1040au, 0x40007u, 0x50004u, 0x10a01u, 0x4000au, 0x40005u, 0x10a02u,
+    0x1010bu, 0x40008u, 0x40006u, 0x1000bu, 0x1020bu, 0x40009u, 0x10407u, 0x1030bu,
+    0xa0000u, 0xa0001u, 0xa0002u, 0x40003u, 0x10a00u, 0x10408u, 0x40007u, 0x40004u,
+    0x10a01u, 0x1000bu, 0x4000au, 0x50005u, 0x10a02u, 0x40008u, 0x40006u, 0x1010bu,
+    0x1020bu, 0x40009u, 0x1040bu, 0x1030bu, 0x90000u, 0x10408u, 0x90001u, 0x10407u,
+    0x90002u, 0x1040bu, 0x50003u, 0x1040au, 0x40007u, 0x50004u, 0x1000bu, 0x4000au,
+    0x50005u, 0x1010bu, 0x40008u, 0x50006u, 0x1020bu, 0x50009u, 0x1030bu, 0x80000u,
+    0x1040au, 0x10408u, 0x80001u, 0x1020bu, 0x10407u, 0x80002u, 0x1030bu, 0x1040bu,
+    0x60003u, 0x40007u, 0x50004u, 0x1000bu, 0x4000au, 0x50005u, 0x1010bu, 0x40008u,
+    0x60006u, 0x60009u, 0x80000u, 0x1000bu, 0x10408u, 0x80001u, 0x10507u, 0x10407u,
+    0x80002u, 0x1050au, 0x1040bu, 0x50003u, 0x1040au, 0x40007u, 0x60004u, 0x4000au,
+    0x50005u, 0x1010bu, 0x40008u, 0x50006u, 0x1020bu, 0x50009u, 0x1030bu, 0x80000u,
+    0x1010bu, 0x10408u, 0x80001u, 0x10508u, 0x10407u, 0x80002u, 0x1050bu, 0x1040bu,
+    0x50003u, 0x1040au, 0x40007u, 0x50004u, 0x1000bu, 0x4000au, 0x60005u, 0x40008u,
+    0x50006u, 0x1020bu, 0x50009u, 0x1030bu, 0x60000u, 0x1040au, 0x1000bu, 0x1010bu,
+    0x10408u, 0x60001u, 0x10507u, 0x10508u, 0x1020bu, 0x10407u, 0x60002u, 0x1050au,
+    0x1030bu, 0x1050bu, 0x1040bu, 0x60003u, 0x40007u, 0x60004u, 0x4000au, 0x60005u,
+    0x40008u, 0x60006u, 0x60009u,
+);
+const ENC_PARTITIONS = array<u32, 32>(
+    0xccccu, 0x8888u, 0xeeeeu, 0xecc8u, 0xc880u, 0xfeecu, 0xfec8u, 0xec80u,
+    0xc800u, 0xffecu, 0xfe80u, 0xe800u, 0xffe8u, 0xff00u, 0xfff0u, 0xf000u,
+    0xf710u, 0x8eu, 0x7100u, 0x8ceu, 0x8cu, 0x7310u, 0x3100u, 0x8cceu,
+    0x88cu, 0x3110u, 0x6666u, 0x366cu, 0x17e8u, 0xff0u, 0x718eu, 0x399cu,
+);
+const ENC_ANCHORS = array<u32, 32>(
+    15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u,
+    15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u,
+    15u, 2u, 8u, 2u, 2u, 8u, 8u, 15u,
+    2u, 8u, 2u, 2u, 8u, 8u, 2u, 2u,
+);
+const ENC_W3 = array<u32, 8>(0u, 9u, 18u, 27u, 37u, 46u, 55u, 64u);
+
+// The last two-region fit: its indices, and its endpoints swapped for the anchors.
+var<private> enc_fit2: array<u32, 16>;
+var<private> enc_ends2: array<vec3<u32>, 4>;
+
+fn enc_region(p: u32, i: u32) -> u32 {
+    return (ENC_PARTITIONS[p] >> i) & 1u;
+}
+
+fn enc_delta_bits(m: vec4<u32>, c: u32) -> u32 {
+    return (m.z >> (8u * c)) & 0xffu;
+}
+
+// `bc6h_unquantize_bits` at the base precisions of modes 1 to 10 (6 to 11 bits).
+fn enc_unquantize_bits(q: u32, bits: u32) -> u32 {
+    if (q == 0u) {
+        return 0u;
+    }
+    if (q == (1u << bits) - 1u) {
+        return 0xffffu;
+    }
+    return ((q << 16u) + 0x8000u) >> bits;
+}
+
+// `bc6h_quantize_bits`: the nearest `bits`-bit endpoint to t (0 to 65535), the first of equals.
+fn enc_quantize_bits(t: f32, bits: u32) -> u32 {
+    let max_q = (1u << bits) - 1u;
+    // t × 2^(bits - 16) is exact; then less a half, correctly rounded.
+    let x = t * bitcast<f32>((bits + 111u) << 23u) - 0.5;
+    var guess = 0u;
+    if (x > 0.0) {
+        guess = u32(min(enc_round(x), f32(max_q)));
+    }
+    let lo = select(guess - 1u, 0u, guess == 0u);
+    let hi = min(guess + 1u, max_q);
+    var best = lo;
+    var best_d = abs(f32(enc_unquantize_bits(lo, bits)) - t);
+    for (var q = lo + 1u; q <= hi; q = q + 1u) {
+        let d = abs(f32(enc_unquantize_bits(q, bits)) - t);
+        if (d < best_d) {
+            best = q;
+            best_d = d;
+        }
+    }
+    return best;
+}
+
+// `bc6h_quantize_ends`: four endpoints at mode `mode`'s base precision, x, y and z kept within
+// a delta of w where the mode stores deltas.
+fn enc_quantize_ends(mode: u32, ends: array<vec3<f32>, 4>) -> array<vec3<u32>, 4> {
+    let m = ENC_MODES[mode];
+    var e = ends;
+    var q: array<vec3<u32>, 4>;
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        for (var c = 0u; c < 3u; c = c + 1u) {
+            q[k][c] = enc_quantize_bits(e[k][c], m.y);
+        }
+    }
+    if ((m.w & 1u) == 1u) {
+        let max_q = i32((1u << m.y) - 1u);
+        for (var k = 1u; k < 4u; k = k + 1u) {
+            for (var c = 0u; c < 3u; c = c + 1u) {
+                let half = i32(1u << (enc_delta_bits(m, c) - 1u));
+                let w = i32(q[0][c]);
+                q[k][c] = u32(clamp(i32(q[k][c]), max(w - half, 0), min(w + half - 1, max_q)));
+            }
+        }
+    }
+    return q;
+}
+
+// `bc6h_two_region_fit`: the indices (into enc_fit2) and error of two-region endpoints `ends`
+// (absolute, at the mode's base precision), each region's endpoints swapped (into enc_ends2)
+// where its anchor would need an index's top bit. x: 1 when the swapped endpoints fit the mode;
+// y, z: the error as (high, low).
+fn enc_two_fit(mode: u32, p: u32, ends: array<vec3<u32>, 4>) -> vec3<u32> {
+    let m = ENC_MODES[mode];
+    var e = ends;
+    // Region r's entry k at r * 8 + k.
+    var palette: array<vec3<u32>, 16>;
+    for (var r = 0u; r < 2u; r = r + 1u) {
+        let a = e[2u * r];
+        let b = e[2u * r + 1u];
+        let ua = vec3<u32>(enc_unquantize_bits(a.x, m.y), enc_unquantize_bits(a.y, m.y), enc_unquantize_bits(a.z, m.y));
+        let ub = vec3<u32>(enc_unquantize_bits(b.x, m.y), enc_unquantize_bits(b.y, m.y), enc_unquantize_bits(b.z, m.y));
+        for (var k = 0u; k < 8u; k = k + 1u) {
+            let w = ENC_W3[k];
+            let v = ((64u - w) * ua + w * ub + vec3<u32>(32u)) >> vec3<u32>(6u);
+            palette[r * 8u + k] = (v * 31u) >> vec3<u32>(6u);
+        }
+    }
+    var total = vec2<u32>(0u, 0u);
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        let base = enc_region(p, i) * 8u;
+        let t = vec3<i32>(enc_h[i]);
+        var best_k = 0u;
+        var best_e = 0xffffffffu;
+        for (var k = 0u; k < 8u; k = k + 1u) {
+            let d = t - vec3<i32>(palette[base + k]);
+            let err = u32(d.x * d.x) + u32(d.y * d.y) + u32(d.z * d.z);
+            if (err < best_e) {
+                best_e = err;
+                best_k = k;
+            }
+        }
+        enc_fit2[i] = best_k;
+        let lo = total.y + best_e;
+        total = vec2<u32>(total.x + select(0u, 1u, lo < best_e), lo);
+    }
+    let anchor = ENC_ANCHORS[p];
+    if (enc_fit2[0] >= 4u) {
+        let t = e[0];
+        e[0] = e[1];
+        e[1] = t;
+        for (var i = 0u; i < 16u; i = i + 1u) {
+            if (enc_region(p, i) == 0u) {
+                enc_fit2[i] = 7u - enc_fit2[i];
+            }
+        }
+    }
+    if (enc_fit2[anchor] >= 4u) {
+        let t = e[2];
+        e[2] = e[3];
+        e[3] = t;
+        for (var i = 0u; i < 16u; i = i + 1u) {
+            if (enc_region(p, i) == 1u) {
+                enc_fit2[i] = 7u - enc_fit2[i];
+            }
+        }
+    }
+    enc_ends2 = e;
+    var fits = 1u;
+    if ((m.w & 1u) == 1u) {
+        for (var k = 1u; k < 4u; k = k + 1u) {
+            for (var c = 0u; c < 3u; c = c + 1u) {
+                let half = i32(1u << (enc_delta_bits(m, c) - 1u));
+                let d = i32(e[k][c]) - i32(e[0][c]);
+                if (d < -half || d >= half) {
+                    fits = 0u;
+                }
+            }
+        }
+    }
+    return vec3<u32>(fits, total.x, total.y);
+}
+
+// `RegionLine`: a line through one region's points, its extent along its axis and the
+// estimate of the error 3-bit indices between its ends would leave.
+struct EncLine {
+    mean: vec3<f32>,
+    axis: vec3<f32>,
+    lo: f32,
+    hi: f32,
+    estimate: f32,
+};
+
+// `RegionLine::fit` for region r of partition p, from the region's sums in the CPU's order.
+fn enc_line(p: u32, r: u32) -> EncLine {
+    var n = 0.0;
+    var s = vec3<f32>(0.0);
+    var xx = 0.0;
+    var xy = 0.0;
+    var xz = 0.0;
+    var yy = 0.0;
+    var yz = 0.0;
+    var zz = 0.0;
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        if (enc_region(p, i) == r) {
+            let q = enc_p[i];
+            n = n + 1.0;
+            s = s + q;
+            xx = xx + q.x * q.x;
+            xy = xy + q.x * q.y;
+            xz = xz + q.x * q.z;
+            yy = yy + q.y * q.y;
+            yz = yz + q.y * q.z;
+            zz = zz + q.z * q.z;
+        }
+    }
+    let mean = vec3<f32>(s.x / n, s.y / n, s.z / n);
+    let cxx = xx - n * mean.x * mean.x;
+    let cxy = xy - n * mean.x * mean.y;
+    let cxz = xz - n * mean.x * mean.z;
+    let cyy = yy - n * mean.y * mean.y;
+    let cyz = yz - n * mean.y * mean.z;
+    let czz = zz - n * mean.z * mean.z;
+    var cov = array<vec3<f32>, 3>(
+        vec3<f32>(cxx, cxy, cxz),
+        vec3<f32>(cxy, cyy, cyz),
+        vec3<f32>(cxz, cyz, czz),
+    );
+    var axis = vec3<f32>(1.0);
+    for (var it = 0; it < 8; it = it + 1) {
+        var next: vec3<f32>;
+        for (var row = 0; row < 3; row = row + 1) {
+            next[row] = cov[row].x * axis.x + cov[row].y * axis.y + cov[row].z * axis.z;
+        }
+        let len = sqrt(next.x * next.x + next.y * next.y + next.z * next.z);
+        if (len < 1e-12) {
+            break;
+        }
+        axis = next / len;
+    }
+    var lo = 3.4028234663852886e38;
+    var hi = -3.4028234663852886e38;
+    var off = 0.0;
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        if (enc_region(p, i) == r) {
+            let q = enc_p[i];
+            let d = q - mean;
+            let t = d.x * axis.x + d.y * axis.y + d.z * axis.z;
+            lo = min(lo, t);
+            hi = max(hi, t);
+            let ox = q.x - mean.x - axis.x * t;
+            let oy = q.y - mean.y - axis.y * t;
+            let oz = q.z - mean.z - axis.z * t;
+            off = off + (ox * ox + oy * oy + oz * oz);
+        }
+    }
+    let step = (hi - lo) / 7.0;
+    // (31 / 64)², exact.
+    let estimate = (off + n * step * step / 12.0) * 0.234619140625;
+    return EncLine(mean, axis, lo, hi, estimate);
+}
+
+// `RegionLine::ends`: the line's ends, the one nearer `anchor` first.
+fn enc_line_ends(l: EncLine, anchor: vec3<f32>) -> array<vec3<f32>, 2> {
+    let e0 = clamp(l.mean + l.axis * l.lo, vec3<f32>(0.0), vec3<f32>(65535.0));
+    let e1 = clamp(l.mean + l.axis * l.hi, vec3<f32>(0.0), vec3<f32>(65535.0));
+    let d0 = anchor - e0;
+    let d1 = anchor - e1;
+    if (d1.x * d1.x + d1.y * d1.y + d1.z * d1.z < d0.x * d0.x + d0.y * d0.y + d0.z * d0.z) {
+        return array<vec3<f32>, 2>(e1, e0);
+    }
+    return array<vec3<f32>, 2>(e0, e1);
+}
+
+// `bc6h_two_region_refit`: least-squares endpoints for each region from its indices; a region
+// whose fit is degenerate keeps `ends`.
+fn enc_refit(p: u32, indices: array<u32, 16>, ends: array<vec3<f32>, 4>) -> array<vec3<f32>, 4> {
+    var out = ends;
+    var idx = indices;
+    for (var r = 0u; r < 2u; r = r + 1u) {
+        var aa = 0.0;
+        var ab = 0.0;
+        var bb = 0.0;
+        var ax = vec3<f32>(0.0);
+        var bx = vec3<f32>(0.0);
+        for (var i = 0u; i < 16u; i = i + 1u) {
+            if (enc_region(p, i) != r) {
+                continue;
+            }
+            let v = f32(ENC_W3[idx[i]]) * 0.015625;
+            let u = 1.0 - v;
+            aa = aa + u * u;
+            ab = ab + u * v;
+            bb = bb + v * v;
+            ax = ax + u * enc_p[i];
+            bx = bx + v * enc_p[i];
+        }
+        let det = aa * bb - ab * ab;
+        if (abs(det) < 1e-6) {
+            continue;
+        }
+        out[2u * r] = clamp((ax * bb - bx * ab) / det, vec3<f32>(0.0), vec3<f32>(65535.0));
+        out[2u * r + 1u] = clamp((bx * aa - ax * ab) / det, vec3<f32>(0.0), vec3<f32>(65535.0));
+    }
+    return out;
+}
+
+// A 64-bit (high, low) as f32, rounded to nearest even as Rust's `u64 as f32`.
+fn enc_u64_f32(v: vec2<u32>) -> f32 {
+    if (v.x == 0u && v.y < 0x01000000u) {
+        return f32(v.y);
+    }
+    // The leading bit (24 to 63); keep 24 bits.
+    var l = firstLeadingBit(v.y);
+    if (v.x != 0u) {
+        l = 32u + firstLeadingBit(v.x);
+    }
+    let sh = l - 23u;
+    var m: u32;
+    if (sh < 32u) {
+        m = (v.y >> sh) | (v.x << (32u - sh));
+    } else {
+        m = v.x >> (sh - 32u);
+    }
+    // The first bit shifted out, and whether any below it is set.
+    let k = sh - 1u;
+    var round_bit: u32;
+    var sticky: bool;
+    if (k < 32u) {
+        round_bit = (v.y >> k) & 1u;
+        sticky = (v.y & ((1u << k) - 1u)) != 0u;
+    } else {
+        round_bit = (v.x >> (k - 32u)) & 1u;
+        sticky = v.y != 0u || (v.x & ((1u << (k - 32u)) - 1u)) != 0u;
+    }
+    if (round_bit == 1u && (sticky || (m & 1u) == 1u)) {
+        m = m + 1u;
+        if (m == 0x01000000u) {
+            m = 0x00800000u;
+            l = l + 1u;
+        }
+    }
+    return bitcast<f32>(((l + 127u) << 23u) | (m & 0x007fffffu));
+}
+
+struct EncBlock {
+    better: bool,
+    words: vec4<u32>,
+};
+
+// `bc6h_two_region`, then the choice: `better` when the best two-region block has less error
+// than mode 11's `mode11`, with that block in `words`.
+fn enc_two_region(mode11: vec2<u32>) -> EncBlock {
+    var none = EncBlock(false, vec4<u32>(0u));
+    // The best two partitions by the estimate; equal estimates keep the lower partition.
+    var est = array<f32, 2>(3.4028234663852886e38, 3.4028234663852886e38);
+    var part = array<u32, 2>(0u, 0u);
+    var lines: array<EncLine, 4>;
+    for (var p = 0u; p < 32u; p = p + 1u) {
+        let l0 = enc_line(p, 0u);
+        let l1 = enc_line(p, 1u);
+        let e = l0.estimate + l1.estimate;
+        if (e < est[0]) {
+            est[1] = est[0];
+            part[1] = part[0];
+            lines[2] = lines[0];
+            lines[3] = lines[1];
+            est[0] = e;
+            part[0] = p;
+            lines[0] = l0;
+            lines[1] = l1;
+        } else if (e < est[1]) {
+            est[1] = e;
+            part[1] = p;
+            lines[2] = l0;
+            lines[3] = l1;
+        }
+    }
+    if (est[0] >= enc_u64_f32(mode11)) {
+        return none;
+    }
+    var has = false;
+    var b_mode = 0u;
+    var b_part = 0u;
+    var b_ends: array<vec3<u32>, 4>;
+    var b_idx: array<u32, 16>;
+    var b_err = vec2<u32>(0u);
+    for (var t = 0u; t < 2u; t = t + 1u) {
+        let p = part[t];
+        let r0 = enc_line_ends(lines[2u * t], enc_p[0]);
+        let r1 = enc_line_ends(lines[2u * t + 1u], enc_p[ENC_ANCHORS[p]]);
+        let ends = array<vec3<f32>, 4>(r0[0], r0[1], r1[0], r1[1]);
+        for (var mode = 0u; mode < 10u; mode = mode + 1u) {
+            var f = enc_two_fit(mode, p, enc_quantize_ends(mode, ends));
+            var f_idx = enc_fit2;
+            var f_ends = enc_ends2;
+            // Two least-squares refits from the chosen indices, while they lower the error.
+            var current = ends;
+            for (var refit = 0; refit < 2; refit = refit + 1) {
+                if (f.x == 0u) {
+                    break;
+                }
+                current = enc_refit(p, f_idx, current);
+                let next = enc_two_fit(mode, p, enc_quantize_ends(mode, current));
+                if (next.x == 1u && enc_less(next.yz, f.yz)) {
+                    f = next;
+                    f_idx = enc_fit2;
+                    f_ends = enc_ends2;
+                } else {
+                    break;
+                }
+            }
+            if (f.x == 1u && (!has || enc_less(f.yz, b_err))) {
+                has = true;
+                b_mode = mode;
+                b_part = p;
+                b_ends = f_ends;
+                b_idx = f_idx;
+                b_err = f.yz;
+            }
+        }
+    }
+    if (!has) {
+        return none;
+    }
+    // Nudge each endpoint channel a step or two, at the mode's precision, while it helps.
+    let m = ENC_MODES[b_mode];
+    let max_q = i32((1u << m.y) - 1u);
+    for (var pass_ = 0; pass_ < 2; pass_ = pass_ + 1) {
+        var improved = false;
+        for (var e = 0u; e < 4u; e = e + 1u) {
+            for (var c = 0u; c < 3u; c = c + 1u) {
+                for (var di = 0; di < 4; di = di + 1) {
+                    let delta = select(di - 2, di - 1, di >= 2);
+                    let moved = i32(b_ends[e][c]) + delta;
+                    if (moved < 0 || moved > max_q) {
+                        continue;
+                    }
+                    var ends = b_ends;
+                    ends[e][c] = u32(moved);
+                    let f = enc_two_fit(b_mode, b_part, ends);
+                    if (f.x == 1u && enc_less(f.yz, b_err)) {
+                        b_ends = enc_ends2;
+                        b_idx = enc_fit2;
+                        b_err = f.yz;
+                        improved = true;
+                    }
+                }
+            }
+        }
+        if (!improved) {
+            break;
+        }
+    }
+    if (!enc_less(b_err, mode11)) {
+        return none;
+    }
+    // `bc6h_pack_block`: the mode code, the endpoint fields by the mode's runs (x, y and z as
+    // deltas from w in the transformed modes), the partition, then the indices from bit 82,
+    // each anchor's with one bit fewer.
+    var fields: array<vec3<u32>, 4>;
+    fields[0] = b_ends[0];
+    for (var k = 1u; k < 4u; k = k + 1u) {
+        for (var c = 0u; c < 3u; c = c + 1u) {
+            if ((m.w & 1u) == 1u) {
+                fields[k][c] = (b_ends[k][c] - b_ends[0][c]) & ((1u << enc_delta_bits(m, c)) - 1u);
+            } else {
+                fields[k][c] = b_ends[k][c];
+            }
+        }
+    }
+    var words = vec4<u32>(m.x & 0xffu, 0u, 0u, 0u);
+    var at = (m.x >> 8u) & 0xffu;
+    let first = (m.w >> 8u) & 0xffu;
+    let runs = m.w >> 16u;
+    for (var j = 0u; j < runs + 17u; j = j + 1u) {
+        var v: u32;
+        var len: u32;
+        if (j < runs) {
+            let run = ENC_RUNS[first + j];
+            let field = run & 0xffu;
+            len = run >> 16u;
+            v = (fields[field / 3u][field % 3u] >> ((run >> 8u) & 0xffu)) & ((1u << len) - 1u);
+        } else if (j == runs) {
+            v = b_part;
+            len = 5u;
+        } else {
+            let i = j - runs - 1u;
+            len = select(3u, 2u, i == 0u || i == ENC_ANCHORS[b_part]);
+            v = b_idx[i] & ((1u << len) - 1u);
+        }
+        let word = at / 32u;
+        let shift = at % 32u;
+        words[word] = words[word] | (v << shift);
+        if (shift + len > 32u) {
+            words[word + 1u] = words[word + 1u] | (v >> (32u - shift));
+        }
+        at = at + len;
+    }
+    return EncBlock(true, words);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -3156,6 +3698,14 @@ fn capture_encode(@builtin(global_invocation_id) gid: vec3<u32>) {
             words[word + 1u] = words[word + 1u] | (v >> (32u - off));
         }
         bit = bit + 4u;
+    }
+    // Every score is at least 0, so a block mode 11 fits exactly never tries the partitions
+    // (the CPU's own rule: no score below mode 11's error), and skips their cost.
+    if (ENC_TWO_REGION && (best.x != 0u || best.y != 0u)) {
+        let two = enc_two_region(best);
+        if (two.better) {
+            words = two.words;
+        }
     }
     let index = enc.info.z + (u32(layer) * enc.info.w + gid.y) * enc.info.y + gid.x;
     enc_out[index] = words;

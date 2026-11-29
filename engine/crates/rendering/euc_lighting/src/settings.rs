@@ -38,6 +38,7 @@ pub const RUNTIME_CAPTURES: &str = "r.gi.runtime_captures";
 pub const CAPTURE_FACES_PER_FRAME: &str = "r.gi.capture_faces_per_frame";
 pub const CAPTURE_RELIGHT_DEG: &str = "r.gi.capture_relight_deg";
 pub const CAPTURE_BC6H: &str = "r.gi.capture_bc6h";
+pub const CAPTURE_BC6H_TWO_REGION: &str = "r.gi.capture_bc6h_two_region";
 pub const RELIT_CAPTURES: &str = "r.gi.relit_captures";
 pub const TIME_KEY_BLEND: &str = "r.gi.time_key_blend";
 pub const TIME_KEY_HYSTERESIS: &str = "r.gi.time_key_hysteresis_deg";
@@ -84,6 +85,7 @@ pub const KEYS: &[&str] = &[
     CAPTURE_FACES_PER_FRAME,
     CAPTURE_RELIGHT_DEG,
     CAPTURE_BC6H,
+    CAPTURE_BC6H_TWO_REGION,
     RELIT_CAPTURES,
     TIME_KEY_BLEND,
     TIME_KEY_HYSTERESIS,
@@ -257,6 +259,9 @@ pub struct LightingSettings {
     /// Run-time captures are encoded to BC6H on the GPU, so the capture pool stays BC6H on a
     /// GPU with BC (LGT-32); off, the pool is halves while run-time captures are placed.
     pub capture_bc6h: bool,
+    /// The GPU encoder also writes the ten two-region BC6H modes where they have less error, as
+    /// the texture cook does (LGT-34); off, mode 11 only (LGT-32), cheaper to encode.
+    pub capture_bc6h_two_region: bool,
     /// Baked captures with light terms are relit to the sun and the sky on the GPU when they
     /// change (LGT-31); off, they keep the light of their bake.
     pub relit_captures: bool,
@@ -343,6 +348,7 @@ impl LightingSettings {
             capture_faces_per_frame: pick([1, 1, 2, 3]),
             capture_relight_deg: 2.0,
             capture_bc6h: true,
+            capture_bc6h_two_region: pick([0, 0, 1, 1]) == 1,
             relit_captures: true,
             time_key_blend: true,
             time_key_hysteresis_deg: 1.0,
@@ -447,6 +453,10 @@ impl LightingSettings {
                 .is_some(),
             CAPTURE_FACES_PER_FRAME => set(&mut self.capture_faces_per_frame, int(0, 6)),
             CAPTURE_BC6H => value.as_bool().map(|on| self.capture_bc6h = on).is_some(),
+            CAPTURE_BC6H_TWO_REGION => value
+                .as_bool()
+                .map(|on| self.capture_bc6h_two_region = on)
+                .is_some(),
             RELIT_CAPTURES => value.as_bool().map(|on| self.relit_captures = on).is_some(),
             TIME_KEY_BLEND => value.as_bool().map(|on| self.time_key_blend = on).is_some(),
             TIME_KEY_HYSTERESIS => value
@@ -682,6 +692,10 @@ mod tests {
         assert!(s.apply(CAPTURE_BC6H, &SettingValue::Bool(false)));
         assert!(!s.capture_bc6h);
         assert!(!s.apply(CAPTURE_BC6H, &SettingValue::Int(1)));
+        assert!(s.capture_bc6h_two_region);
+        assert!(s.apply(CAPTURE_BC6H_TWO_REGION, &SettingValue::Bool(false)));
+        assert!(!s.capture_bc6h_two_region);
+        assert!(!s.apply(CAPTURE_BC6H_TWO_REGION, &SettingValue::Int(1)));
         assert!(s.relit_captures);
         assert!(s.apply(RELIT_CAPTURES, &SettingValue::Bool(false)));
         assert!(!s.relit_captures);
