@@ -15,16 +15,18 @@ use euc_io::package::VerifyMode;
 #[cfg(mesh)]
 use euc_io::{PackageMount, Vfs};
 
-#[cfg(mesh)]
+#[cfg(any(mesh, feature = "opus"))]
 use crate::cook::decode_audio;
 use crate::cook::{CookMode, CookTarget, Cooker};
 use crate::decode_wav;
+#[cfg(import)]
+use crate::encode_png;
 #[cfg(mesh)]
 use crate::hot_reload::{ChangeKind, HotReload};
 use crate::texture::CookedTexture;
 #[cfg(mesh)]
 use crate::{decode_cooked_mesh, AssetError, CompressedClip};
-use crate::{encode_png, PipelineSettings, TextureFormat};
+use crate::{PipelineSettings, TextureFormat};
 
 struct Project(PathBuf);
 
@@ -1844,6 +1846,7 @@ fn collider<'a>(report: &'a crate::CookReport, path: &str) -> &'a crate::Artifac
         .expect("a collider sub-asset")
 }
 
+#[cfg(import)]
 fn dev_cook(project: &Project, cooker: &Cooker) -> crate::CookReport {
     cooker
         .cook(
@@ -2076,6 +2079,7 @@ fn every_byte_image() -> Vec<u8> {
 }
 
 /// Marks `path` a data image with the importer setting `usage: "data"`.
+#[cfg(import)]
 fn mark_data_image(project: &Project, path: &str) {
     mark_usage(project, path, "data");
 }
@@ -2099,6 +2103,8 @@ fn mark_usage(project: &Project, path: &str, usage: &str) {
         .unwrap();
 }
 
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
 #[test]
 fn data_image_survives_a_block_cook() {
     let project = Project::new("data-image-block");
@@ -2283,6 +2289,7 @@ fn ne_bytes(samples: &[u16]) -> Vec<u8> {
 }
 
 /// A cooker for `project` with `cook.color_images` set.
+#[cfg(import)]
 fn cooker_with(project: &Project, color_images: crate::ColorImages) -> Cooker {
     let settings = PipelineSettings {
         local_parallelism: 2,
@@ -2294,6 +2301,8 @@ fn cooker_with(project: &Project, color_images: crate::ColorImages) -> Cooker {
     Cooker::with_settings(&project.0, &project.content(), settings).unwrap()
 }
 
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
 #[test]
 fn pixel_image_survives_a_block_cook() {
     let project = Project::new("pixel-image-block");
@@ -2487,6 +2496,8 @@ fn color_images_leaves_filtered_keys_alone() {
     assert_eq!(cook(crate::ColorImages::Filtered).ddc.misses, 0);
 }
 
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
 #[test]
 fn pixel_folder_and_package_reads_match() {
     use crate::content::{Content, ContentSource};
@@ -2538,7 +2549,6 @@ fn pixel_folder_and_package_reads_match() {
 fn pixel_refuses_hdr_and_ktx2() {
     use crate::content::{Content, ContentSource};
     let texels = every_byte_image();
-    let exr = crate::encode_exr(2, 2, &[0.5; 16], true).unwrap();
     let texture = crate::TextureIr {
         name: "cells".into(),
         width: 16,
@@ -2556,7 +2566,16 @@ fn pixel_refuses_hdr_and_ktx2() {
         .unwrap(),
     )
     .unwrap();
-    for (name, bytes, what) in [("glow.exr", &exr, "HDR"), ("bricks.ktx2", &ktx2, "KTX2")] {
+    #[cfg_attr(not(import), allow(unused_mut))]
+    let mut cases = vec![("bricks.ktx2", ktx2, "KTX2")];
+    // Writing the EXR needs the source importers; refusing it, like the KTX2, does not (APIPE-41).
+    #[cfg(import)]
+    cases.push((
+        "glow.exr",
+        crate::encode_exr(2, 2, &[0.5; 16], true).unwrap(),
+        "HDR",
+    ));
+    for (name, bytes, what) in &cases {
         let err = crate::decode_pixel_texture(bytes).unwrap_err().to_string();
         assert!(
             err.contains("pixel image") && err.contains(what),
@@ -2671,6 +2690,7 @@ fn bc7_quality_changes_texture_keys_only() {
 }
 
 /// A two-frame Aseprite sheet at `chars/hero.sheet.json` and its PNG.
+#[cfg(import)]
 fn write_sheet(project: &Project, grey_scale: u32) {
     use crate::sprite_sheet::tests::{aseprite, frame};
     let rgba: Vec<u8> = (0..8u32)
@@ -2711,6 +2731,8 @@ fn sheet_json_is_its_own_format() {
     assert_eq!(crate::cook::importer_for("a.json"), None);
 }
 
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
 #[test]
 fn sheet_cook_twice_identical() {
     // Two projects, so the second cook shares no cache with the first.
@@ -2729,6 +2751,8 @@ fn sheet_cook_twice_identical() {
     assert_eq!(sheet.clips[0].events[0].name, "blink");
 }
 
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
 #[test]
 fn png_is_a_build_reference_of_the_sheet() {
     use crate::hot_reload::HotReload;
@@ -2767,6 +2791,8 @@ fn png_is_a_build_reference_of_the_sheet() {
     assert_ne!(db.get(sheet).unwrap().cooked[0].hash, before);
 }
 
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
 #[test]
 fn content_sprite_sheet_folder_matches_package() {
     use crate::content::{Content, ContentSource};
@@ -2802,6 +2828,8 @@ fn content_sprite_sheet_folder_matches_package() {
 
 /// IO-16: a browser build reads the cook's package from memory, fetched whole. The same calls
 /// load the same assets from the bytes as from the file, with the same checks.
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
 #[test]
 fn a_package_in_memory_loads_what_its_file_does() {
     use crate::content::{Content, ContentSource};
@@ -2873,6 +2901,8 @@ fn a_package_in_memory_loads_what_its_file_does() {
     assert!(err.to_string().contains(crate::PACKAGE_FILE), "{err}");
 }
 
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
 #[test]
 fn plain_json_stays_a_plain_file() {
     use crate::content::{Content, ContentSource};
@@ -2920,6 +2950,8 @@ fn plain_json_stays_a_plain_file() {
 /// The keys a cook gives a PNG and a sprite sheet with fixed ids, against their values before
 /// APIPE-20 (`main` at `2fb919a4`): sheets key on their own `sprite-sheet` input, so the PNG's
 /// key, like every other non-sheet key, is unchanged, and the sheet's changes.
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
 #[test]
 fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
     let project = Project::new("pinned-key");
@@ -3227,6 +3259,8 @@ fn step_runner_keys_per_host_steps_on_the_full_triple_and_maths() {
     assert_ne!(ours, tagged(&old));
 }
 
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
 #[test]
 fn an_unknown_texture_usage_is_refused() {
     let project = Project::new("usage-typo");
@@ -3314,7 +3348,12 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
             // The sound's key moved once with the codec fingerprint's PCM16 scale (APIPE-34).
             // All three moved with TEXTURE_PROCESSOR_VERSION 4 (LGT-33): every source keys on
             // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7).
-            "c70fc9a0541ca57a20f45ea52d4e7873e728fe4d1f30f6e9cb86663e742dc1e7",
+            // A build without `opus` keys sounds on no Opus maths fingerprint (APIPE-41).
+            if cfg!(feature = "opus") {
+                "c70fc9a0541ca57a20f45ea52d4e7873e728fe4d1f30f6e9cb86663e742dc1e7"
+            } else {
+                "7467365cf27b3a4ee28b7080a6f8827e2533e605af72351a01fbb45c7d702b34"
+            },
         ]
     );
     let exact = cooker_with(&project, crate::ColorImages::Exact);

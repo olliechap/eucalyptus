@@ -2,9 +2,12 @@
 
 use std::time::Duration;
 
+// The fixtures need the ECS; crates below it take this crate without them (APIPE-41).
+#[cfg(feature = "fixtures")]
 use euc_verify_harness::fixtures::{seeded_world, state_hash, SyntheticWorldDesc};
 use euc_verify_harness::{euc_test, run_test_logged, TestMeta};
 
+#[cfg(feature = "fixtures")]
 #[euc_test(tags = ["fixtures", "ecs"], invariant = "VER-HARNESS-1", deterministic, timeout_ms = 20_000)]
 fn a_seeded_world_ticks_to_the_same_hash_twice() -> u64 {
     let mut world = seeded_world(
