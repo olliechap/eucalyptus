@@ -119,7 +119,7 @@ and an anchor on blocked ground, or with no such cell within two steps, is refus
 registered). `points.anchors@1` places a designer's anchor list;
 `mask.splines@1` draws splines into a mask with a falloff.
 
-Generated splines into terrain roads (PROC-20, review): a bake output's `TerrainTarget::Splines`
+Generated splines into terrain roads (PROC-20, done): a bake output's `TerrainTarget::Splines`
 lists road styles by tag (lane width, sidewalks, profile, surface and shoulder layers, falloff,
 priority, the steepest superelevation), and `BakeResult::write_terrain` turns each baked spline
 into an `euc_terrain::SplineRoad`: kind from class, control points one for one, lanes left to

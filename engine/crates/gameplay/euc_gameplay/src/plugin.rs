@@ -2,8 +2,8 @@
 //!
 //! Order each tick: `gameplay.root_motion` → `gameplay.warped_moves` → `gameplay.controllers`
 //! → `gameplay.riders` → `gameplay.movement` → `gameplay.warped_starts` → physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
-//! `gameplay.loudness` → `gameplay.camera_shake` → `gameplay.camera` → `gameplay.view` → `gameplay.saves` → `gameplay.anim_params` → `anim.evaluate` (when the
-//! animation plugin is installed).
+//! `gameplay.loudness` → `gameplay.camera_shake` → `gameplay.camera` → `gameplay.view` → `gameplay.saves` → `gameplay.anim_params` → `gameplay.anim_lod_pin` →
+//! `anim.evaluate` (when the animation plugin is installed).
 
 use std::sync::Arc;
 
@@ -158,6 +158,22 @@ impl GameplayPlugin {
             hook(anim::ANIM_PARAMS),
             anim::anim_params,
         );
+        // Every world gets a LOD viewer from its camera (ANIM-22); a game removes the
+        // `CameraLodViewer` to have none, and `euc_gameplay_net` removes it on a server. The
+        // characters the simulation reads from their animation are pinned at Full immediately
+        // before `anim.evaluate`, after every engine system that can start root motion or a
+        // montage (the warped moves and riders run before the step), so no tick evaluates one
+        // of them below Full.
+        if world.resource::<crate::CameraLodViewer>().is_none() {
+            world.insert_resource(crate::CameraLodViewer::new());
+        }
+        let mut pins = crate::anim_lod::OfflinePins::default();
+        world.add_system_between(
+            anim::ANIM_PARAMS,
+            euc_animation::EVALUATE,
+            hook(crate::anim_lod::ANIM_LOD_PIN),
+            move |world: &mut World| pins.run(world),
+        );
         Ok(())
     }
 }
@@ -262,6 +278,15 @@ fn run_job(query: &SceneQuery, dt: f32, job: Job) -> Done {
     }
 }
 
+/// Whether `gameplay.movement` steps `entity` this tick: a character with its movement and a
+/// transform that nothing else steps (no [`ExternalStep`]). `gameplay.anim_lod_pin` pins the
+/// same pawns (ANIM-22).
+pub(crate) fn stepped_by_movement(world: &World, entity: Entity) -> bool {
+    world.get::<CharacterMovement>(entity).is_some()
+        && world.get::<WorldTransform>(entity).is_some()
+        && world.get::<ExternalStep>(entity).is_none()
+}
+
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 fn movement(world: &mut World) {
@@ -272,7 +297,7 @@ fn movement(world: &mut World) {
     let dt = physics.desc().tick_dt();
     let jobs: Vec<Job> = sorted(world.entities_with::<CharacterMovement>())
         .into_iter()
-        .filter(|entity| world.get::<ExternalStep>(*entity).is_none())
+        .filter(|&entity| stepped_by_movement(world, entity))
         .filter_map(|entity| {
             Some(Job {
                 entity,

@@ -83,7 +83,7 @@ pub use aim::{
     eye_of, look_angles_to, look_dir, look_of, look_rotation, shoulder_pose, solve_aim,
     solve_aim_with, AimPose, AimRig, AimSolve, AimStance, PawnEye, Shoulder, ShoulderPose,
 };
-pub use anim_lod::CameraLodViewer;
+pub use anim_lod::{CameraLodViewer, NetworkedAnimLod, ANIM_LOD_PIN};
 pub use attributes::{
     aggregate, Attribute, AttributeDef, AttributeId, AttributeModifier, AttributeSet,
     AttributeSetDef, AttributeSlot, ModOp,

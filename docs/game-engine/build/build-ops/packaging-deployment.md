@@ -617,7 +617,7 @@ refuses, on Linux and macOS as well as Windows.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | BUILD-30, IO-16 | review |
+| P4w | M | BUILD-30, IO-16 | done |
 
 **Scope.** `euc_package` writes a game's web release: `wasm-opt -Oz` when installed, content-hashed
 file names for long caching, precompressed `.br` and `.gz` beside each file, a `_headers` example
@@ -827,19 +827,21 @@ keeps `xtask web`'s unhashed folder working.
 - Provisional on: BUILD-30, IO-16 (and theirs: PLAT-24, VER-31).
 
 Still open:
-- Person check: `cargo deny check licenses bans` passes with `brotli` and its three crates
+- Person check (delegated, Decision Maker, 2026-11-29): met, reviews/done-sweep/batch32-ruling.md Q1: deny passes in b15a and the licences are accepted. `cargo deny check licenses bans` passes with `brotli` and its three crates
   (BSD-3-Clause AND MIT; BSD-3-Clause; BSD-3-Clause OR MIT), and the licences are accepted.
-- Person check: with binaryen installed, `cargo run -p xtask -- web --smoke --package` reports
+- Person check (delegated, Decision Maker, 2026-11-29): met, reviews/done-sweep/batch32-ruling.md Q3 (binaryen 123; 108 fails, filed as PKG-27, F2). With binaryen installed, `cargo run -p xtask -- web --smoke --package` reports
   `wasm-opt -Oz` with a smaller wasm and the smoke still passes (the `--enable-*` feature flags
   are Rust 1.99's wasm32 defaults).
-- Person check: upload a release folder to a static host (GitHub Pages or itch.io) and play it
+- Person check (delegated, Decision Maker, 2026-11-29): carried to VER-23, reviews/done-sweep/batch32-ruling.md P1. Upload a release folder to a static host (GitHub Pages or itch.io) and play it
   in desktop Chrome; on a host that reads `_headers` (Netlify or Cloudflare Pages), the hashed
   files come back with `immutable`.
-- Person check (carried from BUILD-30 and IO-16): play the `2d_top_down` starter's web build in
+- Person check (carried from BUILD-30 and IO-16; delegated, Decision Maker, 2026-11-29: already on VER-23, reviews/done-sweep/batch32-ruling.md row 11): play the `2d_top_down` starter's web build in
   desktop Chrome.
-- Person check (carried from VER-31): approve the fixture's golden screenshot.
+- Person check (carried from VER-31; delegated, Decision Maker, 2026-11-29: VER-36, reviews/done-sweep/batch32-ruling.md row 11): approve the fixture's golden screenshot.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md); [web-play.md](../../web-play.md).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 11 and Q1, Q3: `reviews/done-sweep/retro-PKG-24.md` approve; the licences accepted; `wasm-opt -Oz` met with binaryen 123; filing: PKG-27, a minimum wasm-opt version (F2); carry: the static host to VER-23 (P1); record `reviews/done-sweep/PKG-24.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### PKG-25 Notices for code ported into first-party crates ship with the game
 
@@ -884,6 +886,25 @@ named through `symbolicate_report`.
 
 **Spec.** Module spec, symbols and crash reports; PLAT-17's Built paragraph in the platform build
 spec.
+
+### PKG-27 A minimum wasm-opt version
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | PKG-24 | todo |
+
+**Goal.** Filed by the PKG-24 done ruling (`reviews/done-sweep/batch32-ruling.md` F2; `reviews/done-sweep/retro-PKG-24.md` S1).
+`optimise_wasm` (`euc_package/src/web.rs`:469 to :523) keeps any output that starts with `\0asm`
+and is no larger (:501); binaryen 108 wrote a wasm that fails in `__wbindgen_init_externref_table`,
+and 123 works (`extra-b32-ruler.log` parts 2 and 3). Parse the version `wasm-opt --version`
+already returns; below a tested minimum skip the step and say so in the report, as for
+`NotInstalled`, naming the found and the required version. Record the lowest version that passes
+the packaged smoke.
+
+**Tests.** A fake `wasm-opt` printing "wasm-opt version 108" is skipped with the report's line, and
+the release still packs.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), PKG-24.
 
 ## Module rules for implementers
 

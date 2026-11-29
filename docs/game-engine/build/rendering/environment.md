@@ -1158,7 +1158,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-05, MAT-16 | review |
+| P4 | M | ENV-05, MAT-16 | done |
 
 **Goal.** A fog volume can be a material: a smoke-filled hall whose smoke thins toward the
 ceiling, a swamp whose mist curls with a noise texture, a glowing spore cloud. A `FogVolume` that
@@ -1250,7 +1250,7 @@ material is the height layer's exponential, under a fog of zero density: every l
 and a constant material over a height layer: every lit froxel within 1% of `lit_point` of
 `medium_at_with`); `volumes_without_materials_are_unchanged` (with the runtime and the stage, a
 plain volume's lit volume is bit for bit what it was without them);
-`a_material_volume_without_the_runtime_keeps_its_own_medium`.
+and, in `volumes_without_materials_are_unchanged`, a volume naming a material with no runtime keeps its own medium, bit for bit (reviews/done-sweep/batch33-ruling.md Q2).
 
 **Settings.** None.
 
@@ -1271,7 +1271,7 @@ the dispatches inside `env.fog_light` (`FOG_INJECT_PASS`) and
 `EnvironmentHandle::fog_material_dispatches`, `fog_material_fallbacks` and
 `fog_material_error` (with the `env.fog_material_*` counters) in `feature.rs`; the peer edge in
 `layers.ron`. Provisional on: ENV-05 and MAT-16 (review). Choices made here, for a person to
-confirm:
+confirm (confirmed as built, delegated, Decision Maker, 2026-11-29, reviews/done-sweep/batch33-ruling.md P3):
 - **The material is evaluated by an inject stage, not by the light pass.** The outline had
   `env.fog_light` registered as the stage and run once a material volume. Lighting is linear in
   the medium, so the stage only says what the medium is: each material volume's dispatch adds
@@ -1317,11 +1317,14 @@ Still open:
 - ENV-17 (temporal fog), ENV-18 (VFX smoke), ENV-19 (fog on translucents).
 - Materials' MAT-16 Built paragraph still says nothing in the engine consumes the stage; the
   materials owner may update it.
-- Person check: the new peer edge `("euc_env_render", "euc_materials")` in the protected
+- Architect approval of the `layers.ron` edge `("euc_env_render", "euc_materials")` (:399) for `451d40c6`: given (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/batch33-ruling.md Q3
+- Person check (delegated, Decision Maker, 2026-11-29): met, the architect approval above. The new peer edge `("euc_env_render", "euc_materials")` in the protected
   `layers.ron` (both module specs name it: environment's Depends on and Integration points,
   materials' Used by).
-- Person check: a run on real GPU hardware; the tests ran on lavapipe only. No golden was added.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- Person check (delegated, Decision Maker, 2026-11-29): Carried to VER-23 (reviews/done-sweep/batch33-ruling.md P1). A run on real GPU hardware; the tests ran on lavapipe only. No golden was added.
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 1; the `layers.ron` edge approved (Q3); D1 (Q2); choices confirmed (P3); carry: the real-GPU run to VER-23 (P1); record `reviews/done-sweep/ENV-15.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### ENV-17 Temporal volumetric fog
 
@@ -1605,7 +1608,7 @@ smoke flag is 0, so `cs_fog_light` takes ENV-17's path; on with an empty target,
 is the same bit for bit (`fog_smoke_off_is_unchanged`). ENV-05's, ENV-15's and ENV-17's GPU tests
 run with it on (the default) and pass unchanged.
 
-Provisional on: ENV-15 and ENV-17 (review); the VFX owner's review of the module and the writer.
+Provisional on: ENV-15 and ENV-17 (done); the VFX owner's review of the module and the writer.
 
 Choices:
 - **A contract in the renderer, not an edge between the two features.** The module spec's
@@ -2640,7 +2643,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-16, ENV-14 | review |
+| P4 | M | ENV-16, ENV-14 | done |
 
 **Goal.** Split from ENV-16. With clouds drawing and sky capture on, the light the scene takes
 from the sky is the sky the player sees: `env.sky_capture` and `env.sky_cubemap` see the
@@ -2738,7 +2741,7 @@ impl EnvironmentHandle {
 straddle it, the read wraps in azimuth and holds at the poles; with no cloud the twin is the
 clear sky with its ground shadowed. GPU (lavapipe, `tests/clouds.rs`):
 `the_cloud_sky_table_matches_the_cpu_twin` (texels against `cloud_sky_radiance` with
-`CloudTwin::march` and the read-back shadow map: transmittance within 0.03, light within 6% of
+`CloudTwin::march` and the read-back shadow map: transmittance within 0.03, light within 8% of
 the texel's brightest channel); `the_sky_capture_and_cube_see_the_clouds` (the capture's SH is
 `SkySh::project` of `cloud_sky_at` over the read-back table, the cube's mirror mip the table at
 each texel's direction; lighting holds the cloudy SH and the cube, the clouds' ambient the clear
@@ -2769,7 +2772,7 @@ mapping and read; `atmosphere_gpu.rs`: the capture's second set of sums, the cap
 cube's table bindings (`CubeTarget` grows to 32 bytes); `feature.rs`: `CLOUD_SKY_PASS`, the table
 and its schedule, `EnvironmentHandle::cloud_sky`, `cloud_sky_marches`, `clear_sky_sh`.
 
-Provisional on: ENV-14 and ENV-16 (done), and the module owner's review of the choices below.
+Provisional on: ENV-14 and ENV-16 (done), and the module owner's review of the choices below (given as built, delegated, Decision Maker, 2026-11-29, reviews/done-sweep/batch33-ruling.md P4).
 
 Choices:
 - **A table of the cloudy sky, not a march per capture direction.** The capture reads 1,024
@@ -2829,10 +2832,12 @@ Still open:
 - ENV-26: cloud shadows on glass and translucent materials.
 
 Person checks:
-- The look of an overcast and a broken sky lighting a scene and in a mirror floor, on a real
+- (Delegated, Decision Maker, 2026-11-29: the look Carried to VER-23 (reviews/done-sweep/batch33-ruling.md P1); the cost Carried to VER-20 (reviews/done-sweep/batch33-ruling.md P2).) The look of an overcast and a broken sky lighting a scene and in a mirror floor, on a real
   GPU; the cost of `env.cloud_sky` (2,048 marches a frame while clouds move) on the reference
   GPU. The tests ran on lavapipe only; no golden was added.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 2, with `reviews/done-sweep/retro-b33-prs.md` (N1, D3); the owner's review of the choices given (P4); carries: the look to VER-23 (P1), the cost to VER-20 (P2); record `reviews/done-sweep/ENV-22.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### ENV-23 The flat cloud layer
 
@@ -2941,7 +2946,7 @@ reads the clouds, so the modes differ in the image only.
 `EnvironmentHandle::cloud_layer`, the held shadow frame, the table's 8 × 8 schedule in flat mode,
 `build_flat_clouds`. `r.env.cloud_mode` is live. `cloud_sky_marches` now counts texels.
 
-Provisional on: ENV-22 (review), ENV-16 (done).
+Provisional on: ENV-22 (done), ENV-16 (done).
 
 Choices:
 - **The cached 3D clouds are ENV-22's table.** The spec's "2D cloud layer + cached 3D clouds" is

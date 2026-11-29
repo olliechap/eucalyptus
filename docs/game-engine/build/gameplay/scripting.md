@@ -29,7 +29,7 @@
 - SCRIPT-04 (done): `src/debug.rs`, breakpoints on nodes, pause and step on the tick boundary,
   pin values from `GraphProgram::pin_registers`, and the serde `DebugRequest`/`DebugResponse`
   protocol through `ScriptHost::debug`. No agent tool serves it yet.
-- SCRIPT-18 (review): `src/reflected.rs`, `HostBindings::add_reflected` and `add_registry`:
+- SCRIPT-18 (done): `src/reflected.rs`, `HostBindings::add_reflected` and `add_registry`:
   graphs call `#[script_api(call)]` functions through `FnInfo::call`, keyed by path.
 - SCRIPT-05 (done): `euc_script_bindgen` writes the schema export, a Markdown reference and
   `host.call` node descriptors from a registry; a game's test keeps its checked-in copy fresh.
@@ -509,7 +509,7 @@ gains a reflected component whose field is renamed, added and removed between bu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-15 | review |
+| P4m | S | SCRIPT-15 | done |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` N2). SCRIPT-15 copies registered names into the world, but `reflected_info` and `reflected_resource_info` still return the library's `&'static TypeInfo`, `SystemDesc::reads`/`writes` and the anchors still point into the library, and query `type_name`s come from it too. UI bindings and tools could keep a `TypeInfo` across a swap and read unmapped memory. Copy or intern them at registration, or return owned or borrowed views, as SCRIPT-15 did for names.
 
@@ -528,11 +528,13 @@ gains a reflected component whose field is renamed, added and removed between bu
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 20, reviewed in `reviews/p4m-b13a-pr804-review.md` (code approved; conditions 1 to 3 met on main); `euc_build` passes at f176a02d (`extra-b33.log` L1013); D5; record `reviews/done-sweep/SCRIPT-17.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
+
 ### SCRIPT-18 Graph host calls through reflected functions
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-17 | review |
+| P4 | M | REFL-17 | done |
 
 **Goal.** A game adds a function it marked `#[script_api(call)]` to its `HostBindings` in one
 call, and graphs call it through `host.call` with no hand-written `HostFn` closure: the node's
@@ -670,6 +672,8 @@ Still open:
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting"; reflection
 build spec REFL-17.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 2; record `reviews/done-sweep/SCRIPT-18.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
+
 ### SCRIPT-19 An agent tool that calls a script API function
 
 | Milestone | Size | Depends on | Status |
@@ -796,7 +800,7 @@ two reflected functions of different shapes beside the core nodes).
 **Review.** Old graph files load; literals round-trip bit for bit; every angle through `det`; no
 per-call allocation; no reflection or math crate edits; `WorldPos` never reaches a graph.
 
-**Built (review).** As above. Provisional on: REFL-19 (review), SCRIPT-18 (review), MATH-11
+**Built (review).** As above. Provisional on: REFL-19 (done), SCRIPT-18 (done), MATH-11
 and MATH-14 (review). Choices made here, each a person check below:
 - **The pins** are the four above, and `WorldPos` stays host-side, for the reasons under
   "Which pins". No new implicit conversions.

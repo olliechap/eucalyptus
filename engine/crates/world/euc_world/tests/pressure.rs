@@ -314,8 +314,9 @@ fn prefetch_halts_at_hard_and_resumes_at_ok() {
     );
 }
 
-#[test]
-fn critical_lets_a_cell_held_for_its_proxy_go_and_hard_does_not() {
+/// A rig whose level-1 proxy above `here` never finishes loading until the test lets it, with
+/// the source standing on its leaves for 20 ticks; the rig and the leaves.
+fn held_for_a_stalled_proxy() -> (Rig, CellId, Vec<CellId>) {
     let mut settings = settings(0.0);
     settings.hlod = HlodConfig {
         radius_m: {
@@ -330,8 +331,7 @@ fn critical_lets_a_cell_held_for_its_proxy_go_and_hard_does_not() {
     settings.planner.keep_margin = 0.0;
     let mut rig = Rig::new(settings, 8, true);
     let grid = *rig.partition.manifest().grid();
-    let here = pos(128.0, 128.0);
-    let leaf = CellId::from_world(here, 0, &grid);
+    let leaf = CellId::from_world(pos(128.0, 128.0), 0, &grid);
     let l1 = leaf.parent().unwrap();
     // The proxy's reads never come back, so the leaves must be held when the source leaves.
     rig.io.set_stalled(desc_asset(l1), true);
@@ -340,17 +340,53 @@ fn critical_lets_a_cell_held_for_its_proxy_go_and_hard_does_not() {
     assert!(leaves
         .iter()
         .all(|c| rig.partition.cell_state(*c) == CellState::Active));
-    let aside = [player(628.0, 128.0)];
+    (rig, l1, leaves)
+}
+
+#[test]
+fn hard_keeps_a_cell_held_for_its_proxy() {
+    let (mut rig, _, leaves) = held_for_a_stalled_proxy();
     rig.set(PressureLevel::Hard);
-    let hard = rig.run(&aside, 40);
+    let hard = rig.run(&[player(628.0, 128.0)], 40);
     for leaf in &leaves {
         assert_eq!(rig.partition.cell_state(*leaf), CellState::Active, "{leaf}");
     }
     assert!(hard.held >= 4);
     assert_eq!(hard.holds_dropped_on_pressure, 0);
+}
 
+/// WPART-33: at Critical a cell held while its proxy is still loading stays loaded (no
+/// resident representative exists, invariant 2); once the proxy is resident the hold is only
+/// for its fade, and Critical drops that.
+#[test]
+fn critical_keeps_a_cell_whose_proxy_is_loading_and_drops_a_fade_hold() {
+    let (mut rig, l1, leaves) = held_for_a_stalled_proxy();
+    let aside = [player(628.0, 128.0)];
     rig.set(PressureLevel::Critical);
-    let critical = rig.run(&aside, 20);
+    let loading = rig.run(&aside, 40);
+    assert_eq!(loading.pressure, PressureLevel::Critical);
+    for leaf in &leaves {
+        assert_eq!(rig.partition.cell_state(*leaf), CellState::Active, "{leaf}");
+    }
+    assert!(loading.held >= 4);
+    assert_eq!(loading.holds_dropped_on_pressure, 0);
+    assert!(!rig.partition.hlod().is_resident(l1));
+
+    // The proxy's reads come back: it becomes resident and starts to fade in, so the leaves'
+    // hold is now a fade hold, which Critical lets go.
+    rig.io.set_stalled(desc_asset(l1), false);
+    let mut dropped = 0;
+    for _ in 0..40 {
+        let stats = rig.run(&aside, 1);
+        dropped = stats.holds_dropped_on_pressure;
+        // No leaf leaves Active before its proxy is resident.
+        if leaves
+            .iter()
+            .any(|c| rig.partition.cell_state(*c) != CellState::Active)
+        {
+            assert!(rig.partition.hlod().is_resident(l1));
+        }
+    }
     for leaf in &leaves {
         assert_eq!(
             rig.partition.cell_state(*leaf),
@@ -358,8 +394,7 @@ fn critical_lets_a_cell_held_for_its_proxy_go_and_hard_does_not() {
             "{leaf}"
         );
     }
-    assert!(critical.holds_dropped_on_pressure >= 4);
-    assert_eq!(critical.pressure, PressureLevel::Critical);
+    assert!(dropped >= 4);
 }
 
 /// One drive with the level changing on a fixed schedule; its timeline and stats.

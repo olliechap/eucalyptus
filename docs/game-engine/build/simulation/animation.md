@@ -720,11 +720,13 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ANIM-18 | todo |
+| P4m | S | ANIM-18 | review |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md` S1). ANIM-18 sets `AnimLodViewer` only on a networked client, so every character in an offline world runs at Full. Give offline worlds the viewer too, from the side that owns the camera, on one condition: every pawn whose root motion feeds `gameplay.movement` is pinned at Full, so its movement never depends on where the camera is and offline determinism and replays hold.
 
 **Tests.** An offline world with the camera 20 m from a root-motion pawn and a cosmetic character: the pawn stays at Full and its movement trace is bit-identical to a run with no viewer; the cosmetic character runs at Half.
+
+**Built.** As amended by `reviews/p4m-b15-plan-ruling.md` (B1 to B6, Q2): `GameplayPlugin` gives every world a `CameraLodViewer`, with no setting (the opt-out is removing it); `gameplay.anim_lod_pin`, immediately before `anim.evaluate`, pins at Full every pawn `gameplay.movement` steps (through the step's own `stepped_by_movement`) and every character a hit zone is posed from, and removes only the pins it set; `GameplayNetPlugin` inserts `NetworkedAnimLod`, so the offline pins stand down on both sides and a server has no viewer. Tests: `pinned_characters_simulate_the_same_wherever_the_camera_is` and `a_character_that_loses_its_hit_zones_loses_its_pin_but_a_games_pin_stays` (`euc_gameplay_weapons`), `a_server_world_with_a_camera_gets_no_viewer` and the rewritten `an_offline_world_with_a_camera_gets_a_viewer_and_pins_its_pawns` (`euc_gameplay_net`), and the rewritten no-opt-in case of `the_lod_viewer_follows_the_camera_only_where_a_world_opts_in` (`euc_gameplay`).
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (LOD update rates).
 
@@ -835,7 +837,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ANIM-09, ANIM-24 | review |
+| P4 | M | ANIM-09, ANIM-24 | done |
 
 **Goal.** Filed by ANIM-09. A pawn mounts a mountable entity: an interaction checks the seat is free, plays the rider's mount montage warped to `seat_placement`, then inserts `RiderSeat` and `RiderLean`; while seated the rider's capsule is out of the physics scene (or kinematic) and its movement mode is `External`, and the rider's movement input drives the mount's controller. Dismount removes `RiderSeat`, restores the capsule at a free point beside the mount (a shape cast for space), and plays a dismount montage warped there. A mount that dies or is despawned throws its rider off the same way. The rider's foot IK is off while seated. Generic rigs only.
 
@@ -907,9 +909,11 @@ Still open:
 - The rider's mount and dismount montages are named on the mount, so every rider that uses a mount needs them in its graph; a per-rider override is not built.
 - Between `gameplay.movement` and `anim.mounts` a seated rider's transform is upright at the seat's yaw; `anim.mounts` writes the seat's full rotation later in the tick.
 - A mount despawned mid-tick counts one `AnimStats::mount_errors` before `gameplay.riders` throws the rider off on the next tick.
-- Person check: `gameplay.riders` is a new system between `gameplay.controllers` and `gameplay.movement` with the animation hook's access.
-- Person check: `PawnSave` gained a public field (`riding`); a game that builds `PawnSave` by literal must add `riding: None`. `WarpedMoveKind` gained `Mount` and `Dismount`; nothing outside `euc_gameplay` matches on it exhaustively.
-- Person check: `Mountable` and `Riding` are registered for snapshots (`euc_gameplay::Mountable`, `euc_gameplay::Riding`).
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch32-ruling.md P7. `gameplay.riders` is a new system between `gameplay.controllers` and `gameplay.movement` with the animation hook's access.
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch32-ruling.md P7. `PawnSave` gained a public field (`riding`); a game that builds `PawnSave` by literal must add `riding: None`. `WarpedMoveKind` gained `Mount` and `Dismount`; nothing outside `euc_gameplay` matches on it exhaustively.
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch32-ruling.md P7. `Mountable` and `Riding` are registered for snapshots (`euc_gameplay::Mountable`, `euc_gameplay::Riding`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 19; its checks decided as built (P7); record `reviews/done-sweep/ANIM-25.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### ANIM-26 Replicated mounts and predicted warps
 

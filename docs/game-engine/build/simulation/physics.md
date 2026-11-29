@@ -463,7 +463,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-19, NETC-07 | review |
+| P3b | M | PHYS-19, NETC-07 | done |
 
 **Goal.** A rewound view sees the statics that stood at its time. Today the rewind buffer records
 hit-relevant colliders on bodies that move and removed cover, and a view takes every other static
@@ -539,6 +539,8 @@ static changes in the window.
 - **Benches** (release, this container): `bench_rewind_rays_16` 0.036 ms median;
   `bench_rewind_rays_16_changed_statics`, the same with eight static walls teleported across the
   rays' plane inside the window, 0.026 ms. Both are inside the 0.1 ms row.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 17, reviewed in `reviews/phys20-pr378-review.md`; record `reviews/done-sweep/PHYS-20.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### PHYS-17 Snapshot and restore cost
 
@@ -1848,7 +1850,7 @@ build; both goldens unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-36 | review |
+| P4m | S | PHYS-36 | done |
 
 **Goal.** Filed by PHYS-36 (review B1 of `reviews/p4m-b6b2-pr713-review.md`). Ballistics sweeps
 its batch on the simulation's jobs when `SimJobs` has workers, 0.76 to 0.82 ms with 4 on a
@@ -1921,7 +1923,9 @@ host header showing low steal, in which the default path is under 1.0 ms in ever
   server inserts before the plugin are kept.
 
 Still open:
-- Person check: PHYS-43: `bench_projectile_sweeps` (`cargo test --release -p euc_physics --test projectiles -- --ignored --exact bench_projectile_sweeps --nocapture`) on the reference runner, on the default path, against the `sweep_projectiles` row (1.0 ms hard limit); the 4-vCPU host's slowest round was 0.984 ms.
+- Person check (delegated, Decision Maker, 2026-11-29): Carried to VER-20 (already there; reviews/done-sweep/batch33-ruling.md Q4). PHYS-43: `bench_projectile_sweeps` (`cargo test --release -p euc_physics --test projectiles -- --ignored --exact bench_projectile_sweeps --nocapture`) on the reference runner, on the default path, against the `sweep_projectiles` row (1.0 ms hard limit); the 4-vCPU host's slowest round was 0.984 ms.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 19, reviewed in `reviews/p4m-b11b-pr757-review.md` and `reviews/p4m-phys43-pr796-review.md` (CLEAR); carry: the reference-runner bench, already on VER-20 (Q4); record `reviews/done-sweep/PHYS-43.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### PHYS-44 Physics worlds share the process's job pool
 

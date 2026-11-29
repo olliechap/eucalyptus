@@ -1268,6 +1268,27 @@ for `main` is an owner action, not this WP's.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md).
 
+### BUILD-33 ci runs the wasm-only tests
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | KERN-32 | todo |
+
+**Goal.** Filed by the KERN-32 done ruling (`reviews/done-sweep/batch32-ruling.md` F1; `reviews/done-sweep/retro-KERN-32.md` N1). No
+ci step compiles or runs `#[cfg(target_family = "wasm")]` test code today (KERN-32's
+`a_browser_pool_has_no_workers`, and the wasm all-targets clippy that fails on `pie.rs`'s
+`drop_non_drop`). Preferred: make the wasm-only tests `#[wasm_bindgen_test]` (dev-dependency
+`wasm-bindgen-test` at the pinned wasm-bindgen 0.2.130) and add a ci step that runs them on
+wasm32-unknown-unknown with the pinned `wasm-bindgen-test-runner` under node, plus
+`cargo clippy --target wasm32-unknown-unknown --all-targets` for the crates a browser build links.
+A wasm32-wasip1 run under node's WASI (what `extra-b32-ruler.log` part 1 did) is the fallback if
+the runner cannot be installed. The step is skippable with `--allow-missing` like deny.
+
+**Tests.** The step fails when a wasm-only test fails (a fixture), and the KERN-32 and MEM-18 wasm
+tests run in it. It changes `pre-merge.ron`, a protected path: qa-lead approval at its review.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md), KERN-32.
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.

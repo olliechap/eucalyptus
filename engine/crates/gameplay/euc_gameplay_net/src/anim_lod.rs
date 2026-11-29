@@ -1,6 +1,9 @@
 //! A client's animation LOD (ANIM-18). `euc_gameplay`, which owns the camera, writes the
-//! `AnimLodViewer` from the active camera in a world with a `CameraLodViewer`; this crate puts
-//! one in a client's world and does the two things only netcode knows, in two client systems:
+//! `AnimLodViewer` from the active camera in a world with a `CameraLodViewer`, which its
+//! `GameplayPlugin` gives every world, offline ones included (ANIM-22). In a networked world
+//! this crate inserts `NetworkedAnimLod`, so `euc_gameplay`'s offline pins stand down: a server
+//! removes the `CameraLodViewer` and evaluates every character at Full, dedicated or listen. A
+//! client keeps its viewer and does the two things only netcode knows, in two client systems:
 //! - `gameplay_net.anim_lod_pin`, before `anim.evaluate`, pins every predicted character with a
 //!   graph at Full, whatever its distance. A predicted pawn evaluated every 2nd or 4th tick
 //!   would make its root motion on other ticks than the server, which evaluates every character
@@ -10,7 +13,8 @@
 //!   viewer's focus, so the rig that follows one is the active camera.
 //!
 //! Neither reads anything from the camera. A game that removes the `CameraLodViewer` turns the
-//! viewer off; the pins stay.
+//! viewer off; the pins stay. On a client these are the only engine pins, so a pin handed back
+//! here never removes one the offline system relies on.
 //!
 //! A pawn that already has an `AnimLodPin` (a game's own, at any rate) is left alone; only a pin
 //! this system set is marked, and only that one goes when the pawn stops being predicted.

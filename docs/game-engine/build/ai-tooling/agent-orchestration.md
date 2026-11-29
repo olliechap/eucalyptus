@@ -605,7 +605,7 @@ use that join. Refuse a `game` that is not a single plain segment, at `TaskMeta`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AGENT-18 | review |
+| P4m | S | AGENT-18 | done |
 
 **Goal.** Filed by the #608 review (`reviews/p4m-b4a-pr608-review.md`, N2). `inclusions` misses
 `#[cfg_attr(cond, path = "x.txt")]`, and a non-`.rs` file named only through `concat!` is not
@@ -640,11 +640,13 @@ shapes are in that test, not the corpus, since each needs a 400 KB body to be li
 Round 1 of the #715 review (`reviews/p4m-b8-pr715-review.md`) filed AGENT-21 (S4); its re-review
 folded B4 to B6 into AGENT-21.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 7, reviewed in `reviews/p4m-b8-pr715-review.md` (B3 fixed with its corpus case; B4 to B6 folded into AGENT-21); record `reviews/done-sweep/AGENT-20.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
+
 ### AGENT-21 Gates follow includes from unchanged files
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AGENT-20 | review |
+| P4m | S | AGENT-20 | done |
 
 **Goal.** Filed by the #715 review (`reviews/p4m-b8-pr715-review.md`, S4). The gates follow
 includes only from `.rs` files that are in the change, so a change to an included file alone
@@ -702,6 +704,8 @@ gates are missed at the AGENT-20 head), `trailing-tokens-payload` and `trailing-
 (each raises `unsafe`; both missed at fedfe929) and `data-file-is-not-rust` (a listed false
 positive), and `an_oversized_unclaimed_file_in_a_crate_fails_closed` (in a crate, beside
 `Cargo.toml` and outside every crate; a doc does not).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 15, reviewed in `reviews/p4m-b9-pr731-review.md` (B1 fixed and CLEAR at cac8b082; S10 filed as AGENT-22); record `reviews/done-sweep/AGENT-21.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### AGENT-22 Manifests and docs are known kinds only outside source folders
 

@@ -33,7 +33,7 @@
   `DatagramBuf::fill`.
 - PLAT-20 (review): `guard_current_thread` and `spawn_guarded` in `crash.rs` give a thread a
   guarded 64 KiB alternate signal stack, so a stack overflow there writes a crash report.
-- PLAT-17 (review): on Linux a crash report lists every loaded shared library with a build-id
+- PLAT-17 (done): on Linux a crash report lists every loaded shared library with a build-id
   as a module; `refresh_crash_modules` (called by `DynLib`) gathers the list again.
 - For IO-07 (review): `ReadQueue` (`reads.rs`, `reads_uring.rs`), batched file reads on io_uring
   on Linux or positional reads elsewhere, with `submit_reads`, `poll_completions`,
@@ -809,7 +809,7 @@ Mach-O UUID as the id), so macOS frames can be rebased and symbolicated (TELE-19
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-02 | review |
+| P4 | S | PLAT-02 | done |
 
 **Goal.** A crash report lists every loaded image that has a GNU build-id, not only the
 executable: the game's plugin libraries, the engine's own shared libraries and the system's
@@ -976,11 +976,13 @@ Still open:
   weight yet.
 - System libraries' symbols: a frame in `libc` or a driver rebases, but nothing publishes those
   tables; a store could take them from a distribution's debuginfod later.
-- Person check: read the head swap (the acquire load in `write_report`, the release store and
+- Person check (delegated, Decision Maker, 2026-11-29): read and sound, reviews/done-sweep/batch33-ruling.md P6 (`reviews/done-sweep/retro-b33-prs.md`). Read the head swap (the acquire load in `write_report`, the release store and
   the leaked heads in `refresh_crash_modules`), `write_all`, and the `unsafe` in the
   `dl_iterate_phdr` visitor (every image's name, program headers and note segments).
-- Person check: the one-line change to `euc_package/tests/symbols.rs` (another agent's crate),
+- Person check (delegated, Decision Maker, 2026-11-29): approved, reviews/done-sweep/batch33-ruling.md P6. The one-line change to `euc_package/tests/symbols.rs` (another agent's crate),
   made so main's ci stays green.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 6, with `reviews/done-sweep/retro-b33-prs.md` (every `unsafe` line read, sound); its checks decided (P6); the macOS `cargo check` passes at f176a02d (`extra-b33.log` L1289); record `reviews/done-sweep/PLAT-17.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### PLAT-20 Crash reports for stack overflows on every thread
 
@@ -1413,7 +1415,7 @@ survives a full ring; `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24, VER-31 | review |
+| P4w | M | PLAT-24, VER-31 | done |
 
 **Goal.** A browser game behaves like a window: the canvas's drawing size follows its CSS size
 times `devicePixelRatio` and the surface resizes with it; fullscreen and pointer lock (for mouse
@@ -1595,15 +1597,17 @@ keeps running, silent, while hidden; suspending the device belongs with AUD-19's
 Provisional on: PLAT-24, VER-31.
 
 Still open:
-- Person check: in desktop Chrome, a game that asks for mouse look locks the pointer on the first
+- Person check (delegated, Decision Maker, 2026-11-29): carried to VER-23, reviews/done-sweep/batch32-ruling.md P1. In desktop Chrome, a game that asks for mouse look locks the pointer on the first
   click, Esc lets it go and the next click takes it back; a fullscreen button enters fullscreen
   and Esc leaves it for good; F5, Tab and the arrows do nothing to the page while the canvas has
   focus; switching tabs silences the game and coming back does not jump it forward; zooming the
   page (Ctrl and +) keeps the canvas sharp.
-- Person check (carried from PLAT-24): Chrome, Firefox and Safari.
-- Person check (carried from VER-31): the fixture's golden and the `browser smoke` step. The
+- Person check (carried from PLAT-24; delegated, Decision Maker, 2026-11-29: already on VER-23, reviews/done-sweep/batch32-ruling.md row 12): Chrome, Firefox and Safari.
+- Person check (carried from VER-31; delegated, Decision Maker, 2026-11-29: VER-36, reviews/done-sweep/batch32-ruling.md row 12): the fixture's golden and the `browser smoke` step. The
   fixture draws the same first screenshot as before; the second one (`shot-640x480@2x.png`) has
   no golden.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 12 and Q1: `reviews/done-sweep/retro-PLAT-26.md` approve; carry: the desktop Chrome checklist to VER-23 (P1); record `reviews/done-sweep/PLAT-26.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### PLAT-27 Saves in IndexedDB
 

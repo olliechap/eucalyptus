@@ -1310,7 +1310,7 @@ job, and `parallel_rows` one boxed job a band: KERN-34.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | PLAT-24 | review |
+| P4w | XS | PLAT-24 | done |
 
 **Goal.** A browser build has one thread, so `JobSystem` starts no workers there whatever
 `kernel.workers` says (today a game that sets it panics in `thread::spawn`), and jobs run inline in
@@ -1332,6 +1332,8 @@ Noticed, out of scope: `cargo clippy -p euc_kernel --target wasm32-unknown-unkno
 fails on an existing `drop_non_drop` in `pie.rs`'s tests (`xtask ci` does not run that check).
 Provisional on: PLAT-24.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 9 and Q2: `reviews/done-sweep/retro-KERN-32.md` approve; `a_browser_pool_has_no_workers` passes on wasm32-wasip1 (`extra-b32-ruler.log` L71 to L76); filing: BUILD-33, ci runs the wasm-only tests (F1); record `reviews/done-sweep/KERN-32.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
+
 ### KERN-33 Threads in a browser
 
 | Milestone | Size | Depends on | Status |
@@ -1349,7 +1351,7 @@ some hosts cannot set. Decide after the single-threaded 3D slice is measured in 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-31 | review |
+| P4m | S | KERN-31 | done |
 
 **Goal.** Filed by the KERN-31 review (`reviews/p4m-b11b-pr757-review.md`, S1). KERN-31 queues
 `parallel_for` and `parallel_chunks_mut` parts with no box, but `Scope::spawn`, which the ECS's
@@ -1375,6 +1377,8 @@ the new paths; the deterministic and shuffle orders unchanged from main (a golde
 - Tests: `scope_alloc.rs` adds `Scope::spawn` and `parallel_rows` rounds and asserts 0 allocations and 0 boxed spawns in every mode; `scope.rs` tests the inline path (borrows, a panic, nested spawns, an unrun job's drop), the boxed fallback for a 128-byte and a 32-aligned closure, `parallel_rows` over one, two and four buffers, the clamp at `usize::MAX`, and the shuffle golden (seeds 1, 7, 42 and 9001 from main) and deterministic orders for spawned jobs and bands; `euc_ecs/tests/wave_alloc.rs` shows a wave's jobs allocate nothing. Miri runs `scope.rs`'s tests (`ci-logs/p4m/kern34-miri-*.log`). The ECS's own wave allocations are ECS-33.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 8, reviewed in `reviews/p4m-b14a-pr834-review.md`, its C1 merged-head gate met by the b15a run with Miri; record `reviews/done-sweep/KERN-34.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### KERN-35 The engine's networked client loop and dedicated server host
 
