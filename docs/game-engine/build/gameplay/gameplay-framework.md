@@ -2624,6 +2624,18 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
 
+### GAME-56 No offline LOD viewer on a networked world, whatever the install order
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | ANIM-22 | todo |
+
+**Goal.** Filed by the review of PR #845 (`reviews/p4m-b15b-pr845-review.md`). ANIM-22 has `GameplayPlugin` insert a `CameraLodViewer` in every world, and a server's `GameplayNetPlugin`, installed after it, removes it again. Make `GameplayPlugin` skip the viewer (and `gameplay.anim_lod_pin` stand down) whenever `NetworkedAnimLod` is present, so an install order with `GameplayNetPlugin` first cannot leave a server with a viewer.
+
+**Tests.** A server world built with `GameplayNetPlugin` installed before `GameplayPlugin` has no `CameraLodViewer` and no `AnimLodViewer`; an allocation test that runs `gameplay.anim_lod_pin` over steady offline ticks with pinned and cosmetic characters counts zero allocations after warm-up.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (camera), [animation.md](../../modules/simulation/animation.md) (LOD update rates).
+
 ## Module rules for implementers
 
 1. Players, bots and NPCs share one path for movement, weapons and damage.
