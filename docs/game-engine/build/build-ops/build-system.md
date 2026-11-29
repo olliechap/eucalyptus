@@ -1395,7 +1395,9 @@ paragraphs; the Built paragraphs of APIPE-37 and APIPE-41 (asset-pipeline build 
   remove the entry, as VER-35's does. A failing crate not on the list fails the check with the
   Cargo command to reproduce it.
 - **Time.** On 4 cores, dependencies warm from a previous run: the new step 83 s against 17 s for
-  the two steps it replaces, about 66 s more per ci run. TIME_FROM_CI
+  the two steps it replaces, about 66 s more per ci run.
+  In a full `xtask ci` from a clean target it took 107 s, after the `test` step's 92 minutes
+  (the two steps it replaces took about 17 s), so it adds about 1.5 minutes to a two-hour run.
 - Still open:
   - Person check: `engine/ci/pre-merge.ron` (protected, owner qa-lead): `test no import` and
     `test harness without fixtures` are replaced by `test without default features`
