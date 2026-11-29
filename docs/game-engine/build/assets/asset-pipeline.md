@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [assets/asset-pipeline.md](../../modules/assets/asset-pipeline.md) |
-| Crates | `euc_asset_pipeline` (L1, with the `eucalyptus-cook` binary); `euc_ddc` (L0, the cache and the cook step harness; APIPE-09); `euc_asset_import` is specified, not built |
+| Crates | `euc_asset_pipeline` (L1, with the `eucalyptus-cook` binary); `euc_ddc` (L0, the cache and the cook step harness; APIPE-09); `euc_ddc_remote` (L1, the S3 and HTTP shared caches; APIPE-22); `euc_asset_import` is specified, not built |
 | Level now | v1 |
 | Next level | v1 complete (M1), formats the 3D slice needs (P3a), shared DDC and cook farm (P4) |
 | Checked against | `main` at `7ae8947` |
@@ -27,8 +27,10 @@
   their fits' errors, the same bytes; `bench_bc7_4k` within its target by scaling.
 - APIPE-41 (review): every test passes with the importers, mesh or Opus off; pre-merge runs
   those builds' whole suites.
+- APIPE-22 (review): `euc_ddc_remote` opens `s3://` and `https://` shared caches; batched
+  lookups, write-back off the cook workers, credentials from the environment only.
 - **Missing:** ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
-  FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, an object-store shared DDC (APIPE-22), cook farm,
+  FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, a REAPI remote cache, cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
   texture arrays if bleed shows at VFX-14 frame sizes). Settings: 9 keys, all live.
@@ -1570,7 +1572,7 @@ No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | APIPE-09 | doing |
+| P4 | M | APIPE-09 | review |
 
 **Goal.** `ddc.shared_url` may name an S3-compatible bucket (`s3://bucket/prefix`) or a plain
 HTTP cache (`https://host/path`, and `http://` on a trusted network), as well as a folder. The
@@ -1745,6 +1747,91 @@ published example keys; no async runtime in `cargo tree -p euc_ddc_remote`; `euc
 through its public API only; a remote failure never fails a reader's cook.
 
 **Spec.** Task slicing step 11; [Derived-data cache](../../modules/assets/asset-pipeline.md#derived-data-cache).
+
+**Built (review).** `engine/crates/assets/euc_ddc_remote` (L1, shared; `euc_ddc`, `euc_tls`
+with `client`, `sha2`): `address.rs` (addresses, `RemoteEnv`, redacted `Secret` and
+`Credentials`), `http.rs` (the client), `sigv4.rs`, `remote.rs` (`RemoteShare`,
+`RemoteOptions`, `MAX_REMOTE_ENTRY_BYTES`), `lib.rs` (`open_shared`, `is_remote`) and
+`loopback.rs` (`LoopbackServer`, under the `loopback` feature, for tests). `euc_ddc`:
+`SharedCache::{contains_many, put_if_absent, write_behind}` with defaults, so `FolderShare` and
+every other implementation are unchanged; `DerivedDataCache::{with_shared_queue,
+lookup_shared, flush_shared, shared_pending}`, the write queue, and `DdcStats::{shared_lookups,
+shared_known_misses, shared_dropped}`; `euc_ddc::open_shared`'s refusal of another scheme now
+names `euc_ddc_remote`. `euc_asset_pipeline`: the `remote` feature (default, native only; a
+`cfg(remote)` from `build.rs` like `import` and `mesh`), the three settings read in
+`settings.rs`, `open_shared_cache`, the batched lookup in `cook_sources`, the drain in `cook`
+(`SHARED_FLUSH_TIMEOUT`, 10 minutes) and a report warning for dropped or still-queued writes.
+Tests: `euc_ddc` `lookup_shared_remembers_misses_and_put_forgets`,
+`a_writer_asks_about_local_hits_and_uploads_only_the_missing`,
+`write_behind_puts_leave_the_worker_and_flush`, `a_full_write_queue_drops_and_counts`,
+`dropping_the_cache_sends_what_is_queued`, `put_if_absent_default_checks_first`;
+`euc_ddc_remote` unit tests for addresses, the environment, redaction, opening rules, response
+parsing (hostile heads, chunks and lengths) and SigV4 (RFC 4231 HMAC vectors and AWS's
+published GET-object and list-objects examples with its example keys), and
+`tests/loopback.rs` (11 tests: hits, misses and keep-alive; `put_if_absent` and 412; batches
+over a server that closes every seventh answer; a silent server timing out; garbage, 500, 403
+and hang-ups; a 99,999,999,999-byte declared length and an endless chunked body refused at the
+cap; signed path-style S3 checked by the server, and wrong keys failing a writer at open;
+anonymous S3; a bearer token; HTTPS through `euc_tls` with a self-signed certificate; the cache
+writing behind and reading through). In `cook_tests.rs`, APIPE-09's tests against the loopback
+server: `remote_shared_cache_serves_a_second_machine` and `remote_shared_cache_write_policy`
+(an unreachable remote: a reader cooks, a writer fails at open; corrupt remote entries are
+misses a reader neither keeps nor mends, and a writer's cook puts over them).
+`bench_ddc_remote_batch` (`tests/bench_ddc_remote.rs`): 1,000 keys, half present, median about
+3.0 ms in release on the loopback server, against the 20 ms target and 60 ms limit;
+`budgets-sync --check` passes with the existing baseline row. `check-deps`, `check-server`,
+`check-settings`, `check-plan` pass.
+
+Provisional on: `layers.ron` (protected) gaining `euc_ddc_remote` at layer 1 and the peer edge
+`("euc_asset_pipeline", "euc_ddc_remote")`.
+
+Choices made here (the owner delegated design decisions; none marks an Open section Decided):
+- **A crate of its own, not a feature of `euc_ddc`.** `euc_ddc` stays dependency-free at L0 for
+  every module's bake steps; the network code, TLS and SigV4 sit in a crate only the cooker's
+  opener needs. Procgen and the world cooks get the remote backend through the cache they are
+  handed (PROC-25 needs no change here).
+- **An in-repo HTTP/1.1 client, no new crate.** The small blocking clients (ureq, attohttpc)
+  bring their own TLS choices, and the TLS ruling is rustls with ring only through `euc_tls`.
+  The client is about 600 lines: keep-alive, Content-Length and chunked bodies, HEAD and 304,
+  bounded heads and bodies, pipelining for HEADs. `sha2` was already in the lock; HMAC is 20
+  lines over it. No `euc_tls` change was needed: `TlsClient::connect` over a `TcpStream` with
+  `TlsRoots` was enough.
+- **Batching is pipelined HEADs**, not S3's list call: a listing of a shard returns every key in
+  it, which grows with the cache, while HEADs scale with the keys asked. A writer asks about its
+  local hits too, so it uploads exactly the entries the remote lacks without a HEAD each.
+- **What a batch learned is used once.** Misses are remembered until the key is read or put, so
+  the map holds only keys still to cook and a long-lived cache does not answer from stale news.
+- **Write-behind is the cache's, chosen by the backend.** A remote asks for it; a folder share
+  keeps APIPE-09's synchronous writes and tests. A full queue drops rather than blocks, because
+  a dropped write costs a later miss and a blocked worker costs every step.
+- **A writer probes at open; a reader never does.** The write policy's "a writer that cannot
+  open the shared cache fails the cook" needs a request for a remote; a reader keeps its fast
+  start and the eight-error rule.
+- **Plain `http://` is allowed** for caches on a trusted network, but never with a key or token
+  unless the host is loopback.
+- **`MAX_REMOTE_ENTRY_BYTES` is a constant** (a safety bound); the timeout, connections and
+  queue size are settings (deployment choices).
+
+Still open:
+- `euc_online::http1` and this crate's `http.rs` are two HTTP/1.1 readers; when ONLN-05 moves
+  the online one to a shared crate, this client should read through it.
+- S3 multipart upload is not built: a single PUT takes up to 5 GiB, past any cooked entry.
+- Retention (time since last access, release pinning) is the store's own lifecycle rules for
+  now; the spec's shared-cache eviction is not built.
+- `StepRunner` steps (procgen, HLOD, terrain) read through the remote one key at a time; they
+  could batch their keys the way `cook_sources` does.
+- The remote is checked against loopback only; no test runs against AWS S3, MinIO or an nginx
+  cache.
+
+Person check:
+- `engine/layers.ron`: the `euc_ddc_remote` row at layer 1 and the
+  `("euc_asset_pipeline", "euc_ddc_remote")` peer edge.
+- The new settings' defaults (5 s timeout, 8 connections, 512 MB queue) and that a writer's
+  probe at open is wanted.
+- That the credential rules (environment only; `EUC_DDC_HTTP_TOKEN` and `EUC_DDC_CA_FILE` as
+  this engine's own names; no keys over plain http off loopback) are the ones a studio expects.
+- The bench measures loopback, so the budget row's "same region" number is not proven against a
+  real store.
 
 ### APIPE-23 `build_meshlets` validates its indices
 
