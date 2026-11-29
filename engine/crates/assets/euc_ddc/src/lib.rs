@@ -33,7 +33,9 @@ pub use retention::{
     plan, prune, PrunableCache, PruneReason, PruneReport, Removed, RetentionPolicy, SharedEntry,
     PRUNE_GRACE,
 };
-pub use shared::{open_shared, FolderShare, SharedCache, REFRESH_AFTER, STALE_TEMP_AFTER};
+pub use shared::{
+    open_shared, open_shared_folder, FolderShare, SharedCache, REFRESH_AFTER, STALE_TEMP_AFTER,
+};
 pub use step::{
     verify_picks, CookCtx, CookStep, Determinism, DoubleCook, StepError, StepInputs, StepOutput,
     StepRunner, StepStats,

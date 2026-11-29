@@ -74,7 +74,10 @@ fn a_dry_run_reports_and_removes_nothing() {
     assert_eq!(report.removed, (0, 0));
     assert_eq!(report.oldest, Some(now - DAY * 40));
     let lines = report.lines().join("\n");
-    assert!(lines.contains("would remove 2 entries, 200 bytes"), "{lines}");
+    assert!(
+        lines.contains("would remove 2 entries, 200 bytes"),
+        "{lines}"
+    );
     assert!(lines.contains("oldest used 40 days ago"), "{lines}");
     assert!(lines.contains("dry run"), "{lines}");
     assert_eq!(present(dir.path(), 4), [true; 4]);

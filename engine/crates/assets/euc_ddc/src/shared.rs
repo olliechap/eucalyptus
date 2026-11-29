@@ -319,6 +319,17 @@ pub fn open_shared(
     project_root: &Path,
     create: bool,
 ) -> Result<Option<Arc<dyn SharedCache>>, DdcError> {
+    Ok(open_shared_folder(url, project_root, create)?
+        .map(|share| Arc::new(share) as Arc<dyn SharedCache>))
+}
+
+/// [`open_shared`] as the folder share itself, for a prune (APIPE-42), which needs
+/// [`PrunableCache`] as well as [`SharedCache`].
+pub fn open_shared_folder(
+    url: &str,
+    project_root: &Path,
+    create: bool,
+) -> Result<Option<FolderShare>, DdcError> {
     let url = url.trim();
     if url.is_empty() {
         return Ok(None);
@@ -347,7 +358,7 @@ pub fn open_shared(
     } else {
         project_root.join(url)
     };
-    Ok(Some(Arc::new(FolderShare::open(&path, create)?)))
+    Ok(Some(FolderShare::open(&path, create)?))
 }
 
 #[cfg(test)]
