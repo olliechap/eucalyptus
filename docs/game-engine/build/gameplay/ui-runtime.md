@@ -29,7 +29,7 @@
 - Distance-field glyphs (UI-10, review): MTSDF fields made in the engine from swash outlines
   for text at `ui.msdf.min_px` and up or `text-rendering: geometricPrecision`.
 - Fields on kernel jobs with hinted bitmaps until a run's fields land, ASCII prewarm, per-page
-  LRU eviction and `bench_msdf` (UI-18, review).
+  LRU eviction and `bench_msdf` (UI-18, done).
 - A field for every printable ASCII glyph of the engine font and a generator doing a fifth fewer
   instructions with the same bytes (UI-19, review).
 - No holes where contours meet: a pass that mends a channel where the field, drawn, reads the
@@ -523,7 +523,7 @@ shortcut).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | UI-10 | review |
+| P4 | M | UI-10 | done |
 
 **Goal.** A frame never makes a distance field on the painting thread when the UI has a job
 pool: a glyph whose field is not ready draws as a hinted bitmap, its field is made on a kernel
@@ -724,17 +724,19 @@ Still open:
 - `euc_client::Client::update_ui` hands its pool over untested (no test opens a client and
   draws a tree); the tree's side is tested with its own pool.
 - Fields are made for every font in the chain on prewarm, fallback fonts included.
-- Person check: accept `bench_msdf` over its target and hard limit for now (325 µs a glyph on
+- Person check (delegated, Decision Maker, 2026-11-29): accepted for now, reviews/done-sweep/batch32-ruling.md P5: the work is off the painting thread, and UI-19 carries the row. Accept `bench_msdf` over its target and hard limit for now (325 µs a glyph on
   this container), with the work off the painting thread, or hold UI-18 open until the
   generator meets 150 µs.
-- Person check: look at a 24 px title in a running game as its fields land (hinted bitmaps,
+- Person check (delegated, Decision Maker, 2026-11-29): carried to VER-23, reviews/done-sweep/batch32-ruling.md P1. Look at a 24 px title in a running game as its fields land (hinted bitmaps,
   then one frame later fields) and accept the swap.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 3; `bench_msdf` over its row accepted for now, carried by UI-19 (P5); no baseline approval needed (Q4); carry: the look to VER-23 (P1); record `reviews/done-sweep/UI-18.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### UI-19 The distance-field generator within its hard limit, and fields for every glyph
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | UI-18 | review |
+| P4 | M | UI-18 | todo |
 
 **Goal.** Every glyph of the engine font's printable ASCII set has a distance field, and
 `bench_msdf` comes in under the module's 150 µs hard limit a glyph, on the way to its 60 µs
@@ -852,10 +854,10 @@ Still open:
 - `*` has two small holes where its arms meet, at 96 px and up (worst error 1.0 at 200 px),
   which the legacy clash pass misses; the new test exempts `*` from its worst-error bound. Filed
   as UI-20.
-- Person check: approve the new field bytes of `K` and `N` (`K_N_FIELDS` in
+- Person check (delegated, Decision Maker, 2026-11-29): the field bytes of `K` and `N` (`K_N_FIELDS`): approved for UI-19's marking, reviews/done-sweep/batch33-ruling.md P11. Approve the new field bytes of `K` and `N` (`K_N_FIELDS` in
   `tests/bench_msdf.rs`): they now draw from fields at `ui.msdf.min_px` and up, as every other
   glyph does.
-- Person check: accept `bench_msdf` over its 150 µs hard limit for now (about 220 µs a glyph
+- Not accepted (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/batch33-ruling.md Q1: the Done when stands; UI-19 is reopened until `bench_msdf` is under 150 µs a glyph here (2,064,727 instructions a glyph at f176a02d, `extra-b33.log` L1032; about 1.2 M needed). Person check: accept `bench_msdf` over its 150 µs hard limit for now (about 220 µs a glyph
   here, 1.98 M instructions), with the work on jobs since UI-18, or hold UI-19 open until it
   meets the limit.
 

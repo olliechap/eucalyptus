@@ -60,7 +60,7 @@ cell of a higher level, the same `MTRT` payload) that `sample` falls back to wit
 `SamplePrecision::Hlod`, cooked by `SourceSet::cook_far`; and persistent foliage as data
 (`FoliageInstance`, 20 bytes; the `MTFL` payload; stable ids by index).
 
-**Review (in the cell arena, TERR-29, review).** The three kinds implement
+**Review (in the cell arena, TERR-29, done).** The three kinds implement
 `on_loaded_staged`: a tile's five arrays and a foliage list are moved into the cell's arena
 through `CellStaging::stage` and kept there for the cell's life. `HeightfieldTile`'s arrays and
 `FoliageInstances`' lists are `euc_world::StagedSlice`s, which read an arena copy through a
@@ -119,7 +119,7 @@ feature holds the distance at 80 m or more and the density at 1. A gate scene's 
 to a fixed checksum on the CPU and to the same set on the GPU (lavapipe here); a second vendor and
 the budget bench on reference hardware are still to run.
 
-Ground cover shaded by a material, with shadows (TERR-21, review): the tufts are a stage of
+Ground cover shaded by a material, with shadows (TERR-21, done): the tufts are a stage of
 `euc_materials`' Foliage domain (`ground_cover_stage`, `materials.<m>.foliage.ground_cover`):
 the feature's vertex entries make the blades and a Foliage-domain material shades them,
 `standard.foliage` (TERR-09's look, pixel for pixel) unless `GroundCoverHandle::set_material`
@@ -184,7 +184,7 @@ record does not name (`NotWritten`); a layer a tile lacks is added, an all-zero 
 ninth weighted layer is refused. Written cells' metas name the writer as `procgen_source`. The cook's
 `yaw_and_tilt` is now `euc_terrain::foliage_rotation`, unchanged, so a procgen bake turns a
 placement's `up` and `yaw` into the same rotation the cook would. Holes are not written yet.
-Splines from generators (PROC-20, review): `TerrainSplineWriter`, beside it, takes `SplineRoad`s
+Splines from generators (PROC-20, done): `TerrainSplineWriter`, beside it, takes `SplineRoad`s
 under keys its caller chooses, gives each a world id (the lowest above every id in the world and
 the record) and keeps key, id and hash in the same `SourceWriteRecord` (`splines`, left out when
 empty); a spline is replaced or removed only while it has the hash the writer left, one a person

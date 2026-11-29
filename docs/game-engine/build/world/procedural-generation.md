@@ -1817,7 +1817,7 @@ nothing. Still open: the board was not updated (no MCP server here).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-09, PROC-21, TERR-07 | review |
+| P4 | S | PROC-09, PROC-21, TERR-07 | done |
 
 **Goal.** Split from PROC-09. A bake's generated splines become terrain's `SplineRoad`s: kind
 from the class, control points one for one, lanes from `lanes_each_way`, a road style chosen by
@@ -2000,7 +2000,7 @@ layer edge; `euc_procgen_nodes_offline` is a dev-dependency of the bake for the 
 dependencies are not layer edges). `SplineRoad`, the `MTED` edit log and `MTRD` are unchanged;
 the PROC-21 tests pass unchanged apart from the new `TerrainWrite::splines` field. Provisional
 on: PROC-09 and PROC-10 (done) and PROC-21 (done), whose `GenSpline`, `.procset.ron` and record this
-builds on, and TERR-07's `SplineRoad`. Choices made here, for a person to confirm:
+builds on, and TERR-07's `SplineRoad`. Choices made here, for a person to confirm (confirmed as built, delegated, Decision Maker, 2026-11-29, reviews/done-sweep/batch33-ruling.md P7):
 - **The writer is terrain's, beside the tile writer.** `TerrainSplineWriter` in
   `euc_terrain_cook` takes `SplineRoad`s under caller-chosen keys and knows nothing of graphs;
   the bake owns the conversion and the keys (`<output>/<element id>`). Terrain gains no
@@ -2049,17 +2049,19 @@ Still open:
 - The studio's side: showing `Edited` and `Deleted` roads and handing one back to the bake.
 
 Person check:
-- The ownership rule for roads, especially "a deleted road stays deleted" (the opposite of a
+- (Delegated, Decision Maker, 2026-11-29: decided as built, reviews/done-sweep/batch33-ruling.md P7.) The ownership rule for roads, especially "a deleted road stays deleted" (the opposite of a
   deleted tile), and the record's new `splines` list under format version 1.
-- The dev-dependency of `euc_procgen_bake` on `euc_procgen_nodes_offline` (tool side both; not
+- (Delegated, Decision Maker, 2026-11-29: decided, no `layers.ron` change needed, reviews/done-sweep/batch33-ruling.md P7.) The dev-dependency of `euc_procgen_bake` on `euc_procgen_nodes_offline` (tool side both; not
   a layer edge, so `layers.ron` is unchanged).
-- The road style fields in the bake file (`RoadStyle`), a new part of the `.procbake.ron`
+- (Delegated, Decision Maker, 2026-11-29: accepted inline for now, reviews/done-sweep/batch33-ruling.md P7.) The road style fields in the bake file (`RoadStyle`), a new part of the `.procbake.ron`
   format; whether profiles should instead be shared assets (TERR-07 inlined them too).
-- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+- (Delegated, Decision Maker, 2026-11-29: met: both ran in b15a; the board line is moot: the marking records the status, reviews/done-sweep/batch33-ruling.md P7.) `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
   connect, so the task board was not updated.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
 networks, step 4 Output).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 9, with `reviews/done-sweep/retro-b33-prs.md`; its checks decided (P7); record `reviews/done-sweep/PROC-20.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### PROC-21 Bake writers into terrain
 
@@ -2512,6 +2514,7 @@ Still open:
   bake file.
 
 Person check:
+- Decided (delegated, Decision Maker, 2026-11-29), batch32-ruling.md P3; held only until PROC-23 is done.
 - `Origin::Procedural`'s new fields (`graph_hash`, `node`, `step`) and the `node` format
   `<id>.<pin> <type>@<version>`: they are written into every baked file's `.meta`.
 - The new crate edge `euc_procgen_bake` → `euc_asset_pipeline` (no `layers.ron` change).
@@ -2826,7 +2829,7 @@ hashed container; the version is bumped and nothing else still names `road.highw
 the PROC-20 gate (`euc_procgen_bake/tests/roads.rs`). On the gate's hills the two shared towns'
 ends were 1.2 m and 3.3 m apart; both are now 0 (the same bits), and `find_junctions` makes a
 junction with an arm for every highway at both. No new crate, dependency, layer edge or setting.
-Provisional on: PROC-09 and PROC-20 (review), whose node and gate this changes, and through them
+Provisional on: PROC-09 and PROC-20 (done), whose node and gate this changes, and through them
 PROC-10 and PROC-21. Choices made here, for a person to confirm:
 - **The anchor's own ground, where the links allow.** A town sits on its ground, so a feasible
   tree keeps each anchor's ground height exactly (tested on the hills: every town's ends are its

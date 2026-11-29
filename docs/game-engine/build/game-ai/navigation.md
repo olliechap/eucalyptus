@@ -45,7 +45,7 @@
 - Lane graphs (NAV-06, review): `lane.rs`, `lane_follow.rs` and `lane_format.rs` in `euc_nav`
   (`LaneGraph` from per-cell `.mlane` chunks, routes, the pure-pursuit follower) and `lanes.rs`
   in `euc_nav_build` (`cook_lane_chunks`). Tests in `euc_nav_build/tests/lanes.rs`.
-- Streamed lanes (NAV-16, review): `euc_nav_world`'s `"lane"` payload kind (`LaneChunkKind`,
+- Streamed lanes (NAV-16, done): `euc_nav_world`'s `"lane"` payload kind (`LaneChunkKind`,
   `StreamedLaneGraph`, `LaneCellLayout`) and the per-cell cook `cook_lane_cell`. Tests in
   `euc_nav_world/tests/lanes.rs`.
 - **Missing:** hierarchical paths, sidewalk graphs, flow fields, flight and water, a renderer
@@ -838,7 +838,7 @@ Person check (delegated, Decision Maker, 2026-11-28): none beyond the review, wh
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-06, NAV-07 | review |
+| P4 | S | NAV-06, NAV-07 | done |
 
 **Goal.** The lane graph streams with the world. A cell's cooked `.mlane` chunk is its
 `"lane"` payload; world partition loads it with the cell, and its lanes go into the world's
@@ -989,7 +989,7 @@ share one code path, so they cannot drift.
 
 **Built (review).** As above. Provisional on: NAV-06 (review; the kind streams its `LaneGraph`
 and the cook step is its cook), carrying its person checks (the lane golden and the turn-lane
-rule). NAV-07 is done. Choices made here, for a person to confirm:
+rule). NAV-07 is done. Choices made here, for a person to confirm (confirmed as built, delegated, Decision Maker, 2026-11-29, reviews/done-sweep/batch33-ruling.md P5):
 - **The payload is the `.mlane` chunk itself**, not a wrapper as `"nav"`'s `MNVC` is: a chunk
   already names its cell (`LaneChunkKey` is the cell's bits) and has magic and a version, so
   there is one lane format, read by one reader. No new cooked format.
@@ -1015,17 +1015,19 @@ rule). NAV-07 is done. Choices made here, for a person to confirm:
   (WPART-30 changes the payload kind contract).
 
 Still open:
-- Person check: whole-chunk replacement as the meaning of a data layer's lane chunk (road
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch33-ruling.md P5. Whole-chunk replacement as the meaning of a data layer's lane chunk (road
   closures and diversions are the cell cooked again), and that signal states are dropped and
   rewritten by population when a cell's chunk is swapped.
-- Person check (carried from NAV-06): the lane golden
+- Person check (carried from NAV-06; delegated, Decision Maker, 2026-11-29: met, reviews/done-sweep/batch33-ruling.md P5): the lane golden
   `euc_nav_build/tests/golden/lane_block.txt` and the turn-lane rule.
 - Not built: the `LaneGraphProcessor` in the asset pipeline, a plugin that registers the kind,
   a check that a junction's arms end within the cells around it.
-- The eucalyptus MCP server did not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
 **Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Lane and sidewalk graphs;
 Integration points, world-partition).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 4, with `reviews/done-sweep/retro-b33-prs.md`; its checks decided and met (P5); record `reviews/done-sweep/NAV-16.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### NAV-17 Traffic on the lane graph with zero lane departures
 
@@ -1150,7 +1152,7 @@ Still open:
   confirm, or file a nav tag (a set of navigation's own arenas), as for terrain's TERR-29 check.
 - Person check: `euc_nav` now depends on `euc_memory` (layer 0, normal dependency; it was a
   dev-dependency). No `layers.ron` change was needed; confirm the edge.
-- Person check: TERR-29, WPART-30, WPART-22, MEM-06, MEM-13 and NAV-15 (review): carried; this
+- Person check: TERR-29, WPART-30, WPART-22, MEM-06, MEM-13 and NAV-15 (done): carried; this
   WP is provisional on them.
 - No `euc_memory` change, so no Miri run was needed for this WP.
 - The eucalyptus MCP server did not connect in this container, so the board was not updated.
@@ -1159,7 +1161,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-06 | review |
+| P4 | S | NAV-06 | done |
 
 **Goal.** Filed by the NAV-06 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-NAV-06b;
 `reviews/done-sweep/retro-NAV-06.md` S1). In the junction cook (`lanes.rs`:524 to :560), "turns
@@ -1269,10 +1271,12 @@ the full gate is green.
   U-turns. This is terrain's junction finding (`find_junctions` keeps overlapping junctions), not
   the lane cook; a person should file it against terrain. The test does not assert on it.
   Filed and built as TERR-32 (review), which now asserts it.
-- Person check: approve the re-blessed lane golden `euc_nav_build/tests/golden/lane_block.txt`
+- Person check (delegated, Decision Maker, 2026-11-29): approved, reviews/done-sweep/batch33-ruling.md P5. Approve the re-blessed lane golden `euc_nav_build/tests/golden/lane_block.txt`
   (one connector removed, the bus lane's left turn at junction 0).
-- Person check: U-turns, when on, are made from the inside lane only.
-- The eucalyptus MCP server did not connect in this container, so the board was not updated.
+- Person check (delegated, Decision Maker, 2026-11-29): decided, reviews/done-sweep/batch33-ruling.md P5. U-turns, when on, are made from the inside lane only.
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The eucalyptus MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 5, with `reviews/done-sweep/retro-b33-prs.md`; the re-blessed lane golden approved and the U-turn rule decided (P5); record `reviews/done-sweep/NAV-19.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ## Module rules for implementers
 
