@@ -39,7 +39,7 @@
   scratch path check against tests that share one.
 - VER-07 (review): `euc_verify_harness::fuzz`, a deterministic stable fuzzer; 116 targets in 36
   decoder crates, a smoke in `cargo test` and `xtask fuzz` for the nightly `gate.fuzz`.
-- **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), mutation workers (VER-37), hidden variants (VER-38),
+- **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), mutation workers (VER-37), a signed hidden-variant policy and store (VER-38 built the mechanism),
   a command to lift a quarantine. Settings: 47 keys, 29 live.
 
 ## Work packages
@@ -759,7 +759,7 @@ wall-time cost measured against "Nightly wall time".
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-07 | doing |
+| P4 | M | VER-07 | review |
 
 **Goal.** Held-out seeds, maps and parameters for fuzz targets, scenarios and property tests
 live outside the repository (VER-D5), and the gate host runs them after the public ones. An
@@ -789,7 +789,7 @@ fuzzer: `Config`, `Failure`, the watchdog's reproducer and the trace folder), VE
   `src/fuzz.rs` runs a target's hidden family after its public inputs. `tests/hidden.rs`.
 - `euc_verify`: `src/hidden.rs` (the runner's side: the variants a gate's kind names, the
   guard over the run folder, findings and report, a context pack check); `runner.rs` calls it;
-  `VerifyError::HiddenLeak`. `euc_verify` takes `euc_verify_harness` as a normal dependency
+  `VerifyError::Hidden`. `euc_verify` takes `euc_verify_harness` as a normal dependency
   (a new same-layer edge in `engine/layers.ron`, a protected file: a Person check).
 - `verify/hidden-variants-policy.md`: the access policy, a **draft** for the owner to sign.
 - `verify/gates/engine.ron`: `hidden_variants: true` on `gate.fuzz`, in its own commit for the
@@ -831,17 +831,20 @@ pub struct RemoteStore { /* base, token */ }          // the shape; every read i
 pub struct Secret(/* String */);                      // Debug and Display "<redacted>"
 
 pub struct SignedPolicy { pub version: u32, pub signer: String }
-pub enum Setup { NotConfigured, Refused(String), Ready(Box<dyn VariantStore>) }
+pub enum Setup { NotConfigured, Refused(String),
+                 Ready { store: Box<dyn VariantStore>, policy: SignedPolicy } }
 impl Setup {
     pub fn from_env() -> Self;
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self;
+    pub fn store(&self) -> Option<&dyn VariantStore>;
     pub fn line(&self) -> String;                     // the one line a run prints
 }
 
 pub struct Guard { /* windows of each variant, secrets */ }
 impl Guard {
-    pub const WINDOW: usize;                          // bytes of a variant a match needs
+    pub const WINDOW: usize;                          // 12 bytes of a variant make a match
     pub fn new() -> Self;
+    pub fn for_store(store: &dyn VariantStore) -> Self;   // the store's secrets
     pub fn with_variant(&mut self, variant: &Variant);
     pub fn with_secret(&mut self, text: &str);
     pub fn check(&self, text: &str) -> Result<(), Leak>;
@@ -863,9 +866,14 @@ impl Fuzzer { pub fn with_hidden(self, setup: Setup) -> Self; }   // tests; else
 pub fn families_for(kind: GateKind) -> Option<&'static str>;     // Fuzz → "fuzz.", …
 pub struct GateHidden { /* guard, line */ }
 pub fn prepare(setup: &Setup, gate: &Gate) -> Result<GateHidden, VerifyError>;
-impl GateHidden { pub fn scrub_run(&self, dir: &Path, gate: &Gate) -> Vec<String>;
+impl GateHidden { pub fn off() -> Self; pub fn passes_env(&self) -> bool;
+                  pub fn removed_env(&self) -> &'static [&'static str];
+                  pub fn line(&self) -> Option<&str>;
+                  pub fn scrub_run(&self, dir: &Path, gate: &Gate) -> Vec<(String, Leak)>;
                   pub fn check_draft(&self, draft: &FindingDraft) -> Result<(), Leak>;
-                  pub fn check_pack(&self, pack: &ContextPack) -> Result<(), Leak>; }
+                  pub fn check_pack(&self, pack: &ContextPack) -> Result<(), Leak>;
+                  pub fn withheld_draft(gate: &Gate, what: &str) -> FindingDraft; }
+pub enum VerifyError { /* … */ Hidden(String) }    // a store error or a withheld report
 impl GateRunner { pub fn with_hidden(self, setup: Setup) -> Self; }
 ```
 
@@ -892,10 +900,12 @@ impl GateRunner { pub fn with_hidden(self, setup: Setup) -> Self; }
    (`fuzz.mtex_bc7#3`), never by a file name (which a person may have made meaningful) or a
    hash of its bytes (a hash of a short seed can be inverted by trying every seed).
 5. The guard. `Guard` is built from each variant fetched and the store's secrets. `check`
-   fails when a text holds the store's address, folder or token, or any `WINDOW` bytes of a
-   variant: as raw bytes, as hex (either case, with or without `0x`, `\x`, spaces, colons or
+   fails when a text holds the store's address, folder or token, or any `WINDOW` (12) bytes of a
+   variant that are not padding (a window needs half its width, up to 6, of different bytes,
+   so runs of spaces or zeros never match): as raw bytes, as hex (either case, with or without `0x`, `\x`, spaces, colons or
    commas between bytes) or as a list of decimal bytes (`[1, 2, 3]`, Rust's `Debug` of a
-   `Vec<u8>`). A variant shorter than `WINDOW` is matched whole, down to 4 bytes; below that its
+   `Vec<u8>`). A false match withholds output that held no variant: the safe way to be wrong.
+   A variant shorter than `WINDOW` is matched whole, down to 4 bytes; below that its
    bytes cannot be told from ordinary text, and the withholding in step 6 is its only guard.
    A `Leak` names the variant's id and the encoding, never what matched.
 6. The fuzzer. With a `Ready` store, each target runs its `fuzz.<target>` family after its
@@ -919,7 +929,8 @@ impl GateRunner { pub fn with_hidden(self, setup: Setup) -> Self; }
    a file that fails is overwritten with a notice naming the variant id, and the gate fails with
    a finding that says output was withheld. Each finding draft is checked before it is filed and
    replaced by that finding when it fails; the report's JSON is checked before it is written,
-   and a failure there is `VerifyError::HiddenLeak` with no report written.
+   and a failure there is `VerifyError::Hidden` with no report written. A store that fails to
+   read fails the gate before it runs, with the error (which names no path).
 8. Context packs. `check_pack` checks every excerpt of an `euc_knowledge::ContextPack`. No code
    builds a pack from a run yet; the one that does (an engine-mcp tool, another owner's) calls it.
 9. The access policy: `verify/hidden-variants-policy.md`, a draft headed as one, saying who
@@ -961,6 +972,91 @@ that every error and `Debug` of the configuration is free of the address and tok
 
 **Spec.** Module spec "Anti-gaming" (hidden variants), VER-D5, "Definition of done"
 (hidden-variant failure names the scenario id), task slicing step 10.
+
+**Built (review).**
+- **Provisional on:** VER-07 (review), whose fuzzer the hidden run extends, and VER-02's runner.
+  Nothing runs a hidden variant until the owner signs `verify/hidden-variants-policy.md` and sets
+  the marker on a gate host; until then every run prints that hidden variants were skipped.
+- **Mechanism only.** No variant is stored anywhere, no store is created or configured, and no
+  address, token or variant is in the repository. Tests make their stores from generated bytes in
+  `scratch_dir` folders.
+- **Where the code lives.** `euc_verify_harness::hidden` (std only): the configuration, policy
+  gate, `VariantStore`, `LocalFolderStore`, `RemoteStore`'s shape and the `Guard`. The harness is
+  where every crate's fuzz test already is, so the hidden run needs no new dependency in 36
+  decoder crates. `euc_verify::hidden` is the runner's side. `euc_verify` now takes the harness
+  as a normal dependency without its fixtures: a new same-layer edge in `engine/layers.ron` (both
+  L6), named in the module spec.
+- **The policy gate comes first.** `Setup::from_lookup` reads the marker before it looks at the
+  address, so an unsigned host never even checks that the folder exists. The marker is
+  `<version>:<signer>` against `POLICY_VERSION` (1): a policy change that bumps the version makes
+  every host sign again. It is a marker, not a cryptographic signature: whoever controls a gate
+  host's environment controls its hidden variants either way, and the policy says who that is.
+- **Not configured or not signed skips; a broken store fails.** A missing store or marker is the
+  expected state of every machine but a gate host, so it prints one line and never fails a run.
+  A signed host whose store cannot be read fails the gate, with an error that names the variant
+  or family and the IO error's kind, never a path.
+- **Opaque ids are family and index** (`fuzz.mtex_bc7#3`). A file name can carry meaning someone
+  gave it, and a hash of a short seed can be inverted by hashing every seed of that length.
+- **What a hidden failure shows** is the target, the variant id, the kind (`panic`, `alloc`,
+  `hang`, `store`, `withheld`) and a panic's file and line in the engine. The panic message and
+  the allocation sizes are withheld outright rather than scrubbed, because both are computed from
+  the variant and a scrubber cannot see a derived value. A hidden input skips `EUC_FUZZ_TRACE` and
+  never gets a reproducer; the watchdog holds an empty input for it and prints a pre-guarded line
+  on a hang. `EUC_FUZZ_HIDDEN=n` replays one variant on the gate host. A replay
+  (`EUC_FUZZ_REPLAY`) runs no hidden variant. Variants get the target's `fixup`, as seeds do.
+- **The guard** matches 12-byte windows of each variant (whole, down to 4 bytes, for shorter ones)
+  raw, as hex in either case with or without `0x`, `\x`, spaces, colons or commas, and as decimal
+  byte lists (`Debug` of a `Vec<u8>`), plus the store's address, its folder (as given and
+  canonical), its host and its token. Windows of fewer than six different bytes (indentation,
+  zero padding) are left out, after a first version with 8-byte windows withheld an ordinary
+  "variant " in a failure line. Text variants (scenario RON) can still match a log line that
+  shares 12 bytes of prose; that withholds and fails, the safe way round.
+- **Fail closed in the runner.** Every file under `<run>/<gate>.*` (logs, retries, test records,
+  captures, shots) is checked and overwritten with a notice when it fails, and the gate fails with
+  one finding naming the files and variant ids. Each finding draft is checked before it is filed;
+  the report's JSON is checked before it is written, and a report that fails is not written
+  (`VerifyError::Hidden`). The runner fetches a gate's variants only to build its guard; the
+  gate's process fetches its own from the same environment, which the runner strips from every
+  gate that does not declare `hidden_variants`.
+- **Families by gate kind:** `Fuzz` → `fuzz.`, `Scenario` and `Bot` → `scenario.`, `Property` →
+  `prop.`. Only the fuzz family has a consumer today.
+- **`gate.fuzz`** carries `hidden_variants: true` in its own commit, for the qa-lead.
+- **Tests:** 16 in `euc_verify_harness/tests/hidden.rs` and 4 unit tests (the policy gate, address
+  and token rules and redaction, the local store and links, the size limit, the remote shape, a
+  planted variant found raw, as hex and as decimal, ordinary text passing, and the fuzzer's hidden
+  run: a planted variant that panics with its own bytes in the message and one that allocates past
+  its bound fail by id only, with the report's `Display` and `Debug` guarded clean, nothing traced
+  or kept, replay and `EUC_FUZZ_HIDDEN` honoured); 6 in `euc_verify/tests/hidden_gate.rs` (only a
+  declared gate gets the variables, unconfigured and unsigned gates pass with the line, a gate that
+  prints a planted variant has its log withheld and fails with a finding by id whether its process
+  passed or failed, a broken store fails without naming it, a report that would hold a variant is
+  not written, findings and context packs are checked), each ending with a sweep of every file the
+  runner wrote.
+
+Still open:
+- Person check: **the owner reviews, edits and signs `verify/hidden-variants-policy.md`** (a draft,
+  not Decided), choosing the store, the curators and the gate hosts. No variant may be stored and
+  no marker set before then.
+- Person check: the new same-layer edge `euc_verify` → `euc_verify_harness` in `engine/layers.ron`
+  (protected, architect).
+- Person check: `hidden_variants: true` on `gate.fuzz` in `verify/gates/engine.ron` (its own
+  commit, qa-lead).
+- Person check: whether `euc_verify_harness/src/hidden.rs` and `verify/hidden-variants-policy.md`
+  join `agents/protected-areas.ron` (the spec makes hidden variants a protected area; that file is
+  itself protected, so it is not changed here).
+- The remote backend is a shape: `RemoteStore` parses and holds an `https` address and token and
+  every read returns `RemoteNotBuilt`. Its client is built once the policy picks a store, reusing
+  APIPE-22's client and credential rules read-only.
+- Scenario and property families have the store, ids and guard but no consumer: the scenario
+  runner and property tests do not fetch variants yet.
+- No code builds a context pack from a run yet; whatever does (an engine-mcp tool, another
+  owner's) calls `GateHidden::check_pack` before the pack leaves.
+- The guard cannot see a value derived from a variant (a decoded field, a checksum, a count);
+  withholding messages and sizes is what keeps those out of the fuzzer's lines. A gate process that
+  prints derived values of its own (a scenario's log) is guarded for the variant's bytes only.
+- Base64 and other encodings than raw, hex and decimal are not matched.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
 
 ### VER-08 Visual classifier checks
 
