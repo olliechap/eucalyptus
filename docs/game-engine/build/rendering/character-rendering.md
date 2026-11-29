@@ -595,7 +595,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-37 | review |
+| P4 | S | REND-37 | done |
 
 **Goal.** Filed from a game's engine request. A character drew with one material, so skin,
 clothes and hair could not each have their own. Let a character's mesh draw one part per
@@ -629,11 +629,13 @@ Still open:
 - Profiles (skin, eye, teeth) per part.
 - ECS characters (`SkinnedCharacter`) with part materials.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 9, reviewed in `reviews/look-pr721-review.md` and `reviews/look-pr724-review.md`; record `reviews/done-sweep/CHAR-19.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
+
 ### CHAR-20 Translucent and alpha-cut part materials on characters
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | CHAR-19 | review |
+| P4 | M | CHAR-19 | done |
 
 **Goal.** Filed from PR #721's review. A character's parts (CHAR-19) all draw through the
 character's opaque G-buffer and shadow path, whatever their material's domain, so a translucent
@@ -719,11 +721,11 @@ pane from two sources; and the lit frame against the golden `character_parts.png
 the normal-map golden among them, pass unchanged. GPU tests ran on lavapipe here.
 
 Still open:
-- Person check: approval into `goldens` of
+- Person check (delegated, Decision Maker, 2026-11-29): approved into `goldens` (delegated qa-lead approval), reviews/done-sweep/batch31-ruling.md P6. Approval into `goldens` of
   `engine/crates/rendering/euc_char_render/tests/goldens/character_parts.png` (blessed on lavapipe
   here).
-- Person check: the character-held coverage (choice 1), as for CHAR-16's map.
-- Person check: the PSO change above (character PSOs need a re-cook).
+- Person check (delegated, Decision Maker, 2026-11-29): decided as the interim, reviews/done-sweep/batch31-ruling.md F2: CHAR-23 reads it from the material. The character-held coverage (choice 1), as for CHAR-16's map.
+- Person check (delegated, Decision Maker, 2026-11-29): decided, reviews/done-sweep/batch31-ruling.md P8: a one-time re-cook, for a release note. The PSO change above (character PSOs need a re-cook).
 - Characters reach shadows only through the renderer's shadow views (`char.shadow_depth`):
   `euc_lighting`'s sun and local-light maps skip hidden instances, so a character, cut or not,
   casts no shadow in a lit scene with lighting's cascades. Found while writing the test; it predates
@@ -736,6 +738,8 @@ Still open:
   as CHAR-19 left them.
 - The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
   are not installed here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 18; the golden approved into `goldens` (P6), the PSO re-cook decided (P8); filing: CHAR-23's scope takes the part coverage (F2); record `reviews/done-sweep/CHAR-20.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### CHAR-21 Characters cast into lighting's shadow maps
 
@@ -872,7 +876,7 @@ lighting cast the frame before). Measured on lavapipe, one 1,024-texel sun casca
 `char.gbuffer`, the translucent pipelines and every lighting, renderer and materials pipeline are
 unchanged, and no material hash changes.
 
-Provisional on: CHAR-20 (review), WPART-31 (review), and through them CHAR-16, CHAR-19 and LGT-19
+Provisional on: CHAR-20 (done), WPART-31 (review), and through them CHAR-16, CHAR-19 and LGT-19
 (review). Their person checks carry forward: CHAR-20's `character_parts.png` golden, its PSO
 re-cook and character-held coverage; WPART-31's real-hardware runs.
 
@@ -1033,7 +1037,7 @@ Tests:
   `tests/map_shadows.rs`, the REND-28 snap test in `tests/ecs.rs`, and `euc_client`'s
   `tests/character_poses.rs` (CHAR-18).
 
-Provisional on: REND-38 (review), CHAR-20 (review) and CHAR-21 (review), and through them
+Provisional on: REND-38 (review), CHAR-20 (done) and CHAR-21 (review), and through them
 CHAR-16, CHAR-19, REND-37 and WPART-31 (review). Their person checks carry forward:
 - CHAR-16's and CHAR-20's goldens;
 - CHAR-20's and CHAR-21's PSO re-cooks;
@@ -1076,9 +1080,11 @@ normal map on the character (`set_normal_map`), since `euc_char_render` has no e
 `euc_materials`. Once the GPU scene's materials have texture slots (or bindless textures land),
 characters and the renderer's own skinned bin read the material's normal map, and
 `set_normal_map` becomes a shim. The unpacking and frame already match materials', so the switch
-is invisible in the image.
+is invisible in the image. The part coverage CHAR-20 holds on the character
+(`set_part_coverage`: the alpha-cut texture and cutoff) is read from the material too, so
+`set_part_coverage` becomes a shim (added by the CHAR-20 done ruling, `reviews/done-sweep/batch31-ruling.md` F2).
 
-**Tests.** `character_normal_mapped.png` holds with the map read from the material.
+**Tests.** `character_normal_mapped.png` holds with the map read from the material, and `character_parts.png` holds with the coverage read from the material.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), CHAR-16.
 

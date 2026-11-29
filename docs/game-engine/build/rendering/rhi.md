@@ -1101,7 +1101,7 @@ Mutations, each run against the tests above:
 | Re-charge after a trim reserves | `pressure_trims_idle_chunks` |
 | Client never runs the telemetry | `staging_gauges_are_published_each_frame` |
 
-Provisional on: RHI-06 (review), RHI-22 (review), MEM-13 (review).
+Provisional on: RHI-06 (review), RHI-22 (review), MEM-13 (done).
 
 Still open:
 - The staging and readback rows of the `rhi.memory_report` agent command (the MCP crate was

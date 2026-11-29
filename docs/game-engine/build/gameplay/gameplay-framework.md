@@ -883,7 +883,7 @@ change sends them once.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-13, REPL-06 | review |
+| P3b | S | GAME-13, REPL-06 | done |
 
 **Goal.** A networked game uses REPL-06's spatial relevancy with no setup of its own. Filed by
 REPL-06 (`reviews/repl06-plan-review.md`, Q5): without it, spatial mode sends a real game's
@@ -943,6 +943,8 @@ tests pass in spatial mode.
     `NetViews` drops a client's entry on disconnect, with one assertion if no test covers it.
   - Document that the last pawn wins when several pawns share an owner.
   - REPL-12's critical-path measurement includes `gameplay_net.publish_interest`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 16, reviewed in `reviews/game41-pr387-review.md`; record `reviews/done-sweep/GAME-41.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### GAME-42 Emit gameplay loudness
 
