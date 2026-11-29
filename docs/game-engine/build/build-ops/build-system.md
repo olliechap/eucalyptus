@@ -1289,6 +1289,79 @@ tests run in it. It changes `pre-merge.ron`, a protected path: qa-lead approval 
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md), KERN-32.
 
+### BUILD-34 Every crate's tests build without default features, and CI keeps it so
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | doing |
+
+**Goal.** Filed from APIPE-41's Still open (#837). A game, a browser client, a dedicated server
+and a shipped build checked by `check-ship-features` (BUILD-24) take engine crates without their
+default features, but only `euc_asset_pipeline` and `euc_verify_harness` have a pre-merge step
+that builds their tests that way. The other crates with a `default` list passed APIPE-41's sweep
+by hand, and nothing keeps them passing: a test that needs a default feature can land in any of
+them without saying so, and a new crate with defaults is never checked at all. One ci step
+builds every such crate's tests without default features, found from `cargo metadata` so new
+crates are covered with nothing to register, and runs them for the crates whose trimmed builds
+ship. A crate whose trimmed build is deliberately unsupported is allow-listed with its reason,
+and an entry that no longer applies fails the check, as VER-35's allow-list does.
+
+**Read first.** The module spec's "CI graph as data" (BUILD-08), build profiles and BUILD-24
+paragraphs; the Built paragraphs of APIPE-37 and APIPE-41 (asset-pipeline build spec), BUILD-24
+(this file) and VER-35 (verification build spec); `engine/ci/pre-merge.ron` and
+`euc_build/src/ci.rs` (`the_pre_merge_pipeline_reads`); `xtask/src/main.rs` (`ci`) and
+`xtask/src/scratch_guard.rs` (VER-35's allow-list: an entry that matches nothing fails);
+`xtask/src/server.rs` (`local_metadata`, `LEAN`, `WEB_LEAN`).
+
+**Change.**
+- `xtask/src/no_default.rs` (new): the crates with a non-empty `default` list from `cargo
+  metadata --no-deps`, one `cargo test -p <crate> --no-default-features --no-run` per crate, or
+  without `--no-run` for the crates `--run` names; the allow-list `ALLOWED` (crate, reason); the
+  verdict.
+- `xtask/src/main.rs`: the `test-no-default` subcommand. `xtask/src/server.rs`: `local_metadata`
+  is no longer test-only.
+- `engine/ci/pre-merge.ron`: one step, `test without default features`, running `xtask
+  test-no-default --run euc_asset_pipeline,euc_verify_harness`, in place of APIPE-41's `test no
+  import` and `test harness without fixtures`. `test no mesh cook` and `test no mesh cook with
+  opus` stay: they test feature sets between none and the defaults. `euc_build`'s
+  `the_pre_merge_pipeline_reads` lists the step.
+- Docs: this WP, the module spec's Implementation status, `progress.md`, APIPE-41's Still open.
+
+**API.** None in a crate. `cargo run -p xtask -- test-no-default [--run <crate>[,<crate>...]]`.
+
+**Steps.**
+1. List the workspace crates with a `default` list and build each one's tests with
+   `--no-default-features --no-run`; run them where cheap. Fix breakage in crates this WP may
+   edit by gating tests on their features (APIPE-41's way, without weakening an assertion); list
+   breakage in other owners' crates in `ALLOWED` with "owner to fix".
+2. The subcommand, with unit tests over a fixture metadata document.
+3. The ci step, timed against the two steps it replaces and against the whole run.
+4. The docs.
+
+**Tests.** In `xtask/src/no_default.rs`: `only_crates_with_a_default_list_are_checked`,
+`each_crate_is_its_own_invocation_built_or_run`, `a_failing_crate_fails_the_check_by_name`,
+`an_allowed_crate_may_fail_but_not_pass`, `an_entry_or_run_naming_no_crate_with_defaults_is_refused`,
+`the_arguments_parse`, `every_entry_has_a_reason`, `the_workspace_plan_reads`. `euc_build`'s
+`the_pre_merge_pipeline_reads` names the new step.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p xtask no_default` and `cargo test -p euc_build the_pre_merge_pipeline_reads`
+- `cargo run -p xtask -- test-no-default --run euc_asset_pipeline,euc_verify_harness`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- The crates come from `cargo metadata`, not a list: a new crate with defaults is checked.
+- One invocation per crate, so dev-dependencies of one crate cannot turn another's defaults back
+  on.
+- The two folded steps' behaviour is kept or strengthened (same crates, same features, every test
+  target run).
+- An allow-list entry that no longer applies fails the check.
+- The ci change is a person check (`engine/ci` is a protected area, owner qa-lead).
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph as data).
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
