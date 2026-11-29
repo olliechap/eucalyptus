@@ -76,14 +76,6 @@ use crate::gpu::{
     fullscreen_pipeline_targets, layout, resolve, sampled,
 };
 use crate::lightmap::{Lightmap, LightmapId, LightmapReceiver};
-use crate::surface_cache::{
-    CacheLighting, GiInstance, GiMeshDesc, GiMeshId, ResidentCard, SurfaceCache,
-    SurfaceCacheSettings, SurfaceCacheStats,
-};
-use crate::surface_cache_gpu::{
-    SurfaceCacheGpu, SURFACE_CACHE_COMBINE_PASS, SURFACE_CACHE_LIGHT_PASS,
-    SURFACE_CACHE_RADIANCE, SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF,
-};
 use crate::lightmap_pass::{self, LightmapFrame, LightmapGpu, LightmapStore};
 use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
 use crate::ltc::{LTC_SIZE, LTC_TABLE};
@@ -109,6 +101,14 @@ use crate::shadow::{
     build_caster_draws, build_impostor_draws, cascade_splits, collect_casters, fit_cascades,
     group_casters, pick_shadowed, point_shadow, split_near, spot_shadow, switch_groups, Caster,
     ImpostorRuns, ShadowMap,
+};
+use crate::surface_cache::{
+    CacheLighting, GiInstance, GiMeshDesc, GiMeshId, ResidentCard, SurfaceCache,
+    SurfaceCacheSettings, SurfaceCacheStats,
+};
+use crate::surface_cache_gpu::{
+    SurfaceCacheGpu, SURFACE_CACHE_COMBINE_PASS, SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_RADIANCE,
+    SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF,
 };
 use crate::time_keys::TimeKeyStats;
 use crate::timing::GpuTimer;
@@ -3166,14 +3166,12 @@ impl LightingFeature {
             self.surface_cache_frame = Some(frame);
             let settings = SurfaceCacheSettings::from_lighting(&s.settings);
             s.surface_cache.set_settings(settings);
-            if s
+            let stale = s
                 .surface_cache_gpu
                 .as_ref()
-                .is_some_and(|g| g.size() != s.surface_cache.atlas_size())
-            {
-                if let Some(old) = s.surface_cache_gpu.take() {
-                    old.destroy(device);
-                }
+                .is_some_and(|g| g.size() != s.surface_cache.atlas_size());
+            if stale && let Some(old) = s.surface_cache_gpu.take() {
+                old.destroy(device);
             }
             let plan = s.surface_cache.plan(view.position);
             let lighting = CacheLighting {

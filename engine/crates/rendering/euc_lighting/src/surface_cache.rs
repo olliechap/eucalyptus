@@ -133,7 +133,10 @@ pub fn capture_cards(
 ) -> Result<Vec<CardCapture>, LightingError> {
     let bad = |m: String| LightingError::BadMeshCards(m);
     if !indices.len().is_multiple_of(3) {
-        return Err(bad(format!("{} indices is not whole triangles", indices.len())));
+        return Err(bad(format!(
+            "{} indices is not whole triangles",
+            indices.len()
+        )));
     }
     let triangles = indices.len() / 3;
     if albedo.len() != triangles || emissive.len() != triangles {
@@ -146,9 +149,7 @@ pub fn capture_cards(
     if let Some(i) = indices.iter().find(|&&i| i as usize >= positions.len()) {
         return Err(bad(format!("index {i} past {} positions", positions.len())));
     }
-    let tri = |t: usize| {
-        [0, 1, 2].map(|k| positions[indices[t * 3 + k] as usize])
-    };
+    let tri = |t: usize| [0, 1, 2].map(|k| positions[indices[t * 3 + k] as usize]);
     let mut out = Vec::with_capacity(cards.cards.len());
     for card in &cards.cards {
         let [w, h] = card.resolution();
@@ -198,10 +199,10 @@ pub fn capture_cards(
                 o[k] = if card.axis.positive() { hi[k] } else { lo[k] };
                 let mut best: Option<(f32, u32)> = None;
                 for &t in &bins[(j * w + i) as usize] {
-                    if let Some(d) = ray_triangle(o, ray_dir, tri(t as usize)) {
-                        if best.is_none_or(|(b, bt)| d < b || (d == b && t < bt)) {
-                            best = Some((d, t));
-                        }
+                    if let Some(d) = ray_triangle(o, ray_dir, tri(t as usize))
+                        && best.is_none_or(|(b, bt)| d < b || (d == b && t < bt))
+                    {
+                        best = Some((d, t));
                     }
                 }
                 let texel = match best {
@@ -337,7 +338,10 @@ impl CardAtlas {
     /// An empty atlas of `size` texels: powers of two, square or twice as wide as high.
     pub fn new(size: [u32; 2]) -> Self {
         let lh = log2_exact(size[1]).expect("power of two");
-        assert!(size[0] == size[1] || size[0] == 2 * size[1], "square or 2:1");
+        assert!(
+            size[0] == size[1] || size[0] == 2 * size[1],
+            "square or 2:1"
+        );
         let mut roots = std::collections::BTreeSet::new();
         let mut x = 0;
         while x < size[0] {
@@ -385,12 +389,14 @@ impl CardAtlas {
             let parent = 1u32 << (s + 1);
             let (py, px) = (y & !(parent - 1), x & !(parent - 1));
             let half = 1u32 << s;
-            let siblings = [(py, px), (py, px + half), (py + half, px), (py + half, px + half)];
+            let siblings = [
+                (py, px),
+                (py, px + half),
+                (py + half, px),
+                (py + half, px + half),
+            ];
             let set = self.free.entry(s).or_default();
-            if !siblings
-                .iter()
-                .all(|q| *q == (y, x) || set.contains(q))
-            {
+            if !siblings.iter().all(|q| *q == (y, x) || set.contains(q)) {
                 break;
             }
             for q in siblings {
@@ -410,9 +416,16 @@ impl CardAtlas {
             return None;
         }
         let slots = 1u32 << (s - lw.min(lh));
-        let full = if slots == 64 { u64::MAX } else { (1u64 << slots) - 1 };
+        let full = if slots == 64 {
+            u64::MAX
+        } else {
+            (1u64 << slots) - 1
+        };
         let slab = self.slabs.entry((lw, lh)).or_default();
-        let open = slab.iter().find(|(_, used)| **used != full).map(|(k, u)| (*k, *u));
+        let open = slab
+            .iter()
+            .find(|(_, used)| **used != full)
+            .map(|(k, u)| (*k, *u));
         let ((y, x), used) = match open {
             Some(o) => o,
             None => {
@@ -690,7 +703,8 @@ impl SurfaceCache {
         }
         for (card, capture) in desc.cards.cards.iter().zip(&desc.captures) {
             if capture.size != card.resolution()
-                || capture.texels.len() as u64 != u64::from(capture.size[0]) * u64::from(capture.size[1])
+                || capture.texels.len() as u64
+                    != u64::from(capture.size[0]) * u64::from(capture.size[1])
             {
                 return Err(bad(format!(
                     "a {:?} capture of {:?} for a card of {:?}",
@@ -700,7 +714,7 @@ impl SurfaceCache {
                 )));
             }
         }
-        if !(desc.sdf.voxel > 0.0) || desc.sdf.bricks.contains(&0) {
+        if !desc.sdf.voxel.is_finite() || desc.sdf.voxel <= 0.0 || desc.sdf.bricks.contains(&0) {
             return Err(LightingError::BadMeshSdf("an empty field".into()));
         }
         let id = self.next_mesh;
@@ -1001,9 +1015,9 @@ impl SurfaceCache {
                 self.atlas.free(card.at, card.size);
             }
             // Coarser, while any card can still shrink.
-            let shrinks = cards
-                .iter()
-                .any(|c| Self::card_size(c.resolution(), l + 1).1 > Self::card_size(c.resolution(), l).1);
+            let shrinks = cards.iter().any(|c| {
+                Self::card_size(c.resolution(), l + 1).1 > Self::card_size(c.resolution(), l).1
+            });
             if !shrinks || l >= MAX_CARD_LEVEL {
                 return false;
             }
@@ -1103,21 +1117,25 @@ pub(crate) struct PackedInstance {
 }
 
 impl PackedInstance {
-    pub fn to_world_dir(&self, v: [f32; 3]) -> [f32; 3] {
+    pub fn world_dir(&self, v: [f32; 3]) -> [f32; 3] {
         let c = &self.columns;
         add(add(scale(c[0], v[0]), scale(c[1], v[1])), scale(c[2], v[2]))
     }
 
-    pub fn to_mesh_dir(&self, v: [f32; 3]) -> [f32; 3] {
-        [dot(self.columns[0], v), dot(self.columns[1], v), dot(self.columns[2], v)]
+    pub fn mesh_dir(&self, v: [f32; 3]) -> [f32; 3] {
+        [
+            dot(self.columns[0], v),
+            dot(self.columns[1], v),
+            dot(self.columns[2], v),
+        ]
     }
 
-    pub fn to_world(&self, p: [f32; 3]) -> [f32; 3] {
-        add(self.to_world_dir(scale(p, self.scale)), self.position)
+    pub fn world_point(&self, p: [f32; 3]) -> [f32; 3] {
+        add(self.world_dir(scale(p, self.scale)), self.position)
     }
 
-    pub fn to_mesh(&self, p: [f32; 3]) -> [f32; 3] {
-        scale(self.to_mesh_dir(sub(p, self.position)), self.inv_scale)
+    pub fn mesh_point(&self, p: [f32; 3]) -> [f32; 3] {
+        scale(self.mesh_dir(sub(p, self.position)), self.inv_scale)
     }
 }
 
@@ -1134,30 +1152,54 @@ pub(crate) fn rotation_columns(q: Quat) -> [[f32; 3]; 3] {
         let w = q.rotate(v);
         [w.x, w.y, w.z]
     };
-    [r(Vec3::new(1.0, 0.0, 0.0)), r(Vec3::new(0.0, 1.0, 0.0)), r(Vec3::new(0.0, 0.0, 1.0))]
+    [
+        r(Vec3::new(1.0, 0.0, 0.0)),
+        r(Vec3::new(0.0, 1.0, 0.0)),
+        r(Vec3::new(0.0, 0.0, 1.0)),
+    ]
 }
 
-/// The fixed cosine-weighted directions about +z: a Hammersley set, stratified.
-pub fn bounce_directions() -> [[f32; 4]; BOUNCE_DIRECTIONS] {
+/// Most bounce rays a texel traces a frame.
+pub const MAX_BOUNCE_RAYS: u32 = 16;
+/// Rotations about the normal a texel's ray set can take.
+pub const BOUNCE_ROTATIONS: u32 = 64;
+
+/// The bounce table the update reads, as 64 `vec4`s: entries `0..rays` are a stratified
+/// cosine-weighted set of `rays` directions about +z (Hammersley: elevation by `(r + ½) / rays`,
+/// azimuth by the radical inverse of `r`); entries `16..48` hold [`BOUNCE_ROTATIONS`] rotations
+/// about the normal as `(cos, sin)` pairs, two an entry. A texel turns the whole set by one
+/// rotation chosen by its position and the frame, so its rays stay stratified and neighbours
+/// and frames differ, with no transcendental function in the update.
+pub fn bounce_table(rays: u32) -> [[f32; 4]; BOUNCE_DIRECTIONS] {
+    let rays = rays.clamp(1, MAX_BOUNCE_RAYS);
     let mut out = [[0.0f32; 4]; BOUNCE_DIRECTIONS];
-    for (i, d) in out.iter_mut().enumerate() {
-        let u = (i as f32 + 0.5) / BOUNCE_DIRECTIONS as f32;
-        let v = (i as u32).reverse_bits() as f32 / 4_294_967_296.0;
-        let r = u.sqrt();
+    for (r, d) in out.iter_mut().enumerate().take(rays as usize) {
+        let u = (r as f32 + 0.5) / rays as f32;
+        let v = (r as u32).reverse_bits() as f32 / 4_294_967_296.0;
+        let radius = u.sqrt();
         let phi = 2.0 * PI * v;
-        *d = [r * phi.cos(), r * phi.sin(), (1.0 - u).max(0.0).sqrt(), 0.0];
+        *d = [
+            radius * phi.cos(),
+            radius * phi.sin(),
+            (1.0 - u).max(0.0).sqrt(),
+            0.0,
+        ];
+    }
+    for k in 0..BOUNCE_ROTATIONS as usize {
+        let a = 2.0 * PI * k as f32 / BOUNCE_ROTATIONS as f32;
+        let e = &mut out[MAX_BOUNCE_RAYS as usize + k / 2];
+        e[(k % 2) * 2] = a.cos();
+        e[(k % 2) * 2 + 1] = a.sin();
     }
     out
 }
 
-/// The direction a texel's `ray`-th bounce ray takes from the table this frame.
-pub(crate) fn bounce_index(x: u32, y: u32, frame: u64, rays: u32, ray: u32) -> usize {
-    let offset = x
-        .wrapping_mul(37)
+/// The rotation a texel's ray set takes this frame.
+pub(crate) fn bounce_rotation(x: u32, y: u32, frame: u64) -> usize {
+    (x.wrapping_mul(37)
         .wrapping_add(y.wrapping_mul(101))
-        .wrapping_add((frame as u32).wrapping_mul(rays));
-    (offset.wrapping_add(ray.wrapping_mul(BOUNCE_DIRECTIONS as u32 / rays.max(1)))
-        % BOUNCE_DIRECTIONS as u32) as usize
+        .wrapping_add((frame as u32).wrapping_mul(29))
+        % BOUNCE_ROTATIONS) as usize
 }
 
 /// A tangent frame about unit `n` (Duff et al. 2017).
@@ -1216,8 +1258,8 @@ pub(crate) fn trace(
     let mut hit = None;
     for (i, inst) in scene.instances.iter().enumerate() {
         let f = cache.field(scene, inst.field);
-        let om = inst.to_mesh(o);
-        let dm = inst.to_mesh_dir(d);
+        let om = inst.mesh_point(o);
+        let dm = inst.mesh_dir(d);
         let lo = f.lattice_min;
         let hi = f.lattice_max();
         let mut t0 = 0.0f32;
@@ -1239,7 +1281,10 @@ pub(crate) fn trace(
             let dist = f.sample(p);
             if dist < eps {
                 best = t * inst.scale;
-                hit = Some(TraceHit { t: best, instance: i });
+                hit = Some(TraceHit {
+                    t: best,
+                    instance: i,
+                });
                 break;
             }
             t += dist.max(eps);
@@ -1278,7 +1323,13 @@ pub(crate) fn field_normal(f: &MeshSdf, p: [f32; 3]) -> [f32; 3] {
 }
 
 /// A card's mesh-space point at texel `(i, j)` and depth `depth`.
-fn card_point(card: &crate::mesh_cards::MeshCard, size: [u32; 2], i: u32, j: u32, depth: f32) -> [f32; 3] {
+fn card_point(
+    card: &crate::mesh_cards::MeshCard,
+    size: [u32; 2],
+    i: u32,
+    j: u32,
+    depth: f32,
+) -> [f32; 3] {
     let k = card.axis.component();
     let (ua, va) = card.axis.uv_axes();
     let (lo, hi) = (card.obb_min, card.obb_max);
@@ -1334,7 +1385,12 @@ impl CpuSurfaceCache {
                     let t = capture.texels[(j * card.size[0] + x) as usize];
                     let at = (card.at[1] + j) as usize * w + (card.at[0] + x) as usize;
                     self.albedo[at] = if t.valid {
-                        [unorm8(t.albedo[0]), unorm8(t.albedo[1]), unorm8(t.albedo[2]), 1.0]
+                        [
+                            unorm8(t.albedo[0]),
+                            unorm8(t.albedo[1]),
+                            unorm8(t.albedo[2]),
+                            1.0,
+                        ]
                     } else {
                         [0.0; 4]
                     };
@@ -1344,7 +1400,12 @@ impl CpuSurfaceCache {
                         f16(t.normal[2]),
                         f16(t.depth),
                     ];
-                    self.emissive[at] = [f16(t.emissive[0]), f16(t.emissive[1]), f16(t.emissive[2]), 0.0];
+                    self.emissive[at] = [
+                        f16(t.emissive[0]),
+                        f16(t.emissive[1]),
+                        f16(t.emissive[2]),
+                        0.0,
+                    ];
                 }
             }
         }
@@ -1391,11 +1452,19 @@ impl CpuSurfaceCache {
                     } else {
                         let e = add(
                             [self.direct[at][0], self.direct[at][1], self.direct[at][2]],
-                            [self.indirect[at][0], self.indirect[at][1], self.indirect[at][2]],
+                            [
+                                self.indirect[at][0],
+                                self.indirect[at][1],
+                                self.indirect[at][2],
+                            ],
                         );
                         let r = add(
                             scale(mul([a[0], a[1], a[2]], e), 1.0 / PI),
-                            [self.emissive[at][0], self.emissive[at][1], self.emissive[at][2]],
+                            [
+                                self.emissive[at][0],
+                                self.emissive[at][1],
+                                self.emissive[at][2],
+                            ],
                         );
                         [f16(r[0]), f16(r[1]), f16(r[2]), 1.0]
                     };
@@ -1432,8 +1501,8 @@ impl CpuSurfaceCache {
             .expect("its mesh's card");
         let nd = self.normal_depth[at];
         let pm = card_point(mesh_card, card.size, x - card.at[0], y - card.at[1], nd[3]);
-        let p = inst.to_world(pm);
-        let n = normalize(inst.to_world_dir([nd[0], nd[1], nd[2]]));
+        let p = inst.world_point(pm);
+        let n = normalize(inst.world_dir([nd[0], nd[1], nd[2]]));
         let bias = 2.0 * inst.voxel;
         let o = add(p, scale(n, bias));
         let mut direct = [0.0f32; 3];
@@ -1446,7 +1515,10 @@ impl CpuSurfaceCache {
         }
         // Point and spot lights.
         for light in &frame.lights {
-            let to_light = sub([light.pos_range[0], light.pos_range[1], light.pos_range[2]], p);
+            let to_light = sub(
+                [light.pos_range[0], light.pos_range[1], light.pos_range[2]],
+                p,
+            );
             let dist2 = dot(to_light, to_light);
             let range = light.pos_range[3];
             if dist2 >= range * range {
@@ -1462,8 +1534,10 @@ impl CpuSurfaceCache {
             let window = (1.0 - ratio * ratio).clamp(0.0, 1.0);
             let mut attenuation = window * window / dist2.max(1e-4);
             if light.dir_kind[3] as u32 == crate::lights::KIND_SPOT {
-                let a = (dot(scale(l, -1.0), [light.dir_kind[0], light.dir_kind[1], light.dir_kind[2]])
-                    * light.cone[1]
+                let a = (dot(
+                    scale(l, -1.0),
+                    [light.dir_kind[0], light.dir_kind[1], light.dir_kind[2]],
+                ) * light.cone[1]
                     + light.cone[2])
                     .clamp(0.0, 1.0);
                 attenuation *= a * a;
@@ -1474,14 +1548,25 @@ impl CpuSurfaceCache {
             if trace(cache, scene, o, l, (dist - bias).max(0.0)).is_some() {
                 continue;
             }
-            direct = add(direct, scale([light.color[0], light.color[1], light.color[2]], attenuation * ndl));
+            direct = add(
+                direct,
+                scale(
+                    [light.color[0], light.color[1], light.color[2]],
+                    attenuation * ndl,
+                ),
+            );
         }
         // One bounce.
-        let (t, b) = tangent_frame(n);
+        let (t0, b0) = tangent_frame(n);
+        let k = bounce_rotation(x, y, frame.frame);
+        let rot = frame.dirs[MAX_BOUNCE_RAYS as usize + k / 2];
+        let (c, s) = (rot[(k % 2) * 2], rot[(k % 2) * 2 + 1]);
+        let t = add(scale(t0, c), scale(b0, s));
+        let b = sub(scale(b0, c), scale(t0, s));
         let mut sum = [0.0f32; 3];
         let rays = frame.rays.max(1);
         for r in 0..rays {
-            let s = frame.dirs[bounce_index(x, y, frame.frame, rays, r)];
+            let s = frame.dirs[r as usize];
             let d = normalize(add(add(scale(t, s[0]), scale(b, s[1])), scale(n, s[2])));
             let l = match trace(cache, scene, o, d, SURFACE_CACHE_TRACE_M) {
                 None => {
@@ -1523,7 +1608,7 @@ impl CpuSurfaceCache {
     ) -> [f32; 3] {
         let inst = &scene.instances[hit.instance];
         let field = cache.field(scene, inst.field);
-        let pm = inst.to_mesh(add(o, scale(d, hit.t)));
+        let pm = inst.mesh_point(add(o, scale(d, hit.t)));
         let nm = field_normal(field, pm);
         let mesh = &cache.meshes[&scene.fields[inst.field as usize]];
         let w = self.size[0] as usize;
@@ -1538,10 +1623,17 @@ impl CpuSurfaceCache {
             if facing <= 0.1 || best.is_some_and(|(f, _)| facing <= f) {
                 continue;
             }
-            let Some(at) = card_texel(mc, card, pm, field.voxel, |at| {
-                let a = self.albedo[at];
-                (a[3] >= 0.5).then_some(self.normal_depth[at][3])
-            }, w) else {
+            let Some(at) = card_texel(
+                mc,
+                card,
+                pm,
+                field.voxel,
+                |at| {
+                    let a = self.albedo[at];
+                    (a[3] >= 0.5).then_some(self.normal_depth[at][3])
+                },
+                w,
+            ) else {
                 continue;
             };
             best = Some((facing, at));
@@ -1620,8 +1712,8 @@ impl FrameInputs {
             sky_up: lighting.sky.0,
             sky_down: lighting.sky.1,
             lights,
-            rays: rays.clamp(1, BOUNCE_DIRECTIONS as u32),
-            dirs: bounce_directions(),
+            rays: rays.clamp(1, MAX_BOUNCE_RAYS),
+            dirs: bounce_table(rays),
         }
     }
 }
@@ -1725,35 +1817,56 @@ mod tests {
         assert_eq!(atlas_size_for_budget(1), [256, 256]);
         for mb in [32, 64, 128, 256, 512, 1024] {
             let [w, h] = atlas_size_for_budget(mb);
-            assert!(u64::from(w) * u64::from(h) * SURFACE_CACHE_BYTES_PER_TEXEL <= u64::from(mb) << 20);
+            assert!(
+                u64::from(w) * u64::from(h) * SURFACE_CACHE_BYTES_PER_TEXEL <= u64::from(mb) << 20
+            );
         }
     }
 
     #[test]
-    fn bounce_directions_are_cosine_weighted_and_unit() {
-        let dirs = bounce_directions();
-        let mut mean_z = 0.0;
-        for d in &dirs {
-            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            assert!((l - 1.0).abs() < 1e-5);
-            assert!(d[2] > 0.0);
-            mean_z += d[2] / BOUNCE_DIRECTIONS as f32;
-        }
-        // E[cos] under a cosine-weighted pdf is 2/3.
-        assert!((mean_z - 2.0 / 3.0).abs() < 0.01, "{mean_z}");
-        // Each ray of a texel takes a different direction.
-        for rays in [1, 4, 8, 16] {
-            let mut seen = std::collections::BTreeSet::new();
-            for r in 0..rays {
-                seen.insert(bounce_index(3, 5, 7, rays, r));
+    fn bounce_sets_are_cosine_weighted_stratified_and_unit() {
+        for rays in [1u32, 4, 8, 16] {
+            let table = bounce_table(rays);
+            let mut mean_z = 0.0;
+            for d in &table[..rays as usize] {
+                let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                assert!((l - 1.0).abs() < 1e-5);
+                assert!(d[2] > 0.0);
+                mean_z += d[2] / rays as f32;
             }
-            assert_eq!(seen.len(), rays as usize);
+            // E[cos] under a cosine-weighted pdf is 2/3; a stratified set is close to it.
+            if rays >= 8 {
+                assert!((mean_z - 2.0 / 3.0).abs() < 0.01, "{rays}: {mean_z}");
+            }
+            // The set spans the circle: every quadrant of azimuth holds a ray from 4 up.
+            if rays >= 4 {
+                let mut quadrants = [false; 4];
+                for d in &table[..rays as usize] {
+                    quadrants[usize::from(d[0] < 0.0) * 2 + usize::from(d[1] < 0.0)] = true;
+                }
+                assert_eq!(quadrants, [true; 4], "{rays}");
+            }
+            for k in 0..BOUNCE_ROTATIONS as usize {
+                let e = table[MAX_BOUNCE_RAYS as usize + k / 2];
+                let (c, s) = (e[(k % 2) * 2], e[(k % 2) * 2 + 1]);
+                assert!((c * c + s * s - 1.0).abs() < 1e-5);
+            }
         }
+        // Neighbouring texels and frames take different rotations.
+        assert_ne!(bounce_rotation(3, 5, 7), bounce_rotation(4, 5, 7));
+        assert_ne!(bounce_rotation(3, 5, 7), bounce_rotation(3, 6, 7));
+        assert_ne!(bounce_rotation(3, 5, 7), bounce_rotation(3, 5, 8));
     }
 
     #[test]
     fn tangent_frames_are_orthonormal() {
-        for n in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [0.6, 0.0, 0.8], [0.0, -1.0, 0.0]] {
+        for n in [
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [0.6, 0.0, 0.8],
+            [0.0, -1.0, 0.0],
+        ] {
             let (t, b) = tangent_frame(n);
             assert!(dot(t, n).abs() < 1e-6 && dot(b, n).abs() < 1e-6 && dot(t, b).abs() < 1e-6);
             assert!((dot(t, t) - 1.0).abs() < 1e-5 && (dot(b, b) - 1.0).abs() < 1e-5);

@@ -15,8 +15,8 @@ use euc_lighting::surface_cache::{
     GiMeshId, ResidentCard, SurfaceCache, SurfaceCacheSettings,
 };
 use euc_lighting::{
-    CardAxis, GiMethod, LightDesc, LightingFeature, LightingSettings, MeshCard, MeshCards,
-    MeshSdf, SunState, SurfaceCacheGpu, SURFACE_CACHE_COMBINE_PASS, SURFACE_CACHE_LIGHT_PASS,
+    CardAxis, GiMethod, LightDesc, LightingFeature, LightingSettings, MeshCard, MeshCards, MeshSdf,
+    SunState, SurfaceCacheGpu, SURFACE_CACHE_COMBINE_PASS, SURFACE_CACHE_LIGHT_PASS,
 };
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::QualityTier;
@@ -157,8 +157,8 @@ fn box_desc(h: [f32; 3], albedo: [f32; 3], emissive: [f32; 3]) -> GiMeshDesc {
     let (p, idx) = box_mesh(h);
     let cards = box_cards(h, 4.0);
     let n = idx.len() / 3;
-    let captures = capture_cards(&p, &idx, &vec![albedo; n], &vec![emissive; n], &cards)
-        .expect("capture");
+    let captures =
+        capture_cards(&p, &idx, &vec![albedo; n], &vec![emissive; n], &cards).expect("capture");
     GiMeshDesc {
         cards,
         sdf: box_sdf(h, 0.125),
@@ -261,7 +261,8 @@ fn a_box_captures_full_cards() {
             // The texel's colour is one of the two triangles of its face.
             let face = card.axis.index();
             assert!(
-                t.albedo[0] == (face * 2) as f32 / 12.0 || t.albedo[0] == (face * 2 + 1) as f32 / 12.0,
+                t.albedo[0] == (face * 2) as f32 / 12.0
+                    || t.albedo[0] == (face * 2 + 1) as f32 / 12.0,
                 "{:?}: {:?}",
                 card.axis,
                 t.albedo
@@ -294,7 +295,10 @@ fn assert_disjoint_and_inside(cache: &SurfaceCache) {
     let [w, h] = cache.atlas_size();
     let cards = cache.cards();
     for (i, a) in cards.iter().enumerate() {
-        assert!(a.at[0] + a.size[0] <= w && a.at[1] + a.size[1] <= h, "{a:?}");
+        assert!(
+            a.at[0] + a.size[0] <= w && a.at[1] + a.size[1] <= h,
+            "{a:?}"
+        );
         for b in &cards[i + 1..] {
             let apart = a.at[0] + a.size[0] <= b.at[0]
                 || b.at[0] + b.size[0] <= a.at[0]
@@ -483,7 +487,10 @@ fn updates_stay_within_the_budget_and_every_card_is_lit() {
         }
     }
     for (i, l) in lit_at.iter().enumerate() {
-        assert!(l.is_some_and(|l| l <= frames), "card {i} first lit at {l:?}");
+        assert!(
+            l.is_some_and(|l| l <= frames),
+            "card {i} first lit at {l:?}"
+        );
     }
 }
 
@@ -575,9 +582,9 @@ fn the_sky_lights_an_open_floor() {
     run_twin(&mut cache, &mut twin, WorldPos::ORIGIN, &lighting, 3);
     let albedo = (0.8f32 * 255.0).round() / 255.0;
     let t = texel(&cache, 1, CardAxis::PosY, 0.5, 0.5);
-    for k in 0..3 {
+    for (k, l) in sky.iter().enumerate() {
         let r = twin.radiance()[t][k];
-        assert!(close(r, albedo * sky[k], 0.03), "{k}: {r}");
+        assert!(close(r, albedo * l, 0.03), "{k}: {r}");
     }
 }
 
@@ -638,7 +645,14 @@ fn point_and_spot_lights_light_cards() {
     assert!(close(got[0], want, 1e-3), "{got:?} against {want}");
     assert!(close(got[1], want * 0.5, 1e-3));
     // A spot light pointing away from the floor lights none of it.
-    let up = LightDesc::spot(at(0.0, 2.0, 0.0), Vec3::new(0.0, 1.0, 0.0), 5000.0, 10.0, 0.3, 0.5);
+    let up = LightDesc::spot(
+        at(0.0, 2.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        5000.0,
+        10.0,
+        0.3,
+        0.5,
+    );
     let lighting = CacheLighting {
         lights: vec![up],
         ..CacheLighting::default()
@@ -712,7 +726,8 @@ fn the_gpu_matches_the_twin() {
     for _ in 0..4 {
         let plan = cache.plan(eye());
         twin.apply(&cache, &plan, &lighting);
-        gpu.update(&device, &cache, &plan, &lighting).expect("update");
+        gpu.update(&device, &cache, &plan, &lighting)
+            .expect("update");
     }
     assert!(device.take_validation_errors().is_empty());
     let got = gpu.read_radiance(&device).unwrap();
@@ -760,8 +775,18 @@ const BLESS_ENV: &str = "EUC_LIGHTING_BLESS";
 /// The used rectangle of the atlas, tonemapped: nits to display through a soft shoulder and the
 /// sRGB curve.
 fn atlas_image(cache: &SurfaceCache, radiance: &[[f32; 4]], exposure: f32) -> Image {
-    let w = cache.cards().iter().map(|c| c.at[0] + c.size[0]).max().unwrap();
-    let h = cache.cards().iter().map(|c| c.at[1] + c.size[1]).max().unwrap();
+    let w = cache
+        .cards()
+        .iter()
+        .map(|c| c.at[0] + c.size[0])
+        .max()
+        .unwrap();
+    let h = cache
+        .cards()
+        .iter()
+        .map(|c| c.at[1] + c.size[1])
+        .max()
+        .unwrap();
     let stride = cache.atlas_size()[0];
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
@@ -799,7 +824,10 @@ fn against_golden(device: &Device, name: &str, image: &Image) {
     let golden = Image::load_png(&path)
         .unwrap_or_else(|e| panic!("{}: {e}; bless it with {BLESS_ENV}=1", path.display()));
     let result = flip(&golden, image, DEFAULT_PPD, &[]).expect("flip");
-    eprintln!("{name}: FLIP mean {:.5}, p99 {:.4}", result.mean, result.p99);
+    eprintln!(
+        "{name}: FLIP mean {:.5}, p99 {:.4}",
+        result.mean, result.p99
+    );
     assert!(
         result.mean <= 0.01,
         "{name}: FLIP mean {} against the golden (p99 {}, max {})",
@@ -827,7 +855,8 @@ fn medium_and_high_goldens() {
         let mut gpu = SurfaceCacheGpu::new(&device, r.shaders(), &cache).expect("gpu");
         for _ in 0..6 {
             let plan = cache.plan(eye());
-            gpu.update(&device, &cache, &plan, &lighting).expect("update");
+            gpu.update(&device, &cache, &plan, &lighting)
+                .expect("update");
         }
         assert!(device.take_validation_errors().is_empty());
         let radiance = gpu.read_radiance(&device).unwrap();
@@ -891,7 +920,10 @@ fn the_feature_runs_the_cache_only_when_on() {
     // On, but no instances: nothing runs.
     rig.lighting.set_settings(sdf);
     let passes = render(&mut rig);
-    assert!(!passes.iter().any(|p| p == SURFACE_CACHE_LIGHT_PASS), "{passes:?}");
+    assert!(
+        !passes.iter().any(|p| p == SURFACE_CACHE_LIGHT_PASS),
+        "{passes:?}"
+    );
     // Instances, but off: nothing runs.
     let mesh = rig
         .lighting
@@ -910,7 +942,10 @@ fn the_feature_runs_the_cache_only_when_on() {
         .unwrap();
     rig.lighting.set_settings(screen);
     let passes = render(&mut rig);
-    assert!(!passes.iter().any(|p| p == SURFACE_CACHE_LIGHT_PASS), "{passes:?}");
+    assert!(
+        !passes.iter().any(|p| p == SURFACE_CACHE_LIGHT_PASS),
+        "{passes:?}"
+    );
     assert_eq!(rig.lighting.surface_cache_stats().frames, 0);
     // On with an instance: both passes run, once a frame, and the cards are lit.
     rig.lighting.set_settings(sdf);
@@ -922,7 +957,11 @@ fn the_feature_runs_the_cache_only_when_on() {
     for _ in 0..3 {
         let passes = render(&mut rig);
         for name in [SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_COMBINE_PASS] {
-            assert_eq!(passes.iter().filter(|p| *p == name).count(), 1, "{passes:?}");
+            assert_eq!(
+                passes.iter().filter(|p| *p == name).count(),
+                1,
+                "{passes:?}"
+            );
         }
     }
     let stats = rig.lighting.surface_cache_stats();
@@ -939,7 +978,11 @@ fn the_feature_runs_the_cache_only_when_on() {
     let w = 1 << 11; // 256 MB: 2048²
     let t = ((top.at[1] + 1) * w + top.at[0] + 1) as usize;
     // The open floor under the sky: albedo × L.
-    assert!((radiance[t][0] - 0.5 * 500.0).abs() < 0.03 * 250.0, "{:?}", radiance[t]);
+    assert!(
+        (radiance[t][0] - 0.5 * 500.0).abs() < 0.03 * 250.0,
+        "{:?}",
+        radiance[t]
+    );
 }
 
 #[test]
@@ -957,17 +1000,18 @@ fn measure_surface_cache_update() {
         let mut gpu = SurfaceCacheGpu::new(&device, r.shaders(), &cache).expect("gpu");
         let plan = cache.plan(eye());
         gpu.update(&device, &cache, &plan, &lighting).unwrap();
+        let timer = euc_lighting::timing::GpuTimer::new(&device);
         let mut times = Vec::new();
         for _ in 0..3 {
             let plan = cache.plan(eye());
-            let start = std::time::Instant::now();
-            gpu.update(&device, &cache, &plan, &lighting).unwrap();
-            let _ = gpu.read_radiance(&device).unwrap();
-            times.push((start.elapsed().as_secs_f64() * 1000.0, plan.texels));
+            gpu.update_timed(&device, &cache, &plan, &lighting, Some(&timer))
+                .unwrap();
+            times.push((timer.read(&device), plan.texels));
         }
         eprintln!(
-            "surface cache {tier:?} on {}: {} instances, {:?} (ms, texels a frame)",
+            "surface cache {tier:?} on {} (timestamps {}): {} instances, {:?} (GPU ms a pass, texels a frame)",
             device.info().name,
+            timer.enabled(),
             cache.stats().instances,
             times
         );
