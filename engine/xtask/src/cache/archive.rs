@@ -2,8 +2,10 @@
 //!
 //! Each file is cut into frames of at most [`FRAME`] bytes, the largest window `euc_compress`
 //! decodes, and compressed through it. Packs are written and read by several threads at once.
-//! Every file's blake3 hash is in the index and checked on restore, so a damaged pack fails the
-//! restore instead of handing Cargo a damaged file.
+//! Every file's XXH64 checksum is in the index and checked on restore, so a damaged pack fails
+//! the restore instead of handing Cargo a damaged file. XXH64 rather than blake3: this guards
+//! against damage, not tampering (the cache folder is the user's own), and xtask runs in the dev
+//! profile, where blake3's portable code hashes at about 20 MB/s.
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
@@ -145,7 +147,7 @@ fn write_pack(
                 secs: since.as_secs(),
                 nanos: since.subsec_nanos(),
                 size: bytes.len() as u64,
-                hash: blake3::hash(&bytes).to_hex().to_string(),
+                hash: format!("{:016x}", xxh64(&bytes)),
                 pack,
                 offset: start,
                 frames,
@@ -236,7 +238,7 @@ fn read_share(
         if entry.frames.len() != bytes.len().div_ceil(FRAME) {
             return Err(bad("frames do not match its size".into()));
         }
-        if blake3::hash(&bytes).to_hex().as_str() != entry.hash {
+        if format!("{:016x}", xxh64(&bytes)) != entry.hash {
             return Err(bad("hash does not match: the snapshot is damaged".into()));
         }
         let path = to.join(&entry.path);
@@ -251,6 +253,73 @@ fn read_share(
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+const P1: u64 = 0x9E37_79B1_85EB_CA87;
+const P2: u64 = 0xC2B2_AE3D_27D4_EB4F;
+const P3: u64 = 0x1656_67B1_9E37_79F9;
+const P4: u64 = 0x85EB_CA77_C2B2_AE63;
+const P5: u64 = 0x27D4_EB2F_1656_67C5;
+
+fn xxh_round(acc: u64, input: u64) -> u64 {
+    acc.wrapping_add(input.wrapping_mul(P2))
+        .rotate_left(31)
+        .wrapping_mul(P1)
+}
+
+fn xxh_merge(acc: u64, val: u64) -> u64 {
+    (acc ^ xxh_round(0, val)).wrapping_mul(P1).wrapping_add(P4)
+}
+
+fn read_u64(b: &[u8]) -> u64 {
+    u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+}
+
+/// XXH64 with seed 0.
+pub fn xxh64(data: &[u8]) -> u64 {
+    let mut stripes = data.chunks_exact(32);
+    let mut h = if data.len() >= 32 {
+        let mut v = [P1.wrapping_add(P2), P2, 0, 0u64.wrapping_sub(P1)];
+        for stripe in &mut stripes {
+            v[0] = xxh_round(v[0], read_u64(&stripe[0..8]));
+            v[1] = xxh_round(v[1], read_u64(&stripe[8..16]));
+            v[2] = xxh_round(v[2], read_u64(&stripe[16..24]));
+            v[3] = xxh_round(v[3], read_u64(&stripe[24..32]));
+        }
+        let mut h = v[0]
+            .rotate_left(1)
+            .wrapping_add(v[1].rotate_left(7))
+            .wrapping_add(v[2].rotate_left(12))
+            .wrapping_add(v[3].rotate_left(18));
+        for lane in v {
+            h = xxh_merge(h, lane);
+        }
+        h
+    } else {
+        P5
+    };
+    h = h.wrapping_add(data.len() as u64);
+    let mut rest = stripes.remainder();
+    while rest.len() >= 8 {
+        h ^= xxh_round(0, read_u64(rest));
+        h = h.rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
+        rest = &rest[8..];
+    }
+    if rest.len() >= 4 {
+        let k = u64::from(u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]));
+        h ^= k.wrapping_mul(P1);
+        h = h.rotate_left(23).wrapping_mul(P2).wrapping_add(P3);
+        rest = &rest[4..];
+    }
+    for byte in rest {
+        h ^= u64::from(*byte).wrapping_mul(P5);
+        h = h.rotate_left(11).wrapping_mul(P1);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(P2);
+    h ^= h >> 29;
+    h = h.wrapping_mul(P3);
+    h ^ (h >> 32)
 }
 
 #[cfg(unix)]
@@ -270,6 +339,17 @@ fn set_exec(_file: &File, _exec: bool) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_checksum_is_xxh64() {
+        // Reference values of XXH64 with seed 0.
+        assert_eq!(xxh64(b""), 0xEF46_DB37_51D8_E999);
+        assert_eq!(xxh64(b"abc"), 0x44BC_2CF5_AD77_0999);
+        // Every tail length past a stripe gives a distinct value.
+        let data: Vec<u8> = (0..80u8).collect();
+        let all: std::collections::BTreeSet<u64> = (0..=80).map(|n| xxh64(&data[..n])).collect();
+        assert_eq!(all.len(), 81);
+    }
 
     #[test]
     fn files_round_trip_with_modes_and_times_and_damage_is_refused() {
