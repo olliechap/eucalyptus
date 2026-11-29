@@ -8,15 +8,23 @@
 //! Chunks may hold the field's texels ([`VoxelChunks::with_texels`]), which
 //! [`EditOp::Paint`] and [`EditOp::Blend`] change.
 //!
+//! A dedicated server reads its base field from the cooked bake (`MVXB`) with [`BakedBase::read`]
+//! (VOX-08c), the same reader `euc_voxel`'s baked decoder uses for the base.
+//!
 //! Meshing is `euc_voxel`'s: it re-exports every name here, so `euc_voxel::VoxelChunks` is this
 //! crate's type, and adds the meshing methods through its `ChunkMeshing` trait. This crate
 //! depends on no `euc_*` crate but `euc_reflect`.
 
 #![forbid(unsafe_code)]
 
+mod baked;
 mod chunk;
 mod edit;
 
+pub use baked::{
+    baked_error, lod_image_sizes, read_baked_prefix, BakedBase, BakedPrefix, BAKED_FLAG_BOTTOM,
+    BAKED_FLAG_MERGE, BAKED_MAGIC, BAKED_VERSION,
+};
 pub use chunk::{
     ChunkCoord, ChunkEdits, ChunkParams, VoxelChunks, CHUNK_LODS, CHUNK_SIZE, MAX_CHUNK_LODS,
     REBUILD_COLUMNS, UNRECORDED_CHUNK_SIZE,

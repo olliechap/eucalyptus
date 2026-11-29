@@ -118,10 +118,11 @@ impl ChunkMeshing for VoxelChunks {
     }
 
     fn lod_image_sizes(&self) -> Vec<[u32; 2]> {
-        let (w, h) = (self.field().width(), self.field().height());
-        (1..=self.lod_levels())
-            .map(|k| [w.div_ceil(1 << k), h.div_ceil(1 << k)])
-            .collect()
+        euc_voxel_data::lod_image_sizes(
+            self.field().width(),
+            self.field().height(),
+            self.lod_levels(),
+        )
     }
 
     fn chunk_lods(

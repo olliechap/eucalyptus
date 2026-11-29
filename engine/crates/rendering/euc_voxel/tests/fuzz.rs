@@ -6,8 +6,8 @@
 use euc_memory::CountingAllocator;
 use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
 use euc_voxel::{
-    bake_field, decode_edits, encode_edits, BakedVoxels, ChunkCoord, ChunkLods, EditOp, EditShape,
-    HeightField, PixelImage, VoxelChunks, VoxelEdit, VoxelError, VoxelParams,
+    bake_field, decode_edits, encode_edits, BakedBase, BakedVoxels, ChunkCoord, ChunkLods, EditOp,
+    EditShape, HeightField, PixelImage, VoxelChunks, VoxelEdit, VoxelError, VoxelParams,
 };
 
 #[global_allocator]
@@ -121,6 +121,10 @@ fn fuzz_decoders() {
                 && let Ok(chunks) = b.chunks()
             {
                 let _ = b.lod_atlas(&chunks);
+            }
+            // A server's read of the base (VOX-08c).
+            if let Ok(base) = BakedBase::read(bytes) {
+                let _ = base.chunks();
             }
         }))
         .run_or_panic();
