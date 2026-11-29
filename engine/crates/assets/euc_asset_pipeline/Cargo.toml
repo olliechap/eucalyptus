@@ -44,6 +44,11 @@ required-features = ["mesh"]
 name = "record_links"
 required-features = ["opus", "mesh"]
 
+# It runs the eucalyptus-cook binary, which needs both (APIPE-42).
+[[test]]
+name = "ddc_prune"
+required-features = ["opus", "mesh"]
+
 [features]
 default = ["opus", "mesh", "import", "remote"]
 # Source images: PNG, JPEG, EXR and KTX2 decoding and encoding through image, exr and ktx2

@@ -1,10 +1,30 @@
 //! The shared cache behind a local one: a trait, and the folder-share backend.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use crate::cache::{entry_path, write_entry, DdcError, DDC_LAYOUT_VERSION};
 use crate::key::CacheKey;
+use crate::retention::{PrunableCache, Removed, SharedEntry};
+
+/// A read refreshes a folder entry's modified time when it is older than this, so the prune's
+/// "last used" sees reads without every read writing to the share (APIPE-42).
+pub const REFRESH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A temporary file in a folder share older than this is a writer that died mid-write, and a
+/// prune's sweep removes it.
+pub const STALE_TEMP_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+static TRASH_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// When a file was last used: the later of its modified and accessed times.
+fn last_used(meta: &std::fs::Metadata) -> SystemTime {
+    let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    let accessed = meta.accessed().unwrap_or(SystemTime::UNIX_EPOCH);
+    modified.max(accessed)
+}
 
 /// A cache a team shares. It stores whole framed entries (hash and length in front of the
 /// payload), so [`DerivedDataCache`](crate::DerivedDataCache) checks every entry it reads
@@ -58,6 +78,7 @@ pub trait SharedCache: Send + Sync + 'static {
 pub struct FolderShare {
     root: PathBuf,
     entries: PathBuf,
+    trash: PathBuf,
 }
 
 impl FolderShare {
@@ -74,10 +95,38 @@ impl FolderShare {
                 reason: "the shared cache folder is not there".into(),
             });
         }
+        let layout = root.join(format!("v{DDC_LAYOUT_VERSION}"));
         Ok(Self {
             root: root.to_path_buf(),
-            entries: root.join(format!("v{DDC_LAYOUT_VERSION}")).join("entries"),
+            entries: layout.join("entries"),
+            trash: layout.join("trash"),
         })
+    }
+
+    /// Marks a read entry as used when its time is stale; best effort, so a share mounted read
+    /// only just does not refresh. Only the time changes, never the bytes.
+    fn refresh(path: &Path) {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        // Retention reads file times, which are wall-clock by nature.
+        #[allow(clippy::disallowed_methods)]
+        let now = SystemTime::now();
+        let stale = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age > REFRESH_AFTER);
+        if stale && let Ok(file) = std::fs::File::options().append(true).open(path) {
+            let _ = file.set_modified(now);
+        }
+    }
+
+    fn missing_share(&self) -> DdcError {
+        DdcError::Io {
+            path: self.root.display().to_string(),
+            reason: "the shared cache folder is not there".into(),
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -93,7 +142,10 @@ impl SharedCache for FolderShare {
     fn get(&self, key: &CacheKey) -> Result<Option<Vec<u8>>, DdcError> {
         let path = entry_path(&self.entries, key);
         match std::fs::read(&path) {
-            Ok(entry) => Ok(Some(entry)),
+            Ok(entry) => {
+                Self::refresh(&path);
+                Ok(Some(entry))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // No entry is a miss; no share is an error.
                 if self.root.is_dir() {
@@ -132,6 +184,129 @@ impl SharedCache for FolderShare {
     }
 }
 
+/// Retention for a folder share (APIPE-42). Last use is a file's times; removal renames the
+/// entry into `<root>/v1/trash/` (the same volume, so the rename is atomic), checks its time
+/// again, and deletes it. A reader that has the file open reads it to the end, since nothing
+/// truncates it; a reader that opens it after the rename gets a miss.
+impl PrunableCache for FolderShare {
+    fn describe(&self) -> String {
+        self.root.display().to_string()
+    }
+
+    fn scan(&self) -> Result<Vec<SharedEntry>, DdcError> {
+        if !self.root.is_dir() {
+            return Err(self.missing_share());
+        }
+        let shards = match std::fs::read_dir(&self.entries) {
+            Ok(shards) => shards,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(DdcError::io(&self.entries, e)),
+        };
+        let mut out = Vec::new();
+        for shard in shards.flatten() {
+            let Ok(files) = std::fs::read_dir(shard.path()) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let name = file.file_name();
+                let Some(key) = name.to_str().and_then(CacheKey::parse) else {
+                    continue;
+                };
+                // A file can go between the listing and the stat: another prune took it.
+                let Ok(meta) = std::fs::metadata(file.path()) else {
+                    continue;
+                };
+                if meta.is_file() {
+                    out.push(SharedEntry {
+                        key,
+                        bytes: meta.len(),
+                        last_used: last_used(&meta),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn remove(&self, entry: &SharedEntry) -> Result<Removed, DdcError> {
+        let path = entry_path(&self.entries, &entry.key);
+        match std::fs::metadata(&path) {
+            Ok(meta) if last_used(&meta) > entry.last_used => return Ok(Removed::Kept),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Removed::Gone),
+            Err(e) => return Err(DdcError::io(&path, e)),
+        }
+        std::fs::create_dir_all(&self.trash).map_err(|e| DdcError::io(&self.trash, e))?;
+        let trashed = self.trash.join(format!(
+            "{}.{}-{}",
+            entry.key.to_hex(),
+            std::process::id(),
+            TRASH_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::rename(&path, &trashed) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Removed::Gone),
+            Err(e) => return Err(DdcError::io(&path, e)),
+        }
+        // Used between the check and the rename: put it back, unless a writer has put a new
+        // entry there since.
+        let used = std::fs::metadata(&trashed).is_ok_and(|m| last_used(&m) > entry.last_used);
+        if used && !path.exists() && std::fs::rename(&trashed, &path).is_ok() {
+            return Ok(Removed::Kept);
+        }
+        // A file left in the trash is removed by the next sweep.
+        let _ = std::fs::remove_file(&trashed);
+        Ok(Removed::Gone)
+    }
+
+    fn sweep(&self, now: SystemTime, apply: bool) -> Result<(u64, u64), DdcError> {
+        let mut found = (0u64, 0u64);
+        let mut take = |path: &Path, meta: &std::fs::Metadata| {
+            if !apply || std::fs::remove_file(path).is_ok() {
+                found.0 += 1;
+                found.1 += meta.len();
+            }
+        };
+        if let Ok(files) = std::fs::read_dir(&self.trash) {
+            for file in files.flatten() {
+                if let Ok(meta) = file.metadata()
+                    && meta.is_file()
+                {
+                    take(&file.path(), &meta);
+                }
+            }
+        }
+        let Some(cut) = now.checked_sub(STALE_TEMP_AFTER) else {
+            return Ok(found);
+        };
+        if let Ok(shards) = std::fs::read_dir(&self.entries) {
+            for shard in shards.flatten() {
+                let Ok(files) = std::fs::read_dir(shard.path()) else {
+                    continue;
+                };
+                for file in files.flatten() {
+                    // `write_entry`'s temporary names: `<key>.tmp<pid>-<n>-<hash>`.
+                    let name = file.file_name();
+                    let temporary = name.to_str().is_some_and(|n| {
+                        n.split_once(".tmp")
+                            .is_some_and(|(key, _)| CacheKey::parse(key).is_some())
+                    });
+                    if !temporary {
+                        continue;
+                    }
+                    if let Ok(meta) = file.metadata()
+                        && meta.is_file()
+                        && meta.modified().is_ok_and(|m| m < cut)
+                    {
+                        take(&file.path(), &meta);
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+}
+
 /// Opens the shared cache `ddc.shared_url` names, or `None` when it is empty.
 ///
 /// An address is a folder: `file:///abs/path`, an absolute path (a UNC path on Windows), or a
@@ -144,6 +319,17 @@ pub fn open_shared(
     project_root: &Path,
     create: bool,
 ) -> Result<Option<Arc<dyn SharedCache>>, DdcError> {
+    Ok(open_shared_folder(url, project_root, create)?
+        .map(|share| Arc::new(share) as Arc<dyn SharedCache>))
+}
+
+/// [`open_shared`] as the folder share itself, for a prune (APIPE-42), which needs
+/// [`PrunableCache`] as well as [`SharedCache`].
+pub fn open_shared_folder(
+    url: &str,
+    project_root: &Path,
+    create: bool,
+) -> Result<Option<FolderShare>, DdcError> {
     let url = url.trim();
     if url.is_empty() {
         return Ok(None);
@@ -172,7 +358,7 @@ pub fn open_shared(
     } else {
         project_root.join(url)
     };
-    Ok(Some(Arc::new(FolderShare::open(&path, create)?)))
+    Ok(Some(FolderShare::open(&path, create)?))
 }
 
 #[cfg(test)]
