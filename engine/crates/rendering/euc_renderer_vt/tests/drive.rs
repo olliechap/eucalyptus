@@ -13,11 +13,12 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use euc_io::{IoPriority, SimulatedDevice};
+use euc_memory::PressureLevel;
 use euc_renderer_vt::twin::lod_from_derivatives;
 use euc_renderer_vt::{
     pack_feedback, resolve_feedback_phase, PageArrival, PageKey, PageSource, VirtualTextureId,
-    VirtualTextureSystem, VtAddress, VtHeader, VtIndex, VtLayout, VtPageFormat, VtSettings,
-    VtStats, VT_BORDER,
+    VirtualTextureSystem, VtAddress, VtHeader, VtIndex, VtLayout, VtPageFormat, VtPrefetch,
+    VtRegion, VtSettings, VtStats, VT_BORDER,
 };
 
 const FRAME_US: u64 = 16_667;
@@ -219,6 +220,17 @@ fn drive(device: SimulatedDevice, seconds: u32) -> DriveReport {
 
 /// The drive with feedback from the pass's twin, or with `resolve` from the resolve's.
 fn drive_with(device: SimulatedDevice, seconds: u32, resolve: bool) -> DriveReport {
+    drive_hinted(device, seconds, resolve, &mut |_, _, _, _| {})
+}
+
+/// The drive, calling `each` with the frame, the drive's time, the system and the texture
+/// before every update: for gameplay hints and memory pressure (REND-42).
+fn drive_hinted(
+    device: SimulatedDevice,
+    seconds: u32,
+    resolve: bool,
+    each: &mut dyn FnMut(u64, f32, &mut VirtualTextureSystem, VirtualTextureId),
+) -> DriveReport {
     let header = ground_texture();
     let layout = header.layout;
     let settings = VtSettings::default();
@@ -244,6 +256,7 @@ fn drive_with(device: SimulatedDevice, seconds: u32, resolve: bool) -> DriveRepo
             let (fb_frame, words) = readback.pop_front().expect("queued");
             system.submit_feedback(fb_frame, &words);
         }
+        each(frame, t, &mut system, id);
         system.update(frame, &mut source);
         // The warm-up's latencies stay in the histogram: they can only make the p95 worse.
         if frame == warm {
@@ -327,6 +340,78 @@ fn drive_300_with_resolve_feedback() {
     assert!(p95 <= 4, "near page latency p95 {p95} frames");
     assert!(pct <= 1.0, "{pct:.2}% of frames fell back more than 2 mips");
     assert_eq!(resolve.stats.failed_total, 0);
+}
+
+/// REND-42: the drive with the resolve's feedback while gameplay hints the road ahead (every
+/// half second, the camera's position 2 seconds on, down to mip 2, replacing the last hint),
+/// and again under soft then hard memory pressure for ten seconds. Hints must not make the
+/// drive worse than REND-39's numbers (near-page latency p95 1 frame, no frame past 2 mips);
+/// pressure must keep it within the hard limits.
+#[test]
+fn drive_300_with_hints_and_pressure() {
+    let device = SimulatedDevice::preset("console_baseline").unwrap();
+    let plain = drive_with(device, 20, true);
+    let mut hint = None;
+    let mut ahead = |frame: u64, t: f32, system: &mut VirtualTextureSystem, id| {
+        if !frame.is_multiple_of(30) {
+            return;
+        }
+        let (pos, _) = camera(t + 2.0);
+        let next = VtPrefetch {
+            vt: id,
+            region: VtRegion::around([pos[0] / WORLD_M, pos[1] / WORLD_M], 60.0 / WORLD_M),
+            mip: 2,
+            due_frame: frame + 120,
+        };
+        hint = Some(match hint {
+            Some(h) => {
+                assert!(system.replace_prefetch(h, next).unwrap());
+                h
+            }
+            None => system.prefetch(next).unwrap(),
+        });
+    };
+    let hinted = drive_hinted(device, 20, true, &mut ahead);
+    let mut squeeze = |frame: u64, _t: f32, system: &mut VirtualTextureSystem, _id| {
+        system.on_memory_pressure(match frame {
+            300..=599 => PressureLevel::Soft,
+            600..=899 => PressureLevel::Hard,
+            _ => PressureLevel::Ok,
+        });
+    };
+    let pressed = drive_hinted(device, 20, true, &mut squeeze);
+    let line = |name: &str, r: &DriveReport| {
+        let pct = 100.0 * r.fallback_frames as f64 / r.frames as f64;
+        println!(
+            "drive_300 {name}: vt.page_latency_frames p95 {:?}; vt.fallback_frames {} = \
+             {pct:.2}%; worst {} mips; requested {} (hints {}), evicted {}, resizes {}, \
+             slots at the end {}",
+            r.near_p95,
+            r.fallback_frames,
+            r.worst,
+            r.stats.requested_total,
+            r.stats.prefetch_requested_total,
+            r.stats.evicted_total,
+            r.stats.resizes_total,
+            r.stats.slots,
+        );
+        pct
+    };
+    line("with the resolve's feedback", &plain);
+    let hinted_pct = line("with hints ahead", &hinted);
+    let pressed_pct = line("under soft then hard pressure", &pressed);
+    assert!(hinted.stats.prefetch_uploaded_total > 0);
+    assert!(hinted.near_p95 <= plain.near_p95, "{:?}", hinted.near_p95);
+    assert!(
+        hinted.fallback_frames <= plain.fallback_frames,
+        "{hinted_pct:.2}%"
+    );
+    assert!(hinted.worst <= plain.worst.max(1));
+    // Pressure shrank the atlas twice and grew it back once it ended.
+    assert_eq!(pressed.stats.resizes_total, 3);
+    assert_eq!(pressed.stats.slots, pressed.stats.max_slots);
+    assert!(pressed.near_p95.expect("streamed") <= 4);
+    assert!(pressed_pct <= 1.0, "{pressed_pct:.2}%");
 }
 
 /// `bench_vt_feedback_analysis`: the CPU time of one `update` that reads a 1/16 1440p feedback

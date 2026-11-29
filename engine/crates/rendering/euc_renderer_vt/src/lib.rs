@@ -17,13 +17,19 @@
 //! through their own group 3 and write feedback from the visibility buffer's resolve into a
 //! storage buffer ([`VT_FEEDBACK_WGSL`]), one pixel of each `r.vt.feedback_scale`² block.
 //!
-//! Not built yet: compressed pages (REND-40), anisotropic sampling (REND-41), gameplay prefetch
-//! and residency budgets (REND-42), the gate on reference hardware (REND-43), runtime-composed
-//! pages (REND-44), and the `vt_residency` debug view and the `vt.*` frame report rows
-//! (REND-45).
+//! Gameplay hints and residency budgets (REND-42): [`VirtualTextureSystem::prefetch`] asks for
+//! a region's pages ahead of feedback without ever starving it, per-texture weights
+//! ([`VirtualTextureSystem::set_weight`]) shift what stays resident, and the atlas follows a
+//! budget and memory pressure ([`VtBudget`]), shrinking and growing on the GPU without a wait.
+//! [`VirtualTextures::charge_to`] charges it to `ResidencyManager`'s texture budget.
+//!
+//! Not built yet: compressed pages (REND-40), anisotropic sampling (REND-41), the gate on
+//! reference hardware (REND-43), runtime-composed pages (REND-44), and the `vt_residency` debug
+//! view and the `vt.*` frame report rows (REND-45).
 
 #![forbid(unsafe_code)]
 
+mod budget;
 mod cache;
 mod cook;
 mod feature;
@@ -33,12 +39,14 @@ mod gpu;
 mod io;
 mod layout;
 mod material;
+mod prefetch;
 mod shader;
 mod system;
 mod table;
 pub mod twin;
 
-pub use cache::{PageCache, Placed};
+pub use budget::{atlas_asset_id, pressure_pct, AtlasCharge, VtBudget};
+pub use cache::{default_order, Moved, PageCache, Placed};
 pub use cook::{cook_virtual_texture, srgb_to_linear, VtCookDesc};
 pub use feature::{
     SharedVtBindings, VirtualTextureFeature, VirtualTextures, VtBinding, VtBindingTable, VtPages,
@@ -54,12 +62,16 @@ pub use layout::{
     PageKey, VirtualTextureId, VtLayout, VT_BORDER, VT_MAX_MIPS, VT_MAX_PAGES_PER_SIDE,
 };
 pub use material::{TestPlane, VtTestMaterial};
+pub use prefetch::{PrefetchId, PrefetchStatus, VtPrefetch, VtRegion};
 pub use shader::{VtFeedbackHeader, VtParams, VT_FEEDBACK_WGSL, VT_WGSL};
 pub use system::{
-    PageArrival, PageSource, PageUpload, TableUpload, VirtualTextureSystem, VtFrame, VtSettings,
-    VtStats, ATLAS_SIZE, FAR_DEADLINE_FRAMES, FEEDBACK_SCALE, LATENCY_BUCKETS,
-    MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME, NEAR_DEADLINE_FRAMES, NEAR_MIPS, PAGE_SIZE,
-    RETRY_FRAMES, STALE_FRAMES,
+    weight_bias, AtlasResize, PageArrival, PageSource, PageUpload, TableUpload,
+    VirtualTextureSystem, VtFrame, VtSettings, VtStats, ATLAS_SIZE, FAR_DEADLINE_FRAMES,
+    FEEDBACK_SCALE, LATENCY_BUCKETS, MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME,
+    MAX_WEIGHT_MIPS, NEAR_DEADLINE_FRAMES, NEAR_MIPS, PAGE_SIZE, PREFETCH_ATLAS_DIVISOR,
+    PREFETCH_HOLD_FRAMES, PREFETCH_MAX_IN_FLIGHT, PREFETCH_PROTECT_FRAMES, PRESSURE_CRITICAL_PCT,
+    PRESSURE_HARD_PCT, PRESSURE_RECOVER_FRAMES, PRESSURE_SOFT_PCT, RETRY_FRAMES, STALE_FRAMES,
+    TEXTURE_BUDGET_PCT,
 };
 pub use table::{pack_entry, DirtyRect, PageTable, TableEntry, ENTRY_VALID};
 

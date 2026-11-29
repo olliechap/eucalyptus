@@ -40,6 +40,8 @@ pub mod settings;
 pub mod shaders;
 pub mod shadow;
 pub mod streamed_captures;
+pub mod surface_cache;
+mod surface_cache_gpu;
 pub mod time_keys;
 pub mod timing;
 pub mod units;
@@ -82,6 +84,15 @@ pub use settings::{
 pub use shadow::cascade_splits;
 pub use streamed_captures::{
     StreamedCapture, StreamedCaptures, REFLECTION_CAPTURES_NAME, REFLECTION_CAPTURE_NAME,
+};
+pub use surface_cache::{
+    capture_cards, CacheLighting, CardAtlas, CardCapture, CardTexel, CpuSurfaceCache, FramePlan,
+    GiInstance, GiMeshDesc, GiMeshId, ResidentCard, SurfaceCache, SurfaceCacheSettings,
+    SurfaceCacheStats,
+};
+pub use surface_cache_gpu::{
+    SurfaceCacheGpu, SURFACE_CACHE_COMBINE_PASS, SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_RADIANCE,
+    SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF, SURFACE_CACHE_TRACE_WGSL,
 };
 pub use time_keys::{KeyBlend, TimeKeyStats};
 pub use volume::{ShL1, VolumeData, VolumeGrid, VOLUME_PASS};

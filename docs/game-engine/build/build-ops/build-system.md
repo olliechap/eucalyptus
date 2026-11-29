@@ -1673,7 +1673,12 @@ Both failures, confirmed on main c8bd78c8 with Rust 1.99:
 - Add two steps to `engine/ci/pre-merge.ron`:
   - `rustdoc`: `cargo doc --no-deps --workspace` with `RUSTDOCFLAGS=-D warnings`, and the same
     for `-p euc_reflect` alone, or a per-crate form that catches feature-gated links;
-  - `fuzz clippy`: the command above.
+  - `fuzz clippy`: the command above;
+  - `voxel net clippy, feature off`: `cargo clippy -p euc_voxel_net --lib -- -D warnings`.
+    `clippy --workspace --all-targets` and `cargo test` unify `euc_voxel_net`'s dev-dependency
+    feature `unfinished-sync` into its library, so the build a game or dedicated server gets is
+    otherwise only type-checked (`reviews/p4m-b16d-pr864-review.md` C3). VOX-08e removes the
+    feature; the step stays until then.
 
   If `CiStep::Cargo` cannot set an environment variable, the rustdoc step is an `xtask` step.
 

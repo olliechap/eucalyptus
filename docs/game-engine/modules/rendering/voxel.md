@@ -14,8 +14,8 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `euc_voxel`; `euc_voxel_data` (L1, shared: the data model, height fields, chunks, edits and their encoding, with no renderer type, so a dedicated server links it; `euc_voxel` re-exports it, VOX-08a); `euc_voxel_bake` (the bake processor, tool side: tools and the cook farm link it, a game never does) |
-| Depends on | [renderer](renderer.md) (peer: `MeshData`, the mesh pool, `GpuScene::set_geometry`), [materials-shaders](materials-shaders.md) (peer: the pixel material is a material graph) |
+| Crate(s) | `euc_voxel`; `euc_voxel_data` (L1, shared: the data model, height fields, chunks, edits and their encoding, with no renderer type, so a dedicated server links it; `euc_voxel` re-exports it, VOX-08a); `euc_voxel_bake` (the bake processor, tool side: tools and the cook farm link it, a game never does); `euc_voxel_net` (L4, shared: replicated edits on replication's RPCs and events, with no renderer type, VOX-08d) |
+| Depends on | [renderer](renderer.md) (peer: `MeshData`, the mesh pool, `GpuScene::set_geometry`), [materials-shaders](materials-shaders.md) (peer: the pixel material is a material graph), [replication](../networking/replication.md) (`euc_voxel_net` only: RPCs, events, relevance) |
 | Used by | Games that show pixel art in 3D; the first was a 2D game's voxel view, in its own repository |
 | Phase first needed | Built ahead of need for a 2D game; v2 when a game edits voxels at run time |
 | Status | Design |
@@ -44,7 +44,9 @@
 
 **Review (voxel data for replication, VOX-08b).** `euc_voxel_data` holds what a replicated field needs, render-free and testable without the network. `VoxelEdit::bounds` is public: an edit's clipped box (x0, y0, x1, y1, ends exclusive), worked in `u64`, whose area a server caps. `VoxelChunks::apply_within(edit, rect)` is `apply` on only the pixels inside `rect`: over rectangles that tile the field it gives exactly what `apply` gives once, state and receipt, so a client applying each region's slice of an edit changes every pixel once (`Raise` and `Blend` are not idempotent). `VoxelEdit`, `EditShape` and `EditOp` derive `Reflect` under the pinned paths `euc_voxel_data::VoxelEdit`, `euc_voxel_data::EditShape` and `euc_voxel_data::EditOp`, so the replay privacy check can walk a replicated list (`EditOp::Raise`'s `i16` needed `euc_reflect` to reflect `i8` and `i16`); `ChunkEdits` keeps `euc_voxel::ChunkEdits`. A region is a `ChunkRegion`: a rectangle of whole chunks inside the field (`VoxelChunks::region(rect)`; chunks of at most `MAX_REGION_CHUNK_SIZE`, 256, pixels a side, so an index is a `u16`). Its chunk edits encode as `MVCE` (`encode_chunk_edits(region, edits)`, `decode_chunk_edits(bytes, region)`, `CHUNK_EDITS_VERSION` 1): `"MVCE"`, `u16` version, `u32` chunk size, `u16` chunk count, then per edited chunk in `ChunkCoord` order its `u16` column and row, a `u32` column count with a `u16` index and an `i32` height (-1 a hole) each, and a `u32` texel count with a `u16` index and RGBA each, all little-endian. The decoder is a hostile-input parser that never panics: given the region it expects, it refuses another magic or version, a chunk size of 0 or another than the region's, a chunk count above the region's chunks or the bytes left, a chunk outside the region and chunks that repeat or are out of order, a column or texel count above the chunk's own area (narrow edge chunks included) or the bytes left, a chunk listed with no edit, an index out of order or at or past its chunk's area, a height outside -1 to 65,535, texels when the field holds none, a short read and trailing bytes; the encoder refuses the same entries, so an accepted input re-encodes to the same bytes, and it reserves no more than its input holds (one allocation at most 4 times the input, everything held at most 5 times, tested with a counting allocator over 100,000 seeded mutations). `VoxelChunks::region_edits` gives what a server encodes for a catch-up and `load_region_edits` loads one, absolute: every chunk of the region is put back to its base and its entry laid on top, checked first, so a refusal changes nothing. A catch-up taken at a region's sequence number followed by the batches after it, applied with `apply_within`, ends in the server's state whatever the client held before. The region base hash (`region_base_hash(field, texels, rect)`, and `VoxelChunks::region_base_hash(rect)` over the chunks' base, unchanged by edits) is FNV-1a-64 (`fnv1a64`) over the rect's four `u32`s, a byte for whether texels are held, each pixel's height as an `i32` (-1 a hole) row by row, then with texels each pixel's RGBA row by row; it is fixed, with test vectors, and catches content or build mismatches, not attacks (the server is trusted). The fuzz target `mvce_decode` in `engine/fuzz` decodes with the tests' own fixture, with seeds in `engine/fuzz/seeds/mvce_decode` checked by `tests/fuzz_seeds.rs`. The wire types, the field descriptor and the live edit stream are VOX-08d's; catch-up, resync and page assembly are VOX-08e's. No byte or golden changed.
 
-**Still to do.** A mesher without T-junctions whose rectangles share corners, for a bigger cut in vertices than sharing gives greedy rectangles (sharing a per-pixel mesh would leave about a quarter of the vertices), replicated edits, facades other than the oblique box (signs, fences and trees are columns with relief), and an agent surface (VOX-10).
+**Review (replicated edits, VOX-08d).** Edits replicate; no catch-up or resync until VOX-08e; not for sessions with late joiners. `euc_voxel_net` (L4, shared, in `crates/rendering/`) is the net crate: a client asks the server for a list of edits, the server checks it, applies it and sends the accepted edits in one ordered stream per region to every client the region reaches, and each client applies them with VOX-08b's `apply_within`. `register_voxel_replication(builder, desc, policy)` registers the wire, which is all of `wire::v1` from the first build (R5): four reliable RPCs on `events` (`VoxelEditRequest` to the server, 8 a second; `VoxelEditBatch`, multicast about a region; `VoxelRegionPage` to a client and `VoxelResync` to the server, 2 a second, which VOX-08e uses) and two event-stream components, `NetVoxelRegion` on each region entity (class `voxel_region`, radius `VoxelNetDesc::region_radius_m`) and `NetVoxelField` on each field's descriptor (class `voxel_field`, global). A field is cut into square regions of `VoxelNetDesc::region_chunks` chunks a side. `VoxelNetFields` holds each end's fields and their chunks, built from the same base; registration refuses a region past `MAX_REGION_PIXELS` (65,536) and a region radius under the region's half-diagonal. The server and the follow (`VoxelNetServer`, `add_voxel_server`, `apply_requests`, `flush_voxel_server`; `VoxelFollow`, `add_voxel_follow`, `request_edits`, `follow_state`) are built only under the crate's non-default `unfinished-sync` feature (R2); its own tests turn it on through a dev-dependency on itself, and `xtask check-server` refuses any normal build that turns it on. The server's work is in three stages: the validator in replication's receive, in the order and with the stable reasons under Integration points; the drain (a `Tick` system), which refuses as `"busy"` or `"budget"`, applies each accepted request whole and appends its edits to the open batch of each region it touches, closing batches with the region's next seq; and the flush before replication's send, which keeps each client's synced regions (a region is synced once multicast reaches it and only if it was never edited) and sends whole tick groups of batches, round-robin over regions, under the byte pacing, waiting, never dropping, when the multicast queue is full. The client checks the descriptor's fold before following any region, follows a region from its spawn if it was never edited, applies `seq + 1` and goes `Unsynced` on a gap with one warning a region, and drops pages. A replay or a reconnect resets a field to its base when its descriptor's proxy entity changes. Tests: `tests/edits_net.rs` (27 tests over loopback in spatial relevancy: convergence with a pinned field hash, each refusal, the floods and budgets, the backlog, the multicast cap, sync and reach, mismatches, the fold pin, the Hello hashes, replay and seek, the sync pass's cost), `tests/codec.rs`, `tests/alloc.rs` (idle ticks and the sync pass allocate nothing) and `tests/fuzz_seeds.rs` (the `client_rpc` voxel seeds). Replication gained two read-only accessors, `multicast_reaches` and `queued_rpcs`.
+
+**Still to do.** A mesher without T-junctions whose rectangles share corners, for a bigger cut in vertices than sharing gives greedy rectangles (sharing a per-pixel mesh would leave about a quarter of the vertices), catch-up and resync for replicated edits (VOX-08e) and the sync pass's cost (VOX-12), facades other than the oblique box (signs, fences and trees are columns with relief), and an agent surface (VOX-10).
 
 ## Purpose and scope
 
@@ -73,7 +75,7 @@ Pixel art is drawn flat. A game that wants the same art in 3D (a voxel take on a
 3. Oblique boxes. Built.
 4. Extruded sprite figures and sheet frames. Built.
 5. Index-shared vertices and merging across heights; LODs for far areas.
-6. Run-time edits with chunked rebuilds (v2). Built (VOX-05, done); chunk LODs built (VOX-07, done); texel edits built (VOX-09, done); the data model in a crate a dedicated server links (VOX-08a, review); the server's base field read from the bake (VOX-08c, review); the data replication needs, regions, `MVCE` and the base hash (VOX-08b, review); replication is VOX-08d, the live edit stream, and VOX-08e, catch-up and resync (split from VOX-08 by `reviews/p4m-b16-vox08-plan-ruling.md`, and VOX-08d in two by `reviews/p4m-b16d-vox08d-plan-ruling.md`).
+6. Run-time edits with chunked rebuilds (v2). Built (VOX-05, done); chunk LODs built (VOX-07, done); texel edits built (VOX-09, done); the data model in a crate a dedicated server links (VOX-08a, review); the server's base field read from the bake (VOX-08c, review); the data replication needs, regions, `MVCE` and the base hash (VOX-08b, review); replication is VOX-08d, the live edit stream (review), and VOX-08e, catch-up and resync (split from VOX-08 by `reviews/p4m-b16-vox08-plan-ruling.md`, and VOX-08d in two by `reviews/p4m-b16d-vox08d-plan-ruling.md`).
 7. An asset processor that bakes meshes (VOX-06, review), and the agent surface (VOX-10).
 
 ## Public API sketch
@@ -180,6 +182,43 @@ pub fn bake_field<M>(field: HeightField, image: &PixelImage, chunk_size: u32, lo
 // VoxelBakeGenerator (a SourceGenerator writing <name>.voxbaked).
 ```
 
+`euc_voxel_net` (VOX-08d; the server and the follow only under `unfinished-sync`):
+
+```rust
+pub struct VoxelNetDesc { pub region_chunks: u8, pub region_radius_m: f32 }
+pub trait VoxelEditPolicy: Send + Sync + 'static {
+    /// Must not panic; runs in replication's receive.
+    fn check(&self, from: ConnectionId, field: u8, edit: &VoxelEdit, clipped: [u32; 4],
+             world: &World) -> Result<(), &'static str>;
+}
+pub fn register_voxel_replication(b: &mut ReplicationRegistryBuilder, desc: &VoxelNetDesc,
+    policy: impl VoxelEditPolicy) -> Result<(), VoxelNetError>;
+pub struct VoxelNetField { pub id: u8, pub origin: WorldPos, pub voxel_size: f32 }
+impl VoxelNetFields { // a world resource on both ends
+    pub fn insert(&mut self, desc: &VoxelNetDesc, field: VoxelNetField, chunks: VoxelChunks)
+        -> Result<(), VoxelNetError>;
+    pub fn chunks(&self, id: u8) -> Option<&VoxelChunks>;
+    pub fn chunks_mut(&mut self, id: u8) -> Option<&mut VoxelChunks>;
+}
+pub fn field_fold(width: u32, height: u32, chunk_size: u16, region_chunks: u8, texels: bool,
+    region_hashes: impl IntoIterator<Item = u64>) -> u64;
+pub struct VoxelNetParams { pub max_edits_per_request: u32, pub max_edit_area: u32,
+    pub pixels_per_s: u32, pub edits_kbps: u32 } // apply_setting reads all four
+// wire::v1: VoxelEditRequest, VoxelEditBatch, VoxelRegionPage, VoxelResync, NetVoxelRegion,
+// NetVoxelField, NetEdits, NetPage.
+#[cfg(feature = "unfinished-sync")]
+pub fn add_voxel_server(app: &mut App, plugin: &ReplicationPlugin, desc: VoxelNetDesc,
+    params: VoxelNetParams) -> Result<(), VoxelNetError>;
+#[cfg(feature = "unfinished-sync")]
+pub fn add_voxel_follow(app: &mut App, plugin: &ReplicationPlugin, desc: VoxelNetDesc);
+#[cfg(feature = "unfinished-sync")]
+pub fn request_edits(client: &mut ReplicationClient, world: &mut World, field: u8,
+    edits: &[VoxelEdit]) -> Result<(), VoxelNetError>;
+#[cfg(feature = "unfinished-sync")]
+pub fn follow_state(world: &World, field: u8, region: [u16; 2])
+    -> Result<VoxelFollowState, VoxelNetError>; // Unsynced, Assembling (08e), Synced { seq }
+```
+
 ## Integration points
 
 Peer edges at L3 to the [renderer](renderer.md), whose `MeshData`, mesh pool and GPU scene the meshes go to, and to [materials-shaders](materials-shaders.md), whose material graph the pixel material is. Both are listed in `engine/layers.ron`.
@@ -188,9 +227,38 @@ Peer edges at L3 to the [renderer](renderer.md), whose `MeshData`, mesh pool and
 
 `euc_voxel_bake` (L3, tool side) depends on `euc_voxel` (a peer edge in `engine/layers.ron`) and on the [asset pipeline](../assets/asset-pipeline.md)'s step harness (`euc_ddc`), `SourceGenerator` and pixel image decoder and the asset database's provenance entries, all lower layers. `euc_voxel` never depends on it: the baked format and its reader are in `euc_voxel`.
 
+### Replication (`euc_voxel_net`, VOX-08d)
+
+**Crate and layer.** `euc_voxel_net` is L4 beside `euc_gameplay_net`, `side = "shared"`, with no peer edge (`"euc_voxel_net": 4` in `engine/layers.ron`). It depends on `euc_voxel_data`, [replication](../networking/replication.md), transport, the kernel, the ECS, math and reflection, never on `euc_voxel`, the renderer, the RHI, materials or wgpu; a `LEAN` row in `engine/xtask/src/server.rs` enforces that, so a dedicated server links it. Off by default (R2): edits replicate; no catch-up or resync until VOX-08e; not for sessions with late joiners. A late joiner and a dropped multicast leave a client's region `Unsynced` at what it held. R1's two cases leave it `Synced` and stale instead, with no gap until a later batch: a REPL-10 join batch encoded before a region's first edit and acked after it, and a held-back despawn followed by re-entry. Convergence holds for clients whose every region spawned on `events` (not in a join batch) before its first edit, on a link that drops no multicast, and for a replay from tick 0 (R1). One more case is known (`reviews/p4m-b16d-pr864-review.md` C4): a region whose spawn goes in the same send as its first batch is followed by the client (an `Unsynced` region at its base takes seq 1) but never synced by the server, so that client's own edits there are refused as `"voxel: region not relevant"` at `Info` until VOX-08e's catch-up syncs it.
+
+**Regions and the descriptor.** A region is `region_chunks` chunks a side (1 to 32, `VoxelNetDesc`, not a setting: it is in no Hello hash, the fold covers it), so at most `MAX_REGION_PIXELS` pixels (65,536, 256 a side; `ChunkRegion` allows more, the cap is this crate's, M2). Each region is a replicated entity at its centre (`NetOrigin`), of class `voxel_region` with the game's radius, at least the region's half-diagonal (`side × voxel_size × √2 / 2`, V17), carrying `NetVoxelRegion`: its coordinate, rect, base hash (`region_base_hash`, as an `i64` bit pattern; reflection has no `u64`) and `edited`, set once its first batch closed. Each field has a descriptor entity of the global class `voxel_field` carrying `NetVoxelField`: its size, chunk size, region side, whether it holds texels, the server's caps (`max_edits_per_request`, `max_edit_area`, `pixels_per_s`), and the fold. A region's `seq` counts its batches from 1 and never wraps: a request that would pass `u32::MAX` is `"busy"`.
+
+**The fold (R4).** FNV-1a-64 over `width` and `height` (little-endian `u32`s), `chunk_size` (little-endian `u16`), `region_chunks` (a byte), `texels` (a byte, 1 or 0), then each region's base hash as a little-endian `u64`, regions row-major (y, then x); `field_fold`, pinned by `the_field_fold_is_pinned` against an independent implementation. A client checks it before following any region and refuses the field as a typed `VoxelNetError::Mismatch` naming the first difference ("field size", "chunk size", "region side", "texels", "base") with an error log; a region hash that disagrees after the fold matched refuses the whole field ("a region's base hash"). The descriptor's caps are clamped on the client to `MAX_EDITS_PER_REQUEST` and `MAX_REGION_PIXELS`.
+
+**Validation and its reasons (V5).** A request is checked in replication's receive, against the server's state as the previous tick left it, in this order; each refusal is `RpcRejectReason::Invalid` with a stable reason (`euc_voxel_net::reasons`) and the connection stays up:
+1. the field is the server's: `"voxel: unknown field"`;
+2. 1 to `voxel.net_max_edits_per_request` edits: `"voxel: edit count"`;
+3. every edit inside the field: `"voxel: outside the field"`;
+4. every clipped box at most `voxel.net_max_edit_area` pixels and no wider or taller than a region, and their sum at most four times the area: `"voxel: edit too large"`. The side check bounds an edit to `MAX_EDIT_REGIONS` (4) regions (V8);
+5. no texel op on a field without texels: `"voxel: no texels"`;
+6. every region touched synced for the sender: `"voxel: region not relevant"`;
+7. the game's `VoxelEditPolicy` on each edit's clipped box, last, with its own reason.
+
+Bytes that do not decode (an `MVED` list `decode_edits` refuses, another version, a length past `MAX_EDIT_BYTES`) are `Malformed` and disconnect, as replication does for every RPC. A `VoxelResync` naming an unknown field or region is `"voxel: unknown field"` or `"voxel: unknown region"`; VOX-08d's handler only counts the rest, and drains its inbox every tick. The drain then refuses, outside `RpcRejections` and counted in `VoxelNetStats` (V19), `"busy"` (the field's unsent batches would pass `MAX_PENDING_EDIT_BYTES`, 64 KiB, or the sender's share of them, a quarter, or a region would close more than `MAX_TICK_BATCHES`, 16, batches this tick, or pass `u32::MAX`) and then `"budget"` (the sender's pixel bucket: `voxel.net_pixels_per_s`, two seconds of it held, each edit charged its clipped area plus `SLICE_COST_PIXELS`, 256, for each region it touches). "busy" is checked first, so a busy request costs nothing. `request_edits` runs checks 1 to 6 and a one-second bucket on the client first, and returns `TooLarge` for a request past the whole bucket (R7).
+
+**Pacing and amplification (V9, R6).** The batches every peer gets are paced by bytes: `voxel.net_edits_kbps` (KB a second, as replication's budget counts, 16 by default), held at run time to half of `repl.budget_kbps_avg` in integer math with one warning, and never more than one tick's worth of credit banked. A tick group of a region (all its batches closed in one tick, at most 16) goes whole, so each peer gets at most `net_edits_kbps` plus one group. The figures, from the constants and the header bits:
+- a multicast RPC's header is 120 bits (kind 8, tick 64, id 16, about 32) and a batch's fixed fields 82 (field 8, region 16 + 16, seq 32, list length 10), so a batch is `26 + L` bytes for an `MVED` list of `L` bytes (`batch_message_bytes`); a list is 10 bytes plus 12 to 22 a edit (`edit_len`; `MAX_ONE_EDIT_BYTES` 22), so an empty batch is 36 bytes, a one-edit batch at most 58, and the largest 986 (`MAX_EDIT_BYTES` 960, which fits `MAX_EDITS_PER_REQUEST` = (960 − 10) / 22 = 43 of the largest edit);
+- a request is 88 header bits, the field and a 10-bit length, then its list: 16 of the largest edits is about 375 bytes, and goes out as at most four regions' batches, 4 × (36 + 352) = 1,552 bytes to each peer it reaches (×4.1); at the cap of 43 edits, 3,928 bytes for about 969;
+- one sender's sustained rate to each peer is bounded by its pixels: every slice (one edit in one region) costs at least 1 + 256 pixels, so at 8,192 a second at most 31.9 slices, at most 58 bytes each: about 1.8 KB a second, twice that in a burst;
+- the bound that matters holds whatever the senders: each peer at most `net_edits_kbps` plus one group (16 × 986 = 15,776 bytes). `one_clients_edits_cost_each_peer_a_bounded_byte_rate` measured 41,140 bytes over 10 s at 4 KB a second (bound 40,960 plus a group), and 23.4 bytes a slice for 20-byte edits crossing four regions.
+
+**Memory (V13).** On the server: unsent batches at most 64 KiB of message bytes a field (about 5,400 edits at the smallest), a quarter of that a sender; at most 16 batches a region a tick; one bit a region for each client (64 clients × 1,024 regions is 8 KiB); and a row a connection for its pixel bucket, its backlog share, its last log tick and one count a refusal reason, all pruned on disconnect (`stats_are_pruned_on_disconnect`). The drain holds one tick's inbox, which replication's rate limit bounds (16 a connection). On a client: one small record a region, and each tick's batches, drained that tick. Idle ticks, the drain, the flush (with the sync pass) and the follow allocate nothing (`tests/alloc.rs`).
+
+**Information exposure.** Every client a region reaches gets every edit in it, as it gets every component there; the region radius is the horizon. A batch does not say who sent an edit. The descriptor is global, so every client learns each field's size, caps and fold, and every region it holds says whether it was ever edited. A game that must hide an edit from nearby players does not put it in a replicated field.
+
 ## Performance budgets
 
-Measured on the reference machine (README §2.1), optimised. Benches in `euc_voxel/tests`.
+Measured on the reference machine (README §2.1), optimised. Benches in `euc_voxel/tests`; the two `euc_voxel_net` rows are measured by its tests, not benches.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -198,6 +266,8 @@ Measured on the reference machine (README §2.1), optimised. Benches in `euc_vox
 | Meshing one such 32 × 32 chunk again | ≤ 0.3 ms | 0.6 ms | `bench_voxel_chunk_rebuild_32` |
 | Rebuilding one frame's default budget with two LOD levels per chunk (three such chunks, every level, texels into the atlas) | ≤ 1 ms | 2 ms | `bench_voxel_rebuild_frame_lods` |
 | Rewriting one frame's default budget of painted chunks (four 32 × 32 chunks, fine texels and both levels' averages, no meshing) | ≤ 0.25 ms | 0.5 ms | `bench_voxel_paint_frame` |
+| Voxel edit bytes each peer receives (`euc_voxel_net`, VOX-08d) | ≤ `voxel.net_edits_kbps` (16 KB/s) plus one tick group (15,776 bytes) | the same | `one_clients_edits_cost_each_peer_a_bounded_byte_rate` in `euc_voxel_net/tests/edits_net.rs`, no bench: 41,140 bytes over 10 s at 4 KB/s, 23.4 bytes a slice |
+| The server's voxel flush, sync pass included, with nothing to send, at 64 clients × 1,024 regions | ≤ 0.25 ms a send | — | `the_sync_pass_cost_at_64_clients_and_1024_regions`, printed, not asserted: 0.75 ms optimised in a cloud container (9.5 ms unoptimised), so VOX-12 is filed (R9) |
 
 ## Evolution path
 

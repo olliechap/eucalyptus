@@ -13,6 +13,12 @@ pub mod repl_common;
 #[path = "../../crates/rendering/euc_voxel_data/tests/common/mod.rs"]
 pub mod voxel_common;
 
+/// The `client_rpc` target's voxel registry (VOX-08d): `euc_voxel_net`'s `tests/common/fixture.rs`,
+/// so the seeds its `tests/fuzz_seeds.rs` writes (`seeds/client_rpc/voxel_*`) open here exactly as
+/// they do there.
+#[path = "../../crates/rendering/euc_voxel_net/tests/common/fixture.rs"]
+pub mod voxel_net_fixture;
+
 use std::sync::Arc;
 
 use euc_ecs::World;
@@ -36,6 +42,24 @@ pub fn replication() -> Replication {
         channels,
         world,
     }
+}
+
+/// [`replication`] with the voxel registry (VOX-08d): what a `client_rpc` input whose flags set
+/// bit 1 decodes with.
+pub fn voxel_replication() -> Replication {
+    let (world, registry) = voxel_net_fixture::voxel_replication();
+    let channels = ReplicationChannels::from_layout(&repl_common::layout()).unwrap();
+    Replication {
+        registry,
+        channels,
+        world,
+    }
+}
+
+/// Whether an RPC input's flags (its first byte) set bit 1, which picks the voxel registry in
+/// `client_rpc`.
+pub fn voxel_input(bytes: &[u8]) -> bool {
+    bytes.first().is_some_and(|f| f & 2 != 0)
 }
 
 /// An RPC target's input: the first byte's bit 0 says the message came on the events channel;

@@ -596,6 +596,53 @@ fn a_reliable_multicast_behind_backpressure_waits_in_order() {
     assert_eq!(waves, [vec![1, 2, 3, 4, 5], vec![1, 2, 3, 4, 5]]);
 }
 
+/// VOX-08d: `queued_rpcs` is the client's queue as the next send finds it: `ToClient` RPCs, and
+/// the reliable multicast copies backpressure held back; `None` for a connection that is not a
+/// client. Reading it changes nothing.
+#[test]
+fn queued_rpcs_counts_the_queue() {
+    let mut s = Session::with_builder_tweaked(
+        2,
+        |_| None,
+        |d| d.config.reliable_unacked_cap = 2 * 1024,
+        &rpc_builder(),
+    );
+    s.connect_all();
+    let e = s.spawn();
+    s.run(5);
+    let net = s.server.core.net_entity(e).unwrap();
+    let (to, other) = (s.server_conn(0).unwrap(), s.server_conn(1).unwrap());
+    assert_eq!(s.server.core.queued_rpcs(to), Some(0));
+    assert_eq!(s.server.core.queued_rpcs(ConnectionId(u32::MAX)), None);
+    for n in 1..=3 {
+        s.server.core.send_rpc_to(to, Download(Words(120))).unwrap();
+        assert_eq!(s.server.core.queued_rpcs(to), Some(n));
+    }
+    for id in 1..=5 {
+        s.server.core.multicast(net, Wave { id }).unwrap();
+    }
+    // A multicast is in no client's queue until backpressure holds a copy back.
+    assert_eq!(s.server.core.queued_rpcs(to), Some(3));
+    assert_eq!(s.server.core.queued_rpcs(other), Some(0));
+    s.step();
+    let held = s.server.core.queued_rpcs(to).unwrap();
+    assert!(held > 0, "the unacked window holds some back");
+    assert_eq!(s.server.core.queued_rpcs(other), Some(0), "not blocked");
+    let mut arrived = client_inbox::<Download>(&s, 0).len() + client_inbox::<Wave>(&s, 0).len();
+    assert_eq!(
+        arrived + held,
+        8,
+        "each RPC is sent or queued, none dropped"
+    );
+    for _ in 0..30 {
+        s.step();
+        assert!(s.server.core.queued_rpcs(to).unwrap() <= MAX_QUEUED_RPCS);
+        arrived += client_inbox::<Download>(&s, 0).len() + client_inbox::<Wave>(&s, 0).len();
+    }
+    assert_eq!(s.server.core.queued_rpcs(to), Some(0));
+    assert_eq!(arrived, 8);
+}
+
 #[test]
 fn buckets_are_kept_per_rpc_sent_and_freed_on_disconnect() {
     let mut s = session(2);
