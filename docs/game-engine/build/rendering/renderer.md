@@ -766,7 +766,7 @@ not blurred. Measure the cost on the test scene.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-04 | todo |
+| P4 | M | REND-04 | review |
 
 **Scope.** Filed by REND-04. `VirtualTexture::prefetch(region, mip, deadline)` for gameplay
 hints (a fast-travel destination, a cutscene's camera path), with requests ranked against
@@ -774,6 +774,194 @@ feedback; the atlas charged to `ResidencyManager`'s texture budget and shrunk un
 pressure (`on_memory_pressure`); per-VT priority weights.
 
 **Spec.** API sketch (`prefetch`); "Memory".
+
+**Goal.** Gameplay can ask for a place's texture pages before the camera gets there, and they
+are resident by the time it does, without ever making what is on screen wait. A texture can be
+weighted so it keeps finer mips than another when the atlas is short. The page atlas counts
+against the streaming texture budget, gives memory back under pressure, without holes on screen
+and without a stall, and takes it again when the pressure has eased. For a fixed feedback
+stream and a fixed stream of hints and pressure levels, residency is the same every run.
+
+**Read first.** Module spec: "Virtual texturing", the API sketch (`VirtualTexture::prefetch`),
+"Memory" (VT physical caches), the three VT budget rows, Risks ("VT feedback latency during fast
+travel"). REND-04's and REND-39's Built paragraphs. `euc_renderer_vt`: `src/system.rs` (ranks,
+the request queue, the update's steps), `src/cache.rs`, `src/gpu.rs`, `src/twin.rs`,
+`src/feature.rs`, `tests/residency.rs`, `tests/drive.rs`. `euc_io`: `src/residency.rs`
+(`ResidencyManager`: budgets, `admit`, `acquire`, `on_memory_pressure`), `src/sched.rs`
+(`IoPriority`, `Deadline`). `euc_memory`: `PressureLevel`, `MemorySystem::on_pressure` (runs on
+any thread, possibly inside a `Drop`).
+
+**Change.** `euc_renderer_vt` only, plus one test helper in `euc_materials/tests/vt.rs` (the
+settings struct gained fields). New `src/prefetch.rs` (hints), `src/budget.rs` (the atlas's size
+under a budget and pressure, and the `ResidencyManager` charge), `tests/prefetch.rs`,
+`tests/budget.rs`; changed `src/system.rs`, `src/cache.rs`, `src/gpu.rs`, `src/shader.rs`
+(`VtParams::with_atlas`), `src/twin.rs`, `src/feature.rs`, `src/lib.rs`, `tests/gpu.rs`,
+`tests/drive.rs`. `euc_memory` moves from a dev-dependency to a dependency (L0, below the
+crate: no new `layers.ron` edge). `renderer.settings.ron`: seven `r.vt.*` keys.
+
+**API.**
+
+```rust
+pub struct VtRegion { pub min: [f32; 2], pub max: [f32; 2] }      // texture coordinates
+impl VtRegion { pub const WHOLE: Self; pub fn new(..) -> Self; pub fn around(center, radius) -> Self;
+    pub fn pages(&self, layout: &VtLayout, mip: u8) -> Option<(u32, u32, u32, u32)>; }
+pub struct PrefetchId(pub u64);
+pub struct VtPrefetch { pub vt: VirtualTextureId, pub region: VtRegion, pub mip: u8, pub due_frame: u64 }
+pub struct PrefetchStatus { pub pages: u32, pub resident: u32, pub due_frame: u64 }  // ready()
+
+impl VirtualTextureSystem {
+    pub fn prefetch(&mut self, hint: VtPrefetch) -> Result<PrefetchId, VtError>;
+    pub fn replace_prefetch(&mut self, id: PrefetchId, hint: VtPrefetch) -> Result<bool, VtError>;
+    pub fn cancel_prefetch(&mut self, id: PrefetchId) -> bool;
+    pub fn prefetch_status(&self, id: PrefetchId) -> Option<PrefetchStatus>;
+    pub fn set_weight(&mut self, id: VirtualTextureId, weight: f32);   // 1 by default
+    pub fn weight(&self, id: VirtualTextureId) -> Option<f32>;
+    pub fn set_budget_bytes(&mut self, bytes: Option<u64>);
+    pub fn on_memory_pressure(&mut self, level: PressureLevel);
+    pub fn applied_pressure(&self) -> PressureLevel;
+    pub fn slots_per_side(&self) -> u32; pub fn atlas_side(&self) -> u32; pub fn atlas_bytes(&self) -> u64;
+}
+pub struct AtlasResize { pub slots_per_side: u32, pub side: u32, pub moves: Vec<(u16, u16)> }
+// VtFrame gains `resize: Option<AtlasResize>`, applied before its uploads.
+impl VtGpu { pub fn apply(&mut self, ..) -> Result<bool, VtError>;   // true: the atlas changed
+    pub fn resize(&mut self, device: &Device, resize: &AtlasResize) -> Result<(), VtError>;
+    pub fn with_slots(..); pub fn slots_per_side(&self) -> u32; pub fn atlas_side(&self) -> u32; }
+pub struct VtBudget { /* budget bytes, wanted and applied pressure, the recovery clock */ }
+pub struct AtlasCharge { /* Arc<ResidencyManager>, the atlas's entry */ }
+impl AtlasCharge { pub fn new(manager, format) -> Self; pub fn before_update(&self, &mut VirtualTextureSystem);
+    pub fn after_update(&mut self, &VirtualTextureSystem); pub fn detach(self, &mut VirtualTextureSystem); }
+pub fn atlas_asset_id(format: VtPageFormat) -> AssetId;
+impl VirtualTextures {   // the feature's handle, by texture name
+    pub fn prefetch(&self, name: &str, region: VtRegion, mip: u8, deadline_frames: u32) -> Result<PrefetchId, VtError>;
+    pub fn replace_prefetch(..); pub fn cancel_prefetch(..); pub fn prefetch_status(..);
+    pub fn set_weight(&self, name: &str, weight: f32);
+    pub fn set_memory_pressure(&self, level: PressureLevel);          // lock-free
+    pub fn follow_memory_pressure(&self) -> SubscriptionId;
+    pub fn set_budget_bytes(&self, bytes: Option<u64>);
+    pub fn charge_to(&self, manager: Option<Arc<ResidencyManager>>);
+}
+```
+
+**Steps.**
+1. Ranks. A request's rank is a top-mip page first, then every page feedback asks for (coarser
+   mips first, in sixteenths of a mip with the weight added, then pixel count, then key), then
+   hints' pages (by due frame, then coarse first, then key). With no weights and no hints the
+   order is REND-04's exactly.
+2. Hints. Each update walks the live hints by due frame, each from the top mip down to its
+   own over its region, stopping at half the atlas's slots. A resident page is touched as
+   used in the frame before; a missing one is a candidate behind feedback. Hint reads have
+   their own allowance (`r.vt.prefetch_max_in_flight`) at `IoPriority::Prefetch` with the
+   frames left to the due frame as the deadline; their arrivals are placed after the frame's
+   feedback arrivals, into a free slot or one no feedback used in the last 8 frames. A page
+   feedback also asks for becomes feedback's (in flight or waiting). A hint ends
+   `r.vt.prefetch_hold_frames` after its due frame, or when cancelled; its reads nothing else
+   wants are cancelled at the next update. Replacing keeps the handle.
+3. Weights. `16 log2(weight)`, rounded, at most 4 mips either way, added to a page's rank and to
+   its eviction order (ties among pages last used in the same frame go lowest first: finest
+   and lightest), and re-keyed in the cache when the weight changes.
+4. The atlas's size. `VtBudget` turns the budget bytes and the applied pressure (soft, hard,
+   critical: a share of the budget each) into slots a side, floored at what the pinned top
+   mips need. Rising pressure applies at the next update; a lower level applies once it has
+   held for `r.vt.pressure_recover_frames`. On a change of side the update evicts least
+   recently used pages (never pinned, whenever they were last used) down to the new count,
+   moves pages from slots past the end into the lowest free slots, rewrites their table
+   entries and reports an `AtlasResize` listing every resident page's old and new slot.
+5. The GPU. `VtGpu::apply` resizes first: a new atlas, the pending uploads submitted, one list
+   of slot-to-slot copies from the old atlas, the old one destroyed once the GPU is done with
+   it; every texture's `VtParams` takes the new slots a side and atlas size and its group the
+   new atlas. Nothing waits. The feature sets the bindings' atlas and bumps the revision, so
+   materials rebind in the same frame (the feature prepares before them). The CPU twin does
+   the same copies.
+6. The charge. `AtlasCharge` sets the atlas's budget to `r.vt.texture_budget_pct` of the
+   manager's texture budget before each update, and after it admits the atlas's bytes as one
+   held `Textures` entry, so other textures are evicted to make room and the manager never
+   evicts the atlas.
+7. The feature: the handle's calls by name, deadlines counted from the last prepared frame;
+   pressure kept in an atomic so a pressure callback takes no lock; counters for hints,
+   slots, atlas bytes, resizes and pressure.
+
+**Tests.**
+- Units: cache (`shrinking_moves_pages_past_the_end_into_low_free_slots`,
+  `a_prefetch_insert_spares_recently_used_pages_and_order_breaks_ties`), budget
+  (`pressure_rises_at_once_and_falls_after_the_recovery_frames`,
+  `a_budget_caps_the_side_and_pinned_pages_floor_it`).
+- `tests/prefetch.rs`: `prefetch_makes_a_destination_resident_before_its_deadline`,
+  `a_prefetch_never_starves_feedback` (per frame, no pixel falls back further with a
+  whole-texture hint than without), `hints_can_be_replaced_and_cancelled`,
+  `residency_replays_the_same_for_a_fixed_feedback_and_hint_stream`,
+  `weights_shift_residency_as_expected`.
+- `tests/budget.rs`: `pressure_shrinks_the_atlas_without_holes_and_grows_back_after_it_eases`
+  (every sample point checked against the reference at the mip it resolves to),
+  `resizes_replay_the_same_for_a_fixed_feedback_and_pressure_stream`,
+  `the_atlas_is_charged_to_the_residency_manager_texture_budget`.
+- `tests/gpu.rs` (lavapipe): `gpu_atlas_resizes_match_the_twin`.
+- `tests/drive.rs`: `drive_300_with_hints_and_pressure` (`console_baseline`, the resolve's
+  feedback, with hints ahead and under soft then hard pressure, against REND-39's numbers).
+
+**Settings.** `r.vt.prefetch_max_in_flight` (16), `r.vt.prefetch_hold_frames` (120),
+`r.vt.texture_budget_pct` (50), `r.vt.pressure_soft_pct` (75), `r.vt.pressure_hard_pct` (50),
+`r.vt.pressure_critical_pct` (25), `r.vt.pressure_recover_frames` (120), all read when the
+feature is made, like the other caps.
+
+**Done when.** `cargo test -p euc_renderer_vt -p euc_materials`; `cargo run -p xtask --
+check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.**
+- The starvation rule holds as stated, and the drive is no worse than REND-39's.
+- No hole on screen under pressure; the top mips stay; the GPU resize never waits.
+- Residency replays for fixed feedback, hints and pressure.
+- With no hints, weights or pressure, behaviour is REND-04's and REND-39's.
+
+**Built (review).** As the steps above. Provisional on: REND-04 (review), REND-39 (review).
+Choices made here:
+- **Deadlines in frames.** The sketch's `prefetch(region, mip, deadline: Deadline)` takes an
+  `Instant`-based `Deadline`; the system takes a due frame (the handle a deadline in frames from
+  the last prepared frame), because residency must replay for a fixed hint stream and a wall
+  clock does not. The IO request still gets a deadline: the frames left.
+- **The starvation rule.** A hint never delays a page feedback asks for: its reads have their
+  own allowance at a lower IO priority, its arrivals are placed after feedback's, it never
+  takes a slot feedback used in the last 8 frames, its resident pages yield to any page
+  feedback asks for (they count as used in the frame before), and hints hold at most half the
+  atlas. What a hint does take is room from pages feedback has stopped asking for; a view that
+  turns back to them reads them again (measured: a pan that wraps round in a 225-slot atlas
+  fell back more with a whole-texture hint, so the test runs in an atlas that holds both).
+- **Weights are mip offsets.** A weight shifts a texture's pages by `log2(weight)` mips in the
+  rank and in eviction order, capped at 4 mips, so it never puts a page ahead of a top mip or
+  a hint's page ahead of feedback, and it is deterministic (sixteenths of a mip, an integer).
+  Measured: two textures each asking for 1,365 pages of a 225-slot atlas, weights 1:1 keep mips
+  1 to 5 against 2 to 5 (ties by key), 4:1 keep mips 1 to 5 against 3 to 5, 1:4 the mirror.
+- **The atlas really shrinks.** Under pressure the GPU atlas is reallocated as a smaller square
+  of the same slot size, by slot-to-slot copies after the pending uploads, so memory is given
+  back; slots keep their indices where they can and only pages past the new end move. Nothing
+  waits on the GPU; the old atlas is destroyed once its copies are done. Growing back is the
+  same. The default shares give back 25%, 50% and 75% at soft, hard and critical; the
+  manager's own pressure handling cannot evict the atlas (its entry is held), so the atlas
+  follows pressure itself.
+- **Hysteresis by time at a level.** Pressure rising applies at the next update; falling
+  applies only once the lower level has held for `r.vt.pressure_recover_frames` (2 s), and the
+  clock restarts if the level changes, so a flicker does not reallocate the atlas.
+- **The charge is one held entry.** The atlas's bytes are admitted to `ResidencyManager` as one
+  `Textures` entry at `Critical` and acquired, so other streamed textures are evicted to fit it
+  and the manager never evicts it; the atlas's budget is `r.vt.texture_budget_pct` (50%) of the
+  texture budget. A game opts in with `VirtualTextures::charge_to`.
+- **Measured.** The drive (`console_baseline`, resolve feedback): near-page latency p95 1 frame,
+  0.00% of frames past 2 mips, worst 1 mip, the same with hints ahead (156 hint reads) and under
+  soft then hard pressure (3 resizes); REND-39's numbers. Under hard pressure the 225-slot test
+  atlas kept every sample within one mip of what it asked; a destination 12 frames away was
+  resident in 7; the GPU sampled within 0.0044 of its twin after each resize on lavapipe.
+
+Still open:
+- The `vt_residency` view and frame report rows for the new counters are REND-45's.
+- Hints are per texture and per rectangle; a camera path is hinted as a stretch at a time and
+  replaced as it goes (the drive test does this). Hints over several textures, or a frustum,
+  are the caller's to split.
+- A page in flight for a hint that feedback then asks for keeps its `Prefetch` IO priority (it
+  is placed as feedback's); the read is not re-issued.
+- The atlas's budget follows the texture budget's total, not what other textures leave free,
+  so the two can together exceed it while other textures are held; the report shows it.
+- Person check: the starvation rule and the default shares and recovery time.
+- Person check: the resize on hardware other than lavapipe (a 256 MB atlas copied on a
+  pressure change).
 
 ### REND-43 The virtual texturing drive gate on reference hardware
 
