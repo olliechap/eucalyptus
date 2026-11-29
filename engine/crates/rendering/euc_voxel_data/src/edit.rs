@@ -2,6 +2,8 @@
 //! encoding, so the same list gives the same heights and colours on every machine and a save, a
 //! replay or the network can carry it.
 
+use euc_reflect::Reflect;
+
 use crate::{HeightField, VoxelError};
 
 /// The magic at the start of an encoded edit list.
@@ -15,7 +17,11 @@ pub const EDITS_VERSION: u16 = 2;
 pub const EDITS_VERSION_HEIGHTS: u16 = 1;
 
 /// Which pixels an edit touches. Shapes are clipped to the field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+///
+/// Reflected (VOX-08b, the ruling's V6), so the replay privacy check can walk a replicated edit
+/// list; the path is pinned to the crate root, where the type is named, not its module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+#[reflect(path = "euc_voxel_data::EditShape")]
 pub enum EditShape {
     /// One pixel.
     Pixel { x: u32, y: u32 },
@@ -26,8 +32,9 @@ pub enum EditShape {
     Disc { centre: [u32; 2], radius: u32 },
 }
 
-/// What an edit does to each pixel it touches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// What an edit does to each pixel it touches. Reflected under a pinned path, as [`EditShape`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+#[reflect(path = "euc_voxel_data::EditOp")]
 pub enum EditOp {
     /// Writes a column of this height, or a hole.
     Set(Option<u16>),
@@ -49,8 +56,9 @@ impl EditOp {
     }
 }
 
-/// One edit: an operation over a shape.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// One edit: an operation over a shape. Reflected under a pinned path, as [`EditShape`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+#[reflect(path = "euc_voxel_data::VoxelEdit")]
 pub struct VoxelEdit {
     pub shape: EditShape,
     pub op: EditOp,
@@ -143,7 +151,11 @@ impl VoxelEdit {
 
     /// The bounding rectangle of the pixels this edit touches inside a `width` by `height`
     /// field (x0, y0, x1, y1, ends exclusive), clipped; `None` when it misses the field.
-    pub(crate) fn bounds(&self, width: u32, height: u32) -> Option<[u32; 4]> {
+    ///
+    /// Worked in `u64`, so a `u32::MAX` rect, disc radius or centre is safe; the cost of
+    /// applying the edit is this box's area, which a server caps (VOX-08b). Every pixel the
+    /// edit changes lies inside it; a disc's corners lie inside it but outside the disc.
+    pub fn bounds(&self, width: u32, height: u32) -> Option<[u32; 4]> {
         let (w, h) = (u64::from(width), u64::from(height));
         let [x0, y0, x1, y1] = match self.shape {
             EditShape::Pixel { x, y } => {

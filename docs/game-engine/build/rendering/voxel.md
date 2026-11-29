@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | Module spec | [rendering/voxel.md](../../modules/rendering/voxel.md) |
-| Crates | `euc_voxel` (L3), `euc_voxel_bake` (L3, tool side) |
+| Crates | `euc_voxel` (L3), `euc_voxel_data` (L1, shared, VOX-08a), `euc_voxel_bake` (L3, tool side) |
 | Level now | v1, with run-time edits and chunked rebuilds (VOX-05), chunk LODs (VOX-07), texel edits (VOX-09) and the bake processor (VOX-06) in review |
-| Next level | v2: replicated edits (VOX-08, P4m), the bake processor (VOX-06), the agent surface (VOX-10) |
+| Next level | v2: replicated edits (VOX-08a to VOX-08e, P4m; VOX-08a to VOX-08c in review), the bake processor (VOX-06), the agent surface (VOX-10) |
 | Checked against | `main` at `24aa012` |
 
 ## Where the code stands
@@ -37,10 +37,17 @@
   `euc_voxel_bake` bakes a `.voxbake.ron` (an image and its heights) in the cook into a
   `.voxbaked` file (`BakedVoxels`, `MVXB`): every chunk's levels and their atlas, which a game
   loads with no meshing as live chunks (VOX-06, review).
+  The data model (height fields, chunks, edits and their encoding) is in `euc_voxel_data`, a
+  shared crate a dedicated server links, re-exported by `euc_voxel`, whose meshing is the
+  `ChunkMeshing` trait (VOX-08a, review).
+  `VoxelChunks::apply_within` applies an edit's slice inside a region, a region's chunk edits
+  encode as `MVCE` (`encode_chunk_edits`, `decode_chunk_edits`, a region-bounded decoder for
+  bytes from the network), a catch-up loads with `load_region_edits`, and `region_base_hash`
+  is a region's fixed FNV-1a-64 base hash; the edit types derive `Reflect` (VOX-08b, review).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades,
-  replicated edits, the agent surface (VOX-10).
+  replicated edits (VOX-08d, then catch-up and resync in VOX-08e), the agent surface (VOX-10).
 
-v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08 under P4m.
+v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08e under P4m.
 
 ## Work packages
 
@@ -290,7 +297,8 @@ hash map's order. The whole-field mesh is unchanged. `euc_voxel` gains no normal
 The cost of a chunk rebuild is in the module spec's budgets, with a bench.
 
 **Not in this package** (filed as their own): chunk LODs and texel edits (VOX-07, P4);
-replicating edits and a server-side home for the voxel data (VOX-08, P4m).
+replicating edits and a server-side home for the voxel data (VOX-08, P4m; now VOX-08a for the
+crate and VOX-08b to VOX-08e for replication).
 
 **Built (review).** As above, in `euc_voxel` only (`src/chunk.rs`, `src/edit.rs`, the window
 in `src/mesh.rs`, `tests/chunks.rs`, `tests/persist.rs`, `tests/gpu.rs`,
@@ -326,17 +334,17 @@ Choices, each made here:
 - **Integer-only edits with one encoding.** Discs are `dx² + dy² <= r²` in whole pixels, raises
   saturate in integers, and the reader refuses anything but the one encoding (seeded damage
   that still decodes re-encodes to the same bytes).
-- **Shared crate deferred to VOX-08.** A dedicated server cannot link `euc_voxel` (a client
-  crate over the renderer). P4 is single-player, so the split waits for P4m, where it becomes a
-  new crate with layer edges for a person to approve. The edit, chunk and encoding code
-  already names no renderer type, so it moves as it is.
+- **Shared crate deferred to VOX-08 (now VOX-08a).** A dedicated server cannot link
+  `euc_voxel` (a client crate over the renderer). P4 is single-player, so the split waits for
+  P4m, where it becomes a new crate with layer edges for a person to approve. The edit, chunk
+  and encoding code already names no renderer type, so it moves as it is.
 
 Still open:
 - Carried to VOX-11 (delegated review, Decision Maker, 2026-11-28): `reviews/done-sweep/retro-689.md` S1, the chunk size in `ChunkEdits`; due before any game ships a release whose saves hold `ChunkEdits`.
 - Carried to VER-20 (delegated review, Decision Maker, 2026-11-28): VOX-05: the bench samples.
 - Chunk LODs: an edited chunk has one LOD; VOX-03's LODs are for whole fields (VOX-07).
 - Edits change heights only, not texels (VOX-07).
-- Replication and a server-linkable crate (VOX-08, P4m).
+- Replication and a server-linkable crate (VOX-08, P4m; now VOX-08a to VOX-08e).
 - Rebuilds run on the calling thread; a game with many edits a frame may want them on the job
   pool, which `VoxelChunks::chunk_mesh` (`&self`) already allows.
 
@@ -1050,7 +1058,7 @@ Still open:
   animator writes the atlas, not the held texels, so the next rebuild of a chunk overwrites it.
   A game keeps animated tiles out of a painted field's image for now.
 - Rebuilds run on the calling thread, as in VOX-05 and VOX-07.
-- Replicating paint with the other edits (VOX-08, P4m): the encoding is ready for it.
+- Replicating paint with the other edits (VOX-08, P4m; now VOX-08b to VOX-08e): the encoding is ready for it.
 
 Person check:
 - (Delegated, Decision Maker, 2026-11-29: carried to VER-20, reviews/done-sweep/batch32-ruling.md P2; the row approved, the qa-lead approval below, reviews/done-sweep/batch32-ruling.md Q4.) The budget row (0.25 ms target, 0.5 ms hard limit) wants samples from the reference machine.
@@ -1068,21 +1076,500 @@ qa-lead approval of the `euc_voxel::bench_voxel_paint_frame` row in `verify/base
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 4; the paint charge and `ChunkEdits.texels` decided (P4); carries: the row's samples to VER-20 (P2), the goldens on another platform to VER-23 (P1); record `reviews/done-sweep/VOX-09.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
-### VOX-08 Replicated voxel edits
+### VOX-08a Shared voxel data crate
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VOX-05 | todo |
+| P4m | S | VOX-05, VOX-06, VOX-11 | review |
 
-**Scope.** Carry `VoxelEdit` lists over the network: the server applies a client's edit request,
-checks it, and sends the accepted edits in order to every client in relevance, which apply them
-with the same result (VOX-05's encoding and determinism). A dedicated server cannot link
-`euc_voxel` (a client crate that depends on the renderer), so the height field, chunks, edits
-and their encoding move to a shared crate the server links, `euc_voxel` re-exporting them; the
-new crate and its edges are a person check on `engine/layers.ron`. Late joiners get the chunks'
-`ChunkEdits`.
+**Goal.** Split from VOX-08 (replicated voxel edits, P4m, M) with VOX-08b to VOX-08d by the
+delegated review of its expansion (`reviews/p4m-b16-vox08-plan-ruling.md` V1 and Q11, on
+`plans/p4m-b16-vox08-expansion.md`), in the shape of ANIM-20a/b; a reference to VOX-08 elsewhere
+means them together, VOX-08d's split into VOX-08d and VOX-08e included
+(`reviews/p4m-b16d-vox08d-plan-ruling.md`). The ruling's conditions V1 to V24 and protected items P1 and P2 bind
+these packages; each names the ones it carries. A dedicated server cannot link `euc_voxel`, a client crate over the renderer. Move the render-free data model into
+a new shared crate, `euc_voxel_data`, which `euc_voxel` re-exports, so the server-side voxel
+work (VOX-08b to VOX-08e) has a crate to build on. A pure move: no byte, behaviour or golden
+change.
 
-**Spec.** Replication spec (events, relevance); VOX-05.
+**Scope.**
+- `euc_voxel_data` at `crates/rendering/euc_voxel_data`: L1 in `engine/layers.ron`, no peer
+  edge (V23, Q1); `side = "shared"`, `ships = true`, both determinism lints denied, normal
+  dependencies `euc_reflect` and `thiserror` only.
+- It holds `VoxelError` (without `From<RenderError>`), `PixelImage`, `HeightField`, the edits
+  and their `MVED` encoding (`edit.rs`, moved whole), and the render-free part of `chunk.rs`
+  (`VoxelChunks`, `ChunkEdits`, `ChunkCoord`, `ChunkParams`, the setting keys and constants).
+- `euc_voxel` re-exports every moved name. Its meshing methods on `VoxelChunks` become the
+  `ChunkMeshing` trait with today's exact signatures (V2, Q2; the ruling's fact 1:
+  `rebuild_lods` returns `LodRebuild`).
+- `clear_dirty` becomes ordinary, documented public API (the server calls it every tick);
+  `take_rebuilds` and `untake` are `#[doc(hidden)] pub` (V2).
+- `ChunkEdits` keeps `#[reflect(path = "euc_voxel::ChunkEdits")]`.
+- Not here, by the ruling: `bounds` made public, `Reflect` on the edit types, `apply_within`,
+  `MVCE` and the base hash are VOX-08b.
+
+**Tests.** Every existing `euc_voxel` test passes with only its imports changed, every golden
+unchanged (the VOX-05 encoding and determinism tests among them).
+`euc_voxel_data/tests/data.rs`: `chunk_edits_reflect_under_the_pinned_path`, and the edits
+applied and persisted with no renderer linked. `cargo run -p xtask -- check-deps` and
+`check-server` (one more shared crate checked).
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md) (Crate(s), Integration points); the
+ruling's V1, V2 and V23.
+
+**Built (review).** As scoped. `euc_voxel_data` holds `lib.rs` (`VoxelError`, `PixelImage`,
+`HeightField`), `edit.rs` (moved with `git mv`, unchanged) and `chunk.rs` (everything of
+`euc_voxel/src/chunk.rs` but the meshing and `ChunkGeometries`/`ChunkSwap`). `euc_voxel`'s new
+`src/meshing.rs` holds `ChunkMeshing` and its implementation for `VoxelChunks` (`chunk_mesh`,
+`rebuild`, `lod_image_sizes`, `chunk_lods`, `rebuild_lods`, the bodies as they were), with
+`chunk_field` and `build_lods` as crate-private free functions; `src/chunk.rs` keeps
+`ChunkGeometries` and `ChunkSwap`. The four upload sites that used `From<RenderError>` call a
+crate-private `render_err`. `PixelImage::contains` stays private in the new crate, and
+`euc_voxel`'s LOD builder has its own copy of the check. Module spec, Implementation status
+(VOX-08a).
+
+Provisional on: VOX-06, VOX-11 (both in review; PR 853 review M2).
+
+Choices, each made here:
+- **The trait is open, not sealed.** Nothing in the ruling asks for a seal, and a seal would
+  add a hidden supertrait for no caller's benefit.
+- **No moved test copies.** The plan offered moving the goldens into the new crate; the ruling
+  asks for the existing VOX-05 tests unchanged as the proof, so they stay in `euc_voxel` with
+  only `ChunkMeshing` added to their imports, and `euc_voxel_data` gets new render-free tests
+  only.
+- **`rebuild`'s error path** marks each taken chunk dirty with `mark_dirty` instead of
+  extending the private dirty set: without held texels no chunk waits for its texels only, so
+  the state after an error is the same.
+
+Still open:
+- Person check: the new `engine/layers.ron` row, `"euc_voxel_data": 1`, with no peer edge (the
+  ruling's P1, architect); architect sign-off given at PR 853 (`reviews/p4m-b16a-pr853-review.md`),
+  lapsing if the row or the crate's normal dependencies change.
+- Person check: the API break, to name in the PR (V2): `From<RenderError> for VoxelError` is
+  gone, and the meshing methods need `use euc_voxel::ChunkMeshing`. In this repository only
+  test imports changed (`euc_voxel`'s tests and `euc_voxel_bake/tests/cook.rs`); each game
+  records the break in its own `docs/engine-improvements.md`.
+- Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
+  these containers.
+
+### VOX-08b Voxel data for replication
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | VOX-08a | review |
+
+**Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1). The render-free data
+additions the net crate needs, in `euc_voxel_data`, testable without the network. The
+hostile-input decoder gets its own review here, apart from the net plumbing.
+
+**Scope.**
+- `VoxelEdit::bounds` made `pub`: the server caps an edit's cost by its clipped box.
+- `VoxelChunks::apply_within(edit, rect)`: `apply` touching only pixels inside `rect`, so a
+  client applies each region's slice of an edit exactly once (`Raise` and `Blend` are not
+  idempotent).
+- `VoxelEdit`, `EditShape` and `EditOp` derive `Reflect`, so the replay privacy check can walk
+  `NetEdits` (V6).
+- `MVCE`, one region's chunk edits as bytes (`encode_chunk_edits`, `decode_chunk_edits`), with
+  a version the net crate's wire module asserts (V7). The decoder is region-bounded (V11): it
+  is given the region's rect and chunk size; refuses a chunk outside the rect, repeated or
+  out-of-order chunks, a count above the chunk's own area (narrow edge chunks included), an
+  index at or past that area, heights outside -1 to 65,535, texels on a field with none, a
+  `chunk_size` of 0 or another than the field's, and trailing bytes; reserves no more than its
+  input holds (TERR-30's guard); and re-encodes every input it accepts to the same bytes.
+- The region base hash (V16): a fixed FNV-1a-64 over a region's base heights and texels, not
+  for security, to catch content or build mismatches.
+
+**Tests.** `apply_within_regions_equals_apply` (every shape and op; discs and rects straddling
+4 regions, the field's edges and narrow last chunks; `Raise` and `Blend` exactly);
+`mvce_round_trips_and_has_one_encoding`;
+`damaged_mvce_never_panics_and_reserves_no_more_than_it_holds` (`u32::MAX` counts, a count
+above a chunk's area, a chunk past the rect or field, duplicate or unordered chunks, an
+edge-chunk index past its area, heights of -2 and 65,536, texels on a field with none, a
+`chunk_size` of 0 or one that differs, truncation at every byte, trailing bytes);
+`mvce_seeded_damage_is_refused_or_reencodes_identically` (100,000 seeded mutations, peak
+allocation at most k times the input, as `euc_replication/tests/alloc.rs`);
+`catch_up_then_batches_equals_live`; base-hash vectors. Fuzz targets in `engine/fuzz`:
+`mvce_decode` and `voxel_page_assembly`, with seeds, as `client_batch` and `server_rpc` have.
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md); the ruling's V1, V6, V7, V11, V16 and
+its tests list (Data, 08b); the expansion's "`MVCE` chunk-edits encoding" and "Clipping".
+
+**Built (review).** `euc_voxel_data/src/region.rs` and `src/chunk.rs`, with no new normal
+dependency and no `engine/layers.ron` change.
+- `VoxelEdit::bounds` is `pub`, unchanged (x0, y0, x1, y1, ends exclusive, in `u64`).
+- `VoxelChunks::apply_within(edit, rect) -> EditReceipt`: `apply` with its box intersected with
+  `rect`; `apply` now calls the same private loop, so its behaviour and bytes are unchanged.
+- `VoxelEdit`, `EditShape` and `EditOp` derive `Reflect` under pinned paths
+  `euc_voxel_data::VoxelEdit`, `euc_voxel_data::EditShape` and `euc_voxel_data::EditOp`;
+  `ChunkEdits` keeps `euc_voxel::ChunkEdits`.
+- `ChunkRegion` (`new(field, chunk_size, rect, texels)`, `VoxelChunks::region(rect)`; `chunks`,
+  `contains`, `chunk_area`, `chunk_count`, `max_encoded_len`): a rectangle of whole chunks inside
+  the field, chunks of 1 to `MAX_REGION_CHUNK_SIZE` (256) pixels, at most 65,535 chunks with
+  coordinates that fit a `u16`.
+- `MVCE` (`CHUNK_EDITS_MAGIC`, `CHUNK_EDITS_VERSION` = 1): `encode_chunk_edits(region, edits)
+  -> Result<Vec<u8>, VoxelError>` and `decode_chunk_edits(bytes, region) -> Result<Vec<ChunkEdits>,
+  VoxelError>`, the layout the expansion gives, only edited chunks listed. The decoder refuses
+  each case the scope lists, plus another magic or version, a chunk count above the region's
+  chunks, every count above the bytes left (checked before anything is reserved), and a chunk
+  listed with no edit; the encoder refuses the same entries through the same check, so each
+  region state has one encoding. `VoxelChunks::region_edits(region)` and
+  `load_region_edits(region, edits)` (absolute: unlisted chunks go back to their base; all
+  checked first, so a refusal changes nothing). `load_chunk_edits`' checks moved into a private
+  `check_chunk_edits` that the region load also runs; its behaviour is unchanged.
+- The base hash: `fnv1a64(bytes)`, `region_base_hash(field, texels, rect)` and
+  `VoxelChunks::region_base_hash(rect)` (over the chunks' base, so edits do not move it), over
+  the rect's four `u32`s, a texels byte, every height as an `i32` (-1 a hole) row by row, then
+  every RGBA row by row when texels are held.
+- `euc_reflect` now reflects `i8` and `i16` (as `Value::I32`): `EditOp::Raise(i16)` needed it for
+  the derive. Reflection spec, Implementation status (VOX-08b).
+
+Tests: `tests/replication.rs` has `apply_within_regions_equals_apply` (64 fixed edits, every
+shape by every op, across the regions' corners, past the field's edges, over the narrow last
+chunks and with `u32::MAX` shapes, plus 400 seeded, on region tilings and a tiling that cuts
+chunks, with 0 and 2 levels; state and receipt equal after every edit),
+`mvce_round_trips_and_has_one_encoding` (the layout pinned byte for byte),
+`the_encoder_refuses_entries_the_decoder_would`, `a_region_is_whole_chunks_inside_the_field`,
+`catch_up_then_batches_equals_live`, `region_base_hash_vectors` (FNV-1a's own vectors and pinned
+region hashes, each checked against an independent implementation when written) and
+`edit_types_reflect_under_their_pinned_paths`. `tests/alloc.rs` (no libtest harness, a
+`CountingAllocator`) has `damaged_mvce_never_panics_and_reserves_no_more_than_it_holds` (every
+case the ruling lists, every truncation and trailing byte of 38 good inputs) and
+`mvce_seeded_damage_is_refused_or_reencodes_identically` (100,000 seeded mutations through the fuzz
+target's own entry; one allocation at most 4 times the input plus 256 bytes, all held at most 5
+times). The fuzz target `mvce_decode` in `engine/fuzz` calls the tests' fixture
+(`tests/common/mod.rs`, by path, as the replication targets do); `tests/fuzz_seeds.rs` writes and
+checks its four seeds. `euc_reflect/tests/derive.rs`: `narrow_signed_integers_round_trip`. Every
+existing `euc_voxel`, `euc_voxel_bake` and `euc_reflect` test and golden is unchanged. Module
+spec, Implementation status (VOX-08b).
+
+Provisional on: VOX-08a (review).
+
+Choices, each made here:
+- **The coders take the region.** The expansion sketched `encode_chunk_edits(&[ChunkEdits])`
+  and `decode_chunk_edits(bytes)`; V11 gives the decoder the region, and the encoder takes it
+  too, so the two share one check and "one encoding" holds by construction, not by a test alone.
+- **A region is whole chunks.** `ChunkRegion` refuses a rect that cuts a chunk, so "a chunk
+  outside the rect" is exact; `apply_within` takes any rect, since a slice needs no chunks.
+- **Unedited chunks are never listed**, and a listed one with no edit is refused: one encoding
+  for an unedited chunk, and the smallest entry (18 bytes) bounds the chunk count.
+- **Reflect paths at the crate root**, `euc_voxel_data::…`, not the default `…::edit::…` and not
+  `euc_voxel::…`: the types are new to reflection with no saved name to keep, and the root is
+  where they are named; `ChunkEdits` keeps its older pin.
+- **`i16` reflected in `euc_reflect`** rather than a hand-written `Reflect` for `EditOp`: a
+  hand-written impl would be `Opaque`, which the replay privacy check refuses ("not described").
+  This touches `euc_reflect` (L0, the reflection spec's), which is not a protected path.
+- **The base hash includes the rect and whether texels are held**, so a client with the right
+  heights but a different region layout or no texels still mismatches.
+- **`fnv1a64` is public**, so the net crate's descriptor checks use the same hash.
+
+Still open:
+- Deferred to the net crate: the fuzz target `voxel_page_assembly` and its seeds, now VOX-08e's
+  (catch-up), since VOX-08d was split. Page assembly (`VoxelRegionPage`'s `page`, `pages` and `seq`, the follow's
+  `Assembling` state, V12's page bounds) lives in `euc_voxel_net`, which does not exist yet; the
+  data side it ends in (decode, then `load_region_edits`) is in `mvce_decode`, which loads every
+  accepted input twice as a catch-up. `catch_up_then_batches_equals_live` is built here on the
+  data alone (the server's batches and seqs kept by the test); the same over the network is
+  VOX-08e's late-joiner tests. The `client_rpc` voxel seeds need VOX-08d's registry and are its.
+- Person check: the change to `euc_reflect` (a new `Reflect` for `i8` and `i16`), outside the
+  voxel crates.
+- Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
+  these containers.
+- The VER-07 per-crate fuzz test (`tests/fuzz.rs`) was not extended: neither the ruling nor
+  the expansion asks for it.
+
+### VOX-08c Server field source from the bake
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | VOX-08a, VOX-06 | review |
+
+**Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1, V24, Q6); no longer
+optional. The server's base field comes from the same cooked `MVXB` the clients load, so
+server and clients start from one base.
+
+**Scope.** Move `MVXB`'s header and its heights and field-texels parse into `euc_voxel_data`,
+skipping the meshes, and have `euc_voxel`'s baked reader (`BakedVoxels::decode`) call it, so
+there is one parser, not two. A game that builds its field in code instead stays safe through
+VOX-08b's base hash, checked against the field descriptor in VOX-08d.
+
+**Tests.** A baked file read by the new reader gives the same field and texels as
+`BakedVoxels::decode`; the bake goldens (`euc_voxel/tests/baked.rs`) are unchanged; damaged
+headers and heights never panic the reader.
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md) (the bake processor); the ruling's V24
+and Q6; VOX-06.
+
+**Built (review).** `euc_voxel_data/src/baked.rs`: `BakedBase` (the field, chunk size, levels,
+voxel size, step, the bottom and merge flags, and the field's texels) with `read`, `image` and
+`chunks`; `BAKED_MAGIC` and `BAKED_VERSION` moved here (`euc_voxel` re-exports them). The base
+parse, header to atlas texels, is one hidden `read_baked_prefix` that `BakedVoxels::decode`
+calls before it reads the chunks' meshes with its own reader from `chunks_at`, so the checks and
+their order are the ones decode had. The level image sizes are one hidden `lod_image_sizes`
+that `ChunkMeshing::lod_image_sizes` calls. `VoxelParams::check` still runs in decode; the
+shared reader repeats its rule (finite, above 0) because `VoxelParams` is `euc_voxel`'s. Tests in
+`euc_voxel/tests/baked.rs`: `a_servers_read_of_the_base_matches_the_clients_decode` (four
+fields: field, layout, parameters, texels and chunks equal) and
+`damaged_baked_bytes_never_panic_the_servers_read` (every cut of the base refused, the base
+alone read, 20,000 damaged files: whatever a client decodes the server reads the same base
+from); the VER-07 fuzz target `voxel_baked` also reads every input with `BakedBase::read`. The
+bake goldens and every other `euc_voxel` and `euc_voxel_bake` test are unchanged. Module spec,
+Implementation status (VOX-08c).
+
+Provisional on: VOX-06, VOX-08a (both in review).
+
+Choices, each made here:
+- **The server does not read the meshes.** The scope says to skip them; a file with damaged
+  meshes loads on a server and is refused by every client, which is the clients' failure to
+  report, not a different base.
+- **The texels are copied out of the atlas** (the field's image only), so `BakedBase` holds
+  no level images.
+
+Still open:
+- Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
+  these containers.
+
+### VOX-08d Replicated voxel edits
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | VOX-08b, VOX-08c, REPL-05, REPL-06, REPL-10 | todo |
+
+**Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1). Its expansion
+(`plans/p4m-b16-vox08d-expansion.md`) was past M, so the delegated review
+(`reviews/p4m-b16d-vox08d-plan-ruling.md`) approved a split. This package is the net crate and
+the live edit stream; catch-up and resync are VOX-08e.
+
+A client asks the server for a list of `VoxelEdit`s. The server checks it and applies it. It
+sends the accepted edits in one ordered stream per region to every client the region reaches.
+Each client applies them with the same result (VOX-05's encoding and determinism).
+
+**Off by default (R2).** This package alone cannot serve a real session. Edits replicate; there
+is no catch-up or resync until VOX-08e, so it is not for sessions with late joiners.
+- A late joiner, a re-entered edited region, a dropped multicast and both R1 cases leave a client
+  at its base, and in the tail cases silently.
+- `add_voxel_server` and `add_voxel_follow` exist only under a non-default cargo feature
+  (`unfinished-sync`), with the tests built under it. Clippy, the tests and `check-server` run
+  over the gated code with the feature on.
+- VOX-08e removes the feature in the same PR that adds catch-up and resync.
+- On a detected gap the client logs a warning once per region.
+
+**Convergence claim (R1).** It converges only for:
+- clients whose every region spawned on `events` before its first edit;
+- a link with no dropped multicast;
+- a replay from tick 0.
+
+The never-edited rule is kept as a saving that VOX-08e keeps, not as this package's convergence
+proof. The stale join spawn and the held despawn re-entry are VOX-08e's.
+
+**Scope.** A new crate `euc_voxel_net` with the ruling's conditions written in.
+- **Placement.** L4 beside `euc_gameplay_net`, in `crates/rendering/`, owned by the voxel spec
+  (V23). `side = "shared"`, never depending on `euc_voxel`.
+- **Wire types (V7, R5).** All four RPCs, all reliable, in `euc_voxel_net::wire::v1`, so the
+  Hello hashes and the new pin move once:
+  - `VoxelEditRequest` (to server, 8 a second);
+  - `VoxelEditBatch` (multicast);
+  - `VoxelRegionPage` (to client);
+  - `VoxelResync` (to server, 2 a second).
+
+  There are also two components: `NetVoxelRegion` on each region entity and `NetVoxelField` on
+  each field's descriptor entity (global class).
+- **The `wire::v1` docs (R5)** define every field of `VoxelRegionPage` and `VoxelResync`, and how
+  VOX-08e uses them, because 08e changes no wire type, no hash and no meaning:
+  - `seq` is the region's seq when the catch-up was encoded;
+  - `page` counts from 0 of `pages`;
+  - the pages' bytes, joined, are one MVCE encoding of the region at that seq;
+  - `have` is the client's last applied seq.
+- **Interop (R5).** The PR states that an 08d end and an 08e end share a Hello and interoperate
+  safely:
+  - an 08d client drops pages and stays `Unsynced`;
+  - an 08e client against an 08d server never gets pages and stays `Unsynced` on edited regions.
+- **Regions and seq.** Regions are replicated entities with an ordered `seq` each, which never
+  wraps: past `u32::MAX` the region refuses as `"busy"` (V14). `net_region_chunks` is in
+  `VoxelNetDesc`, not a setting (V17). "Synced" is keyed on what multicast reaches, through the
+  read-only `ReplicationServer::multicast_reaches` and `queued_rpcs` (V4), which go into the
+  replication spec's API block.
+- **Region cap (M2).** A named constant `MAX_REGION_PIXELS` (65,536) caps a region's pixel area,
+  and so the page assembly bound (V12).
+  - Registering a field refuses one whose region is above it. The region is `(region side ×
+    chunk_size)²` pixels, with the side in chunks from `VoxelNetDesc` (1 to 32), so a region is
+    at most 256 pixels a side (`reviews/p4m-b16b-pr859-review.md` M2).
+  - The check runs on both ends, in `add_field` and `VoxelNetFields::insert`.
+  - `ChunkRegion::new` allows more, which is right for the data type; the cap is the net crate's,
+    and the module spec says so.
+- **The descriptor and the fold (V16, R4).**
+  - The per-region base hash is on `NetVoxelRegion`, sent with the spawn. `NetVoxelField` carries
+    one fold.
+  - The fold is FNV-1a-64 over `width`, `height`, `chunk_size`, `region_chunks`, `texels`, then
+    each region's `region_base_hash` as a little-endian u64, regions in row-major order (y, then
+    x). It is defined in the module spec and pinned by a test.
+  - The client checks the fold before following any region. A per-region hash that disagrees
+    after the fold matched is a `Mismatch` for the whole field.
+  - The descriptor's caps are clamped on the client to its own constants
+    (`MAX_EDITS_PER_REQUEST`, `MAX_REGION_PIXELS`).
+- **Validation.** Stage 1 runs in the ruling's order: field, count, outside the field, area and
+  side, texels, region, then the policy last on the clipped bounds. The reason strings are stable
+  and listed in the module spec (V5). The side check bounds fan-out to `MAX_EDIT_REGIONS` (4),
+  and the sender is charged area plus a per-slice weight (V8).
+- **Every server-side cap (R3).**
+  - The request and resync rates.
+  - The pixel budget with slice cost.
+  - A bounded backlog, `MAX_PENDING_EDIT_BYTES`, that refuses as `"busy"` (V10). Also a
+    per-connection share of it, `MAX_PENDING_EDIT_BYTES / 4`, so one client cannot turn every
+    honest edit into `"busy"`.
+  - `MAX_TICK_BATCHES`, so a split batch's seqs go in one send (V14). A group waiting behind the
+    game's multicasts is counted in `VoxelNetStats`.
+  - "busy" is checked before the pixel bucket is charged, so a busy request costs the sender
+    nothing; the client's own bucket keeps the same order.
+  - `VoxelResync` with an unknown field or region is refused here, with `"voxel: unknown field"`
+    and `"voxel: unknown region"`. The handler only counts, and its inbox is drained every tick.
+- **Pacing (V9, R6).** Pacing is by bytes as a share of the replication budget:
+  `voxel.net_edits_kbps`, with the runtime clamp in integer math that warns once. The module spec
+  gives the amplification figures computed from the constants and the RPC header bits.
+- **Memory (V13).** The server's bounds are listed in the module spec. `VoxelNetStats` rows and
+  buckets are pruned on disconnect, and idle ticks allocate nothing. The sync pass allocates
+  nothing; its cost at 64 clients × 1,024 regions is measured and recorded in the CPU row. A
+  follow-up WP is filed if it is over 0.25 ms a send (R9).
+- **Replay (V18, R9).** A seek shows the base: the follow resets a field when its descriptor
+  proxy's `Entity` changes, not its `NetEntity`. File the follow-up for voxel region state in
+  replay keyframes.
+- **Settings (V17, R7).** These rows:
+  - `voxel.net_max_edits_per_request` (1 to 43);
+  - `voxel.net_max_edit_area`;
+  - `voxel.net_pixels_per_s`, with a minimum of at least 512 (one pixel edit costs 1 + 256);
+  - `voxel.net_edits_kbps`, with its `NoMoreThan` rule against `repl.budget_kbps_avg`.
+
+  `request_edits` returns `TooLarge`, not `Budget`, for a request that costs more than the
+  client's whole bucket.
+- **Policy.** Drain refusals are counted in `VoxelNetStats`, not in anti-cheat (V19). There is no
+  client prediction (V22).
+- **The PR (V20).** It states what is untouched, and quotes `cargo tree -p euc_voxel_net -e
+  normal`, with the required `LEAN` row in `xtask/src/server.rs`. It shows
+  `cargo doc -p euc_voxel_net --no-deps` clean under `-D warnings` and the fuzz clippy clean for
+  its new fuzz code. Docs as V21 lists them.
+
+**Tests.** In `tests/edits_net.rs`, `tests/codec.rs`, `tests/alloc.rs` and `tests/fuzz_seeds.rs`,
+as the expansion's 3.14 lists them:
+- two clients converging within R1's limits;
+- rejected edits changing nothing, including `u32::MAX` shapes and a policy that sees the clipped
+  bounds;
+- malformed MVED bytes disconnecting, and an unknown `MVED` version as `Malformed`;
+- the request flood rate-limited;
+- the pixel budget, with busy costing nothing and `TooLarge`;
+- oversize requests;
+- at most four regions an edit;
+- a bounded per-peer byte rate, reporting the measured bytes a slice;
+- the backlog cap and its per-connection share as `"busy"`;
+- batches past the multicast cap keeping their order;
+- sync waiting for multicast reach;
+- an edited region not followed before its catch-up;
+- a mismatched base or chunk size refused loudly, through the fold, and the fold pinned;
+- field registration refusing a region past `MAX_REGION_PIXELS`;
+- a resync flood drained and counted;
+- a gap warning once per region;
+- the batch recording without a replay listing;
+- a replay from the start converging;
+- a seek showing the base, including across a reconnect;
+- stats pruned on disconnect;
+- the schema-hash pin with the versions asserted;
+- the codec round trips;
+- idle ticks and the sync pass allocating nothing;
+- the `client_rpc` voxel seeds.
+
+Replication's `tests/rpc.rs` covers the two accessors.
+
+**Person checks (R10).**
+- P1: `"euc_voxel_net": 4` in `engine/layers.ron`, with no peer edge; architect, at the PR.
+- P2: `schema_hash` gains the four RPCs, and `class_table_hash` gains `voxel_region` and
+  `voxel_field`. The new voxel pin gets G4-style approval at the PR. These do not move:
+  - replication's `GOLDEN_SCHEMA_HASH` (0x5f4d_4646_54a5_c365);
+  - replication's `GOLDEN_CLASS_TABLE_HASH` (0x9616_7566_35c0_7350);
+  - `euc_gameplay_net`'s pins.
+- The two replication accessors are additive and read-only. `euc_voxel_net` is not under
+  `engine/crates/*/euc_net_*/**`.
+
+**Gate.** The full `cargo run -p xtask -- ci`, with the log in the PR.
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md) (Integration points: replication);
+replication spec (events, relevance, RPCs); `reviews/p4m-b16-vox08-plan-ruling.md` V3 to V22,
+P1 and P2; `reviews/p4m-b16d-vox08d-plan-ruling.md` R1 to R7, R9 and R10;
+`plans/p4m-b16-vox08d-expansion.md` sections 2 and 3.
+
+### VOX-08e Voxel catch-up and resync
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | VOX-08d | todo |
+
+**Goal.** Split from VOX-08d (`reviews/p4m-b16d-vox08d-plan-ruling.md`). A client that joins late,
+re-enters a region, or misses a batch gets the region's chunk edits as an absolute catch-up, and
+then follows the live edits. That makes replicated voxel edits fit for real sessions, and the
+package removes VOX-08d's off-by-default gate. It changes no wire type, no hash and no meaning,
+and adds no layer row.
+
+**Scope.**
+- **Server catch-up.** A region that is reached, not synced and edited starts a catch-up, one in
+  flight per client (V3). A region never edited is synced at once, as in VOX-08d.
+- **Snapshot once (V15).** The catch-up is encoded once, at the region's seq when it starts, and
+  held until every page is queued. It is never re-read from live state. Batches after that seq go
+  out as multicasts in the meantime.
+- **Paging (V9).** Pages go with `send_rpc_to` only while `queued_rpcs(conn)` is below 16, under
+  `voxel.net_catchup_kbps`. `RpcQueueFull` means wait. The rates' sum is at most half of
+  `repl.budget_kbps_avg`: the V-T13 test plus the runtime clamp. The server holds at most one
+  region's catch-up bytes per client (V13).
+- **Resync (V3).** It is honoured only for a region that is reached and synced for the sender,
+  which it unsyncs so a fresh catch-up follows. Otherwise it is ignored and counted, never
+  `Invalid`.
+- **Client pages (V12).** Assembly is keyed by `(field, region, seq)`, one at a time. A page
+  whose seq is above the region's seq starts an assembly, even in `Synced`; that fixes both R1
+  cases. These are refused and counted, and each drops the assembly and sends a resync:
+  - `pages` above `ceil(max_mvce_bytes(rect) / MAX_PAGE_BYTES)`;
+  - `page >= pages`;
+  - a duplicate page;
+  - a change of `pages` within one seq;
+  - a page for a region with no proxy.
+- **No resync loop (R8).** A page whose seq is at or below a `Synced` region's seq is dropped
+  without a resync, and it does not count as a refusal.
+- **Buffering.** At most `MAX_BUFFERED_BATCHES` (64) batches a region are buffered. On overflow
+  the buffer is dropped and a resync is sent.
+- **Resync sending.** On a gap the client resyncs, under its own rate bucket. `RpcNotConnected`
+  (a replay) leaves the region at its base.
+- **Removing the gate (R2).** The `unfinished-sync` feature goes. The module spec's
+  Implementation status, `progress.md` and VOX-08d's note drop "not for sessions with late
+  joiners".
+- **Settings.** The `voxel.net_catchup_kbps` row and its `NoMoreThan` rule.
+
+**Tests.** In `tests/catch_up_net.rs`, as the expansion's 4.3 lists them:
+- R1's two cases: `a_join_spawn_edited_in_flight_converges` and
+  `a_held_despawn_reentry_converges`;
+- R8: `a_page_at_or_below_the_seq_is_dropped_without_a_resync`;
+- two clients converging over a bad link;
+- honest clients never refused over the bad-link seeds;
+- a late joiner;
+- a region entering relevance mid-edit;
+- leaving and re-entering a region;
+- a region relevant before its spawn;
+- the hysteresis edge;
+- a dropped multicast resyncing;
+- a buffer overflow resyncing;
+- resync rate and cost;
+- the catch-up's budget share (V-T13);
+- a stalled client never filling its RPC queue;
+- a catch-up as one snapshot;
+- pages past the region's bound refused (each V12 refusal);
+- catch-up memory at one region.
+
+`tests/alloc.rs` gains an assembly in flight and a full buffer. The fuzz target
+`voxel_page_assembly` goes in `engine/fuzz`: pages and batches fed to the follow, with seeds
+written by `tests/fuzz_seeds.rs` (deferred from VOX-08b).
+
+**Person checks.** None protected. The PR repeats V20's untouched list and the `cargo tree` quote.
+
+**Gate.** The full `cargo run -p xtask -- ci`, with the log in the PR.
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md) (Integration points: replication);
+`reviews/p4m-b16-vox08-plan-ruling.md` V3, V9, V12, V13 and V15;
+`reviews/p4m-b16d-vox08d-plan-ruling.md` R1, R2 and R8; `plans/p4m-b16-vox08d-expansion.md`
+section 4.
 
 ### VOX-10 Voxel agent surface
 
@@ -1096,6 +1583,14 @@ an image, bake a `.voxbake.ron` on demand through the cook's step runner, and ap
 edit list to a baked field and report the chunks it dirtied. Split out of VOX-06, which built the
 bake processor; this waits for the engine MCP crate (`euc_engine_mcp`), being changed under
 another package, to settle, and is expanded against it then.
+
+Note for its expansion (`reviews/p4m-b16b-pr859-review.md` N1): `euc_reflect` reflects `i8` and
+`i16` since VOX-08b (`EditOp::Raise(i16)`), but four agent-surface and script tables that match
+primitive type names do not list them and fall to their unknown arm, so a `Raise` would show as
+an unknown type: `euc_agent_surface/src/reflect.rs` (the JSON schema at line 50 and the default
+value at line 219), `euc_ecs/src/agent_surface.rs` (line 152), `euc_script/src/migrate.rs` (line
+60) and `euc_script/src/reflected.rs` (the conversion table at line 70). Add both names to each
+when this package is expanded, or in a small follow-up before it.
 
 **Spec.** Evolution path v2; engine-mcp spec (tool registration); VOX-06.
 

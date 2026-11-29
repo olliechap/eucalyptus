@@ -14,10 +14,10 @@ use euc_ddc::{DerivedDataCache, StepRunner};
 use euc_lighting::captures::{CaptureBox, CaptureDesc};
 use euc_lighting::components::{AreaLight, AreaShape, LightCommon, PointLight};
 use euc_lighting_bake::{
-    bake_probe_volume, cell_bake_keys, cell_scene, generate_lightmap_uvs, BakeContent, BakeError,
-    BakeMaterial, BakeScene, BakeSun, CellBakeSettings, CellBaker, LightmapMesh, LightmapSettings,
-    ProbeBakeSettings, StaticLight, StaticLightShape, StaticLighting, TimeKey, UvSettings,
-    STATIC_LIGHTING_KIND,
+    bake_probe_volume, capture_scene, cell_bake_keys, cell_scene, generate_lightmap_uvs,
+    BakeContent, BakeError, BakeMaterial, BakeScene, BakeSun, CellBakeSettings, CellBaker,
+    LightmapMesh, LightmapSettings, ProbeBakeSettings, StaticLight, StaticLightShape,
+    StaticLighting, TimeKey, UvSettings, STATIC_LIGHTING_KIND,
 };
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_world::{
@@ -131,9 +131,21 @@ fn placed(mesh: AssetId, material: AssetId, position: WorldPos, scale: Vec3) -> 
 /// What the world holds; `wall_z` moves A's wall, the edit of the rebake test.
 struct World {
     wall_z: f32,
+    /// A second capture in A whose box reaches C, four cells on (LGT-27).
+    far_capture: bool,
+    /// A post in C this far along it, the edit of the capture rebake test.
+    post_x: Option<f32>,
 }
 
 impl World {
+    fn at(wall_z: f32) -> Self {
+        Self {
+            wall_z,
+            far_capture: false,
+            post_x: None,
+        }
+    }
+
     fn build(&self) -> (Vec<u8>, Content) {
         let grid = grid();
         let mut content = Content::default();
@@ -195,6 +207,14 @@ impl World {
         for x in [A, B, C] {
             let cell = leaf(x);
             let mut meshes = vec![ground(cell)];
+            if let (C, Some(px)) = (x, self.post_x) {
+                meshes.push(placed(
+                    BOX,
+                    GREY,
+                    at(cell, px, 0.0, 8.0),
+                    Vec3::new(0.5, 2.0, 0.5),
+                ));
+            }
             if x == A {
                 // A lightmapped floor slab, and a red wall that crosses into B.
                 meshes.push(placed(
@@ -245,9 +265,11 @@ impl World {
             CaptureBox::axis_aligned(at(leaf(A), 8.0, 1.5, 8.0), Vec3::new(8.0, 1.5, 8.0)),
         )
         .with_face_size(8);
-        let lighting = StaticLighting::new(vec![lamp], vec![capture])
-            .encode()
-            .unwrap();
+        let mut captures = vec![capture];
+        if self.far_capture {
+            captures.push(far_capture());
+        }
+        let lighting = StaticLighting::new(vec![lamp], captures).encode().unwrap();
         add(
             &mut manifest,
             &mut content,
@@ -273,6 +295,15 @@ impl World {
         );
         (manifest.finish().unwrap(), content)
     }
+}
+
+/// A capture in A whose box runs along the row to C, far past the bake margin.
+fn far_capture() -> CaptureDesc {
+    CaptureDesc::new(
+        at(leaf(A), 8.0, 1.5, 8.0),
+        CaptureBox::axis_aligned(at(leaf(A), 46.0, 1.5, 8.0), Vec3::new(38.0, 1.5, 4.0)),
+    )
+    .with_face_size(8)
 }
 
 /// A light turned to shine down (its local −Z to world −Y).
@@ -356,7 +387,7 @@ fn the_payload_reads_back_and_refuses_damage() {
 
 #[test]
 fn the_scene_holds_the_neighbours_within_the_margin() {
-    let (bytes, content) = World { wall_z: 6.0 }.build();
+    let (bytes, content) = World::at(6.0).build();
     let manifest = WorldManifest::open(bytes).unwrap();
     let settings = quick(vec![sunny()]);
     let scene = |x| cell_scene(&manifest, &content, leaf(x), &settings).unwrap();
@@ -478,7 +509,7 @@ fn a_one_sided_area_light_is_dark_behind() {
 
 #[test]
 fn probe_spacing_adapts_to_the_budget() {
-    let (bytes, content) = World { wall_z: 6.0 }.build();
+    let (bytes, content) = World::at(6.0).build();
     let manifest = WorldManifest::open(bytes).unwrap();
     let mut settings = quick(vec![sunny()]);
     let probes = |s: &CellBakeSettings| cell_scene(&manifest, &content, leaf(A), s).unwrap().probes;
@@ -525,7 +556,7 @@ fn probe_spacing_adapts_to_the_budget() {
 
 #[test]
 fn receivers_are_the_cells_lightmapped_instances() {
-    let (bytes, content) = World { wall_z: 6.0 }.build();
+    let (bytes, content) = World::at(6.0).build();
     let manifest = WorldManifest::open(bytes).unwrap();
     let settings = quick(vec![sunny()]);
     let a = cell_scene(&manifest, &content, leaf(A), &settings).unwrap();
@@ -543,7 +574,7 @@ fn receivers_are_the_cells_lightmapped_instances() {
 
 #[test]
 fn a_world_bake_is_the_same_bytes_on_any_worker_count() {
-    let (bytes, content) = World { wall_z: 6.0 }.build();
+    let (bytes, content) = World::at(6.0).build();
     let manifest = WorldManifest::open(bytes).unwrap();
     let settings = quick(vec![sunny()]);
     let (d4, d1) = (scratch("w4"), scratch("w1"));
@@ -595,13 +626,13 @@ fn a_rebake_after_an_edit_traces_only_the_cells_it_touches() {
         .bake_world(&manifest, &settings)
         .unwrap()
     };
-    let first = bake(&World { wall_z: 6.0 });
+    let first = bake(&World::at(6.0));
     assert!(first.iter().all(|c| c.cache_hits() == 0));
     // The same world again: every step from the cache.
-    let again = bake(&World { wall_z: 6.0 });
+    let again = bake(&World::at(6.0));
     assert!(again.iter().all(|c| c.cache_hits() == c.steps()));
     // Move the wall: A and B, whose scenes hold it, bake again; C reads every step.
-    let moved = bake(&World { wall_z: 7.0 });
+    let moved = bake(&World::at(7.0));
     let cell = |x| moved.iter().find(|c| c.cell == leaf(x)).unwrap();
     assert_eq!(cell(A).cache_hits(), 0);
     assert_eq!(cell(B).cache_hits(), 0);
@@ -611,7 +642,7 @@ fn a_rebake_after_an_edit_traces_only_the_cells_it_touches() {
 
 #[test]
 fn each_time_key_bakes_its_own_volume() {
-    let (bytes, content) = World { wall_z: 6.0 }.build();
+    let (bytes, content) = World::at(6.0).build();
     let manifest = WorldManifest::open(bytes).unwrap();
     let night = TimeKey {
         sun: None,
@@ -690,4 +721,79 @@ fn settings_read_from_the_project() {
     let lightmap = s.lightmap.unwrap();
     assert_eq!((lightmap.texels_per_m, lightmap.max_size), (8.0, 1024));
     let _ = std::fs::remove_dir_all(project);
+}
+
+/// LGT-27: a capture's scene is the content its box reaches, from any cell: the far capture's
+/// holds C's ground (four cells on, past the margin), which A's cell scene does not, and its
+/// origin is the capture's position.
+#[test]
+fn a_capture_sees_the_neighbours_its_box_reaches() {
+    let world = World {
+        far_capture: true,
+        ..World::at(6.0)
+    };
+    let (bytes, content) = world.build();
+    let manifest = WorldManifest::open(bytes).unwrap();
+    let settings = quick(vec![sunny()]);
+    let cell = cell_scene(&manifest, &content, leaf(A), &settings).unwrap();
+    assert_eq!(cell.captures.len(), 2);
+    let far = capture_scene(&manifest, &content, &far_capture(), &settings).unwrap();
+    let near = capture_scene(&manifest, &content, &cell.captures[0], &settings).unwrap();
+    // Only C's ground lies wholly past C's near edge, 80 m along A.
+    let reaches_c = |s: &BakeScene| {
+        let x0 = corner(leaf(C)).relative_to(s.origin).x;
+        s.triangles
+            .iter()
+            .any(|t| t.iter().all(|p| p[0] >= x0 - 1e-3))
+    };
+    assert!(reaches_c(&far), "the far capture's scene holds C");
+    assert!(!reaches_c(&near));
+    assert!(!reaches_c(&cell.scene));
+    assert_eq!(far.origin, far_capture().position);
+    // The far scene holds A's lamp (within its reach) as the cell's does.
+    assert_eq!(far.points.len(), 1);
+    // A capture's scene is the same bytes each time.
+    let again = capture_scene(&manifest, &content, &far_capture(), &settings).unwrap();
+    assert_eq!(far, again);
+}
+
+/// LGT-27: an edit traces again only the captures whose scene it reaches. A post put in C is in
+/// the far capture's reach only: A's probes, lightmap and near capture come from the cache, the
+/// far capture is baked again (and C, whose own scene it is in).
+#[test]
+fn a_rebake_traces_only_the_captures_an_edit_reaches() {
+    let dir = scratch("capture-edit");
+    let runner = runner_at(&dir, 2, 0);
+    let settings = quick(vec![sunny()]);
+    let bake = |world: &World| {
+        let (bytes, content) = world.build();
+        let manifest = WorldManifest::open(bytes).unwrap();
+        CellBaker {
+            runner: &runner,
+            content: &content,
+        }
+        .bake_cell(&manifest, leaf(A), &settings)
+        .unwrap()
+    };
+    let world = |post_x| World {
+        far_capture: true,
+        post_x,
+        ..World::at(6.0)
+    };
+    let first = bake(&world(None));
+    assert_eq!(first.captures.len(), 2);
+    assert!(first.captures.iter().all(|c| !c.cache_hit));
+    let moved = bake(&world(Some(4.0)));
+    assert!(moved.probes.iter().all(|p| p.cache_hit));
+    assert!(moved.lightmaps.iter().all(|l| l.cache_hit));
+    assert!(
+        moved.captures[0].cache_hit,
+        "the near capture is not reached"
+    );
+    assert!(
+        !moved.captures[1].cache_hit,
+        "the far capture sees the post"
+    );
+    assert!(moved.captures[1].key != first.captures[1].key);
+    let _ = std::fs::remove_dir_all(dir);
 }

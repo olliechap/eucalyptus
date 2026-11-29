@@ -6,14 +6,15 @@ use std::sync::Arc;
 use euc_ecs::Entity;
 
 use crate::api::{ApiVersion, HostBindings};
+use crate::compiled::EMIT_VERSION;
 use crate::debug::BreakpointHit;
 use crate::graph::{NodeId, PinType, Value};
 use crate::interp::{
-    delay_targets, resolve, Counters, GraphState, RawHit, Run, Scratch, ScriptEvent, SlotState,
+    delay_targets, resolve, Counters, Frame, GraphState, RawHit, Scratch, ScriptEvent, SlotState,
     TickEnv,
 };
 use crate::ir::{BlockId, CapabilitySet, EntryEvent, GraphProgram};
-use crate::{FaultPolicy, MigrationPolicy, ScriptError, ScriptHost};
+use crate::{FaultPolicy, GraphBackend, MigrationPolicy, ScriptError, ScriptHost};
 
 /// Id of a loaded script module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -101,7 +102,14 @@ pub(crate) struct GraphModule {
     delays: Vec<Option<BlockId>>,
     last_good: Option<(Arc<GraphProgram>, GraphState)>,
     resolved: Vec<usize>,
-    resolved_for: Option<u64>,
+    /// The bindings `resolved` and `compiled` were resolved against, and whether compiled code
+    /// was asked for.
+    resolved_for: Option<(u64, bool)>,
+    /// [`GraphProgram::fingerprint`] of `program`.
+    fingerprint: u64,
+    /// The index of the program's compiled code in the bindings' `compiled_graphs`, when the
+    /// back end asks for compiled graphs and the bindings hold code for this program (SCRIPT-06).
+    compiled: Option<usize>,
     stats: ModuleStats,
     enabled: bool,
     skip: bool,
@@ -120,6 +128,7 @@ impl GraphModule {
         let state = GraphState::new(&program);
         let scratch = Scratch::for_program(&program);
         let delays = delay_targets(&program);
+        let fingerprint = program.fingerprint();
         Self {
             info: ModuleInfo {
                 id,
@@ -138,6 +147,8 @@ impl GraphModule {
             last_good: None,
             resolved: Vec::new(),
             resolved_for: None,
+            fingerprint,
+            compiled: None,
             stats: ModuleStats::default(),
             enabled: true,
             skip: false,
@@ -181,6 +192,8 @@ impl GraphModule {
         self.info.api = program.api;
         self.info.capabilities = program.capabilities.clone();
         self.info.version = self.info.version.saturating_add(1);
+        self.fingerprint = program.fingerprint();
+        self.compiled = None;
         self.program = program;
         self.state = state;
         self.resolved_for = None;
@@ -234,7 +247,11 @@ impl GraphModule {
         if start.is_none() {
             return Ok(());
         }
-        let mut run = Run {
+        let code = self
+            .compiled
+            .and_then(|index| bindings.compiled_graphs().get(index))
+            .map(|code| code.run());
+        let mut frame = Frame {
             program,
             state: &mut self.state,
             scratch: &mut self.scratch,
@@ -248,7 +265,10 @@ impl GraphModule {
             breaks: &self.breaks,
             hit: &mut self.hit,
         };
-        run.run(start)
+        match code {
+            Some(run) => frame.run_with(start, run),
+            None => frame.run(start),
+        }
     }
 
     /// Counts down waiting delays and runs the ones that fire, in node order.
@@ -280,6 +300,15 @@ impl GraphModule {
         self.cpu_us += started.elapsed().as_micros() as u64;
         result
     }
+}
+
+/// The index of the code in `bindings` emitted from a program with `fingerprint` by this
+/// version of the back end.
+fn compiled_index<C>(bindings: &HostBindings<C>, fingerprint: u64) -> Option<usize> {
+    bindings
+        .compiled_graphs()
+        .iter()
+        .position(|code| code.fingerprint() == fingerprint && code.version() == EMIT_VERSION)
 }
 
 /// Carries variables and node state from a running program to a new one.
@@ -460,6 +489,21 @@ impl ScriptHost {
         }
     }
 
+    /// The back end a graph module ran its last tick on: compiled code when the back end asks
+    /// for it and the bindings hold code emitted from the module's program, else the
+    /// interpreter. `None` for an id that is not a graph module.
+    pub fn module_backend(&self, id: ScriptModuleId) -> Option<GraphBackend> {
+        self.graph(id).ok().map(|m| match m.compiled {
+            Some(_) => GraphBackend::Compiled,
+            None => GraphBackend::Interpreter,
+        })
+    }
+
+    /// Whether every graph module runs compiled code; false with none loaded.
+    pub(crate) fn all_graphs_compiled(&self) -> bool {
+        !self.graphs.is_empty() && self.graphs.iter().all(|m| m.compiled.is_some())
+    }
+
     /// Counters for a module. Unknown ids give zeros.
     pub fn stats(&self, id: ScriptModuleId) -> ModuleStats {
         self.graph(id).map(|m| m.stats.clone()).unwrap_or_default()
@@ -555,6 +599,7 @@ impl ScriptHost {
         }
         let stepping = std::mem::take(&mut self.debugger.step);
         let budget = self.settings.max_ops_per_tick;
+        let want_compiled = self.settings.graph_backend(self.in_play) == GraphBackend::Compiled;
         for i in 0..self.graphs.len() {
             let module = &mut self.graphs[i];
             module.skip = false;
@@ -564,11 +609,16 @@ impl ScriptHost {
             if !module.runnable() {
                 continue;
             }
-            if module.resolved_for != Some(bindings.id()) {
+            if module.resolved_for != Some((bindings.id(), want_compiled)) {
                 match resolve(&module.program, bindings) {
                     Ok(resolved) => {
                         module.resolved = resolved;
-                        module.resolved_for = Some(bindings.id());
+                        module.resolved_for = Some((bindings.id(), want_compiled));
+                        module.compiled = if want_compiled {
+                            compiled_index(bindings, module.fingerprint)
+                        } else {
+                            None
+                        };
                     }
                     Err(message) => {
                         self.fault(i, message, &mut report);

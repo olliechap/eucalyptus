@@ -7,9 +7,9 @@ use euc_reflect::settings::SettingValue;
 use euc_reflect::{FromReflect, Reflect, Value};
 use euc_renderer::MeshData;
 use euc_voxel::{
-    decode_edits, encode_edits, heightfield_mesh, ChunkCoord, ChunkEdits, ChunkParams, EditOp,
-    EditShape, HeightField, UvMap, VoxelChunks, VoxelEdit, VoxelError, VoxelParams, CHUNK_SIZE,
-    REBUILD_COLUMNS, UNRECORDED_CHUNK_SIZE,
+    decode_edits, encode_edits, heightfield_mesh, ChunkCoord, ChunkEdits, ChunkMeshing,
+    ChunkParams, EditOp, EditShape, HeightField, UvMap, VoxelChunks, VoxelEdit, VoxelError,
+    VoxelParams, CHUNK_SIZE, REBUILD_COLUMNS, UNRECORDED_CHUNK_SIZE,
 };
 
 /// A seeded stream, so the tests are the same on every run and machine.

@@ -33,6 +33,10 @@ pub struct ContextInfo {
     pub pass: Pass,
     /// `TypeId::of::<T>`, as a function so a constant can hold it.
     pub type_id: fn() -> TypeId,
+    /// Where the parameter sits among the function's parameters as written, not counting a
+    /// receiver, so generated code can call the function itself (SCRIPT-06). `None` for a
+    /// hand-built `ContextInfo` that does not say.
+    pub position: Option<usize>,
 }
 
 impl ContextInfo {
@@ -47,7 +51,14 @@ impl ContextInfo {
             type_name,
             pass,
             type_id,
+            position: None,
         }
+    }
+
+    /// The parameter's place among the function's parameters as written (receiver aside).
+    pub const fn at(mut self, position: usize) -> Self {
+        self.position = Some(position);
+        self
     }
 }
 
@@ -57,6 +68,7 @@ impl fmt::Debug for ContextInfo {
             .field("name", &self.name)
             .field("type_name", &self.type_name)
             .field("pass", &self.pass)
+            .field("position", &self.position)
             .finish()
     }
 }
@@ -67,6 +79,7 @@ impl PartialEq for ContextInfo {
         self.name == other.name
             && self.type_name == other.type_name
             && self.pass == other.pass
+            && self.position == other.position
             && (self.type_id)() == (other.type_id)()
     }
 }

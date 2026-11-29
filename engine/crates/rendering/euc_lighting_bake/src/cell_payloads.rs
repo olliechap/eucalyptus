@@ -7,11 +7,20 @@
 //! function of the bake's results (which the derived-data cache keys and the double-cook
 //! checks), so they are the same on every machine and worker count; no cook step is added, and
 //! no step's version or bytes change.
+//!
+//! A cell with baked captures also gets a `reflection_captures` index ([`StreamedCaptures`]) and
+//! its captures' `reflection_capture` parts (LGT-27, [`capture_payloads`]):
+//! `reflection_captures/<cell>`, `reflection_capture/<cell>/<index>` (a capture's base) and
+//! `reflection_capture/<cell>/<index>/<key>` (a relit capture's sun term of key `key`).
 
 use euc_asset_db::AssetId;
 use euc_lighting::baked_cells::{
     BakedAtlasLayout, BakedCellLighting, BakedChannelLight, BakedKeyLighting, BakedProbeGrid,
     BakedReceiver, BAKED_LIGHTING_KEY_NAME, BAKED_LIGHTING_NAME,
+};
+use euc_lighting::streamed_captures::{
+    split_capture, StreamedCapture, StreamedCaptures, REFLECTION_CAPTURES_NAME,
+    REFLECTION_CAPTURE_NAME,
 };
 use euc_math::Vec3;
 use euc_world::{payload_kind_hash, CellId, PayloadRecord};
@@ -37,6 +46,19 @@ pub fn baked_lighting_key_asset(world: AssetId, cell: CellId, key: usize) -> Ass
     AssetId::derive(world, &format!("baked_lighting/{cell}/{key}"))
 }
 
+/// The asset of a cell's reflection capture index (LGT-27).
+pub fn reflection_captures_asset(world: AssetId, cell: CellId) -> AssetId {
+    AssetId::derive(world, &format!("reflection_captures/{cell}"))
+}
+
+/// The asset of a capture's part: its base (`key` `None`) or its sun term of key `key`.
+pub fn capture_part_asset(world: AssetId, cell: CellId, index: u32, key: Option<usize>) -> AssetId {
+    match key {
+        None => AssetId::derive(world, &format!("reflection_capture/{cell}/{index}")),
+        Some(k) => AssetId::derive(world, &format!("reflection_capture/{cell}/{index}/{k}")),
+    }
+}
+
 fn payload(cell: CellId, kind: &str, asset: AssetId, bytes: Vec<u8>) -> CellPayload {
     CellPayload {
         cell,
@@ -52,7 +74,81 @@ fn payload(cell: CellId, kind: &str, asset: AssetId, bytes: Vec<u8>) -> CellPayl
     }
 }
 
-/// The payloads of one cell's bake: its index, then a key payload a time key. `keys` names each
+/// The streamed reflection captures of one cell's bake (LGT-27): its `reflection_captures`
+/// index, then each capture's parts, the base then a sun term a key; nothing for a cell without
+/// baked captures. The capture at position `n` of `bake.captures` is the cell's authored
+/// capture `n`. Every relit capture of a cell must have the same sun keys (the cell bake gives
+/// them the bake's).
+pub fn capture_payloads(world: AssetId, bake: &CellBake) -> Result<Vec<CellPayload>, BakeError> {
+    let cell = bake.cell;
+    let bad = |why: String| BakeError::BadSettings(format!("cell {cell}: {why}"));
+    if bake.captures.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sun_keys: Vec<Vec3> = bake
+        .captures
+        .iter()
+        .find_map(|c| c.capture.terms())
+        .map(|t| t.sun_keys.clone())
+        .unwrap_or_default();
+    let mut index = StreamedCaptures {
+        sun_keys: sun_keys.clone(),
+        captures: Vec::with_capacity(bake.captures.len()),
+    };
+    let mut parts = Vec::new();
+    for (n, cook) in bake.captures.iter().enumerate() {
+        let n = n as u32;
+        let capture = &cook.capture;
+        let relit = capture.terms().is_some();
+        if capture.terms().is_some_and(|t| t.sun_keys != sun_keys) {
+            return Err(bad("the cell's relit captures have other sun keys".into()));
+        }
+        let (base, keys) = split_capture(capture);
+        let entry = StreamedCapture {
+            index: n,
+            desc: capture.desc,
+            encoding: capture.encoding(),
+            relit,
+            base_asset: capture_part_asset(world, cell, n, None).0,
+            key_assets: (0..keys.len())
+                .map(|k| capture_part_asset(world, cell, n, Some(k)).0)
+                .collect(),
+        };
+        parts.push(payload(
+            cell,
+            REFLECTION_CAPTURE_NAME,
+            AssetId(entry.base_asset),
+            base.to_bytes(),
+        ));
+        for (k, term) in keys.iter().enumerate() {
+            parts.push(payload(
+                cell,
+                REFLECTION_CAPTURE_NAME,
+                AssetId(entry.key_assets[k]),
+                term.to_bytes(),
+            ));
+        }
+        index.captures.push(entry);
+    }
+    // Relit or not, a cell without relit captures lists no keys.
+    if !index.captures.iter().any(|c| c.relit) {
+        index.sun_keys.clear();
+    }
+    index
+        .check()
+        .map_err(|e| bad(format!("the reflection capture index: {e}")))?;
+    let mut out = vec![payload(
+        cell,
+        REFLECTION_CAPTURES_NAME,
+        reflection_captures_asset(world, cell),
+        index.encode(),
+    )];
+    out.extend(parts);
+    Ok(out)
+}
+
+/// The payloads of one cell's bake: its index, then a key payload a time key, then its streamed
+/// reflection captures ([`capture_payloads`]) when it baked any. `keys` names each
 /// key by the unit direction toward the sun at its time (below the horizon for a night key), as
 /// the run time's blend picks keys by it (LGT-36).
 pub fn baked_cell_payloads(
@@ -143,6 +239,7 @@ pub fn baked_cell_payloads(
             key.encode(),
         ));
     }
+    out.extend(capture_payloads(world, bake)?);
     Ok(out)
 }
 

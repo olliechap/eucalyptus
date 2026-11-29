@@ -1,0 +1,134 @@
+//! Graph `rand_007` compiled to Rust by euc_script's graph back end.
+//!
+//! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x769acfeeaf679c36`, back end version 1.
+//! Each op names the graph node it came from.
+
+#![forbid(unsafe_code)]
+#![allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
+
+use euc_script::compiled::prelude::*;
+
+/// `rand_007`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_007", FINGERPRINT, 1, run);
+
+/// The fingerprint of the program this code was emitted from.
+pub const FINGERPRINT: u64 = 0x769acfeeaf679c36;
+
+type F<'r> = Frame<'r, crate::probe::Probe>;
+
+fn run(f: &mut F<'_>, block: BlockId) -> Step {
+    match block.0 {
+        0 => b0(f),
+        1 => b1(f),
+        2 => b2(f),
+        3 => b3(f),
+        _ => Err(rt::missing_block(block)),
+    }
+}
+
+/// Block 0, from node 7.
+fn b0(f: &mut F<'_>) -> Step {
+    // node 7: set "p.vec2"
+    f.charge()?;
+    f.host_set(0, Value::Vec2(Vec2::new(-1.0, 0.125))).map_err(|e| rt::at_node(7, e))?;
+    f.end_block(BlockId(0));
+    f.charge()?;
+    Ok(None)
+}
+
+/// Block 1, from node 8.
+fn b1(f: &mut F<'_>) -> Step {
+    // node 12: get "p.vec4"
+    f.charge()?;
+    f.host_get(1, Reg(9)).map_err(|e| rt::at_node(12, e))?;
+    // node 13: get "p.vec4"
+    f.charge()?;
+    f.host_get(1, Reg(10)).map_err(|e| rt::at_node(13, e))?;
+    // node 11: Vec4Sub
+    f.charge()?;
+    let r8: Vec4 = f.vec4(Reg(9)) - f.vec4(Reg(10));
+    f.set(Reg(8), Value::Vec4(r8));
+    // node 10: Break Vec4
+    f.charge()?;
+    let r4: f64 = f64::from(r8.x);
+    f.set(Reg(4), Value::Float(r4));
+    let r5: f64 = f64::from(r8.y);
+    f.set(Reg(5), Value::Float(r5));
+    let r6: f64 = f64::from(r8.z);
+    f.set(Reg(6), Value::Float(r6));
+    let r7: f64 = f64::from(r8.w);
+    f.set(Reg(7), Value::Float(r7));
+    // node 9: Ne
+    f.charge()?;
+    let r3: bool = -42.125 != r4;
+    f.set(Reg(3), Value::Bool(r3));
+    f.end_block(BlockId(1));
+    f.charge()?;
+    Ok(if r3 { Some(BlockId(2)) } else { None })
+}
+
+/// Block 2, from node 14.
+fn b2(f: &mut F<'_>) -> Step {
+    // node 18: get "p.bool"
+    f.charge()?;
+    f.host_get(4, Reg(16)).map_err(|e| rt::at_node(18, e))?;
+    // node 19: get "p.vec3"
+    f.charge()?;
+    f.host_get(2, Reg(17)).map_err(|e| rt::at_node(19, e))?;
+    // node 20: get "p.vec3"
+    f.charge()?;
+    f.host_get(2, Reg(18)).map_err(|e| rt::at_node(20, e))?;
+    // node 17: call "fx.pick"
+    f.charge()?;
+    f.host_call(3, &[f.get(Reg(16)), f.get(Reg(17)), f.get(Reg(18))], Some(Reg(15))).map_err(|e| rt::at_node(17, e))?;
+    // node 22: time
+    f.charge()?;
+    let r20: f64 = f.game_seconds();
+    f.set(Reg(20), Value::Float(r20));
+    let r21: i64 = f.tick();
+    f.set(Reg(21), Value::Int(r21));
+    // node 21: Int to Float
+    f.charge()?;
+    let r28: f64 = rt::widen(r21);
+    f.set(Reg(28), Value::Float(r28));
+    // node 21: Make Quat
+    f.charge()?;
+    let r19: Quat = rt::quat_make(0.0, 2.25, r20 as f32, r28 as f32);
+    f.set(Reg(19), Value::Quat(r19));
+    // node 24: get "p.quat"
+    f.charge()?;
+    f.host_get(5, Reg(23)).map_err(|e| rt::at_node(24, e))?;
+    // node 23: QuatToEuler
+    f.charge()?;
+    let r22: Vec3 = rt::quat_to_euler(f.quat(Reg(23)));
+    f.set(Reg(22), Value::Vec3(r22));
+    // node 16: Make Transform
+    f.charge()?;
+    let r14: Transform = Transform { translation: f.vec3(Reg(15)), rotation: r19, scale: r22 };
+    f.set(Reg(14), Value::Transform(r14));
+    // node 15: Break Transform
+    f.charge()?;
+    let r11: Vec3 = r14.translation;
+    f.set(Reg(11), Value::Vec3(r11));
+    let r12: Quat = r14.rotation;
+    f.set(Reg(12), Value::Quat(r12));
+    let r13: Vec3 = r14.scale;
+    f.set(Reg(13), Value::Vec3(r13));
+    // node 14: set "p.vec3"
+    f.charge()?;
+    f.host_set(2, Value::Vec3(r13)).map_err(|e| rt::at_node(14, e))?;
+    f.end_block(BlockId(2));
+    f.charge()?;
+    Ok(Some(BlockId(3)))
+}
+
+/// Block 3, from node 25.
+fn b3(f: &mut F<'_>) -> Step {
+    // node 25: emit "e0"
+    f.charge()?;
+    f.emit(0).map_err(|e| rt::at_node(25, e))?;
+    f.end_block(BlockId(3));
+    f.charge()?;
+    Ok(None)
+}

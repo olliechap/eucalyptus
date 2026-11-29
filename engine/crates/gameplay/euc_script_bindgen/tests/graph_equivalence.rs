@@ -1,0 +1,439 @@
+//! SCRIPT-06: the graph equivalence corpus. Every graph runs on the interpreter and on the Rust
+//! the graph back end wrote for it (checked in under `graph_equivalence/compiled/`), over seeded
+//! host values, events and variable writes, under every fault policy, with a normal and a tight
+//! op budget, with and without wind; the two must agree on everything after every tick.
+//!
+//! The compiled code is kept fresh by `compiled_code_is_fresh`: `EUC_BLESS=1` rewrites it.
+
+use std::path::{Path, PathBuf};
+
+use euc_memory::CountingAllocator;
+use euc_script::nodes::CORE_NODE_KINDS;
+use euc_script::{
+    DebugRequest, DebugResponse, FaultPolicy, GraphBackend, GraphCompiler, GraphProgram,
+    HostBindings, PinType, RustEmit, ScriptHost, ScriptSettings, TickEnv, Value,
+};
+use euc_script_bindgen::{GeneratedGraphs, RustGraphs};
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator::new();
+
+#[path = "graph_equivalence/compiled/mod.rs"]
+mod compiled;
+#[path = "graph_equivalence/corpus.rs"]
+mod corpus;
+#[path = "graph_equivalence/probe.rs"]
+mod probe;
+#[path = "graph_equivalence/run.rs"]
+mod run;
+
+use probe::{bindings, Probe};
+use run::{run_both, Setup};
+
+fn compiled_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/graph_equivalence/compiled")
+}
+
+/// Every corpus graph, compiled against the probe's bindings.
+fn programs() -> Vec<(String, GraphProgram)> {
+    let api = bindings().api().clone();
+    corpus::corpus()
+        .into_iter()
+        .map(|(name, graph)| {
+            let program = GraphCompiler::compile(&graph, &api)
+                .unwrap_or_else(|d| panic!("{name} does not compile: {d:?}"));
+            (name, program)
+        })
+        .collect()
+}
+
+/// The corpus as `RustGraphs` writes it.
+fn generate(programs: &[(String, GraphProgram)]) -> GeneratedGraphs {
+    let mut graphs =
+        RustGraphs::new("crate::probe::Probe").with_local_crate(env!("CARGO_CRATE_NAME"));
+    for info in probe::functions() {
+        graphs = graphs.with_function(info);
+    }
+    for (name, program) in programs {
+        graphs.add(name, program).unwrap();
+    }
+    graphs.generate()
+}
+
+#[test]
+fn compiled_code_is_fresh() {
+    let programs = programs();
+    assert_eq!(programs.len(), corpus::SIZE);
+    if let Err(stale) = generate(&programs).sync(&compiled_dir()) {
+        panic!("{stale}");
+    }
+}
+
+#[test]
+fn emitting_twice_gives_the_same_text() {
+    let programs = programs();
+    assert_eq!(generate(&programs), generate(&programs));
+    // And compiling the graph again gives the same program and text.
+    assert_eq!(generate(&programs), generate(&self::programs()));
+}
+
+#[test]
+fn emitted_code_has_no_unsafe() {
+    for (name, text) in generate(&programs()).files() {
+        if name == GeneratedGraphs::MOD {
+            continue;
+        }
+        assert!(text.contains("#![forbid(unsafe_code)]"), "{name}");
+        let unsafe_uses = text.matches("unsafe").count();
+        assert_eq!(unsafe_uses, 1, "{name} says unsafe beyond its forbid");
+    }
+}
+
+fn setups() -> Vec<Setup> {
+    let mut out = Vec::new();
+    for seed in 0..2 {
+        for policy in [
+            FaultPolicy::SkipThisTick,
+            FaultPolicy::DisableModule,
+            FaultPolicy::ReloadLastGood,
+        ] {
+            for max_ops in [100_000, 60] {
+                out.push(Setup {
+                    seed,
+                    ticks: 40,
+                    policy,
+                    max_ops,
+                    wind: seed == 1,
+                });
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_graph_runs_the_same_on_both_back_ends() {
+    let mut failures = Vec::new();
+    for (name, program) in programs() {
+        for setup in setups() {
+            if let Err(why) = run_both(&name, &program, setup, compiled::add_all) {
+                failures.push(why);
+                break;
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} graphs diverge:\n{}",
+        failures.len(),
+        corpus::SIZE,
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn the_corpus_covers_every_node_kind() {
+    let graphs = corpus::corpus();
+    let used = corpus::kinds_used(&graphs);
+    for (kind, _) in CORE_NODE_KINDS {
+        assert!(used.contains_key(*kind), "no corpus graph uses {kind}");
+    }
+    for kind in ["host.get", "host.set"] {
+        assert!(used.contains_key(kind), "no corpus graph uses {kind}");
+    }
+    let api = bindings();
+    for item in api.api().items() {
+        if matches!(item.kind, euc_script::ApiItemKind::Function { .. }) {
+            let key = format!("host.call {}", item.name);
+            assert!(
+                used.contains_key(&key),
+                "no corpus graph calls {}",
+                item.name
+            );
+        }
+    }
+    // Every terminator and pin type, in the programs.
+    let programs = programs();
+    let mut terms = std::collections::BTreeSet::new();
+    let mut types = std::collections::BTreeSet::new();
+    for (_, p) in &programs {
+        for block in &p.blocks {
+            terms.insert(format!("{:?}", std::mem::discriminant(&block.term)));
+        }
+        for value in &p.registers {
+            types.insert(value.ty().name());
+        }
+    }
+    assert_eq!(terms.len(), 6, "terminators used: {terms:?}");
+    assert_eq!(types.len(), 9, "pin types used: {types:?}");
+}
+
+#[test]
+fn closures_and_overlapping_contexts_go_through_the_bindings() {
+    let programs = programs();
+    let (_, faults) = programs
+        .iter()
+        .find(|(n, _)| n == "fx_host_faults")
+        .unwrap();
+    let mut options = RustEmit::new("fx_host_faults", "crate::probe::Probe")
+        .with_local_crate(env!("CARGO_CRATE_NAME"));
+    for info in probe::functions() {
+        options = options.with_function(info);
+    }
+    let direct = options.direct_items(faults);
+    for item in [
+        "probe::ratio",
+        "probe::tag",
+        "probe::scaled",
+        "probe::bump",
+        "probe::pick",
+    ] {
+        assert!(
+            direct.iter().any(|d| d == item),
+            "{item} is not called directly"
+        );
+    }
+    for item in ["fx.fail", "fx.wrong", "probe::twice", "p.int"] {
+        assert!(
+            !direct.iter().any(|d| d == item),
+            "{item} is called directly"
+        );
+    }
+    let text = GraphCompiler::emit_rust(faults, &options);
+    assert!(text.contains("crate::probe::api::ratio(a0, a1)"), "{text}");
+    assert!(text.contains("call \"probe::twice\"\n"), "{text}");
+    // A context parameter between script parameters keeps its place.
+    let (_, direct_calls) = programs
+        .iter()
+        .find(|(n, _)| n == "fx_direct_calls")
+        .unwrap();
+    let text = GraphCompiler::emit_rust(direct_calls, &options);
+    assert!(
+        text.contains("crate::probe::api::weigh(a0, rt::lend(&*cx), a1, rt::lend(&*cx))"),
+        "{text}"
+    );
+}
+
+fn tick_all(host: &mut ScriptHost, probe: &mut Probe, b: &mut HostBindings<Probe>, n: u64) {
+    let report = host.tick(probe, b, &TickEnv::fixed(n, 0.5));
+    assert!(report.faults.is_empty(), "{:?}", report.faults);
+}
+
+fn program(name: &str) -> GraphProgram {
+    programs().into_iter().find(|(n, _)| n == name).unwrap().1
+}
+
+#[test]
+fn compiled_code_runs_only_when_asked_and_matching() {
+    let program = program("fx_direct_calls");
+    let mut b = bindings();
+    compiled::add_all(&mut b);
+    let mut host = ScriptHost::new();
+    let id = host.load_graph(&program).unwrap();
+    let mut probe = Probe::default();
+    // Outside Play the setting asks for compiled graphs, and the code is there.
+    tick_all(&mut host, &mut probe, &mut b, 0);
+    assert_eq!(host.module_backend(id), Some(GraphBackend::Compiled));
+    assert_eq!(
+        host.graph_backend(),
+        (GraphBackend::Compiled, GraphBackend::Compiled)
+    );
+    // In Play with `interpret_in_pie` on, the interpreter.
+    host.set_in_play(true);
+    tick_all(&mut host, &mut probe, &mut b, 1);
+    assert_eq!(host.module_backend(id), Some(GraphBackend::Interpreter));
+    assert_eq!(
+        host.graph_backend(),
+        (GraphBackend::Interpreter, GraphBackend::Interpreter)
+    );
+    // `interpret_in_pie` off: compiled in Play too.
+    host.set_settings(ScriptSettings {
+        interpret_in_pie: false,
+        ..ScriptSettings::default()
+    });
+    tick_all(&mut host, &mut probe, &mut b, 2);
+    assert_eq!(host.module_backend(id), Some(GraphBackend::Compiled));
+    // An edited graph has no code yet: it is interpreted until it is emitted again.
+    let mut edited = corpus::corpus()
+        .into_iter()
+        .find(|(n, _)| n == "fx_direct_calls")
+        .unwrap()
+        .1;
+    edited.add_variable("extra", PinType::Bool, None);
+    let edited = GraphCompiler::compile(&edited, b.api()).unwrap();
+    assert_ne!(edited.fingerprint(), program.fingerprint());
+    host.reload_graph(id, &edited).unwrap();
+    tick_all(&mut host, &mut probe, &mut b, 3);
+    assert_eq!(host.module_backend(id), Some(GraphBackend::Interpreter));
+    assert_eq!(
+        host.graph_backend(),
+        (GraphBackend::Compiled, GraphBackend::Interpreter)
+    );
+    // Back to the program the code was emitted from: compiled again.
+    host.reload_graph(id, &program).unwrap();
+    tick_all(&mut host, &mut probe, &mut b, 4);
+    assert_eq!(host.module_backend(id), Some(GraphBackend::Compiled));
+    // Without the code in the bindings, the interpreter.
+    let mut bare = bindings();
+    tick_all(&mut host, &mut probe, &mut bare, 5);
+    assert_eq!(host.module_backend(id), Some(GraphBackend::Interpreter));
+    // The asset id does not change the fingerprint.
+    let mut moved = program.clone();
+    moved.source.0 ^= 0x99;
+    assert_eq!(moved.fingerprint(), program.fingerprint());
+}
+
+#[test]
+fn switching_back_end_keeps_state() {
+    for name in [
+        "fx_latent_flow",
+        "fx_variables",
+        "fx_counted_loop",
+        "rand_007",
+        "rand_042",
+    ] {
+        let program = program(name);
+        // Faults skip the tick, so a module keeps running and keeps switching.
+        let settings = ScriptSettings {
+            fault_policy: FaultPolicy::SkipThisTick,
+            ..ScriptSettings::default()
+        };
+        let mut reference = ScriptHost::with_settings(settings.clone());
+        reference.set_in_play(true);
+        let mut switching = ScriptHost::with_settings(settings);
+        let (mut rb, mut sb) = (bindings(), bindings());
+        compiled::add_all(&mut sb);
+        let (ri, si) = (
+            reference.load_graph(&program).unwrap(),
+            switching.load_graph(&program).unwrap(),
+        );
+        let (mut rp, mut sp) = (Probe::default(), Probe::default());
+        for tick in 0..30u64 {
+            // Every third tick the switching host changes back end.
+            switching.set_in_play(tick % 6 < 3);
+            for event in ["e0", "e1", "e2"] {
+                if tick % 4 == 1 {
+                    reference.raise_custom(event);
+                    switching.raise_custom(event);
+                }
+            }
+            if tick % 5 == 2 {
+                for host in [&mut reference, &mut switching] {
+                    host.trigger_enter("t1", Some(probe::entity(tick as u32)));
+                }
+            }
+            let env = TickEnv::fixed(tick, 0.25);
+            let a = reference.tick(&mut rp, &mut rb, &env);
+            let b = switching.tick(&mut sp, &mut sb, &env);
+            assert_eq!(a.faults, b.faults, "{name} tick {tick}");
+            let (ra, sa) = (
+                reference.graph_state(ri).unwrap(),
+                switching.graph_state(si).unwrap(),
+            );
+            assert!(
+                ra.registers()
+                    .iter()
+                    .zip(sa.registers())
+                    .all(|(x, y)| run::bits(x) == run::bits(y))
+                    && ra
+                        .variables()
+                        .iter()
+                        .zip(sa.variables())
+                        .all(|(x, y)| run::bits(x) == run::bits(y))
+                    && ra.slots() == sa.slots(),
+                "{name} tick {tick}: state differs after a switch"
+            );
+            let expect = if tick % 6 < 3 {
+                GraphBackend::Interpreter
+            } else {
+                GraphBackend::Compiled
+            };
+            if b.faults.is_empty() {
+                assert_eq!(
+                    switching.module_backend(si),
+                    Some(expect),
+                    "{name} tick {tick}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn breakpoints_hit_in_compiled_code() {
+    let program = program("fx_latent_flow");
+    let (mut ib, mut cb) = (bindings(), bindings());
+    compiled::add_all(&mut cb);
+    let mut hosts = [ScriptHost::new(), ScriptHost::new()];
+    hosts[0].set_in_play(true);
+    let ids: Vec<_> = hosts
+        .iter_mut()
+        .map(|h| h.load_graph(&program).unwrap())
+        .collect();
+    // Break on the gate's do-once.
+    let node = program
+        .blocks
+        .iter()
+        .find(|b| matches!(b.term, euc_script::ir::IrTerm::DoOnce { reset: false, .. }))
+        .unwrap()
+        .node;
+    for (host, id) in hosts.iter_mut().zip(&ids) {
+        let r = host.debug(&DebugRequest::SetBreakpoint { module: id.0, node });
+        assert!(!matches!(r, DebugResponse::Error { .. }), "{r:?}");
+    }
+    let (mut ip, mut cp) = (Probe::default(), Probe::default());
+    let mut hits = 0;
+    for tick in 0..12u64 {
+        for host in hosts.iter_mut() {
+            if tick % 3 == 0 {
+                host.raise_custom("e0");
+            }
+        }
+        let env = TickEnv::fixed(tick, 0.5);
+        let [a, b] = &mut hosts;
+        let ra = a.tick(&mut ip, &mut ib, &env);
+        let rb = b.tick(&mut cp, &mut cb, &env);
+        assert_eq!(b.module_backend(ids[1]), Some(GraphBackend::Compiled));
+        assert_eq!(ra.paused, rb.paused, "tick {tick}");
+        match (&ra.breakpoint, &rb.breakpoint) {
+            (Some(x), Some(y)) => {
+                hits += 1;
+                assert_eq!((x.node, x.tick), (y.node, y.tick));
+                assert_eq!(x.pins.len(), y.pins.len());
+                for (p, q) in x.pins.iter().zip(&y.pins) {
+                    assert_eq!(format!("{p:?}"), format!("{q:?}"));
+                }
+            }
+            (None, None) => {}
+            other => panic!("tick {tick}: hits differ: {other:?}"),
+        }
+        for host in hosts.iter_mut() {
+            let r = host.debug(&DebugRequest::Continue);
+            assert!(!matches!(r, DebugResponse::Error { .. }), "{r:?}");
+        }
+    }
+    assert!(hits > 0, "the breakpoint never hit");
+}
+
+#[test]
+fn direct_calls_allocate_nothing() {
+    let program = program("fx_direct_calls");
+    let mut b = bindings();
+    compiled::add_all(&mut b);
+    let mut host = ScriptHost::new();
+    let id = host.load_graph(&program).unwrap();
+    let mut probe = Probe::default();
+    // Warm up outside the count: the first ticks resolve the bindings and find the code.
+    for n in 0..3 {
+        tick_all(&mut host, &mut probe, &mut b, n);
+    }
+    assert_eq!(host.module_backend(id), Some(GraphBackend::Compiled));
+    let ((), allocations) = GLOBAL.measure(|| {
+        for n in 3..103 {
+            let report = host.tick(&mut probe, &mut b, &TickEnv::fixed(n, 0.5));
+            assert!(report.faults.is_empty());
+        }
+    });
+    assert_eq!(allocations, 0, "a compiled tick of direct calls allocated");
+    assert!(matches!(host.variable(id, "x"), Some(Value::Float(x)) if x != 0.0));
+}

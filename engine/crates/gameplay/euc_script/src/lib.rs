@@ -9,8 +9,11 @@
 //! [`ScriptHost::debug`] serves the graph debugger: breakpoints on nodes, stepping on the tick
 //! and pin values, as [`DebugRequest`] and [`DebugResponse`].
 //!
-//! The `#[script_api]` attribute and bindgen, the Rust and WASM graph back ends and the WASM
-//! sandbox are later phases.
+//! [`GraphCompiler::emit_rust`] is the Rust back end (SCRIPT-06): it writes a graph's program as
+//! a Rust module a game compiles into its crate and adds to its bindings
+//! ([`HostBindings::add_compiled`]); the host runs that code in place of the interpreter when
+//! [`ScriptSettings::graph_backend`] asks for compiled graphs, with the same results. The WASM
+//! back end and sandbox are later phases.
 
 // README §7.3 allows `unsafe` here at the host boundary: one `#[allow(unsafe_code)]`, where a
 // loaded plugin's library is unmapped (`PluginInstance::unload`, SCRIPT-14). Nothing else.
@@ -20,7 +23,9 @@
 mod agent_surface;
 pub mod api;
 pub mod compile;
+pub mod compiled;
 pub mod debug;
+pub mod emit_rust;
 pub mod graph;
 mod host;
 pub mod interp;
@@ -42,7 +47,9 @@ use euc_reflect::settings::SettingValue;
 pub use agent_surface::ScriptSurface;
 pub use api::{ApiItem, ApiItemKind, ApiVersion, CompatReport, HostBindings, ScriptApi, Stability};
 pub use compile::{DiagnosticSite, GraphCompiler, GraphDiagnostic, Severity};
+pub use compiled::{CompiledGraph, Frame, Lend, EMIT_VERSION};
 pub use debug::{BreakpointHit, DebugRequest, DebugResponse, DebugValue, PinValue, VariableValue};
+pub use emit_rust::RustEmit;
 pub use graph::{
     GraphLink, GraphNode, GraphVariable, Literal, NodeId, PinId, PinRef, PinType, ScriptGraph,
     Value, GRAPH_EXTENSION, GRAPH_VERSION,
@@ -75,9 +82,9 @@ pub const INTERPRET_IN_PIE_KEY: &str = "script.graph.interpret_in_pie";
 pub enum GraphBackend {
     /// [`ScriptHost`]'s interpreter: edits apply at once.
     Interpreter,
-    /// A compiled back end. There is none yet (`emit_rust` and `emit_wasm` are later work), so
-    /// a host asked for it runs graphs on the interpreter and says so in
-    /// [`ScriptHost::graph_backend`].
+    /// Code from the Rust back end ([`GraphCompiler::emit_rust`]), which the game adds to its
+    /// bindings. A module whose program has no such code runs on the interpreter, and
+    /// [`ScriptHost::graph_backend`] and [`ScriptHost::module_backend`] say so.
     Compiled,
 }
 
@@ -273,13 +280,16 @@ impl ScriptHost {
         self.in_play = in_play;
     }
 
-    /// `(asked, running)`: the back end the settings ask for here, and the one graphs run on.
-    /// Until a compiled back end exists, `running` is always the interpreter.
+    /// `(asked, running)`: the back end the settings ask for here, and the one graphs ran on
+    /// at the last tick: compiled when every graph module ran compiled code, else the
+    /// interpreter (some or all modules have none; [`ScriptHost::module_backend`] says which).
     pub fn graph_backend(&self) -> (GraphBackend, GraphBackend) {
-        (
-            self.settings.graph_backend(self.in_play),
-            GraphBackend::Interpreter,
-        )
+        let running = if self.all_graphs_compiled() {
+            GraphBackend::Compiled
+        } else {
+            GraphBackend::Interpreter
+        };
+        (self.settings.graph_backend(self.in_play), running)
     }
 
     pub fn capture(&mut self, entities_ron: &str) {

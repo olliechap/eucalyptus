@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::MeshData;
 use euc_voxel::{
-    heightfield_mesh, quad_count, Atlas, ChunkCoord, ChunkLodAtlas, ChunkLods, ChunkParams, EditOp,
-    EditShape, HeightField, PixelImage, UvMap, VoxelChunks, VoxelEdit, VoxelLod, VoxelParams,
-    ATLAS_PADDING, CHUNK_LODS, MAX_CHUNK_LODS,
+    heightfield_mesh, quad_count, Atlas, ChunkCoord, ChunkLodAtlas, ChunkLods, ChunkMeshing,
+    ChunkParams, EditOp, EditShape, HeightField, PixelImage, UvMap, VoxelChunks, VoxelEdit,
+    VoxelLod, VoxelParams, ATLAS_PADDING, CHUNK_LODS, MAX_CHUNK_LODS,
 };
 
 /// A seeded stream, so the tests are the same on every run and machine.

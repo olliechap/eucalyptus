@@ -386,11 +386,60 @@ pub fn cell_scene<B: AsRef<[u8]>>(
         min: grow(cell_min, -margin),
         max: grow(cell_max, margin),
     };
+    let Gathered {
+        scene,
+        receivers,
+        receiver_instances,
+        caster_instances,
+        point_sources,
+        captures,
+        own_triangles,
+    } = gather(manifest, content, settings, origin, reach_world, Some(cell))?;
+    scene.check().map_err(|e| in_cell(e.to_string()))?;
+    let probes = probe_grid(cell_min, cell_max, own_triangles > 0, settings)
+        .map_err(|e| in_cell(e.to_string()))?;
+    Ok(CellScene {
+        cell,
+        scene,
+        probes,
+        receivers,
+        receiver_instances,
+        caster_instances,
+        point_sources,
+        captures,
+        own_triangles,
+    })
+}
+
+/// What [`gather`] collects: a scene and, for its own cell, what is baked over it.
+struct Gathered {
+    scene: BakeScene,
+    receivers: LightmapReceivers,
+    receiver_instances: Vec<u32>,
+    caster_instances: Vec<u32>,
+    point_sources: Vec<(CellId, u32)>,
+    captures: Vec<CaptureDesc>,
+    own_triangles: usize,
+}
+
+/// The scene round `origin`: the triangles of every static instance of base content, from any
+/// cell at any level, that touch `reach_world`, and every static light in it, lit by the first
+/// key; with `own_cell`, that cell's lightmapped instances whole (its receivers), its other
+/// instances as casters, and its authored captures. Cells in manifest order, instances and
+/// lights in payload order, then the brightest point lights first.
+fn gather<B: AsRef<[u8]>>(
+    manifest: &WorldManifest<B>,
+    content: &dyn BakeContent,
+    settings: &CellBakeSettings,
+    origin: WorldPos,
+    reach_world: euc_math::DAabb,
+    own_cell: Option<CellId>,
+) -> Result<Gathered, BakeError> {
+    let grid = manifest.grid();
     let reach = Reach {
         min: relative(reach_world.min, origin),
         max: relative(reach_world.max, origin),
     };
-
     let mut scene = BakeScene::new(origin);
     apply_key(&mut scene, &settings.keys[0]);
     let mut loader = Loader {
@@ -411,7 +460,7 @@ pub fn cell_scene<B: AsRef<[u8]>>(
         if !other.content_bounds(grid).intersects(reach_world) {
             continue;
         }
-        let own = other.id == cell;
+        let own = Some(other.id) == own_cell;
         for payload in manifest.payloads(&other) {
             if payload.layer.is_some() {
                 continue;
@@ -528,14 +577,9 @@ pub fn cell_scene<B: AsRef<[u8]>>(
     });
     let point_sources = points.iter().map(|(_, s)| *s).collect();
     scene.points = points.into_iter().map(|(p, _)| p).collect();
-    scene.check().map_err(|e| in_cell(e.to_string()))?;
 
-    let probes = probe_grid(cell_min, cell_max, own_triangles > 0, settings)
-        .map_err(|e| in_cell(e.to_string()))?;
-    Ok(CellScene {
-        cell,
+    Ok(Gathered {
         scene,
-        probes,
         receivers,
         receiver_instances,
         caster_instances,
@@ -543,6 +587,60 @@ pub fn cell_scene<B: AsRef<[u8]>>(
         captures,
         own_triangles,
     })
+}
+
+/// The bake scene of capture `desc` (LGT-27): the content and static lights within
+/// `settings.margin_m` (`r.gi.bake_margin_m`) of its box and its position, from every cell
+/// whose content comes that near, whichever cell holds the capture; its origin is the capture's
+/// position, and it is lit by the first key. A capture's bake step is keyed by these bytes, so
+/// an edit traces again only the captures whose region it reaches.
+pub fn capture_scene<B: AsRef<[u8]>>(
+    manifest: &WorldManifest<B>,
+    content: &dyn BakeContent,
+    desc: &CaptureDesc,
+    settings: &CellBakeSettings,
+) -> Result<BakeScene, BakeError> {
+    settings.check()?;
+    desc.check()
+        .map_err(|e| BakeError::BadScene(format!("a capture: {e}")))?;
+    let b = &desc.bounds;
+    let axes = b.axes();
+    let h = [b.half_extents.x, b.half_extents.y, b.half_extents.z];
+    // The box's half size along the world axes.
+    let ext = |k: usize| -> f64 {
+        (0..3)
+            .map(|i| {
+                let a = [axes[i].x, axes[i].y, axes[i].z];
+                f64::from(a[k].abs()) * f64::from(h[i])
+            })
+            .sum()
+    };
+    let (c, p) = (b.centre.0, desc.position.0);
+    let margin = f64::from(settings.margin_m);
+    let (ex, ey, ez) = (ext(0), ext(1), ext(2));
+    let reach_world = euc_math::DAabb {
+        min: WorldPos(DVec3::new(
+            (c.x - ex).min(p.x) - margin,
+            (c.y - ey).min(p.y) - margin,
+            (c.z - ez).min(p.z) - margin,
+        )),
+        max: WorldPos(DVec3::new(
+            (c.x + ex).max(p.x) + margin,
+            (c.y + ey).max(p.y) + margin,
+            (c.z + ez).max(p.z) + margin,
+        )),
+    };
+    let scene = gather(
+        manifest,
+        content,
+        settings,
+        desc.position,
+        reach_world,
+        None,
+    )?
+    .scene;
+    scene.check()?;
+    Ok(scene)
 }
 
 /// Probes over the cell's footprint and its content's height range with a spacing above it, at
@@ -704,7 +802,9 @@ impl CellBaker<'_> {
                 if !suns.is_empty() {
                     capture = capture.with_relight(SunKeys::new(&suns)?);
                 }
-                out.captures.push(captures.bake(&built.scene, &capture)?);
+                // Each capture over its own scene (LGT-27): what its box reaches.
+                let scene = capture_scene(manifest, self.content, desc, settings)?;
+                out.captures.push(captures.bake(&scene, &capture)?);
             }
         }
         Ok(out)

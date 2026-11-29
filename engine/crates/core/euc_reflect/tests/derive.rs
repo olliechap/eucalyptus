@@ -286,3 +286,21 @@ fn array_fields_derive_and_name_their_length() {
     assert_eq!(info.field("position").unwrap().type_name, "[f64;3]");
     assert_eq!(info.field("tint").unwrap().type_name, "[f32;4]");
 }
+
+/// The narrow signed integers (VOX-08b) are `Value::I32`s, read back from either integer value
+/// in range and refused out of it.
+#[test]
+fn narrow_signed_integers_round_trip() {
+    for v in [i16::MIN, -1, 0, 7, i16::MAX] {
+        round_trip(v);
+        assert_eq!(v.to_value(), Value::I32(i32::from(v)));
+    }
+    for v in [i8::MIN, 0, i8::MAX] {
+        round_trip(v);
+    }
+    assert_eq!(i16::from_value(&Value::I64(-300)).unwrap(), -300);
+    assert!(i16::from_value(&Value::I32(40_000)).is_err());
+    assert!(i8::from_value(&Value::I64(128)).is_err());
+    assert!(i16::from_value(&Value::Bool(true)).is_err());
+    assert_eq!(<i16 as Reflect>::type_info().kind, TypeKind::Primitive);
+}

@@ -1,0 +1,1278 @@
+//! The Rust back end for graphs (SCRIPT-06): [`GraphCompiler::emit_rust`] writes a
+//! [`GraphProgram`] as a Rust module that runs on [`crate::compiled`]'s runtime.
+//!
+//! The module has one function per block. Each op is preceded by the op budget's charge and a
+//! `// node <id>` comment naming the graph node it came from, reads its operands (a constant
+//! register as a literal with the same bits, a register the block computed as a typed local,
+//! any other through the frame), computes with the same [`rt`](crate::compiled::rt) rules the
+//! interpreter uses, and writes its result back to the register, so a module's state is the same
+//! under either back end. A block ends as the interpreter's does: the breakpoint check, the
+//! terminator's charge, then the terminator.
+//!
+//! A host item that [`RustEmit`] has a `&'static FnInfo` for, and that a direct call can reach
+//! (a free function marked `call` that `plan` accepts, whose context parameters record their
+//! place), is called by its Rust path with `ReflectedFn::call`'s argument checks and messages;
+//! its context parameters are lent through [`crate::Lend`]. Every other item is called through
+//! the bindings, as the interpreter calls it.
+//!
+//! The text depends only on the program and the options: emitting twice gives the same bytes.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use euc_ecs::Entity;
+use euc_math::{Quat, Transform, Vec2, Vec3, Vec4};
+use euc_reflect::{FnInfo, Pass, TypeRegistry};
+
+use crate::compile::GraphCompiler;
+use crate::compiled::EMIT_VERSION;
+use crate::graph::{PinType, Value};
+use crate::ir::{
+    BinaryOp, BlockId, Compound, GateAction, GraphProgram, IrBlock, IrLoc, IrOp, IrTerm, Reg,
+    TernaryOp, UnaryOp,
+};
+use crate::reflected::{self, Conv};
+
+/// What the Rust back end needs besides the program: the graph's name, the host's context type,
+/// and the reflected functions it may call directly.
+#[derive(Clone, Debug)]
+pub struct RustEmit {
+    name: String,
+    context: String,
+    functions: BTreeMap<String, &'static FnInfo>,
+    paths: BTreeMap<String, String>,
+    local_crate: Option<String>,
+}
+
+impl RustEmit {
+    /// Options for graph `name` (its `CompiledGraph::name`) on a host whose context type is
+    /// `context`, written as a Rust path from the module the code goes in (`crate::GameCtx`).
+    pub fn new(name: &str, context: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            context: context.to_string(),
+            functions: BTreeMap::new(),
+            paths: BTreeMap::new(),
+            local_crate: None,
+        }
+    }
+
+    /// A reflected function graphs may call directly, keyed by its [`FnInfo::path`]: a graph's
+    /// `host.call` item of that name becomes a call of the function's Rust path.
+    pub fn with_function(mut self, info: &'static FnInfo) -> Self {
+        self.functions.insert(info.path(), info);
+        self
+    }
+
+    /// [`RustEmit::with_function`] for every function in `registry` marked `call`.
+    pub fn with_registry(mut self, registry: &TypeRegistry) -> Self {
+        for info in registry.functions() {
+            if info.is_callable() {
+                self.functions.insert(info.path(), info);
+            }
+        }
+        self
+    }
+
+    /// The Rust path to call for host item `item`, where its module path is not public (or the
+    /// function is an associated one): `euc_gameplay::revive`.
+    pub fn with_rust_path(mut self, item: &str, path: &str) -> Self {
+        self.paths.insert(item.to_string(), path.to_string());
+        self
+    }
+
+    /// The crate the code is compiled into: a function's module path that starts with `name`
+    /// starts with `crate` instead.
+    pub fn with_local_crate(mut self, name: &str) -> Self {
+        self.local_crate = Some(name.to_string());
+        self
+    }
+
+    /// The graph's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The host context type the code is written for.
+    pub fn context(&self) -> &str {
+        &self.context
+    }
+
+    /// The host items of `program` the code calls directly, by Rust path, in item order.
+    pub fn direct_items(&self, program: &GraphProgram) -> Vec<String> {
+        program
+            .host_items
+            .iter()
+            .filter(|item| self.direct(item).is_some())
+            .cloned()
+            .collect()
+    }
+
+    /// How to call `item` directly, if it can be.
+    fn direct(&self, item: &str) -> Option<Direct> {
+        let info = *self.functions.get(item)?;
+        let plan = reflected::plan(info).ok()?;
+        let path = match self.paths.get(item) {
+            Some(path) => path.clone(),
+            None if info.owner.is_some() => return None,
+            None => {
+                let module = match &self.local_crate {
+                    Some(local) if info.module == local => "crate".to_string(),
+                    Some(local) if info.module.starts_with(&format!("{local}::")) => {
+                        format!("crate{}", &info.module[local.len()..])
+                    }
+                    _ => info.module.to_string(),
+                };
+                format!("{module}::{}", raw_ident(info.name))
+            }
+        };
+        // Two context parameters with one `&mut` would borrow the context twice; two of one
+        // type are refused by `FnInfo::call` (`ContextOverlap`), so the bindings path keeps that
+        // fault.
+        let contexts = info.context;
+        if contexts.len() > 1 && contexts.iter().any(|c| c.pass == Pass::Mut) {
+            return None;
+        }
+        for (i, a) in contexts.iter().enumerate() {
+            if contexts[..i].iter().any(|b| (b.type_id)() == (a.type_id)()) {
+                return None;
+            }
+        }
+        let total = info.params.len() + info.context.len();
+        let mut order = Vec::with_capacity(total);
+        let mut script = 0;
+        for position in 0..total {
+            match info
+                .context
+                .iter()
+                .position(|c| c.position == Some(position))
+            {
+                Some(index) => order.push(Arg::Context(index)),
+                None => {
+                    order.push(Arg::Script(script));
+                    script += 1;
+                }
+            }
+        }
+        if script != info.params.len() {
+            return None; // A context parameter without a place, or two at one place.
+        }
+        Some(Direct {
+            info,
+            path,
+            params: plan.params.to_vec(),
+            ret: plan.ret,
+            order,
+        })
+    }
+}
+
+/// One argument of a direct call, in the function's parameter order.
+#[derive(Clone, Copy, Debug)]
+enum Arg {
+    Script(usize),
+    Context(usize),
+}
+
+/// A host item called by its Rust path.
+struct Direct {
+    info: &'static FnInfo,
+    path: String,
+    params: Vec<Conv>,
+    ret: Option<Conv>,
+    order: Vec<Arg>,
+}
+
+impl GraphCompiler {
+    /// Writes `program` as a Rust module for a host whose context is `options.context()`. The
+    /// module's `GRAPH` constant goes to `HostBindings::add_compiled`; with it the host runs the
+    /// code in place of the interpreter, with the same results (SCRIPT-06). The same program and
+    /// options give the same text.
+    pub fn emit_rust(program: &GraphProgram, options: &RustEmit) -> String {
+        Emitter::new(program, options).run()
+    }
+}
+
+/// How an op reads a register: which frame accessor the interpreter uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Want {
+    Bool,
+    Int,
+    Float,
+    /// A `Float` as an `f32` part of a vector or rotation.
+    Part,
+    Vec2,
+    Vec3,
+    Vec4,
+    Quat,
+    Transform,
+    Entity,
+    /// The value itself.
+    Raw,
+}
+
+impl Want {
+    fn of(ty: PinType) -> Want {
+        match ty {
+            PinType::Exec | PinType::Bool => Want::Bool,
+            PinType::Int => Want::Int,
+            PinType::Float => Want::Float,
+            PinType::Vec2 => Want::Vec2,
+            PinType::Vec3 => Want::Vec3,
+            PinType::Vec4 => Want::Vec4,
+            PinType::Quat => Want::Quat,
+            PinType::Transform => Want::Transform,
+            PinType::Entity => Want::Entity,
+        }
+    }
+}
+
+/// The Rust type a register of `ty` is held in as a local.
+fn rust_type(ty: PinType) -> &'static str {
+    match ty {
+        PinType::Exec | PinType::Bool => "bool",
+        PinType::Int => "i64",
+        PinType::Float => "f64",
+        PinType::Vec2 => "Vec2",
+        PinType::Vec3 => "Vec3",
+        PinType::Vec4 => "Vec4",
+        PinType::Quat => "Quat",
+        PinType::Transform => "Transform",
+        PinType::Entity => "Option<Entity>",
+    }
+}
+
+/// The `Value` variant of `ty`.
+fn variant(ty: PinType) -> &'static str {
+    match ty {
+        PinType::Exec | PinType::Bool => "Bool",
+        PinType::Int => "Int",
+        PinType::Float => "Float",
+        PinType::Vec2 => "Vec2",
+        PinType::Vec3 => "Vec3",
+        PinType::Vec4 => "Vec4",
+        PinType::Quat => "Quat",
+        PinType::Transform => "Transform",
+        PinType::Entity => "Entity",
+    }
+}
+
+struct Emitter<'a> {
+    program: &'a GraphProgram,
+    options: &'a RustEmit,
+    /// Registers no op writes and no entry fills: constants, written as literals.
+    constant: Vec<bool>,
+    /// Registers the current block holds in a typed local, `r<n>`.
+    locals: BTreeSet<u32>,
+    out: String,
+}
+
+impl<'a> Emitter<'a> {
+    fn new(program: &'a GraphProgram, options: &'a RustEmit) -> Self {
+        let mut written = vec![false; program.registers.len()];
+        let mut mark = |reg: Reg| {
+            if let Some(w) = written.get_mut(reg.0 as usize) {
+                *w = true;
+            }
+        };
+        for entry in &program.entries {
+            entry.outputs.iter().copied().for_each(&mut mark);
+        }
+        for block in &program.blocks {
+            for op in &block.ops {
+                writes(op).into_iter().for_each(&mut mark);
+            }
+        }
+        Self {
+            program,
+            options,
+            constant: written.iter().map(|w| !w).collect(),
+            locals: BTreeSet::new(),
+            out: String::new(),
+        }
+    }
+
+    fn line(&mut self, indent: usize, text: &str) {
+        for _ in 0..indent {
+            self.out.push_str("    ");
+        }
+        self.out.push_str(text);
+        self.out.push('\n');
+    }
+
+    fn ty(&self, reg: Reg) -> PinType {
+        self.program
+            .registers
+            .get(reg.0 as usize)
+            .map_or(PinType::Bool, Value::ty)
+    }
+
+    fn run(mut self) -> String {
+        let p = self.program;
+        let fingerprint = p.fingerprint();
+        let name = self.options.name.clone();
+        let context = self.options.context.clone();
+        let header = [
+            format!(
+                "//! Graph `{}` compiled to Rust by euc_script's graph back end.",
+                name
+            ),
+            "//!".to_string(),
+            "//! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again."
+                .to_string(),
+            format!(
+                "//! Source asset `{:032x}`, program fingerprint `{fingerprint:#018x}`, back end \
+                 version {EMIT_VERSION}.",
+                p.source.0
+            ),
+            "//! Each op names the graph node it came from.".to_string(),
+            String::new(),
+            "#![forbid(unsafe_code)]".to_string(),
+            "#![allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]"
+                .to_string(),
+            String::new(),
+            "use euc_script::compiled::prelude::*;".to_string(),
+            String::new(),
+            format!(
+                "/// `{name}`, compiled: add it to the host's bindings with \
+                 `HostBindings::add_compiled`."
+            ),
+            format!(
+                "pub const GRAPH: CompiledGraph<{context}> = \
+                 CompiledGraph::new({name:?}, FINGERPRINT, {EMIT_VERSION}, run);"
+            ),
+            String::new(),
+            "/// The fingerprint of the program this code was emitted from.".to_string(),
+            format!("pub const FINGERPRINT: u64 = {fingerprint:#018x};"),
+            String::new(),
+            format!("type F<'r> = Frame<'r, {context}>;"),
+            String::new(),
+        ];
+        for text in header {
+            self.line(0, &text);
+        }
+        if p.blocks.is_empty() {
+            self.line(0, "fn run(_f: &mut F<'_>, block: BlockId) -> Step {");
+            self.line(1, "Err(rt::missing_block(block))");
+            self.line(0, "}");
+        } else {
+            self.line(0, "fn run(f: &mut F<'_>, block: BlockId) -> Step {");
+            self.line(1, "match block.0 {");
+            for index in 0..p.blocks.len() {
+                self.line(2, &format!("{index} => b{index}(f),"));
+            }
+            self.line(2, "_ => Err(rt::missing_block(block)),");
+            self.line(1, "}");
+            self.line(0, "}");
+        }
+        for (index, block) in p.blocks.iter().enumerate() {
+            self.line(0, "");
+            self.block(BlockId(index as u32), block);
+        }
+        self.out
+    }
+
+    fn block(&mut self, id: BlockId, block: &IrBlock) {
+        self.locals.clear();
+        self.line(
+            0,
+            &format!("/// Block {}, from node {}.", id.0, block.node.0),
+        );
+        self.line(0, &format!("fn b{}(f: &mut F<'_>) -> Step {{", id.0));
+        for (index, op) in block.ops.iter().enumerate() {
+            let node = self
+                .program
+                .node_at(IrLoc {
+                    block: id,
+                    op: index as u32,
+                })
+                .map(|n| n.0);
+            self.op(op, node);
+        }
+        self.line(1, &format!("f.end_block(BlockId({}));", id.0));
+        self.line(1, "f.charge()?;");
+        let term = self.term(&block.term);
+        self.line(1, &term);
+        self.line(0, "}");
+    }
+
+    /// The `.map_err` that prefixes an op's fault with its node, as the interpreter does.
+    fn at(node: Option<u64>) -> String {
+        match node {
+            Some(n) => format!(".map_err(|e| rt::at_node({n}, e))"),
+            None => String::new(),
+        }
+    }
+
+    fn block_ref(target: Option<BlockId>) -> String {
+        match target {
+            Some(b) => format!("Some(BlockId({}))", b.0),
+            None => "None".to_string(),
+        }
+    }
+
+    fn term(&mut self, term: &IrTerm) -> String {
+        match term {
+            IrTerm::Goto(next) => format!("Ok({})", Self::block_ref(*next)),
+            IrTerm::Branch {
+                cond,
+                on_true,
+                on_false,
+            } => {
+                let cond = self.operand(*cond, Want::Bool);
+                format!(
+                    "Ok(if {cond} {{ {} }} else {{ {} }})",
+                    Self::block_ref(*on_true),
+                    Self::block_ref(*on_false)
+                )
+            }
+            IrTerm::Sequence(targets) => {
+                let list: Vec<String> = targets.iter().map(|t| Self::block_ref(*t)).collect();
+                format!("Ok(f.sequence(&[{}]))", list.join(", "))
+            }
+            IrTerm::Gate { slot, action, exit } => {
+                let action = match action {
+                    GateAction::Enter => "Enter",
+                    GateAction::Open => "Open",
+                    GateAction::Close => "Close",
+                    GateAction::Toggle => "Toggle",
+                };
+                format!(
+                    "f.gate({slot}, GateAction::{action}, {})",
+                    Self::block_ref(*exit)
+                )
+            }
+            IrTerm::DoOnce {
+                slot,
+                reset,
+                completed,
+            } => format!(
+                "f.do_once({slot}, {reset}, {})",
+                Self::block_ref(*completed)
+            ),
+            IrTerm::Delay {
+                slot,
+                ticks,
+                completed,
+            } => {
+                let ticks = self.operand(*ticks, Want::Int);
+                format!("f.delay({slot}, {ticks}, {})", Self::block_ref(*completed))
+            }
+        }
+    }
+
+    /// The expression an op reads `reg` with, as `want`'s frame accessor would give it.
+    fn operand(&self, reg: Reg, want: Want) -> String {
+        let index = reg.0 as usize;
+        if self.constant.get(index).copied().unwrap_or(false) {
+            let value = self.program.registers[index];
+            return literal_for(want, value);
+        }
+        if self.locals.contains(&reg.0) {
+            let name = format!("r{}", reg.0);
+            let ty = self.ty(reg);
+            return match (want, ty) {
+                (Want::Raw, ty) => format!("Value::{}({name})", variant(ty)),
+                (Want::Part, PinType::Float) => format!("{name} as f32"),
+                (Want::Float, PinType::Int) => format!("rt::widen({name})"),
+                (Want::Part, PinType::Int) => format!("rt::widen({name}) as f32"),
+                (want, ty) if want == Want::of(ty) => name,
+                // Another type reads as the wanted type's zero, as the frame's accessors do.
+                (want, _) => literal_for(want, Value::Bool(false)),
+            };
+        }
+        let r = reg.0;
+        match want {
+            Want::Bool => format!("f.boolean(Reg({r}))"),
+            Want::Int => format!("f.int(Reg({r}))"),
+            Want::Float => format!("f.float(Reg({r}))"),
+            Want::Part => format!("f.float(Reg({r})) as f32"),
+            Want::Vec2 => format!("f.vec2(Reg({r}))"),
+            Want::Vec3 => format!("f.vec3(Reg({r}))"),
+            Want::Vec4 => format!("f.vec4(Reg({r}))"),
+            Want::Quat => format!("f.quat(Reg({r}))"),
+            Want::Transform => format!("f.transform(Reg({r}))"),
+            Want::Entity => format!("f.entity(Reg({r}))"),
+            Want::Raw => format!("f.get(Reg({r}))"),
+        }
+    }
+
+    /// `let r<dst>: <type> = <expr>;` and the write-back; the block holds the local from here.
+    fn bind(&mut self, dst: Reg, expr: &str) {
+        let ty = self.ty(dst);
+        let name = format!("r{}", dst.0);
+        self.line(1, &format!("let {name}: {} = {expr};", rust_type(ty)));
+        self.line(
+            1,
+            &format!("f.set(Reg({}), Value::{}({name}));", dst.0, variant(ty)),
+        );
+        self.locals.insert(dst.0);
+    }
+
+    /// A register written through the frame: the block no longer holds a local for it.
+    fn forget(&mut self, reg: Reg) {
+        self.locals.remove(&reg.0);
+    }
+
+    fn comment(&mut self, node: Option<u64>, what: &str) {
+        match node {
+            Some(n) => self.line(1, &format!("// node {n}: {what}")),
+            None => self.line(1, &format!("// {what}")),
+        }
+    }
+
+    fn op(&mut self, op: &IrOp, node: Option<u64>) {
+        let at = Self::at(node);
+        match op {
+            IrOp::Unary { op, dst, a } => {
+                self.comment(node, &format!("{op:?}"));
+                self.line(1, "f.charge()?;");
+                let expr = self.unary(*op, *a);
+                self.bind(*dst, &expr);
+            }
+            IrOp::Binary { op, dst, a, b } => {
+                self.comment(node, &format!("{op:?}"));
+                self.line(1, "f.charge()?;");
+                let expr = self.binary(*op, *a, *b);
+                self.bind(*dst, &expr);
+            }
+            IrOp::Ternary { op, dst, a, b, c } => {
+                self.comment(node, &format!("{op:?}"));
+                self.line(1, "f.charge()?;");
+                let (fa, fb, fc) = (
+                    self.operand(*a, Want::Float),
+                    self.operand(*b, Want::Float),
+                    self.operand(*c, Want::Float),
+                );
+                let expr = match op {
+                    TernaryOp::FloatClamp => format!("rt::float_clamp({fa}, {fb}, {fc})"),
+                    TernaryOp::FloatLerp => format!("rt::float_lerp({fa}, {fb}, {fc})"),
+                    TernaryOp::QuatSlerp => format!(
+                        "{}.slerp({}, {})",
+                        self.operand(*a, Want::Quat),
+                        self.operand(*b, Want::Quat),
+                        self.operand(*c, Want::Part)
+                    ),
+                };
+                self.bind(*dst, &expr);
+            }
+            IrOp::MakeVec3 { dst, x, y, z } => {
+                self.comment(node, "MakeVec3");
+                self.line(1, "f.charge()?;");
+                let expr = format!(
+                    "Vec3::new({}, {}, {})",
+                    self.operand(*x, Want::Part),
+                    self.operand(*y, Want::Part),
+                    self.operand(*z, Want::Part)
+                );
+                self.bind(*dst, &expr);
+            }
+            IrOp::BreakVec3 { src, x, y, z } => {
+                self.comment(node, "BreakVec3");
+                self.line(1, "f.charge()?;");
+                let v = self.operand(*src, Want::Vec3);
+                for (reg, field) in [(*x, "x"), (*y, "y"), (*z, "z")] {
+                    self.bind(reg, &format!("f64::from({v}.{field})"));
+                }
+            }
+            IrOp::Make { what, dst, parts } => {
+                self.comment(node, &format!("Make {what:?}"));
+                self.line(1, "f.charge()?;");
+                let part = |e: &Self, i: usize| e.operand(parts[i], Want::Part);
+                let expr = match what {
+                    Compound::Vec2 => format!("Vec2::new({}, {})", part(self, 0), part(self, 1)),
+                    Compound::Vec4 => format!(
+                        "Vec4::new({}, {}, {}, {})",
+                        part(self, 0),
+                        part(self, 1),
+                        part(self, 2),
+                        part(self, 3)
+                    ),
+                    Compound::Quat => format!(
+                        "rt::quat_make({}, {}, {}, {})",
+                        part(self, 0),
+                        part(self, 1),
+                        part(self, 2),
+                        part(self, 3)
+                    ),
+                    Compound::Transform => format!(
+                        "Transform {{ translation: {}, rotation: {}, scale: {} }}",
+                        self.operand(parts[0], Want::Vec3),
+                        self.operand(parts[1], Want::Quat),
+                        self.operand(parts[2], Want::Vec3)
+                    ),
+                };
+                self.bind(*dst, &expr);
+            }
+            IrOp::Break { what, src, parts } => {
+                self.comment(node, &format!("Break {what:?}"));
+                self.line(1, "f.charge()?;");
+                match what {
+                    Compound::Vec2 | Compound::Vec4 | Compound::Quat => {
+                        let (v, fields): (String, &[&str]) = match what {
+                            Compound::Vec2 => (self.operand(*src, Want::Vec2), &["x", "y"]),
+                            Compound::Vec4 => {
+                                (self.operand(*src, Want::Vec4), &["x", "y", "z", "w"])
+                            }
+                            _ => (self.operand(*src, Want::Quat), &["x", "y", "z", "w"]),
+                        };
+                        for (reg, field) in parts.iter().zip(fields) {
+                            self.bind(*reg, &format!("f64::from({v}.{field})"));
+                        }
+                    }
+                    Compound::Transform => {
+                        let t = self.operand(*src, Want::Transform);
+                        for (reg, field) in parts.iter().zip(["translation", "rotation", "scale"]) {
+                            self.bind(*reg, &format!("{t}.{field}"));
+                        }
+                    }
+                }
+            }
+            IrOp::Widen { dst, src } => {
+                self.comment(node, "Int to Float");
+                self.line(1, "f.charge()?;");
+                let expr = self.operand(*src, Want::Float);
+                self.bind(*dst, &expr);
+            }
+            IrOp::Copy { dst, src } => {
+                self.comment(node, "Copy");
+                self.line(1, "f.charge()?;");
+                if self.constant.get(src.0 as usize) == Some(&true) || self.locals.contains(&src.0)
+                {
+                    let expr = self.operand(*src, Want::of(self.ty(*src)));
+                    if self.ty(*src) == self.ty(*dst) {
+                        self.bind(*dst, &expr);
+                        return;
+                    }
+                }
+                let value = self.operand(*src, Want::Raw);
+                self.line(1, &format!("f.set(Reg({}), {value});", dst.0));
+                self.forget(*dst);
+            }
+            IrOp::LoadVar { dst, var } => {
+                let name = self
+                    .program
+                    .state_layout
+                    .variables
+                    .get(*var as usize)
+                    .map_or("?", |v| v.name.as_str());
+                self.comment(node, &format!("variable {name:?}"));
+                self.line(1, "f.charge()?;");
+                self.line(1, &format!("f.load_var({var}, Reg({})){at}?;", dst.0));
+                self.forget(*dst);
+            }
+            IrOp::StoreVar { var, src } => {
+                let name = self
+                    .program
+                    .state_layout
+                    .variables
+                    .get(*var as usize)
+                    .map_or("?", |v| v.name.as_str());
+                self.comment(node, &format!("set variable {name:?}"));
+                self.line(1, "f.charge()?;");
+                let value = self.operand(*src, Want::Raw);
+                self.line(1, &format!("f.store_var({var}, {value}){at}?;"));
+            }
+            IrOp::HostGet { dst, item } => {
+                self.comment(node, &format!("get {:?}", self.item_name(*item)));
+                self.line(1, "f.charge()?;");
+                self.line(1, &format!("f.host_get({item}, Reg({})){at}?;", dst.0));
+                self.forget(*dst);
+            }
+            IrOp::HostSet { item, src } => {
+                self.comment(node, &format!("set {:?}", self.item_name(*item)));
+                self.line(1, "f.charge()?;");
+                let value = self.operand(*src, Want::Raw);
+                self.line(1, &format!("f.host_set({item}, {value}){at}?;"));
+            }
+            IrOp::HostCall { item, args, dst } => {
+                let name = self.item_name(*item).to_string();
+                match self.options.direct(&name) {
+                    Some(direct) if direct.params.len() == args.len() => {
+                        self.comment(node, &format!("call {name:?}, directly"));
+                        self.line(1, "f.charge()?;");
+                        self.direct_call(&direct, &name, args, *dst, node);
+                    }
+                    _ => {
+                        self.comment(node, &format!("call {name:?}"));
+                        self.line(1, "f.charge()?;");
+                        let values: Vec<String> =
+                            args.iter().map(|a| self.operand(*a, Want::Raw)).collect();
+                        let dst_text = match dst {
+                            Some(d) => format!("Some(Reg({}))", d.0),
+                            None => "None".to_string(),
+                        };
+                        self.line(
+                            1,
+                            &format!(
+                                "f.host_call({item}, &[{}], {dst_text}){at}?;",
+                                values.join(", ")
+                            ),
+                        );
+                        if let Some(d) = dst {
+                            self.forget(*d);
+                        }
+                    }
+                }
+            }
+            IrOp::Wind {
+                position,
+                altitude,
+                velocity,
+                speed,
+                gust,
+            } => {
+                self.comment(node, "wind");
+                self.line(1, "f.charge()?;");
+                let p = self.operand(*position, Want::Vec3);
+                let a = self.operand(*altitude, Want::Part);
+                self.line(1, &format!("let wind = f.wind({p}, {a});"));
+                self.bind(*velocity, "wind.0");
+                self.bind(*speed, "wind.1");
+                self.bind(*gust, "wind.2");
+            }
+            IrOp::Time { seconds, tick } => {
+                self.comment(node, "time");
+                self.line(1, "f.charge()?;");
+                self.bind(*seconds, "f.game_seconds()");
+                self.bind(*tick, "f.tick()");
+            }
+            IrOp::Emit { event } => {
+                let name = self
+                    .program
+                    .event_names
+                    .get(*event as usize)
+                    .map_or("?", String::as_str);
+                self.comment(node, &format!("emit {name:?}"));
+                self.line(1, "f.charge()?;");
+                self.line(1, &format!("f.emit({event}){at}?;"));
+            }
+        }
+    }
+
+    fn item_name(&self, item: u32) -> &str {
+        self.program
+            .host_items
+            .get(item as usize)
+            .map_or("?", String::as_str)
+    }
+
+    /// A call of the function's Rust path, with `ReflectedFn::call`'s checks: every argument is
+    /// read, the call is counted, every argument is converted (a conversion that fails faults
+    /// before the function runs), then the function runs with the context lent.
+    fn direct_call(
+        &mut self,
+        direct: &Direct,
+        item: &str,
+        args: &[Reg],
+        dst: Option<Reg>,
+        node: Option<u64>,
+    ) {
+        let fault = |message: &str| match node {
+            Some(n) => format!(".map_err(|e| rt::at_node({n}, {message}))"),
+            None => format!(".map_err(|e| {message})"),
+        };
+        for (index, (reg, conv)) in args.iter().zip(&direct.params).enumerate() {
+            let read = self.operand(*reg, conv_want(*conv));
+            self.line(1, &format!("let a{index} = {read};"));
+        }
+        let needs_context = !direct.info.context.is_empty();
+        if needs_context {
+            self.line(1, "let cx = f.direct_call();");
+        } else {
+            self.line(1, "f.direct_call();");
+        }
+        for (index, conv) in direct.params.iter().enumerate() {
+            let param = direct.info.params.get(index).map_or("?", |p| p.name);
+            let check = match conv {
+                Conv::I32 => "rt::arg_i32",
+                Conv::U8 => "rt::arg_u8",
+                Conv::U16 => "rt::arg_u16",
+                Conv::U32 => "rt::arg_u32",
+                Conv::Entity => "rt::arg_entity",
+                Conv::F32 => {
+                    self.line(1, &format!("let a{index} = a{index} as f32;"));
+                    continue;
+                }
+                _ => continue,
+            };
+            let message = format!("rt::arg_failed({item:?}, {param:?}, e)");
+            self.line(
+                1,
+                &format!("let a{index} = {check}(a{index}){}?;", fault(&message)),
+            );
+        }
+        let call_args: Vec<String> = direct
+            .order
+            .iter()
+            .map(|arg| match arg {
+                Arg::Script(i) => format!("a{i}"),
+                Arg::Context(i) => match direct.info.context[*i].pass {
+                    Pass::Mut => "rt::lend_mut(cx)".to_string(),
+                    _ => "rt::lend(&*cx)".to_string(),
+                },
+            })
+            .collect();
+        let mut call = format!("{}({})", direct.path, call_args.join(", "));
+        if direct.info.fallible {
+            let message = format!("rt::failed({item:?}, e)");
+            call = format!("{call}{}?", fault(&message));
+        }
+        match (dst, direct.ret) {
+            (Some(dst), Some(conv)) => {
+                let expr = match conv {
+                    Conv::I32 | Conv::U8 | Conv::U16 | Conv::U32 => format!("i64::from({call})"),
+                    Conv::F32 => format!("f64::from({call})"),
+                    Conv::Entity => format!("Some({call})"),
+                    _ => call,
+                };
+                self.bind(dst, &expr);
+            }
+            (dst, _) => {
+                self.line(1, &format!("{call};"));
+                if let Some(d) = dst {
+                    self.forget(d);
+                }
+            }
+        }
+    }
+
+    fn unary(&self, op: UnaryOp, a: Reg) -> String {
+        let f = |e: &Self| e.operand(a, Want::Float);
+        match op {
+            UnaryOp::FloatAbs => format!("f64::abs({})", f(self)),
+            UnaryOp::FloatNeg => {
+                let v = f(self);
+                if v.starts_with('-') {
+                    format!("std::ops::Neg::neg({v})")
+                } else {
+                    format!("-{v}")
+                }
+            }
+            UnaryOp::FloatFloor => format!("rt::floor_to_int({})", f(self)),
+            UnaryOp::FloatRound => format!("rt::round_to_int({})", f(self)),
+            UnaryOp::Vec3Length => format!("f64::from({}.length())", self.operand(a, Want::Vec3)),
+            UnaryOp::BoolNot => format!("!{}", self.operand(a, Want::Bool)),
+            UnaryOp::EntityValid => {
+                format!(
+                    "matches!({}, Value::Entity(Some(_)))",
+                    self.operand(a, Want::Raw)
+                )
+            }
+            UnaryOp::Vec2Length => format!("f64::from({}.length())", self.operand(a, Want::Vec2)),
+            UnaryOp::Vec4Length => format!("f64::from({}.length())", self.operand(a, Want::Vec4)),
+            UnaryOp::QuatInverse => format!("{}.inverse()", self.operand(a, Want::Quat)),
+            UnaryOp::QuatFromEuler => {
+                format!("rt::quat_from_euler({})", self.operand(a, Want::Vec3))
+            }
+            UnaryOp::QuatToEuler => format!("rt::quat_to_euler({})", self.operand(a, Want::Quat)),
+            UnaryOp::TransformInverse => {
+                format!("{}.inverse()", self.operand(a, Want::Transform))
+            }
+        }
+    }
+
+    fn binary(&self, op: BinaryOp, a: Reg, b: Reg) -> String {
+        let two = |want: Want| (self.operand(a, want), self.operand(b, want));
+        let call = |name: &str, want: Want| {
+            let (x, y) = (self.operand(a, want), self.operand(b, want));
+            format!("{name}({x}, {y})")
+        };
+        match op {
+            BinaryOp::FloatAdd => call("rt::float_add", Want::Float),
+            BinaryOp::FloatSub => call("rt::float_sub", Want::Float),
+            BinaryOp::FloatMul => call("rt::float_mul", Want::Float),
+            BinaryOp::FloatDiv => call("rt::float_div", Want::Float),
+            BinaryOp::FloatMin => call("rt::float_min", Want::Float),
+            BinaryOp::FloatMax => call("rt::float_max", Want::Float),
+            BinaryOp::IntAdd => call("i64::wrapping_add", Want::Int),
+            BinaryOp::IntSub => call("i64::wrapping_sub", Want::Int),
+            BinaryOp::IntMul => call("i64::wrapping_mul", Want::Int),
+            BinaryOp::IntDiv => call("rt::int_div", Want::Int),
+            BinaryOp::IntRem => call("rt::int_rem", Want::Int),
+            BinaryOp::IntMin => call("i64::min", Want::Int),
+            BinaryOp::IntMax => call("i64::max", Want::Int),
+            BinaryOp::Vec3Add => {
+                let (x, y) = two(Want::Vec3);
+                format!("{x} + {y}")
+            }
+            BinaryOp::Vec3Sub => {
+                let (x, y) = two(Want::Vec3);
+                format!("{x} - {y}")
+            }
+            BinaryOp::Vec3Scale => format!(
+                "{} * {}",
+                self.operand(a, Want::Vec3),
+                self.operand(b, Want::Part)
+            ),
+            BinaryOp::Vec3Dot => format!(
+                "f64::from({}.dot({}))",
+                self.operand(a, Want::Vec3),
+                self.operand(b, Want::Vec3)
+            ),
+            BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge
+            | BinaryOp::Eq
+            | BinaryOp::Ne => {
+                let sign = match op {
+                    BinaryOp::Lt => "<",
+                    BinaryOp::Le => "<=",
+                    BinaryOp::Gt => ">",
+                    BinaryOp::Ge => ">=",
+                    BinaryOp::Eq => "==",
+                    _ => "!=",
+                };
+                let (x, y) = two(Want::Float);
+                format!("{x} {sign} {y}")
+            }
+            BinaryOp::BoolAnd => {
+                let (x, y) = two(Want::Bool);
+                format!("{x} && {y}")
+            }
+            BinaryOp::BoolOr => {
+                let (x, y) = two(Want::Bool);
+                format!("{x} || {y}")
+            }
+            BinaryOp::BoolXor => {
+                let (x, y) = two(Want::Bool);
+                format!("{x} ^ {y}")
+            }
+            BinaryOp::EntityEq => {
+                let (x, y) = two(Want::Raw);
+                format!("{x} == {y}")
+            }
+            BinaryOp::Vec2Add => {
+                let (x, y) = two(Want::Vec2);
+                format!("{x} + {y}")
+            }
+            BinaryOp::Vec2Sub => {
+                let (x, y) = two(Want::Vec2);
+                format!("{x} - {y}")
+            }
+            BinaryOp::Vec2Scale => format!(
+                "{} * {}",
+                self.operand(a, Want::Vec2),
+                self.operand(b, Want::Part)
+            ),
+            BinaryOp::Vec2Dot => format!(
+                "f64::from({}.dot({}))",
+                self.operand(a, Want::Vec2),
+                self.operand(b, Want::Vec2)
+            ),
+            BinaryOp::Vec4Add => {
+                let (x, y) = two(Want::Vec4);
+                format!("{x} + {y}")
+            }
+            BinaryOp::Vec4Sub => {
+                let (x, y) = two(Want::Vec4);
+                format!("{x} - {y}")
+            }
+            BinaryOp::Vec4Scale => format!(
+                "{} * {}",
+                self.operand(a, Want::Vec4),
+                self.operand(b, Want::Part)
+            ),
+            BinaryOp::Vec4Dot => format!(
+                "f64::from({}.dot({}))",
+                self.operand(a, Want::Vec4),
+                self.operand(b, Want::Vec4)
+            ),
+            BinaryOp::QuatMul => {
+                let (x, y) = two(Want::Quat);
+                format!("{x} * {y}")
+            }
+            BinaryOp::QuatRotate => format!(
+                "{}.rotate({})",
+                self.operand(a, Want::Quat),
+                self.operand(b, Want::Vec3)
+            ),
+            BinaryOp::QuatFromAxisAngle => format!(
+                "rt::quat_from_axis_angle({}, {})",
+                self.operand(a, Want::Vec3),
+                self.operand(b, Want::Part)
+            ),
+            BinaryOp::TransformMul => format!(
+                "{}.mul_transform(&{})",
+                self.operand(a, Want::Transform),
+                self.operand(b, Want::Transform)
+            ),
+            BinaryOp::TransformPoint => format!(
+                "{}.transform_point({})",
+                self.operand(a, Want::Transform),
+                self.operand(b, Want::Vec3)
+            ),
+        }
+    }
+}
+
+/// The frame accessor a direct call reads an argument of `conv` with.
+fn conv_want(conv: Conv) -> Want {
+    match conv {
+        Conv::Bool => Want::Bool,
+        Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32 => Want::Int,
+        Conv::F32 | Conv::F64 => Want::Float,
+        Conv::Vec2 => Want::Vec2,
+        Conv::Vec3 => Want::Vec3,
+        Conv::Vec4 => Want::Vec4,
+        Conv::Quat => Want::Quat,
+        Conv::Transform => Want::Transform,
+        Conv::Entity | Conv::OptionEntity => Want::Entity,
+    }
+}
+
+/// The registers `op` writes.
+fn writes(op: &IrOp) -> Vec<Reg> {
+    match op {
+        IrOp::Unary { dst, .. }
+        | IrOp::Binary { dst, .. }
+        | IrOp::Ternary { dst, .. }
+        | IrOp::MakeVec3 { dst, .. }
+        | IrOp::Make { dst, .. }
+        | IrOp::Widen { dst, .. }
+        | IrOp::Copy { dst, .. }
+        | IrOp::LoadVar { dst, .. }
+        | IrOp::HostGet { dst, .. } => vec![*dst],
+        IrOp::BreakVec3 { x, y, z, .. } => vec![*x, *y, *z],
+        IrOp::Break { what, parts, .. } => parts[..what.parts()].to_vec(),
+        IrOp::HostCall { dst, .. } => dst.iter().copied().collect(),
+        IrOp::Wind {
+            velocity,
+            speed,
+            gust,
+            ..
+        } => vec![*velocity, *speed, *gust],
+        IrOp::Time { seconds, tick } => vec![*seconds, *tick],
+        IrOp::StoreVar { .. } | IrOp::HostSet { .. } | IrOp::Emit { .. } => Vec::new(),
+    }
+}
+
+/// A Rust keyword a function may be named with, written as a raw identifier.
+fn raw_ident(name: &str) -> String {
+    const KEYWORDS: &[&str] = &[
+        "as", "break", "const", "continue", "else", "enum", "extern", "false", "fn", "for", "if",
+        "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return",
+        "static", "struct", "trait", "true", "type", "unsafe", "use", "where", "while", "async",
+        "await", "dyn", "abstract", "become", "box", "do", "final", "macro", "override", "priv",
+        "typeof", "unsized", "virtual", "yield", "try", "gen",
+    ];
+    if KEYWORDS.contains(&name) {
+        format!("r#{name}")
+    } else {
+        name.to_string()
+    }
+}
+
+/// `value` read as `want`'s accessor reads it (the wanted type's zero for another type), as a
+/// Rust expression with the same bits.
+fn literal_for(want: Want, value: Value) -> String {
+    match want {
+        Want::Bool => value.as_bool().unwrap_or(false).to_string(),
+        Want::Int => int_lit(value.as_int().unwrap_or(0)),
+        Want::Float => f64_lit(value.as_float().unwrap_or(0.0)),
+        Want::Part => f32_lit(value.as_float().unwrap_or(0.0) as f32),
+        Want::Vec2 => vec2_lit(value.as_vec2().unwrap_or(Vec2::ZERO)),
+        Want::Vec3 => vec3_lit(value.as_vec3().unwrap_or(Vec3::ZERO)),
+        Want::Vec4 => vec4_lit(value.as_vec4().unwrap_or(Vec4::ZERO)),
+        Want::Quat => quat_lit(value.as_quat().unwrap_or(Quat::IDENTITY)),
+        Want::Transform => transform_lit(value.as_transform().unwrap_or(Transform::IDENTITY)),
+        Want::Entity => entity_lit(value.as_entity().flatten()),
+        Want::Raw => {
+            let inner = match value {
+                Value::Bool(v) => v.to_string(),
+                Value::Int(v) => int_lit(v),
+                Value::Float(v) => f64_lit(v),
+                Value::Vec2(v) => vec2_lit(v),
+                Value::Vec3(v) => vec3_lit(v),
+                Value::Vec4(v) => vec4_lit(v),
+                Value::Quat(v) => quat_lit(v),
+                Value::Transform(v) => transform_lit(v),
+                Value::Entity(v) => entity_lit(v),
+            };
+            format!("Value::{}({inner})", variant(value.ty()))
+        }
+    }
+}
+
+fn int_lit(v: i64) -> String {
+    if v == i64::MIN {
+        "i64::MIN".to_string()
+    } else {
+        v.to_string()
+    }
+}
+
+/// An `f64` as the shortest literal that reads back to the same bits.
+pub(crate) fn f64_lit(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:?}")
+    } else if v == f64::INFINITY {
+        "f64::INFINITY".to_string()
+    } else if v == f64::NEG_INFINITY {
+        "f64::NEG_INFINITY".to_string()
+    } else {
+        format!("f64::from_bits({:#018x})", v.to_bits())
+    }
+}
+
+/// An `f32` as the shortest literal that reads back to the same bits.
+pub(crate) fn f32_lit(v: f32) -> String {
+    if v.is_finite() {
+        format!("{v:?}")
+    } else if v == f32::INFINITY {
+        "f32::INFINITY".to_string()
+    } else if v == f32::NEG_INFINITY {
+        "f32::NEG_INFINITY".to_string()
+    } else {
+        format!("f32::from_bits({:#010x})", v.to_bits())
+    }
+}
+
+fn same_bits(a: &[f32], b: &[f32]) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+}
+
+fn vec2_lit(v: Vec2) -> String {
+    if same_bits(&[v.x, v.y], &[0.0, 0.0]) {
+        return "Vec2::ZERO".to_string();
+    }
+    format!("Vec2::new({}, {})", f32_lit(v.x), f32_lit(v.y))
+}
+
+fn vec3_lit(v: Vec3) -> String {
+    if same_bits(&[v.x, v.y, v.z], &[0.0, 0.0, 0.0]) {
+        return "Vec3::ZERO".to_string();
+    }
+    format!(
+        "Vec3::new({}, {}, {})",
+        f32_lit(v.x),
+        f32_lit(v.y),
+        f32_lit(v.z)
+    )
+}
+
+fn vec4_lit(v: Vec4) -> String {
+    let a = v.to_array();
+    if same_bits(&a, &[0.0; 4]) {
+        return "Vec4::ZERO".to_string();
+    }
+    format!(
+        "Vec4::new({}, {}, {}, {})",
+        f32_lit(a[0]),
+        f32_lit(a[1]),
+        f32_lit(a[2]),
+        f32_lit(a[3])
+    )
+}
+
+fn quat_lit(q: Quat) -> String {
+    let i = Quat::IDENTITY;
+    if same_bits(&[q.x, q.y, q.z, q.w], &[i.x, i.y, i.z, i.w]) {
+        return "Quat::IDENTITY".to_string();
+    }
+    format!(
+        "Quat {{ x: {}, y: {}, z: {}, w: {} }}",
+        f32_lit(q.x),
+        f32_lit(q.y),
+        f32_lit(q.z),
+        f32_lit(q.w)
+    )
+}
+
+fn transform_lit(t: Transform) -> String {
+    let i = Transform::IDENTITY;
+    let parts = |t: &Transform| {
+        let (p, r, s) = (t.translation, t.rotation, t.scale);
+        [p.x, p.y, p.z, r.x, r.y, r.z, r.w, s.x, s.y, s.z]
+    };
+    if same_bits(&parts(&t), &parts(&i)) {
+        return "Transform::IDENTITY".to_string();
+    }
+    format!(
+        "Transform {{ translation: {}, rotation: {}, scale: {} }}",
+        vec3_lit(t.translation),
+        quat_lit(t.rotation),
+        vec3_lit(t.scale)
+    )
+}
+
+fn entity_lit(e: Option<Entity>) -> String {
+    match e {
+        None => "None".to_string(),
+        // `from_bits` gives the `Option<Entity>` itself.
+        Some(e) => format!("Entity::from_bits({:#018x})", e.to_bits()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reads_back_f64(v: f64) {
+        let text = f64_lit(v);
+        let back = match text.as_str() {
+            "f64::INFINITY" => f64::INFINITY,
+            "f64::NEG_INFINITY" => f64::NEG_INFINITY,
+            t if t.starts_with("f64::from_bits(") => {
+                let hex = &t["f64::from_bits(0x".len()..t.len() - 1];
+                f64::from_bits(u64::from_str_radix(hex, 16).unwrap())
+            }
+            t => t.parse::<f64>().unwrap(),
+        };
+        assert_eq!(back.to_bits(), v.to_bits(), "{v:?} printed as {text}");
+    }
+
+    fn reads_back_f32(v: f32) {
+        let text = f32_lit(v);
+        let back = match text.as_str() {
+            "f32::INFINITY" => f32::INFINITY,
+            "f32::NEG_INFINITY" => f32::NEG_INFINITY,
+            t if t.starts_with("f32::from_bits(") => {
+                let hex = &t["f32::from_bits(0x".len()..t.len() - 1];
+                f32::from_bits(u32::from_str_radix(hex, 16).unwrap())
+            }
+            t => t.parse::<f32>().unwrap(),
+        };
+        assert_eq!(back.to_bits(), v.to_bits(), "{v:?} printed as {text}");
+    }
+
+    #[test]
+    fn literals_read_back_bit_for_bit() {
+        for v in [
+            0.0,
+            -0.0,
+            1.0,
+            0.1,
+            -2.5,
+            1e300,
+            1e-300,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+            f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            f64::from_bits(0x7ff8_0000_dead_beef),
+            std::f64::consts::PI,
+        ] {
+            reads_back_f64(v);
+        }
+        for v in [
+            0.0f32,
+            -0.0,
+            0.1,
+            3.4e38,
+            1e-45,
+            f32::from_bits(1),
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            f32::from_bits(0xffc0_1234),
+        ] {
+            reads_back_f32(v);
+        }
+        assert_eq!(f64_lit(1.0), "1.0");
+        assert_eq!(int_lit(i64::MIN), "i64::MIN");
+        assert_eq!(raw_ident("match"), "r#match");
+    }
+}

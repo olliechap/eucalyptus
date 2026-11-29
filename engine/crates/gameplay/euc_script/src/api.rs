@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use euc_reflect::{FnInfo, TypeRegistry};
 
+use crate::compiled::CompiledGraph;
 use crate::graph::{PinType, Value};
 use crate::reflected::{self, LendContext, ReflectedFn};
 use crate::ScriptError;
@@ -186,6 +187,8 @@ static NEXT_BINDINGS_ID: AtomicU64 = AtomicU64::new(1);
 pub struct HostBindings<C> {
     api: ScriptApi,
     bindings: Vec<Binding<C>>,
+    /// Graphs compiled to Rust for this context (SCRIPT-06), found by fingerprint.
+    compiled: Vec<CompiledGraph<C>>,
     id: u64,
 }
 
@@ -194,6 +197,7 @@ impl<C> HostBindings<C> {
         Self {
             api: ScriptApi::new(version),
             bindings: Vec::new(),
+            compiled: Vec::new(),
             id: NEXT_BINDINGS_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -398,6 +402,28 @@ impl<C> HostBindings<C> {
             }
         }
         refused
+    }
+
+    /// Adds a graph compiled to Rust by [`crate::GraphCompiler::emit_rust`] (the `GRAPH`
+    /// constant of its module), replacing code with the same fingerprint. A graph module whose
+    /// program has this fingerprint runs it in place of the interpreter when the back end asks
+    /// for compiled graphs (SCRIPT-06).
+    pub fn add_compiled(&mut self, code: CompiledGraph<C>) {
+        match self
+            .compiled
+            .iter()
+            .position(|c| c.fingerprint() == code.fingerprint())
+        {
+            Some(index) => self.compiled[index] = code,
+            None => self.compiled.push(code),
+        }
+        // Running modules look their code up again.
+        self.id = NEXT_BINDINGS_ID.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The compiled graphs added, in the order they were first added.
+    pub fn compiled_graphs(&self) -> &[CompiledGraph<C>] {
+        &self.compiled
     }
 
     /// Sets the docs and stability of a registered item.

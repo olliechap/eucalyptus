@@ -6,7 +6,8 @@ use euc_asset_format::{CookedTexture, TextureFormat, TextureUsage};
 use euc_lighting::{
     BakedAtlasLayout, BakedCellLighting, BakedChannelLight, BakedKeyLighting, BakedProbeGrid,
     BakedReceiver, CaptureBox, CaptureDesc, CaptureLight, CaptureTerms, CardAxis, Lightmap,
-    MeshCard, MeshCards, MeshSdf, ProbeVolume, ReflectionCapture, ShL2,
+    MeshCard, MeshCards, MeshSdf, ProbeVolume, ReflectionCapture, ShL2, StreamedCapture,
+    StreamedCaptures,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
@@ -259,6 +260,41 @@ fn sdfs() -> Vec<MeshSdf> {
     vec![empty, plane]
 }
 
+/// Streamed capture indexes (LGT-27): empty, one plain capture, and relit captures over keys.
+fn streamed() -> Vec<StreamedCaptures> {
+    let desc = CaptureDesc::new(
+        at(4.0, 1.5, -2.0),
+        CaptureBox::axis_aligned(at(4.0, 2.0, -2.0), Vec3::new(3.0, 2.0, 3.0)),
+    )
+    .with_face_size(16);
+    let plain = StreamedCapture {
+        index: 0,
+        desc,
+        encoding: euc_lighting::CaptureEncoding::Bc6h,
+        relit: false,
+        base_asset: 0x10,
+        key_assets: Vec::new(),
+    };
+    let relit = StreamedCapture {
+        index: 2,
+        relit: true,
+        base_asset: 0x20,
+        key_assets: vec![0x21, 0x22],
+        ..plain.clone()
+    };
+    vec![
+        StreamedCaptures::default(),
+        StreamedCaptures {
+            sun_keys: Vec::new(),
+            captures: vec![plain.clone()],
+        },
+        StreamedCaptures {
+            sun_keys: vec![Vec3::Y, Vec3::new(0.6, 0.8, 0.0)],
+            captures: vec![plain, relit],
+        },
+    ]
+}
+
 fn encoded<T>(values: Vec<T>, encode: impl Fn(&T) -> Vec<u8>) -> Vec<Vec<u8>> {
     values.iter().map(encode).collect()
 }
@@ -275,6 +311,10 @@ fn fuzz_decoders() {
     let key_seeds = encoded(keys(), BakedKeyLighting::encode);
     let capture_seeds = encoded(captures(), ReflectionCapture::to_bytes);
     let sdf_seeds = encoded(sdfs(), MeshSdf::to_bytes);
+    let streamed_seeds = encoded(streamed(), StreamedCaptures::encode);
+    for s in &streamed_seeds {
+        StreamedCaptures::decode(s).unwrap();
+    }
     for s in &lightmap_seeds {
         Lightmap::decode(s).unwrap();
     }
@@ -345,6 +385,13 @@ fn fuzz_decoders() {
                 let _ = c.weight(WorldPos::ORIGIN);
             }
         }))
+        .target(Target::new(
+            "lighting_streamed_captures",
+            streamed_seeds,
+            |bytes| {
+                round_trip(bytes, StreamedCaptures::decode, StreamedCaptures::encode);
+            },
+        ))
         .target(Target::new("lighting_mesh_sdf", sdf_seeds, |bytes| {
             round_trip(bytes, MeshSdf::from_bytes, MeshSdf::to_bytes);
             if let Ok(s) = MeshSdf::from_bytes(bytes) {

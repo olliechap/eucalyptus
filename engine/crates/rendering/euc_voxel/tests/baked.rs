@@ -1,13 +1,15 @@
 //! VOX-06's gates on the baked field (`MVXB`): a baked field is exactly what the chunks build at
 //! run time, loads with nothing to rebuild and edits as a built one, has one byte encoding that
-//! the reader checks without panicking, and does not depend on where its chunks were built.
+//! the reader checks without panicking, and does not depend on where its chunks were built. A
+//! server's read of the base (VOX-08c, `BakedBase`) gives the field and texels a client decodes.
 
 use std::collections::BTreeMap;
 
 use euc_renderer::MeshData;
 use euc_voxel::{
-    bake_field, Atlas, BakedVoxels, ChunkCoord, ChunkLodAtlas, ChunkLods, EditOp, EditShape,
-    HeightField, PixelImage, VoxelChunks, VoxelEdit, VoxelError, VoxelParams, BAKED_VERSION,
+    bake_field, Atlas, BakedBase, BakedVoxels, ChunkCoord, ChunkLodAtlas, ChunkLods, ChunkMeshing,
+    EditOp, EditShape, HeightField, PixelImage, VoxelChunks, VoxelEdit, VoxelError, VoxelParams,
+    BAKED_VERSION,
 };
 
 /// A seeded stream, so the tests are the same on every run and machine.
@@ -375,3 +377,78 @@ fn the_same_field_gives_the_same_bytes() {
 
 const GOLDEN_LEN: usize = 786_841;
 const GOLDEN_BYTES: u64 = 0x0b64_48b3_56f7_ff09;
+
+#[test]
+fn a_servers_read_of_the_base_matches_the_clients_decode() {
+    for (w, h, size, levels) in [(70, 45, 16, 2), (8, 8, 8, 3), (1, 1, 1, 0), (33, 17, 4, 1)] {
+        let bytes = bake(w, h, size, levels).encode().unwrap();
+        let client = BakedVoxels::decode(&bytes).unwrap();
+        let server = BakedBase::read(&bytes).unwrap();
+        assert_eq!(server.field, client.field, "{w}x{h}");
+        assert_eq!(server.chunk_size, client.chunk_size);
+        assert_eq!(server.lod_levels, client.lod_levels);
+        assert_eq!(
+            (
+                server.voxel_size,
+                server.step,
+                server.bottom,
+                server.merge_faces
+            ),
+            (
+                client.params.voxel_size,
+                client.params.step,
+                client.params.bottom,
+                client.params.merge_faces
+            )
+        );
+        assert_eq!(server.texels, client.atlas.texels(client.atlas.rects[0]));
+        assert_eq!(
+            server.chunks().unwrap(),
+            client.chunks().unwrap(),
+            "{w}x{h}"
+        );
+    }
+}
+
+#[test]
+fn damaged_baked_bytes_never_panic_the_servers_read() {
+    let bytes = bake(4, 4, 4, 2).encode().unwrap();
+    // The base ends where the chunk count starts: every shorter cut is refused.
+    let base_end = bytes.len()
+        - BakedVoxels::decode(&bytes)
+            .unwrap()
+            .chunks
+            .iter()
+            .map(|c| {
+                1 + c
+                    .meshes
+                    .iter()
+                    .map(|m| 12 + 32 * m.positions.len() + 4 * m.indices.len())
+                    .sum::<usize>()
+            })
+            .sum::<usize>()
+        - 4;
+    for n in 0..base_end {
+        assert!(BakedBase::read(&bytes[..n]).is_err(), "truncated at {n}");
+    }
+    assert!(
+        BakedBase::read(&bytes[..base_end]).is_ok(),
+        "the base alone"
+    );
+    let mut seq = Seq(12);
+    for _ in 0..20_000 {
+        let mut damaged = bytes.clone();
+        for _ in 0..1 + seq.below(3) {
+            let at = seq.below(damaged.len() as u32) as usize;
+            damaged[at] = seq.next() as u8;
+        }
+        // Whatever the client decodes, the server reads the same base from.
+        if let (Ok(client), Ok(server)) = (BakedVoxels::decode(&damaged), BakedBase::read(&damaged))
+        {
+            assert_eq!(server.field, client.field);
+            assert_eq!(server.texels, client.atlas.texels(client.atlas.rects[0]));
+        } else if BakedVoxels::decode(&damaged).is_ok() {
+            panic!("the client decodes a file whose base the server refuses");
+        }
+    }
+}

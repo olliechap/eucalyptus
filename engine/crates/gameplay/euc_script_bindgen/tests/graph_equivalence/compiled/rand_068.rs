@@ -1,0 +1,168 @@
+//! Graph `rand_068` compiled to Rust by euc_script's graph back end.
+//!
+//! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x13c00da7a43bf9b6`, back end version 1.
+//! Each op names the graph node it came from.
+
+#![forbid(unsafe_code)]
+#![allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
+
+use euc_script::compiled::prelude::*;
+
+/// `rand_068`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_068", FINGERPRINT, 1, run);
+
+/// The fingerprint of the program this code was emitted from.
+pub const FINGERPRINT: u64 = 0x13c00da7a43bf9b6;
+
+type F<'r> = Frame<'r, crate::probe::Probe>;
+
+fn run(f: &mut F<'_>, block: BlockId) -> Step {
+    match block.0 {
+        0 => b0(f),
+        1 => b1(f),
+        2 => b2(f),
+        3 => b3(f),
+        4 => b4(f),
+        5 => b5(f),
+        _ => Err(rt::missing_block(block)),
+    }
+}
+
+/// Block 0, from node 4.
+fn b0(f: &mut F<'_>) -> Step {
+    // node 5: FloatRound
+    f.charge()?;
+    let r2: i64 = rt::round_to_int(f.float(Reg(0)));
+    f.set(Reg(2), Value::Int(r2));
+    f.end_block(BlockId(0));
+    f.charge()?;
+    f.delay(0, r2, Some(BlockId(1)))
+}
+
+/// Block 1, from node 6.
+fn b1(f: &mut F<'_>) -> Step {
+    f.end_block(BlockId(1));
+    f.charge()?;
+    Ok(f.sequence(&[Some(BlockId(2)), Some(BlockId(4)), None]))
+}
+
+/// Block 2, from node 7.
+fn b2(f: &mut F<'_>) -> Step {
+    // node 10: BreakVec3
+    f.charge()?;
+    let r6: f64 = f64::from(Vec3::new(0.5, 0.125, 1.0).x);
+    f.set(Reg(6), Value::Float(r6));
+    let r7: f64 = f64::from(Vec3::new(0.5, 0.125, 1.0).y);
+    f.set(Reg(7), Value::Float(r7));
+    let r8: f64 = f64::from(Vec3::new(0.5, 0.125, 1.0).z);
+    f.set(Reg(8), Value::Float(r8));
+    // node 12: time
+    f.charge()?;
+    let r10: f64 = f.game_seconds();
+    f.set(Reg(10), Value::Float(r10));
+    let r11: i64 = f.tick();
+    f.set(Reg(11), Value::Int(r11));
+    // node 13: get "p.int"
+    f.charge()?;
+    f.host_get(2, Reg(12)).map_err(|e| rt::at_node(13, e))?;
+    // node 11: call "probe::weigh", directly
+    f.charge()?;
+    let a0 = r10;
+    let a1 = f.int(Reg(12));
+    let cx = f.direct_call();
+    let a1 = rt::arg_u32(a1).map_err(|e| rt::at_node(11, rt::arg_failed("probe::weigh", "y", e)))?;
+    let r9: f64 = crate::probe::api::weigh(a0, rt::lend(&*cx), a1, rt::lend(&*cx));
+    f.set(Reg(9), Value::Float(r9));
+    // node 9: FloatAdd
+    f.charge()?;
+    let r5: f64 = rt::float_add(r6, r9);
+    f.set(Reg(5), Value::Float(r5));
+    // node 8: FloatFloor
+    f.charge()?;
+    let r4: i64 = rt::floor_to_int(r5);
+    f.set(Reg(4), Value::Int(r4));
+    // node 7: call "fx.fail"
+    f.charge()?;
+    f.host_call(0, &[Value::Int(r4)], Some(Reg(3))).map_err(|e| rt::at_node(7, e))?;
+    f.end_block(BlockId(2));
+    f.charge()?;
+    Ok(Some(BlockId(3)))
+}
+
+/// Block 3, from node 14.
+fn b3(f: &mut F<'_>) -> Step {
+    // node 16: Int to Float
+    f.charge()?;
+    let r22: f64 = f.float(Reg(1));
+    f.set(Reg(22), Value::Float(r22));
+    // node 10: BreakVec3
+    f.charge()?;
+    let r6: f64 = f64::from(Vec3::new(0.5, 0.125, 1.0).x);
+    f.set(Reg(6), Value::Float(r6));
+    let r7: f64 = f64::from(Vec3::new(0.5, 0.125, 1.0).y);
+    f.set(Reg(7), Value::Float(r7));
+    let r8: f64 = f64::from(Vec3::new(0.5, 0.125, 1.0).z);
+    f.set(Reg(8), Value::Float(r8));
+    // node 16: Make Vec2
+    f.charge()?;
+    let r14: Vec2 = Vec2::new(r22 as f32, r8 as f32);
+    f.set(Reg(14), Value::Vec2(r14));
+    // node 15: Vec2Scale
+    f.charge()?;
+    let r13: Vec2 = r14 * r8 as f32;
+    f.set(Reg(13), Value::Vec2(r13));
+    // node 14: set "p.vec2"
+    f.charge()?;
+    f.host_set(3, Value::Vec2(r13)).map_err(|e| rt::at_node(14, e))?;
+    f.end_block(BlockId(3));
+    f.charge()?;
+    Ok(None)
+}
+
+/// Block 4, from node 17.
+fn b4(f: &mut F<'_>) -> Step {
+    // node 18: IntRem
+    f.charge()?;
+    let r15: i64 = rt::int_rem(9223372036854775807, f.int(Reg(1)));
+    f.set(Reg(15), Value::Int(r15));
+    f.end_block(BlockId(4));
+    f.charge()?;
+    f.delay(1, r15, Some(BlockId(5)))
+}
+
+/// Block 5, from node 19.
+fn b5(f: &mut F<'_>) -> Step {
+    // node 22: get "p.entity"
+    f.charge()?;
+    f.host_get(5, Reg(19)).map_err(|e| rt::at_node(22, e))?;
+    // node 21: call "probe::pick", directly
+    f.charge()?;
+    let a0 = f.entity(Reg(19));
+    let a1 = None;
+    f.direct_call();
+    let a1 = rt::arg_entity(a1).map_err(|e| rt::at_node(21, rt::arg_failed("probe::pick", "b", e)))?;
+    let r18: Option<Entity> = Some(crate::probe::api::pick(a0, a1));
+    f.set(Reg(18), Value::Entity(r18));
+    // node 23: get "p.entity"
+    f.charge()?;
+    f.host_get(5, Reg(20)).map_err(|e| rt::at_node(23, e))?;
+    // node 20: call "probe::pick", directly
+    f.charge()?;
+    let a0 = r18;
+    let a1 = f.entity(Reg(20));
+    f.direct_call();
+    let a1 = rt::arg_entity(a1).map_err(|e| rt::at_node(20, rt::arg_failed("probe::pick", "b", e)))?;
+    let r17: Option<Entity> = Some(crate::probe::api::pick(a0, a1));
+    f.set(Reg(17), Value::Entity(r17));
+    // node 19: set variable "v0"
+    f.charge()?;
+    f.store_var(0, Value::Entity(r17)).map_err(|e| rt::at_node(19, e))?;
+    // node 19: Copy
+    f.charge()?;
+    let r16: Option<Entity> = r17;
+    f.set(Reg(16), Value::Entity(r16));
+    f.end_block(BlockId(5));
+    f.charge()?;
+    Ok(None)
+}

@@ -39,6 +39,7 @@ mod runtime_captures;
 pub mod settings;
 pub mod shaders;
 pub mod shadow;
+pub mod streamed_captures;
 pub mod time_keys;
 pub mod timing;
 pub mod units;
@@ -79,6 +80,9 @@ pub use settings::{
     AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod,
 };
 pub use shadow::cascade_splits;
+pub use streamed_captures::{
+    StreamedCapture, StreamedCaptures, REFLECTION_CAPTURES_NAME, REFLECTION_CAPTURE_NAME,
+};
 pub use time_keys::{KeyBlend, TimeKeyStats};
 pub use volume::{ShL1, VolumeData, VolumeGrid, VOLUME_PASS};
 
