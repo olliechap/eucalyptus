@@ -968,6 +968,7 @@ impl Fuzzer {
             run.millis = started.elapsed().as_millis() as u64;
             report.runs.push(run);
         }
+        // mutants: equivalent the watchdog is dropped at the end of the function anyway; this only stops it sooner
         drop(watchdog);
         if let Some(hidden) = hidden {
             report.hidden = hidden.summary();
@@ -1029,6 +1030,7 @@ impl Fuzzer {
             if let Some(fixup) = &target.fixup {
                 fixup(&mut input);
             }
+            // mutants: equivalent defence in depth: a hidden failure's text is the target, id, kind and a code place, none taken from the variant
             hidden.add(&variant);
             let hang_line = hidden
                 .guarded(Failure::hidden(

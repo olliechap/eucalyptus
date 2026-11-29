@@ -87,7 +87,17 @@ fn a_panicking_target_fails_with_a_reproducer_that_replays() {
     assert!(matches!(&failure.kind, FailureKind::Panic(m) if m.contains("first byte 0xFF")));
     let case = failure.case.expect("a numbered case");
     assert!(case >= 2, "the seeds pass");
+    assert!(report.runs[0].failed);
+    assert_eq!(
+        report.runs[0].cases,
+        case + 1,
+        "the run stops at its failure"
+    );
     let file = failure.reproducer.clone().expect("a reproducer");
+    assert_eq!(
+        file.file_name().unwrap().to_str().unwrap(),
+        format!("seed-{:x}-case-{case}.bin", failure.seed)
+    );
     let bytes = std::fs::read(&file).unwrap();
     assert_eq!(bytes[0], 0xFF);
     // The same seed and case make the same input.
@@ -282,4 +292,5 @@ fn a_time_budget_runs_until_it_is_spent() {
         .target(Target::new("timed", seeds(), |_| {}))
         .run_with(&config);
     assert!(report.runs[0].cases > 2, "{report}");
+    assert!((1000..5000).contains(&report.runs[0].millis), "{report}");
 }
