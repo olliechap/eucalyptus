@@ -6,8 +6,10 @@
 //!
 //! The crates come from `cargo metadata`, so a new crate with defaults is covered with nothing to
 //! register. Each is built on its own because testing crates together unifies their features
-//! through dev-dependencies, which hides exactly this breakage (APIPE-41). `--run` names crates
-//! whose trimmed tests are also run, not only built. A crate whose trimmed build is deliberately
+//! through dev-dependencies, which hides exactly this breakage (APIPE-41). Each crate's tests are
+//! run too, so a test that compiles but needs a default feature at run time fails here, except
+//! for the crates `--build-only` names, whose trimmed tests are only built (for a suite too slow
+//! to run twice in one ci run). A crate whose trimmed build is deliberately
 //! unsupported, or broken and waiting for its owner, is listed in [`ALLOWED`] with its reason;
 //! an entry that no longer applies (the crate builds, has no defaults, or is gone) fails the check,
 //! as VER-35's allow-list does.
@@ -23,7 +25,7 @@ pub const ALLOWED: &[(&str, &str)] = &[];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
     pub crate_name: String,
-    /// Run the tests, not only build them.
+    /// Run the tests, not only build them (false for a `--build-only` crate).
     pub run: bool,
     /// Listed in [`ALLOWED`]: a failure is expected, a pass is a stale entry.
     pub allowed: bool,
@@ -64,18 +66,18 @@ pub fn crates_with_defaults(metadata: &Value) -> Vec<String> {
     names
 }
 
-/// One job per crate with defaults. Refuses a `--run` crate or an allow-list entry that names no
-/// crate with defaults, and a crate both run and allowed.
+/// One job per crate with defaults. Refuses a `--build-only` crate or an allow-list entry that
+/// names no crate with defaults.
 pub fn plan(
     crates: &[String],
     allowed: &[(&str, &str)],
-    run: &[String],
+    build_only: &[String],
 ) -> Result<Vec<Job>, String> {
     let mut errors = Vec::new();
-    for name in run {
+    for name in build_only {
         if !crates.contains(name) {
             errors.push(format!(
-                "--run {name}: not a workspace crate with default features"
+                "--build-only {name}: not a workspace crate with default features"
             ));
         }
     }
@@ -85,8 +87,6 @@ pub fn plan(
                 "allow-list entry {name} names no workspace crate with default features: remove \
                  it from xtask/src/no_default.rs"
             ));
-        } else if run.iter().any(|r| r == name) {
-            errors.push(format!("{name} is both allow-listed and run"));
         }
     }
     if !errors.is_empty() {
@@ -96,7 +96,7 @@ pub fn plan(
         .iter()
         .map(|name| Job {
             crate_name: name.clone(),
-            run: run.contains(name),
+            run: !build_only.contains(name),
             allowed: allowed.iter().any(|(a, _)| a == name),
         })
         .collect())
@@ -145,31 +145,31 @@ pub fn verdict(results: &[(Job, bool)]) -> Result<String, String> {
     Ok(line)
 }
 
-/// Parses `[--run <crate>[,<crate>...]]...`.
+/// Parses `[--build-only <crate>[,<crate>...]]...`.
 pub fn parse_args(args: &[String]) -> Result<Vec<String>, String> {
-    let mut run = Vec::new();
+    let mut build_only = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--run" => match args.next() {
-                Some(list) => run.extend(
+            "--build-only" => match args.next() {
+                Some(list) => build_only.extend(
                     list.split(',')
                         .filter(|s| !s.is_empty())
                         .map(str::to_string),
                 ),
-                None => return Err("--run needs a crate".to_string()),
+                None => return Err("--build-only needs a crate".to_string()),
             },
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    Ok(run)
+    Ok(build_only)
 }
 
 /// Runs the check in the workspace at `root`, with `cargo` as the Cargo to exec.
 pub fn check(root: &Path, cargo: &std::ffi::OsStr, args: &[String]) -> Result<String, String> {
-    let run = parse_args(args)?;
+    let build_only = parse_args(args)?;
     let metadata = crate::server::local_metadata(root)?;
-    let jobs = plan(&crates_with_defaults(&metadata), ALLOWED, &run)?;
+    let jobs = plan(&crates_with_defaults(&metadata), ALLOWED, &build_only)?;
     let mut results = Vec::new();
     for job in jobs {
         let args = job.cargo_args();
@@ -208,7 +208,10 @@ mod tests {
 
     #[test]
     fn only_crates_with_a_default_list_are_checked() {
-        assert_eq!(crates_with_defaults(&metadata()), names(&["a_lib", "b_lib"]));
+        assert_eq!(
+            crates_with_defaults(&metadata()),
+            names(&["a_lib", "b_lib"])
+        );
     }
 
     #[test]
@@ -216,11 +219,11 @@ mod tests {
         let jobs = plan(&names(&["a_lib", "b_lib"]), &[], &names(&["b_lib"])).unwrap();
         assert_eq!(
             jobs[0].cargo_args(),
-            names(&["test", "-p", "a_lib", "--no-default-features", "--no-run"])
+            names(&["test", "-p", "a_lib", "--no-default-features"])
         );
         assert_eq!(
             jobs[1].cargo_args(),
-            names(&["test", "-p", "b_lib", "--no-default-features"])
+            names(&["test", "-p", "b_lib", "--no-default-features", "--no-run"])
         );
     }
 
@@ -241,27 +244,28 @@ mod tests {
         let ok = verdict(&[(jobs[0].clone(), false), (jobs[1].clone(), true)]).unwrap();
         assert!(ok.contains("failing as listed: a_lib"), "{ok}");
         let err = verdict(&[(jobs[0].clone(), true), (jobs[1].clone(), true)]).unwrap_err();
-        assert!(err.contains("allow-list entry a_lib matches nothing"), "{err}");
+        assert!(
+            err.contains("allow-list entry a_lib matches nothing"),
+            "{err}"
+        );
     }
 
     #[test]
-    fn an_entry_or_run_naming_no_crate_with_defaults_is_refused() {
+    fn an_entry_or_build_only_naming_no_crate_with_defaults_is_refused() {
         let crates = names(&["a_lib"]);
         let err = plan(&crates, &[("plain", "gone")], &[]).unwrap_err();
         assert!(err.contains("allow-list entry plain names no"), "{err}");
         let err = plan(&crates, &[], &names(&["plain"])).unwrap_err();
-        assert!(err.contains("--run plain"), "{err}");
-        let err = plan(&crates, &[("a_lib", "x")], &names(&["a_lib"])).unwrap_err();
-        assert!(err.contains("both allow-listed and run"), "{err}");
+        assert!(err.contains("--build-only plain"), "{err}");
     }
 
     #[test]
     fn the_arguments_parse() {
         assert_eq!(
-            parse_args(&names(&["--run", "a,b", "--run", "c"])).unwrap(),
+            parse_args(&names(&["--build-only", "a,b", "--build-only", "c"])).unwrap(),
             names(&["a", "b", "c"])
         );
-        assert!(parse_args(&names(&["--run"])).is_err());
+        assert!(parse_args(&names(&["--build-only"])).is_err());
         assert!(parse_args(&names(&["--all"])).is_err());
     }
 
@@ -279,7 +283,10 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let metadata = crate::server::local_metadata(&root).unwrap();
         let crates = crates_with_defaults(&metadata);
-        assert!(crates.iter().any(|c| c == "euc_asset_pipeline"), "{crates:?}");
+        assert!(
+            crates.iter().any(|c| c == "euc_asset_pipeline"),
+            "{crates:?}"
+        );
         plan(&crates, ALLOWED, &[]).unwrap();
     }
 }

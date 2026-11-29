@@ -63,7 +63,9 @@ fn main() {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- debug-test");
-            eprintln!("       cargo run -p xtask -- test-no-default [--run <crate>[,<crate>...]]");
+            eprintln!(
+                "       cargo run -p xtask -- test-no-default [--build-only <crate>[,<crate>...]]"
+            );
             eprintln!(
                 "       cargo run -p xtask -- soak net [--transport loopback|udp] [--minutes N] [--clients N] [--seed S] [--flood RATE[:PAYLOAD]] [--scratch]"
             );
@@ -317,8 +319,8 @@ fn debug_test() {
     }
 }
 
-/// Builds every workspace crate's tests without its default features, one crate at a time, and
-/// runs those of the crates `--run` names (BUILD-34, `no_default`).
+/// Builds and runs every workspace crate's tests without its default features, one crate at a
+/// time; the crates `--build-only` names are only built (BUILD-34, `no_default`).
 fn test_no_default(args: Vec<String>) {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     match no_default::check(&workspace_root(), &cargo, &args) {

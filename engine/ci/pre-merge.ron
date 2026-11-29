@@ -55,14 +55,17 @@
         // The client's smoke bridge against the gameplay-net scene (GAME-44).
         (name: "test client gameplay-vfx", step: Cargo(["test", "-p", "euc_client", "--features", "gameplay-vfx", "--test", "smoke"])),
         // The cook library and its integration tests in the builds a game trims it to: without
-        // mesh (a native 2D game, with and without Opus) and without any importer or Opus (a
-        // browser build). The tests that need what a build leaves out are cfg-gated, so each
-        // build runs all the rest (AUD-12, APIPE-17, APIPE-37, APIPE-41).
+        // mesh (a native 2D game, with and without Opus); the next step runs the browser build,
+        // with no importer or Opus. The tests that need what a build leaves out are cfg-gated, so
+        // each build runs all the rest (AUD-12, APIPE-17, APIPE-37, APIPE-41).
         (name: "test no mesh cook", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--features", "import", "--tests"])),
         (name: "test no mesh cook with opus", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--features", "import,opus", "--tests"])),
-        (name: "test no import", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--tests"])),
-        // The test harness without its ECS fixtures, as the crates below the ECS take it (APIPE-41).
-        (name: "test harness without fixtures", step: Cargo(["test", "-p", "euc_verify_harness", "--no-default-features"])),
+        // Every workspace crate with default features, found from `cargo metadata`, has its tests
+        // built and run without them, one crate at a time: among them the cook with no importer
+        // or Opus (a browser build) and the test harness without its ECS fixtures (as the crates
+        // below the ECS take it). euc_audio's are only built: its stream soak takes over a minute
+        // and runs in "test". Allow-list: xtask/src/no_default.rs (APIPE-41, BUILD-34).
+        (name: "test without default features", step: Xtask(["test-no-default", "--build-only", "euc_audio"])),
         // The same, tested: dev sign-in, its refusals and the login integration on loopback
         // (ONLN-02). Doc tests already ran in "test".
         (name: "test online dev auth", step: Cargo(["test", "-p", "euc_online", "-p", "euc_online_svc", "--features", "euc_online/tools,euc_online_svc/tools", "--tests"])),
