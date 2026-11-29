@@ -71,7 +71,12 @@
 - Every BC6H mode decoded, and two-region modes in the cook's encoder for baked captures,
   lightmaps and HDR textures (LGT-33, review); the GPU capture encoder writes them too, bit for
   bit the cook's on lavapipe, behind `r.gi.capture_bc6h_two_region` (LGT-34, review).
-- **Missing:** VSM and RT shadows, SDF and HWRT GI, the card atlas, ReSTIR,
+- SDF GI's surface cache: cards placed in an atlas within a budget, captured, lit each frame
+  within an update budget by the sun and local lights shadowed through the mesh fields and one
+  bounce read from the cards, a CPU twin and goldens at Medium and High; run under
+  `r.gi.method = sdf` (or `hwrt`) for registered instances, read by nothing yet (LGT-09, review).
+- **Missing:** VSM and RT shadows, the radiance cache, screen probes and SDF GI in the resolve
+  (LGT-39 to LGT-42), HWRT GI, ReSTIR,
   the path-traced reference, captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, most of the agent surface,
@@ -579,7 +584,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-08, LGT-29, LGT-03 | doing |
+| P4 | L | LGT-08, LGT-29, LGT-03 | review |
 
 **Goal.** The Medium tier's real-time GI (module spec, "Global illumination") is three pieces:
 a surface cache of lit cards, a radiance cache of world-space probes, and screen probes that
@@ -809,6 +814,99 @@ upload. The cache reads no setting it does not declare.
 - LGT-42: the gates: goldens of the whole GI at Medium and High against the path-traced
   reference, `test_gi_response` (a light switched on reaches 90% in four frames) and the leaking
   test (no light through a closed wall into a dark room).
+
+**Built (review).** The surface cache, as above: `euc_lighting::surface_cache` (the capture
+`capture_cards`, the allocator `CardAtlas`, `SurfaceCache` with residency and the schedule as
+a `FramePlan` a frame, the twin `CpuSurfaceCache`) and `SurfaceCacheGpu` with the passes
+`lighting.surface_cache_light` and `lighting.surface_cache_combine`, the radiance atlas and the
+scene and field buffers published as `lighting.surface_cache.radiance`, `.scene` and `.sdf`,
+and `SURFACE_CACHE_TRACE_WGSL` (`sdf_trace`, `card_radiance`) for the radiance cache to read
+them. `LightingHandle` gains `add_gi_mesh`, `set_gi_instance` and their removals,
+`surface_cache_stats`, `surface_cache_cards` and `read_surface_cache`. **No existing shader,
+pipeline, binding or material hash changes:** the resolve and every other pass are untouched;
+the two new compute pipelines are made and run only when GI instances are registered and
+`r.gi.method` is `sdf` or `hwrt`; with no instances (every game today) the frame's graph is the
+one before (tested). No new crate, dependency or layer edge. Provisional on: none (LGT-03,
+LGT-08 and LGT-29 are done). Choices made here (the owner delegated design decisions; no Open
+section is marked Decided):
+- **The surface cache first, as its own sub-PR.** It is what both the radiance cache and the
+  screen probes read at their hits, and the one piece testable alone against analytic answers.
+  The outline's other two sub-PRs, the integration and the gates are LGT-39 to LGT-42.
+- **Opt-in by method and content.** The cache runs under `r.gi.method = sdf`, and under `hwrt`
+  because hardware tracing falls back to software tracing until LGT-10 (the settings file's
+  own help says so), and only for registered instances. The resolve keeps reading screen-space
+  GI until LGT-41 puts the screen probes in it, so turning the cache on changes no pixel yet.
+- **Cards captured on the CPU, per triangle.** The spec captures cards at cook time;
+  `capture_cards` is the function a cook step would run: an orthographic ray a texel along the
+  card's axis, the first triangle's albedo, emissive, geometric normal and depth in the box.
+  Per-triangle colours rather than the material graph keep this WP out of the materials crate;
+  capturing through the material graph on the GPU is listed under LGT-41.
+- **Atlas: squares from a quadtree buddy, rectangles as slots of a square.** Cards have a
+  power-of-two size a side (LGT-29), often thin (a kerb is 64×4). A plain 2D buddy cannot give
+  both orientations of every thin shape, so a `w × h` card is a slot of a `max(w, h)` square
+  shared with cards of the same shape, and a square whose slots empty goes back to the
+  quadtree. Lowest address first and ordered maps: the layout depends only on the scene and the
+  camera (two registration orders give the same layout; its hash is pinned).
+- **Atlas size from the budget, 60 bytes a texel.** Albedo `Rgba8Unorm`, normal and depth,
+  emissive and radiance `Rgba16Float`, and direct and indirect irradiance as `f32` in a storage
+  buffer (full precision keeps the twin exact and the running mean stable). 256 MB (High) is
+  2048², 128 MB (Medium) 2048×1024.
+- **Residency by distance, nearest first, with hysteresis.** A level a doubling of the distance
+  past `r.gi.surface_cache_lod_distance_m` plus the bias, cards never under 4 texels a side,
+  25% hysteresis held against the level an instance was placed for (so a full atlas does not
+  move it every frame); when full, coarser levels, then the farthest instance evicted, then
+  dropped and counted. Screen coverage would be the better measure and needs the views' cull;
+  distance is its proxy here.
+- **Schedule by age over distance, whole cards.** Never-lit cards first, then
+  `(age + 1) × 1024 / (16 + d)`; whole cards until the texel budget, at least one a frame, each
+  cut into 8×8 tiles. Every card is lit within `ceil(total / budget) + 1` frames (tested).
+- **Direct light shadowed through the fields; one bounce from the cards.** Sun and point and
+  spot lights (the resolve's window and cone), each with a shadow ray; the bounce traces
+  `r.gi.surface_cache_bounce_rays` cosine-weighted rays and reads the last frame's radiance of
+  the card that sees the hit, so light bounces again every frame it is relit (the spec's
+  "infinite bounces over frames"); misses read the hemisphere sky, so sky light and its
+  occlusion come through the bounce. Indirect light is a running mean (a new estimate moves it
+  halfway), written outright on a card's first update. Area lights, emissive-mesh lights and the
+  SH sky are not read yet (Still open).
+- **The trace walks instances.** Each instance's field is sphere-traced in its own space where
+  the ray crosses its lattice box (64 steps, a quarter-voxel hit), nearest hit kept. Linear in
+  instances: the global distance-field clipmap the spec names is LGT-39's, and this trace moves
+  onto it there. Capped at 4,096 instances.
+- **A twin with the GPU's arithmetic.** No transcendental function in either: the bounce rays
+  are a stratified set of up to 16 directions (Hammersley) turned about the normal by one of 64
+  tabled rotations chosen by texel and frame, so a texel's rays stay stratified and neighbours
+  differ (a first version picked 8 of a 64-direction table at a stride, which put all of a
+  texel's rays in one azimuth sector: vertical faces saw only sky above or only below; the
+  rotated set fixed it). The shader reads `MSDF` bricks from a storage buffer word for word as
+  `MeshSdf::sample` does. On lavapipe the GPU matched the twin on all 5,728 lit texels of the
+  test room within 1% (worst 0.19%).
+- **Goldens of the radiance atlas** at the Medium and High presets, the generic room (floor, two
+  walls, a block and a glowing rotated slab under the sun, the sky and a lamp), checked by FLIP
+  on a software driver against POST-03's 0.01 ceiling. Lavapipe is not noisy here (the GPU and
+  the twin agree to 0.2%), so the bound is the engine's standard one, not a widened one; it
+  leaves room for another LLVM's rounding. Measured FLIP against the blessed images: 0.0.
+
+Measured here (lavapipe, llvmpipe LLVM 20.1, GPU timestamps, `measure_surface_cache_update`):
+the test room at the Medium preset (bias 1, 4 rays): 2,560 texels a frame, light pass 1.9 to
+2.9 ms, combine 0.14 to 0.18 ms; at High (8 rays): 5,728 texels, light 11.8 to 14.1 ms, combine
+0.21 to 0.23 ms; about 1 µs a texel at Medium and 2.2 µs at High on a software rasteriser. The
+spec's "surface cache + radiance cache update ≤ 1.0 ms" is for the reference GPU and says
+nothing a software rasteriser can confirm.
+
+Still open:
+- The radiance cache with the global distance-field clipmap (LGT-39), screen probes (LGT-40),
+  SDF GI in the resolve with the baked fallback, tier selection and the material-graph capture
+  (LGT-41), and the response and leaking gates (LGT-42), all P4 outline.
+- Area lights, emissive-mesh lights and the SH sky in the card lighting; the cache's atlas under
+  `MemTag::Lighting` in the renderer's memory report; residency by screen coverage once the
+  screen probes cull.
+- The field buffer is rebuilt whole when a mesh is added or removed; incremental upload with
+  streaming (world partition's cells) comes with LGT-39's clipmap.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: the update's GPU time at the Medium and High budgets on the reference GPU
+  (`measure_surface_cache_update` prints it), against the spec's 1.0 ms target for both caches.
+- Person check: the goldens `tests/goldens/surface_cache_{medium,high}.png` (blessed on
+  lavapipe) as the surface cache's references.
 
 ### LGT-39 Radiance cache
 
