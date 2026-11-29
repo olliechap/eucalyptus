@@ -203,6 +203,8 @@ pub struct SourceTree {
     pub root: PathBuf,
     pub hash: String,
     pub newest: SystemTime,
+    /// Every file in it, by absolute path under `root`.
+    pub files: std::collections::BTreeSet<PathBuf>,
 }
 
 impl SourceTree {
@@ -232,9 +234,11 @@ impl SourceTree {
         paths.dedup();
         let mut hasher = blake3::Hasher::new();
         let mut newest = SystemTime::UNIX_EPOCH;
+        let mut files = std::collections::BTreeSet::new();
         for path in paths {
             let rel = String::from_utf8_lossy(path);
             let full = root.join(&*rel);
+            files.insert(full.clone());
             hasher.update(rel.as_bytes());
             hasher.update(&[0]);
             match std::fs::symlink_metadata(&full) {
@@ -266,6 +270,7 @@ impl SourceTree {
             root,
             hash: hasher.finalize().to_hex().to_string(),
             newest,
+            files,
         })
     }
 }

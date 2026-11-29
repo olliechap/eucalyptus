@@ -105,8 +105,9 @@ pub struct Ctx {
     pub tree: Option<SourceTree>,
     /// Path packages (workspace members and any other path dependency), name to folder.
     pub path_packages: BTreeMap<String, PathBuf>,
-    /// Where a workspace unit may read files and still be kept: the checkout, the target, Cargo's
-    /// home and the toolchain.
+    /// Besides the source tree's own files, where a workspace unit may read files and still be
+    /// kept: the target, Cargo's home and the toolchain. A file in the checkout that git ignores
+    /// is outside the tree's hash, so a unit that reads one is not kept.
     pub allowed_roots: Vec<PathBuf>,
     pub threads: usize,
 }
@@ -126,10 +127,7 @@ impl Ctx {
             .map_or(workspace.as_path(), |t| t.root.as_path());
         let key_text = KeyInputs::gather(&workspace, checkout)?.text();
         let path_packages = path_packages(&workspace).unwrap_or_default();
-        let mut allowed_roots = vec![workspace.clone()];
-        if let Some(tree) = &tree {
-            allowed_roots.push(tree.root.clone());
-        }
+        let mut allowed_roots = Vec::new();
         allowed_roots.push(target.canonicalize().unwrap_or_else(|_| target.clone()));
         if let Some(home) = key::cargo_home() {
             allowed_roots.push(home.canonicalize().unwrap_or(home));
@@ -342,6 +340,29 @@ fn plan(ctx: &Ctx) -> Result<Plan, String> {
             })
     };
 
+    // Each unit's dep-info files, by profile and hash: `deps/*-<hash>.d`, `build/*-<hash>/*.d`.
+    let mut dep_files: BTreeMap<(String, String), Vec<PathBuf>> = BTreeMap::new();
+    for (path, _) in &files {
+        if !path.ends_with(".d") {
+            continue;
+        }
+        let Some((profile, rest)) = profile_of(path) else {
+            continue;
+        };
+        let mut parts = rest.split('/');
+        let hash = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some("deps"), Some(name), None, _) => unit_hash(name),
+            (Some("build"), Some(dir), Some(_), None) => unit_hash(dir),
+            _ => None,
+        };
+        if let Some(hash) = hash {
+            dep_files
+                .entry((profile, hash.to_string()))
+                .or_default()
+                .push(ctx.target.join(path));
+        }
+    }
+
     // Workspace units per profile, and whether each may be kept.
     let mut units: BTreeMap<(String, String), bool> = BTreeMap::new();
     for dir in &dirs {
@@ -362,7 +383,15 @@ fn plan(ctx: &Ctx) -> Result<Plan, String> {
         };
         let keep = ctx.tree.as_ref().is_some_and(|tree| {
             unit_is_current(&ctx.target.join(dir), tree.newest)
-                && !unit_reads_outside(ctx, &profile, hash, &ctx.target.join(dir), package_dir)
+                && !unit_reads_outside(
+                    ctx,
+                    tree,
+                    dep_files
+                        .get(&(profile.clone(), hash.to_string()))
+                        .map_or(&[][..], Vec::as_slice),
+                    &ctx.target.join(dir),
+                    package_dir,
+                )
         });
         units.insert((profile, hash.to_string()), keep);
     }
@@ -425,51 +454,28 @@ fn unit_is_current(fingerprint: &Path, newest: SystemTime) -> bool {
     any
 }
 
-/// Whether a workspace unit lists an input outside the allowed roots: in its dep-info files
-/// (`deps/*-<hash>.d`, `build/*-<hash>/*.d`) or its build script's `rerun-if-changed` paths.
+/// Whether a workspace unit lists an input that is neither a file of the source tree nor under
+/// an allowed root: in its dep-info files or its build script's `rerun-if-changed` paths.
 fn unit_reads_outside(
     ctx: &Ctx,
-    profile: &str,
-    hash: &str,
+    tree: &SourceTree,
+    dep_files: &[PathBuf],
     fingerprint: &Path,
     package_dir: &Path,
 ) -> bool {
-    let profile_dir = if profile.is_empty() {
-        ctx.target.clone()
-    } else {
-        ctx.target.join(profile)
+    let allowed = |p: &Path| {
+        let p = normalise(p);
+        tree.files.contains(&p) || ctx.allowed_roots.iter().any(|r| p.starts_with(r))
     };
-    let mut dep_files = Vec::new();
-    if let Ok(read) = std::fs::read_dir(profile_dir.join("deps")) {
-        for entry in read.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".d") && unit_hash(&name) == Some(hash) {
-                dep_files.push(entry.path());
-            }
-        }
-    }
-    if let Ok(read) = std::fs::read_dir(profile_dir.join("build")) {
-        for entry in read.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if unit_hash(&name) == Some(hash)
-                && let Ok(inner) = std::fs::read_dir(entry.path())
-            {
-                dep_files.extend(
-                    inner
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| p.extension().is_some_and(|x| x == "d")),
-                );
-            }
-        }
-    }
     for file in dep_files {
         let Ok(text) = std::fs::read_to_string(&file) else {
             return true;
         };
+        // Cargo runs rustc for a workspace member in the workspace folder, so its paths there
+        // are relative to it.
         if dep_info_paths(&text)
             .iter()
-            .any(|p| p.is_absolute() && !ctx.allowed_roots.iter().any(|r| p.starts_with(r)))
+            .any(|p| !allowed(&ctx.workspace.join(p)))
         {
             return true;
         }
@@ -494,8 +500,7 @@ fn unit_reads_outside(
                     .flatten()
                     .filter_map(|p| p.as_str())
                 {
-                    let full = normalise(&package_dir.join(p));
-                    if !ctx.allowed_roots.iter().any(|r| full.starts_with(r)) {
+                    if !allowed(&package_dir.join(p)) {
                         return true;
                     }
                 }

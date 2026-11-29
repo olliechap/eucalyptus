@@ -279,12 +279,7 @@ impl Fixture {
             key_text: "fixture key\n".into(),
             tree: SourceTree::of(dir),
             path_packages: BTreeMap::from([("app".into(), dir.join("app"))]),
-            allowed_roots: vec![
-                dir.to_path_buf(),
-                target,
-                self.home.clone(),
-                sysroot(dir).unwrap(),
-            ],
+            allowed_roots: vec![target, self.home.clone(), sysroot(dir).unwrap()],
             threads: 2,
         }
     }
@@ -450,6 +445,35 @@ fn restore_never_gives_a_stale_workspace_crate() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_crate_that_reads_an_ignored_file_is_never_kept() {
+    let f = Fixture::new();
+    let ws = f.root.clone();
+    // The tree's hash leaves out what git ignores, so a unit that reads such a file cannot be
+    // shown to match.
+    write(&ws.join(".gitignore"), "/target\n/app/local.txt\n");
+    write(&ws.join("app/local.txt"), "local");
+    write(
+        &ws.join("app/src/main.rs"),
+        "fn main() { println!(\"{} {}\", gitdep::word(), include_str!(\"../local.txt\")); }\n",
+    );
+    age_files(&ws);
+    f.cargo(&ws, &["build"]);
+    let saved = snapshot(&f.ctx(&ws)).unwrap();
+    assert!(saved.workspace_units >= 1);
+    assert_eq!(saved.kept_workspace_units, 0, "{saved:?}");
+    write(&ws.join("app/local.txt"), "edited");
+    age_files(&ws);
+    std::fs::remove_dir_all(ws.join("target")).unwrap();
+    restore(&f.ctx(&ws), false).unwrap();
+    let built = f.cargo(&ws, &["build", "-v"]);
+    assert!(
+        compiled(&built, "app") && fresh(&built, "gitdep"),
+        "{built}"
+    );
+    assert_eq!(f.run_app(&ws), "warm edited");
 }
 
 #[test]
