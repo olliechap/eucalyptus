@@ -54,3 +54,23 @@ fn a_number_past_f32_range_is_refused_rather_than_saved_as_null() {
     let loaded = codec.decode(&good).unwrap();
     assert_eq!(codec.encode(&loaded).unwrap(), good);
 }
+
+/// A pawn position of 4.4e147 (a schema-1 file) moved one unit in the last place on each load
+/// and save, so a loaded save did not write back the same (seed 20786, case 214437). Saves now
+/// parse floats exactly.
+#[test]
+fn a_float_outside_the_fast_path_writes_back_the_same() {
+    let codec = SaveCodec::default();
+    let mut payload = serde_json::to_value(game()).unwrap();
+    let position = serde_json::from_str::<serde_json::Value>(
+        "[4444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444441.0,0.0,0.0]",
+    )
+    .unwrap();
+    payload["global"]["pawns"][0]["transform"]["position"] = position;
+    let bytes = codec
+        .encode_payload(codec.schema(), &serde_json::to_vec(&payload).unwrap())
+        .unwrap();
+    let first = codec.encode(&codec.decode(&bytes).unwrap()).unwrap();
+    let second = codec.encode(&codec.decode(&first).unwrap()).unwrap();
+    assert_eq!(first, second);
+}

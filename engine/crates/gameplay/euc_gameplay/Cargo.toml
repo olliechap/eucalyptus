@@ -32,7 +32,9 @@ euc_gameplay_camera = { workspace = true }
 # The stamina meter shared with euc_gameplay_topdown (GAME-51).
 euc_gameplay_stamina = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+# Saves read every float back exactly, so a loaded game writes the same save (VER-07: without
+# it a float outside the fast path, such as 4.4e147, moved one unit in the last place).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 blake3 = { workspace = true }
