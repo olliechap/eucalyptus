@@ -71,6 +71,7 @@ pub fn fuzz_crates(engine: &Path) -> Vec<String> {
             continue;
         };
         for krate in crates.flatten() {
+            // The harness's own tests are `tests/fuzzer.rs`, not targets.
             if krate.path().join("tests/fuzz.rs").is_file() {
                 found.push(krate.file_name().to_string_lossy().into_owned());
             }
@@ -233,7 +234,7 @@ pub fn fuzz(engine: &Path, args: &FuzzArgs) -> Result<i32, String> {
         let text = run_crate(engine, krate, &plan, None)?;
         let mut outcome = parse_output(&text);
         if outcome.aborted && outcome.failures.is_empty() {
-            let dir = engine.join("target").join("fuzz").join(krate);
+            let dir = trace_dir(engine, krate);
             println!("{krate}: the run aborted; running seed {} again, tracing inputs to {}", plan.seed, dir.display());
             let _ = std::fs::remove_dir_all(&dir);
             let again = run_crate(engine, krate, &plan, Some(&dir))?;
