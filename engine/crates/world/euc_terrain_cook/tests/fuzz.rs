@@ -127,14 +127,16 @@ fn restamp(bytes: &mut Vec<u8>) {
 fn source_tiles() -> Vec<Vec<u8>> {
     let n = usize::from(TILE_RESOLUTION);
     let cell = CellId::new(0, 5, 9, 0).unwrap();
-    let bare = SourceTile::from_fn(cell, TILE_RESOLUTION, |i, j| (i + j) as f32 * 0.25);
+    let bare = SourceTile::from_fn(cell, TILE_RESOLUTION, |_, _| 0.0);
+    // Planes that compress well keep the files small, and with them the hashing and the
+    // mutation of every input: a debug build hashes about 20 MB/s.
     let mut rich = SourceTile::from_fn(cell, TILE_RESOLUTION, |i, j| {
-        (i as f32 * 0.37 - j as f32 * 1.13).sin() * 40.0
+        ((i / 16) as f32 - (j / 32) as f32) * 2.5
     });
     for id in [1u16, 4] {
         rich.layers.push(SourceLayer {
             id: TerrainLayerId(id),
-            weights: (0..n * n).map(|i| (i * usize::from(id)) as u8).collect(),
+            weights: (0..n * n).map(|i| (i / 64 * usize::from(id)) as u8).collect(),
         });
     }
     rich.holes = (0..(n - 1) * (n - 1)).map(|i| i % 13 == 0).collect();
@@ -155,6 +157,17 @@ fn decode_packed(bytes: &[u8]) -> Result<(SourceTile, SourceMeta), String> {
 
 fn encode_packed((tile, meta): &(SourceTile, SourceMeta)) -> Vec<u8> {
     pack_files(&encode_source_tile(tile, meta).expect("a decoded tile encodes"))
+}
+
+/// The same tile and meta, comparing heights by their bits.
+fn same_tile(a: &(SourceTile, SourceMeta), b: &(SourceTile, SourceMeta)) -> bool {
+    let bits = |t: &SourceTile| t.heights.iter().map(|h| h.to_bits()).collect::<Vec<_>>();
+    a.0.cell == b.0.cell
+        && a.0.resolution == b.0.resolution
+        && bits(&a.0) == bits(&b.0)
+        && a.0.layers == b.0.layers
+        && a.0.holes == b.0.holes
+        && a.1 == b.1
 }
 
 /// Write records: empty, and with cells, layers and splines.
@@ -202,18 +215,6 @@ fn fuzz_decoders() {
     for seed in &tiles {
         assert!(decode_packed(seed).is_ok());
     }
-    {
-        let t = std::time::Instant::now();
-        for _ in 0..20 { let mut b = tiles[1].clone(); restamp(&mut b); }
-        eprintln!("restamp {:?}", t.elapsed() / 20);
-        let t = std::time::Instant::now();
-        let mut v = None;
-        for _ in 0..20 { v = Some(decode_packed(&tiles[1]).unwrap()); }
-        eprintln!("decode {:?}", t.elapsed() / 20);
-        let t = std::time::Instant::now();
-        for _ in 0..20 { encode_packed(v.as_ref().unwrap()); }
-        eprintln!("encode {:?}", t.elapsed() / 20);
-    }
     let records = write_records();
     for seed in &records {
         assert!(decode_record(seed).is_ok());
@@ -224,7 +225,14 @@ fn fuzz_decoders() {
         }))
         .target(
             Target::new("terrain_source_tile", tiles, |bytes| {
-                round_trip(bytes, decode_packed, encode_packed);
+                // `round_trip`'s property with one encode fewer (a debug build takes about 9 ms
+                // to write a tile): what is written from a decoded tile decodes to the same
+                // tile, bit for bit.
+                let Ok(value) = decode_packed(bytes) else {
+                    return;
+                };
+                let again = decode_packed(&encode_packed(&value)).expect("a written tile decodes");
+                assert!(same_tile(&value, &again), "a tile changed through a write and read");
             })
             .fixup(restamp)
             // The height and weights files are zstd blocks: a 64 KiB block of one value is a

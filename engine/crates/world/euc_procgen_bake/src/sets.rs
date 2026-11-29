@@ -465,8 +465,9 @@ impl BakedField {
             return bad("the resolution is not a positive number");
         }
         let rect = GridRect::new(i64_at(16), i64_at(24), u32_at(32), u32_at(36));
+        // In u64 `w × h` fits but four bytes a sample may not: such a rectangle fills no file.
         let samples = u64::from(rect.w) * u64::from(rect.h);
-        if (bytes.len() - FIELD_HEADER) as u64 != samples * 4 {
+        if Some((bytes.len() - FIELD_HEADER) as u64) != samples.checked_mul(4) {
             return bad("the samples do not fill the rectangle");
         }
         let data = bytes[FIELD_HEADER..]
@@ -596,6 +597,21 @@ mod tests {
         damaged[4] = 9;
         assert!(BakedField::decode(&damaged).is_err());
         assert!(BakedField::decode(&[]).is_err());
+    }
+
+    /// VER-07: a rectangle whose sample count times four overflows `u64` panicked the length
+    /// check (`w = 2^32 - 1`, `h = 2^31 - 1`) instead of being refused.
+    #[test]
+    fn a_field_too_large_for_any_file_is_refused() {
+        let mut bytes = BakedField {
+            kind: FieldKind::Height,
+            resolution_m: 0.5,
+            field: Field::from_fn(GridRect::new(0, 0, 1, 1), |_, _| 1.0),
+        }
+        .encode();
+        bytes[32..36].copy_from_slice(&u32::MAX.to_le_bytes());
+        bytes[36..40].copy_from_slice(&(i32::MAX as u32).to_le_bytes());
+        assert!(BakedField::decode(&bytes).is_err());
     }
 
     #[test]

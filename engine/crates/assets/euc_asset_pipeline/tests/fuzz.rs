@@ -47,7 +47,11 @@ fn skinned_triangle() -> MeshIr {
         uv1: vec![[0.5, 0.5]; 3],
         colors: vec![[1.0, 0.5, 0.25, 1.0]; 3],
         joints: vec![[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 0, 0]],
-        weights: vec![[0.75, 0.25, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]],
+        weights: vec![
+            [0.75, 0.25, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+        ],
         indices: vec![0, 1, 2],
         submeshes: vec![Submesh {
             first_index: 0,
@@ -464,8 +468,12 @@ fn fuzz_decoders() {
         .target(Target::new("pipeline_audio", sounds, |bytes| {
             let _ = decode_audio(bytes);
         }))
-        .target(Target::new("pipeline_mesh_msh1", imported_meshes, |bytes| {
-            round_trip(bytes, ImportedMesh::from_bytes, ImportedMesh::to_bytes);
-        }))
+        .target(Target::new(
+            "pipeline_mesh_msh1",
+            imported_meshes,
+            |bytes| {
+                round_trip(bytes, ImportedMesh::from_bytes, ImportedMesh::to_bytes);
+            },
+        ))
         .run_or_panic();
 }

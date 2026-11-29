@@ -26,6 +26,9 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # PNG goldens and FLIP for the sky goldens (ENV-03).
 euc_verify = { workspace = true }
+# The fuzz targets (VER-07).
+euc_verify_harness = { workspace = true }
+euc_memory = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

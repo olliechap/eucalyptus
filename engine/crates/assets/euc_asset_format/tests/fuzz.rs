@@ -214,14 +214,14 @@ fn fuzz_decoders() {
         // A reader decodes a level to RGBA next: BC7 and BC5 give 4 bytes a texel from 1 stored
         // byte a texel, and BC6H gives 8 (half-float RGBA) from 1, inside the default bound.
         .target(Target::new("asset_texture_mtex", textures, |bytes| {
-                round_trip(bytes, CookedTexture::decode, CookedTexture::encode);
-                if let Ok(texture) = CookedTexture::decode(bytes) {
-                    for level in 0..texture.mips.len().min(2) {
-                        let _ = texture.level_rgba8(level);
-                        let _ = texture.level_rgba16f(level);
-                    }
+            round_trip(bytes, CookedTexture::decode, CookedTexture::encode);
+            if let Ok(texture) = CookedTexture::decode(bytes) {
+                for level in 0..texture.mips.len().min(2) {
+                    let _ = texture.level_rgba8(level);
+                    let _ = texture.level_rgba16f(level);
                 }
-            }))
+            }
+        }))
         .target(Target::new("asset_sprite_sheet", sheets, |bytes| {
             round_trip(bytes, SpriteSheetIr::decode, SpriteSheetIr::encode);
             if let Ok(sheet) = SpriteSheetIr::decode(bytes) {

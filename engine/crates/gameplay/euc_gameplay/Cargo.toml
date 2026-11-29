@@ -54,7 +54,7 @@ euc_agent_surface = { workspace = true, features = ["host"] }
 euc_platform = { workspace = true }
 # A client's wiring of smoke to its `Occluding` emitter, in tests/sight.rs.
 euc_vfx = { workspace = true }
-# tests/present_record_alloc.rs counts allocations.
+# tests/present_record_alloc.rs counts allocations, as do the fuzz targets (VER-07).
 euc_memory = { workspace = true }
 # tests/save_cells.rs cooks small worlds to stream (GAME-45).
 euc_world_cook = { workspace = true }
