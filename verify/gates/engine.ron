@@ -185,6 +185,10 @@
     // trip that writes different bytes fails with the target, seed, case and a reproducer file;
     // an input that aborts the process is found by a traced rerun of the same seed. `cargo test`
     // runs the same targets as a 200-input smoke on every change.
+    // VER-38, waiting for the qa-lead's approval: hidden_variants lets the run see the gate
+    // host's hidden-variant store (each target's fuzz.<target> family, after its public inputs).
+    // With no store configured, or no signed access policy on the host, it runs as before and its
+    // result says hidden variants were skipped.
     (
         id: "gate.fuzz",
         kind: Fuzz,
@@ -193,6 +197,7 @@
         owner: "qa-lead",
         timeout_s: 10800,
         flake_policy: (retries: Some(0)),
+        hidden_variants: true,
         run: Cargo(["run", "--release", "-q", "-p", "xtask", "--", "fuzz"]),
     ),
     // Added in VER-05, approved in the delegated qa-lead review (2026-11-13,

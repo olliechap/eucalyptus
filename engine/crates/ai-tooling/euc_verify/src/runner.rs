@@ -24,6 +24,7 @@ use crate::finding::{
 };
 use crate::gate::{Gate, GateKind, GateRegistry, GateRun, SHOTS_ARG};
 use crate::golden::{FsGoldenStore, NoTasksDone, GPU_CLASS_ENV};
+use crate::hidden::GateHidden;
 use crate::perf::{
     judge_benches, load_baselines, read_bench_log, runner_class, PerfVerdict, BENCH_LOG_ENV,
     PERF_SAMPLES_ENV, REFERENCE_CLASS,
@@ -36,6 +37,7 @@ use crate::settings::VerifySettings;
 use crate::shots::{compare_shots, machine_gpu_class, shot_comparator};
 use crate::suite::TestSuite;
 use crate::VerifyError;
+use euc_verify_harness::hidden::Setup;
 
 /// Where runs are written, relative to the project root.
 pub const RUNS_DIR: &str = ".eucalyptus/verify/runs";
@@ -67,6 +69,7 @@ pub struct GateRunner {
     board: Box<dyn FollowUpBoard>,
     flakes_file: PathBuf,
     clock: fn() -> u64,
+    hidden: Option<Setup>,
 }
 
 impl GateRunner {
@@ -80,7 +83,14 @@ impl GateRunner {
             board: Box::new(NoBoard),
             flakes_file: project_root.join(FLAKES_FILE),
             clock: unix_ms,
+            hidden: None,
         }
+    }
+
+    /// Hidden variants from `setup` rather than the gate host's environment (VER-38).
+    pub fn with_hidden(mut self, setup: Setup) -> Self {
+        self.hidden = Some(setup);
+        self
     }
 
     /// Files quarantine follow-up tasks on `board`. Without one, nothing is quarantined.
@@ -151,16 +161,41 @@ impl GateRunner {
         fs::create_dir_all(&dir).map_err(|err| VerifyError::io(&dir, err))?;
         let mut ledger = FlakeLedger::load(&self.flakes_file)?;
         let mut results = Vec::new();
+        // The store is looked at only when a gate of the suite declares hidden variants.
+        let mut from_env = None;
+        let mut guarded = Vec::new();
         for id in &suite.gates {
             let gate = self.registry.get(id)?;
-            let (mut result, drafts) = self.run_gate(gate, suite, &dir);
-            result.findings = self.file_findings(gate, &result, &dir, build, drafts)?;
+            let hidden = if gate.hidden_variants {
+                let setup = match &self.hidden {
+                    Some(setup) => setup,
+                    None => from_env.get_or_insert_with(Setup::from_env),
+                };
+                crate::hidden::prepare(setup, gate)
+            } else {
+                Ok(GateHidden::off())
+            };
+            let (mut result, drafts, hidden) = match hidden {
+                Ok(hidden) => {
+                    let (result, drafts) = self.run_gate(gate, suite, &dir, &hidden);
+                    (result, drafts, hidden)
+                }
+                Err(err) => (
+                    self.unrun(gate, err.to_string()),
+                    Vec::new(),
+                    GateHidden::off(),
+                ),
+            };
+            result.findings = self.file_findings(gate, &result, &dir, build, drafts, &hidden)?;
             if result.outcome == GateOutcome::Flaky {
                 self.count_flake(&mut ledger, gate, suite, &dir, &mut result)?;
             } else if let Some(q) = ledger.quarantined(gate.id.as_str()) {
                 result.detail = join_detail(&result.detail, &format!("quarantined ({})", q.task));
             }
             results.push(result);
+            if hidden.guard().is_some() {
+                guarded.push(hidden);
+            }
         }
         ledger.save(&self.flakes_file)?;
         let mut report = GateReport {
@@ -177,8 +212,36 @@ impl GateRunner {
             quarantined: ledger.quarantines(),
         };
         report.seal();
+        // Fail closed: a report that holds a hidden variant is not written (VER-38).
+        if !guarded.is_empty() {
+            let json = serde_json::to_string(&report)
+                .map_err(|err| VerifyError::Hidden(err.to_string()))?;
+            for hidden in &guarded {
+                if let Err(leak) = hidden.check(&json) {
+                    return Err(VerifyError::Hidden(format!(
+                        "the report of run {} held {leak}; it was not written",
+                        report.run_id
+                    )));
+                }
+            }
+        }
         report.write(&dir)?;
         Ok(report)
+    }
+
+    /// A failed result for a gate that could not start.
+    fn unrun(&self, gate: &Gate, detail: String) -> GateResult {
+        GateResult {
+            gate: gate.id.clone(),
+            kind: gate.kind,
+            outcome: GateOutcome::Fail,
+            detail,
+            attempts: 0,
+            duration_ms: 0,
+            command: Vec::new(),
+            log: None,
+            findings: Vec::new(),
+        }
     }
 
     /// Counts a flaky gate's flake and notes the quarantine it is under, or goes under.
@@ -278,6 +341,32 @@ impl GateRunner {
         gate: &Gate,
         suite: &TestSuite,
         dir: &Path,
+        hidden: &GateHidden,
+    ) -> (GateResult, Vec<FindingDraft>) {
+        let (mut result, mut drafts) = self.run_gate_process(gate, suite, dir, hidden);
+        let withheld = hidden.scrub_run(dir, gate);
+        if !withheld.is_empty() {
+            let what = withheld
+                .iter()
+                .map(|(file, leak)| format!("{file} held {leak}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            result.outcome = GateOutcome::Fail;
+            result.detail = join_detail(&result.detail, &format!("output withheld: {what}"));
+            drafts = vec![GateHidden::withheld_draft(gate, &what)];
+        }
+        if let Some(line) = hidden.line() {
+            result.detail = join_detail(&result.detail, line);
+        }
+        (result, drafts)
+    }
+
+    fn run_gate_process(
+        &self,
+        gate: &Gate,
+        suite: &TestSuite,
+        dir: &Path,
+        hidden: &GateHidden,
     ) -> (GateResult, Vec<FindingDraft>) {
         let started = Instant::now();
         let mut result = GateResult {
@@ -349,7 +438,14 @@ impl GateRunner {
                 }
             }
             let judged = gate.kind == GateKind::Perf || gate.shots.is_some();
-            match self.attempt_with_env(&command, gate.timeout(), &log, &tests, &env) {
+            match self.spawn(
+                &command,
+                gate.timeout(),
+                &log,
+                &tests,
+                &env,
+                hidden.removed_env(),
+            ) {
                 Ok(run) if run.passed && judged => {
                     // A verdict on the output is not retried: a perf run's samples already are
                     // repeats, and a golden that differs differs again.
@@ -538,6 +634,7 @@ impl GateRunner {
         dir: &Path,
         build: &BuildRef,
         drafted: Vec<FindingDraft>,
+        hidden: &GateHidden,
     ) -> Result<Vec<String>, VerifyError> {
         let Some(store) = &self.findings else {
             return Ok(Vec::new());
@@ -561,6 +658,12 @@ impl GateRunner {
             let captures = self.relative(&captures);
             for draft in &mut drafts {
                 draft.evidence.push(captures.clone());
+            }
+        }
+        // Fail closed: a draft that holds a hidden variant is filed as a withheld finding.
+        for draft in &mut drafts {
+            if let Err(leak) = hidden.check_draft(draft) {
+                *draft = GateHidden::withheld_draft(gate, &format!("a finding held {leak}"));
             }
         }
         let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
@@ -603,12 +706,29 @@ impl GateRunner {
         tests: &Path,
         env: &[(String, String)],
     ) -> Result<Attempt, VerifyError> {
+        self.spawn(command, timeout, log, tests, env, &[])
+    }
+
+    /// [`Self::attempt_with_env`] with variables taken out of the process's environment.
+    fn spawn(
+        &self,
+        command: &[String],
+        timeout: Duration,
+        log: &Path,
+        tests: &Path,
+        env: &[(String, String)],
+        remove: &[&str],
+    ) -> Result<Attempt, VerifyError> {
         let (program, args) = command
             .split_first()
             .ok_or_else(|| VerifyError::tool("gate", "empty command"))?;
         let out = File::create(log).map_err(|err| VerifyError::io(log, err))?;
         let err = out.try_clone().map_err(|err| VerifyError::io(log, err))?;
-        let mut child = Command::new(program)
+        let mut child = Command::new(program);
+        for name in remove {
+            child.env_remove(name);
+        }
+        let mut child = child
             .args(args)
             .current_dir(self.project_root.join("engine"))
             .env("CARGO_TERM_COLOR", "never")
