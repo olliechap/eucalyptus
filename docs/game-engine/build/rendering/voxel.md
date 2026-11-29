@@ -5,7 +5,7 @@
 | Module spec | [rendering/voxel.md](../../modules/rendering/voxel.md) |
 | Crates | `euc_voxel` (L3), `euc_voxel_data` (L1, shared, VOX-08a), `euc_voxel_bake` (L3, tool side) |
 | Level now | v1, with run-time edits and chunked rebuilds (VOX-05), chunk LODs (VOX-07), texel edits (VOX-09) and the bake processor (VOX-06) in review |
-| Next level | v2: replicated edits (VOX-08a to VOX-08d, P4m; VOX-08a in review), the bake processor (VOX-06), the agent surface (VOX-10) |
+| Next level | v2: replicated edits (VOX-08a to VOX-08d, P4m; VOX-08a and VOX-08c in review), the bake processor (VOX-06), the agent surface (VOX-10) |
 | Checked against | `main` at `24aa012` |
 
 ## Where the code stands
@@ -1193,7 +1193,7 @@ its tests list (Data, 08b); the expansion's "`MVCE` chunk-edits encoding" and "C
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VOX-08a, VOX-06 | todo |
+| P4m | XS | VOX-08a, VOX-06 | review |
 
 **Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1, V24, Q6); no longer
 optional. The server's base field comes from the same cooked `MVXB` the clients load, so
@@ -1210,6 +1210,35 @@ headers and heights never panic the reader.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (the bake processor); the ruling's V24
 and Q6; VOX-06.
+
+**Built (review).** `euc_voxel_data/src/baked.rs`: `BakedBase` (the field, chunk size, levels,
+voxel size, step, the bottom and merge flags, and the field's texels) with `read`, `image` and
+`chunks`; `BAKED_MAGIC` and `BAKED_VERSION` moved here (`euc_voxel` re-exports them). The base
+parse, header to atlas texels, is one hidden `read_baked_prefix` that `BakedVoxels::decode`
+calls before it reads the chunks' meshes with its own reader from `chunks_at`, so the checks and
+their order are the ones decode had. The level image sizes are one hidden `lod_image_sizes`
+that `ChunkMeshing::lod_image_sizes` calls. `VoxelParams::check` still runs in decode; the
+shared reader repeats its rule (finite, above 0) because `VoxelParams` is `euc_voxel`'s. Tests in
+`euc_voxel/tests/baked.rs`: `a_servers_read_of_the_base_matches_the_clients_decode` (four
+fields: field, layout, parameters, texels and chunks equal) and
+`damaged_baked_bytes_never_panic_the_servers_read` (every cut of the base refused, the base
+alone read, 20,000 damaged files: whatever a client decodes the server reads the same base
+from); the VER-07 fuzz target `voxel_baked` also reads every input with `BakedBase::read`. The
+bake goldens and every other `euc_voxel` and `euc_voxel_bake` test are unchanged. Module spec,
+Implementation status (VOX-08c).
+
+Provisional on: VOX-06, VOX-08a (both in review).
+
+Choices, each made here:
+- **The server does not read the meshes.** The scope says to skip them; a file with damaged
+  meshes loads on a server and is refused by every client, which is the clients' failure to
+  report, not a different base.
+- **The texels are copied out of the atlas** (the field's image only), so `BakedBase` holds
+  no level images.
+
+Still open:
+- Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
+  these containers.
 
 ### VOX-08d Replicated voxel edits
 

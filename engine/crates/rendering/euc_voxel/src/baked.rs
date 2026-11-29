@@ -31,15 +31,13 @@ use euc_renderer::MeshData;
 
 use crate::chunk_lod::{ChunkLodAtlas, ChunkLods};
 use crate::{Atlas, HeightField, PixelImage, UvMap, VoxelError, VoxelParams};
-use crate::{ChunkCoord, ChunkMeshing, VoxelChunks, MAX_CHUNK_LODS};
+use crate::{ChunkCoord, ChunkMeshing, VoxelChunks};
 
-/// The magic at the start of a baked field.
-pub const BAKED_MAGIC: [u8; 4] = *b"MVXB";
-/// The version [`BakedVoxels::encode`] writes and [`BakedVoxels::decode`] reads.
-pub const BAKED_VERSION: u16 = 1;
-
-const FLAG_BOTTOM: u16 = 1;
-const FLAG_MERGE: u16 = 2;
+use euc_voxel_data::{
+    baked_error, read_baked_prefix, BAKED_FLAG_BOTTOM as FLAG_BOTTOM,
+    BAKED_FLAG_MERGE as FLAG_MERGE,
+};
+pub use euc_voxel_data::{BAKED_MAGIC, BAKED_VERSION};
 /// Bytes a vertex takes: position, normal and UV.
 const VERTEX_BYTES: usize = 32;
 
@@ -48,7 +46,7 @@ const VERTEX_BYTES: usize = 32;
 pub struct BakedVoxels {
     pub field: HeightField,
     pub chunk_size: u32,
-    /// Coarse levels per chunk, 0 to [`MAX_CHUNK_LODS`].
+    /// Coarse levels per chunk, 0 to [`crate::MAX_CHUNK_LODS`].
     pub lod_levels: u32,
     pub params: VoxelParams,
     /// Image 0 is the field's texels; images 1 to `lod_levels` each level's averages, of the
@@ -237,87 +235,27 @@ impl BakedVoxels {
     /// images outside the atlas or of the wrong size, an index past its mesh, a float that is
     /// not finite, and trailing bytes. Never panics.
     pub fn decode(bytes: &[u8]) -> Result<Self, VoxelError> {
-        let mut r = Reader { bytes, at: 0 };
-        if r.take(4)? != BAKED_MAGIC {
-            return Err(bad("not a baked voxel field (no MVXB magic)"));
-        }
-        let version = r.u16()?;
-        if version != BAKED_VERSION {
-            return Err(bad(&format!(
-                "version {version}; this build reads {BAKED_VERSION}"
-            )));
-        }
-        let flags = r.u16()?;
-        if flags & !(FLAG_BOTTOM | FLAG_MERGE) != 0 {
-            return Err(bad(&format!("unknown flags {flags:#x}")));
-        }
-        let (w, h, chunk_size, lod_levels) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+        // The base (heights, parameters, atlas) is the shared crate's reader, the one a server
+        // uses (VOX-08c); the chunks' meshes follow it.
+        let prefix = read_baked_prefix(bytes)?;
         let params = VoxelParams {
-            voxel_size: r.f32()?,
-            step: r.f32()?,
-            bottom: flags & FLAG_BOTTOM != 0,
-            merge_faces: flags & FLAG_MERGE != 0,
+            voxel_size: prefix.voxel_size,
+            step: prefix.step,
+            bottom: prefix.bottom,
+            merge_faces: prefix.merge_faces,
         };
         params.check()?;
-        if w == 0 || h == 0 {
-            return Err(bad("a field with no pixels"));
-        }
-        if lod_levels > MAX_CHUNK_LODS {
-            return Err(bad(&format!("{lod_levels} levels")));
-        }
-        let pixels = r.count(u64::from(w) * u64::from(h), 2)?;
-        let heights = r.take(pixels * 2)?;
-        let holes = r.take(pixels.div_ceil(8))?;
-        if pixels % 8 != 0 && holes[holes.len() - 1] >> (pixels % 8) != 0 {
-            return Err(bad("set bits past the last pixel's hole bit"));
-        }
-        let mut column = Vec::with_capacity(pixels);
-        for i in 0..pixels {
-            let v = u16::from_le_bytes([heights[2 * i], heights[2 * i + 1]]);
-            if holes[i / 8] >> (i % 8) & 1 == 1 {
-                if v != 0 {
-                    return Err(bad("a hole with a height"));
-                }
-                column.push(None);
-            } else {
-                column.push(Some(v));
-            }
-        }
-        let field = HeightField::from_fn(w, h, |x, y| column[y as usize * w as usize + x as usize]);
-        // The chunk layout, checked as the chunks check it.
-        let chunks = VoxelChunks::with_lods(field, chunk_size, lod_levels)?;
-
-        let (aw, ah) = (r.u32()?, r.u32()?);
-        let images = r.u32()?;
-        if aw == 0 || ah == 0 {
-            return Err(bad("an empty atlas"));
-        }
-        if u64::from(images) != 1 + u64::from(lod_levels) {
-            return Err(bad(&format!(
-                "{images} atlas images for {lod_levels} levels"
-            )));
-        }
-        let mut sizes = vec![[w, h]];
-        sizes.extend(chunks.lod_image_sizes());
-        let mut rects = Vec::with_capacity(sizes.len());
-        for size in &sizes {
-            let rect = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
-            let inside = u64::from(rect[0]) + u64::from(rect[2]) <= u64::from(aw)
-                && u64::from(rect[1]) + u64::from(rect[3]) <= u64::from(ah);
-            if [rect[2], rect[3]] != *size || !inside {
-                return Err(bad(&format!(
-                    "atlas image {rect:?} is not a {size:?} image inside the {aw}x{ah} atlas"
-                )));
-            }
-            rects.push(rect);
-        }
-        let texels = r.count(u64::from(aw) * u64::from(ah), 4)?;
-        let rgba = r.take(texels * 4)?.to_vec();
+        let (chunk_size, lod_levels, chunks) =
+            (prefix.chunk_size, prefix.lod_levels, prefix.chunks);
         let atlas = Atlas {
-            width: aw,
-            height: ah,
-            rgba,
-            rects,
+            width: prefix.atlas_width,
+            height: prefix.atlas_height,
+            rgba: prefix.rgba,
+            rects: prefix.rects,
+        };
+        let mut r = Reader {
+            bytes,
+            at: prefix.chunks_at,
         };
 
         let count = r.u32()?;
@@ -450,7 +388,7 @@ fn check_mesh(mesh: &MeshData) -> Result<(), VoxelError> {
 }
 
 fn bad(why: &str) -> VoxelError {
-    VoxelError::Params(format!("baked voxel field: {why}"))
+    baked_error(why)
 }
 
 struct Reader<'a> {
@@ -482,11 +420,6 @@ impl<'a> Reader<'a> {
 
     fn u8(&mut self) -> Result<u8, VoxelError> {
         Ok(self.take(1)?[0])
-    }
-
-    fn u16(&mut self) -> Result<u16, VoxelError> {
-        let b = self.take(2)?;
-        Ok(u16::from_le_bytes([b[0], b[1]]))
     }
 
     fn u32(&mut self) -> Result<u32, VoxelError> {
