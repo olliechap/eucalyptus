@@ -3,7 +3,7 @@
 use euc_ecs::Component;
 use euc_math::{Quat, Transform, Vec3, WorldPos};
 
-use crate::math::{compose, nlerp, qalign, qmul, qnorm, Fnv, Mat3x4};
+use crate::math::{compose, nlerp, qalign, qnorm, Fnv, Mat3x4};
 use crate::Skeleton;
 
 /// Who last wrote a joint of a [`Pose`].
@@ -137,9 +137,9 @@ impl Pose {
         for i in 0..n {
             let dt = additive.translation[i] - reference.translation[i];
             self.translation[i] += dt * w;
-            let dr = qmul(reference.rotation[i].inverse(), additive.rotation[i]);
+            let dr = reference.rotation[i].inverse() * additive.rotation[i];
             let dr = nlerp(Quat::IDENTITY, dr, w);
-            self.rotation[i] = qnorm(qmul(self.rotation[i], dr));
+            self.rotation[i] = qnorm(self.rotation[i] * dr);
             let r = reference.scale[i];
             let a = additive.scale[i];
             let ratio = |a: f32, r: f32| if r.abs() > 1e-8 { a / r } else { 1.0 };

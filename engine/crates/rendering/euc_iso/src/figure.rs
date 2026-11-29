@@ -36,16 +36,6 @@ pub fn rotation_about(axis: Vec3, radians: f32) -> Quat {
     }
 }
 
-/// The rotation that applies `b` first and `a` after.
-fn qmul(a: Quat, b: Quat) -> Quat {
-    Quat {
-        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-    }
-}
-
 fn qnorm(q: Quat) -> Quat {
     let n = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
     if !n.is_finite() || n <= 0.0 {
@@ -391,7 +381,7 @@ impl Rig {
                 }
                 None => (place.position, facing),
             };
-            let rotation = qnorm(qmul(frame, qmul(bone.rest, anim)));
+            let rotation = qnorm(frame * (bone.rest * anim));
             let root = base + frame.rotate(bone.offset);
             let tip = root + rotation.rotate(Vec3::new(0.0, 0.0, bone.length));
             out.push(BonePose {

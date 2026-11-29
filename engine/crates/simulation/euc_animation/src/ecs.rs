@@ -220,7 +220,7 @@ pub fn placement_of(world: &World, entity: Entity) -> Placement {
     world
         .get::<WorldTransform>(entity)
         .map_or_else(Placement::default, |t| {
-            Placement::new(t.position, crate::math::qmul(t.rotation, turn))
+            Placement::new(t.position, t.rotation * turn)
         })
 }
 
@@ -231,7 +231,7 @@ pub fn drawn_placement_of(world: &World, entity: Entity) -> Placement {
     let facing = world.get::<ModelFacing>(entity).map_or(0.0, |f| f.0);
     let turn = Quat::from_axis_angle(Vec3::UP, facing);
     drawn_transform(world, entity).map_or_else(Placement::default, |t| {
-        Placement::new(t.position, crate::math::qmul(t.rotation, turn))
+        Placement::new(t.position, t.rotation * turn)
     })
 }
 

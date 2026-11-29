@@ -31,16 +31,6 @@ pub fn settings() -> MaterialSettings {
     }
 }
 
-/// `a` then `b`: the rotation that applies `b` first.
-pub fn quat_mul(a: Quat, b: Quat) -> Quat {
-    Quat {
-        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-    }
-}
-
 /// −90° about X: a decal box whose −Z points down, projecting onto floors.
 pub fn down() -> Quat {
     Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), -std::f32::consts::FRAC_PI_2)
