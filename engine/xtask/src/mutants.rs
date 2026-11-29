@@ -875,6 +875,7 @@ pub fn run_suite(
     if limits.deadline.is_some_and(|d| Instant::now() > d) {
         return Ok(not_run());
     }
+    touch_sources(repo, mutants)?;
     let build = cargo_test(
         workspace,
         target,
@@ -1140,6 +1141,24 @@ fn setting(project: &Path, key: &str, default: f64) -> f64 {
         .and_then(|value| value.as_f64())
         .filter(|v| v.is_finite() && *v >= 0.0)
         .unwrap_or(default)
+}
+
+/// Sets the modified time of every file `mutants` change to now, so the baseline rebuilds them.
+/// The copy keeps the checkout's times, which are older than a build of a mutant that a run cut
+/// off mid-mutant left in the copy's target; without this, cargo would take that build as up to
+/// date and the baseline would test the mutant (VER-39).
+pub fn touch_sources(repo: &Path, mutants: &[Mutant]) -> Result<(), String> {
+    let now = std::time::SystemTime::now();
+    let files: BTreeSet<&str> = mutants.iter().map(|m| m.file.as_str()).collect();
+    for file in files {
+        let path = repo.join(file);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(now))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Runs the mutants; returns the process exit code.
@@ -1552,6 +1571,30 @@ fn main() { run(); }
         // A trait's `Self` and an impl's generics have no default.
         let generic = mutants("impl<T> W<T> { fn get(&self) -> T { self.0 } }\ntrait A { fn make() -> Self { loop {} } }\n");
         assert!(!generic.iter().any(|m| m.op == Op::Return), "{generic:#?}");
+    }
+
+    #[test]
+    fn the_files_to_mutate_are_touched_before_the_baseline() {
+        let root = temp("touch");
+        fs::create_dir_all(root.join("src")).unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        for name in ["src/a.rs", "src/b.rs"] {
+            fs::write(root.join(name), "pub fn f() -> u8 { 1 + 1 }\n").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(root.join(name))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let mutant = mutants_in("pub fn f() -> u8 { 1 + 1 }\n", "src/a.rs", "c", &[1].into())
+            .unwrap()
+            .remove(0);
+        touch_sources(&root, &[mutant]).unwrap();
+        let modified = |name: &str| fs::metadata(root.join(name)).unwrap().modified().unwrap();
+        assert!(modified("src/a.rs") > old + Duration::from_secs(1_000_000_000));
+        assert_eq!(modified("src/b.rs"), old, "only the mutated files");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
