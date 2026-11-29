@@ -3146,9 +3146,9 @@ impl RenderFeature for LightingFeature {
 }
 
 impl LightingFeature {
-    /// Plans the surface cache and adds its two passes in the first view built a frame, while
-    /// it is on and holds instances; imports its radiance atlas and scene into every view's
-    /// scope then. Off, or empty, it adds nothing.
+    /// Plans the surface cache and adds its two passes in the first main view built a frame,
+    /// while it is on and holds instances; imports its radiance atlas and scene into every
+    /// view's scope then. Off, or empty, it adds nothing.
     fn surface_cache_passes(
         &mut self,
         device: &Device,
@@ -3162,7 +3162,9 @@ impl LightingFeature {
             return Ok(());
         }
         let lighting_err = |e: LightingError| RenderError::BadTexture(e.to_string());
-        if self.surface_cache_frame != Some(frame) {
+        // Planned from the frame's first main (or editor) view: run-time capture views build
+        // before it, and their positions are not where the player is.
+        if self.surface_cache_frame != Some(frame) && view.kind != ViewKind::Capture {
             self.surface_cache_frame = Some(frame);
             let settings = SurfaceCacheSettings::from_lighting(&s.settings);
             s.surface_cache.set_settings(settings);
