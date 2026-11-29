@@ -609,14 +609,14 @@ impl DerivedDataCache {
     /// A local miss: the shared cache's entry if it has a whole one, kept locally.
     fn get_shared(&self, key: &CacheKey) -> Option<Vec<u8>> {
         // A batch already said the shared cache lacks it: a miss with no request.
-        if let Some(shared) = self.live_shared() {
-            if Self::take_known(shared, key) == Some(false) {
-                let mut inner = self.lock();
-                inner.stats.misses += 1;
-                inner.stats.shared_misses += 1;
-                inner.stats.shared_known_misses += 1;
-                return None;
-            }
+        if let Some(shared) = self.live_shared()
+            && Self::take_known(shared, key) == Some(false)
+        {
+            let mut inner = self.lock();
+            inner.stats.misses += 1;
+            inner.stats.shared_misses += 1;
+            inner.stats.shared_known_misses += 1;
+            return None;
         }
         // `None`: not asked or the read failed; `Some(None)`: asked, and it has no entry.
         let asked = self
