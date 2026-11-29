@@ -33,6 +33,7 @@
 use std::cell::Cell;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -98,8 +99,13 @@ pub fn is_exclusive() -> bool {
 
 /// The samples to take: `EUC_VERIFY_PERF_SAMPLES`, else [`DEFAULT_SAMPLES`].
 pub fn sample_count() -> usize {
-    std::env::var(PERF_SAMPLES_ENV)
-        .ok()
+    samples_from(std::env::var(PERF_SAMPLES_ENV).ok().as_deref())
+}
+
+/// The sample count a value of [`PERF_SAMPLES_ENV`] asks for: a whole number above 0, else
+/// [`DEFAULT_SAMPLES`].
+fn samples_from(value: Option<&str>) -> usize {
+    value
         .and_then(|value| value.trim().parse().ok())
         .filter(|n: &usize| *n > 0)
         .unwrap_or(DEFAULT_SAMPLES)
@@ -123,22 +129,43 @@ pub fn measure<T>(bench: &str, mut body: impl FnMut() -> T) -> Vec<f64> {
 /// Appends `samples` of `bench`, in `unit` (`ns`, `µs`, `ms`, `s`, `B`, `MB`, ...), to the
 /// bench log when one is set. Also prints the median for people.
 pub fn record(bench: &str, unit: &str, samples: &[f64]) {
+    record_in(
+        std::env::var_os(BENCH_LOG_ENV).as_deref().map(Path::new),
+        bench,
+        unit,
+        samples,
+    );
+}
+
+/// [`record`], appending to `log` rather than the file [`BENCH_LOG_ENV`] names, so a test of
+/// the log needs no write to the process environment.
+fn record_in(log: Option<&Path>, bench: &str, unit: &str, samples: &[f64]) {
     assert!(
         is_exclusive(),
         "{bench} recorded without holding euc_verify_harness::bench::exclusive(): take it first, \
          for the whole bench"
     );
-    let mut sorted = samples.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    if let Some(median) = sorted.get(sorted.len() / 2) {
+    if let Some(median) = median(samples) {
         println!(
             "{bench}: median {median:.4} {unit} over {} samples",
             samples.len()
         );
     }
-    let Some(path) = std::env::var_os(BENCH_LOG_ENV) else {
-        return;
-    };
+    if let Some(path) = log {
+        append_line(path, &sample_line(bench, unit, samples));
+    }
+}
+
+/// The middle sample in order (the upper one of an even count), or `None` with no samples.
+fn median(samples: &[f64]) -> Option<f64> {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted.get(sorted.len() / 2).copied()
+}
+
+/// One line of the bench log: `{"bench", "unit", "samples"}`, a sample that is not finite as
+/// `null`.
+fn sample_line(bench: &str, unit: &str, samples: &[f64]) -> String {
     let values: Vec<String> = samples
         .iter()
         .map(|v| {
@@ -149,12 +176,17 @@ pub fn record(bench: &str, unit: &str, samples: &[f64]) {
             }
         })
         .collect();
-    let line = format!(
+    format!(
         "{{\"bench\":{},\"unit\":{},\"samples\":[{}]}}\n",
         json_string(bench),
         json_string(unit),
         values.join(",")
-    );
+    )
+}
+
+/// Appends `line` to the file at `path`, making it if it is missing. A log that cannot be
+/// written does not fail the bench that writes it.
+fn append_line(path: &Path, line: &str) {
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = file.write_all(line.as_bytes());
     }
@@ -205,6 +237,15 @@ pub fn counted_units() -> u64 {
 /// `EUC_VERIFY_INSTR_LOG` when it is set, which `xtask instr` divides callgrind's count by.
 /// Prints the count for people. Returns it. Like [`record`], it needs [`exclusive`].
 pub fn record_counted(bench: &str, unit: &str) -> u64 {
+    record_counted_in(
+        std::env::var_os(INSTR_LOG_ENV).as_deref().map(Path::new),
+        bench,
+        unit,
+    )
+}
+
+/// [`record_counted`], appending to `log` rather than the file [`INSTR_LOG_ENV`] names.
+fn record_counted_in(log: Option<&Path>, bench: &str, unit: &str) -> u64 {
     assert!(
         is_exclusive(),
         "{bench} recorded without holding euc_verify_harness::bench::exclusive(): take it first, \
@@ -213,15 +254,13 @@ pub fn record_counted(bench: &str, unit: &str) -> u64 {
     stop_counting();
     let units = counted_units();
     println!("{bench}: {units} {unit}s counted for the instruction report");
-    if let Some(path) = std::env::var_os(INSTR_LOG_ENV) {
+    if let Some(path) = log {
         let line = format!(
             "{{\"bench\":{},\"unit\":{},\"units\":{units}}}\n",
             json_string(bench),
             json_string(unit)
         );
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-            let _ = file.write_all(line.as_bytes());
-        }
+        append_line(path, &line);
     }
     units
 }
@@ -239,15 +278,7 @@ pub fn calibrate() -> (f64, f64) {
     let mut runs: Vec<f64> = (0..CALIBRATION_RUNS)
         .map(|_| {
             let started = Instant::now();
-            let mut x = std::hint::black_box(0x9e37_79b9_7f4a_7c15u64);
-            let mut acc = 0u64;
-            for _ in 0..CALIBRATION_ROUNDS {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                acc = acc.wrapping_mul(0x2545_f491_4f6c_dd1d).wrapping_add(x);
-            }
-            std::hint::black_box(acc);
+            std::hint::black_box(calibration_work(std::hint::black_box(CALIBRATION_ROUNDS)));
             started.elapsed().as_secs_f64() * 1000.0
         })
         .collect();
@@ -255,17 +286,33 @@ pub fn calibrate() -> (f64, f64) {
     (runs[0], runs[runs.len() / 2])
 }
 
+/// The calibration loop's work: `rounds` rounds of the xorshift and multiply-add, and the sum.
+fn calibration_work(rounds: u64) -> u64 {
+    let mut x = std::hint::black_box(0x9e37_79b9_7f4a_7c15u64);
+    let mut acc = 0u64;
+    for _ in 0..rounds {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        acc = acc.wrapping_mul(0x2545_f491_4f6c_dd1d).wrapping_add(x);
+    }
+    acc
+}
+
 /// The CPU's model line from `/proc/cpuinfo` (Linux and Android), else `unknown`.
 pub fn cpu_model() -> String {
     std::fs::read_to_string("/proc/cpuinfo")
         .ok()
-        .and_then(|info| {
-            info.lines()
-                .find(|l| l.starts_with("model name"))
-                .and_then(|l| l.split_once(':'))
-                .map(|(_, v)| v.trim().to_string())
-        })
+        .and_then(|info| model_of(&info))
         .unwrap_or_else(|| "unknown".into())
+}
+
+/// The first `model name` line's value in `/proc/cpuinfo` text.
+fn model_of(info: &str) -> Option<String> {
+    info.lines()
+        .find(|l| l.starts_with("model name"))
+        .and_then(|l| l.split_once(':'))
+        .map(|(_, v)| v.trim().to_string())
 }
 
 /// The CPU's family, model and stepping from `/proc/cpuinfo`, as `family 6 model 85 stepping
@@ -382,6 +429,114 @@ mod tests {
     }
 
     #[test]
+    fn measure_warms_up_once_then_times_each_sample_in_ms() {
+        let _alone = exclusive();
+        let mut calls = 0;
+        let samples = measure("euc_verify_harness::bench_sleep", || {
+            calls += 1;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        });
+        assert_eq!(
+            calls,
+            sample_count() + 1,
+            "one warm-up, then one call a sample"
+        );
+        assert_eq!(samples.len(), sample_count());
+        // Milliseconds: a 2 ms sleep reads as at least 2, and well under a minute.
+        assert!(
+            samples.iter().all(|ms| (2.0..60_000.0).contains(ms)),
+            "{samples:?}"
+        );
+    }
+
+    #[test]
+    fn a_measure_records_and_so_needs_the_guard() {
+        let unguarded = std::thread::spawn(|| measure("euc_verify_harness::bench_unheld", || ()));
+        assert!(unguarded.join().is_err(), "measure records its samples");
+    }
+
+    #[test]
+    fn the_sample_count_is_a_whole_number_above_zero_or_the_default() {
+        assert_eq!(samples_from(None), DEFAULT_SAMPLES);
+        assert_eq!(samples_from(Some(" 7 ")), 7);
+        assert_eq!(samples_from(Some("1")), 1);
+        assert_eq!(samples_from(Some("0")), DEFAULT_SAMPLES);
+        assert_eq!(samples_from(Some("x")), DEFAULT_SAMPLES);
+        assert_eq!(
+            sample_count(),
+            samples_from(std::env::var(PERF_SAMPLES_ENV).ok().as_deref())
+        );
+        const { assert!(DEFAULT_SAMPLES > 1) };
+    }
+
+    #[test]
+    fn the_median_is_the_middle_sample_in_order() {
+        assert_eq!(median(&[]), None);
+        assert_eq!(median(&[4.0]), Some(4.0));
+        assert_eq!(median(&[3.0, 1.0, 2.0]), Some(2.0));
+        assert_eq!(median(&[9.0, 1.0, 5.0, 7.0]), Some(7.0));
+    }
+
+    #[test]
+    fn records_append_one_json_line_each_to_their_log() {
+        let _alone = exclusive();
+        let dir = crate::scratch_dir("bench_log");
+        let log = dir.join("bench.jsonl");
+        record_in(Some(&log), "c::bench_a", "ms", &[1.5, f64::NAN, 2.0]);
+        record_in(Some(&log), "c::bench_\"b\"", "µs", &[]);
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "{\"bench\":\"c::bench_a\",\"unit\":\"ms\",\"samples\":[1.5,null,2]}\n\
+             {\"bench\":\"c::bench_\\\"b\\\"\",\"unit\":\"µs\",\"samples\":[]}\n"
+        );
+        count_from_here();
+        counted(|| ());
+        counted(|| ());
+        let instr = dir.join("instr.jsonl");
+        assert_eq!(record_counted_in(Some(&instr), "c::bench_i", "tick"), 2);
+        assert_eq!(record_counted_in(Some(&instr), "c::bench_i", "frame"), 2);
+        assert_eq!(
+            std::fs::read_to_string(&instr).unwrap(),
+            "{\"bench\":\"c::bench_i\",\"unit\":\"tick\",\"units\":2}\n\
+             {\"bench\":\"c::bench_i\",\"unit\":\"frame\",\"units\":2}\n"
+        );
+        // A log that cannot be opened is skipped, not a failure.
+        record_in(Some(dir.path()), "c::bench_dir", "ms", &[1.0]);
+    }
+
+    #[test]
+    fn a_new_bench_closes_a_count_the_last_one_left_open() {
+        let first = exclusive();
+        count_from_here();
+        drop(first);
+        let _next = exclusive();
+        counted(|| ());
+        assert_eq!(counted_units(), 0, "the count was closed for the new bench");
+    }
+
+    #[test]
+    fn the_calibration_work_is_the_fixed_loop() {
+        assert_eq!(calibration_work(0), 0);
+        assert_eq!(calibration_work(1), 0xdc1b_77ae_0bf3_4dad);
+        assert_eq!(calibration_work(3), 0x3139_d6e1_a496_83e9);
+        // The full loop is real work: 20 million dependent rounds take more than a millisecond
+        // on any machine.
+        let (fastest, median) = calibrate();
+        assert!(fastest >= 1.0 && fastest <= median, "{fastest} {median}");
+    }
+
+    #[test]
+    fn the_model_line_is_read_from_cpuinfo() {
+        let info = "processor\t: 0\nmodel\t\t: 85\nmodel name\t: Intel(R) Xeon(R) @ 2.10GHz\n";
+        assert_eq!(
+            model_of(info).as_deref(),
+            Some("Intel(R) Xeon(R) @ 2.10GHz")
+        );
+        assert_eq!(model_of("model\t: 85\n"), None);
+        assert!(!cpu_model().is_empty());
+    }
+
+    #[test]
     fn counted_counts_only_the_open_window() {
         let _alone = exclusive();
         assert_eq!(counted_units(), 0);
@@ -453,8 +608,17 @@ mod tests {
         }
         let report = meter.report();
         match meter.percent() {
-            Some(p) => assert!((0.0..=100.0).contains(&p), "{report}"),
+            Some(p) => {
+                assert!((0.0..=100.0).contains(&p), "{report}");
+                assert_eq!(report, format!("steal {p:.1}%"));
+            }
             None => assert_eq!(report, "steal n/a"),
         }
+        // Where `/proc/stat` reads, 50 ms of a busy core moved its counters.
+        if std::fs::read_to_string("/proc/stat").is_ok_and(|s| s.starts_with("cpu ")) {
+            assert!(read_cpu_times().is_some_and(|(total, _)| total > 0));
+            assert!(meter.percent().is_some(), "{report}");
+        }
+        assert_eq!(StealMeter { start: None }.report(), "steal n/a");
     }
 }

@@ -271,6 +271,101 @@ mod tests {
     }
 
     #[test]
+    fn json_strings_escape_quotes_slashes_and_control_characters() {
+        assert_eq!(json_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(json_string("\n\r\t"), "\"\\n\\r\\t\"");
+        assert_eq!(json_string("\u{1}\u{1f} é"), "\"\\u0001\\u001f é\"");
+        assert_eq!(json_number(1.5), "1.5");
+        assert_eq!(json_number(f64::INFINITY), "\"inf\"");
+        assert_eq!(json_number(f64::NAN), "\"NaN\"");
+    }
+
+    #[test]
+    fn long_debug_values_are_cut_at_400_characters() {
+        assert_eq!(
+            short_debug(&"x".repeat(398)),
+            format!("\"{}\"", "x".repeat(398))
+        );
+        let long = short_debug(&"x".repeat(399));
+        assert_eq!(long, format!("\"{}...", "x".repeat(399)));
+        assert_eq!(long.chars().count(), 403);
+    }
+
+    #[test]
+    fn a_record_without_a_finish_or_in_a_panic_is_a_fail() {
+        let dir = crate::scratch_dir("record_outcomes");
+        let log = dir.join("t.jsonl");
+        let meta = TestMeta {
+            timeout_ms: None,
+            ..META
+        };
+        assert_eq!(run_test_logged(&meta, Some(log.clone()), || 1), 1);
+        let panicked = std::panic::catch_unwind(|| {
+            run_test_logged(&meta, Some(log.clone()), || panic!("a failing test"))
+        });
+        assert!(panicked.is_err());
+        drop(Record::start(&meta, Some(log.clone())));
+        let text = std::fs::read_to_string(&log).unwrap();
+        let outcomes: Vec<&str> = text
+            .lines()
+            .map(|l| l.rsplit("\"outcome\":").next().unwrap())
+            .collect();
+        assert_eq!(outcomes, ["\"pass\"}", "\"fail\"}", "\"fail\"}"]);
+        // A log that cannot be opened does not fail the test.
+        assert_eq!(
+            run_test_logged(&meta, Some(dir.path().to_path_buf()), || 2),
+            2
+        );
+        assert_eq!(run_test_logged(&meta, None, || 3), 3);
+    }
+
+    #[test]
+    fn the_timeout_is_a_limit_not_a_target() {
+        let meta = TestMeta {
+            timeout_ms: Some(50),
+            ..META
+        };
+        check_timeout(&meta, Duration::from_millis(50));
+        check_timeout(
+            &TestMeta {
+                timeout_ms: None,
+                ..META
+            },
+            Duration::from_secs(60),
+        );
+        assert!(
+            std::panic::catch_unwind(|| check_timeout(&meta, Duration::from_millis(51))).is_err()
+        );
+        // Each of a deterministic test's runs is held to it.
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let second_slow = std::panic::catch_unwind(|| {
+            run_deterministic(&meta, || {
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+            })
+        });
+        assert!(second_slow.is_err(), "the second run was over its time");
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let first_slow = std::panic::catch_unwind(|| {
+            run_deterministic(&meta, || {
+                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+            })
+        });
+        assert!(first_slow.is_err(), "the first run was over its time");
+        assert_eq!(run_deterministic(&meta, || 9), 9);
+    }
+
+    #[test]
+    fn a_value_inside_its_tolerance_passes() {
+        assert_within("speed", 1.5, 1.0, 0.5);
+        assert_within("speed", 0.5, 1.0, 0.5);
+        assert!(std::panic::catch_unwind(|| assert_within("speed", 0.4, 1.0, 0.5)).is_err());
+    }
+
+    #[test]
     #[should_panic(expected = "\"what\":\"speed\",\"actual\":2,\"expected\":1")]
     fn assert_within_reports_the_numbers() {
         assert_within("speed", 2.0, 1.0, 0.5);
