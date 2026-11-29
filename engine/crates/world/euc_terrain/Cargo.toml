@@ -22,6 +22,8 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }
+# The fuzz targets (VER-07).
+euc_memory = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

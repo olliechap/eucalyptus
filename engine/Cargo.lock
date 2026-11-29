@@ -1033,6 +1033,8 @@ dependencies = [
 name = "euc_asset_format"
 version = "0.1.0"
 dependencies = [
+ "euc_memory",
+ "euc_verify_harness",
  "thiserror 2.0.21",
 ]
 
@@ -1108,6 +1110,7 @@ dependencies = [
  "blake3",
  "euc_audio_codec",
  "euc_memory",
+ "euc_verify_harness",
  "opus",
  "opusic-sys",
  "thiserror 2.0.21",
@@ -1235,6 +1238,8 @@ dependencies = [
 name = "euc_compress"
 version = "0.1.0"
 dependencies = [
+ "euc_memory",
+ "euc_verify_harness",
  "thiserror 2.0.21",
  "zstd",
  "zstd-safe",
@@ -1625,6 +1630,7 @@ dependencies = [
  "euc_geometry_format",
  "euc_lighting",
  "euc_math",
+ "euc_memory",
  "euc_physics",
  "euc_reflect",
  "euc_renderer",
@@ -2207,6 +2213,7 @@ dependencies = [
  "euc_diagnostics",
  "euc_ecs",
  "euc_math",
+ "euc_memory",
  "euc_reflect",
  "euc_verify_harness",
  "euc_world",
