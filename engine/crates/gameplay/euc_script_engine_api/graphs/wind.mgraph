@@ -1,0 +1,247 @@
+(
+    graph_version: 1,
+    api_version: (
+        major: 0,
+        minor: 1,
+    ),
+    nodes: [
+        (
+            id: 1,
+            kind: "event.tick",
+            pos: (0.0, 0.0),
+            params: {},
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 2,
+            kind: "var.get",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "pos",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 3,
+            kind: "var.get",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "alt",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 4,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_weather::wind::velocity",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 5,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_weather::wind::speed",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 6,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_weather::wind::gust",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 7,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "velocity",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 8,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "speed",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 9,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "gust",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+    ],
+    links: [
+        (
+            from: (
+                node: 2,
+                pin: "value",
+            ),
+            to: (
+                node: 4,
+                pin: "position",
+            ),
+        ),
+        (
+            from: (
+                node: 3,
+                pin: "value",
+            ),
+            to: (
+                node: 4,
+                pin: "altitude_m",
+            ),
+        ),
+        (
+            from: (
+                node: 2,
+                pin: "value",
+            ),
+            to: (
+                node: 5,
+                pin: "position",
+            ),
+        ),
+        (
+            from: (
+                node: 3,
+                pin: "value",
+            ),
+            to: (
+                node: 5,
+                pin: "altitude_m",
+            ),
+        ),
+        (
+            from: (
+                node: 2,
+                pin: "value",
+            ),
+            to: (
+                node: 6,
+                pin: "position",
+            ),
+        ),
+        (
+            from: (
+                node: 3,
+                pin: "value",
+            ),
+            to: (
+                node: 6,
+                pin: "altitude_m",
+            ),
+        ),
+        (
+            from: (
+                node: 1,
+                pin: "then",
+            ),
+            to: (
+                node: 7,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 4,
+                pin: "result",
+            ),
+            to: (
+                node: 7,
+                pin: "value",
+            ),
+        ),
+        (
+            from: (
+                node: 7,
+                pin: "then",
+            ),
+            to: (
+                node: 8,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 5,
+                pin: "result",
+            ),
+            to: (
+                node: 8,
+                pin: "value",
+            ),
+        ),
+        (
+            from: (
+                node: 8,
+                pin: "then",
+            ),
+            to: (
+                node: 9,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 6,
+                pin: "result",
+            ),
+            to: (
+                node: 9,
+                pin: "value",
+            ),
+        ),
+    ],
+    variables: [
+        (
+            name: "pos",
+            ty: Vec3,
+            default: None,
+        ),
+        (
+            name: "alt",
+            ty: Float,
+            default: None,
+        ),
+        (
+            name: "velocity",
+            ty: Vec3,
+            default: None,
+        ),
+        (
+            name: "speed",
+            ty: Float,
+            default: None,
+        ),
+        (
+            name: "gust",
+            ty: Float,
+            default: None,
+        ),
+    ],
+    groups: [],
+)

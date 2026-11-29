@@ -88,6 +88,9 @@
         // TRAN-01 decision).
         "euc_transport_attrs": 2,
         "euc_renderer": 3,
+        // Virtual texturing (REND-04): the page table, atlas, feedback, streaming through euc_io and
+        // the cook of `MVTX` pages. Depends on lower layers only; owned by the renderer spec.
+        "euc_renderer_vt": 3,
         "euc_materials": 3,
         "euc_post": 3,
         "euc_vfx": 3,
@@ -317,6 +320,10 @@
         // instances come from the material runtime (MAT-17).
         ("euc_post", "euc_materials"),
         ("euc_materials", "euc_renderer"),
+        // Virtual textures in the render graph (REND-39): VirtualTextureFeature is a render
+        // feature, and materials bind the textures it publishes and include its sampling WGSL.
+        ("euc_renderer_vt", "euc_renderer"),
+        ("euc_materials", "euc_renderer_vt"),
         ("euc_char_render", "euc_renderer"),
         // Character rendering skins its heroes through geometry's compute skinning and draws from its
         // deformed buffers; later its cloth implements geometry's ClothDeformSource (character-rendering

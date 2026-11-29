@@ -18,8 +18,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use euc_ddc::{CookCtx, CookStep, StepInputs, StepRunner};
 use euc_reflect::{FnInfo, TypeRegistry};
-use euc_script::{GraphCompiler, GraphProgram, RustEmit};
+use euc_script::{GraphCompiler, GraphProgram, RustEmit, EMIT_VERSION};
+
+use crate::graph_build::{lock_text, LockEntry};
 
 /// The first line of every file [`RustGraphs`] writes; [`GeneratedGraphs::write`] removes only
 /// `.rs` files that start with it.
@@ -36,6 +39,10 @@ pub struct RustGraphs {
     paths: BTreeMap<String, String>,
     local_crate: Option<String>,
     graphs: BTreeMap<String, GraphProgram>,
+    /// Each graph's source file, relative to its manifest, and the source's hash (SCRIPT-24).
+    sources: BTreeMap<String, (String, String)>,
+    /// Whether [`GeneratedGraphs`] holds the lock file ([`crate::GRAPHS_LOCK`]).
+    lock: bool,
 }
 
 impl RustGraphs {
@@ -48,7 +55,27 @@ impl RustGraphs {
             paths: BTreeMap::new(),
             local_crate: None,
             graphs: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            lock: false,
         }
+    }
+
+    /// Also writes [`crate::GRAPHS_LOCK`], what each module was emitted from, which the
+    /// shipping check reads ([`crate::GraphSet::check_shipping`]).
+    pub(crate) fn with_lock(mut self) -> Self {
+        self.lock = true;
+        self
+    }
+
+    /// Records graph `name`'s source file (relative to its manifest) and the source's hash.
+    pub(crate) fn set_source(&mut self, name: &str, path: &str, hash: String) {
+        self.sources
+            .insert(name.to_string(), (path.to_string(), hash));
+    }
+
+    /// The context type the files are written for.
+    pub fn context(&self) -> &str {
+        &self.context
     }
 
     /// Every function in `registry` marked `call` may be called directly by its Rust path.
@@ -109,15 +136,84 @@ impl RustGraphs {
 
     /// Every file: each graph's module, then `mod.rs`, in name order.
     pub fn generate(&self) -> GeneratedGraphs {
-        let mut files: Vec<(String, String)> = self
+        let texts = self
             .graphs
             .iter()
-            .map(|(name, program)| {
-                let text = GraphCompiler::emit_rust(program, &self.options(name));
-                (format!("{name}.rs"), text)
-            })
+            .map(|(name, program)| GraphCompiler::emit_rust(program, &self.options(name)))
             .collect();
-        files.push((GeneratedGraphs::MOD.to_string(), self.mod_rs()));
+        self.files(texts)
+    }
+
+    /// [`RustGraphs::generate`] through `runner`'s cache (SCRIPT-24): each graph's module is the
+    /// output of the [`EMIT_STEP`] cook step, keyed by the program's fingerprint and source
+    /// asset, [`EMIT_VERSION`] and the bindings the program uses
+    /// ([`RustEmit::binding_key`]), so only a graph whose key changed is emitted again. The
+    /// files are the same bytes [`RustGraphs::generate`] gives.
+    pub fn generate_cached(
+        &self,
+        runner: &StepRunner,
+    ) -> Result<(GeneratedGraphs, Vec<EmittedGraph>), String> {
+        let mut texts = Vec::with_capacity(self.graphs.len());
+        let mut emitted = Vec::with_capacity(self.graphs.len());
+        for (name, program) in &self.graphs {
+            let options = self.options(name);
+            let step = EmitStep {
+                program,
+                options: &options,
+            };
+            let fingerprint = program.fingerprint().to_le_bytes();
+            let source = program.source.to_bytes();
+            let version = EMIT_VERSION.to_le_bytes();
+            let bindings = options.binding_key(program);
+            let inputs = StepInputs::new()
+                .with("fingerprint", &fingerprint)
+                .with("source", &source)
+                .with("emit_version", &version)
+                .with("bindings", bindings.as_bytes());
+            let out = runner
+                .run(&step, &inputs)
+                .map_err(|err| format!("graph `{name}`: {err}"))?;
+            let text = String::from_utf8(out.bytes)
+                .map_err(|err| format!("graph `{name}`: the cached module is not text: {err}"))?;
+            emitted.push(EmittedGraph {
+                name: name.clone(),
+                fingerprint: program.fingerprint(),
+                cache_hit: out.cache_hit,
+            });
+            texts.push(text);
+        }
+        Ok((self.files(texts), emitted))
+    }
+
+    /// The files for each graph's module text, in graph name order.
+    fn files(&self, texts: Vec<String>) -> GeneratedGraphs {
+        let mut files: Vec<(String, String)> = self
+            .graphs
+            .keys()
+            .zip(texts)
+            .map(|(name, text)| (format!("{name}.rs"), text))
+            .collect();
+        let mod_rs = self.mod_rs();
+        if self.lock {
+            let entries: Vec<LockEntry> = self
+                .graphs
+                .iter()
+                .zip(&files)
+                .map(|((name, program), (_, text))| {
+                    let (source, source_hash) = self.sources.get(name).cloned().unwrap_or_default();
+                    LockEntry {
+                        name: name.clone(),
+                        source,
+                        source_hash,
+                        fingerprint: format!("{:#018x}", program.fingerprint()),
+                        module_hash: crate::graph_build::text_hash(text.as_bytes()),
+                    }
+                })
+                .collect();
+            let lock = lock_text(&self.context, &mod_rs, &entries);
+            files.push((crate::GRAPHS_LOCK.to_string(), lock));
+        }
+        files.push((GeneratedGraphs::MOD.to_string(), mod_rs));
         files.sort();
         GeneratedGraphs { files }
     }
@@ -166,6 +262,53 @@ impl RustGraphs {
         }
         line(&mut out, "}");
         out
+    }
+}
+
+/// The cook step that emits one graph's Rust module (SCRIPT-24).
+pub const EMIT_STEP: &str = "euc.script.emit_rust";
+
+/// The version of [`EMIT_STEP`]: bump it when the step's output for the same inputs changes
+/// for a reason [`EMIT_VERSION`] does not cover. The back end's own changes bump
+/// [`EMIT_VERSION`], which is an input of the step.
+pub const EMIT_STEP_VERSION: u32 = 1;
+
+/// One graph [`RustGraphs::generate_cached`] wrote: its name, its program's fingerprint, and
+/// whether the module came from the cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmittedGraph {
+    pub name: String,
+    pub fingerprint: u64,
+    pub cache_hit: bool,
+}
+
+/// [`EMIT_STEP`]: one graph's module text. The text is a function of the program's
+/// fingerprinted content, its source asset id and the options' [`RustEmit::binding_key`]
+/// (`emit_rust` reads nothing else), and those are exactly the step's inputs, so the program
+/// and options it holds add nothing the key does not cover.
+struct EmitStep<'a> {
+    program: &'a GraphProgram,
+    options: &'a RustEmit,
+}
+
+impl CookStep for EmitStep<'_> {
+    fn name(&self) -> &'static str {
+        EMIT_STEP
+    }
+
+    fn version(&self) -> u32 {
+        EMIT_STEP_VERSION
+    }
+
+    fn run(&self, ctx: &mut CookCtx<'_>) -> Result<Vec<u8>, String> {
+        // The inputs must be the program's own: a stale caller is an error, not a wrong entry.
+        if ctx.input("fingerprint")? != self.program.fingerprint().to_le_bytes() {
+            return Err("the fingerprint input is not the program's".into());
+        }
+        if ctx.input("bindings")? != self.options.binding_key(self.program).as_bytes() {
+            return Err("the bindings input is not the options'".into());
+        }
+        Ok(GraphCompiler::emit_rust(self.program, self.options).into_bytes())
     }
 }
 

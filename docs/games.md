@@ -97,6 +97,53 @@ or `--features`. `xtask package --game` runs it before it packages. A game's own
 call `euc_build::check_shipped_features` instead. Name a game's own test-only features `test-*`,
 so the same check keeps them out of its shipped builds.
 
+## Graphs compiled to Rust
+
+A game ships its visual-script graphs (`.mgraph`) as Rust that the graph back end emits, not
+through the interpreter (SCRIPT-24). It declares the set in a manifest beside the graphs,
+`graphs.ron`, and points its crate at it:
+
+```ron
+(
+    context: "crate::GameCtx",            // the host context type, from the generated module
+    out: "../../src/graphs",              // where the module goes, relative to this file
+    local_crate: Some("my_game"),         // optional: its functions become `crate::` paths
+    rust_paths: {},                       // optional: item -> Rust path, for private modules
+    content_root: Some("../.."),          // optional: what asset paths are relative to
+    graphs: { "door": "door.mgraph", "lift": "lift.mgraph" },
+)
+```
+
+```toml
+[package.metadata.euc]
+script_graphs = ["content/scripts/graphs.ron"]
+```
+
+The manifest holds what is data (which graphs, their module names, the context type, where
+the code goes); the game's code holds what is code (its bindings and reflected functions). The
+game's graph build is one test or tool of its own that loads the set, adds its functions and
+compiles against its bindings, through the cook's step runner so only a graph whose program,
+bindings or back end changed is emitted again:
+
+```rust
+let set = euc_script_bindgen::GraphSet::load(path_to_graphs_ron)?;
+let graphs = set.rust_graphs().with_registry(&my_game::script_registry());
+let build = set.build(graphs, my_game::bindings().api(), &runner)?; // runner: Cooker::step_runner()
+build.generated.sync(&set.out_dir())?; // in a test; EUC_BLESS=1 writes. A tool calls write.
+```
+
+The module directory gets `graphs.lock`: each graph's source hash, program fingerprint and
+module hash, and the back end version. Commit it with the module. A shipping build checks it
+without the game's code, and fails, naming the graph and the fingerprint its module came from,
+when a source changed, a module is missing or edited, or the engine's back end version moved:
+
+```bash
+cargo run -p xtask -- check-graphs --manifest-path <game>/Cargo.toml -p <game crate>
+```
+
+`xtask build --profile` and `xtask package --game` run it too. The engine's own graphs are the
+working example: `engine/crates/gameplay/euc_script_engine_api/graphs/`.
+
 ## 2D games
 
 A 2D game leaves out the 3D world: it depends on `euc_client` with `default-features = false`,

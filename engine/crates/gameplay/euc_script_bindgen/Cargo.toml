@@ -11,13 +11,27 @@ side = "tool"
 ships = false
 
 [dependencies]
+# The graph emit cook step runs on the pipeline's step runner and cache (SCRIPT-24).
+euc_ddc = { workspace = true }
 euc_reflect = { workspace = true }
 euc_script = { workspace = true }
 serde_json = { workspace = true }
+# A graph set's manifest and lock (SCRIPT-24), and the lock's hashes.
+blake3 = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+
+[[bin]]
+# `euc-script-graphs check <graphs.ron>...`: the shipping check of graph sets (SCRIPT-24), which
+# `xtask build --profile` and `xtask package --game` run.
+name = "euc-script-graphs"
+path = "src/bin/euc-script-graphs.rs"
 
 [dev-dependencies]
 # A scratch folder per test (VER-35).
 euc_verify_harness = { workspace = true, default-features = false }
+# A cooked module's source asset id (SCRIPT-24).
+euc_asset_db = { workspace = true }
 euc_ecs = { workspace = true }
 # The graph equivalence corpus (SCRIPT-06): math values, the wind it samples, and the
 # allocation count of compiled calls.

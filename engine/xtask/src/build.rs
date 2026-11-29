@@ -4,7 +4,8 @@
 //! A shipping server profile resolves each crate it builds from `cargo metadata` and refuses one
 //! that links a `client` or `tool` crate. Every shipping profile also reads each crate's
 //! resolved feature graph from `cargo tree` and refuses a dev-only or test-only feature anywhere
-//! in it (BUILD-16, BUILD-24). `--dry-run` prints the Cargo command and stops.
+//! in it (BUILD-16, BUILD-24), and every graph set a crate it builds declares must have fresh
+//! compiled code (SCRIPT-24, `xtask check-graphs`). `--dry-run` prints the Cargo command and stops.
 //! `--time` builds twice, clean and then after touching one source file, and writes the two
 //! wall times to `target/build-times/<profile>.json`; a person copies them into
 //! `verify/baselines` when the reference machine runs it.
@@ -112,6 +113,13 @@ pub fn plan(root: &Path, args: &BuildArgs) -> Result<(BuildProfile, CargoPlan), 
             &ship_tree(&profile, packages),
             crate::ship_features::cargo_tree(root),
         )?;
+        // Graphs compiled to Rust are fresh: a shipping build refuses stale code rather than
+        // falling back to the interpreter (SCRIPT-24).
+        let graphs = crate::graphs::Args {
+            manifest: None,
+            packages: packages.to_vec(),
+        };
+        println!("{}", crate::graphs::check(root, &graphs, false)?);
     }
     let plan = profile.plan(&args.packages, &BuildSettings::load(root), &host(root));
     Ok((profile, plan))

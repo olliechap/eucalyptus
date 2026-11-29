@@ -146,6 +146,8 @@ pub enum ValueType {
     Vec4,
     Texture2D,
     Sampler,
+    /// A virtual texture parameter (REND-39); only `material.virtual_texture_sample` takes it.
+    VirtualTexture,
 }
 
 impl ValueType {
@@ -156,7 +158,7 @@ impl ValueType {
             ValueType::Vec2 => Some(2),
             ValueType::Vec3 => Some(3),
             ValueType::Vec4 => Some(4),
-            ValueType::Texture2D | ValueType::Sampler => None,
+            ValueType::Texture2D | ValueType::Sampler | ValueType::VirtualTexture => None,
         }
     }
 
@@ -179,6 +181,8 @@ impl ValueType {
             ValueType::Vec4 => "vec4<f32>",
             ValueType::Texture2D => "texture_2d<f32>",
             ValueType::Sampler => "sampler",
+            // The parameter's slot: it names the bindings the sample reads.
+            ValueType::VirtualTexture => "u32",
         }
     }
 }
@@ -264,6 +268,11 @@ pub enum NodeOp {
     /// Inputs `texture`, `sampler` (optional), `uv` (optional, UV0); outputs `rgba`, `rgb`,
     /// `r`, `g`, `b`, `a`.
     TextureSample,
+    /// Surface, masked and translucent domains (REND-39): samples a virtual texture with
+    /// `vt_sample`, trilinear across its pages, and writes the page it wants into the
+    /// feedback, from one pixel of each feedback block. Inputs `texture` (a virtual texture
+    /// parameter) and `uv` (optional, UV0); outputs `rgba`, `rgb`, `r`, `g`, `b`, `a`.
+    VirtualTextureSample,
     Add,
     Subtract,
     Multiply,
@@ -442,6 +451,7 @@ impl NodeOp {
             NodeOp::SceneDepth => "material.scene_depth",
             NodeOp::Screen => "material.screen",
             NodeOp::TextureSample => "material.texture_sample",
+            NodeOp::VirtualTextureSample => "material.virtual_texture_sample",
             NodeOp::Add => "material.add",
             NodeOp::Subtract => "material.subtract",
             NodeOp::Multiply => "material.multiply",
@@ -507,6 +517,9 @@ impl NodeOp {
             }
             NodeOp::Screen => "Post only: the target's size in pixels and one pixel in UV.",
             NodeOp::TextureSample => "Reads a texture at a UV, by default the mesh's first UVs.",
+            NodeOp::VirtualTextureSample => {
+                "Reads a streamed virtual texture at a UV, by default the mesh's first UVs."
+            }
             NodeOp::Add => "a + b, per component.",
             NodeOp::Subtract => "a - b, per component.",
             NodeOp::Multiply => "a * b, per component.",
@@ -559,6 +572,7 @@ impl NodeOp {
             | NodeOp::TerrainLayer
             | NodeOp::Screen => "Surface",
             NodeOp::TextureSample
+            | NodeOp::VirtualTextureSample
             | NodeOp::TerrainLayerTexture { .. }
             | NodeOp::SceneColor
             | NodeOp::SceneDepth
@@ -601,6 +615,10 @@ impl NodeOp {
                     exact(ValueType::Sampler),
                     PinDefault::DefaultSampler,
                 ),
+                pin("uv", exact(ValueType::Vec2), Surface("uv")),
+            ],
+            NodeOp::VirtualTextureSample => vec![
+                pin("texture", exact(ValueType::VirtualTexture), REQ),
                 pin("uv", exact(ValueType::Vec2), Surface("uv")),
             ],
             NodeOp::Add
@@ -663,9 +681,10 @@ impl NodeOp {
     pub fn output_names(&self) -> &'static [&'static str] {
         match self {
             NodeOp::Output => &[],
-            NodeOp::TextureSample | NodeOp::TerrainLayerTexture { .. } | NodeOp::SceneColor => {
-                &["rgba", "rgb", "r", "g", "b", "a"]
-            }
+            NodeOp::TextureSample
+            | NodeOp::VirtualTextureSample
+            | NodeOp::TerrainLayerTexture { .. }
+            | NodeOp::SceneColor => &["rgba", "rgb", "r", "g", "b", "a"],
             NodeOp::SceneDepth => &["linear", "raw"],
             NodeOp::Screen => &["size", "texel"],
             NodeOp::TerrainLayer => &["color", "roughness", "uv", "weight"],
@@ -856,6 +875,7 @@ pub fn catalogue() -> Vec<NodeDesc> {
         NodeOp::SceneDepth,
         NodeOp::Screen,
         NodeOp::TextureSample,
+        NodeOp::VirtualTextureSample,
         NodeOp::Add,
         NodeOp::Subtract,
         NodeOp::Multiply,
