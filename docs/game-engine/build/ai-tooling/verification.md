@@ -1131,6 +1131,10 @@ Still open:
 - Person check: MEM-13: in a P4 game session on the reference machine with `mem.budget_profile` `auto`, record each tag's peak `subtree_bytes` from the memory report against the chosen built-in profile; a tag over its soft budget in normal play goes to a person to restate the profile's row.
 - Person check: VOX-09: on the reference machine, run `cargo test --release -p euc_voxel --test bench_rebuild -- --include-ignored` and record `euc_voxel::bench_voxel_paint_frame` with `budgets-sync --write` (target 0.25 ms, hard 0.5 ms; 0.128 ms median on a 4-core container, `extra-b32-ruler.log`); a row over its target goes to a person to rule on the row.
 - Person check: MEM-18: in a browser session of the 2D client on the reference machine with `mem.budget_profile` `auto` (so `web`), record each tag's peak `subtree_bytes` from the memory report against the `web` profile; a tag over its soft budget in normal play goes to a person to restate the row.
+- Person check: ENV-22: on the reference GPU, time `env.cloud_sky` while clouds move (2,048 marches a frame; 32,768 on its first frame) beside the clouds' own budget row; a cost a person finds too high goes to a WP (a coarser table or fewer texels a frame).
+- Person check: LGT-36: on the reference GPU, run `cargo test --release -p euc_lighting_bake --test time_keys -- --ignored --exact measure_time_key_costs --nocapture` and record `lighting.probe_blend` and the lightmap pass with one key and with two (lavapipe: 0.67 ms, 2.12 ms and 3.86 ms, `extra-b33-2.log`); the lightmap pass has no budget row yet, so the figures go to a person to set one.
+- Person check: REND-34: on the reference GPU, the cost of decoding compact static instances in vertex shaders against REND-32's expanded path over the same scene; a cost a person finds too high goes to a WP (a per-frame decode cache).
+- Person check: TERR-21: on the reference GPU, time ground-cover shadows (`foliage.ground_cover_shadow`) against the 'Shadow passes share (terrain + foliage)' row (1.0 ms target, 1.5 ms limit); `bench_ground_cover` draws no shadow view yet, so the run adds one or times a shadow view in a frame capture; a miss goes to a WP.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -1284,6 +1288,11 @@ Still open:
 - Person check: PKG-24: upload a release folder from `xtask web --package` to a static host (GitHub Pages or itch.io) and play it in desktop Chrome; on a host that reads `_headers` (Netlify or Cloudflare Pages), the hashed files come back with `immutable`.
 - Person check: PLAT-26: in desktop Chrome, a game that asks for mouse look locks the pointer on the first click, Esc lets it go and the next click takes it back; a fullscreen button enters fullscreen and Esc leaves it for good; F5, Tab and the arrows do nothing to the page while the canvas has focus; switching tabs silences the game and coming back does not jump it forward; zooming the page (Ctrl and +) keeps the canvas sharp.
 - Person check: CHAR-21: run `euc_char_render` `tests/map_shadows.rs` on real GPU hardware, and look at a lit character's sun shadow in a viewport (bias and acne at character scale, the holes of its hair cards; no golden is added).
+- Person check: ENV-15: on real GPU hardware, run `euc_env_render` `tests/fog.rs` (its material-volume tests ran on lavapipe only), and look at a fog volume whose medium is a Volume-domain material in a viewport; no golden is added.
+- Person check: ENV-22: on a real GPU, look at an overcast and a broken sky lighting a scene and in a mirror floor (the sky capture and the cube with clouds), and run `euc_env_render` `tests/clouds.rs` there; no golden is added.
+- Person check: LGT-36: on real GPU hardware, run `euc_lighting_bake` `tests/time_keys.rs` (end keys bit for bit, the midpoint against the CPU twin), and watch baked light follow a moving sun between two time keys in a viewport; no golden is added.
+- Person check: REND-34: on real GPU hardware, run `euc_renderer` `tests/static_instances.rs` and `tests/scene_accessors.rs` (compact static instances decoded in vertex shaders; lavapipe only so far), on a device with wgpu's default eight storage buffers a group if one is at hand.
+- Person check: TERR-21: on real hardware, look at lit, shadowed ground cover in wind in a viewport (`standard.foliage` and a Foliage material of your own), and run `euc_terrain_render` `tests/ground_cover.rs` there; no golden is added.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

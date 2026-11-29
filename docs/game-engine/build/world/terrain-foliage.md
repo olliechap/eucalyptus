@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), its edit log's reader bounded by its input (TERR-30, review), source tiles on disk (TERR-20, done), torn saves refused (TERR-31, review), overlapping junctions merged (TERR-32, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, done), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), its edit log's reader bounded by its input (TERR-30, review), source tiles on disk (TERR-20, done), torn saves refused (TERR-31, review), overlapping junctions merged (TERR-32, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, done) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -3352,7 +3352,7 @@ must be a plain name (no `..`), and `dir` must not itself be a link. Then they w
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-30 | review |
+| P4 | M | WPART-30 | done |
 
 **Goal.** Filed by WPART-30, which let a payload kind stage a cell's data in that cell's arena
 (`CellStaging`, `CellPayloadKind::on_loaded_staged`) and left terrain's kinds on the heap. Terrain
@@ -3497,11 +3497,14 @@ World budget the cells reach, the margin cells and a far cell are shed, their te
 `Terrain` and `FoliageInstances`, and the charge and level fall).
 
 Still open:
-- Person check: `euc_memory` is a protected area: review `ArenaView`, `SharedRange` and its `unsafe impl Sync`, the view's `Send`/`Sync` impls, `Deref` and `CellArena::view` (`cells.rs`), and that `CellArenas::release` may now leave pages a view reads mapped and charged until the view drops.
-- Person check: WPART-30, WPART-22, MEM-06 and MEM-13 (done): carried; this WP is provisional on them.
-- Person check: terrain is charged to `MemTag::World` with its cells, not to the `MemTag::Terrain` the terrain spec's Integration points list; confirm, or file a terrain tag (a set of terrain's own arenas).
+- Architect approval of `euc_memory` (`src/cells.rs`, `src/lib.rs`) for `9f416518`: given (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/retro-TERR-29.md
+- Person check (delegated, Decision Maker, 2026-11-29): met, the architect approval above. `euc_memory` is a protected area: review `ArenaView`, `SharedRange` and its `unsafe impl Sync`, the view's `Send`/`Sync` impls, `Deref` and `CellArena::view` (`cells.rs`), and that `CellArenas::release` may now leave pages a view reads mapped and charged until the view drops.
+- Person check (delegated, Decision Maker, 2026-11-29): met, reviews/done-sweep/batch33-ruling.md P10. WPART-30, WPART-22, MEM-06 and MEM-13 (done): carried; this WP is provisional on them.
+- Person check (delegated, Decision Maker, 2026-11-29): decided, `MemTag::World` as built, reviews/done-sweep/batch33-ruling.md P10; the unmeasurable budget row is filed as TERR-33 (F1). Terrain is charged to `MemTag::World` with its cells, not to the `MemTag::Terrain` the terrain spec's Integration points list; confirm, or file a terrain tag (a set of terrain's own arenas).
 - Navigation's kind: NAV-18, review.
-- The eucalyptus MCP server did not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The eucalyptus MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 13, with `reviews/done-sweep/retro-TERR-29.md` (approve); `euc_memory` approved (Q3), with Miri covering `cells::tests` in the ci (b15a L19634 to L19646); its checks met and decided (P10); filing: TERR-33 (F1); record `reviews/done-sweep/TERR-29.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### TERR-30 The MTED reader reserves no more than its input holds
 
@@ -3813,7 +3816,7 @@ bearings; the lane cook orders headings without trigonometry). A junction no mer
 unchanged to the bit. `lane_block.txt` is unchanged. Only the `roads` line of the reference
 golden moved.
 
-**Built (review).** As above. Provisional on: NAV-19 (review), whose `crossing_connectors` is the
+**Built (review).** As above. Provisional on: NAV-19 (done), whose `crossing_connectors` is the
 check this WP passes, and PROC-11 (review), whose reference world and golden it changes. TERR-07
 is `done`. Choices made here:
 - **Merge rather than drop or shrink.** Dropping the inner junction would leave road 1 starting
@@ -3864,6 +3867,29 @@ Still open:
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Splines), navigation's
 lane graphs.
+
+### TERR-33 Terrain's CPU memory row measured with cell arenas
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TERR-29 | todo |
+
+**Goal.** Filed by the TERR-29 done ruling (`reviews/done-sweep/batch33-ruling.md` F1, P10). The terrain spec names `MemTag::Terrain`
+in Threading and memory, Integration points ("`euc_memory`: add `MemTag::Terrain`") and the budget
+row "CPU memory (`MemTag::Terrain`, resident) ≤ 300 MB / 450 MB". No such tag exists in
+`euc_memory`, and since TERR-29 streamed terrain is charged to `MemTag::World` through the cell
+arena, so the row cannot be measured. Count the bytes each payload kind stages in a cell's arena
+(`CellStaging::stage` knows its kind) and report them by kind in the cell's memory row and the world
+report. Charge terrain data that lives outside cells (a layer switched on later,
+`CellStaging::heap`, the non-streamed path) to a `Terrain` tag registered as a child of `World`.
+Then restate the row's "How measured" as terrain's staged bytes plus that tag.
+
+**Tests.** A streamed world's terrain staged bytes equal the sizes of its tiles, far tiles and
+foliage lists; they fall to 0 when the cells unload; the report lists kinds in a stable order; a
+heap-staged tile is charged to the child tag. A new tag in `euc_memory` (`tags.rs`) is a protected
+path: the architect approves it at the WP's review.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (budgets, Integration points), TERR-29.
 
 ## Module rules for implementers
 
@@ -4001,7 +4027,7 @@ software rasteriser and measures nothing here.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-19, MAT-10 | review |
+| P4 | M | TERR-19, MAT-10 | done |
 
 **Goal.** Ground cover is shaded by a material, and near ground cover casts shadows. The tufts
 TERR-09 draws are no longer shaded by a fixed fragment of the feature's own: a new staged material
@@ -4137,7 +4163,7 @@ pub fn ground_cover_shadow_reach(draw: &GroundCoverTypeDraw, distance_m: f32,
 **Tests.** `euc_materials` unit: `the_standard_foliage_material_compiles_to_gbuffer_and_depth_entries`,
 `foliage_reads_the_surface_outputs_and_the_mask`, `vertex_colour_reads_the_stage_in_foliage`,
 `a_foliage_stage_is_checked`, `foliage_permutations_count_twice_a_stage_against_the_surface_budget`,
-`the_prewarm_gate_counts_a_foliage_fallback`, `the_cook_holds_foliage_records_for_each_stage`, and
+`the_prewarm_gate_counts_a_foliage_fallback`, the cook's foliage records for each module and stage, G-buffer and shadow, and the standard material's (in `foliage_permutations_count_twice_a_stage_against_the_surface_budget`; reviews/done-sweep/batch33-ruling.md Q2), and
 `other_modules_hash_as_before` (the standard opaque module's hash held as a constant).
 `euc_terrain_render` unit: `the_shadow_reach_follows_the_mode_the_cull_and_the_setting`,
 `the_stage_reads_its_uniforms_before_branching`. GPU (any adapter, numbers):
@@ -4169,7 +4195,7 @@ checksum `(34_471_878_904_926_925, 158_098)` is unchanged (nothing in `euc_terra
 `ContentHash(4357457279617358560)` on `main` and here, and `other_modules_hash_as_before` holds
 it; cooked PSO payloads stay valid and need no new cook unless a game adds Foliage materials or
 registers the ground-cover stage (then the payload gains their records). Choices the specs leave
-open, made here for a person to confirm:
+open, made here for a person to confirm (confirmed as built, delegated, Decision Maker, 2026-11-29, reviews/done-sweep/batch33-ruling.md P9):
 - **A new built-in domain, Foliage, not `Custom`.** The materials spec lists "plus registered
   domains from other crates" and a two-sided foliage shading model; `register_domain` is not
   built, and a domain other modules (geometry's cards, TERR-22's meshes, a future foliage
@@ -4202,14 +4228,16 @@ open, made here for a person to confirm:
 - **Split**: meshes are TERR-22 (outline).
 
 Still open:
-- Person check: the Foliage domain as a materials-module interface (MAT review): its inputs,
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch33-ruling.md P9. The Foliage domain as a materials-module interface (MAT review): its inputs,
   outputs, the back-face normal, the budget it counts against, and the two pipelines a stage.
-- Person check: the ground-cover shadow budget ("Shadow passes share (terrain + foliage)",
+- Person check (delegated, Decision Maker, 2026-11-29): Carried to VER-20 (reviews/done-sweep/batch33-ruling.md P2). The ground-cover shadow budget ("Shadow passes share (terrain + foliage)",
   1.0 ms) on reference hardware: not measured; `bench_ground_cover` draws no shadow view yet.
-- Person check: a look at lit, shadowed ground cover in wind on real hardware (no golden added).
-- Person check: `foliage.groundcover_shadow_distance_m`'s default and tiers.
-- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+- Person check (delegated, Decision Maker, 2026-11-29): Carried to VER-23 (reviews/done-sweep/batch33-ruling.md P1). A look at lit, shadowed ground cover in wind on real hardware (no golden added).
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch33-ruling.md P9. `foliage.groundcover_shadow_distance_m`'s default and tiers.
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
   cargo-deny and Miri are not installed here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 12, with `reviews/done-sweep/retro-b33-prs.md`; D2 (Q2); its choices decided (P9); carries: the shadow budget to VER-20 (P2), the look to VER-23 (P1); record `reviews/done-sweep/TERR-21.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### TERR-22 Ground cover drawn as meshes
 
