@@ -68,6 +68,16 @@ fn fmax(a: f64, b: f64) -> f64 {
     }
 }
 
+/// The smaller of two distances, as [`fmax`].
+#[inline(always)]
+fn fmin(a: f64, b: f64) -> f64 {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
 fn non_zero_sign(v: f64) -> f64 {
     if v > 0.0 {
         1.0
@@ -1303,8 +1313,13 @@ fn texel_distances(
 /// edges farther than that from a texel are not measured, and a channel with no edge of its
 /// colour within `limit` reads `limit` on the fill's side. A field stored with a range of
 /// `2 * limit` or less ([`Field::to_rgba8`]) is the same as one measured without a limit.
-#[allow(clippy::needless_range_loop)] // Channels index several arrays together.
 pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
+    generate_with(shape, width, height, limit, true)
+}
+
+/// [`generate`], with or without [`correct_inversions`] (tests show what it mends).
+#[allow(clippy::needless_range_loop)] // Channels index several arrays together.
+fn generate_with(shape: &Shape, width: u32, height: u32, limit: f64, inversions: bool) -> Field {
     let original = shape.closed();
     let all: Vec<Seg> = original.iter().flatten().copied().collect();
     let fill_edges = FillEdges::new(monotone(&all));
@@ -1446,7 +1461,10 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
         }
     }
 
-    correct_clashes(&mut texels, width, height);
+    let mut sides = correct_clashes(&mut texels, &fills, width, height);
+    if inversions {
+        correct_inversions(&mut texels, &mut sides, width, height, &edges, &fill_edges);
+    }
     Field {
         width,
         height,
@@ -1477,8 +1495,427 @@ fn on_outline(edges: &[Edge], fill: &FillEdges, p: P) -> bool {
     left != right
 }
 
+/// How deep, in texels from the nearest edge, a point may lie on the wrong side of the field
+/// as drawn before [`correct_inversions`] mends it. Every glyph of the engine font but `*`
+/// reads the wrong side no deeper than a sixteenth of a texel (the median's rounding where
+/// edges meet); `*` read 0.62 deep, a hole once a texel spans a few pixels.
+const INVERSION_DEPTH: f64 = 0.125;
+
+/// Points looked at along each side of a texel quad, `SAMPLES` by `SAMPLES` in all.
+const INVERSION_SAMPLES: u32 = 8;
+
+/// Sweeps over the quads; a sweep that mends nothing ends the pass.
+const INVERSION_SWEEPS: u32 = 4;
+
+/// The bilinear value of channel `c` of a quad `[top left, top right, bottom left, bottom
+/// right]` at `(fx, fy)`, in the order [`crate::draw::field_coverage`] interpolates.
+#[inline(always)]
+fn lerp_quad(q: &[[f64; 4]; 4], c: usize, fx: f64, fy: f64) -> f64 {
+    let top = q[0][c] + (q[1][c] - q[0][c]) * fx;
+    let bottom = q[2][c] + (q[3][c] - q[2][c]) * fx;
+    top + (bottom - top) * fy
+}
+
+/// Whether every edge lies farther than `floor` from `p`.
+fn clear_of_edges(edges: &[Edge], p: P, floor: f64) -> bool {
+    edges.iter().all(|e| {
+        let b = &e.bounds;
+        let dx = fmax(fmax(b[0] - p.0, p.0 - b[2]), 0.0);
+        let dy = fmax(fmax(b[1] - p.1, p.1 - b[3]), 0.0);
+        dx * dx + dy * dy > floor * floor || e.signed_distance(p).0.d.abs() > floor
+    })
+}
+
+/// The distance from `p` to the nearest edge, or `cap` when none is nearer.
+fn nearest_edge(edges: &[Edge], p: P, cap: f64) -> f64 {
+    let mut best = cap;
+    for e in edges {
+        let b = &e.bounds;
+        let dx = fmax(fmax(b[0] - p.0, p.0 - b[2]), 0.0);
+        let dy = fmax(fmax(b[1] - p.1, p.1 - b[3]), 0.0);
+        if dx * dx + dy * dy < best * best {
+            let d = e.signed_distance(p).0.d.abs();
+            if d < best {
+                best = d;
+            }
+        }
+    }
+    best
+}
+
+/// Slack on the bounds of [`walk`], far above the rounding of a bilinear interpolation.
+const BOUND_SLACK: f64 = 1e-9;
+
+/// The channels of quad `q` at `(fx, fy)`.
+#[inline(always)]
+fn channels_at(q: &[[f64; 4]; 4], fx: f64, fy: f64) -> [f64; 3] {
+    [
+        lerp_quad(q, 0, fx, fy),
+        lerp_quad(q, 1, fx, fy),
+        lerp_quad(q, 2, fx, fy),
+    ]
+}
+
+/// A quad of texels `[top left, top right, bottom left, bottom right]` as [`walk`] reads it:
+/// where its top left texel's centre is, the fill, and the side whose points it looks at
+/// (`None` for both).
+struct QuadWalk<'a> {
+    q: [[f64; 4]; 4],
+    origin: P,
+    fill: &'a FillEdges,
+    side: Option<bool>,
+}
+
+impl QuadWalk<'_> {
+    /// The fill at `(fx, fy)` and a lower bound on the distance from there to the edges. A
+    /// corner's true distance is a disc around it with no edge inside, so a point in one has
+    /// that corner's fill and lies at least as deep as the disc reaches past it; the fill is
+    /// asked only where no disc reaches.
+    fn fill_at(&self, fx: f64, fy: f64) -> (bool, f64) {
+        let mut known = None;
+        let mut depth = 0.0f64;
+        for (k, corner) in self.q.iter().enumerate() {
+            let (ox, oy) = (fx - (k & 1) as f64, fy - (k >> 1) as f64);
+            let d2 = ox * ox + oy * oy;
+            let r = corner[3].abs();
+            if r * r > d2 {
+                known = Some(corner[3] > 0.0);
+                depth = fmax(depth, r - d2.sqrt());
+            }
+        }
+        let p = (self.origin.0 + fx, self.origin.1 + fy);
+        (known.unwrap_or_else(|| self.fill.filled(p)), depth)
+    }
+
+    /// The fill of the square `(x0, y0)` to `(x0 + size, y0 + size)` when one corner's disc
+    /// holds it whole.
+    fn covered(&self, x0: f64, y0: f64, size: f64) -> Option<bool> {
+        for (k, corner) in self.q.iter().enumerate() {
+            let (kx, ky) = ((k & 1) as f64, (k >> 1) as f64);
+            let dx = fmax((x0 - kx).abs(), (x0 + size - kx).abs());
+            let dy = fmax((y0 - ky).abs(), (y0 + size - ky).abs());
+            if corner[3] * corner[3] > dx * dx + dy * dy {
+                return Some(corner[3] > 0.0);
+            }
+        }
+        None
+    }
+}
+
+/// Calls `wrong` with each point of the square `(x0, y0)` to `(x0 + size, y0 + size)` of a
+/// quad, on a grid of [`INVERSION_SAMPLES`] (the centres of squares an eighth of the quad
+/// across), whose interpolated median reads the side other than its fill, with a lower bound
+/// on its distance from the edges; with a `side`, only points of that fill. Stops at the first
+/// point `wrong` answers `true` for, and says whether it did.
+///
+/// Each interpolated channel lies between its values at a square's corners (`c`), so the
+/// median of their least and of their greatest values bound the median there: a square that
+/// reads one side throughout, where the fill is that side (a corner's disc holds it) or the
+/// side looked at is that one, is passed over, and the rest are quartered down to the grid.
+fn walk(
+    w: &QuadWalk,
+    x0: f64,
+    y0: f64,
+    size: f64,
+    c: &[[f64; 3]; 4],
+    wrong: &mut impl FnMut(P, f64) -> bool,
+) -> bool {
+    let low = |ch: usize| fmin(fmin(c[0][ch], c[1][ch]), fmin(c[2][ch], c[3][ch]));
+    let high = |ch: usize| fmax(fmax(c[0][ch], c[1][ch]), fmax(c[2][ch], c[3][ch]));
+    let reads = if median(low(0), low(1), low(2)) > BOUND_SLACK {
+        Some(true)
+    } else if median(high(0), high(1), high(2)) < -BOUND_SLACK {
+        Some(false)
+    } else {
+        None
+    };
+    let pass = match (w.side, reads) {
+        (Some(side), Some(r)) => r == side,
+        (Some(_), None) => false,
+        (None, Some(r)) => w.covered(x0, y0, size) == Some(r),
+        (None, None) => false,
+    };
+    if pass {
+        return false;
+    }
+    let h = size * 0.5;
+    let q = &w.q;
+    if size <= 1.0 / f64::from(INVERSION_SAMPLES) {
+        let (fx, fy) = (x0 + h, y0 + h);
+        let v = channels_at(q, fx, fy);
+        let reads = median(v[0], v[1], v[2]) > 0.0;
+        let (filled, depth) = w.fill_at(fx, fy);
+        return reads != filled
+            && w.side.is_none_or(|side| filled == side)
+            && wrong((w.origin.0 + fx, w.origin.1 + fy), depth);
+    }
+    let top = channels_at(q, x0 + h, y0);
+    let left = channels_at(q, x0, y0 + h);
+    let mid = channels_at(q, x0 + h, y0 + h);
+    let right = channels_at(q, x0 + size, y0 + h);
+    let bottom = channels_at(q, x0 + h, y0 + size);
+    walk(w, x0, y0, h, &[c[0], top, left, mid], wrong)
+        || walk(w, x0 + h, y0, h, &[top, c[1], mid, right], wrong)
+        || walk(w, x0, y0 + h, h, &[left, mid, c[2], bottom], wrong)
+        || walk(w, x0 + h, y0 + h, h, &[mid, right, bottom, c[3]], wrong)
+}
+
+/// [`walk`] over the whole of quad `(i, j)` of `texels`.
+fn walk_quad(
+    texels: &[[f64; 4]],
+    width: u32,
+    (i, j): (u32, u32),
+    fill: &FillEdges,
+    side: Option<bool>,
+    wrong: &mut impl FnMut(P, f64) -> bool,
+) -> bool {
+    let at = |x: u32, y: u32| texels[(y * width + x) as usize];
+    let q = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
+    let w = QuadWalk {
+        q,
+        origin: (f64::from(i) + 0.5, f64::from(j) + 0.5),
+        fill,
+        side,
+    };
+    let c = [
+        channels_at(&q, 0.0, 0.0),
+        channels_at(&q, 1.0, 0.0),
+        channels_at(&q, 0.0, 1.0),
+        channels_at(&q, 1.0, 1.0),
+    ];
+    walk(&w, 0.0, 0.0, 1.0, &c, wrong)
+}
+
+/// Whether a point of quad `(i, j)` whose fill is `side` reads the other side more than
+/// [`INVERSION_DEPTH`] from every edge.
+fn quad_inverted(
+    texels: &[[f64; 4]],
+    width: u32,
+    quad: (u32, u32),
+    edges: &[Edge],
+    fill: &FillEdges,
+    side: bool,
+) -> bool {
+    let t = INVERSION_DEPTH;
+    walk_quad(texels, width, quad, fill, Some(side), &mut |p, depth| {
+        depth > t || clear_of_edges(edges, p, t)
+    })
+}
+
+/// Depths of wrong points, in texels, that weighing a change does not tell apart from none:
+/// a step of the stored field's bytes.
+const DEPTH_FLOOR: f64 = 1.0 / 32.0;
+
+/// The greatest distance from the edges of a point of quad `(i, j)` that reads the wrong side
+/// of the fill, or `worst` if that is greater (a point no deeper than it is not measured).
+/// Stops once it reaches `stop`.
+fn quad_depth(
+    texels: &[[f64; 4]],
+    width: u32,
+    quad: (u32, u32),
+    (edges, fill): (&[Edge], &FillEdges),
+    mut worst: f64,
+    stop: f64,
+) -> f64 {
+    walk_quad(texels, width, quad, fill, None, &mut |p, depth| {
+        if depth > worst || clear_of_edges(edges, p, worst) {
+            worst = fmax(worst, nearest_edge(edges, p, f64::MAX));
+        }
+        worst >= stop
+    });
+    worst
+}
+
+/// A texel's fill, beside its channels' signs from [`signs`]: inside (bit 3) or outside (bit 7).
+const FILLED: u8 = 1 << 3;
+const EMPTY: u8 = 1 << 7;
+
+/// How near the outline, in texels, a texel lies on it: under a step of the stored field's
+/// bytes (12 texels of range in 255 steps), so its side is not told by them.
+const ON_OUTLINE: f64 = 1.0 / 32.0;
+
+/// The fill bits of a texel whose fill is `filled` and true distance `d`: a texel on the
+/// outline ([`ON_OUTLINE`]) may share either side with a quad.
+fn fill_bits(filled: bool, d: f64) -> u8 {
+    if d.abs() < ON_OUTLINE {
+        FILLED | EMPTY
+    } else if filled {
+        FILLED
+    } else {
+        EMPTY
+    }
+}
+
+/// Whether a quad whose texels' [`signs`] and fill bits are ANDed into `all` can read the wrong
+/// side inside: its four texels share a fill, yet no two channels keep that side at all four,
+/// so two different channels cross over at different corners and the median between them can
+/// dip. A quad that straddles the outline changes side by right, and is not looked at.
+const fn dip_inside(all: u8) -> bool {
+    all & FILLED != 0 && (all & 7).count_ones() < 2
+}
+
+/// [`dip_inside`] on the outside.
+const fn dip_outside(all: u8) -> bool {
+    all & EMPTY != 0 && ((all >> 4) & 7).count_ones() < 2
+}
+
+/// [`dip_inside`] or [`dip_outside`], for every ANDed byte.
+const MAY_DIP: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut all = 0;
+    while all < 256 {
+        table[all] = dip_inside(all as u8) || dip_outside(all as u8);
+        all += 1;
+    }
+    table
+};
+
+/// Where contours meet at a narrow stretch of fill (the root of a spoke between two
+/// junctions), a channel can carry the pseudo-distance of an edge from beyond its end across
+/// the fill, and between two texels that each read right the median of the interpolated
+/// channels dips to the wrong side: a hole inside the fill or a blot outside it. The legacy
+/// clash pass sees only neighbours whose two channels both jump. This looks at the field as it
+/// is drawn, in each quad that may dip ([`dip_inside`]), and where a point of the quad's own
+/// side reads the other more than [`INVERSION_DEPTH`] from every edge it makes the one change
+/// to one corner texel that most lowers the deepest wrong point in the quads that texel
+/// touches: a channel on the other side from the texel's median moved a quarter, half, three
+/// quarters or all the way to it. A change that lowers nothing is not made, and a field with
+/// no such point is not touched. `sides` holds each texel's [`signs`] and fill bits.
+#[allow(clippy::needless_range_loop)] // Corners index the quad and the texels together.
+fn correct_inversions(
+    texels: &mut [[f64; 4]],
+    sides: &mut [u8],
+    width: u32,
+    height: u32,
+    edges: &[Edge],
+    fill: &FillEdges,
+) {
+    if width < 2 || height < 2 {
+        return;
+    }
+    let w = width as usize;
+    let at = |x: u32, y: u32| (y * width + x) as usize;
+    // The quads around texel `(x, y)`.
+    let quads_around = move |x: u32, y: u32| {
+        (y.saturating_sub(1)..=y.min(height - 2))
+            .flat_map(move |j| (x.saturating_sub(1)..=x.min(width - 2)).map(move |i| (i, j)))
+    };
+    // The deepest wrong point in the quads around texel `(x, y)` (none deeper than
+    // DEPTH_FLOOR reads as DEPTH_FLOOR), measured until it reaches `stop`.
+    let around = |texels: &[[f64; 4]], x: u32, y: u32, stop: f64| {
+        let mut worst = DEPTH_FLOOR;
+        for quad in quads_around(x, y) {
+            worst = quad_depth(texels, width, quad, (edges, fill), worst, stop);
+            if worst >= stop {
+                break;
+            }
+        }
+        worst
+    };
+    let mut found: Vec<(u32, u32)> = Vec::new();
+    let mut pair = vec![0u8; w];
+    for _ in 0..INVERSION_SWEEPS {
+        found.clear();
+        for (j, rows) in sides.windows(2 * w).step_by(w).enumerate() {
+            let (top, bottom) = rows.split_at(w);
+            for ((p, a), b) in pair.iter_mut().zip(top).zip(bottom) {
+                *p = a & b;
+            }
+            for (i, p) in pair.windows(2).enumerate() {
+                if MAY_DIP[usize::from(p[0] & p[1])] {
+                    found.push((i as u32, j as u32));
+                }
+            }
+        }
+        let mut changed = false;
+        for &(i, j) in &found {
+            let corners = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
+            loop {
+                let all = corners.iter().fold(0xff, |a, k| a & sides[*k]);
+                // A quad of texels on the outline may share either side.
+                let inverted = (dip_inside(all)
+                    && quad_inverted(texels, width, (i, j), edges, fill, true))
+                    || (dip_outside(all)
+                        && quad_inverted(texels, width, (i, j), edges, fill, false));
+                if !inverted {
+                    break;
+                }
+                // Every change of one corner, and how much it lowers the deepest wrong point
+                // around that corner; the largest wins (ties to the first tried). Each quad
+                // is measured once as it stands; a change is measured only until it cannot win.
+                let mut depth = [[DEPTH_FLOOR; 3]; 3];
+                for (dj, row) in depth.iter_mut().enumerate() {
+                    for (di, d) in row.iter_mut().enumerate() {
+                        let (qi, qj) = (
+                            (i + di as u32).wrapping_sub(1),
+                            (j + dj as u32).wrapping_sub(1),
+                        );
+                        if qi < width - 1 && qj < height - 1 {
+                            *d = quad_depth(
+                                texels,
+                                width,
+                                (qi, qj),
+                                (edges, fill),
+                                DEPTH_FLOOR,
+                                f64::MAX,
+                            );
+                        }
+                    }
+                }
+                let mut pick: Option<(usize, [f64; 4], f64)> = None;
+                for (n, &k) in corners.iter().enumerate() {
+                    let old = texels[k];
+                    let m = median(old[0], old[1], old[2]);
+                    let (cx, cy) = (n & 1, n >> 1);
+                    let (x, y) = (i + cx as u32, j + cy as u32);
+                    // Corner (cx, cy) of quad (i, j) touches quads (i + cx - 1, j + cy - 1) to
+                    // (i + cx, j + cy): rows and columns cx and cx + 1 of `depth`.
+                    let before = fmax(
+                        fmax(depth[cy][cx], depth[cy][cx + 1]),
+                        fmax(depth[cy + 1][cx], depth[cy + 1][cx + 1]),
+                    );
+                    if before <= DEPTH_FLOOR {
+                        continue;
+                    }
+                    // Only a channel on the other side from the texel's median can carry
+                    // the median across between texels.
+                    let mut tries = Vec::with_capacity(8);
+                    for c in 0..3 {
+                        if old[c] != 0.0 && (old[c] > 0.0) != (m > 0.0) {
+                            for f in [0.25, 0.5, 0.75, 1.0] {
+                                let mut t = old;
+                                t[c] = old[c] + (m - old[c]) * f;
+                                tries.push(t);
+                            }
+                        }
+                    }
+                    for t in tries {
+                        texels[k] = t;
+                        let best = pick.map_or(0.0, |(_, _, best)| best);
+                        let gain = before - around(texels, x, y, before - best);
+                        if gain > best {
+                            pick = Some((k, t, gain));
+                        }
+                    }
+                    texels[k] = old;
+                }
+                let Some((k, t, _)) = pick else {
+                    break;
+                };
+                texels[k] = t;
+                // The true distance and the fill stay.
+                sides[k] = signs(&t) | (sides[k] & (FILLED | EMPTY));
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 /// What the clash test reads of a texel: which channels are above zero (bits 0 to 2) and which
-/// below (bits 4 to 6).
+/// below (bits 4 to 6). Bits 3 and 7 are left for [`fill_bits`].
 fn signs(t: &[f64; 4]) -> u8 {
     let mut m = 0;
     for (c, d) in t[..3].iter().enumerate() {
@@ -1494,7 +1931,7 @@ fn inside(signs: u8) -> bool {
 
 /// All three channels on one side of zero.
 fn agree(signs: u8) -> bool {
-    signs & 7 == 7 || signs >> 4 == 7
+    signs & 7 == 7 || (signs >> 4) & 7 == 7
 }
 
 /// Whether texels `a` and `b`, neighbours, would interpolate two channels across each other
@@ -1515,10 +1952,15 @@ fn clash(a: &[f64; 4], sa: u8, b: &[f64; 4], sb: u8) -> bool {
         && a[z].abs() >= b[z].abs()
 }
 
-/// Sets every clashing texel's three channels to their median.
-fn correct_clashes(texels: &mut [[f64; 4]], width: u32, height: u32) {
+/// Sets every clashing texel's three channels to their median; each texel's [`signs`] after,
+/// with its [`fill_bits`].
+fn correct_clashes(texels: &mut [[f64; 4]], fills: &[bool], width: u32, height: u32) -> Vec<u8> {
     let at = |x: u32, y: u32| (y * width + x) as usize;
-    let sides: Vec<u8> = texels.iter().map(signs).collect();
+    let mut sides: Vec<u8> = texels
+        .iter()
+        .zip(fills)
+        .map(|(t, f)| signs(t) | fill_bits(*f, t[3]))
+        .collect();
     let mut clashes = Vec::new();
     for y in 0..height {
         for x in 0..width {
@@ -1544,7 +1986,9 @@ fn correct_clashes(texels: &mut [[f64; 4]], width: u32, height: u32) {
         t[0] = m;
         t[1] = m;
         t[2] = m;
+        sides[i] = signs(t) | (sides[i] & (FILLED | EMPTY));
     }
+    sides
 }
 
 #[cfg(test)]
@@ -1754,6 +2198,205 @@ mod tests {
         assert!(field.median(12, 3) < 0.0 && field.median(12, 12) < 0.0);
     }
 
+    /// `arms / 2` straight bars `width` across and `2 * length` long crossing at `c`, each
+    /// its own contour, the first at angle `turn`.
+    fn crossing_bars(shape: &mut Shape, c: P, arms: u32, width: f64, length: f64, turn: f64) {
+        let step = std::f64::consts::TAU / f64::from(arms);
+        let half = 0.5 * width;
+        for k in 0..arms / 2 {
+            let a = turn + step * f64::from(k);
+            let (u, v) = ((a.cos(), a.sin()), (-a.sin(), a.cos()));
+            let (p, q) = (add(c, mul(u, length)), sub(c, mul(u, length)));
+            shape.move_to(sub(q, mul(v, half)));
+            shape.line_to(sub(p, mul(v, half)));
+            shape.line_to(add(p, mul(v, half)));
+            shape.line_to(add(q, mul(v, half)));
+            shape.close();
+        }
+    }
+
+    /// Where the lines through `a` and `b` and through `c` and `d` cross.
+    fn crossing(a: P, b: P, c: P, d: P) -> P {
+        let (r, s) = (sub(b, a), sub(d, c));
+        let t = cross(sub(c, a), s) / cross(r, s);
+        add(a, mul(r, t))
+    }
+
+    /// The two sides of spoke `k` of a star: each a line from its width `root` at the centre
+    /// `c` to its width `tip` at `length` out, the right side (+) then the left.
+    fn spoke_sides(
+        c: P,
+        k: u32,
+        arms: u32,
+        (root, tip, length): (f64, f64, f64),
+        turn: f64,
+    ) -> [(P, P); 2] {
+        let a = turn + std::f64::consts::TAU / f64::from(arms) * f64::from(k);
+        let (u, v) = ((a.cos(), a.sin()), (-a.sin(), a.cos()));
+        let far = add(c, mul(u, length));
+        [
+            (add(c, mul(v, 0.5 * root)), add(far, mul(v, 0.5 * tip))),
+            (sub(c, mul(v, 0.5 * root)), sub(far, mul(v, 0.5 * tip))),
+        ]
+    }
+
+    /// A star of `arms` spokes tapering from `root` wide at the centre to `tip` wide at
+    /// `length` out, as one contour whose spokes meet in concave junctions.
+    fn star(shape: &mut Shape, c: P, arms: u32, size: (f64, f64, f64), turn: f64) {
+        for k in 0..arms {
+            let [_, left] = spoke_sides(c, k, arms, size, turn);
+            let [right, _] = spoke_sides(c, k, arms, size, turn);
+            let [prev_right, _] = spoke_sides(c, (k + arms - 1) % arms, arms, size, turn);
+            let [_, next_left] = spoke_sides(c, (k + 1) % arms, arms, size, turn);
+            let first = crossing(prev_right.0, prev_right.1, left.0, left.1);
+            if k == 0 {
+                shape.move_to(first);
+            } else {
+                shape.line_to(first);
+            }
+            shape.line_to(left.1);
+            shape.line_to(right.1);
+            let _ = next_left;
+        }
+        shape.close();
+    }
+
+    /// The same spokes, each its own contour reaching back past the centre, so they overlap.
+    fn overlapping_spokes(shape: &mut Shape, c: P, arms: u32, size: (f64, f64, f64), turn: f64) {
+        for k in 0..arms {
+            let [right, left] = spoke_sides(c, k, arms, size, turn);
+            let back = |(a, b): (P, P)| sub(a, mul(normalize(sub(b, a)), 0.25 * size.0));
+            shape.move_to(back(left));
+            shape.line_to(left.1);
+            shape.line_to(right.1);
+            shape.line_to(back(right));
+            shape.close();
+        }
+    }
+
+    /// How deep, in texels from the outline of `shape`'s fill, `field` drawn at `scale` pixels
+    /// a texel (as the canvas draws it: the median of the bilinear channels, one pixel of
+    /// anti-aliasing) reads visibly wrong: off by more than 0.65 of a pixel's coverage, on a
+    /// grid of 16 points a texel side (0 for nowhere). The median's rounding where edges meet
+    /// moves an edge by about a seventh of a texel; a hole or a blot lies deeper.
+    fn deepest_visible(shape: &Shape, field: &Field, scale: f64) -> f64 {
+        let original = shape.closed();
+        let all: Vec<Seg> = original.iter().flatten().copied().collect();
+        let fill = FillEdges::new(monotone(&all));
+        let outline = match outline_of_fill(&original, &fill) {
+            Ok((Some(outline), _)) => outline,
+            _ => original,
+        };
+        let edges: Vec<Edge> = outline
+            .iter()
+            .flatten()
+            .map(|s| Edge::new(*s, WHITE))
+            .collect();
+        let at = |x: u32, y: u32| field.texels[(y * field.width + x) as usize].map(f64::from);
+        let n = 16;
+        let mut worst = 0.0f64;
+        for y in 0..(field.height - 1) * n {
+            for x in 0..(field.width - 1) * n {
+                let (i, j) = (x / n, y / n);
+                let fx = (f64::from(x % n) + 0.5) / f64::from(n);
+                let fy = (f64::from(y % n) + 0.5) / f64::from(n);
+                let q = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
+                let m = median(
+                    lerp_quad(&q, 0, fx, fy),
+                    lerp_quad(&q, 1, fx, fy),
+                    lerp_quad(&q, 2, fx, fy),
+                );
+                let p = (f64::from(i) + 0.5 + fx, f64::from(j) + 0.5 + fy);
+                let want = if fill.filled(p) { 1.0 } else { 0.0 };
+                if ((m * scale + 0.5).clamp(0.0, 1.0) - want).abs() > 0.65 {
+                    worst = worst.max(nearest_edge(&edges, p, f64::MAX));
+                }
+            }
+        }
+        worst
+    }
+
+    /// How deep a visibly wrong point lies before it is a hole: a quarter texel, a pixel at
+    /// 4 pixels a texel (the engine font at about 200 px).
+    const HOLE: f64 = 0.25;
+
+    /// Builds a shape, and checks that without [`correct_inversions`] its field has a hole and
+    /// with it none; and that the pass changes nothing the second time round.
+    fn mended(name: &str, build: impl Fn(&mut Shape)) {
+        let mut shape = Shape::new();
+        build(&mut shape);
+        let before = deepest_visible(&shape, &generate_with(&shape, 32, 32, 7.0, false), 4.0);
+        let field = generate(&shape, 32, 32, 7.0);
+        assert_eq!(field.suspect, 0, "{name}");
+        let after = deepest_visible(&shape, &field, 4.0);
+        assert!(before > HOLE, "{name}: no hole to mend ({before})");
+        assert!(after < HOLE, "{name}: a hole {after} deep (from {before})");
+    }
+
+    #[test]
+    fn holes_where_spokes_meet_are_mended() {
+        // Spokes 1.4 to 1.6 texels across where they meet, 3.25 at the tips, as the engine
+        // font's `*` (whose spokes are about 1.44 across at their roots).
+        let cases = [
+            ((16.25, 16.3), 5, 1.5, 0.5),
+            ((16.75, 16.3), 5, 1.6, 0.2),
+            ((16.5, 16.3), 6, 1.4, 0.0),
+            ((16.0, 16.3), 6, 1.4, 0.2),
+        ];
+        for (c, arms, root, turn) in cases {
+            let size = (root, 3.25, 9.0);
+            mended(&format!("{arms} spokes {root} across"), |s| {
+                star(s, c, arms, size, turn)
+            });
+            // The same spokes as contours of their own, overlapping at the centre.
+            mended(&format!("{arms} overlapping spokes {root} across"), |s| {
+                overlapping_spokes(s, c, arms, size, turn)
+            });
+        }
+    }
+
+    #[test]
+    fn holes_where_bars_cross_are_mended() {
+        // Bars 2 texels across crossing: a plus, rotated, and three bars.
+        let cases = [
+            ((16.25, 16.3), 4, 0.0),
+            ((16.0, 16.3), 4, 0.3),
+            ((16.75, 16.3), 4, 0.7),
+            ((16.25, 16.3), 6, 0.0),
+        ];
+        for (c, arms, turn) in cases {
+            mended(&format!("{} bars at {turn}", arms / 2), |s| {
+                crossing_bars(s, c, arms, 2.0, 9.0, turn)
+            });
+        }
+    }
+
+    #[test]
+    fn a_field_with_no_dip_is_not_touched() {
+        // A square, a circle with a square hole, overlapping squares and wide crossing bars:
+        // the pass finds nothing to mend and leaves every texel as it was.
+        let mut shapes = Vec::new();
+        let mut a = Shape::new();
+        square(&mut a, 4.0, 5.0, 20.0, 15.0, true);
+        shapes.push(a);
+        let mut b = Shape::new();
+        circle(&mut b, (12.0, 12.0), 8.0);
+        square(&mut b, 9.0, 9.0, 15.0, 15.0, false);
+        shapes.push(b);
+        let mut c = Shape::new();
+        square(&mut c, 2.0, 2.0, 14.0, 14.0, true);
+        square(&mut c, 8.0, 4.0, 20.0, 12.0, true);
+        shapes.push(c);
+        let mut d = Shape::new();
+        crossing_bars(&mut d, (12.3, 12.6), 6, 3.0, 9.0, 0.2);
+        shapes.push(d);
+        for (n, shape) in shapes.iter().enumerate() {
+            let with = generate(shape, 24, 24, 7.0);
+            let without = generate_with(shape, 24, 24, 7.0, false);
+            assert_eq!(with.texels, without.texels, "shape {n}");
+        }
+    }
+
     #[test]
     fn the_same_shape_gives_the_same_bytes() {
         let mut shape = Shape::new();
@@ -1763,5 +2406,11 @@ mod tests {
         let b = generate(&shape.clone(), 24, 24, LIMIT).to_rgba8(8.0);
         assert_eq!(a, b);
         assert_eq!(a.len(), 24 * 24 * 4);
+        // A field the inversion pass mends, too.
+        let mut star_shape = Shape::new();
+        star(&mut star_shape, (16.25, 16.3), 5, (1.5, 3.25, 9.0), 0.5);
+        let a = generate(&star_shape, 32, 32, 7.0).to_rgba8(12.0);
+        let b = generate(&star_shape.clone(), 32, 32, 7.0).to_rgba8(12.0);
+        assert_eq!(a, b);
     }
 }

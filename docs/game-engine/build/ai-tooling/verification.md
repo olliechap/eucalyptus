@@ -32,6 +32,9 @@
   unread target is a printed note and the hard limit stays enforced.
 - VER-05 (done): `euc_verify_bots::net_soak`, the deterministic 16-client soak, as a short test
   and as the nightly `gate.net_soak` (`xtask soak net`).
+- Note (no WP; `reviews/p4m-b14b-pr836-review.md` N1): `net_soak` does not `put` the GAME-53
+  mirrors `NetSprint` and `NetSprintParams`. That is harmless while no soak pawn carries
+  `SprintStamina`; the soak must `put` both before any soak pawn sprints with stamina.
 - VER-35 (review): `euc_verify_harness::scratch_dir`, a folder per test, and `xtask check-deps`'
   scratch path check against tests that share one.
 - **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), fuzz and mutation workers, hidden variants,

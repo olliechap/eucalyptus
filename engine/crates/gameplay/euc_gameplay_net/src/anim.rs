@@ -33,10 +33,10 @@ use std::sync::Arc;
 
 use euc_animation::{
     AnimConfig, AnimExternalStep, AnimGraphInstance, AnimNetMotion, AnimNetState, AnimNotifies,
-    AnimNotifyEvent, BoundGraph, NetMachine, NetMachineMotion, NetMontage, NetMontageMotion,
-    NetRootDelta, RootMotionDelta, NET_MACHINES, NET_PARAMS,
+    AnimNotify, AnimNotifyEvent, BoundGraph, NetMachine, NetMachineMotion, NetMontage,
+    NetMontageMotion, NetRootDelta, RootMotionDelta, NET_MACHINES, NET_PARAMS,
 };
-use euc_ecs::{Component, Entity, Resource, SystemDesc, With, World};
+use euc_ecs::{Component, Entity, QueryState, Resource, SystemDesc, With, World};
 use euc_gameplay::MovementParams;
 use euc_math::{Quat, Vec3};
 use euc_netcode::{
@@ -498,8 +498,9 @@ impl NetAnimPlugin {
         prediction.register::<NetAnimMotion>();
         prediction.carry::<AnimExternalStep>();
         let server = self.side == NetAnimSide::Server;
+        let mut state = AnimPredict::default();
         prediction.add_after_physics(ANIM_PREDICT, move |world, cx: &PredictionContext<'_>| {
-            anim_predict(world, cx, server);
+            state.run(world, cx, server);
         });
     }
 
@@ -649,13 +650,49 @@ fn logic_state(instance: &AnimGraphInstance) -> Option<(AnimNetState, AnimNetMot
     })
 }
 
+/// The predicted pawns with an instance, [`ANIM_PREDICT`]'s query.
+type PredictedPawns = QueryState<Entity, (With<Predicted>, With<AnimGraphInstance>)>;
+
+/// [`ANIM_PREDICT`]'s state, kept across ticks so a steady tick allocates nothing (ANIM-23):
+/// its query, the sorted list of the tick's pawns and the notifies a pawn's step makes, cleared
+/// and refilled each time.
+#[derive(Default)]
+struct AnimPredict {
+    pawns: Option<PredictedPawns>,
+    found: Vec<Entity>,
+    notifies: Vec<AnimNotify>,
+}
+
+impl AnimPredict {
+    fn run(&mut self, world: &mut World, cx: &PredictionContext<'_>, server: bool) {
+        let pawns = self.pawns.get_or_insert_with(|| QueryState::new(world));
+        self.found.clear();
+        self.found.extend(pawns.iter(world));
+        self.found.sort_unstable_by_key(|e| e.to_bits());
+        anim_predict(world, cx, server, &self.found, &mut self.notifies);
+    }
+}
+
 /// [`ANIM_PREDICT`]: each predicted pawn with a net-bound graph loads its mirrors into its
 /// instance, writes the parameters from the pawn's mirrors of this tick, advances the logic and
 /// stores the mirrors back (R12, R13). Runs on the server for owned pawns and on a client for
-/// its own, on first-time and re-simulated ticks alike.
-fn anim_predict(world: &mut World, cx: &PredictionContext<'_>, server: bool) {
+/// its own, on first-time and re-simulated ticks alike. `entities` are the predicted pawns with
+/// an instance in id order; `notifies` is scratch.
+///
+/// In a steady tick it allocates nothing of its own: the mirrors, its record and the stats are
+/// written in place, and `AnimNotifies` is cleared and refilled. Each `AnimNotifyEvent` it
+/// sends is one box in the ECS's event queue, and a correction clones the instance once (R9).
+fn anim_predict(
+    world: &mut World,
+    cx: &PredictionContext<'_>,
+    server: bool,
+    entities: &[Entity],
+    notifies: &mut Vec<AnimNotify>,
+) {
     let dt = tick_dt(world);
     let config = world.resource::<AnimConfig>().copied().unwrap_or_default();
+    // Read each tick, so a game that replaces the resource is followed; `MovementParams` is
+    // plain numbers, so the copy allocates nothing.
     let fallback = world
         .resource::<crate::NetPawnParams>()
         .map(|p| p.0.clone());
@@ -663,13 +700,7 @@ fn anim_predict(world: &mut World, cx: &PredictionContext<'_>, server: bool) {
         .resource::<NetAnimStats>()
         .copied()
         .unwrap_or_default();
-    let entities = sorted(
-        world
-            .query_filtered::<Entity, (With<Predicted>, With<AnimGraphInstance>)>()
-            .iter(world)
-            .collect(),
-    );
-    for e in entities {
+    for &e in entities {
         let Some(hash) = world
             .get::<AnimGraphInstance>(e)
             .and_then(|i| i.graph().net_hash())
@@ -743,8 +774,8 @@ fn anim_predict(world: &mut World, cx: &PredictionContext<'_>, server: bool) {
             euc_gameplay::anim::write_anim_params(m, instance);
         }
         instance.root_motion_enabled = config.root_motion;
-        let mut notifies = Vec::new();
-        instance.advance_logic(dt, &mut notifies);
+        notifies.clear();
+        instance.advance_logic(dt, notifies);
         let clamped = instance.root_motion_clamped();
         let out = instance.predicted_state();
         track.last = Some(cx.tick);
@@ -762,22 +793,41 @@ fn anim_predict(world: &mut World, cx: &PredictionContext<'_>, server: bool) {
             }
             track.stored = Some((anim, motion));
         }
-        let _ = world.insert(e, track);
+        match world.get_mut::<NetAnimPredict>(e) {
+            Some(t) => *t = track,
+            None => {
+                let _ = world.insert(e, track);
+            }
+        }
         if cx.first_time_predicted {
             stats.predicted_ticks += 1;
             stats.root_motion_clamped += u64::from(clamped);
-            for notify in &notifies {
+            for notify in notifies.iter() {
                 world.send_event(AnimNotifyEvent {
                     entity: e,
                     notify: *notify,
                 });
             }
-            let _ = world.insert(e, AnimNotifies(notifies));
+            // In place: the list keeps its capacity from tick to tick. A re-simulated tick
+            // leaves it as it is.
+            match world.get_mut::<AnimNotifies>(e) {
+                Some(n) => {
+                    n.0.clear();
+                    n.0.extend_from_slice(notifies);
+                }
+                None => {
+                    let _ = world.insert(e, AnimNotifies(notifies.clone()));
+                }
+            }
         } else {
             stats.resimulated_ticks += 1;
         }
     }
-    world.insert_resource(stats);
+    // In place: `insert_resource` boxes the value, so it is inserted only when missing.
+    match world.resource_mut::<NetAnimStats>() {
+        Some(s) => *s = stats,
+        None => world.insert_resource(stats),
+    }
 }
 
 /// The root motion the pawn step applies to predicted pawn `e` on this tick (R12): the root
