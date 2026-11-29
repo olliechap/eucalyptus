@@ -218,14 +218,11 @@ pub struct CameraPose {
     pub aim: f32,
 }
 
-/// Hamilton product `a * b`: rotate by `b`, then by `a`.
+/// Hamilton product `a * b`: rotate by `b`, then by `a`. Now `euc_math`'s `Quat * Quat`, the
+/// same bits (MATH-15); kept for callers outside the engine.
+#[deprecated(note = "use `a * b`, euc_math's quaternion product (MATH-15)")]
 pub fn quat_mul(a: Quat, b: Quat) -> Quat {
-    Quat {
-        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-    }
+    a * b
 }
 
 fn wrap(a: f32) -> f32 {
@@ -308,10 +305,8 @@ impl CameraRig {
             self.yaw = wrap(self.yaw + wrap(pose.yaw - self.yaw) * a);
             self.pitch += (pitch - self.pitch) * a;
         }
-        let rotation = quat_mul(
-            Quat::from_axis_angle(Vec3::UP, self.yaw),
-            Quat::from_axis_angle(Vec3::X, self.pitch),
-        );
+        let rotation =
+            Quat::from_axis_angle(Vec3::UP, self.yaw) * Quat::from_axis_angle(Vec3::X, self.pitch);
         let t = if p.aim.is_some() {
             pose.aim.clamp(0.0, 1.0)
         } else {
@@ -342,7 +337,7 @@ impl CameraRig {
                 from.offset(back * reach)
             }
         };
-        let turned = quat_mul(rotation, shake.rotation);
+        let turned = rotation * shake.rotation;
         let rotation = if [turned.w, turned.x, turned.y, turned.z]
             .iter()
             .all(|v| v.is_finite())

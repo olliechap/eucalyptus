@@ -42,7 +42,7 @@ use euc_ecs::{Component, Entity, QueryState, Resource, World};
 use euc_math::{det, DVec3, Quat, Vec3, WorldPos};
 use serde::{Deserialize, Serialize};
 
-use crate::{quat_mul, CameraError, CameraMode, CameraRig, CameraView};
+use crate::{CameraError, CameraMode, CameraRig, CameraView};
 
 /// What kind of camera a candidate is. Blend rules match on it; it also gives the default
 /// priority. The engine names no game's cameras: a game with more kinds uses `Custom`.
@@ -608,10 +608,7 @@ impl CameraView {
         };
         Self {
             position,
-            rotation: quat_mul(
-                Quat::from_axis_angle(Vec3::UP, yaw),
-                Quat::from_axis_angle(Vec3::X, pitch),
-            ),
+            rotation: Quat::from_axis_angle(Vec3::UP, yaw) * Quat::from_axis_angle(Vec3::X, pitch),
             fov_deg,
             mode: CameraMode::ThirdPerson,
         }
