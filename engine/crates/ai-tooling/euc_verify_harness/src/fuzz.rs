@@ -1270,6 +1270,107 @@ mod tests {
         assert_eq!(filtered.hang_s, 1);
     }
 
+    /// FNV-1a over a stream of byte strings, each followed by its length.
+    fn digest<'a>(inputs: impl IntoIterator<Item = &'a [u8]>) -> u64 {
+        let mut all = Vec::new();
+        for input in inputs {
+            all.extend_from_slice(input);
+            all.extend_from_slice(&(input.len() as u64).to_le_bytes());
+        }
+        name_hash_bytes(&all)
+    }
+
+    fn name_hash_bytes(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn the_random_stream_is_splitmix64() {
+        // The reference splitmix64 outputs for seed 0.
+        let mut rng = Rng::new(0);
+        assert_eq!(rng.next_u64(), 0xe220_a839_7b1d_cdaf);
+        assert_eq!(rng.next_u64(), 0x6e78_9e6a_a1b9_65f4);
+        assert_eq!(rng.next_u64(), 0x06c4_5d18_8009_454f);
+        let mut rng = Rng::new(0);
+        assert_eq!(rng.below(0), 0);
+        assert_eq!(rng.below(1000), (0xe220_a839_7b1d_cdafu64 % 1000) as usize);
+        assert_eq!(rng.below(7), (0x6e78_9e6a_a1b9_65f4u64 % 7) as usize);
+        assert!((0..200).all(|_| rng.one_in(1) && rng.one_in(0)));
+        let hits = (0..4000).filter(|_| rng.one_in(4)).count();
+        assert!((800..1200).contains(&hits), "{hits} of 4000");
+    }
+
+    #[test]
+    fn inputs_follow_the_seed_the_name_and_the_case() {
+        assert_eq!(name_hash(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(name_hash("a"), 0xaf63_dc4c_8601_ec8c);
+        let first = |seed, name, case| case_rng(seed, name, case).next_u64();
+        assert_eq!(first(7, "t", 3), first(7, "t", 3));
+        assert_ne!(first(7, "t", 3), first(7, "t", 4));
+        assert_ne!(first(7, "t", 3), first(8, "t", 3));
+        assert_ne!(first(7, "t", 3), first(7, "u", 3));
+        assert_eq!(
+            [first(0, "", 0), first(7, "mted", 1), first(u64::MAX, "t", 99)],
+            [13_580_814_506_428_387_636, 1_638_218_436_525_756_785, 12_919_978_538_212_436_144]
+        );
+    }
+
+    #[test]
+    fn the_mutator_is_pinned() {
+        // Reproducers name a seed and a case: the inputs they stand for must not move. A
+        // change here changes every reproducer and needs a reason.
+        let seeds = vec![
+            (0u8..64).collect::<Vec<u8>>(),
+            b"RIFF\x10\0\0\0WAVEfmt ".to_vec(),
+            vec![0xff; 9],
+            Vec::new(),
+        ];
+        let inputs: Vec<Vec<u8>> = (0..3000)
+            .map(|case| mutate(&mut case_rng(11, "pinned", case), &seeds, 300))
+            .collect();
+        assert_eq!(digest(inputs.iter().map(Vec::as_slice)), 17_417_411_927_180_529_365);
+        // One seed of one byte, then no seed at all, reach the short paths.
+        let tiny: Vec<Vec<u8>> = (0..3000)
+            .map(|case| mutate(&mut case_rng(5, "tiny", case), &[vec![7]], 64))
+            .collect();
+        assert_eq!(digest(tiny.iter().map(Vec::as_slice)), 14_614_459_966_284_648_339);
+        let none: Vec<Vec<u8>> = (0..500)
+            .map(|case| mutate(&mut case_rng(5, "none", case), &[], 64))
+            .collect();
+        assert_eq!(digest(none.iter().map(Vec::as_slice)), 11_905_433_649_174_662_100);
+        assert!(none.iter().all(|input| input.len() <= 64));
+        assert!(none.iter().filter(|input| !input.is_empty()).count() > 400);
+        let mut values = Vec::new();
+        for width in [1, 2, 4, 8] {
+            let mut rng = case_rng(3, "interesting", width as u64);
+            values.extend((0..200).map(|_| interesting(&mut rng, width, 40)));
+        }
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(name_hash_bytes(&bytes), 14_266_225_017_634_109_419);
+    }
+
+    #[test]
+    fn interesting_values_are_the_edges_of_each_width() {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut rng = Rng::new(9);
+        for _ in 0..5000 {
+            let v = interesting(&mut rng, 2, 40);
+            assert!(v <= 0xffff, "{v:#x}");
+            seen.insert(v);
+        }
+        for edge in [0, 1, 0xffff, 0x7fff, 0x8000, 0xfffe, 40, 41] {
+            assert!(seen.contains(&edge), "{edge:#x} never came up");
+        }
+        let mut rng = Rng::new(9);
+        let wide: std::collections::BTreeSet<u64> =
+            (0..5000).map(|_| interesting(&mut rng, 8, 3)).collect();
+        for edge in [u64::MAX, u64::MAX >> 1, (u64::MAX >> 1) + 1, u64::MAX - 1, 0xffff_ffff] {
+            assert!(wide.contains(&edge), "{edge:#x} never came up");
+        }
+    }
+
     #[test]
     fn bounds_scale_with_the_input() {
         let bound = AllocBound {

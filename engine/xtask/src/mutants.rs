@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
-pub const USAGE: &str = "cargo run --release -p xtask -- mutants [--base REF] [--crate C]... [--seed S] [--max N] [--minutes M] [--list]";
+pub const USAGE: &str = "cargo run --release -p xtask -- mutants [--base REF] [--crate C]... [--file F]... [--seed S] [--max N] [--minutes M] [--list]";
 
 /// The settings this command reads.
 pub const SURVIVAL_KEY: &str = "verify.mutation_survival_max";
@@ -49,6 +49,8 @@ const TIMEOUT_SLACK_S: u64 = 20;
 pub struct MutantsArgs {
     pub base: Option<String>,
     pub crates: Vec<String>,
+    /// Only mutants in files whose repository path contains one of these (VER-39).
+    pub files: Vec<String>,
     pub seed: Option<u64>,
     pub max: Option<usize>,
     pub minutes: Option<u64>,
@@ -70,6 +72,7 @@ impl MutantsArgs {
             match arg.as_str() {
                 "--base" => out.base = Some(args.next().ok_or("--base needs a value")?),
                 "--crate" | "-p" => out.crates.push(args.next().ok_or("--crate needs a value")?),
+                "--file" => out.files.push(args.next().ok_or("--file needs a value")?),
                 "--seed" => out.seed = Some(number("--seed", args.next())?),
                 "--max" => out.max = Some(number("--max", args.next())?.max(1) as usize),
                 "--minutes" => out.minutes = Some(number("--minutes", args.next())?.max(1)),
@@ -1183,7 +1186,8 @@ pub fn mutants(engine: &Path, args: &MutantsArgs) -> Result<i32, String> {
     let chosen = select(found.into_values().flatten().collect(), seed, max);
     let mut by_crate: BTreeMap<String, Vec<Mutant>> = BTreeMap::new();
     for mutant in chosen {
-        if args.crates.is_empty() || args.crates.contains(&mutant.krate) {
+        let file_kept = args.files.is_empty() || args.files.iter().any(|f| mutant.file.contains(f));
+        if file_kept && (args.crates.is_empty() || args.crates.contains(&mutant.krate)) {
             by_crate
                 .entry(mutant.krate.clone())
                 .or_default()
@@ -1250,8 +1254,13 @@ pub fn mutants(engine: &Path, args: &MutantsArgs) -> Result<i32, String> {
         if verdict.weak(survival_max) {
             weak += 1;
             println!(
-                "mutation rerun: {} cargo run --release -p xtask -- mutants --base {base} --seed {seed} --max {max} --crate {}",
-                verdict.krate, verdict.krate
+                "mutation rerun: {} cargo run --release -p xtask -- mutants --base {base} --seed {seed} --max {max} --crate {}{}",
+                verdict.krate,
+                verdict.krate,
+                args.files
+                    .iter()
+                    .map(|f| format!(" --file {f}"))
+                    .collect::<String>()
             );
         }
     }
@@ -1322,6 +1331,8 @@ mod tests {
                 "a",
                 "-p",
                 "b",
+                "--file",
+                "src/hidden.rs",
                 "--seed",
                 "7",
                 "--max",
@@ -1336,6 +1347,7 @@ mod tests {
         .unwrap();
         assert_eq!(args.base.as_deref(), Some("origin/main"));
         assert_eq!(args.crates, ["a", "b"]);
+        assert_eq!(args.files, ["src/hidden.rs"]);
         assert_eq!(
             (args.seed, args.max, args.minutes, args.list),
             (Some(7), Some(9), Some(5), true)
