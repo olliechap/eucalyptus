@@ -1123,6 +1123,8 @@ crate-private `render_err`. `PixelImage::contains` stays private in the new crat
 `euc_voxel`'s LOD builder has its own copy of the check. Module spec, Implementation status
 (VOX-08a).
 
+Provisional on: VOX-06, VOX-11 (both in review; PR 853 review M2).
+
 Choices, each made here:
 - **The trait is open, not sealed.** Nothing in the ruling asks for a seal, and a seal would
   add a hidden supertrait for no caller's benefit.
@@ -1136,7 +1138,8 @@ Choices, each made here:
 
 Still open:
 - Person check: the new `engine/layers.ron` row, `"euc_voxel_data": 1`, with no peer edge (the
-  ruling's P1, architect); approved at PR time against the diff.
+  ruling's P1, architect); architect sign-off given at PR 853 (`reviews/p4m-b16a-pr853-review.md`),
+  lapsing if the row or the crate's normal dependencies change.
 - Person check: the API break, to name in the PR (V2): `From<RenderError> for VoxelError` is
   gone, and the meshing methods need `use euc_voxel::ChunkMeshing`. In this repository only
   test imports changed (`euc_voxel`'s tests and `euc_voxel_bake/tests/cook.rs`); each game
