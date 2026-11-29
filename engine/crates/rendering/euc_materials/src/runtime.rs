@@ -3921,7 +3921,7 @@ impl MaterialRuntime {
 
     /// Group 3's virtual texture entries from `first`: the atlas sampler, the feedback buffer,
     /// then per parameter its `VtParams`, indirection texture and atlas
-    /// ([`crate::material_layout_desc`]).
+    /// ([`crate::shader::material_layout_desc`]).
     fn vt_entries(
         &mut self,
         first: u32,

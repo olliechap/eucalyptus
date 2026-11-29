@@ -76,14 +76,16 @@ pub fn feedback_jitter(frame: u64, scale: u32) -> [f32; 2] {
 }
 
 /// The pixel of each `scale × scale` block that writes the resolve's feedback in `frame`: the
-/// pixel under the feedback pass's sample spot ([`feedback_jitter`]), so over `scale²` frames
-/// the resolve asks for what the feedback pass would, a pixel centre at most half a pixel
-/// from its spot (REND-39).
+/// pixel under the feedback pass's sample spot this frame (REND-39). That pass adds
+/// [`feedback_jitter`] to clip space ([`crate::FeedbackTarget::clip_jitter`]), which moves the
+/// geometry right and up under a fixed pixel centre, so it samples the block `0.5 - x` across
+/// and `0.5 + y` down. Over `scale²` frames the resolve asks for what the feedback pass would,
+/// from a pixel centre at most half a pixel from its spot.
 pub fn resolve_feedback_phase(frame: u64, scale: u32) -> [u32; 2] {
     let scale = scale.max(1);
     let [x, y] = feedback_jitter(frame, scale);
-    let pixel = |j: f32| (((j + 0.5) * scale as f32) as u32).min(scale - 1);
-    [pixel(x), pixel(y)]
+    let pixel = |spot: f32| ((spot * scale as f32) as u32).min(scale - 1);
+    [pixel(0.5 - x), pixel(0.5 + y)]
 }
 
 #[cfg(test)]
@@ -99,7 +101,7 @@ mod tests {
                 assert!(px < scale && py < scale);
                 let [jx, jy] = feedback_jitter(frame, scale);
                 // The spot, in pixels from the block's corner, lies in the pixel.
-                let (sx, sy) = ((jx + 0.5) * scale as f32, (jy + 0.5) * scale as f32);
+                let (sx, sy) = ((0.5 - jx) * scale as f32, (0.5 + jy) * scale as f32);
                 assert!((px as f32..px as f32 + 1.0).contains(&sx), "{sx} {px}");
                 assert!((py as f32..py as f32 + 1.0).contains(&sy), "{sy} {py}");
                 cells.insert((px, py));

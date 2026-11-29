@@ -121,6 +121,8 @@ struct VtState {
     /// Landed feedback kept for [`VirtualTextures::take_feedback`], while asked for.
     keep_feedback: bool,
     kept: Vec<(u64, Vec<u32>)>,
+    /// Materials write feedback; off freezes what is asked for.
+    feedback_on: bool,
 }
 
 /// The game's handle on a [`VirtualTextureFeature`]: adds and removes textures by name and
@@ -210,6 +212,13 @@ impl VirtualTextures {
         self.bindings.clone()
     }
 
+    /// Turns the resolve's feedback writes on or off from the next frame. Off, nothing new is
+    /// asked for and what is resident stays until something asks again: for inspecting a
+    /// frozen residency, and for measuring what the writes cost. On by default.
+    pub fn set_feedback_enabled(&self, on: bool) {
+        self.lock().feedback_on = on;
+    }
+
     /// Keeps every feedback frame that lands from now on, for [`Self::take_feedback`]: tools
     /// and tests that check what the resolve asked for. Off by default.
     pub fn set_keep_feedback(&self, on: bool) {
@@ -279,6 +288,7 @@ impl VirtualTextureFeature {
             removed: Vec::new(),
             keep_feedback: false,
             kept: Vec::new(),
+            feedback_on: true,
         };
         Self {
             settings,
@@ -356,7 +366,13 @@ impl VirtualTextureFeature {
     }
 
     /// The feedback buffer sized for the first main view, and this frame's header in it.
-    fn follow_view(&mut self, device: &Device, views: &[View], frame: u64) -> Result<(), VtError> {
+    fn follow_view(
+        &mut self,
+        device: &Device,
+        views: &[View],
+        frame: u64,
+        on: bool,
+    ) -> Result<(), VtError> {
         let main = views.iter().find(|v| v.kind == ViewKind::Main);
         let header = match main {
             Some(v) => VtFeedbackHeader::new(
@@ -369,6 +385,10 @@ impl VirtualTextureFeature {
                 enabled: 0,
                 ..VtFeedbackHeader::default()
             },
+        };
+        let header = VtFeedbackHeader {
+            enabled: u32::from(on && header.enabled != 0),
+            ..header
         };
         let need = VtFeedbackHeader::BYTES + header.words_bytes().max(8);
         let grow = self.feedback.as_ref().is_none_or(|f| f.capacity < need);
@@ -465,8 +485,9 @@ impl VirtualTextureFeature {
         }
         self.stats = system.stats().clone();
         let textures = system.textures().count() as u64;
+        let feedback_on = state.feedback_on;
         drop(state);
-        self.follow_view(device, ctx.views, ctx.frame)?;
+        self.follow_view(device, ctx.views, ctx.frame, feedback_on)?;
         let header = self.feedback.as_ref().map(|f| f.header).unwrap_or_default();
         self.counters = Counters {
             textures,

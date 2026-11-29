@@ -5,14 +5,19 @@
 //! checks the two VT budget rows it can measure without a GPU: `vt.page_latency_frames` p95 for
 //! near mips and `vt.fallback_frames`, each against its hard limit, and prints both with the
 //! target. The run on the real renderer and reference hardware is REND-43.
+//!
+//! REND-39 moved feedback into the visibility buffer's resolve: one full-resolution pixel of
+//! each 16 × 16 block, at a phase that moves each frame (`resolve_feedback_phase`). The drive
+//! runs with a CPU twin of that too, `drive_300_with_resolve_feedback`.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use euc_io::{IoPriority, SimulatedDevice};
 use euc_renderer_vt::twin::lod_from_derivatives;
 use euc_renderer_vt::{
-    pack_feedback, PageArrival, PageKey, PageSource, VirtualTextureId, VirtualTextureSystem,
-    VtAddress, VtHeader, VtIndex, VtLayout, VtPageFormat, VtSettings, VtStats, VT_BORDER,
+    pack_feedback, resolve_feedback_phase, PageArrival, PageKey, PageSource, VirtualTextureId,
+    VirtualTextureSystem, VtAddress, VtHeader, VtIndex, VtLayout, VtPageFormat, VtSettings,
+    VtStats, VT_BORDER,
 };
 
 const FRAME_US: u64 = 16_667;
@@ -121,6 +126,15 @@ fn ground_uv(full: (u32, u32), pos: [f32; 2], heading: f32, px: f32, py: f32) ->
     Some([x / WORLD_M, y / WORLD_M])
 }
 
+/// Where each feedback pixel samples the view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sampling {
+    /// REND-04's feedback pass, unjittered: the centre of each block.
+    BlockCentre,
+    /// REND-39's resolve in `frame`: the centre of the block's pixel at the frame's phase.
+    Resolve { frame: u64 },
+}
+
 /// One frame of feedback from the CPU twin: `size` feedback pixels over a `full` view.
 fn feedback(
     layout: &VtLayout,
@@ -129,12 +143,33 @@ fn feedback(
     size: (u32, u32),
     full: (u32, u32),
 ) -> Vec<u32> {
+    feedback_at(layout, id, t, size, full, Sampling::BlockCentre)
+}
+
+fn feedback_at(
+    layout: &VtLayout,
+    id: VirtualTextureId,
+    t: f32,
+    size: (u32, u32),
+    full: (u32, u32),
+    sampling: Sampling,
+) -> Vec<u32> {
     let (pos, heading) = camera(t);
+    let block = full.0 / size.0;
     let scale = full.0 as f32 / size.0 as f32;
     let mut words = Vec::with_capacity((size.0 * size.1 * 2) as usize);
     for fy in 0..size.1 {
         for fx in 0..size.0 {
-            let (px, py) = ((fx as f32 + 0.5) * scale, (fy as f32 + 0.5) * scale);
+            let (px, py) = match sampling {
+                Sampling::BlockCentre => ((fx as f32 + 0.5) * scale, (fy as f32 + 0.5) * scale),
+                Sampling::Resolve { frame } => {
+                    let [ox, oy] = resolve_feedback_phase(frame, block);
+                    (
+                        (fx * block + ox) as f32 + 0.5,
+                        (fy * block + oy) as f32 + 0.5,
+                    )
+                }
+            };
             let (Some(uv), Some(ux), Some(uy)) = (
                 ground_uv(full, pos, heading, px, py),
                 ground_uv(full, pos, heading, px + 1.0, py),
@@ -179,6 +214,11 @@ fn ground_texture() -> VtHeader {
 }
 
 fn drive(device: SimulatedDevice, seconds: u32) -> DriveReport {
+    drive_with(device, seconds, false)
+}
+
+/// The drive with feedback from the pass's twin, or with `resolve` from the resolve's.
+fn drive_with(device: SimulatedDevice, seconds: u32, resolve: bool) -> DriveReport {
     let header = ground_texture();
     let layout = header.layout;
     let settings = VtSettings::default();
@@ -194,7 +234,12 @@ fn drive(device: SimulatedDevice, seconds: u32) -> DriveReport {
     for frame in 0..frames {
         source.now_us = frame * FRAME_US;
         let t = frame.saturating_sub(warm) as f32 / 60.0;
-        readback.push_back((frame, feedback(&layout, id, t, FEEDBACK, FULL)));
+        let sampling = if resolve {
+            Sampling::Resolve { frame }
+        } else {
+            Sampling::BlockCentre
+        };
+        readback.push_back((frame, feedback_at(&layout, id, t, FEEDBACK, FULL, sampling)));
         if readback.len() > READBACK_FRAMES {
             let (fb_frame, words) = readback.pop_front().expect("queued");
             system.submit_feedback(fb_frame, &words);
@@ -248,6 +293,40 @@ fn drive_300_streams_near_mips_in_time() {
         "{pct:.2}% of frames fell back more than 2 mips (hard limit 1%)"
     );
     assert_eq!(report.stats.failed_total, 0);
+}
+
+/// The drive with REND-39's feedback: one pixel of each 16 × 16 block from the resolve, its
+/// spot moving through the block each frame, against REND-04's block centres. Prints both and
+/// holds the resolve's to the same hard limits.
+#[test]
+fn drive_300_with_resolve_feedback() {
+    let device = SimulatedDevice::preset("console_baseline").unwrap();
+    let report = |r: &DriveReport| {
+        let pct = 100.0 * r.fallback_frames as f64 / r.frames as f64;
+        (
+            r.near_p95,
+            r.fallback_frames,
+            pct,
+            r.worst,
+            r.stats.requested_total,
+        )
+    };
+    let pass = drive_with(device, 20, false);
+    let resolve = drive_with(device, 20, true);
+    let (p95, frames, pct, worst, requested) = report(&resolve);
+    let (p95_pass, frames_pass, pct_pass, worst_pass, requested_pass) = report(&pass);
+    println!(
+        "drive_300 with the resolve's feedback ({} frames): vt.page_latency_frames p95 {p95:?} \
+         (target 2, hard 4); vt.fallback_frames {frames} = {pct:.2}% (target 0.1%, hard 1%); \
+         worst fallback {worst} mips; requested {requested}. Block centres (REND-04): p95 \
+         {p95_pass:?}, {frames_pass} = {pct_pass:.2}%, worst {worst_pass}, requested \
+         {requested_pass}",
+        resolve.frames
+    );
+    let p95 = p95.expect("near pages were streamed");
+    assert!(p95 <= 4, "near page latency p95 {p95} frames");
+    assert!(pct <= 1.0, "{pct:.2}% of frames fell back more than 2 mips");
+    assert_eq!(resolve.stats.failed_total, 0);
 }
 
 /// `bench_vt_feedback_analysis`: the CPU time of one `update` that reads a 1/16 1440p feedback
