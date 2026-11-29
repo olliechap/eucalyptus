@@ -559,3 +559,52 @@ fn the_debugger_shows_and_carries_the_new_values() {
         r#"{"quat":[0.0,0.0,0.0,1.0]}"#
     );
 }
+
+/// MATH-15: `quat.to_euler` is `Quat::to_euler` in yaw-pitch-roll order, in degrees, laid out
+/// as `quat.from_euler` reads them, so the two round-trip away from gimbal lock.
+#[test]
+fn to_euler_node_round_trips_from_euler() {
+    let cases = [
+        [12.5, -170.0, 33.3],
+        [-45.0, 30.0, 0.0],
+        [89.0, 179.0, -179.0],
+        [0.0, 0.0, 0.0],
+        // Straight up: the roll folds into the yaw.
+        [90.0, 40.0, 25.0],
+    ];
+    let mut g = ScriptGraph::new(API);
+    let mut outs = Vec::new();
+    for degrees in cases {
+        let from = g.add("quat.from_euler");
+        g.set_default(from, "degrees", Literal::Vec3(degrees));
+        let to = g.add("quat.to_euler");
+        g.connect(from, "rotation", to, "rotation");
+        let back = g.add("quat.from_euler");
+        g.connect(to, "degrees", back, "degrees");
+        outs.push((from, "rotation", PinType::Quat));
+        outs.push((to, "degrees", PinType::Vec3));
+        outs.push((back, "rotation", PinType::Quat));
+    }
+    let out = run(g, &outs);
+    for (n, degrees) in cases.iter().enumerate() {
+        let (Value::Quat(q), Value::Vec3(d), Value::Quat(back)) =
+            (out[3 * n], out[3 * n + 1], out[3 * n + 2])
+        else {
+            panic!("{:?}", &out[3 * n..3 * n + 3]);
+        };
+        let (yaw, pitch, roll) = q.to_euler(euc_math::EulerOrder::YAW_PITCH_ROLL);
+        assert_eq!(
+            d,
+            Vec3::new(pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees()),
+            "the node is the math function"
+        );
+        assert!(close_quat(q, back), "{degrees:?} -> {d:?}");
+        if degrees[0] < 90.0 {
+            let want = Vec3::new(degrees[0], degrees[1], degrees[2]);
+            assert!((d - want).length() < 1e-3, "{degrees:?} -> {d:?}");
+        } else {
+            assert_eq!(d.z, 0.0, "no roll at the lock");
+            assert!((d.x - 90.0).abs() < 0.1, "{d:?}");
+        }
+    }
+}

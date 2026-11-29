@@ -2,15 +2,6 @@
 
 use euc_math::{Quat, Transform, Vec3};
 
-pub(crate) fn qmul(a: Quat, b: Quat) -> Quat {
-    Quat {
-        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-    }
-}
-
 pub(crate) fn qdot(a: Quat, b: Quat) -> f32 {
     a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
 }
@@ -146,15 +137,15 @@ pub(crate) fn vfrom(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[1], v[2])
 }
 
-/// `parent * child` for TRS transforms. Exact for uniform scale, which skeletons use.
+/// `parent * child` for TRS transforms, with the rotation renormalised. Exact for uniform
+/// scale, which skeletons use. `Transform::mul_transform` with animation's own `qnorm` on the
+/// rotation: the same bits as before MATH-15 (IEEE `+` and `*` commute exactly), and the
+/// renormalisation stays animation's, since pose hashes depend on it.
 pub(crate) fn compose(parent: &Transform, child: &Transform) -> Transform {
+    let t = parent.mul_transform(child);
     Transform {
-        translation: parent.translation
-            + parent
-                .rotation
-                .rotate(vmul(parent.scale, child.translation)),
-        rotation: qnorm(qmul(parent.rotation, child.rotation)),
-        scale: vmul(parent.scale, child.scale),
+        rotation: qnorm(t.rotation),
+        ..t
     }
 }
 

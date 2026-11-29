@@ -15,7 +15,7 @@ mod test_features;
 pub use ci::{
     affected_crates, debug_setting, install_hint, run_pipeline, tool_floor, tool_missing,
     CiPipeline, CiReport, CiSettings, CiStep, CiStepResult, Member, PipelineStep, StepOutcome,
-    StepStatus, DEBUG_SENSITIVE_CRATES, DEBUG_VARS, NIGHTLY, PRE_MERGE, REPORT_PATH,
+    StepStatus, DEBUG_SENSITIVE_CRATES, DEBUG_VARS, NIGHTLY, PRE_MERGE, PRE_MERGE_ID, REPORT_PATH,
 };
 pub use profile::{
     BuildHost, BuildPaths, BuildProfile, BuildSettings, CargoPlan, DebugInfo, Lto, OptLevel,

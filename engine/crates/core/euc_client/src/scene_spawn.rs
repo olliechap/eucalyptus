@@ -155,16 +155,6 @@ impl SceneInstance {
     }
 }
 
-/// `a * b`.
-fn quat_mul(a: Quat, b: Quat) -> Quat {
-    Quat {
-        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-    }
-}
-
 /// A node's world place under the scene's root.
 fn place(root: (WorldPos, Quat, Vec3), local: Pose) -> (WorldPos, Quat, Vec3) {
     let (position, rotation, scale) = root;
@@ -175,7 +165,7 @@ fn place(root: (WorldPos, Quat, Vec3), local: Pose) -> (WorldPos, Quat, Vec3) {
     );
     (
         position.offset(rotation.rotate(scaled)),
-        quat_mul(rotation, local.rotation),
+        rotation * local.rotation,
         Vec3::new(
             local.scale.x * scale.x,
             local.scale.y * scale.y,
@@ -510,10 +500,10 @@ mod tests {
         let x = r.rotate(Vec3::new(1.0, 0.0, 0.0));
         assert!((x.x + 1.0).abs() < 1e-5, "{x:?}");
         assert_eq!(s, Vec3::new(2.0, 6.0, 2.0));
-        // `quat_mul` agrees with rotating twice.
+        // The product agrees with rotating twice.
         let v = Vec3::new(0.3, -0.2, 0.9);
         let a = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), 0.7);
-        let both = quat_mul(a, quarter).rotate(v);
+        let both = (a * quarter).rotate(v);
         let twice = a.rotate(quarter.rotate(v));
         assert!((both - twice).length() < 1e-5);
     }
