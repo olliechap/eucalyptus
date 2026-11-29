@@ -1266,7 +1266,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-37, VER-38 | doing |
+| P4 | M | VER-37, VER-38 | review |
 
 **Goal.** `euc_verify_harness` holds the tools that check everyone else's code: the fuzzer, the
 bench guard, `scratch_dir`, `#[euc_test]`'s runner and the hidden-variant guard. VER-37's first

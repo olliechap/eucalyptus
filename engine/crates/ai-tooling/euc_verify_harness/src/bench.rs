@@ -466,7 +466,7 @@ mod tests {
             sample_count(),
             samples_from(std::env::var(PERF_SAMPLES_ENV).ok().as_deref())
         );
-        assert!(DEFAULT_SAMPLES > 1);
+        const { assert!(DEFAULT_SAMPLES > 1) };
     }
 
     #[test]
