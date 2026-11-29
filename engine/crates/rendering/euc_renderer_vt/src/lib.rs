@@ -33,7 +33,7 @@ pub mod twin;
 
 pub use cache::{PageCache, Placed};
 pub use cook::{cook_virtual_texture, srgb_to_linear, VtCookDesc};
-pub use feedback::{analyse_feedback, pack_feedback, unpack_feedback};
+pub use feedback::{analyse_feedback, feedback_jitter, pack_feedback, unpack_feedback};
 pub use format::{VtAddress, VtHeader, VtIndex, VtPageFormat};
 pub use gpu::{atlas_format, FeedbackTarget, VtGpu, FEEDBACK_IN_FLIGHT};
 pub use io::{IoPageSource, VtOpen, VT_IO_TAG};

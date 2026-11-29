@@ -336,6 +336,13 @@ impl FeedbackTarget {
         (self.width, self.height)
     }
 
+    /// This frame's sample spot ([`crate::feedback_jitter`]) as a clip-space offset: what the
+    /// feedback pass adds to `clip.xy / clip.w`.
+    pub fn clip_jitter(&self, frame: u64, scale: u32) -> [f32; 2] {
+        let [x, y] = crate::feedback::feedback_jitter(frame, scale);
+        [2.0 * x / self.width as f32, 2.0 * y / self.height as f32]
+    }
+
     /// Frames whose feedback was not read because [`FEEDBACK_IN_FLIGHT`] reads were pending.
     pub fn skipped(&self) -> u64 {
         self.skipped

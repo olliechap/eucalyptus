@@ -50,6 +50,29 @@ pub fn analyse_feedback(words: &[u32], scratch: &mut Vec<u64>, out: &mut Vec<(Pa
     }
 }
 
+/// The radical inverse of `i` in `base`: a Halton sequence's coordinate.
+fn halton(mut i: u64, base: u64) -> f32 {
+    let mut f = 1.0f32;
+    let mut r = 0.0f32;
+    while i > 0 {
+        f /= base as f32;
+        r += f * (i % base) as f32;
+        i /= base;
+    }
+    r
+}
+
+/// Where in its block the feedback pass samples in `frame`, in feedback pixels from the
+/// pixel's centre, each in -0.5..0.5. A feedback pixel stands for `scale × scale` view pixels;
+/// sampling one spot of the block would never ask for a page that only the others see, so the
+/// spot moves each frame along a Halton (2, 3) sequence of `scale²` points and the requests of
+/// recent frames together cover the block.
+pub fn feedback_jitter(frame: u64, scale: u32) -> [f32; 2] {
+    let n = u64::from(scale.max(1)) * u64::from(scale.max(1));
+    let i = frame % n + 1;
+    [halton(i, 2) - 0.5, halton(i, 3) - 0.5]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,5 +94,18 @@ mod tests {
         let mut out = Vec::new();
         analyse_feedback(&words, &mut Vec::new(), &mut out);
         assert_eq!(out, vec![(b, 1), (a, 2), (c, 3)]);
+    }
+
+    #[test]
+    fn jitter_covers_the_block_and_repeats() {
+        let mut cells = std::collections::BTreeSet::new();
+        for frame in 0..16 {
+            let [x, y] = feedback_jitter(frame, 4);
+            assert!((-0.5..0.5).contains(&x) && (-0.5..0.5).contains(&y));
+            cells.insert(((x + 0.5) * 4.0) as u32 * 4 + ((y + 0.5) * 4.0) as u32);
+        }
+        // 16 frames on a 4 x 4 block land in most of its cells.
+        assert!(cells.len() >= 12, "{cells:?}");
+        assert_eq!(feedback_jitter(3, 4), feedback_jitter(19, 4));
     }
 }
