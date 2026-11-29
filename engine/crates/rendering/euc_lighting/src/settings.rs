@@ -54,6 +54,7 @@ pub const SURFACE_CACHE_BOUNCE_RAYS: &str = "r.gi.surface_cache_bounce_rays";
 pub const SURFACE_CACHE_LOD_DISTANCE: &str = "r.gi.surface_cache_lod_distance_m";
 pub const SDF_CLIPMAP_RESOLUTION: &str = "r.gi.sdf_clipmap_resolution";
 pub const SDF_CLIPMAP_VOXEL: &str = "r.gi.sdf_clipmap_voxel_m";
+pub const SDF_CLIPMAP_UPDATE_CELLS: &str = "r.gi.sdf_clipmap_update_cells";
 pub const RADIANCE_CACHE_PROBES: &str = "r.gi.radiance_cache_probes";
 pub const RADIANCE_CACHE_SPACING: &str = "r.gi.radiance_cache_spacing_m";
 pub const RADIANCE_CACHE_UPDATE_PROBES: &str = "r.gi.radiance_cache_update_probes";
@@ -111,6 +112,7 @@ pub const KEYS: &[&str] = &[
     SURFACE_CACHE_LOD_DISTANCE,
     SDF_CLIPMAP_RESOLUTION,
     SDF_CLIPMAP_VOXEL,
+    SDF_CLIPMAP_UPDATE_CELLS,
     RADIANCE_CACHE_PROBES,
     RADIANCE_CACHE_SPACING,
     RADIANCE_CACHE_UPDATE_PROBES,
@@ -325,6 +327,8 @@ pub struct LightingSettings {
     pub sdf_clipmap_resolution: u32,
     /// The clipmap's finest voxel, metres (`r.gi.sdf_clipmap_voxel_m`).
     pub sdf_clipmap_voxel_m: f32,
+    /// Clipmap cells of 8³ voxels composed a frame (`r.gi.sdf_clipmap_update_cells`).
+    pub sdf_clipmap_update_cells: u32,
     /// Radiance cache probes a side of each level (`r.gi.radiance_cache_probes`, LGT-39).
     pub radiance_cache_probes: u32,
     /// The radiance cache's finest probe spacing, metres (`r.gi.radiance_cache_spacing_m`).
@@ -413,6 +417,7 @@ impl LightingSettings {
             // Both tiers' clipmaps and probe windows reach 256 m a side at their coarsest.
             sdf_clipmap_resolution: pick([64, 64, 128, 128]),
             sdf_clipmap_voxel_m: if pick([0, 0, 1, 1]) == 1 { 0.25 } else { 0.5 },
+            sdf_clipmap_update_cells: pick([64, 64, 128, 128]),
             radiance_cache_probes: pick([16, 16, 32, 32]),
             radiance_cache_spacing_m: if pick([0, 0, 1, 1]) == 1 { 1.0 } else { 2.0 },
             // About an eighth of the probes a frame.
@@ -455,6 +460,7 @@ impl LightingSettings {
                 .filter(|v| v.is_finite())
                 .map(|v| self.sdf_clipmap_voxel_m = (v as f32).clamp(0.0625, 4.0))
                 .is_some(),
+            SDF_CLIPMAP_UPDATE_CELLS => set(&mut self.sdf_clipmap_update_cells, int(1, 16_384)),
             RADIANCE_CACHE_PROBES => set(&mut self.radiance_cache_probes, int(8, 32)),
             RADIANCE_CACHE_SPACING => value
                 .as_f64()

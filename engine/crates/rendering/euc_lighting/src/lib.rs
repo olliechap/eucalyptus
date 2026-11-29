@@ -96,7 +96,7 @@ pub use streamed_captures::{
 };
 pub use surface_cache::{
     capture_cards, CacheLighting, CardAtlas, CardCapture, CardTexel, CpuSurfaceCache, FramePlan,
-    GiInstance, GiMeshDesc, GiMeshId, ResidentCard, SurfaceCache, SurfaceCacheSettings,
+    GiInstance, GiMeshDesc, GiMeshId, RayHit, ResidentCard, SurfaceCache, SurfaceCacheSettings,
     SurfaceCacheStats,
 };
 pub use surface_cache_gpu::{

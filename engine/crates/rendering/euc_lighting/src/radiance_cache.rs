@@ -184,6 +184,11 @@ impl RadianceCache {
         self.stats
     }
 
+    /// Level `l`'s window: its lowest world probe, once placed.
+    pub fn window_min(&self, level: usize) -> Option<[i64; 3]> {
+        self.min_probe.get(level).copied().flatten()
+    }
+
     fn window(&self, level: usize, camera: WorldPos) -> [i64; 3] {
         let s = self.settings.spacing(level);
         let half = i64::from(self.settings.probes / 2);
@@ -616,7 +621,7 @@ mod tests {
             let m = c[0].max(c[1]).max(c[2]);
             for k in 0..3 {
                 assert!(
-                    (back[k] - c[k]).abs() <= m / 256.0 + 1e-9,
+                    (back[k] - c[k]).abs() <= m / 512.0 + 3e-8,
                     "{c:?} -> {back:?}"
                 );
             }

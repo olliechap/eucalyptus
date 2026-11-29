@@ -536,6 +536,7 @@ impl SurfaceCacheSettings {
             clipmap: ClipmapSettings {
                 resolution: s.sdf_clipmap_resolution,
                 voxel_m: s.sdf_clipmap_voxel_m,
+                update_cells: s.sdf_clipmap_update_cells,
             },
         }
     }
@@ -703,8 +704,11 @@ impl SurfaceCache {
                 p.level = None;
             }
         }
-        if settings.clipmap.clamped() != self.settings.clipmap.clamped() {
+        let (new, old) = (settings.clipmap.clamped(), self.settings.clipmap.clamped());
+        if (new.resolution, new.voxel_m) != (old.resolution, old.voxel_m) {
             self.clipmap = SdfClipmap::new(settings.clipmap);
+        } else {
+            self.clipmap.set_update_cells(new.update_cells);
         }
         self.settings = settings;
     }
@@ -1176,6 +1180,26 @@ impl SurfaceCache {
         }
     }
 
+    /// Traces a ray from camera-relative `o` (relative to `origin`) through the clipmap as the
+    /// GPU does, against the scene as of the last plan (tools and tests).
+    pub fn trace_ray(&self, origin: WorldPos, o: [f32; 3], d: [f32; 3], tmax: f32) -> RayHit {
+        let scene = self.pack(origin);
+        match trace(self, &scene, o, normalize(d), tmax) {
+            Traced::Hit { t, instance } => RayHit::Hit {
+                t,
+                instance: scene.instances[instance].key,
+            },
+            Traced::Miss => RayHit::Miss,
+            Traced::Escaped { t } => RayHit::Escaped { t },
+        }
+    }
+
+    /// The clipmap's lower bound on the distance to any surface at camera-relative `p`
+    /// (relative to `origin`), metres, or `None` outside it (tools and tests).
+    pub fn clipmap_bound(&self, origin: WorldPos, p: [f32; 3]) -> Option<f32> {
+        self.clip_view(&self.pack(origin)).bound_at(p)
+    }
+
     /// The clipmap as this frame's traces read it.
     pub(crate) fn clip_view(&self, scene: &PackedScene) -> ClipView<'_> {
         ClipView {
@@ -1200,6 +1224,17 @@ impl SurfaceCache {
     pub(crate) fn fields_in_order(&self) -> Vec<&MeshSdf> {
         self.meshes.values().map(|m| &m.sdf).collect()
     }
+}
+
+/// What a ray through the clipmap found ([`SurfaceCache::trace_ray`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RayHit {
+    /// A surface at `t` metres, of the instance placed under key `instance`.
+    Hit { t: f32, instance: u64 },
+    /// Nothing within the ray's length.
+    Miss,
+    /// The ray left the clipmap at `t` with nothing hit.
+    Escaped { t: f32 },
 }
 
 /// An instance as the GPU reads it.

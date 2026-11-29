@@ -434,6 +434,23 @@
             spec: "Global illumination",
         ),
         (
+            // Dirty cells read a bound of 0 (rays there read the exact mesh fields) until their
+            // turn, so the budget trades CPU time for tracing speed, never correctness.
+            key: "r.gi.sdf_clipmap_update_cells",
+            name: "GI distance field updates",
+            help: "Blocks of the world distance field rebuilt each frame as the camera moves and objects change. More keeps GI tracing fast after big changes; fewer costs less CPU time.",
+            section: "Global illumination",
+            kind: Int(min: 1, max: 16384),
+            default: 128,
+            tiers: (low: 64, medium: 64, high: 128, ultra: 128),
+            unit: "cells",
+            scope: Game,
+            cost: [Cpu],
+            phase: 4,
+            live: true,
+            spec: "Threading and memory",
+        ),
+        (
             // The spec's radiance cache: 4 levels of 32³ probes, 8 × 8 octahedral, 64 MB.
             key: "r.gi.radiance_cache_probes",
             name: "Radiance cache probes",

@@ -58,6 +58,10 @@ pub struct ClipmapSettings {
     pub resolution: u32,
     /// The finest level's voxel, metres (`r.gi.sdf_clipmap_voxel_m`); each level doubles it.
     pub voxel_m: f32,
+    /// Cells composed a frame, at least one (`r.gi.sdf_clipmap_update_cells`). A cell waiting
+    /// for its turn reads a bound of 0, so rays there read the exact fields it lists: slower,
+    /// never wrong.
+    pub update_cells: u32,
 }
 
 impl ClipmapSettings {
@@ -75,6 +79,7 @@ impl ClipmapSettings {
         Self {
             resolution: r,
             voxel_m: v,
+            update_cells: self.update_cells.max(1),
         }
     }
 
@@ -148,6 +153,8 @@ pub struct ClipmapStats {
     pub composed_cells: u32,
     /// Cells composed since the clipmap was made.
     pub composed_total: u64,
+    /// Cells waiting to be composed, reading a bound of 0 meanwhile.
+    pub pending_cells: u32,
     /// Entries in the cells' instance lists.
     pub listed: u32,
     /// Instances left out of full cells' lists.
@@ -187,6 +194,8 @@ pub struct SdfClipmap {
     compose: Vec<Vec<u32>>,
     /// Bounds changed since the last update.
     pending: Vec<WorldBounds>,
+    /// Cells waiting to be composed (their voxels read 0 meanwhile), by level and world cell.
+    queue: BTreeSet<(usize, [i64; 3])>,
     /// Storage cells written since the GPU last took them, as global slots.
     dirty_slots: BTreeSet<u32>,
     stats: ClipmapStats,
@@ -205,6 +214,7 @@ impl SdfClipmap {
             lists_valid: false,
             compose: vec![Vec::new(); CLIPMAP_LEVELS * c * c * c],
             pending: Vec::new(),
+            queue: BTreeSet::new(),
             dirty_slots: BTreeSet::new(),
             stats: ClipmapStats::default(),
         }
@@ -212,6 +222,11 @@ impl SdfClipmap {
 
     pub fn settings(&self) -> ClipmapSettings {
         self.settings
+    }
+
+    /// A new composition budget (the layout stays).
+    pub fn set_update_cells(&mut self, cells: u32) {
+        self.settings.update_cells = cells.max(1);
     }
 
     /// The voxels of every level, as the GPU holds them.
@@ -324,21 +339,52 @@ impl SdfClipmap {
                 }
             }
         }
-        let mut composed = 0u32;
+        let slot_of = |l: usize, g: [i64; 3]| {
+            let s = g.map(|v| v.rem_euclid(c) as usize);
+            l * per_level + s[0] + cu * (s[1] + cu * s[2])
+        };
+        // Dirty cells read 0 at once (always safe) and wait their turn.
         for (l, g) in dirty {
+            let slot = slot_of(l, g);
+            self.data[slot * CLIPMAP_CELL_VOXELS..(slot + 1) * CLIPMAP_CELL_VOXELS].fill(0);
+            self.dirty_slots.insert(slot as u32);
+            self.queue.insert((l, g));
+        }
+        let windows = self.min_cell;
+        let inside = |l: usize, g: &[i64; 3]| {
+            windows[l].is_some_and(|m| (0..3).all(|k| g[k] >= m[k] && g[k] < m[k] + c))
+        };
+        self.queue.retain(|(l, g)| inside(*l, g));
+        // This frame's turn: finest level first, then nearest the window's centre.
+        let mut order: Vec<(usize, i64, [i64; 3])> = self
+            .queue
+            .iter()
+            .map(|&(l, g)| {
+                let m = windows[l].expect("in a window");
+                let d2 = (0..3).map(|k| (2 * (g[k] - m[k]) + 1 - c).pow(2)).sum();
+                (l, d2, g)
+            })
+            .collect();
+        let budget = self.settings.update_cells as usize;
+        if order.len() > budget {
+            order.select_nth_unstable(budget);
+            order.truncate(budget);
+        }
+        order.sort_unstable();
+        let mut composed = 0u32;
+        for (l, _, g) in order {
+            self.queue.remove(&(l, g));
             let mc = self.min_cell[l].expect("placed above");
             let local = [0, 1, 2].map(|k| (g[k] - mc[k]) as usize);
             let window_cell = l * per_level + local[0] + cu * (local[1] + cu * local[2]);
-            let slot = l * per_level + {
-                let s = g.map(|v| v.rem_euclid(c) as usize);
-                s[0] + cu * (s[1] + cu * s[2])
-            };
+            let slot = slot_of(l, g);
             let voxels = self.compose_cell(l, g, &self.compose[window_cell], sources);
             self.data[slot * CLIPMAP_CELL_VOXELS..(slot + 1) * CLIPMAP_CELL_VOXELS]
                 .copy_from_slice(&voxels);
             self.dirty_slots.insert(slot as u32);
             composed += 1;
         }
+        self.stats.pending_cells = self.queue.len() as u32;
         self.stats.composed_cells = composed;
         self.stats.composed_total += u64::from(composed);
         self.stats.bytes = self.data.len() as u64 + self.lists.len() as u64 * 4;
@@ -563,6 +609,11 @@ impl ClipView<'_> {
         Traced::Miss
     }
 
+    /// The stored lower bound at `p`, metres, from the finest level holding it.
+    pub fn bound_at(&self, p: [f32; 3]) -> Option<f32> {
+        self.locate(p).map(|(l, iv)| self.bound(l, iv))
+    }
+
     /// Whether `p` is inside any listed instance's field (a negative distance).
     pub fn inside(&self, p: [f32; 3], field: impl Fn(usize, [f32; 3]) -> (f32, f32)) -> bool {
         let Some((l, iv)) = self.locate(p) else {
@@ -583,13 +634,16 @@ mod tests {
         let s = ClipmapSettings {
             resolution: 100,
             voxel_m: 0.3,
+            update_cells: 0,
         }
         .clamped();
         assert_eq!(s.resolution, 96);
         assert_eq!(s.voxel_m, 0.25);
+        assert_eq!(s.update_cells, 1);
         let s = ClipmapSettings {
             resolution: 4096,
             voxel_m: 100.0,
+            update_cells: 8,
         }
         .clamped();
         assert_eq!((s.resolution, s.voxel_m), (CLIPMAP_MAX_RESOLUTION, 4.0));
