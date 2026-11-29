@@ -11,6 +11,7 @@ mod determinism;
 mod filing;
 mod fuzz;
 mod gpu;
+mod graphs;
 mod hot;
 mod layers;
 mod lockfile;
@@ -40,6 +41,7 @@ fn main() {
         Some("check-server") => check_server(),
         Some("check-test-hooks") => check_test_hooks(),
         Some("check-ship-features") => check_ship_features(args.collect()),
+        Some("check-graphs") => check_graphs(args.collect()),
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(args.collect()),
         Some("debug-test") => debug_test(),
@@ -78,6 +80,7 @@ fn main() {
             );
             eprintln!("       cargo run -p xtask -- check-test-hooks");
             eprintln!("       {}", ship_features::USAGE);
+            eprintln!("       {}", graphs::USAGE);
             eprintln!("       cargo run -p xtask -- check-lockfile");
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
@@ -1119,6 +1122,19 @@ fn package(mut args: Vec<String>) {
                 std::process::exit(1);
             }
         }
+        // Its compiled graphs are fresh (SCRIPT-24): a shipped game never falls back to the
+        // interpreter for a graph whose code is missing or stale.
+        let graphs = graphs::Args {
+            manifest: check.manifest.clone(),
+            packages: check.packages.clone(),
+        };
+        match graphs::check(&workspace_root(), &graphs, false) {
+            Ok(line) => println!("{line}"),
+            Err(err) => {
+                eprintln!("package: {err}");
+                std::process::exit(1);
+            }
+        }
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = std::process::Command::new(cargo)
@@ -1217,6 +1233,20 @@ fn check_test_hooks() {
 fn check_ship_features(args: Vec<String>) {
     let result = ship_features::Args::parse(args)
         .and_then(|args| ship_features::check(&workspace_root(), &args));
+    match result {
+        Ok(line) => println!("{line}"),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// A shipped crate's compiled graphs are fresh: emitted from their current sources at this
+/// engine's back end version (SCRIPT-24).
+fn check_graphs(args: Vec<String>) {
+    let result =
+        graphs::Args::parse(args).and_then(|args| graphs::check(&workspace_root(), &args, true));
     match result {
         Ok(line) => println!("{line}"),
         Err(err) => {

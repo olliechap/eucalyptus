@@ -1,0 +1,30 @@
+// Graphs compiled to Rust (SCRIPT-24): what each module was emitted from. Generated: do not edit.
+(
+    format: 1,
+    emit_version: 1,
+    context: "euc_ecs::World",
+    mod_hash: "061056e122bd2847c585715868726e06b179f1954bcf8556f6e2c33788f476e8",
+    graphs: [
+        (
+            name: "clock",
+            source: "clock.mgraph",
+            source_hash: "5efe48eb8849f9344462f94a756c64ffb61fb1d67422d115a1a17aee36a64a54",
+            fingerprint: "0xd475bffc41965d55",
+            module_hash: "8856dc59754762891fb933aa852d648dc173c7c56a080cfabe3b2da2477530d8",
+        ),
+        (
+            name: "damage",
+            source: "damage.mgraph",
+            source_hash: "c362fde9019547ab839a22ec49960f0761b21e2772910f7b9bbd6e8abd5df899",
+            fingerprint: "0x2832f1cf3424a6e2",
+            module_hash: "658aa6e1d3360f10792048d1b8555ab68250dc8fc0b9fd40650c7276093cf042",
+        ),
+        (
+            name: "wind",
+            source: "wind.mgraph",
+            source_hash: "974118d2cf050326caa575edcbe20d81b5e1ab7c37d4ad8818d058a47b0458d7",
+            fingerprint: "0xa75b076dd8dc4401",
+            module_hash: "ec385dc4dbfded1a46b78f8eb9c52ab87c746e6d1d558aeb8a61729765539453",
+        ),
+    ],
+)

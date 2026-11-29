@@ -21,7 +21,7 @@
   world, register, restore; rollback on a panicking `register`), tested on a fixture crate.
 - SCRIPT-02 (done): `src/migrate.rs` migrates reflected components on a swap (renames, added
   defaults, declared removals, `script.migration_policy`) and reports lossy ones.
-- **Missing:** WASM, more engine adopters of `#[script_api]`, cook-time graph emission, the `HotReload` watcher and
+- **Missing:** WASM, more engine adopters of `#[script_api]`, the `HotReload` watcher and
   builder, the 2 s edit-to-running target on a game. Migration across a library build of the
   fixture game crate is SCRIPT-16 (review). Settings: 13 keys, 5 live.
 - SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
@@ -41,6 +41,10 @@
   interpreter shares (`compiled::Frame`, `rt`); the host runs it in place of the interpreter
   when the back end asks and the fingerprint matches; `RustGraphs` keeps a game's compiled
   graphs fresh; a 200-graph equivalence corpus gates it.
+- SCRIPT-24 (review): graph sets (`graphs.ron` beside the graphs), each module emitted by the
+  cached cook step `euc.script.emit_rust`, `graphs.lock` and the shipping check (`xtask
+  check-graphs`, run by shipping builds and `package --game`); `script_emit_rust` behind
+  `ScriptSurface::with_emit_tool` (served by SCRIPT-26).
 
 ## Work packages
 
@@ -1662,7 +1666,7 @@ record it. Test: `plugin_host --leak` reports no growth of the copies after the 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-06 | todo |
+| P4 | M | SCRIPT-06 | review |
 
 **Scope.** Filed by SCRIPT-06, which emits graphs from a game's own test (`RustGraphs::sync`).
 Move emission into the build: the asset pipeline cooks each graph asset's program and re-emits
@@ -1674,6 +1678,207 @@ host context type (a manifest beside its graphs, or its codegen test as today).
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting" (regenerated
 at cook time), Agent surface.
+
+**Goal.** A game's graphs become Rust in its build, not by hand: one declared set per game,
+each graph's module the output of a versioned, cached cook step, so an unchanged graph is a
+cache hit and an edited one is the only one emitted again; and a build that ships refuses a
+graph whose compiled code is missing or stale, naming the graph and fingerprint, instead of
+letting the host interpret it.
+
+**Read first.** Module spec: "Visual scripting", Agent surface (`script.emit_rust`),
+invariant 6. SCRIPT-05, SCRIPT-06, SCRIPT-18, SCRIPT-21 and SCRIPT-22's Built paragraphs here.
+`euc_script/src/emit_rust.rs` (`RustEmit`, `direct`, the header), `compiled.rs`
+(`EMIT_VERSION`), `ir.rs` (`GraphProgram::fingerprint`, what it leaves out), `agent_surface.rs`.
+`euc_script_bindgen/src/graphs.rs`. Asset-pipeline APIPE-09, APIPE-30, APIPE-42 and
+`euc_ddc/src/step.rs` (`CookStep`, `StepInputs`, `StepRunner`, the double-cook sample).
+BUILD-24's shipped-feature check (`xtask/src/ship_features.rs`, `build.rs`, `package`).
+NARR-16 (a tool built behind an opt-in until an MCP-crate edit serves it). `docs/games.md`.
+
+**Change.** `euc_script`: `RustEmit::binding_key`; `ScriptSurface::with_emit_tool` and
+`script_emit_rust`, and `script_compile`'s `program_id`. `euc_script_bindgen`: the
+`euc.script.emit_rust` cook step and `RustGraphs::generate_cached` in `src/graphs.rs`; graph
+sets, the lock and the shipping check in `src/graph_build.rs`; the `euc-script-graphs` tool;
+`tests/graph_cook.rs`. `euc_script_engine_api`: the engine's graphs as a set under `graphs/`,
+`build_engine_graphs` and the codegen tool writing them. xtask: `check-graphs` in
+`src/graphs.rs`, called by `build --profile` (shipping) and `package --game`.
+`docs/games.md`.
+
+**API.**
+
+```rust
+// euc_script
+impl RustEmit { pub fn binding_key(&self, program: &GraphProgram) -> String; }
+impl ScriptSurface { pub fn with_emit_tool(self) -> Self; }   // tools feature
+
+// euc_script_bindgen
+pub const EMIT_STEP: &str = "euc.script.emit_rust";
+pub const EMIT_STEP_VERSION: u32 = 1;
+pub const GRAPHS_MANIFEST: &str = "graphs.ron";
+pub const GRAPHS_LOCK: &str = "graphs.lock";
+pub struct EmittedGraph { pub name: String, pub fingerprint: u64, pub cache_hit: bool }
+impl RustGraphs {
+    pub fn generate_cached(&self, runner: &StepRunner)
+        -> Result<(GeneratedGraphs, Vec<EmittedGraph>), String>;
+}
+pub struct GraphManifest { pub context: String, pub out: String, pub local_crate: Option<String>,
+    pub rust_paths: BTreeMap<String, String>, pub content_root: Option<String>,
+    pub graphs: BTreeMap<String, String> }
+pub struct GraphSet { /* manifest and its folder */ }
+impl GraphSet {
+    pub fn load(path: &Path) -> Result<Self, String>;
+    pub fn parse(path: &Path, text: &str) -> Result<Self, String>;
+    pub fn manifest(&self) -> &GraphManifest;
+    pub fn path(&self) -> &Path;
+    pub fn out_dir(&self) -> PathBuf;
+    pub fn source_path(&self, name: &str) -> Option<PathBuf>;
+    pub fn rust_graphs(&self) -> RustGraphs;
+    pub fn build(&self, graphs: RustGraphs, api: &ScriptApi, runner: &StepRunner)
+        -> Result<GraphBuild, String>;
+    pub fn check_shipping(&self) -> Result<usize, ShipGraphsError>;
+}
+pub struct GraphBuild { pub generated: GeneratedGraphs, pub graphs: Vec<EmittedGraph> }
+pub struct ShipGraphsError { pub manifest: PathBuf, pub stale: Vec<StaleShipped> }
+pub struct StaleShipped { pub graph: Option<String>, pub fingerprint: Option<String>, pub why: String }
+
+// euc_script_engine_api
+pub const GRAPHS_DIR: &str = "graphs";
+pub fn engine_graph_set() -> Result<GraphSet, String>;
+pub fn engine_bindings() -> HostBindings<World>;
+pub fn engine_rust_graphs(set: &GraphSet, registry: &TypeRegistry) -> RustGraphs;
+pub fn build_engine_graphs(runner: &StepRunner) -> Result<GraphBuild, String>;
+```
+
+**Steps.**
+1. The step's key. `emit_rust`'s text depends on the program's fingerprinted content, its
+   source asset id (the header) and, from the options, the name, the context and how each of
+   the program's host items is called. `binding_key` writes the last three as text, item by
+   item, so a binding change keys only the graphs that use it.
+2. The cook step `euc.script.emit_rust` (version 1) on `euc_ddc`'s `StepRunner`, the runner the
+   asset pipeline's cook uses (`Cooker::step_runner`): inputs `fingerprint`, `source`,
+   `emit_version` and `bindings`; output the module text. It refuses inputs that are not its
+   program's. `generate_cached` runs it per graph and returns the same files as `generate`.
+3. Graph sets: the manifest, `build` (load each `.mgraph` under its asset path, compile
+   against the game's API, emit through the runner), and `graphs.lock` beside `mod.rs`: the
+   lock format, `EMIT_VERSION`, context, `mod.rs`'s hash, and per graph its source, the
+   source's hash, the fingerprint and the module's hash (blake3, `\r\n` read as `\n`).
+4. The shipping check reads only the manifest, the sources, the lock and the files, so it
+   needs no game code; `euc-script-graphs check <graphs.ron>...` runs it. xtask's
+   `check-graphs` finds the sets a crate declares (`[package.metadata.euc] script_graphs`) with
+   `cargo metadata --no-deps` (in a game's workspace with `--manifest-path`) and runs the tool
+   only when there is one; `build --profile` (shipping) and `package --game` call it after the
+   feature check.
+5. The engine's own graphs (clock, damage, wind) become a set: sources and manifest under
+   `euc_script_engine_api/graphs/`, the module checked in under `tests/graphs/` with its lock,
+   the crate declaring the set; the codegen tool writes the module under
+   `target/codegen/script/graphs` through a cache and checks the checked-in copy.
+6. `script_emit_rust` behind `ScriptSurface::with_emit_tool`: `{program_id}` from
+   `script_compile` (which now returns it and keeps the last 64 programs) or `{graph}`;
+   optional `name` and `context`.
+
+**Tests.** `euc_script_bindgen/tests/graph_cook.rs`:
+`an_unchanged_graph_is_a_cache_hit_and_an_edited_one_alone_is_emitted_again` (also: cooked
+files are the uncached bytes, and the module records its asset path's id),
+`the_emit_step_cooks_the_same_bytes_twice` (double cook of every step, three workers),
+`the_shipping_check_refuses_missing_and_stale_modules_by_graph_and_fingerprint` (never built,
+an edited source, an edited or missing module, CRLF, an older back end version, a graph gone
+from or added to the manifest), `a_graph_that_does_not_compile_fails_the_build_by_name`; unit
+tests for the lock and the hash. `euc_script_engine_api/tests/graphs.rs`:
+`engine_graphs_are_fresh` (sources, module and lock, then the shipping check) and
+`a_binding_change_emits_again_only_the_graphs_that_use_it`. `euc_script`'s surface:
+`emit_rust_is_offered_only_when_asked_for`, `emit_rust_writes_the_program_script_compile_named`.
+xtask: `crates_declare_graph_sets_beside_their_manifests`,
+`arguments_parse_and_the_tool_runs_from_the_engine`,
+`the_engine_crates_that_ship_declare_no_graphs`.
+
+**Settings.** None: the manifest is per game, and the step has no tuning.
+
+**Done when.** `cargo test -p euc_script --features tools`, `-p euc_script_bindgen`,
+`-p euc_script_engine_api`, `-p xtask`; `cargo run -p xtask -- check-graphs -p
+euc_script_engine_api`; `cargo run -p xtask -- codegen`'s `script-bindgen` step; `cargo run -p
+xtask -- ci`.
+
+**Review.** The step key covers everything the text depends on (the fingerprint leaves out the
+asset id, which is a separate input); the lock is written in a fixed order and the check names
+graph and fingerprint; xtask stays light (the tool builds only when a set is declared); no
+MCP crate changed.
+
+**Built (review).** As above. `RustEmit::binding_key` names, per host item, bindings or a
+direct call with its path, conversions, parameter names, argument order, context passing and
+fallibility. The `euc.script.emit_rust` step (version 1) keys on the fingerprint, the source
+asset id, `EMIT_VERSION` and that key; `RustGraphs::generate_cached` gives the bytes
+`generate` gives. `GraphSet` reads `graphs.ron`, builds through a step runner and writes
+`graphs.lock`; `check_shipping` and the `euc-script-graphs check` tool refuse a set never
+built, an edited source, an edited or missing module or `mod.rs`, a lock from another back end
+version or context, and a graph added to or gone from the manifest, each naming the graph and
+the fingerprint its module came from. `xtask check-graphs` reads `script_graphs` from Cargo
+metadata; `xtask build --profile` (shipping) and `xtask package --game` run it. The engine's
+clock, damage and wind graphs are `.mgraph` files with a manifest; their checked-in modules
+changed only in the header's source asset id, and `xtask codegen`'s `script-bindgen` step
+writes them again (a second run emits none). `script_emit_rust` is built behind
+`ScriptSurface::with_emit_tool`.
+
+Provisional on: SCRIPT-06 (review), and through it SCRIPT-20, SCRIPT-21, SCRIPT-22 and MATH-15
+(review).
+
+Choices:
+- **The declaration is a manifest beside the graphs, with the game's code supplying only its
+  bindings.** Which graphs ship, their module names, the context type and where the code goes
+  are data that the shipping check, the studio and agents must read without building the
+  game; the bindings and reflected functions are Rust that only the game links. A codegen test
+  alone would leave the shipping check unable to know the set. The crate points at its
+  manifests in `[package.metadata.euc] script_graphs`, which Cargo already reads.
+- **The cook step runs on `euc_ddc`'s step runner, not inside `eucalyptus-cook`.** Compiling a
+  graph needs the game's host API, which is Rust the generic cook binary cannot load, and the
+  asset pipeline (L1) cannot depend on scripting (L4). The step is a `CookStep` like the
+  pipeline's own, on the same cache, double-cook sample and host tag (`Cooker::step_runner`),
+  run by the game's graph build. Cooking `.mgraph` into a `GraphProgram` package entry stays
+  open (below).
+- **Keyed by fingerprint, not source.** A layout-only edit of a graph (node positions) keeps
+  its program and is a cache hit; the asset id, which the fingerprint leaves out but the
+  header prints, is its own input. The binding key holds only the items the program uses.
+- **The shipping check reads a lock, not the game.** `graphs.lock` records source, fingerprint
+  and module hashes and the back end version, so a build machine with only the engine
+  checkout refuses stale code. It cannot see a binding change on its own: the game's graph
+  build (its test) catches that, and either way the code is correct, since a binding change
+  never changes the program.
+- **xtask runs the check as a tool** (`cargo run -p euc_script_bindgen --bin
+  euc-script-graphs`), as it runs `euc-verify`, so xtask does not link scripting and the tool
+  builds only when a crate declares a set; a crate that declares none costs one `cargo
+  metadata --no-deps`.
+- **`script_emit_rust` is opt-in**, as NARR-16's tools were: the engine server's tool count,
+  catalogue and VER-27's DocFreshness baseline are MCP-crate and person-checked files, so
+  serving it is SCRIPT-26. `script_compile` returning `program_id` changes no schema.
+
+Still open:
+- The asset pipeline's `.mgraph` cook to a `GraphProgram` package entry (module spec "Data
+  formats") needs the game's API in the cook; with the step on the cook's runner, a game whose
+  cook links its bindings can call `GraphSet::build` from it.
+- SCRIPT-26 (filed): serve `script_emit_rust` from the engine server.
+- Packaging hook (for the packaging owner): `xtask package --game` checks the graphs with the
+  workspace it checks features in (`--engine`); a game packaged from its own workspace is
+  checked by `check-graphs --manifest-path` until `euc-package` takes a game manifest.
+- A host that refuses to interpret a graph whose code is stale at run time is SCRIPT-25's
+  compiled-only shipping path.
+- Person check: the regenerated engine graph modules and the new sources and lock under
+  `engine/crates/gameplay/euc_script_engine_api/` (`graphs/`, `tests/graphs/`): the modules
+  changed only in the source asset id line.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+### SCRIPT-26 Serve `script_emit_rust` from the engine server
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | SCRIPT-24 | todo |
+
+**Scope.** Filed by SCRIPT-24, which built `script_emit_rust` behind
+`ScriptSurface::with_emit_tool`. `euc_engine_mcp` builds its script surface with the tool on;
+its tool count, `euc_engine_mcp_client`'s `catalogue.json` (its `REFRESH` command),
+`docs/agents.md`'s `script` row and VER-27's DocFreshness baseline (`script_emit_rust` leaves
+`unbuilt`; a baseline change is a person check) move with it. The module spec's table names
+the tool `script.emit_rust` with `{program_id}`; the built tool also takes `graph`, `name` and
+`context`.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) Agent surface.
 
 ### SCRIPT-25 Compiled-only graphs in shipping
 

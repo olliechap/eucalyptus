@@ -107,6 +107,47 @@ impl RustEmit {
             .collect()
     }
 
+    /// Everything about these options that the text emitted for `program` depends on (SCRIPT-24):
+    /// the graph's name, the context type, and for each of the program's host items, in item
+    /// order, whether it is called through the bindings or directly, and for a direct call its
+    /// Rust path, conversions, parameter names, argument order, context passing and whether it
+    /// can fail. A cook step keys on it beside the program's fingerprint, so a binding change
+    /// emits again only the graphs that use the item it changes, and a binding the program
+    /// does not use changes nothing.
+    pub fn binding_key(&self, program: &GraphProgram) -> String {
+        let mut out = format!("name {:?}\ncontext {:?}\n", self.name, self.context);
+        for item in &program.host_items {
+            match self.direct(item) {
+                None => out.push_str(&format!("item {item:?} bindings\n")),
+                Some(direct) => {
+                    let params: Vec<String> = direct
+                        .params
+                        .iter()
+                        .zip(direct.info.params)
+                        .map(|(conv, param)| format!("{}:{conv:?}", param.name))
+                        .collect();
+                    let contexts: Vec<String> = direct
+                        .info
+                        .context
+                        .iter()
+                        .map(|c| format!("{:?}", c.pass))
+                        .collect();
+                    out.push_str(&format!(
+                        "item {item:?} direct {:?} params [{}] ret {:?} order {:?} context [{}] \
+                         fallible {}\n",
+                        direct.path,
+                        params.join(", "),
+                        direct.ret,
+                        direct.order,
+                        contexts.join(", "),
+                        direct.info.fallible,
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     /// How to call `item` directly, if it can be.
     fn direct(&self, item: &str) -> Option<Direct> {
         let info = *self.functions.get(item)?;

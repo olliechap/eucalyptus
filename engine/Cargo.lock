@@ -2195,6 +2195,9 @@ dependencies = [
 name = "euc_script_bindgen"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "euc_asset_db",
+ "euc_ddc",
  "euc_ecs",
  "euc_math",
  "euc_memory",
@@ -2202,6 +2205,8 @@ dependencies = [
  "euc_script",
  "euc_verify_harness",
  "euc_weather",
+ "ron",
+ "serde",
  "serde_json",
 ]
 
@@ -2209,12 +2214,14 @@ dependencies = [
 name = "euc_script_engine_api"
 version = "0.1.0"
 dependencies = [
+ "euc_ddc",
  "euc_ecs",
  "euc_gameplay",
  "euc_math",
  "euc_reflect",
  "euc_script",
  "euc_script_bindgen",
+ "euc_verify_harness",
  "euc_weather",
  "serde_json",
 ]
