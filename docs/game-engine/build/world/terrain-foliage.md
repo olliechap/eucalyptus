@@ -867,7 +867,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-05, REND-04 | todo |
+| P4 | L | TERR-05, REND-04, REND-44 | todo |
 
 **Scope.** Terrain layers and persistent marks composed into the renderer's virtual texture. Gate: VT
 budgets and miss ratio in `drive_300`.

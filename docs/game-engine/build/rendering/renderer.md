@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [rendering/renderer.md](../../modules/rendering/renderer.md) |
-| Crates | `euc_renderer` (L3); `euc_renderer_vt` is specified, not built |
+| Crates | `euc_renderer` (L3); `euc_renderer_vt` (L3, virtual texturing core, REND-04) |
 | Level now | v1 partial: render graph, GPU scene, deferred path, pixel canvas |
 | Next level | v1 complete (M1 and P3a), v2 for the streaming world (P4), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -45,10 +45,12 @@
   one entry per cell and expands on the GPU.
 - Translucency queue (REND-14, review): features submit per-object items to a per-view queue
   that `renderer.translucency` orders and records in one pass; glass is its first source.
+- Virtual texturing core (REND-04, review): `euc_renderer_vt`, with a test material as its one
+  consumer; nothing else links it yet.
 - **Missing:** `forward3d`, particles in the translucency queue (VFX-26), async compute, shaders
-  reading compact instances in place, virtual texturing,
+  reading compact instances in place, virtual textures in the graph and materials (REND-39),
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
-  client handing the renderer the kernel's job pool and world partition's origin. Settings: 13 keys, 6 live.
+  client handing the renderer the kernel's job pool and world partition's origin. Settings: 16 keys, 10 live.
 
 ## Work packages
 
@@ -261,12 +263,351 @@ Accepted deviations (delegated review, `reviews/done-sweep/conformance-ruling-3.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | REND-06, IO-02 | todo |
+| P4 | XL | REND-06, IO-02 | review |
 
-**Scope.** `euc_renderer_vt`: feedback pass, page table, physical atlas, streaming through `euc_io`,
-for terrain and mip streaming. Gate: the drive test.
+**Goal.** The core of virtual texturing in a new crate, `euc_renderer_vt`. A large texture is
+cooked into 128-texel pages with 4-texel borders. The GPU draws from a physical page atlas
+through a mip-chained indirection texture (the page table). A low-resolution feedback pass
+writes the pages and mips each pixel wants, and the CPU reads it back a few frames later
+without waiting. It ranks the missing pages and streams them through `euc_io`. As pages
+arrive they go into atlas slots, evicting the least recently used. A page that is not resident
+samples from its nearest resident ancestor mip, so a miss is never a stall and never more than
+a mip change. One consumer is wired: a test material that draws a plane with the virtual
+texture, with its own colour and feedback passes. The rest of the outline (render graph and
+material binding, compressed pages, runtime-composed pages, gameplay prefetch, the gate on
+reference hardware) is split into REND-39 to REND-44.
 
-**Spec.** Task slicing step 12.
+**Read first.** Module spec: What to build item 15, "Virtual texturing", "Frame flow"
+(feedback from frame N−2), "Memory" (VT physical caches ≤ 1.5 GB), the `VirtualTexture` API
+sketch, the cooked format row, the `r.vt.*` cvars, the three VT budget rows, invariants 4
+(no main-thread waits on the GPU) and 5 (rendering never blocks on streaming). Io-streaming:
+`IoRequest`, `IoSource::AssetRange`, `IoPriority`, `Deadline`, `StreamCategory::Textures`,
+`RequestHandle` (`status`, `take_bytes`, `cancel`), `Io::inline` (IO-16) and the
+`SimulatedDevice` model (IO-07's read queue sits behind `Io` and needs nothing here). RHI:
+`Device::write_texture`, `CommandEncoder::copy_texture_to_buffer` and `read_buffer` (a
+readback in the frame's own list), `Readback::try_take`, `Format::R32Uint` and `Rg32Uint`,
+`BindingType::TEXTURE_2D_UINT`. Renderer: `texture.rs` (how cooked textures bind today) and
+REND-06 (materials resolve with derivatives from barycentrics, which is where REND-39 will
+call the sampling function). Terrain: `euc_terrain_render/src/layers.rs` (terrain samples its
+layer textures directly; it is not changed here, its virtual texture is TERR-06).
+
+**Change.** New crate `crates/rendering/euc_renderer_vt` (L3, client side, `unsafe` forbidden),
+its row in `engine/layers.ron` (protected: a Person check), its member and workspace entries in
+`engine/Cargo.toml`. It depends on `euc_rhi`, `euc_io`, `euc_asset_db` and `euc_kernel`, all
+lower layers, so it needs no same-layer peer edge. No other crate changes: no existing shader,
+pipeline or material hash changes. Settings: `r.vt.feedback_scale` and `r.vt.atlas_size` become
+live; `r.vt.page_size`, `r.vt.max_uploads_per_frame` and `r.vt.max_requests_in_flight` are
+new and live.
+
+**API.**
+
+```rust
+// Layout and keys
+pub const VT_BORDER: u32 = 4;
+pub const VT_MAX_MIPS: u8 = 15;
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct VirtualTextureId(pub u32);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct PageKey { pub vt: VirtualTextureId, pub mip: u8, pub y: u16, pub x: u16 }
+pub struct VtLayout { pub width: u32, pub height: u32, pub page_texels: u32, pub border: u32 }
+impl VtLayout {
+    pub fn new(width: u32, height: u32, page_texels: u32, border: u32) -> Result<Self, VtError>;
+    pub fn mips(&self) -> u8;
+    pub fn mip_size(&self, mip: u8) -> (u32, u32);
+    pub fn pages(&self, mip: u8) -> (u32, u32);
+    pub fn page_count(&self) -> u32;
+    pub fn slot_texels(&self) -> u32;
+}
+
+// Cooked format (`MVTX`) and the cook
+pub enum VtPageFormat { Rgba8Unorm, Rgba8Srgb }
+pub enum VtAddress { Clamp, Wrap }
+pub struct VtHeader { pub layout: VtLayout, pub format: VtPageFormat, pub address: VtAddress,
+    pub fallback: [u8; 4], pub total_bytes: u64 }
+pub struct VtIndex { pub header: VtHeader, /* page ranges */ }
+impl VtIndex {
+    pub const HEADER_BYTES: usize = 40;
+    pub fn prefix_len(header: &[u8]) -> Result<u64, VtError>;   // header + index
+    pub fn decode(prefix: &[u8]) -> Result<Self, VtError>;      // never panics
+    pub fn page_range(&self, mip: u8, x: u32, y: u32) -> Option<(u64, u32)>;
+}
+pub struct VtCookDesc { pub page_texels: u32, pub format: VtPageFormat, pub address: VtAddress }
+pub fn cook_virtual_texture(width: u32, height: u32, rgba: &[u8], desc: &VtCookDesc,
+    jobs: &JobSystem) -> Result<Vec<u8>, VtError>;
+
+// Residency (CPU, no GPU)
+pub struct PageTable { /* one packed u32 per page per mip */ }
+pub struct PageCache { /* atlas slots, LRU */ }
+pub fn pack_feedback(vt: VirtualTextureId, mip: u8, x: u32, y: u32) -> [u32; 2];
+pub fn analyse_feedback(words: &[u32], scratch: &mut Vec<u64>, out: &mut Vec<(PageKey, u32)>);
+pub fn feedback_jitter(frame: u64, scale: u32) -> [f32; 2];
+pub trait PageSource {
+    fn request(&mut self, key: PageKey, priority: IoPriority, deadline_frames: u32);
+    fn cancel(&mut self, key: PageKey);
+    fn poll(&mut self, out: &mut Vec<PageArrival>);
+}
+pub struct VtSettings { pub feedback_scale: u32, pub atlas_size: u32, pub page_size: u32,
+    pub max_uploads_per_frame: u32, pub max_requests_in_flight: u32 }
+pub struct VirtualTextureSystem { /* tables, cache, request queue, stats */ }
+impl VirtualTextureSystem {
+    pub fn new(settings: VtSettings, format: VtPageFormat) -> Self;   // one atlas, one format
+    pub fn add(&mut self, header: &VtHeader) -> Result<VirtualTextureId, VtError>;
+    pub fn remove(&mut self, id: VirtualTextureId);
+    pub fn submit_feedback(&mut self, frame: u64, words: &[u32]);
+    pub fn update(&mut self, frame: u64, source: &mut dyn PageSource) -> &VtFrame;
+    pub fn table(&self, id: VirtualTextureId) -> Option<&PageTable>;
+    pub fn stats(&self) -> &VtStats;
+    pub fn residency_hash(&self) -> u64;
+}
+pub struct IoPageSource { /* Arc<Io>, open VTs, handles in flight */ }
+pub struct VtOpen { /* the two reads that fetch a cooked VT's header and index */ }
+
+// GPU
+pub const VT_WGSL: &str;   // vt_lod, vt_sample_mip, vt_sample_lod, vt_sample, vt_feedback
+pub struct VtGpu { /* atlas, sampler, per-VT indirection texture and params */ }
+pub struct FeedbackTarget { /* Rg32Uint target at 1/scale, readbacks in flight */ }
+pub struct VtTestMaterial { /* the consumer: colour and feedback pipelines over a plane */ }
+// CPU twin of the sampling function
+pub fn sample_lod(system: &VirtualTextureSystem, atlas: &CpuAtlas, id: VirtualTextureId,
+    uv: [f32; 2], lod: f32) -> [f32; 4];
+```
+
+**Steps.**
+1. Layout. Width and height are powers of two and the larger is at least a page. Mip `m` is
+   `max(1, side >> m)` texels, its pages `ceil(size / 128)`; the top mip is the first whose
+   sides fit one page, so a page table mip chain is exactly the indirection texture's.
+2. Cooked format `MVTX` v1: a 40-byte header (magic, version, format, address mode, page
+   size, border, mips, size, page count, fallback colour, total bytes), an index of
+   `(offset u64, len u32)` per page (mip 0 first, rows in order), then the pages, each
+   136 × 136 RGBA8 texels with its border taken from its neighbours (clamped or wrapped at the
+   edges). `decode` refuses a wrong magic or version, a layout that does not hold, a count or
+   length that does not match, an offset outside the file, and never panics.
+3. Cook. Mips by 2 × 2 box filter (in linear light for sRGB, through a table, with fixed
+   rounding). Pages are cut on kernel jobs, one job per page into its own slot, and joined in
+   index order, so the bytes do not depend on the worker count. The fallback colour is the top
+   mip's mean.
+4. Page table. One `u32` per page per mip: atlas slot (16 bits), resolved mip (8 bits), valid
+   (bit 24). A non-resident page holds its nearest resident ancestor's slot and mip. When a page
+   comes or goes, its subtree is resolved again; changed rows are marked for upload.
+5. Page cache. Slots are `(atlas_size / 136)²`. Free slots go lowest first; when none is free,
+   the page used longest ago (by frame, then by key) that no feedback touched this frame is
+   evicted. The top mip's pages are pinned. Nothing depends on a hash map's order.
+6. Feedback analysis. Words are `(vt + 1, mip << 28 | y << 14 | x)`, 0 for none; analysis
+   sorts, deduplicates and counts them. Every requested page touches its resident ancestors,
+   so the fallback chain stays. Each missing page on a requested chain becomes a candidate with
+   its error (resolved mip minus its mip) and its coverage.
+7. Requests. Candidates not in flight are issued up to `r.vt.max_requests_in_flight`, coarse
+   first: a top-mip page, then coarser mips, then coverage, then key (ranking by error first
+   starved the top mip and the ancestors when many fine pages were asked for). `Visible` for
+   mips 0 and 1 or an error of 3 or more, else `Near`, with a deadline of 2 frames for near mips
+   and 8 for the rest; the top mip is `Critical`. Requests no feedback has wanted for 30 frames
+   are cancelled.
+8. Arrivals are applied by the same rank, at most `r.vt.max_uploads_per_frame` a frame (the
+   rest wait); a failed read is counted and may be asked for again after 60 frames.
+   Each upload is a page's bytes into its slot and the table rows that changed. So for a fixed
+   feedback stream and arrival stream, every decision is the same (`residency_hash`).
+9. Streaming through `euc_io`. `VtOpen` reads the header, then the index, of a cooked VT stored
+   as an asset. `IoPageSource` reads each page as an `IoSource::AssetRange` with
+   `StreamCategory::Textures`, its priority and a deadline from the frame period, and polls the
+   handles; it never waits.
+10. GPU. One atlas per page format (`Rgba8Unorm` or `Rgba8UnormSrgb`, `atlas_size` square), one
+    `R32Uint` indirection texture per VT with the table's mips, a uniform of its parameters,
+    and a linear clamping sampler. `VtGpu::apply` writes a frame's uploads and dirty rows.
+11. Sampling (`VT_WGSL`). The level of detail from the UV derivatives; two bilinear samples
+    from the two nearest mips (the hardware filters inside a page through its border) blended
+    by the fraction: trilinear across pages. A page that is not resident resolves through its
+    entry to an ancestor's slot; before even the top mip is resident it returns the fallback
+    colour. `sample_lod` is its CPU twin.
+12. Feedback. `FeedbackTarget` is `Rg32Uint` at `1/r.vt.feedback_scale` of the view; the pass
+    biases the level by `-log2(scale)` so it asks for what the full-resolution pass samples,
+    and moves its sample spot through the scale × scale block each frame along a Halton (2, 3)
+    sequence (`feedback_jitter`), so pages only part of a block sees are asked for too. The
+    target is copied and read in the frame's own command list; `collect` takes whatever has
+    landed and never waits, so feedback is a few frames old.
+13. The consumer. `VtTestMaterial` draws a textured plane with a view-projection into a colour
+    target, and the same plane into the feedback target.
+
+**Tests.** In `euc_renderer_vt`:
+- `layout` units: mip and page counts, refused layouts.
+- `tests/cook.rs`: `cooked_bytes_are_the_same_on_any_worker_count` (0, 1, 3 and 8 workers),
+  `borders_hold_their_neighbours_texels` (clamp and wrap), `index_round_trips`,
+  `hostile_headers_are_refused`, `bad_input_is_refused_by_the_cook`.
+- `tests/fuzz.rs`: `VtIndex::decode` under `euc_verify_harness::fuzz`.
+- `tests/residency.rs`: `a_missing_page_samples_its_nearest_resident_mip` (the CPU twin over a
+  stream with misses: every sample equals the reference texture at its resolved mip, before
+  and after each arrival, and no point ever gets coarser), `the_page_table_points_at_ancestors_until_pages_arrive`,
+  `lru_evicts_the_oldest_page_no_frame_used`, `when_every_slot_is_in_use_this_frame_arrivals_wait`
+  (the pinned top mip stays), `uploads_per_frame_are_capped`,
+  `requests_in_flight_are_capped_and_stale_ones_cancelled`, `a_failed_read_is_asked_for_again_later`,
+  `residency_replays_the_same_for_a_fixed_feedback_stream` (arrivals in reversed order give the
+  same hash), `nothing_blocks_when_no_page_arrives`,
+  `a_texture_of_another_format_or_page_size_is_refused`,
+  `removing_a_texture_frees_its_slots_and_cancels_its_reads`; unit tests in each module.
+- `tests/io.rs`: `pages_stream_through_euc_io` (a cooked VT in a memory mount read through
+  `Io::inline`; uploaded bytes equal the cooked pages), `a_failed_read_is_counted_not_fatal`.
+- `tests/drive.rs`: `drive_300_streams_near_mips_in_time` — a CPU twin of the feedback pass
+  (rays from a camera 2 m over a 4 km ground plane at 300 km/h, 8 texels a metre, 1/16 of
+  1080p) against a page source that models the `console_baseline` device in frames. It checks
+  `vt.page_latency_frames` p95 for near mips against the hard limit (4 frames) and frames with
+  fallback past 2 mips against the hard limit (1%), and prints both with the target.
+- `tests/gpu.rs` (lavapipe, returns early with no adapter): `gpu_sampling_matches_the_twin`
+  (a compute probe calls `vt_sample_lod`; within 2/255 of `sample_lod`, with pages missing),
+  `feedback_reads_back_without_waiting` (the plane's feedback lands frames later and asks for
+  finer mips nearer the camera), `the_test_material_converges_to_the_resident_image` (streamed
+  through `Io::inline` frame by frame, the image matches the all-resident image).
+- `bench_vt_feedback_analysis` (takes `bench::exclusive()`): analysis and update of one 1/16
+  1440p feedback frame, printed against the 0.2 ms row.
+
+**Settings.** `r.vt.feedback_scale` and `r.vt.atlas_size` live; new and live:
+`r.vt.page_size` (128, restart), `r.vt.max_uploads_per_frame` (32),
+`r.vt.max_requests_in_flight` (64).
+
+**Done when.** `cargo test -p euc_renderer_vt`; `cargo run -p xtask -- check-settings`,
+`check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.**
+- No existing shader, pipeline, material or golden changes; the crate is new and nothing
+  links it yet.
+- The cook's bytes do not depend on the worker count; `decode` refuses hostile input.
+- No path waits on the GPU or on IO; a miss shows an ancestor mip, never garbage or black.
+- Residency is a function of the feedback and arrival streams only.
+- The `layers.ron` row is a Person check.
+
+**Built (review).** As the steps above, in `crates/rendering/euc_renderer_vt` (`layout`,
+`format`, `cook`, `table`, `cache`, `feedback`, `system`, `io`, `gpu`, `shader`, `twin`,
+`material`). Provisional on: none (REND-06 and IO-02 are done). No existing crate's code changed:
+no shader, pipeline, material hash or golden; `engine/layers.ron` gains the crate's row and
+`Cargo.toml` its member. Choices made here:
+- **Its own crate on lower layers only.** The core needs `euc_rhi` and `euc_io`, not the render
+  graph, so it takes no same-layer edge to `euc_renderer`; REND-39 adds that edge when the
+  graph feature comes.
+- **One system per page format.** An atlas holds one format, so `VirtualTextureSystem` and
+  `VtGpu` each hold one; a renderer with sRGB colour and linear data keeps two. RGBA8 pages for
+  now (73,984 bytes each); BC pages are REND-40.
+- **Pages are byte ranges of one asset.** A cooked texture is an asset whose level 0 is the
+  `MVTX` file, so pages read through the package's blocks (zstd and verification included)
+  with `IoSource::AssetRange`, and no IO change was needed. A page's place comes from the
+  index, so a later format can reorder pages for locality.
+- **Coarse-first requests and a pinned top mip.** Measured on the residency tests: ranking by
+  error first left the top mip unread behind a thousand mip 0 candidates. The top mip is asked
+  for at once and never evicted, so a sample is never black, only the fallback colour (the top
+  mip's mean, in the header) until it lands.
+- **LRU by feedback frame.** Pages are touched only by feedback, with their ancestors; a page
+  touched this frame is never evicted, so when the atlas is too small arrivals wait
+  (`atlas_full_total`) rather than evict what is on screen.
+- **Feedback jitter.** The test material's streamed view asked for 7 pages without it and 18 with
+  it, and then matched the all-resident image. The jitter is a clip-space offset in the feedback
+  pass's vertex shader.
+- **The drive test is a CPU twin.** The feedback is a ray per feedback pixel (a full-resolution
+  pixel's footprint gives the level), read back 2 frames late, against `console_baseline`
+  modelled in frames, so the result is the same on every machine: near-page latency p95 1 frame
+  (target 2, hard 4), 0.17% of frames with fallback past 2 mips (target 0.1%, hard 1%), no
+  evictions in a 3,600-slot atlas. The test asserts the hard limits.
+- **Budgets measured.** `bench_vt_feedback_analysis` (ignored, release): one update over a 1/16
+  1440p frame 66 µs mean, 317 µs p99 on the cloud VM, against the 0.2 ms row. Upload rate:
+  at most 32 pages (2.4 MB) a frame by default. Memory: an 8,192 atlas is 256 MiB of RGBA8, plus
+  4 bytes a page for each indirection texture (`VtGpu::memory_bytes`); the spec's 1.5 GB VT row
+  is not approached.
+- **GPU tests on lavapipe**: the sampler within 0.0033 of its twin (unorm; 0.0012 sRGB), feedback
+  landing one or two frames later, and the streamed image within mean 0.001 of 255 of the
+  all-resident one.
+
+Still open:
+- The fallback-frame share is above the 0.1% target on the modelled drive (0.17%): the 2-frame
+  readback and a coarse mip landing a frame after its child is asked for. REND-43 measures it in
+  the real renderer; prefetching ancestors one mip coarser than asked is one remedy.
+- The p99 update cost (317 µs) is from resolving a coarse page's whole subtree in the page table
+  and copying its dirty rectangle; stopping at resident subtrees would cut it.
+- Pages are uploaded with `Device::write_texture` one at a time; a staging copy batch per frame
+  would cut the calls.
+- The feedback dither and the `vt_residency` debug view need the graph feature (REND-39).
+- Person check: the `euc_renderer_vt` row in `engine/layers.ron` (a protected file).
+- Person check: the drive test on reference hardware with the real renderer (REND-43).
+
+### REND-39 Virtual textures in the render graph and the material system
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REND-04 | todo |
+
+**Scope.** Filed by REND-04, which built the core with its own test material. A
+`VirtualTextureFeature` owns the `VirtualTextureSystem` and `VtGpu`, applies uploads in
+`prepare`, and exposes the atlas, indirection textures and parameters to materials through a
+bind group the material system declares; a material graph node samples a virtual texture
+with `vt_sample`. The visibility buffer's resolve writes feedback for 1 pixel in 16 (a dithered
+pattern, as the spec's 1/16) into a storage buffer instead of a separate raster pass; the
+readback rides in the frame's list and lands N−2. The `vt_residency` debug view and the
+`vt.*` counters in the frame report. Existing materials' hashes stay unchanged.
+
+**Spec.** Task slicing step 12; "Virtual texturing"; REND-06's resolve.
+
+### REND-40 Compressed physical pages and GPU transcode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REND-04, APIPE-14 | todo |
+
+**Scope.** Filed by REND-04, whose pages are RGBA8. Pages cook to BC7 (colour), BC5 (normals)
+and BC6H (HDR) with the asset pipeline's encoders, one atlas per format as the spec says, a
+quarter of the memory and of the bytes read. A compact transfer format that the GPU transcodes
+into BC as pages land, if the cook-side BC pages are too large on disk. Cooked bytes stay the
+same on any worker count.
+
+**Spec.** "Virtual texturing" (BC7/BC5/BC6H physical pages); the cooked format row.
+
+### REND-41 Anisotropic filtering of virtual textures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-04 | todo |
+
+**Scope.** Filed by REND-04, whose sampling is trilinear. Sample along the major axis of the
+footprint (up to 8 taps within the 4-texel border, more with a wider border), pick the level
+from the minor axis, and ask for that level in feedback, so a road seen at a grazing angle is
+not blurred. Measure the cost on the test scene.
+
+**Spec.** "Virtual texturing".
+
+### REND-42 Streaming priorities from gameplay and residency budgets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-04 | todo |
+
+**Scope.** Filed by REND-04. `VirtualTexture::prefetch(region, mip, deadline)` for gameplay
+hints (a fast-travel destination, a cutscene's camera path), with requests ranked against
+feedback; the atlas charged to `ResidencyManager`'s texture budget and shrunk under memory
+pressure (`on_memory_pressure`); per-VT priority weights.
+
+**Spec.** API sketch (`prefetch`); "Memory".
+
+### REND-43 The virtual texturing drive gate on reference hardware
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-39, TERR-06 | todo |
+
+**Scope.** Filed by REND-04, whose drive test is a CPU twin against a modelled device. Run
+`drive_300` with the real renderer, terrain's virtual texture and real IO on the console-baseline
+reference machine: `vt.page_latency_frames` p95 for near mips, `vt.fallback_frames` and the
+feedback and analysis CPU against the budget rows, and add the gate (a protected file).
+Person check: the run on the reference hardware.
+
+**Spec.** Performance budgets (the three VT rows); task slicing step 12's gate.
+
+### REND-44 Runtime virtual textures and the stamp queue
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REND-39 | todo |
+
+**Scope.** Filed by REND-04. `VirtualTextureSystem::create_runtime` with a `VtPageProducer`
+that composes missing pages on the GPU into the slots the system assigns (at most 64 a frame
+per producer), `invalidate` for edited regions, and the stamp queue (`stamp`,
+`accept_stamps`) for persistent marks from vfx. Terrain's composer (TERR-06) is the first
+producer.
+
+**Spec.** "Virtual texturing" (runtime-produced VTs, persistent marks); API sketch.
 
 ### REND-09 Async compute scheduling
 
