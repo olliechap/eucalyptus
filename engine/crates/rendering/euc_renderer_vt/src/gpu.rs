@@ -410,8 +410,10 @@ impl FeedbackTarget {
             let start = row * self.row_bytes as usize;
             let line = &bytes[start..start + self.width as usize * 8];
             words.extend(
-                line.chunks_exact(4)
-                    .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+                line.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| u32::from_le_bytes(*c)),
             );
         }
         words

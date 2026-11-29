@@ -198,7 +198,7 @@ impl VtIndex {
         };
         let page = header.layout.page_bytes() as u64;
         let mut ranges = Vec::with_capacity(index.len() / INDEX_ENTRY_BYTES as usize);
-        for entry in index.chunks_exact(INDEX_ENTRY_BYTES as usize) {
+        for entry in index.as_chunks::<{ INDEX_ENTRY_BYTES as usize }>().0 {
             let offset = u64::from_le_bytes(entry[0..8].try_into().expect("8 bytes"));
             let size = u32::from_le_bytes(entry[8..12].try_into().expect("4 bytes"));
             if u64::from(size) != page {

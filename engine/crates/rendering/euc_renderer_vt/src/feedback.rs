@@ -35,7 +35,9 @@ pub fn analyse_feedback(words: &[u32], scratch: &mut Vec<u64>, out: &mut Vec<(Pa
     out.clear();
     scratch.extend(
         words
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .filter(|w| w[0] != 0)
             .map(|w| (u64::from(w[0]) << 32) | u64::from(w[1])),
     );

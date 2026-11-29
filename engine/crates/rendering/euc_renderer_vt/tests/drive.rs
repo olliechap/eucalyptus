@@ -20,6 +20,8 @@ const WORLD_M: f32 = 4096.0;
 const TEXELS: u32 = 32_768; // 8 texels a metre
 const FEEDBACK: (u32, u32) = (120, 68); // 1080p / 16
 const FULL: (u32, u32) = (1920, 1080);
+const FEEDBACK_1440: (u32, u32) = (160, 90); // 1440p / 16
+const FULL_1440: (u32, u32) = (2560, 1440);
 const FOV_X: f32 = 1.2; // radians, about 69 degrees
 const EYE_M: f32 = 1.4;
 const SPEED_MS: f32 = 300.0 / 3.6;
@@ -88,11 +90,11 @@ fn camera(t: f32) -> ([f32; 2], f32) {
 
 /// Where the ray through full-resolution pixel `(px, py)` meets the ground, as a texture
 /// coordinate; `None` above the horizon or off the plane.
-fn ground_uv(pos: [f32; 2], heading: f32, px: f32, py: f32) -> Option<[f32; 2]> {
+fn ground_uv(full: (u32, u32), pos: [f32; 2], heading: f32, px: f32, py: f32) -> Option<[f32; 2]> {
     let tan_x = (FOV_X / 2.0).tan();
-    let aspect = FULL.1 as f32 / FULL.0 as f32;
-    let sx = (2.0 * px / FULL.0 as f32 - 1.0) * tan_x;
-    let sy = (1.0 - 2.0 * py / FULL.1 as f32) * tan_x * aspect;
+    let aspect = full.1 as f32 / full.0 as f32;
+    let sx = (2.0 * px / full.0 as f32 - 1.0) * tan_x;
+    let sy = (1.0 - 2.0 * py / full.1 as f32) * tan_x * aspect;
     // Camera looks along the heading, tilted 8 degrees down.
     let pitch = -0.14f32;
     let forward = [
@@ -119,18 +121,24 @@ fn ground_uv(pos: [f32; 2], heading: f32, px: f32, py: f32) -> Option<[f32; 2]> 
     Some([x / WORLD_M, y / WORLD_M])
 }
 
-/// One frame of feedback from the CPU twin.
-fn feedback(layout: &VtLayout, id: VirtualTextureId, t: f32) -> Vec<u32> {
+/// One frame of feedback from the CPU twin: `size` feedback pixels over a `full` view.
+fn feedback(
+    layout: &VtLayout,
+    id: VirtualTextureId,
+    t: f32,
+    size: (u32, u32),
+    full: (u32, u32),
+) -> Vec<u32> {
     let (pos, heading) = camera(t);
-    let scale = FULL.0 as f32 / FEEDBACK.0 as f32;
-    let mut words = Vec::with_capacity((FEEDBACK.0 * FEEDBACK.1 * 2) as usize);
-    for fy in 0..FEEDBACK.1 {
-        for fx in 0..FEEDBACK.0 {
+    let scale = full.0 as f32 / size.0 as f32;
+    let mut words = Vec::with_capacity((size.0 * size.1 * 2) as usize);
+    for fy in 0..size.1 {
+        for fx in 0..size.0 {
             let (px, py) = ((fx as f32 + 0.5) * scale, (fy as f32 + 0.5) * scale);
             let (Some(uv), Some(ux), Some(uy)) = (
-                ground_uv(pos, heading, px, py),
-                ground_uv(pos, heading, px + 1.0, py),
-                ground_uv(pos, heading, px, py + 1.0),
+                ground_uv(full, pos, heading, px, py),
+                ground_uv(full, pos, heading, px + 1.0, py),
+                ground_uv(full, pos, heading, px, py + 1.0),
             ) else {
                 words.extend([0, 0]);
                 continue;
@@ -157,17 +165,22 @@ struct DriveReport {
     stats: VtStats,
 }
 
-fn drive(device: SimulatedDevice, seconds: u32) -> DriveReport {
+fn ground_texture() -> VtHeader {
     let layout = VtLayout::new(TEXELS, TEXELS, 128, VT_BORDER).unwrap();
     let pages = u64::from(layout.page_count()) * layout.page_bytes() as u64;
     let prefix = VtIndex::HEADER_BYTES as u64 + u64::from(layout.page_count()) * 12;
-    let header = VtHeader {
+    VtHeader {
         layout,
         format: VtPageFormat::Rgba8Srgb,
         address: VtAddress::Clamp,
         fallback: [90, 110, 70, 255],
         total_bytes: prefix + pages,
-    };
+    }
+}
+
+fn drive(device: SimulatedDevice, seconds: u32) -> DriveReport {
+    let header = ground_texture();
+    let layout = header.layout;
     let settings = VtSettings::default();
     let mut system = VirtualTextureSystem::new(settings, header.format);
     let id = system.add(&header).unwrap();
@@ -181,7 +194,7 @@ fn drive(device: SimulatedDevice, seconds: u32) -> DriveReport {
     for frame in 0..frames {
         source.now_us = frame * FRAME_US;
         let t = frame.saturating_sub(warm) as f32 / 60.0;
-        readback.push_back((frame, feedback(&layout, id, t)));
+        readback.push_back((frame, feedback(&layout, id, t, FEEDBACK, FULL)));
         if readback.len() > READBACK_FRAMES {
             let (fb_frame, words) = readback.pop_front().expect("queued");
             system.submit_feedback(fb_frame, &words);
@@ -235,4 +248,43 @@ fn drive_300_streams_near_mips_in_time() {
         "{pct:.2}% of frames fell back more than 2 mips (hard limit 1%)"
     );
     assert_eq!(report.stats.failed_total, 0);
+}
+
+/// `bench_vt_feedback_analysis`: the CPU time of one `update` that reads a 1/16 1440p feedback
+/// frame (160 x 90), mid-drive, against the 0.2 ms "VT feedback + analysis CPU" row. Run it by
+/// hand optimised:
+/// `cargo test --release -p euc_renderer_vt --test drive -- --ignored --nocapture`.
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_vt_feedback_analysis() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let header = ground_texture();
+    let layout = header.layout;
+    let mut system = VirtualTextureSystem::new(VtSettings::default(), header.format);
+    let id = system.add(&header).unwrap();
+    let device = SimulatedDevice::preset("console_baseline").unwrap();
+    let mut source = DeviceSource::new(device, layout.page_bytes());
+    let frames: Vec<Vec<u32>> = (0..400)
+        .map(|f| feedback(&layout, id, f as f32 / 60.0, FEEDBACK_1440, FULL_1440))
+        .collect();
+    let mut samples = Vec::new();
+    for (frame, words) in frames.iter().enumerate() {
+        let frame = frame as u64;
+        source.now_us = frame * FRAME_US;
+        let start = std::time::Instant::now();
+        system.submit_feedback(frame, words);
+        system.update(frame, &mut source);
+        if frame >= 100 {
+            samples.push(start.elapsed().as_secs_f64() * 1e6);
+        }
+    }
+    samples.sort_by(f64::total_cmp);
+    let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+    let p99 = samples[samples.len() * 99 / 100];
+    println!(
+        "bench_vt_feedback_analysis: {} feedback pixels, {} pages asked a frame; update mean \
+         {mean:.1} us, p99 {p99:.1} us (row: 200 us target, 500 us hard)",
+        FEEDBACK_1440.0 * FEEDBACK_1440.1,
+        system.stats().pages_asked
+    );
 }
