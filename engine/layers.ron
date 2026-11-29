@@ -64,6 +64,10 @@
         "euc_asset_db": 1,
         "euc_io": 1,
         "euc_asset_pipeline": 1,
+        // The object-store and HTTP shared caches behind euc_ddc: a blocking HTTP/1.1 client
+        // over euc_tls and SigV4, with no async runtime (APIPE-22). Depends on euc_ddc and
+        // euc_tls; owned by the asset-pipeline spec.
+        "euc_ddc_remote": 1,
         "euc_rhi": 2,
         "euc_audio": 2,
         "euc_audio_chip": 2,
@@ -350,6 +354,9 @@
         ("euc_procgen_bake", "euc_world"),
         ("euc_asset_pipeline", "euc_asset_db"),
         ("euc_asset_pipeline", "euc_io"),
+        // The cooker opens `ddc.shared_url` through the remote backends, under its `remote`
+        // feature (APIPE-22).
+        ("euc_asset_pipeline", "euc_ddc_remote"),
         ("euc_io", "euc_asset_db"),
         // The cook sorts objects into euc_world's cells and writes the manifest it reads (world
         // partition spec, Crate(s)). euc_world never depends on its cook.

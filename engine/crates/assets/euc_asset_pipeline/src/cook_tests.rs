@@ -3104,14 +3104,149 @@ fn shared_cache_write_policy() {
 
     // An address this build cannot open is the same warning for a reader, and an error for a
     // writer, as is writing with no address.
-    let s3 = shared_cooker(&project, "s3://bucket/ddc", false).unwrap();
-    assert!(s3.shared_cache_warning().unwrap().contains("not built"));
-    assert!(shared_cooker(&project, "s3://bucket/ddc", true).is_err());
+    let ftp = shared_cooker(&project, "ftp://host/ddc", false).unwrap();
+    assert!(ftp.shared_cache_warning().unwrap().contains("folder"));
+    assert!(shared_cooker(&project, "ftp://host/ddc", true).is_err());
     assert!(shared_cooker(&project, "", true).is_err());
 
     // A writer makes a missing folder share.
     shared_cooker(&project, missing, true).unwrap();
     assert!(Path::new(missing).is_dir());
+}
+
+/// The same checkout on another machine: the sources and their `.meta` files, which carry the
+/// asset ids the keys are built from.
+#[cfg(all(mesh, remote))]
+fn copy_checkout(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_checkout(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[cfg(all(mesh, remote))]
+fn dev_cook_of(cooker: &Cooker, project: &Project) -> crate::CookReport {
+    cooker
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap()
+}
+
+/// APIPE-09's second-machine test against an HTTP cache on the loopback server (APIPE-22).
+#[cfg(all(mesh, remote))]
+#[test]
+fn remote_shared_cache_serves_a_second_machine() {
+    use euc_ddc_remote::loopback::LoopbackServer;
+
+    let server = LoopbackServer::start();
+    let url = server.url("/team/ddc");
+    let ci = Project::new("remote-ci");
+    let dev = Project::new("remote-dev");
+    fill(&ci);
+
+    // The CI machine writes, off its cook workers; the cook drains the queue before reporting.
+    let first = dev_cook_of(&shared_cooker(&ci, &url, true).unwrap(), &ci);
+    assert!(first.errors().is_empty(), "{:?}", first.errors());
+    assert!(first.ddc.puts > 0);
+    assert_eq!(first.ddc.shared_puts, first.ddc.puts, "{:?}", first.ddc);
+    assert_eq!(first.ddc.shared_dropped, 0);
+    assert_eq!(first.shared_cache, Some((url.clone(), true)));
+    assert_eq!(first.shared_cache_warning, None);
+    let objects = server.objects();
+    assert!(!objects.is_empty());
+    assert!(objects
+        .keys()
+        .all(|p| p.starts_with("/team/ddc/v1/entries/")));
+
+    // The developer machine reads: one batched lookup, then GETs for its hits; it never writes.
+    copy_checkout(&ci.content(), &dev.content());
+    server.clear_requests();
+    let second = dev_cook_of(&shared_cooker(&dev, &url, false).unwrap(), &dev);
+    assert!(second.errors().is_empty(), "{:?}", second.errors());
+    assert_eq!(second.ddc.misses, 0, "{:?}", second.ddc);
+    assert_eq!(second.ddc.shared_hits, first.ddc.puts);
+    assert!(second.ddc.shared_lookups > 0);
+    assert_eq!((second.ddc.puts, second.ddc.shared_puts), (0, 0));
+    let log = server.requests();
+    assert!(
+        log.iter().all(|r| r.method != "PUT"),
+        "a reader never writes"
+    );
+    assert_eq!(server.objects(), objects);
+    let hashes = |report: &crate::CookReport| -> Vec<ContentHash> {
+        report.artifacts().map(|a| a.hash).collect()
+    };
+    assert_eq!(hashes(&first), hashes(&second));
+    assert!(second.artifacts().all(|a| a.cache_hit));
+}
+
+/// APIPE-09's write policy against the loopback server: a reader never fails for the remote, a
+/// writer fails at open when it cannot reach it, and a corrupt remote entry is a miss that is
+/// neither kept nor mended by a reader.
+#[cfg(all(mesh, remote))]
+#[test]
+fn remote_shared_cache_write_policy() {
+    use euc_ddc_remote::loopback::LoopbackServer;
+
+    // A port nothing listens on.
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let unreachable = format!("http://127.0.0.1:{closed}/ddc");
+    let project = Project::new("remote-policy");
+    fill(&project);
+
+    // A reader opens without a request and cooks locally when every request fails.
+    let cooker = shared_cooker(&project, &unreachable, false).unwrap();
+    assert_eq!(cooker.shared_cache_warning(), None);
+    let report = dev_cook_of(&cooker, &project);
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    assert!(report.ddc.shared_errors > 0);
+    assert!(report.ddc.puts > 0);
+    // A writer that cannot reach it fails before it cooks.
+    let err = shared_cooker(&project, &unreachable, true).err().unwrap();
+    assert!(err.to_string().contains("first request"), "{err}");
+
+    // Every remote entry corrupted: a second machine's reader misses, cooks, and leaves the
+    // remote as it found it.
+    let server = LoopbackServer::start();
+    let url = server.url("/ddc");
+    let ci = Project::new("remote-corrupt-ci");
+    fill(&ci);
+    dev_cook_of(&shared_cooker(&ci, &url, true).unwrap(), &ci);
+    for (path, mut bytes) in server.objects() {
+        *bytes.last_mut().unwrap() ^= 1;
+        server.set_object(&path, bytes);
+    }
+    let corrupted = server.objects();
+    let dev = Project::new("remote-corrupt-dev");
+    copy_checkout(&ci.content(), &dev.content());
+    let report = dev_cook_of(&shared_cooker(&dev, &url, false).unwrap(), &dev);
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    assert!(report.ddc.shared_corrupt > 0);
+    assert_eq!(report.ddc.shared_hits, 0);
+    assert_eq!(server.objects(), corrupted);
+    // A writer that cooks those keys (its local cache is empty, so the corrupt entries are
+    // misses) puts over them. A writer's local hit does not mend one: it checks presence, not
+    // bytes, as APIPE-09's folder share does.
+    let writer = Project::new("remote-corrupt-w");
+    copy_checkout(&ci.content(), &writer.content());
+    let mended = dev_cook_of(&shared_cooker(&writer, &url, true).unwrap(), &writer);
+    assert!(mended.ddc.shared_puts > 0, "{:?}", mended.ddc);
+    assert!(server
+        .objects()
+        .iter()
+        .all(|(path, bytes)| corrupted.get(path) != Some(bytes)));
 }
 
 #[cfg(mesh)]
