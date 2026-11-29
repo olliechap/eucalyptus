@@ -45,10 +45,12 @@
   one entry per cell and expands on the GPU.
 - Translucency queue (REND-14, review): features submit per-object items to a per-view queue
   that `renderer.translucency` orders and records in one pass; glass is its first source.
-- Virtual texturing core (REND-04, review): `euc_renderer_vt`, with a test material as its one
-  consumer; nothing else links it yet.
+- Virtual texturing core (REND-04, review): `euc_renderer_vt`, with a test material.
+- Virtual textures in the render graph and materials (REND-39, review): `VirtualTextureFeature`,
+  virtual texture parameters and `material.virtual_texture_sample` in group 3, and feedback
+  from the visibility buffer's resolve into a storage buffer read in the frame's list.
 - **Missing:** `forward3d`, particles in the translucency queue (VFX-26), async compute, shaders
-  reading compact instances in place, virtual textures in the graph and materials (REND-39),
+  reading compact instances in place, the `vt_residency` debug view (REND-45),
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
   client handing the renderer the kernel's job pool and world partition's origin. Settings: 16 keys, 10 live.
 
@@ -528,18 +530,210 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-04 | todo |
+| P4 | L | REND-04 | review |
 
-**Scope.** Filed by REND-04, which built the core with its own test material. A
-`VirtualTextureFeature` owns the `VirtualTextureSystem` and `VtGpu`, applies uploads in
-`prepare`, and exposes the atlas, indirection textures and parameters to materials through a
-bind group the material system declares; a material graph node samples a virtual texture
-with `vt_sample`. The visibility buffer's resolve writes feedback for 1 pixel in 16 (a dithered
-pattern, as the spec's 1/16) into a storage buffer instead of a separate raster pass; the
-readback rides in the frame's list and lands N−2. The `vt_residency` debug view and the
-`vt.*` counters in the frame report. Existing materials' hashes stay unchanged.
+**Goal.** Virtual textures in a real frame. A `VirtualTextureFeature` runs REND-04's system
+and atlas each frame; a material graph samples a virtual texture with one node, bound through
+the instance's own group 3; and the visibility buffer's resolve writes the feedback (one pixel
+of each `r.vt.feedback_scale`² block, dithered from frame to frame) into a storage buffer that
+the frame's own command list reads back, so no separate feedback raster pass runs. Materials
+that sample no virtual texture keep their modules, hashes and pipelines.
 
-**Spec.** Task slicing step 12; "Virtual texturing"; REND-06's resolve.
+**Read first.** Module spec: "Virtual texturing", "Frame flow" (feedback from frame N−2), the
+render graph and features, the visibility buffer and its resolve (REND-06), invariants 4 and 5.
+REND-04's Built paragraph and `euc_renderer_vt` (`system`, `gpu`, `shader`, `feedback`,
+`material`). Materials spec: the material graph, group 3 and the parameter layout, the
+resolve variant (MAT-03) and its derivatives, the PSO cache and module hashes
+(`other_modules_hash_as_before`). `euc_materials`: `compile.rs`, `params.rs`, `shader.rs`
+(`material_layout_desc`), `runtime.rs` (`make_group`, instance rebinding), `feature.rs`
+(`build_surfaces`).
+
+**Change.**
+- `euc_renderer_vt` gains `feature` (`VirtualTextureFeature`, `VirtualTextures`, `VtPages`,
+  `VtBinding`, `VtBindingTable`), `VT_FEEDBACK_WGSL` and `VtFeedbackHeader` in `shader`, and
+  `resolve_feedback_phase` in `feedback`. It now depends on `euc_renderer`.
+- `euc_materials` gains `ParamType::VirtualTexture`, `ParameterValue::VirtualTexture`,
+  `ValueType::VirtualTexture`, `NodeOp::VirtualTextureSample`, the group 3 entries of a layout
+  with virtual textures, and `MaterialRuntime::set_virtual_textures`. It depends on
+  `euc_renderer_vt`.
+- `engine/layers.ron` (protected): peer edges `("euc_renderer_vt", "euc_renderer")` and
+  `("euc_materials", "euc_renderer_vt")`.
+- No setting is new. `r.vt.feedback_scale` (already live) is the block a feedback pixel
+  stands for, and the feature takes it from the next frame.
+
+**API.**
+
+```rust
+// euc_renderer_vt
+pub const VT_FEATURE: &str = "vt";               // counters: vt.*
+pub const VT_FEEDBACK: &str = "vt.feedback";     // graph name of the resolve's feedback buffer
+pub const VT_FEEDBACK_PASS: &str = "vt.feedback_readback";
+pub enum VtPages { Io(IoPageSource), Custom(Box<dyn PageSource + Send>) }
+pub struct VirtualTextureFeature { /* system, VtGpu, feedback buffer, reads in flight */ }
+impl VirtualTextureFeature {
+    pub fn new(settings: VtSettings, format: VtPageFormat, pages: VtPages) -> Self;
+    pub fn handle(&self) -> VirtualTextures;
+}
+impl RenderFeature for VirtualTextureFeature { /* prepare: feedback in, update, uploads */ }
+#[derive(Clone)] pub struct VirtualTextures { /* the game's handle */ }
+impl VirtualTextures {
+    pub fn add(&self, name: &str, header: &VtHeader) -> Result<VirtualTextureId, VtError>;
+    pub fn add_streamed(&self, name: &str, asset: AssetId, index: VtIndex)
+        -> Result<VirtualTextureId, VtError>;
+    pub fn remove(&self, name: &str);
+    pub fn bindings(&self) -> SharedVtBindings;
+    pub fn stats(&self) -> VtStats;
+    pub fn set_feedback_enabled(&self, on: bool);
+    pub fn set_keep_feedback(&self, on: bool);
+    pub fn take_feedback(&self) -> Vec<(u64, Vec<u32>)>;
+}
+pub struct VtBinding { pub id: VirtualTextureId, pub params: Buffer, pub table: Texture,
+    pub atlas: Texture }
+pub struct VtBindingTable { pub revision: u64, pub sampler: Option<Sampler>,
+    pub feedback: Option<Buffer>, pub textures: BTreeMap<String, VtBinding> }
+pub type SharedVtBindings = Arc<Mutex<VtBindingTable>>;
+pub const VT_FEEDBACK_WGSL: &str;  // VtFeedbackHeader, VtFeedbackBuffer, vt_feedback_slot,
+                                   // vt_feedback_lod
+pub struct VtFeedbackHeader { pub size: [u32; 2], pub phase: [u32; 2], pub scale: u32,
+    pub frame: u32, pub enabled: u32 }   // 32 bytes; `slot` is the CPU twin
+pub fn resolve_feedback_phase(frame: u64, scale: u32) -> [u32; 2];
+
+// euc_materials
+pub enum ParamType { /* … */ VirtualTexture }
+pub enum ParameterValue { /* … */ VirtualTexture(String) }
+pub enum NodeOp { /* … */ VirtualTextureSample }   // "material.virtual_texture_sample"
+impl ParameterDecl { pub fn virtual_texture(name, texture) -> Self; }
+impl MaterialRuntime { pub fn set_virtual_textures(&mut self, bindings: SharedVtBindings); }
+```
+
+**Steps.**
+1. The feature. `prepare` makes `VtGpu` on the first frame, takes the feedback reads that have
+   landed (never waiting), makes the GPU side of textures added or removed through the handle,
+   runs `update` against its page source and writes the frame's uploads, then sizes the
+   feedback buffer for the first main view's allocation over `r.vt.feedback_scale` and writes
+   this frame's header. It publishes the binding table; the revision changes when a handle in
+   it does (a texture added or removed, the buffer grown, the sampler made). A replaced buffer
+   is destroyed 4 frames later.
+2. The feedback buffer. `vt.feedback` is a 32-byte header (cells across and down, the phase,
+   the scale, the frame, enabled) and two words a cell, the same words and order as a read of
+   REND-04's `Rg32Uint` target. Each view imports it; in the frame's first main view
+   `vt.feedback_readback`, at `PostOpaque` (after the resolve and translucency), reads the
+   words with `read_buffer` in the frame's list and clears them. Other views' words add to
+   the next read.
+3. The dither. One pixel of each block writes: the pixel under REND-04's feedback pass's sample
+   spot that frame (`resolve_feedback_phase`; the pass's clip-space jitter moves the geometry,
+   so its spot is `0.5 − x` across and `0.5 + y` down the block). The resolve runs at full
+   resolution, so the level takes no feedback bias.
+4. Materials. A virtual texture parameter gets bindings after the samplers in group 3: the
+   atlas sampler, the feedback buffer (fragment-only `read_write` storage), then per parameter
+   its `VtParams`, indirection texture and atlas. Only a module with such a parameter includes
+   `VT_WGSL`, `VT_FEEDBACK_WGSL` and its bindings, so other modules' text and hash are as they
+   were. The node computes the level from the uv's gradients (implicit in the raster variant,
+   the chain rule's in the resolve), writes feedback from the pixel the fragment entry names in
+   `mat_vt_px` (G-buffer, resolve and forward entries; shadow entries name none), and samples
+   with `vt_sample_lod`. A module with several virtual textures writes one a frame, in turn.
+5. Binding. `MaterialRuntime::make_group` binds each parameter's texture by name from the
+   table; a missing name, or no table, binds a mid-grey placeholder whose feedback is off.
+   When the revision changes, instances with a virtual texture parameter are rebound.
+6. Ordering. The feature declares it creates `vt.feedback`; `MaterialFeature` declares a write
+   of it at `MaterialResolve` and its pass writes it when a draw samples a virtual texture.
+7. Counters (`vt.*`): textures, resident, in flight, waiting, pages asked, feedback frames,
+   age, skipped and cells, requested, uploaded, evicted, cancelled, failed, dropped, atlas
+   full, near-page latency p95, fallback frames, worst fallback, memory, error.
+
+**Tests.**
+- `euc_materials` units: `standard_modules_hash_as_before_virtual_textures` (every standard
+  module's hash in both variants, recorded on `main` before the change),
+  `virtual_texture_graphs_bind_after_the_samplers_and_write_feedback_from_the_entry`,
+  `only_the_entries_of_virtual_texture_modules_name_a_pixel`,
+  `virtual_textures_are_refused_outside_the_surface_domains`.
+- `euc_renderer_vt` unit: `the_resolve_phase_is_the_pixel_under_the_feedback_spot`.
+- `euc_materials/tests/vt.rs` (lavapipe; returns early without an adapter or the visibility
+  buffer): `the_resolve_asks_for_the_pages_the_feedback_pass_does` (24 resolved frames against
+  REND-04's pass over the same plane, view and jitter), `a_streamed_ground_converges_to_what_it_asks_for`,
+  `a_material_naming_a_missing_texture_samples_the_placeholder_until_it_is_added`, and
+  `measure_vt_resolve_feedback_cost` (ignored; takes `bench::exclusive()`).
+- `euc_renderer_vt/tests/drive.rs`: `drive_300_with_resolve_feedback` (the drive with a CPU
+  twin of the resolve's dithered feedback, against the hard limits, printed beside REND-04's).
+
+**Settings.** None new. `r.vt.feedback_scale` is read by the feature (from the next frame).
+
+**Done when.** `cargo test -p euc_renderer_vt -p euc_materials`; `cargo run -p xtask --
+check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.**
+- No existing material's module text, hash or pipeline changes; only graphs with a virtual
+  texture parameter get new modules.
+- The resolve's feedback asks for the pages REND-04's pass does, within the dither.
+- Nothing waits on the GPU or on IO; a missing texture shows the placeholder, never garbage.
+- The two `layers.ron` edges are a Person check.
+
+**Built (review).** As the steps above. Provisional on: REND-04 (review). New and changed
+pipelines, said loudly: **no existing pipeline or module hash changes** (the hash goldens of
+every standard module in both variants pass unchanged, and `VT_WGSL` and `VtTestMaterial`'s
+pipelines are untouched). New: each material graph with a virtual texture parameter gets its
+own module, with a group 3 layout that has the virtual texture entries; the feature adds one
+copy pass (`vt.feedback_readback`) and no pipeline. Choices made here:
+- **Group 3, not a group of its own.** WebGPU allows 4 bind groups and materials use all four,
+  so the textures the feature publishes bind in the instance's group 3, which the material
+  system declares, after its samplers. A texture's indirection texture is per texture, so a
+  material instance names the texture it samples (a parameter, set per instance), and its
+  group is rebuilt when the table's handles change. Bindless page tables (one buffer for every
+  texture's table) would let any material sample any texture without a rebind; that is a
+  later choice for many textures per material.
+- **The dither follows `r.vt.feedback_scale`.** The WP's "1 pixel in 16" is the spec's 1/16,
+  which REND-04 built as 1/16 a side (`feedback_scale` 16, one pixel of each 16 × 16 block).
+  The resolve writes one pixel of each `scale²` block, so the default keeps REND-04's
+  feedback size (160 × 90 at 1440p) and its measured analysis cost (66 µs mean); a 4 × 4
+  block would read 16 times the words and pass the 0.2 ms row. The scale can be set to 4.
+- **The pixel under the pass's spot.** The resolve's pixel each frame is the one the feedback
+  pass would have sampled, so the two give the same pages frame by frame, not only over a
+  cycle; the pixel centre is at most half a pixel from the spot.
+- **Every surface path writes it.** Raster-drawn surfaces (before their resolve pipeline is
+  ready, or on devices without the visibility buffer) and translucent ones write feedback from
+  their fragment entries the same way, so streaming does not depend on the resolve being on.
+- **Measured on lavapipe** (256 × 160, scale 4, a 16 m plane at 128 texels a metre): over 24
+  resolved frames, 94.45% of the 39,706 cells both cover name the same page as REND-04's pass
+  and 100% are within a mip and a page; 0.07% of cells are covered by one only (the screen's
+  edge); the pages asked are the same but for 2 the pass asks for at the screen's bottom
+  corners. The streamed ground converges with every asked page resident and no pixel falling
+  back. The modelled drive (`console_baseline`) with the resolve's feedback: near-page latency
+  p95 1 frame, **0.00%** of frames past 2 mips of fallback (worst 1 mip), against 0.17% with
+  REND-04's unjittered block centres: the moving spot sees pages at a block's edge before its
+  centre does. The added resolve cost on lavapipe is within its noise: the material pass's GPU
+  time with feedback on against off was +2.9% at scale 4 and +13.3% at scale 16 (the scale that
+  writes 16 times fewer pixels measured more), and the frame +3.5% and +4.5% including the
+  readback and analysis; lavapipe times are not budget figures (REND-43 measures the drive on
+  reference hardware).
+
+Still open:
+- `VtTestMaterial` and `FeedbackTarget` stay as REND-04's standalone consumer and the
+  reference the parity test draws; nothing in the frame uses them.
+- A material with several virtual textures asks for one a frame, in turn; a pixel holds one
+  request.
+- The binding table is one page format's; a renderer with sRGB colour and linear data adds two
+  features, and their names must differ (a second feature would need its own `VT_FEATURE`
+  name and graph names: REND-40 adds formats).
+- A virtual texture material writes feedback through a `read_write` storage buffer in its
+  fragment stage, which WebGL2 and WebGPU's compatibility mode do not have: there its pipeline
+  fails to build and the default material draws the instance.
+- Person check: the two peer edges in `engine/layers.ron` (a protected file).
+- Person check: the parity and cost figures on hardware other than lavapipe.
+
+### REND-45 The `vt_residency` debug view and the `vt.*` frame report rows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-39 | todo |
+
+**Scope.** Filed by REND-39, which built the feature and its `vt.*` counters (read through
+`Renderer::feature_counters("vt")`). A `vt_residency` debug view: each pixel that samples a
+virtual texture coloured by how many mips coarser than asked it samples (resident, one, two,
+more, the fallback colour), from the resolve; and the `vt.*` counters as rows of the frame
+report and the `render_*` tools, with `vt.page_latency_frames` and `vt.fallback_frames` as the
+budget rows name them.
+
+**Spec.** Debug views; the frame report; the three VT budget rows.
 
 ### REND-40 Compressed physical pages and GPU transcode
 

@@ -28,6 +28,7 @@ use euc_renderer::shaders::{
     VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL,
 };
 use euc_renderer::GBUFFER_MODEL_WGSL;
+use euc_renderer_vt::{VT_FEEDBACK_WGSL, VT_WGSL};
 use euc_rhi::ContentHash;
 
 use crate::foliage::{FS_FOLIAGE, FS_FOLIAGE_DEPTH};
@@ -665,6 +666,9 @@ impl<'a> Emitter<'a> {
                     (ParamSlot::Sampler(i), _) => {
                         Val::code(format!("mat_samp_{i}"), ValueType::Sampler)
                     }
+                    (ParamSlot::VirtualTexture(i), _) => {
+                        Val::code(format!("{i}"), ValueType::VirtualTexture)
+                    }
                 };
                 Ok(Self::single(val))
             }
@@ -760,6 +764,53 @@ impl<'a> Emitter<'a> {
                         "texel".into(),
                         Val::code("(1.0 / mat_post_size())", ValueType::Vec2),
                     ),
+                ])
+            }
+            NodeOp::VirtualTextureSample => {
+                if !vt_domain(self.graph.domain) {
+                    self.error(
+                        id,
+                        None,
+                        "material.virtual_texture_sample is only in the surface, masked and translucent domains",
+                    );
+                    return Err(());
+                }
+                let args = self.inputs(node)?;
+                let [Some(texture), Some(uv)] = [&args[0], &args[1]] else {
+                    return Err(());
+                };
+                // A virtual texture samples two mips at explicit levels: the gradients are
+                // the uv's own in the raster variant, the chain rule's in the resolve.
+                let (gx, gy) = if self.explicit_gradients() {
+                    self.sample_gradients(node)
+                } else {
+                    (
+                        format!("dpdx({})", uv.wgsl()),
+                        format!("dpdy({})", uv.wgsl()),
+                    )
+                };
+                let rhs = format!(
+                    "mat_vt_sample_{}({}, {gx}, {gy})",
+                    texture.wgsl(),
+                    uv.wgsl()
+                );
+                let before = self.cse.len();
+                let rgba = self.bind(id, rhs, ValueType::Vec4, 8);
+                if self.cse.len() > before {
+                    // Two bilinear mips, each through a page table read.
+                    self.cost.texture_samples += 2;
+                }
+                let name = rgba.wgsl();
+                Ok(vec![
+                    ("rgba".into(), rgba),
+                    (
+                        "rgb".into(),
+                        Val::code(format!("{name}.rgb"), ValueType::Vec3),
+                    ),
+                    ("r".into(), Val::code(format!("{name}.r"), ValueType::Float)),
+                    ("g".into(), Val::code(format!("{name}.g"), ValueType::Float)),
+                    ("b".into(), Val::code(format!("{name}.b"), ValueType::Float)),
+                    ("a".into(), Val::code(format!("{name}.a"), ValueType::Float)),
                 ])
             }
             NodeOp::TextureSample | NodeOp::TerrainLayerTexture { .. } | NodeOp::SceneColor => {
@@ -1164,6 +1215,7 @@ impl<'a> Emitter<'a> {
             }),
             NodeOp::TerrainLayerTexture { .. }
             | NodeOp::TextureSample
+            | NodeOp::VirtualTextureSample
             | NodeOp::Custom { .. }
             | NodeOp::NormalMapUnpack { .. }
             | NodeOp::Fresnel
@@ -1652,6 +1704,17 @@ fn check_structure(
             graph.domain.name()
         )));
     }
+    if !vt_domain(graph.domain)
+        && graph
+            .parameters
+            .iter()
+            .any(|p| p.ty == ParamType::VirtualTexture)
+    {
+        diagnostics.push(ShaderDiagnostic::error(format!(
+            "virtual texture parameters are only in the surface, masked and translucent domains, not {}",
+            graph.domain.name()
+        )));
+    }
     let model = graph.shading_model;
     if model != ShadingModelId::STANDARD {
         if !options.shading_models.contains(&model) {
@@ -1973,6 +2036,14 @@ pub fn compile(
         );
     }
     module.push_text(&decls, LineOrigin::Generated);
+    // Virtual textures (REND-39): only a graph with a virtual texture parameter gets these,
+    // so every other module's text, and hash, is what it was.
+    let uses_vt = layout.virtual_textures > 0;
+    if uses_vt {
+        module.push_text(VT_WGSL, LineOrigin::Generated);
+        module.push_text(VT_FEEDBACK_WGSL, LineOrigin::Generated);
+        module.push_text(&vt_decls(&layout), LineOrigin::Generated);
+    }
     for name in &used_includes {
         let source = &options.includes[name];
         module.push_line(&format!("// include {name}"), LineOrigin::Generated);
@@ -2021,7 +2092,13 @@ pub fn compile(
     }
     module.push_line("    return out;\n}", LineOrigin::Generated);
     module.push_text(
-        &fragment_entry(graph.domain, uses_normal, variant, graph.shading_model),
+        &fragment_entry(
+            graph.domain,
+            uses_normal,
+            variant,
+            graph.shading_model,
+            uses_vt,
+        ),
         LineOrigin::Generated,
     );
 
@@ -2079,11 +2156,22 @@ fn fragment_entry(
     uses_normal: bool,
     variant: ShaderVariant,
     model: ShadingModelId,
+    uses_vt: bool,
 ) -> String {
     let body = shade_body(domain, uses_normal, model);
+    // A module that samples a virtual texture writes feedback from the pixel its entry
+    // names; shadow entries name none.
+    let vt_pixel = |position: &str| {
+        if uses_vt {
+            format!("    mat_vt_px = vec2<u32>({position}.xy);\n")
+        } else {
+            String::new()
+        }
+    };
     if variant == ShaderVariant::Resolve {
+        let px = vt_pixel("pos");
         return format!(
-            "\n@fragment\nfn {FS_RESOLVE}(@builtin(position) pos: vec4<f32>) -> MatGBufferOut {{\n    let r = mat_resolve(pos);\n    if (!r.ok) {{\n        discard;\n    }}\n    let s = r.s;\n    let px = r.px;\n{body}}}\n"
+            "\n@fragment\nfn {FS_RESOLVE}(@builtin(position) pos: vec4<f32>) -> MatGBufferOut {{\n    let r = mat_resolve(pos);\n    if (!r.ok) {{\n        discard;\n    }}\n{px}    let s = r.s;\n    let px = r.px;\n{body}}}\n"
         );
     }
     match domain {
@@ -2112,13 +2200,15 @@ fn fragment_entry(
             } else {
                 "s.normal"
             };
+            let vt = vt_pixel("in.clip");
             format!(
-                "\n@fragment\nfn {FS_FORWARD}(in: MatVsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {{\n    let s = mat_surface(in, front);\n    let px = mat_pixel(in, front);\n    let m = evaluate_material(s);\n    let n = {normal};\n    return mat_forward(px, s, m, n, in.clip.xy);\n}}\n"
+                "\n@fragment\nfn {FS_FORWARD}(in: MatVsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {{\n{vt}    let s = mat_surface(in, front);\n    let px = mat_pixel(in, front);\n    let m = evaluate_material(s);\n    let n = {normal};\n    return mat_forward(px, s, m, n, in.clip.xy);\n}}\n"
             )
         }
         _ => {
+            let vt = vt_pixel("in.clip");
             let mut entry = format!(
-                "\n@fragment\nfn {FS_GBUFFER}(in: MatVsOut, @builtin(front_facing) front: bool) -> MatGBufferOut {{\n    let s = mat_surface(in, front);\n    let px = mat_pixel(in, front);\n{body}}}\n"
+                "\n@fragment\nfn {FS_GBUFFER}(in: MatVsOut, @builtin(front_facing) front: bool) -> MatGBufferOut {{\n{vt}    let s = mat_surface(in, front);\n    let px = mat_pixel(in, front);\n{body}}}\n"
             );
             if domain == MaterialDomain::Masked {
                 entry.push_str(&format!(
@@ -2240,6 +2330,65 @@ impl MaterialGraph {
     }
 }
 
+/// Domains whose graphs may sample virtual textures (REND-39): those the material feature
+/// draws with the instance's group 3 into the G-buffer or the forward pass.
+pub fn vt_domain(domain: MaterialDomain) -> bool {
+    matches!(
+        domain,
+        MaterialDomain::Surface | MaterialDomain::Masked | MaterialDomain::Translucent
+    )
+}
+
+/// Group 3's virtual texture bindings and their sampling functions (REND-39), after the
+/// samplers: the atlas sampler, the feedback buffer, then per parameter its `VtParams`, its
+/// indirection texture and its atlas ([`crate::shader::material_layout_desc`]).
+/// `mat_vt_sample_{k}` samples parameter `k` at explicit derivatives and, from the pixel the
+/// entry put in `mat_vt_px`, writes the page it wants: a module with several virtual textures
+/// writes one a frame, in turn, since a pixel holds one request.
+fn vt_decls(layout: &ParameterLayout) -> String {
+    let base = layout.virtual_texture_binding();
+    let n = layout.virtual_textures;
+    let mut out = String::new();
+    let _ = writeln!(out, "@group(3) @binding({base}) var mat_vt_samp: sampler;");
+    let _ = writeln!(
+        out,
+        "@group(3) @binding({}) var<storage, read_write> mat_vt_feedback: VtFeedbackBuffer;",
+        base + 1
+    );
+    for k in 0..n {
+        let b = base + 2 + 3 * k;
+        let _ = writeln!(
+            out,
+            "@group(3) @binding({b}) var<uniform> mat_vt_params_{k}: VtParams;"
+        );
+        let _ = writeln!(
+            out,
+            "@group(3) @binding({}) var mat_vt_table_{k}: texture_2d<u32>;",
+            b + 1
+        );
+        let _ = writeln!(
+            out,
+            "@group(3) @binding({}) var mat_vt_atlas_{k}: texture_2d<f32>;",
+            b + 2
+        );
+    }
+    let _ = writeln!(
+        out,
+        "var<private> mat_vt_px: vec2<u32> = vec2<u32>(4294967295u, 4294967295u);"
+    );
+    let _ = writeln!(
+        out,
+        "\nfn mat_vt_write(p: VtParams, uv: vec2<f32>, lod: f32, k: u32) {{\n    let h = mat_vt_feedback.header;\n    if (h.frame % {n}u != k) {{\n        return;\n    }}\n    let i = vt_feedback_slot(h, mat_vt_px);\n    if (i < 0) {{\n        return;\n    }}\n    let w = vt_feedback_lod(p, uv, lod);\n    mat_vt_feedback.words[u32(i)] = w.x;\n    mat_vt_feedback.words[u32(i) + 1u] = w.y;\n}}"
+    );
+    for k in 0..n {
+        let _ = writeln!(
+            out,
+            "\nfn mat_vt_sample_{k}(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {{\n    let lod = vt_lod(mat_vt_params_{k}, ddx, ddy);\n    mat_vt_write(mat_vt_params_{k}, uv, lod, {k}u);\n    return vt_sample_lod(mat_vt_params_{k}, mat_vt_table_{k}, mat_vt_atlas_{k}, mat_vt_samp, uv, lod);\n}}"
+        );
+    }
+    out
+}
+
 /// The parameter type a value type carries, for agents building graphs.
 pub fn param_value_type(ty: ParamType) -> ValueType {
     match ty {
@@ -2249,6 +2398,7 @@ pub fn param_value_type(ty: ParamType) -> ValueType {
         ParamType::Vec4 | ParamType::Color => ValueType::Vec4,
         ParamType::Texture2D => ValueType::Texture2D,
         ParamType::Sampler => ValueType::Sampler,
+        ParamType::VirtualTexture => ValueType::VirtualTexture,
     }
 }
 
@@ -3011,6 +3161,203 @@ mod tests {
         println!("standard opaque module: {:?}", compiled.hash);
         assert_eq!(format!("{:?}", compiled.hash), STANDARD_OPAQUE_HASH);
     }
+
+    /// Every standard material's module hash in both variants, recorded before REND-39 added
+    /// virtual texture parameters and the `material.virtual_texture_sample` node. A graph that
+    /// samples no virtual texture compiles to the same text, so its cooked pipelines stay
+    /// valid; only graphs that use a virtual texture get new modules. If this fails, a change
+    /// re-cooks PSO payloads: say so loudly in the PR.
+    #[test]
+    fn standard_modules_hash_as_before_virtual_textures() {
+        let materials = [
+            crate::standard_material(MaterialDomain::Surface),
+            crate::standard_material(MaterialDomain::Masked),
+            crate::standard_material(MaterialDomain::Translucent),
+            crate::material::standard_decal_material(),
+            crate::material::standard_particle_material(),
+            crate::material::standard_particle_flipbook_material(),
+            crate::material::standard_post_material(),
+            crate::material::standard_ui_material(),
+            crate::material::standard_volume_material(),
+            crate::material::standard_foliage_material(),
+            crate::material::standard_terrain_material(),
+        ];
+        let mut got = Vec::new();
+        for material in &materials {
+            for variant in [ShaderVariant::Raster, ShaderVariant::Resolve] {
+                if variant == ShaderVariant::Resolve
+                    && material.graph.domain != MaterialDomain::Surface
+                {
+                    continue;
+                }
+                let compiled = material.graph.compile(&options(variant)).unwrap();
+                got.push(format!("{} {variant:?} {:?}", material.name, compiled.hash));
+            }
+        }
+        let want = STANDARD_HASHES_BEFORE_VT;
+        println!("{}", got.join("\n"));
+        assert_eq!(got, want);
+    }
+
+    /// A surface graph whose base colour is a virtual texture sampled at UV0 and whose
+    /// roughness is a second one's green, beside an ordinary texture parameter.
+    fn vt_graph(domain: MaterialDomain) -> MaterialGraph {
+        let mut graph = MaterialGraph::new(domain);
+        graph.parameters = vec![
+            ParameterDecl::texture("detail", TextureRef::Builtin(BuiltinTexture::White)),
+            ParameterDecl::virtual_texture("ground", "terrain.ground"),
+            ParameterDecl::virtual_texture("mask", "terrain.mask"),
+        ];
+        let ground = graph.add(NodeOp::Parameter {
+            name: "ground".into(),
+        });
+        let sample = graph.add(NodeOp::VirtualTextureSample);
+        graph.connect(ground, "out", sample, "texture");
+        graph.connect_output(sample, "rgb", "base_color");
+        let mask = graph.add(NodeOp::Parameter {
+            name: "mask".into(),
+        });
+        let uv = graph.add(NodeOp::TexCoord);
+        let tiled = graph.add(NodeOp::TilingOffset);
+        graph.connect(uv, "out", tiled, "uv");
+        let second = graph.add(NodeOp::VirtualTextureSample);
+        graph.connect(mask, "out", second, "texture");
+        graph.connect(tiled, "out", second, "uv");
+        graph.connect_output(second, "g", "roughness");
+        graph
+    }
+
+    #[test]
+    fn virtual_texture_graphs_bind_after_the_samplers_and_write_feedback_from_the_entry() {
+        let graph = vt_graph(MaterialDomain::Surface);
+        let raster = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+        let resolve = compile(&graph, &options(ShaderVariant::Resolve)).unwrap();
+        assert_eq!(raster.layout.virtual_textures, 2);
+        assert_eq!(raster.layout.virtual_texture_binding(), 3);
+        for (compiled, pixel, gradient) in [
+            (&raster, "mat_vt_px = vec2<u32>(in.clip.xy);", "dpdx("),
+            (
+                &resolve,
+                "mat_vt_px = vec2<u32>(pos.xy);",
+                "mat_vt_sample_0(s.uv, ",
+            ),
+        ] {
+            let wgsl = &compiled.wgsl;
+            for line in [
+                "@group(3) @binding(2) var mat_tex_0: texture_2d<f32>;",
+                "@group(3) @binding(3) var mat_vt_samp: sampler;",
+                "@group(3) @binding(4) var<storage, read_write> mat_vt_feedback: VtFeedbackBuffer;",
+                "@group(3) @binding(5) var<uniform> mat_vt_params_0: VtParams;",
+                "@group(3) @binding(6) var mat_vt_table_0: texture_2d<u32>;",
+                "@group(3) @binding(7) var mat_vt_atlas_0: texture_2d<f32>;",
+                "@group(3) @binding(10) var mat_vt_atlas_1: texture_2d<f32>;",
+                "    if (h.frame % 2u != k) {",
+                pixel,
+                gradient,
+            ] {
+                assert!(wgsl.contains(line), "{:?}: {line}", compiled.variant);
+            }
+            assert!(wgsl.contains("fn vt_sample_lod("));
+            assert!(wgsl.contains("fn vt_feedback_slot("));
+            assert_eq!(compiled.cost.texture_samples, 4);
+        }
+        // The resolve's gradients come from the chain rule, never the screen.
+        assert!(!resolve.wgsl.contains("dpdx("));
+        let layout = crate::shader::material_layout_desc(&raster.layout);
+        assert_eq!(layout.entries.len(), 3 + 2 + 2 * 3);
+        assert_eq!(
+            layout.entries[4].ty,
+            euc_rhi::BindingType::STORAGE_RW,
+            "the feedback buffer"
+        );
+        assert!(layout
+            .entries
+            .iter()
+            .all(|e| e.binding < 2 || e.visibility == euc_rhi::ShaderStages::FRAGMENT));
+    }
+
+    #[test]
+    fn only_the_entries_of_virtual_texture_modules_name_a_pixel() {
+        // A masked module's shadow entry evaluates the material too, but names no pixel: the
+        // sentinel in `mat_vt_px` keeps it from writing feedback.
+        let masked = compile(
+            &vt_graph(MaterialDomain::Masked),
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap()
+        .wgsl;
+        assert_eq!(masked.matches("mat_vt_px = ").count(), 1);
+        assert!(masked.contains("var<private> mat_vt_px: vec2<u32> = vec2<u32>(4294967295u"));
+        let translucent = compile(
+            &vt_graph(MaterialDomain::Translucent),
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap()
+        .wgsl;
+        assert_eq!(translucent.matches("mat_vt_px = ").count(), 1);
+        // Without a virtual texture parameter, nothing of it is in the module.
+        let plain = crate::standard_material(MaterialDomain::Surface)
+            .graph
+            .compile(&options(ShaderVariant::Resolve))
+            .unwrap()
+            .wgsl;
+        assert!(!plain.contains("mat_vt") && !plain.contains("VtParams"));
+    }
+
+    #[test]
+    fn virtual_textures_are_refused_outside_the_surface_domains() {
+        for domain in [
+            MaterialDomain::Decal,
+            MaterialDomain::Terrain,
+            MaterialDomain::Particle,
+            MaterialDomain::PostProcess,
+            MaterialDomain::Ui,
+            MaterialDomain::Volume,
+            MaterialDomain::Foliage,
+        ] {
+            let errors = compile(&vt_graph(domain), &options(ShaderVariant::Raster)).unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|d| d.message.contains("virtual texture parameters are only")),
+                "{domain:?}: {errors:?}"
+            );
+        }
+        // A virtual texture input takes only a virtual texture parameter.
+        let mut graph = MaterialGraph::new(MaterialDomain::Surface);
+        graph.parameters = vec![ParameterDecl::texture(
+            "albedo",
+            TextureRef::Builtin(BuiltinTexture::White),
+        )];
+        let albedo = graph.add(NodeOp::Parameter {
+            name: "albedo".into(),
+        });
+        let sample = graph.add(NodeOp::VirtualTextureSample);
+        graph.connect(albedo, "out", sample, "texture");
+        graph.connect_output(sample, "rgb", "base_color");
+        assert!(compile(&graph, &options(ShaderVariant::Raster)).is_err());
+        // And it needs one.
+        let mut graph = MaterialGraph::new(MaterialDomain::Surface);
+        let sample = graph.add(NodeOp::VirtualTextureSample);
+        graph.connect_output(sample, "rgb", "base_color");
+        assert!(compile(&graph, &options(ShaderVariant::Raster)).is_err());
+    }
+
+    /// Recorded on `main` at `f99f2c5`, before REND-39 (`standard_modules_hash_as_before_virtual_textures`).
+    const STANDARD_HASHES_BEFORE_VT: [&str; 12] = [
+        "standard.opaque Raster ContentHash(11155015131173919928)",
+        "standard.opaque Resolve ContentHash(9307924111206687338)",
+        "standard.masked Raster ContentHash(4089439615912746946)",
+        "standard.translucent Raster ContentHash(9833956307634045834)",
+        "standard.decal Raster ContentHash(5541705431166228560)",
+        "standard.particle Raster ContentHash(3947866247421288849)",
+        "standard.particle_flipbook Raster ContentHash(2142105916575439894)",
+        "standard.post Raster ContentHash(18306229226686157486)",
+        "standard.ui Raster ContentHash(8291109985691104133)",
+        "standard.volume Raster ContentHash(3975514408496695339)",
+        "standard.foliage Raster ContentHash(6317381576233503958)",
+        "standard.terrain Raster ContentHash(10198552063252766047)",
+    ];
 
     #[test]
     fn terrain_modules_take_no_implicit_derivative() {

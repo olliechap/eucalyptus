@@ -133,6 +133,128 @@ fn vt_feedback(p: VtParams, uv_in: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) ->
 }
 "#;
 
+/// Prepend, after [`VT_WGSL`], to a shader that writes feedback into the resolve's feedback
+/// buffer instead of a feedback target (REND-39). The buffer is a 32-byte header
+/// ([`VtFeedbackHeader`]) and two words per feedback cell, rows in order: the same words, in
+/// the same order, as a read of the `Rg32Uint` feedback target.
+///
+/// - `vt_feedback_slot(h, px)`: the index of the first word pixel `px` writes this frame, or
+///   -1. One pixel of each `scale × scale` block writes, the one at `h.phase`; the phase moves
+///   through the block from frame to frame ([`crate::resolve_feedback_phase`]), as the
+///   feedback pass's sample spot does.
+/// - `vt_feedback_lod(p, uv, lod)`: the two words for the page the finer trilinear level of
+///   `lod` falls in. The resolve runs at full resolution, so `lod` takes no feedback bias.
+///
+/// The shader declares the buffer itself (`VtFeedbackBuffer`, `read_write` storage), since a
+/// WGSL function cannot take a storage pointer.
+pub const VT_FEEDBACK_WGSL: &str = r#"
+struct VtFeedbackHeader {
+    size: vec2<u32>,
+    phase: vec2<u32>,
+    scale: u32,
+    frame: u32,
+    enabled: u32,
+    pad: u32,
+};
+
+struct VtFeedbackBuffer {
+    header: VtFeedbackHeader,
+    words: array<u32>,
+};
+
+fn vt_feedback_slot(h: VtFeedbackHeader, px: vec2<u32>) -> i32 {
+    if (h.enabled == 0u || h.scale == 0u) {
+        return -1;
+    }
+    if (any((px % vec2<u32>(h.scale)) != h.phase)) {
+        return -1;
+    }
+    let cell = px / vec2<u32>(h.scale);
+    if (any(cell >= h.size)) {
+        return -1;
+    }
+    return i32((cell.y * h.size.x + cell.x) * 2u);
+}
+
+fn vt_feedback_lod(p: VtParams, uv_in: vec2<f32>, lod: f32) -> vec2<u32> {
+    let uv = vt_address(p, uv_in);
+    let l = clamp(lod, 0.0, f32(p.mips - 1u));
+    let m = u32(floor(l));
+    let page = vt_page_of(p, uv, m);
+    return vec2<u32>(p.vt_index, (m << 28u) | (page.y << 14u) | page.x);
+}
+"#;
+
+/// The header of the resolve's feedback buffer (`VtFeedbackHeader` in [`VT_FEEDBACK_WGSL`]),
+/// 32 bytes, and the CPU twin of `vt_feedback_slot`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct VtFeedbackHeader {
+    /// Feedback cells across and down: the view's allocation over `scale`, rounded up.
+    pub size: [u32; 2],
+    /// The pixel of each block that writes this frame.
+    pub phase: [u32; 2],
+    /// `r.vt.feedback_scale`: a cell is `scale × scale` pixels.
+    pub scale: u32,
+    /// The frame, low 32 bits: a material with several virtual textures writes one a frame.
+    pub frame: u32,
+    /// 0 turns every write off.
+    pub enabled: u32,
+}
+
+impl VtFeedbackHeader {
+    pub const BYTES: u64 = 32;
+
+    /// The header for `frame` over a view allocated `width × height` pixels.
+    pub fn new(width: u32, height: u32, scale: u32, frame: u64) -> Self {
+        let scale = scale.max(1);
+        Self {
+            size: [width.div_ceil(scale).max(1), height.div_ceil(scale).max(1)],
+            phase: crate::feedback::resolve_feedback_phase(frame, scale),
+            scale,
+            frame: frame as u32,
+            enabled: 1,
+        }
+    }
+
+    /// Bytes of feedback words after the header: two words a cell.
+    pub fn words_bytes(&self) -> u64 {
+        u64::from(self.size[0]) * u64::from(self.size[1]) * 8
+    }
+
+    pub fn to_bytes(&self) -> [u8; 32] {
+        let words = [
+            self.size[0],
+            self.size[1],
+            self.phase[0],
+            self.phase[1],
+            self.scale,
+            self.frame,
+            self.enabled,
+            0,
+        ];
+        let mut out = [0u8; 32];
+        for (i, w) in words.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+
+    /// The CPU twin of `vt_feedback_slot`: the first word pixel `px` writes this frame.
+    pub fn slot(&self, px: [u32; 2]) -> Option<usize> {
+        if self.enabled == 0 || self.scale == 0 {
+            return None;
+        }
+        if px[0] % self.scale != self.phase[0] || px[1] % self.scale != self.phase[1] {
+            return None;
+        }
+        let cell = [px[0] / self.scale, px[1] / self.scale];
+        if cell[0] >= self.size[0] || cell[1] >= self.size[1] {
+            return None;
+        }
+        Some(((cell[1] * self.size[0] + cell[0]) * 2) as usize)
+    }
+}
+
 /// The `VtParams` uniform of one texture, 64 bytes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct VtParams {

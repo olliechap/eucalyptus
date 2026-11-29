@@ -520,6 +520,7 @@ fn type_name(ty: ParamType) -> &'static str {
         ParamType::Color => "color",
         ParamType::Texture2D => "texture2d",
         ParamType::Sampler => "sampler",
+        ParamType::VirtualTexture => "virtual_texture",
     }
 }
 
@@ -544,12 +545,14 @@ fn value_json(value: &ParameterValue) -> Value {
             "address": lower(s.address),
             "anisotropy": s.anisotropy
         }),
+        ParameterValue::VirtualTexture(name) => json!({ "virtual_texture": name }),
     }
 }
 
 /// A JSON value for a parameter of `decl`'s type: a number, an array of 2 to 4 numbers (a
 /// colour may leave out alpha), a texture as `white`, `black`, `flat_normal` or
-/// `{"texture": name}`, or a sampler as `{filter, address, anisotropy}`.
+/// `{"texture": name}`, a sampler as `{filter, address, anisotropy}`, or a virtual texture as
+/// `{"virtual_texture": name}` or its name.
 fn value_from_json(decl: &ParameterDecl, raw: &Value) -> Result<ParameterValue, ToolError> {
     let bad = |what: &str| ToolError::invalid("/value", format!("{} takes {what}", decl.name));
     let numbers = |n: usize| -> Option<Vec<f32>> {
@@ -592,6 +595,12 @@ fn value_from_json(decl: &ParameterDecl, raw: &Value) -> Result<ParameterValue, 
                     .to_string(),
             ),
         }),
+        ParamType::VirtualTexture => ParameterValue::VirtualTexture(
+            raw.as_str()
+                .or_else(|| raw.get("virtual_texture").and_then(Value::as_str))
+                .ok_or_else(|| bad("a name or {\"virtual_texture\": name}"))?
+                .to_string(),
+        ),
         ParamType::Sampler => {
             let mut sampler = SamplerValue::default();
             let object = raw

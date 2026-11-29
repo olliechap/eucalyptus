@@ -37,6 +37,7 @@ use euc_renderer::{
     MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED,
     MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, WINDING_BINS,
 };
+use euc_renderer_vt::{SharedVtBindings, VtFeedbackHeader, VtParams};
 use euc_rhi::{
     AddressMode, BindGroup, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindingResource,
     Buffer, BufferDesc, BufferUsage, BytecodeSource, BytecodeTarget, ContentHash, Device,
@@ -195,6 +196,8 @@ pub struct MaterialDraw {
     pub two_sided: bool,
     /// The resolve pipeline, when `MATERIAL_FLAG_RESOLVED` was on the GPU this frame.
     pub resolve: Option<PipelineHandle>,
+    /// The module samples a virtual texture and writes feedback (REND-39).
+    pub virtual_textures: bool,
 }
 
 const BLOCK_ALIGN: u64 = 256;
@@ -805,7 +808,26 @@ pub struct MaterialRuntime {
     released: Vec<(Block, BindGroup)>,
     /// The shading models graphs may name besides the standard one (CHAR-02).
     shading_models: ShadingModelRegistry,
+    /// What virtual texture parameters bind (REND-39), and the revision groups were made at.
+    vt: Option<SharedVtBindings>,
+    vt_revision: Option<u64>,
+    /// What a virtual texture parameter binds before its texture is added, or with no feature.
+    vt_placeholder: Option<VtPlaceholder>,
 }
+
+/// A virtual texture parameter's bindings while its texture is missing: parameters whose
+/// fallback colour is mid grey, an empty one-page table, a one-texel atlas, and a feedback
+/// buffer whose header turns every write off (REND-39).
+struct VtPlaceholder {
+    params: Buffer,
+    table: Texture,
+    atlas: Texture,
+    sampler: Sampler,
+    feedback: Buffer,
+}
+
+/// The placeholder's fallback colour, linear.
+pub const VT_PLACEHOLDER_COLOR: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
 
 impl MaterialRuntime {
     /// Creates the parameter buffer (`mat.param_buffer_mb`) and the built-in textures.
@@ -866,6 +888,9 @@ impl MaterialRuntime {
             foliage_fallbacks: 0,
             released: Vec::new(),
             shading_models: ShadingModelRegistry::new(),
+            vt: None,
+            vt_revision: None,
+            vt_placeholder: None,
         };
         for (builtin, texel) in [
             (BuiltinTexture::White, [255, 255, 255, 255]),
@@ -1752,7 +1777,11 @@ impl MaterialRuntime {
             entry.dirty = true;
             entry.rebind |= matches!(
                 entry.values.get(name),
-                Some(ParameterValue::Texture(_) | ParameterValue::Sampler(_))
+                Some(
+                    ParameterValue::Texture(_)
+                        | ParameterValue::Sampler(_)
+                        | ParameterValue::VirtualTexture(_)
+                )
             );
         }
         // Children inherit the change.
@@ -2083,6 +2112,7 @@ impl MaterialRuntime {
         }
         self.settle_pending();
         self.shading_models.publish(scene);
+        self.follow_virtual_textures();
         self.update_instances(scene, true)?;
         self.update_decals(scene.origin())?;
         if self.pso.epoch != self.pso.swept {
@@ -3571,6 +3601,11 @@ impl MaterialRuntime {
         let ready = entry.bound.is_some();
         let two_sided = entry.two_sided;
         let resolve = self.ready_resolve(entry);
+        let virtual_textures = entry
+            .values
+            .values
+            .values()
+            .any(|v| matches!(v, ParameterValue::VirtualTexture(_)));
         let deferred = domain.is_some_and(MaterialDomain::is_deferred);
         let translucent = domain == Some(MaterialDomain::Translucent);
         if record && translucent {
@@ -3611,6 +3646,7 @@ impl MaterialRuntime {
                         pipelines: *pipes,
                         two_sided,
                         resolve: draw_resolve,
+                        virtual_textures,
                     });
                     if let Some(pipelines) = bound.shadow {
                         self.frame_shadow.push(MaskedShadowDraw {
@@ -3779,6 +3815,175 @@ impl MaterialRuntime {
         Ok(())
     }
 
+    // ---------- Virtual textures (REND-39) ----------
+
+    /// Binds virtual texture parameters to the textures `bindings` holds, by name; usually a
+    /// `VirtualTextureFeature`'s ([`euc_renderer_vt::VirtualTextures::bindings`]). Without it,
+    /// or for a name it does not hold, a parameter samples a mid-grey placeholder.
+    pub fn set_virtual_textures(&mut self, bindings: SharedVtBindings) {
+        self.vt = Some(bindings);
+        self.vt_revision = None;
+    }
+
+    /// Rebinds every instance with a virtual texture parameter when the table's handles
+    /// changed: a texture was added or removed, or the feedback buffer grew.
+    fn follow_virtual_textures(&mut self) {
+        let revision = self
+            .vt
+            .as_ref()
+            .map(|t| t.lock().unwrap_or_else(|p| p.into_inner()).revision);
+        if revision == self.vt_revision {
+            return;
+        }
+        self.vt_revision = revision;
+        for entry in self.instances.values_mut() {
+            if entry
+                .values
+                .values
+                .values()
+                .any(|v| matches!(v, ParameterValue::VirtualTexture(_)))
+            {
+                entry.rebind = true;
+            }
+        }
+    }
+
+    fn vt_placeholder(&mut self) -> Result<&VtPlaceholder, MaterialError> {
+        if self.vt_placeholder.is_none() {
+            let device = &self.device;
+            let params = VtParams {
+                size: [1, 1],
+                page_texels: 1,
+                border: 0,
+                mips: 1,
+                vt_index: 0,
+                slot_texels: 1,
+                slots_per_side: 1,
+                atlas_texels: 1.0,
+                lod_bias: 0.0,
+                feedback_bias: 0.0,
+                address: 0,
+                fallback: VT_PLACEHOLDER_COLOR,
+            };
+            let params = device.create_buffer_init(
+                &BufferDesc::new(
+                    "materials.vt_placeholder.params",
+                    VtParams::BYTES,
+                    BufferUsage::UNIFORM,
+                ),
+                &params.to_bytes(),
+            )?;
+            let table = device.create_texture(&TextureDesc::d2(
+                "materials.vt_placeholder.table",
+                1,
+                1,
+                Format::R32Uint,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            ))?;
+            device.write_texture(table, &TextureRegion::full(1, 1), &[0; 4], None)?;
+            let atlas = device.create_texture(&TextureDesc::d2(
+                "materials.vt_placeholder.atlas",
+                1,
+                1,
+                Format::Rgba8Unorm,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            ))?;
+            device.write_texture(
+                atlas,
+                &TextureRegion::full(1, 1),
+                &[128, 128, 128, 255],
+                None,
+            )?;
+            let mut sampler = SamplerDesc::linear("materials.vt_placeholder.sampler");
+            sampler.mip_filter = FilterMode::Nearest;
+            let sampler = device.create_sampler(&sampler)?;
+            let header = VtFeedbackHeader::default();
+            let mut bytes = header.to_bytes().to_vec();
+            bytes.extend([0u8; 8]);
+            let feedback = device.create_buffer_init(
+                &BufferDesc::new(
+                    "materials.vt_placeholder.feedback",
+                    bytes.len() as u64,
+                    BufferUsage::STORAGE,
+                ),
+                &bytes,
+            )?;
+            self.vt_placeholder = Some(VtPlaceholder {
+                params,
+                table,
+                atlas,
+                sampler,
+                feedback,
+            });
+        }
+        Ok(self.vt_placeholder.as_ref().expect("made above"))
+    }
+
+    /// Group 3's virtual texture entries from `first`: the atlas sampler, the feedback buffer,
+    /// then per parameter its `VtParams`, indirection texture and atlas
+    /// ([`crate::shader::material_layout_desc`]).
+    fn vt_entries(
+        &mut self,
+        first: u32,
+        compiled: &CompiledGraph,
+        values: &ParameterBlock,
+    ) -> Result<Vec<BindGroupEntry>, MaterialError> {
+        let table = self
+            .vt
+            .as_ref()
+            .map(|t| t.lock().unwrap_or_else(|p| p.into_inner()).clone());
+        let placeholder = self.vt_placeholder()?;
+        let (sampler, feedback) = match &table {
+            Some(t) => (
+                t.sampler.unwrap_or(placeholder.sampler),
+                t.feedback.unwrap_or(placeholder.feedback),
+            ),
+            None => (placeholder.sampler, placeholder.feedback),
+        };
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: first,
+                resource: BindingResource::Sampler(sampler),
+            },
+            BindGroupEntry {
+                binding: first + 1,
+                resource: BindingResource::buffer(feedback),
+            },
+        ];
+        for (k, name) in compiled
+            .layout
+            .virtual_texture_names()
+            .into_iter()
+            .enumerate()
+        {
+            let bound = match values.get(name) {
+                Some(ParameterValue::VirtualTexture(texture)) => table
+                    .as_ref()
+                    .and_then(|t| t.textures.get(texture))
+                    .map(|b| (b.params, b.table, b.atlas)),
+                _ => None,
+            };
+            let (params, table_texture, atlas) =
+                bound.unwrap_or((placeholder.params, placeholder.table, placeholder.atlas));
+            let b = first + 2 + 3 * k as u32;
+            entries.extend([
+                BindGroupEntry {
+                    binding: b,
+                    resource: BindingResource::buffer(params),
+                },
+                BindGroupEntry {
+                    binding: b + 1,
+                    resource: BindingResource::Texture(table_texture),
+                },
+                BindGroupEntry {
+                    binding: b + 2,
+                    resource: BindingResource::Texture(atlas),
+                },
+            ]);
+        }
+        Ok(entries)
+    }
+
     /// Group 3 over a written parameter block: the block, the default sampler, then the
     /// layout's textures and samplers from `values`.
     fn make_group(
@@ -3833,6 +4038,9 @@ impl MaterialRuntime {
                 resource: BindingResource::Sampler(self.sampler(value)?),
             });
             binding += 1;
+        }
+        if compiled.layout.virtual_textures > 0 {
+            entries.extend(self.vt_entries(binding, compiled, values)?);
         }
         Ok(self.device.create_bind_group(&BindGroupDesc {
             label: label.to_string(),
