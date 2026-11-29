@@ -2512,6 +2512,7 @@ Still open:
   bake file.
 
 Person check:
+- Decided (delegated, Decision Maker, 2026-11-29), batch32-ruling.md P3; held only until PROC-23 is done.
 - `Origin::Procedural`'s new fields (`graph_hash`, `node`, `step`) and the `node` format
   `<id>.<pin> <type>@<version>`: they are written into every baked file's `.meta`.
 - The new crate edge `euc_procgen_bake` → `euc_asset_pipeline` (no `layers.ron` change).

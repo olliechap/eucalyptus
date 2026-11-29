@@ -745,7 +745,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | CHAR-20, WPART-31 | review |
+| P4 | M | CHAR-20, WPART-31 | done |
 
 **Goal.** Filed from CHAR-20's Still open (PR #744). A lit character casts its shadow in play.
 `euc_lighting`'s sun cascades and spot and point maps draw the GPU scene's casters and skip
@@ -876,7 +876,7 @@ lighting cast the frame before). Measured on lavapipe, one 1,024-texel sun casca
 `char.gbuffer`, the translucent pipelines and every lighting, renderer and materials pipeline are
 unchanged, and no material hash changes.
 
-Provisional on: CHAR-20 (done), WPART-31 (review), and through them CHAR-16, CHAR-19 and LGT-19
+Provisional on: CHAR-20 (done), WPART-31 (done), and through them CHAR-16, CHAR-19 and LGT-19
 (review). Their person checks carry forward: CHAR-20's `character_parts.png` golden, its PSO
 re-cook and character-held coverage; WPART-31's real-hardware runs.
 
@@ -904,15 +904,17 @@ Choices:
   fixed for games rather than only fixable.
 
 Still open:
-- Person check: the PSO change above (two new character pipelines; re-cook).
-- Person check: a run of `tests/map_shadows.rs` on real GPU hardware, and a look at a lit
+- Person check (delegated, Decision Maker, 2026-11-29): met, reviews/done-sweep/batch32-ruling.md P8: a one-time re-cook, for a release note. The PSO change above (two new character pipelines; re-cook).
+- Person check (delegated, Decision Maker, 2026-11-29): carried to VER-23, reviews/done-sweep/batch32-ruling.md P1. A run of `tests/map_shadows.rs` on real GPU hardware, and a look at a lit
   character's sun shadow in a viewport (bias and acne at character scale; no golden is added).
 - Characters now cast into both the renderer's shadow views and lighting's maps when both exist.
   A later WP could drop `char.shadow_depth` once nothing samples the renderer's shadow views.
 - The fade does not reach the shadow, as before. A character faded out by the camera keeps its
   shadow.
-- The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status; cargo-deny and Miri ran in b15a.) The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
   are not installed here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 20; the PSO change met (P8); carry: `map_shadows.rs` on real GPU and the look to VER-23 (P1); record `reviews/done-sweep/CHAR-21.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### CHAR-22 Character parts share one model transform
 
@@ -1037,8 +1039,8 @@ Tests:
   `tests/map_shadows.rs`, the REND-28 snap test in `tests/ecs.rs`, and `euc_client`'s
   `tests/character_poses.rs` (CHAR-18).
 
-Provisional on: REND-38 (review), CHAR-20 (done) and CHAR-21 (review), and through them
-CHAR-16, CHAR-19, REND-37 and WPART-31 (review). Their person checks carry forward:
+Provisional on: REND-38 (review), CHAR-20 (done) and CHAR-21 (done), and through them
+CHAR-16, CHAR-19, REND-37 and WPART-31 (done). Their person checks carry forward:
 - CHAR-16's and CHAR-20's goldens;
 - CHAR-20's and CHAR-21's PSO re-cooks;
 - the character-held coverage;

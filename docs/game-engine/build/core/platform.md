@@ -1410,7 +1410,7 @@ survives a full ring; `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24, VER-31 | review |
+| P4w | M | PLAT-24, VER-31 | done |
 
 **Goal.** A browser game behaves like a window: the canvas's drawing size follows its CSS size
 times `devicePixelRatio` and the surface resizes with it; fullscreen and pointer lock (for mouse
@@ -1592,15 +1592,17 @@ keeps running, silent, while hidden; suspending the device belongs with AUD-19's
 Provisional on: PLAT-24, VER-31.
 
 Still open:
-- Person check: in desktop Chrome, a game that asks for mouse look locks the pointer on the first
+- Person check (delegated, Decision Maker, 2026-11-29): carried to VER-23, reviews/done-sweep/batch32-ruling.md P1. In desktop Chrome, a game that asks for mouse look locks the pointer on the first
   click, Esc lets it go and the next click takes it back; a fullscreen button enters fullscreen
   and Esc leaves it for good; F5, Tab and the arrows do nothing to the page while the canvas has
   focus; switching tabs silences the game and coming back does not jump it forward; zooming the
   page (Ctrl and +) keeps the canvas sharp.
-- Person check (carried from PLAT-24): Chrome, Firefox and Safari.
-- Person check (carried from VER-31): the fixture's golden and the `browser smoke` step. The
+- Person check (carried from PLAT-24; delegated, Decision Maker, 2026-11-29: already on VER-23, reviews/done-sweep/batch32-ruling.md row 12): Chrome, Firefox and Safari.
+- Person check (carried from VER-31; delegated, Decision Maker, 2026-11-29: VER-36, reviews/done-sweep/batch32-ruling.md row 12): the fixture's golden and the `browser smoke` step. The
   fixture draws the same first screenshot as before; the second one (`shot-640x480@2x.png`) has
   no golden.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 12 and Q1: `reviews/done-sweep/retro-PLAT-26.md` approve; carry: the desktop Chrome checklist to VER-23 (P1); record `reviews/done-sweep/PLAT-26.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### PLAT-27 Saves in IndexedDB
 

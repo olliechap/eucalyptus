@@ -742,7 +742,7 @@ such as a pawn walking into a standing one at an angle.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-11, VER-05 | review |
+| P3b | M | ACHT-11, VER-05 | done |
 
 **Goal.** The 16-client net soak (VER-05) runs 10 simulated minutes with no `Review` finding
 about a client. Its first run gave 6 movement findings on honest clients, about one every 100
@@ -901,6 +901,8 @@ tilt rule for the switch matrix. Built in PHYS-25's PR A.
   `a_pinch_through_move_and_slide_never_credits_the_walls_pop_out_of_its_skin` holds the rule
   through `depenetrate` over 384 slanted pinches and fails under that switch (the merged rule
   credits up to 4 cm out of the wall).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 15 and Q7, with the security sign-off (C8) cited from `reviews/acht12-pr433-review.md`:3 and :89; the 10-minute 16-client soak passed at aa2a6d64 (`extra-b32.log` L1815); record `reviews/done-sweep/ACHT-12.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### ACHT-13 A ceiling's normal noise never zeroes a slide's credit
 

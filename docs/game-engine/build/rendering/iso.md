@@ -381,7 +381,7 @@ Differences from the scope:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-07c, ISO-04 | review |
+| P3c | M | ISO-07c, ISO-04 | done |
 
 **Scope.** Ramps with the world-fixed Bayer dither, sun-view depth shadows, depth-edge outlines
 and rims, and ambient occlusion as full-screen passes over the GPU surface target, honouring
@@ -414,6 +414,8 @@ Difference from the scope: the sun view frames the canvas between the casters' d
 rather than the frame's drawn points, so nothing is read back. Its origin is whole pixels either
 way, so it samples the CPU's texel grid. A receiver that is not a caster and lies deeper than
 every caster stays lit.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 14; record `reviews/done-sweep/ISO-07d.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### ISO-07e Baked chunks and the frame budget on the GPU
 

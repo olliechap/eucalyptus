@@ -28,7 +28,7 @@
   gameplay framework's build spec).
 - `net`: the journal's wire form `NetJournal` on one replicated entity of a global class, the
   server's `narrative.replicate_journal` system, and a client's `narrative.follow_journal` system
-  and read-only `ReplicatedJournal` (NARR-07, review).
+  and read-only `ReplicatedJournal` (NARR-07, done).
 - `challenge`: races and challenges as data (`.mchal`: gates in order or any order, laps, a
   grid, a countdown, a time limit gates extend, a leash, win conditions, tiers and reward hooks),
   `ChallengeRun` on the fixed tick, `ChallengeResult` bytes and `ChallengeRecords` in saves, and
@@ -159,7 +159,7 @@ that plays a sample mission headless with bots.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NARR-02, REPL-04, REPL-06, REPL-10 | review |
+| P3b | M | NARR-02, REPL-04, REPL-06, REPL-10 | done |
 
 **Goal.** The journal replicates objective state to clients with late-join catch-up.
 
@@ -221,6 +221,8 @@ that plays a sample mission headless with bots.
 - Provisional on: REPL-06 (the global relevancy class `mission_journal` uses) and REPL-10 (join in
   progress, which delivers the journal to a late joiner), both at review
   (`reviews/done-sweep/batch15-ruling-c.md` C8).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 16, reviewed in `reviews/narr07-pr436-review.md`; record `reviews/done-sweep/NARR-07-b32.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### NARR-08 Race and challenge definitions
 
