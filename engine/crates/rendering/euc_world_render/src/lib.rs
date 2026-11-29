@@ -22,6 +22,11 @@
 //! writes) into lighting as the cell activates, reading only the time keys the sun wants, and
 //! places the cell's lightmapped static instances as receivers.
 //!
+//! Reflection captures (LGT-27): [`WorldCaptures`] keeps the active cells' baked reflection
+//! captures nearest the view placed in lighting (the `reflection_captures` index and deferred
+//! `reflection_capture` parts), at most `r.gi.capture_slots`, with only the sun terms of the
+//! keys the sun wants.
+//!
 //! A client wires it as:
 //!
 //! ```ignore
@@ -46,6 +51,10 @@
 //! let baked = WorldBakedLighting::new();
 //! baked.register(&mut partition)?;
 //! baked.sync(&partition, &mut io, &lighting_handle, &statics, &mut |light| keys.get(light));
+//! // Reflection captures (LGT-27): register once, sync once a tick with the camera.
+//! let captures = WorldCaptures::new();
+//! captures.register(&mut partition)?;
+//! captures.sync(&partition, &mut io, &lighting_handle, camera_position);
 //! ```
 
 #![forbid(unsafe_code)]
@@ -54,6 +63,7 @@ mod baked_lighting;
 mod feature;
 mod proxies;
 mod statics;
+mod streamed_captures;
 
 pub use baked_lighting::{
     receiver_key, BakedLightingCounters, BakedLightingKind, WorldBakedLighting,
@@ -65,4 +75,7 @@ pub use proxies::{
 };
 pub use statics::{
     static_cell_frame, StaticAssets, StaticCounters, StaticMeshesKind, WorldStatics,
+};
+pub use streamed_captures::{
+    streamed_capture_id, StreamedCaptureCounters, StreamedCapturesKind, WorldCaptures,
 };
