@@ -1055,6 +1055,11 @@ Still open:
   withholding messages and sizes is what keeps those out of the fuzzer's lines. A gate process that
   prints derived values of its own (a scenario's log) is guarded for the variant's bytes only.
 - Base64 and other encodings than raw, hex and decimal are not matched.
+- A hidden variant that makes the process abort (an allocation the machine refuses) prints Rust's
+  own `memory allocation of N bytes failed`, a size derived from the variant, and `xtask fuzz`'s
+  traced rerun then blames the last public input, since hidden inputs are never traced. The runner
+  still guards the log for the variant's bytes; a marker line before each hidden input, and a
+  rule in `xtask fuzz` that drops the size from an abort after one, is a small follow-up.
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 
