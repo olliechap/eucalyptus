@@ -29,6 +29,8 @@
   those builds' whole suites.
 - APIPE-22 (review): `euc_ddc_remote` opens `s3://` and `https://` shared caches; batched
   lookups, write-back off the cook workers, credentials from the environment only.
+- APIPE-42 (review): `eucalyptus-cook ddc prune --shared` (a dry run unless `--apply`) prunes a
+  folder share or an S3 bucket by age and size; `ddc lifecycle` prints the bucket rule.
 - **Missing:** ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, a REAPI remote cache, cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
@@ -2778,7 +2780,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | APIPE-09, APIPE-22 | doing |
+| P4 | M | APIPE-09, APIPE-22 | review |
 
 **Goal.** A team's or farm's shared derived-data cache stops growing without bound. Every
 processor version bump (APIPE-14's `TEXTURE_PROCESSOR_VERSION`, APIPE-30's host tags, any
@@ -2917,6 +2919,84 @@ the address's prefix are listed for deletion; no test reaches past 127.0.0.1; no
 published example keys; no new third-party crate.
 
 **Spec.** [Derived-data cache](../../modules/assets/asset-pipeline.md#derived-data-cache).
+
+**Built (review).** `euc_ddc`: `src/retention.rs` (`RetentionPolicy`, `PRUNE_GRACE`,
+`SharedEntry`, `PrunableCache`, `Removed`, `PruneReason`, `plan`, `prune`, `PruneReport` with
+`lines()`), `FolderShare` implementing `PrunableCache` (file-time scan; rename into
+`v1/trash/`, check again, put back or delete; `sweep` of the trash and of temporary files past
+`STALE_TEMP_AFTER`), `FolderShare::get` refreshing a modified time older than `REFRESH_AFTER`,
+and `open_shared_folder` (the folder half of `open_shared`, which now calls it).
+`euc_ddc_remote`: `src/list.rs` (the ListObjectsV2 query in canonical order, the response parser,
+ISO 8601), `RemoteShare` implementing `PrunableCache` (paged, signed listing of the entries
+under the address's prefix; DELETE; an HTTP cache refuses), `open_prunable` and
+`s3_lifecycle_rule`; the loopback server gained listing with paging (`set_list_page`), DELETE
+and object times (`set_object_modified`). `euc_asset_pipeline`: the two settings,
+`PipelineSettings::ddc_retention`, `open_prunable_cache`, `shared_lifecycle_rule` (each with a
+folder-only path without the `remote` feature), and `eucalyptus-cook ddc prune` and
+`ddc lifecycle`. Tests: `euc_ddc` unit `plan_by_age_then_size_and_never_inside_the_grace`,
+`settings_map_to_a_policy`; `euc_ddc/tests/retention.rs` (9, on `scratch_dir`): a dry run, the
+age cap, the size cap, an entry used after the scan kept, a reader holding an entry open
+reading all of it, four readers looping over a share during a prune seeing only whole entries
+or misses, the read refresh, the sweep leaving fresh temporary and foreign files, a missing and
+an empty share; `euc_ddc_remote` unit tests for times, query encoding and listings (escapes,
+paging, eleven hostile bodies); `euc_ddc_remote/tests/prune.rs` (7, loopback, AWS's example
+keys only): a dry run over seven pages deleting nothing, `apply` deleting two entries with
+signed requests and leaving four objects that are not entries, the size cap, keys needed to
+delete and wrong keys refused, an HTTP cache and an empty address refused, a folder address,
+the lifecycle rule's prefix; `euc_asset_pipeline/tests/ddc_prune.rs` (2, the binary): dry run
+by default, `--shared` required, `--dry-run --apply` refused, `--apply`, a flag override, the
+lifecycle rule and the refusals. `check-deps`, `check-server`, `check-settings` and
+`check-plan` pass.
+
+Provisional on: nothing protected. No new crate, no new layer edge (`euc_ddc` gains the
+dev-dependency `euc_verify_harness`, which is not an edge).
+
+Choices made here (the owner delegated design decisions; none marks an Open section Decided):
+- **File times, not a sidecar index.** An index on a share is one more file every machine must
+  lock and keep true; the file's own times cannot disagree with the entry. Last use is the later
+  of modified and accessed time, and a read refreshes a modified time more than a day old, so
+  reads count even on a `noatime` mount, a reader writes no entry bytes (APIPE-09's "a reader
+  never writes" is about contents), and a busy share sees at most one metadata write per entry
+  a day. On a read-only mount the refresh fails quietly and writes still count.
+- **Rename into a trash folder, check again, then delete.** The rename is atomic on one volume,
+  a reader that already has the file keeps reading whole bytes (nothing is truncated), and an
+  entry a machine used between the scan and the rename is put back. A writer that puts the same
+  key in that instant can lose its entry: that costs one miss, never a wrong answer, because
+  every entry is checked against its hash.
+- **The local cache's policy plus an age.** Least recently used first by file time is
+  `DerivedDataCache::trim`'s rule; retention adds the age limit and a one-hour grace so a prune
+  beside a running cook never takes what it just wrote. `plan` takes the time as an argument, so
+  it is deterministic and the tests fix it.
+- **No version-first pruning.** Keys are blake3 over processor, version and inputs, and entries
+  carry no processor name; reframing every entry to add one would empty every cache. Orphans
+  are found by age instead, which is exactly what stops being read after a bump.
+- **S3: the bucket's lifecycle rule first.** S3 does the expiry itself, server-side and free,
+  so `ddc lifecycle` prints the rule (expire `<prefix>/v1/entries/` after the age, abort
+  incomplete multipart uploads after a day) and the client prune is for stores without one. S3
+  keeps no access time, so both measure from the write; a hot entry that expires comes back from
+  the first writer with a local copy, since a writer uploads a local hit the shared cache lacks.
+  Deletes are one DELETE each: DeleteObjects needs a Content-MD5 or checksum header and saves
+  little for a command a person runs.
+- **A trait of its own (`PrunableCache`).** `SharedCache` is what a cook holds; keeping delete
+  off it means no cook path can prune.
+- **Dry run by default, `--apply` to delete, `--shared` required.** The command names what it
+  touches, and the flags `--max-age-days` and `--max-gb` override the settings for one run.
+
+Still open:
+- Release pinning (the spec's "pinned for release builds"): a release cook could record its keys
+  and a prune keep them; not built.
+- A mark-from-roots prune (keep every key a given cook of a branch would read) would remove
+  orphans at once rather than after the age; not built.
+- On S3 an entry read often but written long ago still expires; S3 Intelligent-Tiering or a
+  writer that refreshes hot entries could change that.
+- The remote prune is checked against loopback only, not AWS S3, MinIO or R2.
+
+Person check:
+- The defaults: 30 days and no size cap, and the one-hour grace.
+- That a reader refreshing a stale file time on a folder share is acceptable under APIPE-09's
+  write policy (it changes metadata only, never entry bytes).
+- That printing the S3 lifecycle rule, rather than applying it through the API, is the wanted
+  route (applying replaces the bucket's whole lifecycle configuration).
 
 ## Module rules for implementers
 
