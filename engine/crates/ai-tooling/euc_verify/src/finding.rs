@@ -70,6 +70,10 @@ pub enum FindingKind {
     FuzzCrash,
     #[serde(alias = "Flake")]
     Flake,
+    /// Tests too weak for the code they cover: mutation testing let more than
+    /// `verify.mutation_survival_max` of the mutants in changed code survive (VER-37).
+    #[serde(alias = "Test")]
+    Test,
 }
 
 impl FindingKind {
@@ -79,7 +83,7 @@ impl FindingKind {
         match self {
             Crash | Assert | Nondeterminism | HardLimit | FuzzCrash => Severity::Blocker,
             TestFailure | GateFailure | ScenarioAssertion | Stuck | FallThrough | OutOfBounds
-            | PhysicsExplosion | SoftLock | Exploit | Economy | NetBudget => Severity::High,
+            | PhysicsExplosion | SoftLock | Exploit | Economy | NetBudget | Test => Severity::High,
             GoldenMismatch | PerfRegression | Hitch | MemoryGrowth | Visual => Severity::Medium,
             Flake => Severity::Low,
         }

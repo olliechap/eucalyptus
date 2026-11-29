@@ -1077,6 +1077,9 @@ fn setting(project: &Path, key: &str, default: f64) -> f64 {
 /// Runs the mutants; returns the process exit code.
 pub fn mutants(engine: &Path, args: &MutantsArgs) -> Result<i32, String> {
     let started = Instant::now();
+    let engine = &engine
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", engine.display()))?;
     let repo = engine
         .parent()
         .ok_or("the engine folder has no parent")?
