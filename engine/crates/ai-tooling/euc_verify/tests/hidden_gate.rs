@@ -432,3 +432,29 @@ fn a_pack_whose_crate_name_holds_a_variant_fails() {
     };
     assert!(hidden.check_pack(&pack).is_err());
 }
+
+#[test]
+fn a_gate_whose_variants_pass_the_byte_budget_fails() {
+    use euc_verify::hidden::MAX_GATE_BYTES;
+    use euc_verify_harness::hidden::MAX_VARIANT_BYTES;
+    let p = project("hidden-gate-budget");
+    // Sparse files of zeros at the size limit: cheap on disk, and zeros make no guard windows.
+    let family = p.store.join("fuzz.big");
+    fs::create_dir_all(&family).unwrap();
+    let count = MAX_GATE_BYTES / MAX_VARIANT_BYTES + 1;
+    for i in 0..count {
+        let file = fs::File::create(family.join(format!("{i:02}"))).unwrap();
+        file.set_len(MAX_VARIANT_BYTES as u64).unwrap();
+    }
+    let registry = registry("Fuzz", true, "exit 0");
+    let err = prepare(&ready(&p.store), &registry.gates()[0]).unwrap_err();
+    let VerifyError::Hidden(why) = &err else {
+        panic!("{err}");
+    };
+    assert_eq!(
+        why,
+        &format!(
+            "gate.hidden: the hidden variants of its families are over {MAX_GATE_BYTES} bytes"
+        )
+    );
+}

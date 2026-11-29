@@ -1396,7 +1396,7 @@ mutant silently (the run prints every skip).
   at the end of a line or alone on the line above, makes no mutants on that line; the run prints
   every line it skipped and why, and a marker without a reason is reported and ignored. Only the
   line's first `//` outside a string counts, so doc comments and strings mark nothing. Eight
-  lines carry one (9 mutants):
+  lines in the harness carry one (9 mutants), and one in `euc_verify`:
   - `fuzz.rs` panic hook, `unwrap_or(false)`: taken only while the thread's locals are torn down.
   - `fuzz.rs` `Watchdog::begin`, `notify_one`: the watchdog never sleeps past the hang time.
   - `fuzz.rs` `watch`, `drop(state)` before a hang exits: the process exits next.
@@ -1408,12 +1408,20 @@ mutant silently (the run prints every skip).
     withholding it feeds are tested directly
     (`a_hidden_failure_that_would_show_a_fetched_variant_is_withheld`).
   - `hidden.rs` `Guard::new`: is `Self::default()`.
+  - `euc_verify/src/hidden.rs` `GateHidden::off`: is `Self::default()` (outside the harness).
   - `scratch.rs` `ScratchDir::keep`, `self.keep = true` (2): the path is moved out first, so the
     drop has nothing to remove.
 - **`--file` and `--skip`.** `--file F` keeps mutants in matching files (the `euc_verify` run
   covers `hidden.rs` alone, at about 95 s a mutant); `--skip N` resumes a run cut off after
   `mutant N/...`. The rerun line carries `--file`.
-- **`euc_verify::hidden`.** __VERIFY__
+- **`euc_verify::hidden`.** `--crate euc_verify --file euc_verify/src/hidden.rs`, 29 mutants
+  (about 25 s each; the crate's tests take 93 s unmutated). Its tests were strengthened before
+  the first run (each gate kind's family, the guard holding only the gate's families and their
+  count in the line, the scrub's scope over `<gate>.*` and folders, the notice's exact text,
+  the withheld finding, a pack whose crate name leaks), which then let 2 of 27 survive: the
+  byte budget's sum (now `a_gate_whose_variants_pass_the_byte_budget_fails`, with sparse files of
+  zeros at the size limit, which make no guard windows; it adds about 15 s in debug) and
+  `GateHidden::off` (is `Self::default()`, marked). No run measured VER-38's tests alone here.
 - **Tests added:** unit tests in `bench` (8), `fixtures` (1), `fuzz` (8), `hidden` (4) and
   `lib` (5), with stronger existing ones; new `tests/environment.rs` (9 parent tests and their
   children) and `tests/panic_hook.rs`; one more each in `tests/fuzzer.rs` and `tests/hidden.rs`
@@ -1424,7 +1432,7 @@ mutant silently (the run prints every skip).
   - The golden digests in `fuzz::tests::the_mutator_is_pinned` make any change to the mutator a
     deliberate one: a change there changes every reproducer's input, and the test says so.
   - Equivalent markers are trusted text; a reviewer reads each reason. Person check: the marker
-    as the allow-list mechanism, and the eight reasons above.
+    as the allow-list mechanism, and the nine reasons above.
   - The container restarted four times during the runs (resources were normal each time: a
     5-second memory, process and disk log showed nothing), so the runs were split with `--file`
     and `--skip`; the whole-crate figure is the sum of those pieces.
