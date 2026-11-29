@@ -2176,6 +2176,9 @@ dependencies = [
 name = "euc_script_bindgen"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "euc_asset_db",
+ "euc_ddc",
  "euc_ecs",
  "euc_math",
  "euc_memory",
@@ -2183,6 +2186,8 @@ dependencies = [
  "euc_script",
  "euc_verify_harness",
  "euc_weather",
+ "ron",
+ "serde",
  "serde_json",
 ]
 
