@@ -3,7 +3,8 @@
 //! Scalars and vectors pack into 16-byte rows in declaration order, first fit: a `Float` takes
 //! one component, a `Vec2` an aligned half row, a `Vec3` or `Vec4` a whole row. Adding a
 //! parameter never moves an earlier one, so instances keep their values when a graph grows.
-//! Textures and samplers get their own binding slots in declaration order.
+//! Textures and samplers get their own binding slots in declaration order; virtual textures
+//! (REND-39) get theirs after them.
 
 use std::collections::BTreeMap;
 
@@ -22,6 +23,9 @@ pub enum ParamType {
     Color,
     Texture2D,
     Sampler,
+    /// A virtual texture by the name it was added under (`euc_renderer_vt`), sampled with
+    /// `material.virtual_texture_sample` (REND-39).
+    VirtualTexture,
 }
 
 impl ParamType {
@@ -32,7 +36,7 @@ impl ParamType {
             ParamType::Vec2 => Some(2),
             ParamType::Vec3 => Some(3),
             ParamType::Vec4 | ParamType::Color => Some(4),
-            ParamType::Texture2D | ParamType::Sampler => None,
+            ParamType::Texture2D | ParamType::Sampler | ParamType::VirtualTexture => None,
         }
     }
 }
@@ -97,6 +101,9 @@ pub enum ParameterValue {
     Vec4([f32; 4]),
     Texture(TextureRef),
     Sampler(SamplerValue),
+    /// The name a virtual texture was added under; one that is not added (yet) samples a
+    /// placeholder of the fallback colour (REND-39).
+    VirtualTexture(String),
 }
 
 impl ParameterValue {
@@ -110,6 +117,7 @@ impl ParameterValue {
                 | (ParameterValue::Vec4(_), ParamType::Vec4 | ParamType::Color)
                 | (ParameterValue::Texture(_), ParamType::Texture2D)
                 | (ParameterValue::Sampler(_), ParamType::Sampler)
+                | (ParameterValue::VirtualTexture(_), ParamType::VirtualTexture)
         )
     }
 
@@ -120,7 +128,9 @@ impl ParameterValue {
             ParameterValue::Vec2(v) => Some([v[0], v[1], 0.0, 0.0]),
             ParameterValue::Vec3(v) => Some([v[0], v[1], v[2], 0.0]),
             ParameterValue::Vec4(v) => Some(*v),
-            ParameterValue::Texture(_) | ParameterValue::Sampler(_) => None,
+            ParameterValue::Texture(_)
+            | ParameterValue::Sampler(_)
+            | ParameterValue::VirtualTexture(_) => None,
         }
     }
 
@@ -174,6 +184,15 @@ impl ParameterDecl {
     pub fn sampler(name: impl Into<String>, sampler: SamplerValue) -> Self {
         Self::new(name, ParamType::Sampler, ParameterValue::Sampler(sampler))
     }
+
+    /// A virtual texture parameter naming `texture` by default (REND-39).
+    pub fn virtual_texture(name: impl Into<String>, texture: impl Into<String>) -> Self {
+        Self::new(
+            name,
+            ParamType::VirtualTexture,
+            ParameterValue::VirtualTexture(texture.into()),
+        )
+    }
 }
 
 /// Where a parameter lives.
@@ -185,6 +204,8 @@ pub enum ParamSlot {
     Texture(u32),
     /// The `index`th sampler binding.
     Sampler(u32),
+    /// The `index`th virtual texture's bindings (REND-39).
+    VirtualTexture(u32),
 }
 
 /// One parameter in a layout.
@@ -203,6 +224,9 @@ pub struct ParameterLayout {
     pub rows: u32,
     pub textures: u32,
     pub samplers: u32,
+    /// Virtual texture parameters (REND-39): each binds its parameters, indirection texture
+    /// and atlas after the samplers.
+    pub virtual_textures: u32,
 }
 
 impl ParameterLayout {
@@ -242,6 +266,10 @@ impl ParameterLayout {
                 None if decl.ty == ParamType::Texture2D => {
                     layout.textures += 1;
                     ParamSlot::Texture(layout.textures - 1)
+                }
+                None if decl.ty == ParamType::VirtualTexture => {
+                    layout.virtual_textures += 1;
+                    ParamSlot::VirtualTexture(layout.virtual_textures - 1)
                 }
                 None => {
                     layout.samplers += 1;
@@ -291,6 +319,16 @@ impl ParameterLayout {
     /// Sampler parameters in binding order.
     pub fn sampler_names(&self) -> Vec<&str> {
         self.slot_names(|slot| matches!(slot, ParamSlot::Sampler(_)))
+    }
+
+    /// Virtual texture parameters in binding order (REND-39).
+    pub fn virtual_texture_names(&self) -> Vec<&str> {
+        self.slot_names(|slot| matches!(slot, ParamSlot::VirtualTexture(_)))
+    }
+
+    /// The first binding of group 3 after the samplers: where virtual textures start.
+    pub fn virtual_texture_binding(&self) -> u32 {
+        2 + self.textures + self.samplers
     }
 
     fn slot_names(&self, want: impl Fn(ParamSlot) -> bool) -> Vec<&str> {
