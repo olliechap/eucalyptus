@@ -25,8 +25,9 @@
 //! what TERR-12 wrote, so its stroke hash and the cache keys that hold one do not move; the
 //! reader reads both versions and refuses erosion in a version-1 log.
 //!
-//! The reader refuses unknown tags, a count the bytes left cannot hold, a float that is not
-//! finite and trailing bytes. Whether an edit applies is the document's check.
+//! The reader refuses unknown tags, a count the bytes left cannot hold (each edit takes at
+//! least 5 bytes), a float that is not finite and trailing bytes. It reserves no more memory
+//! for a count than the bytes left hold (TERR-30). Whether an edit applies is the document's check.
 
 use euc_math::{DVec3, Quat, WorldPos};
 use euc_terrain::{
@@ -202,6 +203,10 @@ const LANE_KINDS: [LaneKind; 7] = [
     LaneKind::Parking,
 ];
 
+/// The fewest bytes an edit takes: a remove-spline tag and its id, or a place-foliage tag and
+/// an empty count (TERR-30).
+const MIN_EDIT_BYTES: usize = 5;
+
 /// Reads an edit log written by [`encode_edits`].
 pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError> {
     let mut r = Reader { bytes, at: 0 };
@@ -218,8 +223,8 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError> 
         }
         r.erosion()
     };
-    let count = r.count(1)?;
-    let mut edits = Vec::with_capacity(count);
+    let count = r.count(MIN_EDIT_BYTES)?;
+    let mut edits = r.vec(count);
     for _ in 0..count {
         let edit = match r.u8()? {
             0 => {
@@ -239,7 +244,7 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError> 
                 let falloff = r.f32()?;
                 let strength = r.f32()?;
                 let n = r.count(20)?;
-                let mut samples = Vec::with_capacity(n);
+                let mut samples = r.vec(n);
                 for _ in 0..n {
                     samples.push(StrokeSample {
                         x: r.f64()?,
@@ -265,7 +270,7 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError> 
                     _ => return Err(bad("unknown spline kind")),
                 };
                 let n = r.count(32)?;
-                let mut points = Vec::with_capacity(n);
+                let mut points = r.vec(n);
                 for _ in 0..n {
                     points.push(SplinePoint {
                         pos: WorldPos(DVec3::new(r.f64()?, r.f64()?, r.f64()?)),
@@ -274,7 +279,7 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError> 
                     });
                 }
                 let n = r.count(16)?;
-                let mut profile = Vec::with_capacity(n);
+                let mut profile = r.vec(n);
                 for _ in 0..n {
                     profile.push(ProfilePoint {
                         edge: r.f32()?,
@@ -285,7 +290,7 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError> 
                 }
                 let v_length_m = r.f32()?;
                 let n = r.count(14)?;
-                let mut lanes = Vec::with_capacity(n);
+                let mut lanes = r.vec(n);
                 for _ in 0..n {
                     let offset_m = r.f32()?;
                     let width_m = r.f32()?;
@@ -330,7 +335,7 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError> 
             2 => TerrainEdit::RemoveSpline { id: r.u32()? },
             3 => {
                 let n = r.count(46)?;
-                let mut placements = Vec::with_capacity(n);
+                let mut placements = r.vec(n);
                 for _ in 0..n {
                     let type_index = r.u16()?;
                     let position = WorldPos(DVec3::new(r.f64()?, r.f64()?, r.f64()?));
@@ -483,6 +488,12 @@ impl Reader<'_> {
             return Err(bad("a count is larger than the bytes left"));
         }
         Ok(n)
+    }
+    /// An empty vector for a checked count of `T`s, reserving no more than the bytes left
+    /// would hold as `T`s, so a count of small encoded items never reserves more memory than
+    /// the input has bytes (TERR-30). A vector that needs more grows as its items decode.
+    fn vec<T>(&self, count: usize) -> Vec<T> {
+        Vec::with_capacity(count.min((self.bytes.len() - self.at) / size_of::<T>().max(1)))
     }
     fn f32(&mut self) -> Result<f32, TerrainCookError> {
         let v = f32::from_le_bytes(self.array()?);

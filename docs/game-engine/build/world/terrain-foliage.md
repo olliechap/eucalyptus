@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), source tiles on disk (TERR-20, done), torn saves refused (TERR-31, review), overlapping junctions merged (TERR-32, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), its edit log's reader bounded by its input (TERR-30, review), source tiles on disk (TERR-20, done), torn saves refused (TERR-31, review), overlapping junctions merged (TERR-32, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -3507,7 +3507,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | TERR-12 | todo |
+| P4 | XS | TERR-12 | review |
 
 **Goal.** Filed by the batch 25 ruling (`reviews/done-sweep/batch25-ruling.md`, TERR-12 HOLD and P1; `reviews/done-sweep/retro-633.md` S1).
 `decode_edits` calls `r.count(1)?` and then `Vec::with_capacity(count)`, so a log that claims one edit
@@ -3515,10 +3515,103 @@ per remaining byte passes the bound, and a 1 MB log claiming 1M edits reserves a
 its first tag fails. Bound the count by the smallest encoded edit, or grow the vector as edits
 decode. No byte the writer emits changes. TERR-12 is marked after this is fixed or filed (this WP).
 
-**Tests.** A log whose count claims one edit per remaining byte is refused without reserving more
-than a small multiple of its length; every existing `MTED` round trip and golden is unchanged.
+Saves, mods, cooked files and downloads are untrusted input, so the same pattern is swept for
+across the engine: a decoder that turns a count read from its input into a reservation before
+checking it against the bytes left. Each reader found in a crate this WP may edit is fixed the
+same way, and a `check-deps` check keeps the pattern out.
+
+**Read first.** Module spec, Data formats (brush stroke log) and Implementation status (editing);
+TERR-12's Built paragraph; `euc_terrain_cook/src/edit_log.rs` (`decode_edits`, `Reader::count`).
+For the sweep: `euc_asset_format/src/wire.rs` (`Reader::len`, `Wire::MIN`),
+`euc_procgen/src/ddc.rs` (`decode`), `euc_tilemap_cook/src/tiled.rs` (`tile_set`),
+`euc_input/src/frame_record.rs` (`InputFrameRecording::decode`) and `xtask/src/scratch_guard.rs`
+(the shape of a `check-deps` source check).
+
+**Change.**
+- `euc_terrain_cook` (`edit_log.rs`): the edit count is checked at 5 bytes an edit (a remove-spline
+  tag and id, or a place-foliage tag and an empty count), and every vector the reader makes for a
+  count goes through `Reader::vec`, which reserves no more `T`s than the bytes left would hold as
+  `T`s. A vector that needs more grows as its items decode.
+- `euc_asset_format` (`wire.rs`): `Reader::capacity::<T>(n)`, the same cap, used by the generic
+  `Vec<T>` decoder. `Wire::MIN` defaults to 1, so a struct's vector (a `MeshIr` is about 288 bytes)
+  could reserve about 290 times its input; the scene IR from the FBX worker, the cooked `MSCN`
+  scene's nodes and the `MSH2` mesh's submeshes read through it.
+- `euc_procgen` (`ddc.rs`): a proc DDC entry's stated raw length (capped at 16 GiB) is refused when
+  the entry cannot hold a 5-byte head for each of its 64 KiB blocks, and the raw bytes grow a block
+  at a time as blocks decode instead of all at once.
+- `euc_tilemap_cook` (`tiled.rs`): a Tiled tile set's `tilecount` sized the flag table
+  (`vec![0; last + 1]` up to the largest flagged id below the count) before `TileSet::validate`
+  held it to a `TileId`; the count is now refused first, as the LDtk importer does.
+- `euc_input` (`frame_record.rs`): a recording's frame count is bounded at a frame per bit, but a
+  frame is about 88 bytes in memory, so the reservation is capped at the stream's bytes over a
+  frame's size.
+- `xtask` (`reserve_guard.rs`, run by `check-deps`): refuses `with_capacity(n)`, `reserve(n)`,
+  `reserve_exact(n)`, `resize(n, ..)` or `vec![..; n]` within 12 lines of a `let` that binds `n` to
+  a 32- or 64-bit read (`.u32()?`, `.u64()?`, `from_le_bytes(..)` and the like), with no line
+  between that compares `n` or calls `min(`, and a read passed straight in. 8- and 16-bit counts
+  are left out: their type caps them at 65,535. It skips `tests/` and `benches/`, has an empty
+  allow-list (each entry must still match), and reads the tree in under a second.
+
+No writer output changes and no golden moves: every reader accepts exactly what it accepted before,
+except the inflated counts above, which no writer emits.
+
+**Tests.** `euc_terrain_cook` (`tests/edit_log_reserve.rs`, under `euc_memory`'s
+`CountingAllocator`): a 1 MB log claiming one edit per byte is refused with no allocation above
+twice its length (before the fix the reader reserved 109 MB); a count that fits at 5 bytes an edit
+but whose first tag is unknown, and a stroke claiming a sample per 20 bytes over garbage, likewise;
+4,096 remove-spline edits (the smallest) still round-trip. Every existing `MTED` round trip and
+golden passes unchanged. `euc_asset_format`: a length claiming one 256-byte value per byte left
+reserves no more than the bytes left, and the values still decode. `euc_procgen`: a 16 GiB stated
+length over 64 bytes is refused as "more blocks than the entry holds". `euc_tilemap_cook`
+(`tests/robustness.rs`): a `.tmj` with `tilecount` 4294967295 and a flagged tile at id 4000000000
+is refused. `euc_input`: a recording whose frame count is patched to a frame per bit of its stream
+is refused. `xtask`: the check finds the unchecked shapes, passes checked and capped ones, does not
+follow a count past its window or into a comment, and passes on the engine.
+
+**Done when.** `cargo test -p euc_terrain_cook -p euc_asset_format -p euc_procgen
+-p euc_tilemap_cook -p euc_input -p euc_asset_pipeline`, `cargo test -p xtask reserve_guard` and
+`cargo run -p xtask -- check-deps` pass, and `xtask ci` passes.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Data formats).
+
+**Built (review).** As above. Provisional on: nothing (TERR-12 is done).
+
+The sweep read every allocation sized by a decoded count in the engine's decoders (about 110
+sites). Nearly all were already bounded: by the bytes left at an item size close to the item's
+size in memory, by an exact length or by a small cap. The five above were not. Choices:
+- **The cap is "no more than the input holds", not only a tighter count.** A count check at the
+  smallest encoding still lets a reader reserve its items' memory size over their encoded size
+  (about 20 times for `TerrainEdit`); capping the reservation at the bytes left over `size_of::<T>()`
+  bounds it by the input whatever the encoding, and costs at most a few vector growths on a real
+  log.
+- **No shared helper across crates.** The readers do not share a reader type, and a helper in a
+  core crate would add a dependency edge to each decoder crate for one line; the two reader types
+  that serve many vectors (`MTED`'s and `euc_asset_format`'s `Wire`) each got one method.
+- **The guard is textual and narrow.** It catches the pattern as it is usually written (a count
+  read into a `let` and reserved a few lines later) and does not follow a count through a struct
+  field or a helper; on today's tree it finds nothing, so it guards against the pattern coming
+  back rather than proving its absence.
+
+Still open:
+- Left as small multiples (2 to 6 times the input, each bounded by the bytes left): `MSPR` clips,
+  events and runs (`euc_asset_format/src/sprite_sheet.rs`:299, 508, 573), animation tracks
+  (`euc_asset_pipeline/src/anim.rs`:368), the asset registry's type names
+  (`euc_asset_db/src/registry.rs`:312), quest snapshots (`euc_narrative/src/quest/saving.rs`:517) and
+  population polygons (`euc_population/src/payload.rs`:121).
+- `euc_io`'s package reads (`package.rs`:1014, 1044, 1381) allocate a level's stated size before
+  its blocks decode: up to 64 KiB per 25-byte table entry. That is a decompression ratio, not a
+  count, and parallel decoding needs the whole buffer; whether a package level needs a size budget
+  beyond `MAX_BLOCK` is io-streaming's call.
+- Crates another agent owns (networking, online, packaging, kernel, ECS, physics, MCP, web): the
+  sweep found no unbounded or loose reservation there (transport's packet log and token, replication's
+  replay container and wire, netcode's capture, packaging's ELF and symbol readers, telemetry's
+  crash and batch readers, MCP's HTTP bodies and physics snapshots all check first).
+
+Person check:
+- `xtask/src/reserve_guard.rs` is a new `check-deps` check; confirm it belongs there and that
+  leaving out 8- and 16-bit counts is the right line.
+- No layer edge, crate or dependency was added.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### TERR-31 Source tiles detect a torn save
 

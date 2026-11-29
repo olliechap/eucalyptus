@@ -153,6 +153,13 @@ fn sizes_past_the_limits_are_refused_before_allocating() {
     );
     let err = import_tiled("m.tmx", huge.as_bytes(), &files, &options()).unwrap_err();
     assert!(err.message.contains("more than"), "{err}");
+    // TERR-30: a tile count past what a TileId names, with a flagged tile near its end,
+    // would size the flag table at 16 GiB; it is refused before the table is reserved.
+    let flags = TMJ
+        .replace(r#""tilecount": 4"#, r#""tilecount": 4294967295"#)
+        .replace(r#""tiles": [{"id": 0,"#, r#""tiles": [{"id": 4000000000,"#);
+    let err = import_tiled("m.tmj", flags.as_bytes(), &files, &options()).unwrap_err();
+    assert!(err.message.contains("more than a TileId holds"), "{err}");
     let chunks = TMJ.replace(r#""x": -16"#, r#""x": -2000000000"#);
     assert!(import_tiled("m.tmj", chunks.as_bytes(), &files, &options()).is_err());
     let cells = LDTK.replace(
