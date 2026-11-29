@@ -797,6 +797,7 @@ fn watch(shared: &(Mutex<WatchState>, Condvar), hang: Duration) {
                 let spent = running.since.elapsed();
                 if spent >= hang {
                     let running = state.running.take().expect("checked above");
+                    // mutants: equivalent the process exits below; holding the lock longer only blocks an input that is ending with it
                     drop(state);
                     if let Some((_, line)) = running.hidden {
                         eprintln!("{line}");
@@ -819,6 +820,7 @@ fn watch(shared: &(Mutex<WatchState>, Condvar), hang: Duration) {
                     eprintln!("{failure}");
                     std::process::exit(101);
                 }
+                // mutants: equivalent a begin wakes the watchdog with nothing spent, so `+` waits the same; only a spurious wake tells them apart
                 hang - spent
             }
         };

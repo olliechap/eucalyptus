@@ -63,6 +63,10 @@ fn the_seeds_run_first_unchanged() {
         }))
         .run_with(&smoke(3));
     assert_eq!(report.runs[0].cases, 10);
+    assert!(
+        !report.runs[0].failed,
+        "a target whose inputs pass has not failed"
+    );
     assert_eq!(SEEN.load(Ordering::SeqCst), 10);
 }
 
@@ -105,6 +109,10 @@ fn a_panicking_target_fails_with_a_reproducer_that_replays() {
         .target(Target::new("fragile", seeds(), fragile))
         .run_with(&replay);
     assert_eq!(again.runs[0].cases, 1);
+    assert!(
+        again.runs[0].failed,
+        "a failed replay marks its target failed"
+    );
     assert_eq!(again.failures.len(), 1);
     assert_eq!(again.failures[0].case, None);
     let _ = std::fs::remove_dir_all(file.parent().unwrap());

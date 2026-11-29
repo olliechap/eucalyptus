@@ -307,6 +307,37 @@ fn child_hang() {
 }
 
 #[test]
+fn a_run_stops_its_watchdog() {
+    run_child("child_watchdog_stops", &[]);
+}
+
+#[test]
+fn child_watchdog_stops() {
+    use euc_verify_harness::fuzz::{Fuzzer, Target};
+    if !is_child() {
+        return;
+    }
+    let watchdogs = || {
+        std::fs::read_dir("/proc/self/task")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|task| {
+                std::fs::read_to_string(task.path().join("comm"))
+                    .is_ok_and(|name| name.trim() == "fuzz-watchdog")
+            })
+            .count()
+    };
+    for _ in 0..3 {
+        Fuzzer::new(None)
+            .target(Target::new("t", [vec![1u8]], |_| {}))
+            .run();
+    }
+    // Where threads can be listed (Linux), none of the three runs left its watchdog behind.
+    assert_eq!(watchdogs(), 0);
+}
+
+#[test]
 fn time_between_inputs_is_not_a_hang() {
     run_child(
         "child_slow_fixup",
@@ -355,6 +386,11 @@ fn a_hidden_variant_that_hangs_prints_its_id_only() {
         "{out}"
     );
     assert!(!out.contains("STUCK-HIDDEN"), "{out}");
+    // The guarded line only: no public failure line, no seed, no reproducer.
+    assert!(
+        !out.contains("seed=") && !out.contains("reproducer="),
+        "{out}"
+    );
     assert!(!out.contains(&store.display().to_string()), "{out}");
 }
 
