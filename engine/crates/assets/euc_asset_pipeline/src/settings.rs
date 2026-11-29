@@ -88,12 +88,20 @@ pub struct PipelineSettings {
     pub color_images: ColorImages,
     /// `cook.bc7_quality`: how hard the BC7 encoder searches (APIPE-14).
     pub bc7_quality: Bc7Quality,
-    /// `ddc.shared_url`: the team's shared cache, a folder every machine can reach (a path or
-    /// `file:///path`). Empty uses the local cache only.
+    /// `ddc.shared_url`: the team's shared cache: a folder every machine can reach (a path or
+    /// `file:///path`), an S3-compatible bucket (`s3://bucket/prefix`) or an HTTP cache
+    /// (`https://host/path`). Empty uses the local cache only.
     pub ddc_shared_url: String,
     /// `ddc.shared_write`: whether this machine writes to the shared cache. CI and farm
     /// workers do; developer and agent machines read it only.
     pub ddc_shared_write: bool,
+    /// `ddc.shared_timeout_ms`: a remote cache's connect, read and write timeout (APIPE-22).
+    pub ddc_shared_timeout_ms: u64,
+    /// `ddc.shared_connections`: connections a remote cache's batched lookup uses.
+    pub ddc_shared_connections: u32,
+    /// `ddc.shared_write_queue_mb`: shared writes a remote cache may hold back off the cook
+    /// workers; past it a write is dropped. 0 writes on the worker.
+    pub ddc_shared_write_queue_mb: u64,
 }
 
 impl Default for PipelineSettings {
@@ -109,6 +117,9 @@ impl Default for PipelineSettings {
             bc7_quality: Bc7Quality::Balanced,
             ddc_shared_url: String::new(),
             ddc_shared_write: false,
+            ddc_shared_timeout_ms: 5000,
+            ddc_shared_connections: 8,
+            ddc_shared_write_queue_mb: 512,
         }
     }
 }
@@ -164,6 +175,15 @@ impl PipelineSettings {
         }
         if let Some(SettingValue::Bool(write)) = values.get("ddc.shared_write") {
             out.ddc_shared_write = *write;
+        }
+        if let Some(v) = int("ddc.shared_timeout_ms") {
+            out.ddc_shared_timeout_ms = v.clamp(100, 600_000);
+        }
+        if let Some(v) = int("ddc.shared_connections") {
+            out.ddc_shared_connections = v.clamp(1, 64) as u32;
+        }
+        if let Some(v) = int("ddc.shared_write_queue_mb") {
+            out.ddc_shared_write_queue_mb = v.min(65_536);
         }
         out
     }
@@ -245,5 +265,26 @@ mod tests {
         let s = PipelineSettings::from_values(&shared);
         assert_eq!(s.ddc_shared_url, "/mnt/team/ddc");
         assert!(s.ddc_shared_write);
+        assert_eq!(
+            (
+                s.ddc_shared_timeout_ms,
+                s.ddc_shared_connections,
+                s.ddc_shared_write_queue_mb
+            ),
+            (5000, 8, 512)
+        );
+        let remote = Values::from_ron(
+            r#"{"ddc.shared_timeout_ms": 5, "ddc.shared_connections": 500, "ddc.shared_write_queue_mb": 0}"#,
+        )
+        .unwrap();
+        let s = PipelineSettings::from_values(&remote);
+        assert_eq!(
+            (
+                s.ddc_shared_timeout_ms,
+                s.ddc_shared_connections,
+                s.ddc_shared_write_queue_mb
+            ),
+            (100, 64, 0)
+        );
     }
 }

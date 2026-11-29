@@ -34,7 +34,7 @@ use crate::collider_cook::{
     collider_host_math_hex, collider_key, cook_collider, ColliderAssetSettings,
     ColliderCookSettings, CollisionMode,
 };
-use crate::ddc::{open_shared, CacheKey, DdcStats, DerivedDataCache, StepRunner};
+use crate::ddc::{CacheKey, DdcError, DdcStats, DerivedDataCache, SharedCache, StepRunner};
 use crate::generate::{GenerateReport, SourceGenerator};
 use crate::ir::{AlphaMode, MaterialIr, NodeIr, SkeletonIr, TextureRef, TextureUsage};
 #[cfg(mesh)]
@@ -352,6 +352,13 @@ impl CookReport {
                 self.ddc.bytes_up,
                 self.ddc.shared_errors + self.ddc.shared_corrupt
             ));
+            if self.ddc.shared_dropped > 0 {
+                out.push(format!(
+                    "warning shared cache: {} writes dropped (the write queue was full or the \
+                     cache stopped answering); later cooks will miss them",
+                    self.ddc.shared_dropped
+                ));
+            }
         }
         if let Some(warning) = &self.shared_cache_warning {
             out.push(format!("warning shared cache: {warning}"));
@@ -679,12 +686,14 @@ impl Cooker {
         // nothing would look healthy. A machine that only reads cooks locally without it and
         // says so in the report.
         let mut shared_warning = None;
-        match open_shared(
-            &settings.ddc_shared_url,
-            project_root,
-            settings.ddc_shared_write,
-        ) {
-            Ok(Some(shared)) => ddc = ddc.with_shared(shared, settings.ddc_shared_write),
+        match open_shared_cache(&settings, project_root) {
+            Ok(Some(shared)) => {
+                ddc = ddc.with_shared_queue(
+                    shared,
+                    settings.ddc_shared_write,
+                    settings.ddc_shared_write_queue_mb.saturating_mul(1 << 20),
+                )
+            }
             Ok(None) if settings.ddc_shared_write => {
                 return Err(AssetError::Ddc(
                     "ddc.shared_write is on, but ddc.shared_url is empty".into(),
@@ -918,6 +927,9 @@ impl Cooker {
         if mode.packages() && !missing.is_empty() {
             return Err(AssetError::Blocked(missing));
         }
+        // Queued shared writes go out before the report, so a CI cook does not exit with its
+        // uploads still in memory.
+        let flushed = self.ddc.flush_shared(SHARED_FLUSH_TIMEOUT);
         let after = self.ddc.stats();
         let validation = db.validate_assets(mode.trigger(), None);
         let refused: Vec<String> = validation
@@ -942,12 +954,25 @@ impl Cooker {
             validation,
             ddc: after.since(&before),
             shared_cache: self.ddc.shared(),
-            shared_cache_warning: self.shared_warning.clone().or_else(|| {
-                self.ddc.shared_offline().then(|| {
-                    "it stopped answering during the cook; the rest cooked with the local cache"
-                        .to_string()
+            shared_cache_warning: self
+                .shared_warning
+                .clone()
+                .or_else(|| {
+                    self.ddc.shared_offline().then(|| {
+                        "it stopped answering during the cook; the rest cooked with the local \
+                         cache"
+                            .to_string()
+                    })
                 })
-            }),
+                .or_else(|| {
+                    let (writes, bytes) = self.ddc.shared_pending();
+                    (!flushed).then(|| {
+                        format!(
+                            "{writes} writes ({bytes} bytes) were still queued when the cook \
+                             reported; they go out while this process runs"
+                        )
+                    })
+                }),
             package: None,
             registry: None,
             manifest: None,
@@ -1145,6 +1170,12 @@ impl Cooker {
             ));
         }
         let ctx = self.context(db, target);
+        // One batched question to the shared cache about every source key, so a remote cache
+        // costs a few round trips here rather than one request a source (APIPE-22).
+        if self.ddc.shared().is_some() && !self.ddc.shared_offline() && !ctx.fresh {
+            let keys: Vec<CacheKey> = jobs.iter().map(|job| source_key(&ctx, job)).collect();
+            self.ddc.lookup_shared(&keys);
+        }
         let pct = self.settings.verify_sample_pct;
         let sample: Vec<Job> = jobs
             .iter()
@@ -1325,6 +1356,52 @@ impl Record {
             metrics,
             warnings,
         })
+    }
+}
+
+/// How long a cook waits for its queued shared writes before it reports.
+const SHARED_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Opens `ddc.shared_url`: a folder, or with the `remote` feature an S3 bucket or HTTP cache,
+/// with credentials from this process's environment only.
+fn open_shared_cache(
+    settings: &PipelineSettings,
+    project_root: &Path,
+) -> Result<Option<Arc<dyn SharedCache>>, DdcError> {
+    #[cfg(remote)]
+    {
+        let options = euc_ddc_remote::RemoteOptions {
+            timeout: std::time::Duration::from_millis(settings.ddc_shared_timeout_ms),
+            connections: settings.ddc_shared_connections as usize,
+            ..euc_ddc_remote::RemoteOptions::default()
+        };
+        euc_ddc_remote::open_shared(
+            &settings.ddc_shared_url,
+            project_root,
+            settings.ddc_shared_write,
+            &options,
+            &euc_ddc_remote::RemoteEnv::from_process(),
+        )
+    }
+    #[cfg(not(remote))]
+    {
+        match crate::ddc::open_shared(
+            &settings.ddc_shared_url,
+            project_root,
+            settings.ddc_shared_write,
+        ) {
+            Err(DdcError::SharedUrl { url, .. })
+                if url.contains("://") && !url.starts_with("file://") =>
+            {
+                Err(DdcError::SharedUrl {
+                    url,
+                    reason: "a remote shared cache needs euc_asset_pipeline's `remote` feature \
+                             on a native build"
+                        .into(),
+                })
+            }
+            other => other,
+        }
     }
 }
 
