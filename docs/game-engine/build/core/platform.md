@@ -35,7 +35,10 @@
   guarded 64 KiB alternate signal stack, so a stack overflow there writes a crash report.
 - PLAT-17 (done): on Linux a crash report lists every loaded shared library with a build-id
   as a module; `refresh_crash_modules` (called by `DynLib`) gathers the list again.
-- **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring`, RIO,
+- For IO-07 (review): `ReadQueue` (`reads.rs`, `reads_uring.rs`), batched file reads on io_uring
+  on Linux or positional reads elsewhere, with `submit_reads`, `poll_completions`,
+  `wait_completions` and `cancel`; IOCP is IO-18.
+- **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring` datagrams, RIO,
   power and thermal events, VFS mounts, consoles.
   Settings: 13 keys, 6 live.
 

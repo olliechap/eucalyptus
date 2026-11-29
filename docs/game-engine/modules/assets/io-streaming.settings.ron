@@ -34,6 +34,22 @@
             spec: "Data formats and schemas",
         ),
         (
+            key: "io.backend",
+            name: "Read backend",
+            help: "How package files are read. Auto uses the OS's native queue (io_uring on Linux) where the OS allows it and positional reads otherwise; native fails to start where there is no native queue.",
+            section: "Scheduler",
+            kind: Choice([
+                (value: "auto", name: "Auto"),
+                (value: "portable", name: "Portable"),
+                (value: "native", name: "Native"),
+            ]),
+            default: "auto",
+            scope: Game,
+            phase: 4,
+            live: true,
+            spec: "What to build",
+        ),
+        (
             key: "io.critical_reserve_pct",
             name: "Critical reserve",
             help: "Share of queue slots kept free for critical reads, such as collision for the cell the player is entering. Prefetch never uses them.",

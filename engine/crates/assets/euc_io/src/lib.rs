@@ -26,6 +26,7 @@ use thiserror::Error;
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod file_reads;
 mod overlay;
 pub mod package;
 mod residency;
@@ -36,6 +37,8 @@ mod sim;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{attach_session_io, IoSurface, SessionIo};
+pub use euc_platform::{ReadBackendChoice, ReadBackendKind};
+pub use file_reads::FileReads;
 pub use overlay::{IoOverlay, OverlayCategory};
 pub use package::{
     PackageAsset, PackageCheck, PackageReader, PackageSummary, PackageWriter, StoredBlocks,
@@ -392,6 +395,15 @@ impl PackageMount {
 
     pub fn open(path: &Path, verify: VerifyMode) -> Result<Self, IoError> {
         PackageReader::open(path, verify).map(Self::new)
+    }
+
+    /// Opens a package file read through `reads` (`io.backend`; [`IoSettings::file_reads`]).
+    pub fn open_with(
+        path: &Path,
+        verify: VerifyMode,
+        reads: Arc<FileReads>,
+    ) -> Result<Self, IoError> {
+        PackageReader::open_with(path, verify, reads).map(Self::new)
     }
 
     pub fn reader(&self) -> &PackageReader {

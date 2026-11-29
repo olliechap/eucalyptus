@@ -25,7 +25,6 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,6 +33,7 @@ use euc_asset_db::{write_atomic, AssetId, ContentHash};
 use euc_compress::{BlockDecoder, DecoderDict, EncoderDict};
 use euc_kernel::{JobDesc, JobSystem, TaskPriority};
 
+use crate::file_reads::FileReads;
 use crate::IoError;
 
 pub const MAGIC: [u8; 4] = *b"MPAK";
@@ -659,7 +659,12 @@ fn align(offset: u64) -> u64 {
 
 enum Source {
     Memory(Arc<[u8]>),
-    File(Mutex<std::fs::File>),
+    /// Read through a pool of platform read queues (`io.backend`), at positions: no lock on
+    /// the file and no shared seek position.
+    File {
+        file: Arc<std::fs::File>,
+        reads: Arc<FileReads>,
+    },
 }
 
 /// Information about one packaged asset.
@@ -716,35 +721,44 @@ impl std::fmt::Debug for PackageReader {
 }
 
 impl PackageReader {
-    /// Opens a package file. Only the header and tables are read now.
+    /// Opens a package file, read with the portable backend. Only the header and tables are
+    /// read now.
     pub fn open(path: &Path, verify: VerifyMode) -> Result<Self, IoError> {
+        Self::open_with(path, verify, FileReads::portable())
+    }
+
+    /// Opens a package file whose data is read through `reads` (`io.backend`). Only the
+    /// header and tables are read now.
+    pub fn open_with(
+        path: &Path,
+        verify: VerifyMode,
+        reads: Arc<FileReads>,
+    ) -> Result<Self, IoError> {
         let name = path.display().to_string();
         let io = |err: std::io::Error| IoError::Read {
             path: name.clone(),
             message: err.to_string(),
         };
-        let mut file = std::fs::File::open(path).map_err(io)?;
+        let file = Arc::new(std::fs::File::open(path).map_err(io)?);
         let len = file.metadata().map_err(io)?.len();
-        let read_at = |file: &mut std::fs::File, off: u64, n: u64| -> Result<Vec<u8>, IoError> {
-            let mut buf = vec![0u8; n as usize];
-            file.seek(SeekFrom::Start(off)).map_err(io)?;
-            file.read_exact(&mut buf).map_err(io)?;
-            Ok(buf)
+        let read_at = |off: u64, n: u64| -> Result<Vec<u8>, IoError> {
+            let mut bytes = reads.read_ranges(&file, &[(off, n)]).map_err(io)?;
+            Ok(bytes.pop().unwrap_or_default())
         };
         if len < HEADER_SIZE {
             return Err(IoError::Package(format!("{name}: shorter than its header")));
         }
-        let header = PackageHeader::parse(&read_at(&mut file, 0, HEADER_SIZE)?)?;
+        let header = PackageHeader::parse(&read_at(0, HEADER_SIZE)?)?;
         let extents = Extents::check(&header, len, &name)?;
-        let tables = read_at(&mut file, header.toc_off, extents.tables_len)?;
-        let names = read_at(&mut file, header.names_off, header.names_len)?;
+        let tables = read_at(header.toc_off, extents.tables_len)?;
+        let names = read_at(header.names_off, header.names_len)?;
         let dicts = match extents.dicts_len {
             0 => Vec::new(),
-            n => read_at(&mut file, header.dict_off, n)?,
+            n => read_at(header.dict_off, n)?,
         };
         Self::build(
             name,
-            Source::File(Mutex::new(file)),
+            Source::File { file, reads },
             len,
             header,
             &tables,
@@ -1011,11 +1025,12 @@ impl PackageReader {
     /// The bytes of one level of an asset.
     pub fn read_level(&self, id: AssetId, level: u8) -> Result<Vec<u8>, IoError> {
         let sub = *self.sub(id, level)?;
+        let stored = self.stored_blocks(sub.first_block, sub.block_count)?;
         let mut out = vec![0u8; sub.size as usize];
         let mut at = 0;
-        for index in sub.first_block..sub.first_block + sub.block_count {
+        for (index, bytes) in (sub.first_block..).zip(&stored) {
             let size = self.blocks[index as usize].usize as usize;
-            self.read_block_into(index, &mut out[at..at + size])?;
+            self.decode_block(index, bytes, &mut out[at..at + size])?;
             at += size;
         }
         Ok(out)
@@ -1036,10 +1051,9 @@ impl PackageReader {
         jobs: &JobSystem,
     ) -> Result<Vec<u8>, IoError> {
         let sub = *self.sub(id, level)?;
-        let stored: Vec<(u32, Cow<'_, [u8]>)> = (sub.first_block
-            ..sub.first_block + sub.block_count)
-            .map(|index| self.stored_block(index).map(|bytes| (index, bytes)))
-            .collect::<Result<_, _>>()?;
+        let stored: Vec<(u32, Cow<'_, [u8]>)> = (sub.first_block..)
+            .zip(self.stored_blocks(sub.first_block, sub.block_count)?)
+            .collect();
         let refs: Vec<(u32, &[u8])> = stored.iter().map(|(i, b)| (*i, b.as_ref())).collect();
         let mut out = vec![0u8; sub.size as usize];
         self.decode_blocks(&refs, &mut out, Some((jobs, DECODE_JOB.priority)), &|| {
@@ -1086,17 +1100,31 @@ impl PackageReader {
                     .map(<[u8]>::to_vec)
                     .ok_or_else(|| IoError::Package(format!("{}: read past the end", self.name)))
             }
-            Source::File(file) => {
-                let mut buf = vec![0u8; len as usize];
-                let mut file = file.lock().unwrap_or_else(|poison| poison.into_inner());
-                file.seek(SeekFrom::Start(offset))
-                    .and_then(|_| file.read_exact(&mut buf))
-                    .map_err(|err| IoError::Read {
-                        path: self.name.clone(),
-                        message: err.to_string(),
-                    })?;
-                Ok(buf)
-            }
+            Source::File { .. } => Ok(self
+                .file_ranges(&[(offset, len)])?
+                .pop()
+                .unwrap_or_default()),
+        }
+    }
+
+    /// Reads byte ranges of a package file in one batch.
+    fn file_ranges(&self, ranges: &[(u64, u64)]) -> Result<Vec<Vec<u8>>, IoError> {
+        let Source::File { file, reads } = &self.source else {
+            return Err(IoError::Package(format!("{}: not a file", self.name)));
+        };
+        reads
+            .read_ranges(file, ranges)
+            .map_err(|err| IoError::Read {
+                path: self.name.clone(),
+                message: err.to_string(),
+            })
+    }
+
+    /// The backend a file package reads on; `None` for one held in memory.
+    pub fn read_backend(&self) -> Option<euc_platform::ReadBackendKind> {
+        match &self.source {
+            Source::Memory(_) => None,
+            Source::File { reads, .. } => Some(reads.kind()),
         }
     }
 
@@ -1151,8 +1179,34 @@ impl PackageReader {
                         || IoError::Package(format!("{}: read past the end", self.name)),
                     )?)
                 }
-                Source::File(_) => Cow::Owned(self.raw_block(index)?),
+                Source::File { .. } => Cow::Owned(self.raw_block(index)?),
             };
+        self.check_block(index, bytes)
+    }
+
+    /// Blocks `first..first + count`'s stored bytes, hash-checked as `stored_block` checks
+    /// them. A file package reads them all in one batch, so they are on the device together.
+    fn stored_blocks(&self, first: u32, count: u32) -> Result<Vec<Cow<'_, [u8]>>, IoError> {
+        let range = first..first + count;
+        if matches!(self.source, Source::Memory(_)) || count < 2 {
+            return range.map(|index| self.stored_block(index)).collect();
+        }
+        let ranges: Vec<(u64, u64)> = range
+            .clone()
+            .map(|index| {
+                let block = self.blocks[index as usize];
+                (block.offset, u64::from(block.csize))
+            })
+            .collect();
+        let bytes = self.file_ranges(&ranges)?;
+        range
+            .zip(bytes)
+            .map(|(index, bytes)| self.check_block(index, Cow::Owned(bytes)))
+            .collect()
+    }
+
+    /// Checks a block's stored bytes against its hash as `io.verify_blocks` says.
+    fn check_block<'a>(&self, index: u32, bytes: Cow<'a, [u8]>) -> Result<Cow<'a, [u8]>, IoError> {
         let check = match self.verify {
             VerifyMode::Never => false,
             VerifyMode::Always => true,
@@ -1478,8 +1532,7 @@ impl PackageReader {
         let mut blocks = Vec::with_capacity(count as usize);
         let mut total = 0u64;
         let mut raw = true;
-        for index in first..first + count {
-            let stored = self.stored_block(index)?;
+        for (index, stored) in (first..).zip(self.stored_blocks(first, count)?) {
             let block = self.blocks[index as usize];
             raw &= block.codec == Codec::Raw as u8;
             total += u64::from(block.usize);
@@ -1521,7 +1574,7 @@ impl PackageReader {
                     .get(start..start + block.csize as usize)
                     .ok_or_else(|| IoError::Package(format!("{}: read past the end", self.name)))
             }
-            Source::File(_) => Err(IoError::Package(format!(
+            Source::File { .. } => Err(IoError::Package(format!(
                 "{}: block {index} is not in memory",
                 self.name
             ))),
