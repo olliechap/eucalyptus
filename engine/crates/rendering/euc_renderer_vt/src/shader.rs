@@ -185,6 +185,41 @@ fn vt_feedback_lod(p: VtParams, uv_in: vec2<f32>, lod: f32) -> vec2<u32> {
 }
 "#;
 
+/// Prepend, after [`VT_FEEDBACK_WGSL`], to the `vt_residency` debug variant of a module that
+/// samples virtual textures (REND-45). Only that variant has it, so no other module's text, or
+/// hash, changes.
+///
+/// - `vt_residency_class(p, table, uv, lod)`: how many mips coarser than it asks for a sample
+///   at `lod` reads: 0 resident, 1 and 2 that many mips coarser, 3 three or more, 4 the
+///   fallback colour (no ancestor resident). The mip asked for is the finer trilinear level,
+///   the one feedback asks for. [`crate::twin::residency_class`] is its CPU twin.
+/// - `vt_residency_slot(h, px)`: the word pixel `px` writes its class plus one into, or -1:
+///   one word a pixel after the feedback words, rows `size.x × scale` words long, when the
+///   header's eighth word (named `pad` in [`VT_FEEDBACK_WGSL`], [`VtFeedbackHeader::residency`])
+///   is not zero.
+pub const VT_RESIDENCY_WGSL: &str = r#"
+fn vt_residency_class(p: VtParams, table: texture_2d<u32>, uv_in: vec2<f32>, lod: f32) -> u32 {
+    let uv = vt_address(p, uv_in);
+    let m = u32(floor(clamp(lod, 0.0, f32(p.mips - 1u))));
+    let e = textureLoad(table, vec2<i32>(vt_page_of(p, uv, m)), i32(m)).r;
+    if ((e & VT_ENTRY_VALID) == 0u) {
+        return 4u;
+    }
+    return min(((e >> 16u) & 255u) - m, 3u);
+}
+
+fn vt_residency_slot(h: VtFeedbackHeader, px: vec2<u32>) -> i32 {
+    if (h.pad == 0u || h.scale == 0u) {
+        return -1;
+    }
+    let width = h.size.x * h.scale;
+    if (px.x >= width || px.y >= h.size.y * h.scale) {
+        return -1;
+    }
+    return i32(h.size.x * h.size.y * 2u + px.y * width + px.x);
+}
+"#;
+
 /// The header of the resolve's feedback buffer (`VtFeedbackHeader` in [`VT_FEEDBACK_WGSL`]),
 /// 32 bytes, and the CPU twin of `vt_feedback_slot`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -199,6 +234,11 @@ pub struct VtFeedbackHeader {
     pub frame: u32,
     /// 0 turns every write off.
     pub enabled: u32,
+    /// Not 0 while the `vt_residency` debug view is on (REND-45): the buffer then holds a word
+    /// a pixel after the feedback words ([`VtFeedbackHeader::residency_bytes`]), which the
+    /// debug variants of virtual texture materials write. The header's eighth word, which
+    /// [`VT_FEEDBACK_WGSL`] names `pad`.
+    pub residency: u32,
 }
 
 impl VtFeedbackHeader {
@@ -213,7 +253,39 @@ impl VtFeedbackHeader {
             scale,
             frame: frame as u32,
             enabled: 1,
+            residency: 0,
         }
+    }
+
+    /// The header with the `vt_residency` view's words on or off.
+    pub fn with_residency(self, on: bool) -> Self {
+        Self {
+            residency: u32::from(on),
+            ..self
+        }
+    }
+
+    /// Bytes of residency words after the feedback words: one a pixel of the cells' area,
+    /// while [`Self::residency`] is on.
+    pub fn residency_bytes(&self) -> u64 {
+        if self.residency == 0 {
+            return 0;
+        }
+        let scale = u64::from(self.scale);
+        u64::from(self.size[0]) * scale * u64::from(self.size[1]) * scale * 4
+    }
+
+    /// The CPU twin of `vt_residency_slot`: the word, counted from the first feedback word,
+    /// that pixel `px` writes its residency class plus one into.
+    pub fn residency_slot(&self, px: [u32; 2]) -> Option<usize> {
+        if self.residency == 0 || self.scale == 0 {
+            return None;
+        }
+        let width = self.size[0] * self.scale;
+        if px[0] >= width || px[1] >= self.size[1] * self.scale {
+            return None;
+        }
+        Some((self.size[0] * self.size[1] * 2 + px[1] * width + px[0]) as usize)
     }
 
     /// Bytes of feedback words after the header: two words a cell.
@@ -230,7 +302,7 @@ impl VtFeedbackHeader {
             self.scale,
             self.frame,
             self.enabled,
-            0,
+            self.residency,
         ];
         let mut out = [0u8; 32];
         for (i, w) in words.iter().enumerate() {

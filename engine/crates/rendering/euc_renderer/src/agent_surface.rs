@@ -25,7 +25,7 @@ pub const MAX_TIMING_FRAMES: u64 = 60;
 /// The largest side `render_capture_frame` draws.
 pub const MAX_CAPTURE_SIZE: u64 = 2048;
 /// `r.debug_view` choices the renderer does not draw yet.
-pub const UNBUILT_DEBUG_VIEWS: [&str; 2] = ["cluster_ids", "vt_residency"];
+pub const UNBUILT_DEBUG_VIEWS: [&str; 1] = ["cluster_ids"];
 
 /// A session's `r.debug_view`, set by `render_set_debug_view`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -139,6 +139,25 @@ fn dump(renderer: &Renderer, timings: &[(String, f64)]) -> Result<Value, ToolErr
     Ok(graph)
 }
 
+/// A view's legend: each colour's meaning and its sRGB colour as `#rrggbb`.
+fn legend_json(legend: &[(&str, [u8; 3])]) -> Value {
+    legend
+        .iter()
+        .map(|(meaning, [r, g, b])| json!({ "meaning": meaning, "color": format!("#{r:02x}{g:02x}{b:02x}") }))
+        .collect()
+}
+
+/// The frame report's counter rows (REND-45): `{name, value}` for each feature that reports
+/// its counters, such as the virtual texture feature's `vt.*`. The shared test scene adds no
+/// such feature, so it has none; a renderer with one lists them.
+fn counter_rows(report: &crate::FrameReport) -> Value {
+    report
+        .counters
+        .iter()
+        .map(|row| json!({ "name": row.name(), "value": row.value }))
+        .collect()
+}
+
 fn view_names() -> Value {
     json!(DebugView::ALL.iter().map(|v| v.key()).collect::<Vec<_>>())
 }
@@ -247,11 +266,15 @@ impl AgentSurface for RenderSurface {
                 let mut views: Vec<Value> = DebugView::ALL
                     .iter()
                     .map(|v| {
-                        json!({
+                        let mut row = json!({
                             "view": v.key(),
                             "built": true,
                             "supported": adapter.as_ref().map(|(caps, _)| supported(caps, *v)),
-                        })
+                        });
+                        if let Some(legend) = v.legend() {
+                            row["legend"] = legend_json(legend);
+                        }
+                        row
                     })
                     .collect();
                 views.extend(
@@ -332,7 +355,12 @@ impl AgentSurface for RenderSurface {
                     .wait_pass_timings()
                     .map(|(_, t)| t.to_vec())
                     .unwrap_or_default();
-                json!({ "session": id, "debug_view": debug.key(), "graph": dump(&renderer, &timings)? })
+                json!({
+                    "session": id,
+                    "debug_view": debug.key(),
+                    "graph": dump(&renderer, &timings)?,
+                    "counters": counter_rows(renderer.last_report()),
+                })
             }
             "render_pass_timings" => {
                 let id = args.required_str("session")?;

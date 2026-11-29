@@ -122,6 +122,40 @@ pub struct FrameReport {
     pub translucent_late: u64,
     /// The RHI staging ring after the frame ended: what it uploaded and holds (RHI-06).
     pub staging: euc_rhi::StagingStats,
+    /// The counters of every enabled feature that reports them
+    /// ([`RenderFeature::reports_counters`]), after its `prepare`, in build order: the virtual
+    /// texture feature's `vt.*` rows (REND-45), named as the budget rows name them.
+    pub counters: Vec<CounterRow>,
+}
+
+impl FrameReport {
+    /// The value of the counter row named `name` (`vt.fallback_frames`), when a feature reported it.
+    pub fn counter(&self, name: &str) -> Option<u64> {
+        self.counters.iter().find(|r| r.is(name)).map(|r| r.value)
+    }
+}
+
+/// One feature counter in a [`FrameReport`]: `<feature>.<counter>`, such as
+/// `vt.page_latency_frames`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CounterRow {
+    pub feature: &'static str,
+    pub counter: &'static str,
+    pub value: u64,
+}
+
+impl CounterRow {
+    /// The row's name: the feature's name, a dot and the counter's.
+    pub fn name(&self) -> String {
+        format!("{}.{}", self.feature, self.counter)
+    }
+
+    /// Whether the row is named `name`, without allocating.
+    pub fn is(&self, name: &str) -> bool {
+        name.strip_prefix(self.feature)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|rest| rest == self.counter)
+    }
 }
 
 struct FeatureSlot {
@@ -365,6 +399,7 @@ impl Renderer {
             view_layout: self.view_layout,
             output_format: self.output_format,
             paper_white_nits,
+            debug_view: self.settings.debug_view,
             views: &[],
             frame: self.frame,
             gpu_frame: None,
@@ -706,6 +741,7 @@ impl Renderer {
                     view_layout: self.view_layout,
                     output_format: self.output_format,
                     paper_white_nits,
+                    debug_view: self.settings.debug_view,
                     views: input_views,
                     frame: self.frame,
                     gpu_frame,
@@ -897,7 +933,22 @@ impl Renderer {
             command_lists: 0,
             staging: euc_rhi::StagingStats::default(),
             translucent_late,
+            counters: Vec::new(),
         };
+        for slot in &self.features {
+            if slot.enabled && slot.feature.reports_counters() {
+                let feature = slot.feature.name();
+                report
+                    .counters
+                    .extend(slot.feature.counters().into_iter().map(|(counter, value)| {
+                        CounterRow {
+                            feature,
+                            counter,
+                            value,
+                        }
+                    }));
+            }
+        }
         drop(compile_zone);
         let execute_zone = zone("euc.render.execute");
         let mut frame_ctx = std::mem::take(&mut scratch.context);

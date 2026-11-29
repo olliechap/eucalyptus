@@ -27,11 +27,19 @@ use euc_asset_db::AssetId;
 use euc_io::ResidencyManager;
 use euc_memory::{MemorySystem, PressureLevel, SubscriptionId};
 use euc_reflect::settings::SettingValue;
+use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BufferWrite, BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError,
-    RenderFeature, RenderGraph, ResourceUse, UseKind, View, ViewKind,
+    BufferRead, BufferWrite, BuildContext, DebugView, InsertionPoint, PassKind, PrepareContext,
+    RenderError, RenderFeature, RenderGraph, ResourceUse, UseKind, View, ViewKind, OUTPUT,
+    VT_RESIDENCY_LEGEND,
 };
-use euc_rhi::{AccessScope, Buffer, BufferDesc, BufferUsage, Device, Readback, Sampler, Texture};
+use euc_rhi::{
+    AccessScope, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, Device, Format,
+    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, Readback, Sampler, ShaderStages,
+    StoreOp, Texture,
+};
 
 use crate::budget::AtlasCharge;
 use crate::format::{VtHeader, VtIndex, VtPageFormat};
@@ -39,7 +47,7 @@ use crate::gpu::{VtGpu, FEEDBACK_IN_FLIGHT};
 use crate::io::IoPageSource;
 use crate::layout::VirtualTextureId;
 use crate::prefetch::{PrefetchId, PrefetchStatus, VtPrefetch, VtRegion};
-use crate::shader::VtFeedbackHeader;
+use crate::shader::{VtFeedbackHeader, VT_FEEDBACK_WGSL, VT_RESIDENCY_WGSL, VT_WGSL};
 use crate::system::{
     PageArrival, PageSource, VirtualTextureSystem, VtSettings, VtStats, ATLAS_SIZE, FEEDBACK_SCALE,
     MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME, PAGE_SIZE, PREFETCH_HOLD_FRAMES,
@@ -56,6 +64,58 @@ pub const VT_FEATURE: &str = "vt";
 pub const VT_FEEDBACK: &str = "vt.feedback";
 /// Reads the feedback buffer in the frame's list and clears its words, at `PostOpaque`.
 pub const VT_FEEDBACK_PASS: &str = "vt.feedback_readback";
+/// The `vt_residency` debug view (REND-45): clears the residency words at `PreDepth`, before
+/// the materials' debug variants write them.
+pub const VT_RESIDENCY_CLEAR_PASS: &str = "vt.residency_clear";
+/// The `vt_residency` debug view (REND-45): colours the output's pixels that sample a virtual
+/// texture by their residency class, at `Debug`, over the renderer's grey.
+pub const VT_RESIDENCY_PASS: &str = "vt.residency";
+
+/// The overlay's fragment shader, after [`VT_WGSL`], [`VT_FEEDBACK_WGSL`] and
+/// [`VT_RESIDENCY_WGSL`]: the class each pixel's word holds, in the legend's colour.
+fn residency_overlay_wgsl() -> String {
+    let mut colors = String::new();
+    for (class, (_, rgb)) in VT_RESIDENCY_LEGEND.iter().enumerate() {
+        let [r, g, b] = rgb.map(|c| crate::cook::srgb_to_linear(c));
+        colors.push_str(&format!(
+            "        case {}u: {{ return vec3<f32>({r:.6}, {g:.6}, {b:.6}); }}\n",
+            class + 1
+        ));
+    }
+    format!(
+        "{VIEW_WGSL}{FULLSCREEN_WGSL}{VT_WGSL}{VT_FEEDBACK_WGSL}{VT_RESIDENCY_WGSL}
+@group(1) @binding(0) var<storage, read> vt_residency_words: VtFeedbackBuffer;
+
+fn vt_residency_color(word: u32) -> vec3<f32> {{
+    switch word {{
+{colors}        default: {{ return vec3<f32>(-1.0); }}
+    }}
+}}
+
+@fragment
+fn fs_vt_residency(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {{
+    let px = vec2<u32>(pos.xy * u_view.output.zw);
+    let i = vt_residency_slot(vt_residency_words.header, px);
+    if (i < 0) {{
+        discard;
+    }}
+    let c = vt_residency_color(vt_residency_words.words[u32(i)]);
+    if (c.x < 0.0) {{
+        discard;
+    }}
+    return vec4<f32>(c, 1.0);
+}}
+"
+    )
+}
+
+/// The overlay's pipeline for one output format, and its group 1 layout.
+#[derive(Clone, Copy)]
+struct ResidencyOverlay {
+    format: Format,
+    pipeline: PipelineHandle,
+    layout: BindGroupLayout,
+}
 /// Frames a replaced feedback buffer is kept before it is destroyed.
 const RETIRE_FRAMES: u64 = 4;
 
@@ -403,6 +463,10 @@ pub struct VirtualTextureFeature {
     retired: Vec<(u64, Buffer)>,
     /// The frame whose main view last read the feedback.
     read_frame: Option<u64>,
+    /// This frame's debug view is `vt_residency` (REND-45).
+    residency: bool,
+    /// The residency overlay's pipeline, made the first time the view is drawn.
+    overlay: Option<ResidencyOverlay>,
     feedback_skipped: Arc<Mutex<u64>>,
     pressure: Arc<AtomicU8>,
     counters: Counters,
@@ -437,6 +501,8 @@ impl VirtualTextureFeature {
             feedback: None,
             retired: Vec::new(),
             read_frame: None,
+            residency: false,
+            overlay: None,
             feedback_skipped: Arc::new(Mutex::new(0)),
             pressure: Arc::new(AtomicU8::new(0)),
             counters: Counters::default(),
@@ -530,8 +596,9 @@ impl VirtualTextureFeature {
         let header = VtFeedbackHeader {
             enabled: u32::from(on && header.enabled != 0),
             ..header
-        };
-        let need = VtFeedbackHeader::BYTES + header.words_bytes().max(8);
+        }
+        .with_residency(self.residency && main.is_some());
+        let need = VtFeedbackHeader::BYTES + header.words_bytes().max(8) + header.residency_bytes();
         let grow = self.feedback.as_ref().is_none_or(|f| f.capacity < need);
         if grow {
             let buffer = device
@@ -620,6 +687,7 @@ impl VirtualTextureFeature {
             state.kept.extend(landed);
         }
         state.frame = ctx.frame;
+        self.residency = ctx.debug_view == DebugView::VtResidency;
         let VtState {
             system,
             pages,
@@ -666,6 +734,115 @@ impl VirtualTextureFeature {
     }
 }
 
+impl VirtualTextureFeature {
+    /// The residency overlay's pipeline for `format`, made on first use; `None` if it fails.
+    fn overlay_pipeline(&mut self, ctx: &BuildContext<'_>) -> Option<ResidencyOverlay> {
+        if let Some(o) = self.overlay.filter(|o| o.format == ctx.output_format) {
+            return Some(o);
+        }
+        let layout = ctx
+            .device
+            .create_bind_group_layout(&BindGroupLayoutDesc::new(
+                "vt.residency",
+                vec![BindGroupLayoutEntry::new(
+                    0,
+                    ShaderStages::FRAGMENT,
+                    BindingType::STORAGE_READ,
+                )],
+            ))
+            .inspect_err(|e| eprintln!("renderer: the vt_residency view is off: {e}"))
+            .ok()?;
+        let source = residency_overlay_wgsl();
+        let mut desc =
+            GraphicsPipelineDesc::new("vt.residency", ctx.shaders.stage(&source, "vs_fullscreen"));
+        desc.fragment = Some(ctx.shaders.stage(&source, "fs_vt_residency"));
+        desc.color_targets = vec![ColorTarget::new(ctx.output_format)];
+        desc.layouts = vec![ctx.view_layout, layout];
+        let pipeline = ready_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
+            .inspect_err(|e| eprintln!("renderer: the vt_residency view is off: {e}"))
+            .ok()?;
+        let overlay = ResidencyOverlay {
+            format: ctx.output_format,
+            pipeline,
+            layout,
+        };
+        self.overlay = Some(overlay);
+        Some(overlay)
+    }
+
+    /// The `vt_residency` view's passes in a main view: clear the residency words before the
+    /// materials write them, and draw their classes over the output after the renderer's
+    /// debug pass.
+    fn build_residency(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let Some(header) = self.feedback.as_ref().map(|f| f.header) else {
+            return;
+        };
+        if view.kind != ViewKind::Main || header.residency == 0 {
+            return;
+        }
+        let Some(overlay) = self.overlay_pipeline(ctx) else {
+            return;
+        };
+        let offset = VtFeedbackHeader::BYTES + header.words_bytes();
+        let bytes = header.residency_bytes();
+        graph.add_pass(
+            VT_RESIDENCY_CLEAR_PASS,
+            InsertionPoint::PreDepth,
+            PassKind::Copy,
+            move |pass| {
+                let buffer = pass
+                    .buffer(VT_FEEDBACK)
+                    .map(|b| pass.write_buffer(b, BufferWrite::Copy));
+                pass.side_effect();
+                Box::new(move |ctx| {
+                    if let Some(buffer) = buffer.and_then(|b| ctx.buffer(b)) {
+                        ctx.encoder.clear_buffer(buffer, offset, Some(bytes));
+                    }
+                })
+            },
+        );
+        let view_layout = ctx.view_layout;
+        graph.add_pass(
+            VT_RESIDENCY_PASS,
+            InsertionPoint::Debug,
+            PassKind::Raster,
+            move |pass| {
+                let buffer = pass
+                    .buffer(VT_FEEDBACK)
+                    .map(|b| pass.read_buffer(b, BufferRead::Storage));
+                if let Some(output) = pass.texture(OUTPUT) {
+                    pass.color_target(0, output, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let (Some(buffer), Some(uniforms)) =
+                        (buffer.and_then(|b| ctx.buffer(b)), ctx.view_uniforms())
+                    else {
+                        return;
+                    };
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    ctx.encoder.set_pipeline(overlay.pipeline);
+                    ctx.bind_sequential(
+                        0,
+                        "renderer.view",
+                        view_layout,
+                        [BindingResource::buffer(uniforms)],
+                    );
+                    ctx.bind_sequential(
+                        1,
+                        "vt.residency",
+                        overlay.layout,
+                        [BindingResource::buffer(buffer)],
+                    );
+                    ctx.encoder.draw(3, 1, 0, 0);
+                    ctx.end_render_pass();
+                })
+            },
+        );
+    }
+}
+
 impl RenderFeature for VirtualTextureFeature {
     fn name(&self) -> &'static str {
         Self::NAME
@@ -676,6 +853,8 @@ impl RenderFeature for VirtualTextureFeature {
         vec![
             ResourceUse::creates(VT_FEEDBACK),
             ResourceUse::new(InsertionPoint::PostOpaque, VT_FEEDBACK, UseKind::Modify),
+            // The `vt_residency` view draws over the renderer's debug pass.
+            ResourceUse::new(InsertionPoint::Debug, OUTPUT, UseKind::Modify),
         ]
     }
 
@@ -699,6 +878,12 @@ impl RenderFeature for VirtualTextureFeature {
             return;
         };
         graph.import_buffer(VT_FEEDBACK, feedback.buffer, AccessScope::COPY_DST);
+        if self.residency {
+            self.build_residency(view, graph, ctx);
+        }
+        let Some(feedback) = &self.feedback else {
+            return;
+        };
         // The first main view of the frame reads the words every view wrote since the last
         // read, and clears them.
         if view.kind != ViewKind::Main || self.read_frame == Some(ctx.frame) {
@@ -734,8 +919,12 @@ impl RenderFeature for VirtualTextureFeature {
                             pending.push_back((frame, read));
                         }
                     }
-                    ctx.encoder
-                        .clear_buffer(buffer, VtFeedbackHeader::BYTES, None);
+                    // Only the feedback words: the residency view's, after them, are read
+                    // at `Debug` and cleared at the next frame's `PreDepth`.
+                    if bytes > 0 {
+                        ctx.encoder
+                            .clear_buffer(buffer, VtFeedbackHeader::BYTES, Some(bytes));
+                    }
                 })
             },
         );
@@ -769,6 +958,11 @@ impl RenderFeature for VirtualTextureFeature {
         true
     }
 
+    /// The `vt.*` counters are frame report rows (REND-45).
+    fn reports_counters(&self) -> bool {
+        true
+    }
+
     fn counters(&self) -> Vec<(&'static str, u64)> {
         let s = &self.stats;
         let near_p95 = VtStats::percentile(&s.near_latency, 0.95).map_or(0, u64::from);
@@ -789,7 +983,8 @@ impl RenderFeature for VirtualTextureFeature {
             ("failed", s.failed_total),
             ("dropped", s.dropped_total),
             ("atlas_full", s.atlas_full_total),
-            ("page_latency_frames.p95", near_p95),
+            // The budget rows' names (REND-45): the near-page latency's p95, in frames.
+            ("page_latency_frames", near_p95),
             ("fallback_frames", s.fallback_frames),
             ("fallback_worst", u64::from(s.worst_fallback())),
             ("memory_bytes", self.counters.memory_bytes),

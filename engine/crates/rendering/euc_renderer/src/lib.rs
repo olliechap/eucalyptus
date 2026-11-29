@@ -64,7 +64,8 @@ pub use deferred::{
     GBUFFER_METALLIC_WGSL, GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, LATE_DRAW_ARGS,
     LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE, MAX_TIMING_BARS, MIP_REFERENCE_SIZE, MODEL_PARAM_BITS,
     MODEL_WORD_MAX, OUTPUT, OVERDRAW, SCENE_HDR, SHADING_MODEL_EXTENDED, SHADING_MODEL_STANDARD,
-    SHADOW_CONSTANT_BIAS, SHADOW_DEPTH, SHADOW_FADE_BINS, SHADOW_SLOPE_BIAS, WINDING_BINS,
+    SHADOW_CONSTANT_BIAS, SHADOW_DEPTH, SHADOW_FADE_BINS, SHADOW_SLOPE_BIAS, VT_RESIDENCY_LEGEND,
+    WINDING_BINS,
 };
 pub use feature::{
     order_features, BuildContext, GpuFrameTime, PrepareContext, QualityTier, RenderFeature,
@@ -100,7 +101,7 @@ pub use preview::{
     Sprite, SpriteBatch, MESH_CLEAR,
 };
 pub use render_world::RenderWorld;
-pub use renderer::{FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};
+pub use renderer::{CounterRow, FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};
 pub use scene::{
     GpuScene, InstanceDesc, InstanceId, InstanceOverrides, MaskedShadowDraw, MaterialId,
     MaterialParams, SceneRebase, SceneStats, StaticCellId, TranslucentDraw, FLAG_CAST_SHADOW,

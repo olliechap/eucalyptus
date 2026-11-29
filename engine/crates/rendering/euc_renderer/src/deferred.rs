@@ -277,7 +277,28 @@ pub enum DebugView {
     /// The shading model in the model word: one colour per id, brighter for a larger
     /// parameter; the standard model is grey.
     ShadingModel,
+    /// Virtual texture residency (REND-45): each pixel that samples a virtual texture,
+    /// coloured by how many mips coarser than it asks for the page table makes it sample,
+    /// from the material's own sample (the visibility buffer's resolve, or its raster draw).
+    /// The legend is [`VT_RESIDENCY_LEGEND`], from the Okabe–Ito palette so it reads with any
+    /// colour vision: blue resident, sky blue one mip coarser, yellow two, orange more, and
+    /// vermillion the texture's fallback colour (nothing of it resident). Every other pixel
+    /// is its albedo's grey, dimmed. A pixel sampling several virtual textures shows the worst.
+    /// The renderer draws the grey; the virtual texture feature (`euc_renderer_vt`) draws the
+    /// colours over it, so without one the view is grey.
+    VtResidency,
 }
+
+/// [`DebugView::VtResidency`]'s legend: a class's name and its sRGB colour, by class, from
+/// resident (0) to the fallback colour (4). Okabe–Ito's blue, sky blue, yellow, orange and
+/// vermillion: distinct in lightness and hue for every common colour vision deficiency.
+pub const VT_RESIDENCY_LEGEND: [(&str, [u8; 3]); 5] = [
+    ("resident", [0, 114, 178]),
+    ("one mip coarser", [86, 180, 233]),
+    ("two mips coarser", [240, 228, 66]),
+    ("three or more mips coarser", [230, 159, 0]),
+    ("fallback colour", [213, 94, 0]),
+];
 
 /// The texture size the mip level view measures against, in texels per UV unit.
 pub const MIP_REFERENCE_SIZE: u32 = 1024;
@@ -287,7 +308,7 @@ pub const MAX_TIMING_BARS: usize = 16;
 pub const DEBUG_SCENE: &str = "debug.scene";
 
 impl DebugView {
-    pub const ALL: [DebugView; 16] = [
+    pub const ALL: [DebugView; 17] = [
         DebugView::None,
         DebugView::Albedo,
         DebugView::Normals,
@@ -304,6 +325,7 @@ impl DebugView {
         DebugView::Wireframe,
         DebugView::GpuTimings,
         DebugView::ShadingModel,
+        DebugView::VtResidency,
     ];
 
     /// The mode number shaders see in `u_view.info.x`.
@@ -330,6 +352,15 @@ impl DebugView {
             DebugView::Wireframe => "wireframe",
             DebugView::GpuTimings => "gpu_timings",
             DebugView::ShadingModel => "shading_model",
+            DebugView::VtResidency => "vt_residency",
+        }
+    }
+
+    /// The view's legend, for a view that has one: each colour's meaning and its sRGB colour.
+    pub fn legend(self) -> Option<&'static [(&'static str, [u8; 3])]> {
+        match self {
+            DebugView::VtResidency => Some(&VT_RESIDENCY_LEGEND),
+            _ => None,
         }
     }
 

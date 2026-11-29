@@ -329,6 +329,22 @@ enum ResolvePart {
     Failed(Vec<ShaderDiagnostic>),
 }
 
+/// The `vt_residency` debug variant of a Surface or Masked module that samples a virtual
+/// texture (REND-45): its G-buffer pipelines by cull state and its resolve pipeline, drawn
+/// instead of the module's own while the view is on. `compiled` is `None` when it failed; the
+/// module's own pipelines then draw.
+struct ResidencyPart {
+    compiled: Option<Arc<CompiledGraph>>,
+    pipes: BTreeMap<bool, BinPipelines>,
+    resolve: Option<PipelineHandle>,
+}
+
+impl ResidencyPart {
+    fn all_pipes(&self) -> impl Iterator<Item = PipelineHandle> + '_ {
+        self.pipes.values().flatten().copied().chain(self.resolve)
+    }
+}
+
 /// A particle module completed for one stage, and its pipeline.
 struct StagePipe {
     compiled: Arc<CompiledGraph>,
@@ -349,6 +365,8 @@ struct Module {
     shadow: Option<[PipelineHandle; 2]>,
     /// The resolve variant, once resolve is on (Surface only).
     resolve: Option<ResolvePart>,
+    /// The `vt_residency` debug variant, once that view is on (REND-45).
+    residency: Option<ResidencyPart>,
     /// Decal domain.
     decal: Option<PipelineHandle>,
     /// Particle domain: one pipeline per registered stage.
@@ -776,6 +794,8 @@ pub struct MaterialRuntime {
     fallback: u32,
     resolve: bool,
     resolvable: u32,
+    /// The `vt_residency` debug view is on (REND-45).
+    vt_residency: bool,
     decals: Decals,
     decal_gpu: Option<DecalGpu>,
     frame_decals: Vec<DecalRun>,
@@ -865,6 +885,7 @@ impl MaterialRuntime {
             fallback: 0,
             resolve: false,
             resolvable: 0,
+            vt_residency: false,
             decals: Decals::new(),
             decal_gpu: None,
             frame_decals: Vec::new(),
@@ -1191,6 +1212,7 @@ impl MaterialRuntime {
             back: None,
             shadow: None,
             resolve: None,
+            residency: None,
             decal: None,
             particle: BTreeMap::new(),
             terrain: BTreeMap::new(),
@@ -1247,6 +1269,7 @@ impl MaterialRuntime {
             self.add_pipes(material, &mut module, *two_sided)?;
         }
         self.add_resolve(material, &mut module);
+        self.add_residency(material, &mut module);
         if module.compiled.domain == MaterialDomain::Masked {
             let mut pipes = Vec::with_capacity(2);
             for path in VertexPath::BOTH {
@@ -1433,6 +1456,184 @@ impl MaterialRuntime {
             }
         };
         module.resolve = Some(part);
+    }
+
+    /// Compiles the module's `vt_residency` debug variant and requests its pipelines, while that
+    /// view is on and the module is a Surface or Masked one sampling a virtual texture
+    /// (REND-45): a G-buffer pipeline set for each cull state the module has, and the resolve
+    /// pipeline when resolve is on. Fills in what is missing, so a cull state or resolve added
+    /// later gets its variant too. Nothing is compiled while the view is off, so normal frames
+    /// make no extra modules or pipelines.
+    fn add_residency(&mut self, material: &str, module: &mut Module) {
+        if !self.vt_residency
+            || module.compiled.layout.virtual_textures == 0
+            || !matches!(
+                module.compiled.domain,
+                MaterialDomain::Surface | MaterialDomain::Masked
+            )
+        {
+            return;
+        }
+        let Some(graph) = self
+            .materials
+            .get(material)
+            .map(|e| e.material.graph.clone())
+        else {
+            return;
+        };
+        let options = CompileOptions {
+            vt_residency: true,
+            ..self.compile_options(&module.compiled.switches)
+        };
+        let part = module.residency.get_or_insert_with(|| ResidencyPart {
+            compiled: graph.compile(&options).ok().map(Arc::new),
+            pipes: BTreeMap::new(),
+            resolve: None,
+        });
+        let Some(compiled) = part.compiled.clone() else {
+            return;
+        };
+        self.store.add(&compiled);
+        let blocking = !self.settings.uber_fallback;
+        let culls: Vec<bool> = module.pipes.keys().copied().collect();
+        for two_sided in culls {
+            if part.pipes.contains_key(&two_sided) {
+                continue;
+            }
+            let mut pipes = Vec::with_capacity(WINDING_BINS as usize);
+            for bin in 0..WINDING_BINS {
+                let record = record(material, &compiled, bin, two_sided, &self.layouts);
+                match self.pso.get(&self.device, &self.store, &record, blocking) {
+                    Ok(p) => pipes.push(p),
+                    Err(err) => {
+                        eprintln!("materials: {material}'s vt_residency variant: {err}");
+                        return;
+                    }
+                }
+            }
+            part.pipes.insert(
+                two_sided,
+                either_side([pipes[0], pipes[1], pipes[2], pipes[3]]),
+            );
+        }
+        if self.resolve
+            && part.resolve.is_none()
+            && module.compiled.domain == MaterialDomain::Surface
+        {
+            let options = CompileOptions {
+                vt_residency: true,
+                ..resolve_options(
+                    &self.settings,
+                    &self.includes,
+                    &self.shading_models.ids(),
+                    &module.compiled.switches,
+                )
+            };
+            if let Ok(resolved) = graph.compile(&options) {
+                self.store.add(&resolved);
+                let record = resolve_pipeline(material, &resolved, &self.layouts);
+                part.resolve = self
+                    .pso
+                    .get(&self.device, &self.store, &record, blocking)
+                    .ok();
+            }
+        }
+    }
+
+    /// Turns the `vt_residency` debug variants on or off (REND-45). On, every module that
+    /// samples a virtual texture compiles its variant (now, or when it is built) and its
+    /// instances draw with it once its pipelines are ready; their own pipelines draw until
+    /// then. Off, instances draw with their own pipelines from the next frame; the variants
+    /// are kept until their modules go.
+    pub fn set_vt_residency(&mut self, on: bool) {
+        if on == self.vt_residency {
+            return;
+        }
+        self.vt_residency = on;
+        if !on {
+            return;
+        }
+        let slots: Vec<(String, BTreeMap<String, bool>)> = self
+            .materials
+            .iter()
+            .flat_map(|(name, m)| m.slots.keys().map(move |k| (name.clone(), k.clone())))
+            .collect();
+        for (material, switches) in slots {
+            for pending in [false, true] {
+                let Some(slot) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                else {
+                    continue;
+                };
+                let taken = if pending {
+                    slot.pending.take()
+                } else {
+                    slot.active.take()
+                };
+                let Some(mut module) = taken else {
+                    continue;
+                };
+                self.add_residency(&material, &mut module);
+                if let Some(slot) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                {
+                    if pending {
+                        slot.pending = Some(module);
+                    } else {
+                        slot.active = Some(module);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn vt_residency(&self) -> bool {
+        self.vt_residency
+    }
+
+    /// The `vt_residency` variant's G-buffer pipelines and resolve pipeline for an instance's
+    /// bound module, while the view is on and they are ready (REND-45).
+    fn residency_pipes(
+        &self,
+        entry: &InstanceEntry,
+        two_sided: bool,
+    ) -> Option<(BinPipelines, Option<PipelineHandle>)> {
+        if !self.vt_residency {
+            return None;
+        }
+        let bound = entry.bound.as_ref()?;
+        let module = self.instance_module(entry)?;
+        if module.serial != bound.serial {
+            return None;
+        }
+        let part = module.residency.as_ref()?;
+        let pipes = *part.pipes.get(&two_sided)?;
+        if self.pipes_state(&pipes) != Ok(true) {
+            return None;
+        }
+        let cache = self.device.pipeline_cache();
+        let resolve = part
+            .resolve
+            .filter(|p| cache.status(*p) == PipelineStatus::Ready);
+        Some((pipes, resolve))
+    }
+
+    /// The `vt_residency` variant's module text of a material's active module, once compiled.
+    pub fn residency_wgsl(&self, material: &str) -> Option<String> {
+        self.materials
+            .get(material)?
+            .slots
+            .values()
+            .find_map(|s| s.active.as_ref())?
+            .residency
+            .as_ref()?
+            .compiled
+            .as_ref()
+            .map(|c| c.wgsl.clone())
     }
 
     /// Records resolve pipelines that failed to build on their modules, with the error located
@@ -2134,6 +2335,9 @@ impl MaterialRuntime {
                 keep.extend(module.all_pipes());
                 if let Some(ResolvePart::Built { pipeline, .. }) = &module.resolve {
                     keep.insert(*pipeline);
+                }
+                if let Some(part) = &module.residency {
+                    keep.extend(part.all_pipes());
                 }
             }
         }
@@ -3463,6 +3667,7 @@ impl MaterialRuntime {
             };
             let result = self.add_pipes(material, &mut module, two_sided);
             self.add_resolve(material, &mut module);
+            self.add_residency(material, &mut module);
             if let Some(slot) = self
                 .materials
                 .get_mut(material)
@@ -3640,10 +3845,21 @@ impl MaterialRuntime {
                 ) if deferred => {
                     let draw_resolve = resolve.filter(|_| resolved_on_gpu);
                     self.resolvable += u32::from(draw_resolve.is_some());
+                    // The `vt_residency` view draws a virtual texture material's debug variant
+                    // in place of its own pipelines, once they are ready (REND-45).
+                    let (pipes, draw_resolve) = match virtual_textures
+                        .then(|| self.residency_pipes(&self.instances[name], two_sided))
+                        .flatten()
+                    {
+                        Some((pipes, variant)) => {
+                            (pipes, draw_resolve.map(|r| variant.unwrap_or(r)))
+                        }
+                        None => (*pipes, draw_resolve),
+                    };
                     self.frame_draws.push(MaterialDraw {
                         material: id,
                         bind_group: bound.bind_group,
-                        pipelines: *pipes,
+                        pipelines: pipes,
                         two_sided,
                         resolve: draw_resolve,
                         virtual_textures,
@@ -4427,6 +4643,7 @@ fn compile_options(
         limits: Some(settings.cost_limits()),
         variant: ShaderVariant::Raster,
         shading_models: shading_models.clone(),
+        vt_residency: false,
     }
 }
 

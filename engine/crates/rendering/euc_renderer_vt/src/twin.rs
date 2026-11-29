@@ -6,6 +6,7 @@ use crate::cook::srgb_to_linear;
 use crate::format::{VtAddress, VtPageFormat};
 use crate::layout::{VirtualTextureId, VtLayout};
 use crate::system::{VirtualTextureSystem, VtFrame, VtSettings};
+use crate::table::{PageTable, TableEntry};
 
 /// A CPU copy of the physical atlas, filled from each frame's uploads.
 #[derive(Clone, Debug)]
@@ -190,4 +191,70 @@ pub fn lod_from_derivatives(layout: &VtLayout, ddx: [f32; 2], ddy: [f32; 2], bia
     let b = [ddy[0] * w, ddy[1] * h];
     let rho2 = (a[0] * a[0] + a[1] * a[1]).max(b[0] * b[0] + b[1] * b[1]);
     0.5 * rho2.max(1e-12).log2() + bias
+}
+
+/// What the `vt_residency` debug view shows for a pixel (REND-45): how many mips coarser than
+/// it asks for a sample reads. The class numbers are the shader's, and index
+/// `euc_renderer::VT_RESIDENCY_LEGEND`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum VtResidency {
+    Resident = 0,
+    OneCoarser = 1,
+    TwoCoarser = 2,
+    /// Three or more mips coarser.
+    Coarser = 3,
+    /// Nothing of the page's ancestors is resident: the texture's fallback colour.
+    Fallback = 4,
+}
+
+impl VtResidency {
+    pub const ALL: [VtResidency; 5] = [
+        VtResidency::Resident,
+        VtResidency::OneCoarser,
+        VtResidency::TwoCoarser,
+        VtResidency::Coarser,
+        VtResidency::Fallback,
+    ];
+
+    /// The class number the shader writes (plus one, so 0 is "no virtual texture").
+    pub fn code(self) -> u32 {
+        self as u32
+    }
+
+    pub fn from_code(code: u32) -> Option<Self> {
+        Self::ALL.get(code as usize).copied()
+    }
+
+    /// The class of a sample of mip `asked` whose table entry is `word`: the resolved mip's
+    /// distance from it, or the fallback for an entry that is not valid.
+    pub fn of_entry(word: u32, asked: u8) -> Self {
+        match TableEntry::unpack(word) {
+            None => VtResidency::Fallback,
+            Some(entry) => match entry.mip.saturating_sub(asked) {
+                0 => VtResidency::Resident,
+                1 => VtResidency::OneCoarser,
+                2 => VtResidency::TwoCoarser,
+                _ => VtResidency::Coarser,
+            },
+        }
+    }
+}
+
+/// The CPU twin of `vt_residency_class` ([`crate::shader::VT_RESIDENCY_WGSL`]): the class of
+/// a sample of `table` at `uv` and level of detail `lod`, asking for the finer trilinear level.
+pub fn residency_class(
+    table: &PageTable,
+    address: VtAddress,
+    uv: [f32; 2],
+    lod: f32,
+) -> VtResidency {
+    let layout = table.layout();
+    let uv = address_uv(address, uv);
+    let (mip, _, _) = trilinear_levels(layout, lod);
+    let (pw, ph) = layout.pages(mip);
+    let (mw, mh) = layout.mip_size(mip);
+    let page = layout.page_texels;
+    let px = ((uv[0] * mw as f32 / page as f32).floor() as u32).min(pw - 1);
+    let py = ((uv[1] * mh as f32 / page as f32).floor() as u32).min(ph - 1);
+    VtResidency::of_entry(table.word(mip, px, py), mip)
 }
