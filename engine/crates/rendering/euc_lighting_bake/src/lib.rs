@@ -69,12 +69,12 @@ pub use cards::{
     MAX_COVERAGE_SAMPLES, SURFACE_CARD_STEP, SURFACE_CARD_STEP_VERSION,
 };
 pub use cell::{
-    cell_scene, keys as cell_bake_keys, BakeContent, CellBake, CellBakeSettings, CellBaker,
-    CellScene, TimeKey, MAX_TIME_KEYS,
+    capture_scene, cell_scene, keys as cell_bake_keys, BakeContent, CellBake, CellBakeSettings,
+    CellBaker, CellScene, TimeKey, MAX_TIME_KEYS,
 };
 pub use cell_payloads::{
-    baked_cell_payloads, baked_lighting_asset, baked_lighting_key_asset, key_directions,
-    CellPayload,
+    baked_cell_payloads, baked_lighting_asset, baked_lighting_key_asset, capture_part_asset,
+    capture_payloads, key_directions, reflection_captures_asset, CellPayload,
 };
 pub use command::{cook_light_bake, parse_cell, LightBakeReport, WORLD_MANIFEST_FILE};
 pub use lighting_payload::{
