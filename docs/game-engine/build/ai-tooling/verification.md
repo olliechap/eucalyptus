@@ -746,7 +746,7 @@ and that `gate.fuzz` is in a commit of its own.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-07 | doing |
+| P4 | M | VER-07 | review |
 
 **Goal.** Agents write most of the engine's tests, and a test that runs the code without checking
 what it does passes every gate. Each night the code a day's changes touched is mutated, one small
@@ -893,6 +893,63 @@ in a commit of its own.
 
 **Spec.** Module spec "Anti-gaming" (mutation testing), "Testing and acceptance criteria"
 (Anti-gaming row), task slicing step 10.
+
+**Built (review).**
+- **Provisional on:** VER-07 (review), whose day-number seed and nightly runner this follows, and
+  VER-02's runner (review); the qa-lead approving `gate.mutation` (its own commit). Until a
+  scheduled nightly runs `ci/nightly.ron`, the run happens when a person or agent runs
+  `cargo run --release -p xtask -- mutants`.
+- **Tool choice: an in-repo mutator, not `cargo-mutants`.** The module spec names `cargo-mutants`;
+  it is an external binary that is not installed on the gate machines, its output files are not a
+  pinned schema, and its mutant set changes with its version. The in-repo mutator runs on the
+  pinned 1.99 stable with no new crate (`syn` was in the lock; `xtask` adds `syn`'s `visit`
+  feature and `proc-macro2`'s `span-locations`, which only the non-proc-macro builds of
+  `proc-macro2` take), is deterministic from the repository and a seed, and prints survivors in
+  the form `euc_verify::mutation` reads. `cargo mutants --in-diff` stays usable by hand.
+- **Operators:** comparisons negated (not boundary-shifted: one mutant per comparison keeps the
+  nightly's compile count down; off-by-one boundaries are left to the tests' own edge cases),
+  arithmetic, bitwise and shift swaps, `&&`/`||`, `true`/`false`, a `!` deleted, a body replaced by
+  its return type's default (skipped for generics, borrows, `impl Trait`, `const fn` and `main`),
+  a calling or assigning statement deleted. Macro bodies are not reached (they are tokens to
+  `syn`), so `assert!` and `format!` arguments are never mutated.
+- **Measured.** The planned 90-minute run over the last three merged PRs was lost to a container
+  restart after 13 mutants (small crates 1 s a mutant; `euc_asset_pipeline` 13 s). A shorter run
+  replaced it: `--base` the VER-07 PR, `--max 30` (299 mutants in its diff, 30 sampled into 6
+  crates), **24.3 min** wall on four cores with the copy's dependencies already built. Most of it
+  is baselines: `euc_lighting`'s unmutated tests take 576 s in debug and `euc_verify`'s 79 s;
+  each mutant then costs a rebuild of its crate's tests plus its test run (2 to 4 s in
+  `euc_verify_harness`, 15 to 20 s in the asset, lighting and narrative crates, 95 s in
+  `euc_verify`). Extrapolated to the default 200 mutants over a day's changes (about 10 crates):
+  roughly 20 to 40 min of baselines and 60 to 120 min of mutants, which `verify.mutation_minutes`
+  (150) caps; mutants left are `not run` and do not count. With the fuzz gate (about 1 h) that is
+  about 3.5 h of the 6 h "Nightly wall time" target; the other nightly gates have not been timed
+  together on one machine. The first nightly run of the copy builds the workspace's dependencies
+  once (about 15 min here); later runs reuse `target/mutants/target`.
+- **What the measurement found.** `euc_verify_harness` (VER-07's fuzzer) let 12 of 22 mutants
+  survive: the splitmix and name-hash mixing (`>>` to `<<`, `^` to `&`), `Report`'s `Display`,
+  the panic-hook install, the watchdog's wake and lock release, `Fuzzer::run`'s default, and
+  `run.failed = true`. Its owner's to strengthen (rerun: `--base e976096 --seed 20786 --max 30
+  --crate euc_verify_harness`). `euc_verify` let all 3 of its mutants survive, all in this WP's
+  `mutation.rs` (the finding's gate and the task's survivor lines were filed but never checked);
+  the runner test now checks both and the rerun kills all three.
+- **Still open:**
+  - The copy has no `.git`: a crate whose tests run `git` fails its baseline and is skipped with
+    a note, not judged.
+  - Doc tests are not run against mutants (`--tests`), so code covered only by a doc test counts
+    its mutants as survivors.
+  - Only the mutated crate's own tests run; a crate tested mainly through a dependent's tests
+    shows survivors its dependents would kill.
+  - Untracked new files are not in `git diff`, so a branch run sees only committed or staged new
+    files; the nightly checkout is clean, so this does not touch the gate.
+  - Equivalent mutants (a change that cannot alter behaviour, such as deleting a `drop(guard);` just before the scope ends) count as
+    survivors; at 20% the limit leaves room for them, and a per-line allow list is not built.
+  - Person check: `gate.mutation` in `verify/gates/engine.ron` (its own commit, qa-lead) and
+    its 12,600 s timeout.
+  - Person check: `verify.mutation_minutes` 150 and `verify.mutation_max_mutants` 200 against
+    the nightly's wall time on the reference machine, timed with the other nightly gates.
+  - Person check: that an in-repo `syn` mutator rather than `cargo-mutants` is the right tool,
+    and the operator set (negation only for comparisons).
+  - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 ### VER-38 The hidden-variant store
 

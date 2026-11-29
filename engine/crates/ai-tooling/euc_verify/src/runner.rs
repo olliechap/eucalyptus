@@ -1038,6 +1038,18 @@ mod tests {
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].kind, euc_agents::TaskKind::Test);
         assert!(tasks[0].title.contains("fixture_weak"));
+        // The task lists every survivor, one a line (a mutation run found this untested).
+        for wanted in [
+            "- survived: engine/crates/g/fixture_weak/src/lib.rs:3 cmp `sum > max` -> `sum <= max`\n",
+            "- survived: engine/crates/g/fixture_weak/src/lib.rs:7 arith `n % 2` -> `n * 2`\n",
+        ] {
+            assert!(tasks[0].intent.contains(wanted), "{}", tasks[0].intent);
+        }
+        assert!(tasks[0].intent.contains(&finding.id));
+        assert_eq!(
+            finding.gate.as_ref().map(|g| g.as_str()),
+            Some("gate.mutation")
+        );
         assert_eq!(finding.status, FindingStatus::Triaged(tasks[0].id));
         // The next night: the same survivors, one finding seen twice, still one task.
         runner.run(&suite, &BuildRef::default()).unwrap();
