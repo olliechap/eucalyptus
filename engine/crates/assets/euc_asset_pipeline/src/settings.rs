@@ -102,6 +102,12 @@ pub struct PipelineSettings {
     /// `ddc.shared_write_queue_mb`: shared writes a remote cache may hold back off the cook
     /// workers; past it a write is dropped. 0 writes on the worker.
     pub ddc_shared_write_queue_mb: u64,
+    /// `ddc.shared_max_age_days`: a shared entry unused this long goes when someone prunes
+    /// (APIPE-42).
+    pub ddc_shared_max_age_days: u64,
+    /// `ddc.shared_max_gb`: past this, a prune removes the least recently used shared entries;
+    /// 0 for no size cap (APIPE-42).
+    pub ddc_shared_max_gb: u64,
 }
 
 impl Default for PipelineSettings {
@@ -120,6 +126,8 @@ impl Default for PipelineSettings {
             ddc_shared_timeout_ms: 5000,
             ddc_shared_connections: 8,
             ddc_shared_write_queue_mb: 512,
+            ddc_shared_max_age_days: 30,
+            ddc_shared_max_gb: 0,
         }
     }
 }
@@ -185,6 +193,12 @@ impl PipelineSettings {
         if let Some(v) = int("ddc.shared_write_queue_mb") {
             out.ddc_shared_write_queue_mb = v.min(65_536);
         }
+        if let Some(v) = int("ddc.shared_max_age_days") {
+            out.ddc_shared_max_age_days = v.clamp(1, 3650);
+        }
+        if let Some(v) = int("ddc.shared_max_gb") {
+            out.ddc_shared_max_gb = v.min(1_048_576);
+        }
         out
     }
 
@@ -222,6 +236,14 @@ impl PipelineSettings {
 
     pub fn ddc_max_bytes(&self) -> u64 {
         self.ddc_local_max_gb.saturating_mul(1 << 30)
+    }
+
+    /// What a prune of the shared cache keeps (`ddc.shared_max_age_days`, `ddc.shared_max_gb`).
+    pub fn ddc_retention(&self) -> crate::ddc::RetentionPolicy {
+        crate::ddc::RetentionPolicy::from_settings(
+            self.ddc_shared_max_age_days,
+            self.ddc_shared_max_gb,
+        )
     }
 }
 
@@ -286,5 +308,12 @@ mod tests {
             ),
             (100, 64, 0)
         );
+        assert_eq!((s.ddc_shared_max_age_days, s.ddc_shared_max_gb), (30, 0));
+        assert_eq!(s.ddc_retention().max_bytes, None);
+        let retention =
+            Values::from_ron(r#"{"ddc.shared_max_age_days": 0, "ddc.shared_max_gb": 3}"#).unwrap();
+        let s = PipelineSettings::from_values(&retention);
+        assert_eq!((s.ddc_shared_max_age_days, s.ddc_shared_max_gb), (1, 3));
+        assert_eq!(s.ddc_retention().max_bytes, Some(3 << 30));
     }
 }
