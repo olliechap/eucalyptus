@@ -2,6 +2,7 @@ mod affected;
 mod agent_code;
 mod bench_guard;
 mod build;
+mod cache;
 mod cdp;
 mod content;
 mod cross_build;
@@ -15,6 +16,7 @@ mod layers;
 mod lockfile;
 mod manifest;
 mod mutants;
+mod no_default;
 mod plan;
 mod proto;
 mod provenance;
@@ -32,6 +34,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("build") => build(args.collect()),
+        Some("cache") => cache(args.collect()),
         Some("check-deps") => check_deps(),
         Some("check-lockfile") => check_lockfile(),
         Some("check-server") => check_server(),
@@ -60,11 +63,16 @@ fn main() {
         Some("instr") => verify(&["instr"], args.collect()),
         Some("starter-check") => starter_check(args.collect()),
         Some("soak") => soak(args.collect()),
+        Some("test-no-default") => test_no_default(args.collect()),
         Some("web") => web(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
+            eprintln!("       {}", cache::USAGE);
             eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- debug-test");
+            eprintln!(
+                "       cargo run -p xtask -- test-no-default [--build-only <crate>[,<crate>...]]"
+            );
             eprintln!(
                 "       cargo run -p xtask -- soak net [--transport loopback|udp] [--minutes N] [--clients N] [--seed S] [--flood RATE[:PAYLOAD]] [--scratch]"
             );
@@ -114,6 +122,14 @@ fn build(args: Vec<String>) {
     let result =
         build::BuildArgs::parse(args).and_then(|args| build::build(&workspace_root(), &args));
     if let Err(err) = result {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+}
+
+/// Warm target snapshots and the sccache switch (BUILD-10).
+fn cache(args: Vec<String>) {
+    if let Err(err) = cache::run(&workspace_root(), args) {
         eprintln!("{err}");
         std::process::exit(1);
     }
@@ -315,6 +331,19 @@ fn debug_test() {
         Ok(()) => println!("debug-test ok, and {} is removed", target.display()),
         Err(err) => {
             eprintln!("debug-test: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Builds and runs every workspace crate's tests without its default features, one crate at a
+/// time; the crates `--build-only` names are only built (BUILD-34, `no_default`).
+fn test_no_default(args: Vec<String>) {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    match no_default::check(&workspace_root(), &cargo, &args) {
+        Ok(line) => println!("{line}"),
+        Err(err) => {
+            eprintln!("test-no-default: {err}");
             std::process::exit(1);
         }
     }

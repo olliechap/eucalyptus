@@ -522,5 +522,9 @@
         ("euc_verify_bots", "euc_verify"),
         // The harness re-exports its own attribute macro.
         ("euc_verify_harness", "euc_verify_harness_macros"),
+        // The gate runner opens the hidden-variant store and guards a run's output with the
+        // harness's std-only `hidden` module, which fuzz targets in every crate also use
+        // (verification spec, VER-38).
+        ("euc_verify", "euc_verify_harness"),
     ],
 )

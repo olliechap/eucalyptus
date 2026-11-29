@@ -1359,6 +1359,73 @@ impl Record {
     }
 }
 
+/// Opens `ddc.shared_url` for a prune (APIPE-42): a folder share, or with the `remote` feature
+/// an S3 bucket. An HTTP cache is refused (its retention is its server's). `apply` is whether
+/// the prune will delete: S3 then needs credentials from this process's environment. Nothing
+/// in a cook calls this; `eucalyptus-cook ddc prune --shared` does.
+pub fn open_prunable_cache(
+    settings: &PipelineSettings,
+    project_root: &Path,
+    apply: bool,
+) -> Result<Box<dyn crate::ddc::PrunableCache>, DdcError> {
+    #[cfg(remote)]
+    {
+        let options = euc_ddc_remote::RemoteOptions {
+            timeout: std::time::Duration::from_millis(settings.ddc_shared_timeout_ms),
+            connections: settings.ddc_shared_connections as usize,
+            ..euc_ddc_remote::RemoteOptions::default()
+        };
+        euc_ddc_remote::open_prunable(
+            &settings.ddc_shared_url,
+            project_root,
+            apply,
+            &options,
+            &euc_ddc_remote::RemoteEnv::from_process(),
+        )
+    }
+    #[cfg(not(remote))]
+    {
+        let _ = apply;
+        let url = settings.ddc_shared_url.trim();
+        if url.contains("://") && !url.starts_with("file://") {
+            return Err(DdcError::SharedUrl {
+                url: url.into(),
+                reason: "pruning a remote shared cache needs euc_asset_pipeline's `remote` \
+                         feature on a native build"
+                    .into(),
+            });
+        }
+        match crate::ddc::open_shared_folder(url, project_root, false)? {
+            Some(share) => Ok(Box::new(share)),
+            None => Err(DdcError::SharedUrl {
+                url: String::new(),
+                reason: "ddc.shared_url is empty: there is no shared cache to prune".into(),
+            }),
+        }
+    }
+}
+
+/// The S3 bucket lifecycle rule that expires `ddc.shared_url`'s entries after
+/// `ddc.shared_max_age_days` (APIPE-42): the preferred retention for a bucket. Needs the
+/// `remote` feature and an `s3://` address.
+pub fn shared_lifecycle_rule(settings: &PipelineSettings) -> Result<String, DdcError> {
+    #[cfg(remote)]
+    {
+        euc_ddc_remote::s3_lifecycle_rule(
+            &settings.ddc_shared_url,
+            settings.ddc_shared_max_age_days.min(u64::from(u32::MAX)) as u32,
+            &euc_ddc_remote::RemoteEnv::from_process(),
+        )
+    }
+    #[cfg(not(remote))]
+    {
+        Err(DdcError::SharedUrl {
+            url: settings.ddc_shared_url.clone(),
+            reason: "a bucket lifecycle rule needs euc_asset_pipeline's `remote` feature".into(),
+        })
+    }
+}
+
 /// How long a cook waits for its queued shared writes before it reports.
 const SHARED_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 

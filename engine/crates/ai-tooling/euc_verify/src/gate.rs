@@ -222,7 +222,9 @@ pub struct Gate {
     pub timeout_s: u64,
     #[serde(default)]
     pub flake_policy: FlakePolicy,
-    /// Held-out variants run outside the repository. Not built yet; the flag is carried.
+    /// The gate runs hidden variants of its kind's families when the gate host configures a
+    /// store and a signed policy (VER-38, [`crate::hidden`]). Without the flag, the gate's
+    /// process never gets the store's variables.
     #[serde(default)]
     pub hidden_variants: bool,
     pub run: GateRun,

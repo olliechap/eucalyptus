@@ -35,6 +35,12 @@ tonic-prost-build = { workspace = true }
 syn = { workspace = true, features = ["full", "visit"] }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote = { workspace = true }
+# `xtask cache` (BUILD-10): snapshot packs through the one zstd wrapper, and their hashes.
+euc_compress = { workspace = true }
+blake3 = { workspace = true }
+
+[dev-dependencies]
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

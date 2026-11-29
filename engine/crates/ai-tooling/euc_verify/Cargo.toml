@@ -24,6 +24,8 @@ euc_ecs = { workspace = true }
 euc_knowledge = { workspace = true }
 euc_reflect = { workspace = true }
 euc_rhi = { workspace = true }
+# The hidden-variant store and guard (VER-38); std only without its fixtures.
+euc_verify_harness = { workspace = true, default-features = false }
 blake3 = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }

@@ -21,6 +21,8 @@
 //!   output checked against the tool's output schema.
 //! - [`freshness`]: the `DocFreshness` gate's check of each module spec's agent-surface table
 //!   against engine-mcp's catalogue export.
+//! - [`hidden`]: hidden variants (VER-38): the families a gate runs and the guard over
+//!   everything the run leaves for an agent to read.
 //! - [`VerifyError`]: every failure, as a value.
 //!
 //! The `euc-verify` binary is the command line over all of it (`euc-verify help`).
@@ -39,6 +41,7 @@ pub mod freshness;
 pub mod gate;
 pub mod golden;
 pub mod graph;
+pub mod hidden;
 pub mod image;
 pub mod instr;
 pub mod mutation;

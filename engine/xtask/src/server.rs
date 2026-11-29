@@ -349,8 +349,8 @@ pub fn check_web_lean(json: &Value, rules: &[(&str, &[&str], &[&str])]) -> Resul
 }
 
 /// `cargo metadata --no-deps --offline`: the workspace members as their manifests declare them,
-/// with no network and no resolve (BUILD-23). The manifest cross-check test reads it.
-#[cfg(test)]
+/// with no network and no resolve (BUILD-23). The manifest cross-check test and
+/// `test-no-default` (BUILD-34) read it.
 pub fn local_metadata(root: &Path) -> Result<Value, String> {
     metadata_with(root, &["--no-deps", "--offline"])
 }

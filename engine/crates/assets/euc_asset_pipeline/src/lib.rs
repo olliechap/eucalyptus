@@ -59,9 +59,11 @@ pub use cook::{
     MemoryGate, MemoryPermit, SourceCook, COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON,
     LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE,
 };
+pub use cook::{open_prunable_cache, shared_lifecycle_rule};
 pub use ddc::{
-    CacheKey, CookCtx, CookStep, DdcError, DdcStats, DerivedDataCache, Determinism, StepError,
-    StepInputs, StepOutput, StepRunner, DDC_DIR,
+    prune, CacheKey, CookCtx, CookStep, DdcError, DdcStats, DerivedDataCache, Determinism,
+    PrunableCache, PruneReport, RetentionPolicy, StepError, StepInputs, StepOutput, StepRunner,
+    DDC_DIR,
 };
 /// The wire codec, which moved to `euc_asset_format` (APIPE-21).
 pub use euc_asset_format::wire;
