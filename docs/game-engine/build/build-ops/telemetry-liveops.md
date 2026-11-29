@@ -1060,13 +1060,29 @@ count, so the held cap does not drop events early afterwards.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TELE-17 | todo |
+| P4m | S | TELE-17 | review |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` S4). TELE-17 wired the online-error reporter and gave the network reporters consent checks and a per-run session id, but no engine code calls `NetReporter` or `ServerNetReporter`: `euc_gameplay_net` (L4) cannot depend on `euc_telemetry` (L5), and no engine crate runs a networked client loop or a dedicated server with telemetry. When the engine's networked client loop or dedicated server host is built, it calls both reporters; until then a game's host does (`docs/games.md`, "Network telemetry").
 
 **Tests.** A headless networked client and server run for N ticks with telemetry on and send `net.client` and `net.server` events with the expected fields; with consent off they send none.
 
 **Spec.** Module spec, "Network and session events".
+
+**Built (review).** No engine crate runs a networked client loop or a dedicated server yet, so
+TELE-23 builds the piece every such host needs and files the host itself (ruling
+`reviews/p4m-b14-plan-ruling.md`, Q1 and T1). With the `net` feature, `euc_telemetry::net` has
+`ClientNetTelemetry` and `ServerNetTelemetry`, each stepped once a tick after the host's
+`Endpoint::poll`: the client's follows its one connection and calls `NetReporter::connecting`,
+`connected`, `sample` (at `telemetry.perf_hz`, with netcode's prediction counters when given) and
+`disconnected` (through `From<DisconnectReason> for DisconnectCode`); the server's counts remote
+connects and disconnects and calls `ServerNetReporter::report` with `server_links` and
+`server_bots` every `SERVER_REPORT_S`. They emit only what the reporters emit, never a connection
+id, an address or a token, and consent stays in the reporters. No setting, dependency or async
+runtime is added. Tests (`tests/net_host.rs`, over transport's in-memory loopback, no
+`euc_gameplay_net`): `a_headless_client_and_server_report_their_links`,
+`without_consent_nothing_is_kept`, `with_upload_off_nothing_is_kept`. The host call is KERN-35's:
+the engine's dedicated-server host on KERN-10's server loop and the client's networked loop, whose
+acceptance includes owning both drivers.
 
 ## Module rules for implementers
 

@@ -25,6 +25,8 @@
   `cook.bc7_quality`.
 - APIPE-39 (review): `balanced` BC7 ranks partitions by a floor and checks candidates by
   their fits' errors, the same bytes; `bench_bc7_4k` within its target by scaling.
+- APIPE-41 (review): every test passes with the importers, mesh or Opus off; pre-merge runs
+  those builds' whole suites.
 - **Missing:** ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, an object-store shared DDC (APIPE-22), cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
@@ -2381,6 +2383,141 @@ and listed as a person check.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (texture compression),
 APIPE-14, LGT-33.
+
+### APIPE-41 The asset pipeline's tests pass with its import feature off, and CI keeps it so
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | review |
+
+**Goal.** `cargo test -p euc_asset_pipeline --no-default-features` passes, and so does every
+other build a game trims the pipeline to (without `mesh`, with or without `opus`), and the
+pre-merge pipeline runs those builds' whole test suites, so a test that needs an importer can no
+longer land without saying so. APIPE-30 found about 30 tests failing under `--no-default-features
+--lib` because they need `import`; APIPE-37 made the importers optional so a browser client links
+none, but its `test no import` step runs only the two `without_import` tests, so the gap was
+invisible and growing. The same sweep covers the other workspace crates with default features
+whose trimmed test build is broken in the same way.
+
+**Read first.** This build spec's APIPE-30 and APIPE-37 (Built paragraphs); the module spec's
+Implementation status (APIPE-37 paragraph); `euc_asset_pipeline`'s `Cargo.toml` (`[[bin]]` and
+`[[test]]` `required-features`, the `import`, `mesh` and `opus` features) and `build.rs`
+(`cfg(import)`, `cfg(mesh)`); `src/cook_tests.rs` (the per-test `#[cfg(mesh)]` pattern),
+`src/sprite_sheet.rs` (its tests), `src/lib.rs` (`png_encode_round_trips`); the build-system
+spec's "CI graph as data" (BUILD-08) and `engine/ci/pre-merge.ron`; `euc_build/src/ci.rs`
+(`the_pre_merge_pipeline_reads`); `xtask/src/server.rs` (`LEAN`, `WEB_LEAN`) for the builds a
+browser or server trims; the audio-engine spec's AUD-12 paragraph.
+
+**Change.**
+- `euc_asset_pipeline`: each test that cooks, decodes or encodes a source image is
+  `#[cfg(import)]` (the `build.rs` cfg, so it is off in a wasm32 build too), and the helpers only
+  those tests use with it. Sprite sheet refusals that stop before the image is read run in every
+  build, against a reader that panics if the image is read. Parts of a test that need an importer
+  are a `#[cfg(import)]` block or a test of their own.
+- `euc_asset_pipeline/Cargo.toml`: the integration tests that run the `eucalyptus-cook` binary
+  (`fbx_worker`, `robustness`, `record_links`) require `opus` and `mesh`, as the binary does.
+- `euc_asset_pipeline`: the `opus`-without-`mesh` test build compiles (`decode_audio` imported
+  under `any(mesh, feature = "opus")`), and the pinned key test has the sound's key without Opus.
+- `euc_verify_harness`: `tests/euc_test.rs`'s fixture test is `#[cfg(feature = "fixtures")]`,
+  since the crates below the ECS take the harness without fixtures.
+- `ci/pre-merge.ron`: `test no mesh cook` and `test no import` run every test target
+  (`--tests`) with no filter; `test no opus cook` (a filtered subset of `test no import`) is
+  folded into it; new `test no mesh cook with opus` (`import,opus`, a native 2D game with sound)
+  and `test harness without fixtures`. `euc_build`'s `the_pre_merge_pipeline_reads` lists them.
+- Docs: this WP, the module spec's Implementation status, `progress.md`, the audio-engine spec's
+  list of no-Opus steps.
+
+**API.** None. Test code, manifests' test targets and CI data only.
+
+**Steps.**
+1. Run `cargo test -p euc_asset_pipeline --no-default-features --tests --no-fail-fast` and list
+   what fails and why.
+2. For each failing test: if what it checks happens before any importer runs, build its input
+   directly and keep it in every build; otherwise gate it with `#[cfg(import)]`. Do not weaken an
+   assertion; a split keeps every assertion in one of the halves.
+3. The same for `--features import`, `--features opus`, `--features import,opus` and
+   `--features mesh`, lib and integration tests, with clippy `--all-targets -D warnings` on each.
+4. Sweep: every workspace crate with a `default` feature list, `cargo test -p <crate>
+   --no-default-features --tests --no-fail-fast`. Fix those this WP may edit; list the rest.
+5. The pre-merge steps, timed against the steps they replace.
+
+**Tests.** No new tests; the existing ones run in more builds:
+- `cargo test -p euc_asset_pipeline --no-default-features --tests` (every lib test that does not
+  need an importer, the refusal tests among them; `sprite_sheet::tests::image_below_the_folder_is_read`
+  split out of `image_outside_the_folder_is_refused`, whose refusals now run without importers).
+- The same with `--features import`, `import,opus`, `opus` and `mesh`, and with the defaults.
+- `cargo test -p euc_verify_harness --no-default-features`.
+- `cargo test -p euc_build the_pre_merge_pipeline_reads`.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_asset_pipeline --no-default-features --tests`, with `--features import`,
+  `--features import,opus`, `--features opus`, `--features mesh`, and `cargo test -p
+  euc_asset_pipeline`
+- `cargo clippy -p euc_asset_pipeline --all-targets -- -D warnings` with each of those feature sets
+- `cargo test -p euc_verify_harness --no-default-features`
+- `cargo test -p euc_build the_pre_merge_pipeline_reads`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- No assertion is lost: each gated test still runs with the defaults, and each split keeps its
+  assertions.
+- The gates use `cfg(import)`, not `cfg(feature = "import")`, so a wasm32 test build (which has no
+  importers whatever its features) gates the same tests.
+- The CI step change is a person check (`engine/ci` is a protected area, owner qa-lead).
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (Implementation status),
+[build-system.md](../../modules/build-ops/build-system.md) (CI graph as data).
+
+**Built (review).** Provisional on: none. It builds on APIPE-37 (done, P4w), which is not listed as a dependency because P4 may not depend on a later milestone. As the Change list says. Before,
+`cargo test -p euc_asset_pipeline --no-default-features --lib` ran 61 tests and failed 30; now
+every build passes: no default features 70 lib tests, `import` 95, `opus` 73, `import,opus` 98,
+`mesh` 165 lib tests plus its integration tests, the defaults 168 lib tests plus every
+integration test. Clippy `--all-targets -D warnings` is clean in each.
+
+Choices:
+- The gate is `cfg(import)`, the cfg `build.rs` sets, not `cfg(feature = "import")`: the code
+  under test is compiled on `cfg(import)`, so a wasm32 test build, which never has importers,
+  gates the same tests. It follows the per-test `#[cfg(mesh)]` already in `cook_tests.rs`, rather
+  than moving tests into a gated module, so each test stays beside its neighbours.
+- Tests whose check happens before any importer runs keep running everywhere: the sprite sheet
+  refusals (not Aseprite, rotated frames, not a PNG, an image outside the folder, a missing
+  direction row, rows of different lengths, direction counts, hostile numbers) now run against a
+  reader that panics if the image is read, which also pins that they refuse before reading it.
+  The pixel-image refusal test keeps its KTX2 case in every build; only writing its EXR needs
+  the importers. A part that does need an importer is a `#[cfg(import)]` block (the 8193-wide
+  PNG, the record built from an imported sheet) or, for `image_outside_the_folder_is_refused`'s
+  accepted path, its own test, `image_below_the_folder_is_read`.
+- The eleven cook tests and twelve sprite sheet tests that cook or decode a source PNG, EXR or
+  sheet image, and `png_encode_round_trips`, are gated: what they check is the importer's output,
+  so building their input another way would test something else.
+- The pinned-keys test pins the sound's key without Opus too (`7467365c…`): a build without
+  `opus` keys sounds on no Opus maths fingerprint (APIPE-30), so the key differs by design.
+- CI: one step per trimmed build, each running `--tests` with no filter. `test no opus cook` was
+  a filtered subset of the no-default build and is folded into `test no import`; `test no mesh
+  cook with opus` is new because the `opus`-without-`mesh` test build did not compile and nothing
+  built it. A generic "every crate without default features" step was not added: testing crates
+  together unifies their features through dev-dependencies (and hides exactly this breakage), and
+  one step per crate would cost a compile each for crates the sweep found clean.
+- Measured on 4 cores, pipeline rebuilt and dependencies warm: the three old steps took 15.3 s
+  (4.9 + 10.2 + 0.2), the four new ones 32.7 s (10.2 + 12.3 + 8.5 + 1.7), about 17 s more per run.
+
+Sweep, `cargo test -p <crate> --no-default-features --tests --no-fail-fast` over every workspace
+crate with default features: `euc_asset_pipeline` and `euc_verify_harness` (its `euc_test` test
+did not compile without `fixtures`) were broken and are fixed here; `euc_platform`,
+`euc_audio_codec`, `euc_audio`, `euc_nav_build`, `euc_input`, `euc_tls`, `euc_package`,
+`euc_telemetry` and `euc_client` pass. None is broken in another agent's area, so there is
+nothing to hand on. The crates `xtask check-server`'s `LEAN` and `WEB_LEAN` rows trim are among
+these (`euc_client`, `euc_telemetry`, `euc_asset_pipeline`) or have no default features.
+
+Still open:
+- Person check: `engine/ci/pre-merge.ron` (a protected area, owner qa-lead): `test no mesh cook`
+  and `test no import` run every test target with no filter, `test no opus cook` is folded into
+  `test no import`, and the new `test no mesh cook with opus` and `test harness without fixtures`.
+- Only the pipeline and the harness are held in CI; the other nine crates pass today but no step
+  builds them without default features. A check that every crate with a `default` list has a
+  trimmed test step, or is listed as exempt, would keep that, and is not built.
 
 ## Module rules for implementers
 

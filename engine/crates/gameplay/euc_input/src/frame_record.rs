@@ -225,14 +225,17 @@ impl InputFrameRecording {
             let count = u32_at(take(4)?) as usize;
             let len = u32_at(take(4)?) as usize;
             let stream = take(len)?;
-            // Every frame takes at least a byte's worth of bits, which bounds the allocation.
+            // Every frame takes at least a bit, which bounds the count.
             if count > stream.len() * 8 {
                 return Err(InputError::Malformed(
                     "frame count exceeds its stream".into(),
                 ));
             }
+            // A frame is far larger in memory than a bit, so reserve no more than the stream's
+            // bytes would hold as frames and grow as frames decode (TERR-30).
             let mut r = BitReader::new(stream);
-            let mut frames: Vec<InputFrame> = Vec::with_capacity(count);
+            let mut frames: Vec<InputFrame> =
+                Vec::with_capacity(count.min(stream.len() / size_of::<InputFrame>()));
             for _ in 0..count {
                 let frame = InputFrame::read(frames.last(), &mut r, schema)?;
                 frames.push(frame);
@@ -427,6 +430,28 @@ mod tests {
             bad[i] ^= 1 << rng.range_u32(0..8);
             let _ = InputFrameRecording::decode(&bad, &schema);
         }
+    }
+
+    /// TERR-30: a frame count of one frame per bit of a stream that holds far fewer frames is
+    /// refused when the frames run out, and a whole recording of such a stream decodes.
+    #[test]
+    fn a_frame_count_past_its_frames_is_refused() {
+        let schema = schema();
+        let mut rec = InputFrameRecording {
+            schema_hash: schema.hash(),
+            ..Default::default()
+        };
+        rec.players.insert(PlayerSlot(0), frames(20));
+        let mut bytes = rec.encode(&schema).unwrap();
+        // magic, version, flags, schema hash, seed, start tick, player count, player slot.
+        let at = 4 + 2 + 2 + 8 + 8 + 8 + 1 + 1;
+        assert_eq!(
+            u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()),
+            20
+        );
+        let len = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap());
+        bytes[at..at + 4].copy_from_slice(&(len * 8).to_le_bytes());
+        assert!(InputFrameRecording::decode(&bytes, &schema).is_err());
     }
 
     #[test]

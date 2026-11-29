@@ -168,9 +168,9 @@ impl Component for CharacterMovement {}
 /// while the pawn would sprint drains it, and once it is empty the pawn walks until the meter has
 /// refilled to its recovery fraction. Climb stamina ([`CharacterMovement::stamina`]) is a
 /// separate meter. Not registered for snapshots, like [`ExternalStep`]: a game that wants it
-/// saved registers it. Networked prediction does not step it yet (GAME-53): a predicted pawn
-/// ignores it on both sides, so it sprints without limit and its meter stays where it was;
-/// `euc_gameplay_net` warns once per such pawn.
+/// saved registers it. On a networked pawn prediction steps it too (GAME-53): `euc_gameplay_net`
+/// carries the meter and its params in the pawn's predicted mirrors and gates the owner's sprint
+/// through [`SprintStamina::gate`] at the same point, on the server and the owner's client.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SprintStamina {
     pub params: StaminaParams,

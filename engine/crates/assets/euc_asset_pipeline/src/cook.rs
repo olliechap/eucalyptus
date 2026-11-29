@@ -1004,8 +1004,9 @@ impl Cooker {
         }
     }
 
-    /// The cache key a cook for `target` gives the source at `path`, for key tests.
-    #[cfg(test)]
+    /// The cache key a cook for `target` gives the source at `path`, for key tests, which cook
+    /// source images (APIPE-41).
+    #[cfg(all(test, import))]
     pub(crate) fn source_key_hex(&self, db: &AssetDb, target: &CookTarget, path: &str) -> String {
         let record = db
             .records()

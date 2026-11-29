@@ -459,7 +459,13 @@ pub(crate) fn decode(entry: &[u8]) -> Result<NodeOutputs, ProcError> {
         return Err(bad("too large"));
     }
     let total = total as usize;
-    let mut raw = vec![0u8; total];
+    // Every block takes at least its 5-byte head, so a length whose blocks the bytes left
+    // cannot head is refused before anything is reserved, and the raw bytes grow a block at a
+    // time as blocks decode rather than all at once from the stated length (TERR-30).
+    if total.div_ceil(BLOCK).saturating_mul(5) > entry.len() - r.at {
+        return Err(bad("more blocks than the entry holds"));
+    }
+    let mut raw = Vec::with_capacity(total.min(BLOCK));
     let mut decoder = BlockDecoder::new().map_err(|err| bad(&err.to_string()))?;
     let mut filled = 0;
     while filled < total {
@@ -467,6 +473,7 @@ pub(crate) fn decode(entry: &[u8]) -> Result<NodeOutputs, ProcError> {
         let compressed = r.u8()?;
         let len = r.u32()? as usize;
         let stored = r.take(len)?;
+        raw.resize(filled + size, 0);
         let dst = &mut raw[filled..filled + size];
         match compressed {
             0 if stored.len() == size => dst.copy_from_slice(stored),
@@ -678,6 +685,19 @@ mod tests {
         let mut huge = entry;
         huge[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(decode(&huge).is_err());
+    }
+
+    /// TERR-30: a length under the cap whose blocks the entry cannot head is refused before
+    /// the raw bytes are reserved; the raw bytes grow a block at a time as blocks decode.
+    #[test]
+    fn a_length_the_blocks_cannot_hold_is_refused_before_reserving() {
+        let mut entry = MAGIC.to_vec();
+        entry.extend_from_slice(&(64 * MAX_FIELD_SAMPLES).to_le_bytes());
+        entry.extend_from_slice(&[0; 64]);
+        let Err(err) = decode(&entry) else {
+            panic!("decoded a 16 GiB entry from 76 bytes");
+        };
+        assert!(err.to_string().contains("more blocks"), "{err}");
     }
 
     /// The key bytes are a format: a change here empties every proc entry, local and shared.

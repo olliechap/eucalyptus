@@ -71,6 +71,30 @@ impl Stamina {
         }
     }
 
+    /// A meter from the parts [`parts`](Self::parts) returned (GAME-53): a networked pawn's
+    /// meter travels as these three values, so its owner predicts the meter it was sent. The
+    /// value is held as [`step`](Self::step) holds it, never below 0: a negative or non-finite
+    /// value is 0, and a negative or NaN `since_use_s` is 0 (a meter just used). `INFINITY`, a
+    /// rested meter's `since_use_s`, is kept. Every meter `step` or `spend` can make comes back
+    /// from its parts exactly.
+    pub fn from_parts(value: f32, since_use_s: f32, exhausted: bool) -> Self {
+        Self {
+            value: if value.is_finite() && value > 0.0 {
+                value
+            } else {
+                0.0
+            },
+            since_use_s: if since_use_s >= 0.0 { since_use_s } else { 0.0 },
+            exhausted,
+        }
+    }
+
+    /// The meter's parts: its value, the seconds since it was last used (`INFINITY` for a meter
+    /// never used) and whether it is exhausted. [`from_parts`](Self::from_parts) is the inverse.
+    pub fn parts(&self) -> (f32, f32, bool) {
+        (self.value, self.since_use_s, self.exhausted)
+    }
+
     /// What is left, 0 to `max`.
     pub fn value(&self) -> f32 {
         self.value
