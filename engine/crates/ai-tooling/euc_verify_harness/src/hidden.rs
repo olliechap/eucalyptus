@@ -283,10 +283,10 @@ impl VariantStore for LocalFolderStore {
         for entry in std::fs::read_dir(self.root()).map_err(|err| io("the family list", &err))? {
             let entry = entry.map_err(|err| io("the family list", &err))?;
             let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-            if let (true, Some(name)) = (is_dir, entry.file_name().to_str()) {
-                if let Ok(family) = Family::new(name) {
-                    out.push(family);
-                }
+            if let (true, Some(name)) = (is_dir, entry.file_name().to_str())
+                && let Ok(family) = Family::new(name)
+            {
+                out.push(family);
             }
         }
         out.sort();
@@ -725,8 +725,10 @@ fn decode_hex(digits: &[u8]) -> Vec<u8> {
         _ => d - b'a' + 10,
     };
     digits
-        .chunks_exact(2)
-        .map(|pair| (value(pair[0]) << 4) | value(pair[1]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high, low]| (value(*high) << 4) | value(*low))
         .collect()
 }
 
