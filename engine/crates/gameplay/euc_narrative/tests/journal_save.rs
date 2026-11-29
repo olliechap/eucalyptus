@@ -263,6 +263,29 @@ fn saved_journals_refuse_damage_and_other_graphs() {
     }
 }
 
+/// VER-07 fuzz find: a patched load whose progress table has lost the checkpoint node, while its
+/// snapshot of that checkpoint remains, latched the checkpoint again and held two snapshots of
+/// it, so the loaded journal saved a blob that no longer loaded.
+#[test]
+fn a_patched_load_that_latches_a_checkpoint_again_saves_a_loadable_journal() {
+    let g = heist();
+    let mut bytes = at_checkpoint(&g).to_save_bytes();
+    // Another graph hash (a patched mission), and node 40, the checkpoint, renamed in the
+    // progress table only: its first `(id, state)` entry, latched.
+    bytes[52] ^= 0xff;
+    let at = bytes
+        .windows(5)
+        .position(|w| w == [40, 0, 0, 0, 2])
+        .unwrap();
+    bytes[at + 1] = 7;
+    let load = MissionJournal::from_save_bytes(&g, &bytes).unwrap();
+    let saved = load.journal.to_save_bytes();
+    let again = MissionJournal::from_save_bytes(&g, &saved).unwrap();
+    assert_eq!(again.kind, LoadKind::Exact);
+    assert_eq!(again.journal.to_save_bytes(), saved);
+    assert_eq!(again.journal.checkpoints().count(), 1);
+}
+
 fn world_with_saves(graph: &Arc<QuestGraph>) -> World {
     let mut world = World::new(WorldDesc::default());
     let mut saves = Saves::new(MemorySaveStorage::new());

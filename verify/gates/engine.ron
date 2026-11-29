@@ -178,6 +178,23 @@
         flake_policy: (retries: Some(0)),
         run: Cargo(["test", "--release", "--config", "profile.release.overflow-checks=true", "-p", "euc_asset_pipeline", "--test", "robustness", "--", "--ignored"]),
     ),
+    // Added in VER-07, waiting for the qa-lead's approval. The nightly fuzz run: every crate's
+    // tests/fuzz.rs (euc_verify_harness::fuzz) in release with overflow checks on, each target for
+    // verify.fuzz_seconds from a seed that is the day number (printed; `--seed` reruns a night).
+    // Any panic, single allocation over the target's bound, input past verify.fuzz_hang_s or round
+    // trip that writes different bytes fails with the target, seed, case and a reproducer file;
+    // an input that aborts the process is found by a traced rerun of the same seed. `cargo test`
+    // runs the same targets as a 200-input smoke on every change.
+    (
+        id: "gate.fuzz",
+        kind: Fuzz,
+        scope: (crates: ["*"]),
+        triggers: [Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 10800,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["run", "--release", "-q", "-p", "xtask", "--", "fuzz"]),
+    ),
     // Added in VER-05, approved in the delegated qa-lead review (2026-11-13,
     // reviews/mcp10-ver05-plan-review.md). The deterministic 16-client net soak (P3b): a server
     // and 16 bot clients on one simulated clock at 100 ms RTT and 1% loss for 10 simulated

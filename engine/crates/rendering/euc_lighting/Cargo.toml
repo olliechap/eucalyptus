@@ -39,6 +39,8 @@ euc_lighting = { path = ".", features = ["reference"] }
 euc_asset_pipeline = { workspace = true, default-features = false }
 # The budget benchmarks record their samples for the perf gate.
 euc_verify_harness = { workspace = true }
+# The fuzz targets (VER-07).
+euc_memory = { workspace = true }
 # FLIP for the screen-space goldens (LGT-04).
 euc_verify = { workspace = true }
 # Impostors baked in the impostor shadow tests (LGT-19).

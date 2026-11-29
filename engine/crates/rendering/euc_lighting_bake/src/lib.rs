@@ -179,9 +179,12 @@ impl ProbeBakeSettings {
         self
     }
 
-    /// The number of probes.
+    /// The number of probes; `u64::MAX` when that does not fit.
     pub fn count(&self) -> u64 {
-        self.dims.iter().map(|d| u64::from(*d)).product()
+        self.dims
+            .iter()
+            .try_fold(1u64, |n, d| n.checked_mul(u64::from(*d)))
+            .unwrap_or(u64::MAX)
     }
 
     /// Why these settings cannot bake, if they cannot.

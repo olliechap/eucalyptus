@@ -38,6 +38,7 @@ pub use scratch::{scratch_dir, scratch_dir_in, ScratchDir};
 pub mod bench;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
+pub mod fuzz;
 pub mod scratch;
 
 /// The environment variable naming the file test records are appended to.

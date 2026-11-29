@@ -446,7 +446,15 @@ impl SaveCodec {
             (migration.apply)(&mut value)
                 .map_err(|message| SaveError::Migration { from, message })?;
         }
-        serde_json::from_value(value).map_err(|e| SaveError::Corrupt(e.to_string()))
+        let game: SaveGame =
+            serde_json::from_value(value).map_err(|e| SaveError::Corrupt(e.to_string()))?;
+        // A number past `f32::MAX` reads into an `f32` field as infinity, which JSON writes as
+        // `null`: the game would load and then write a save that never loads again. Refuse what
+        // does not write back (VER-07; seed 20786, case 130047 of `gameplay_save`).
+        let written = serde_json::to_value(&game).map_err(|e| SaveError::Corrupt(e.to_string()))?;
+        serde_json::from_value::<SaveGame>(written)
+            .map_err(|e| SaveError::Corrupt(format!("a value this save cannot write back: {e}")))?;
+        Ok(game)
     }
 }
 

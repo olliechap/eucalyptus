@@ -190,7 +190,7 @@ impl MeshSdf {
         let bricks = [u[0], u[1], u[2]];
         let slots = bricks
             .iter()
-            .try_fold(1u64, |n, b| (*b > 0).then(|| n * u64::from(*b)))
+            .try_fold(1u64, |n, b| n.checked_mul(u64::from(*b)).filter(|n| *n > 0))
             .filter(|n| *n <= u64::from(MAX_MESH_SDF_BRICKS))
             .ok_or_else(|| bad("the brick grid is empty or over the cap"))?
             as usize;

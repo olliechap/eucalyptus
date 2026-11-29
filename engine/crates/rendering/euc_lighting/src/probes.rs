@@ -405,7 +405,9 @@ impl ProbeVolume {
         if !(spacing_m.is_finite() && spacing_m > 0.0) || origin.iter().any(|o| !o.is_finite()) {
             return Err(bad("bad origin or spacing"));
         }
-        let mut probes = Vec::with_capacity(count);
+        // Reserve no more probes than the bytes could hold: a damaged count is refused by the
+        // reads below, not by the allocator.
+        let mut probes = Vec::with_capacity(count.min(bytes.len() / (SH_COEFFS * 3 * 2)));
         for _ in 0..count {
             let raw = take(SH_COEFFS * 3 * 2)?;
             let mut sh = ShL2::default();

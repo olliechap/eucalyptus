@@ -21,6 +21,9 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # Seeded streams for the property tests.
 euc_math = { workspace = true }
+# The fuzz targets (VER-07).
+euc_verify_harness = { workspace = true }
+euc_memory = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

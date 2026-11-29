@@ -185,22 +185,26 @@ impl ClipIr {
         let cycle: u64 = period.iter().map(|&f| self.duration(f)).sum();
         // Start at the loop that holds `from_ms`; a loop with no length has one start, at 0.
         let loops = from_ms.checked_div(cycle).unwrap_or(0);
-        let mut step: u64 = loops.saturating_mul(period.len() as u64);
+        // The step count is a u128: loops × frames can pass u64::MAX near the end of time, and a
+        // saturated count would stay on one frame; on a zero-length frame `start` would then
+        // never move and the loop never end (VER-07, `asset_sprite_sheet` seed 20786).
+        let len = period.len() as u128;
+        let mut step: u128 = u128::from(loops) * len;
         let mut start: u64 = loops.saturating_mul(cycle);
         loop {
-            if total.is_some_and(|total| step >= total) || start > to_ms {
+            if total.is_some_and(|total| step >= u128::from(total)) || start > to_ms {
                 break;
             }
-            let frame = period[(step % period.len() as u64) as usize];
+            let frame = period[(step % len) as usize];
             if start > from_ms {
                 out.extend(self.events.iter().filter(|e| e.frame == frame));
             }
             let d = self.duration(frame);
-            if cycle == 0 && step + 1 >= period.len() as u64 {
+            if cycle == 0 && step + 1 >= len {
                 break;
             }
             start = start.saturating_add(d);
-            step = step.saturating_add(1);
+            step += 1;
             if start == u64::MAX {
                 break;
             }
@@ -592,6 +596,27 @@ mod tests {
 
     fn names(events: Vec<&ClipEvent>) -> Vec<String> {
         events.iter().map(|e| e.name.clone()).collect()
+    }
+
+    /// VER-07 (`asset_sprite_sheet`, seed 20786): frames of 1 and 0 ms asked for events just
+    /// before `u64::MAX`. The step count saturated, stayed on the 0 ms frame and never ended.
+    #[test]
+    fn events_near_the_end_of_time_end() {
+        let clip = ClipIr {
+            name: "c".into(),
+            durations_ms: vec![1, 0],
+            mode: ClipMode::Forward,
+            repeat: None,
+            events: vec![ClipEvent {
+                name: "one".into(),
+                frame: 1,
+            }],
+        };
+        // Frame 1 starts at every whole millisecond past the first; the walk stops when its
+        // clock saturates, so the start at `u64::MAX` itself is not reached, as before.
+        let near_end = clip.events_between(u64::MAX - 1_000, u64::MAX);
+        assert_eq!(near_end.len(), 999);
+        assert_eq!(names(clip.events_between(0, 3)), ["one", "one", "one"]);
     }
 
     #[test]
