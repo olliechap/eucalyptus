@@ -199,9 +199,14 @@ pub fn cook_virtual_texture(
         let src = &mips[m as usize];
         let mut slot = slots[i].lock().unwrap_or_else(|p| p.into_inner());
         for j in 0..side {
-            let sy = desc.address.apply(i64::from(y) * page + j as i64 - border, h) as usize;
+            let sy = desc
+                .address
+                .apply(i64::from(y) * page + j as i64 - border, h) as usize;
             for k in 0..side {
-                let sx = desc.address.apply(i64::from(x) * page + k as i64 - border, w) as usize;
+                let sx = desc
+                    .address
+                    .apply(i64::from(x) * page + k as i64 - border, w)
+                    as usize;
                 let from = (sy * w as usize + sx) * 4;
                 let to = (j * side + k) * 4;
                 slot[to..to + 4].copy_from_slice(&src[from..from + 4]);
@@ -221,7 +226,10 @@ mod tests {
     #[test]
     fn the_srgb_table_round_trips_every_code() {
         for code in 0..=255u8 {
-            assert_eq!(linear16_to_srgb(u32::from(SRGB_TO_LINEAR16[usize::from(code)])), code);
+            assert_eq!(
+                linear16_to_srgb(u32::from(SRGB_TO_LINEAR16[usize::from(code)])),
+                code
+            );
         }
         assert_eq!(linear16_to_srgb(65535), 255);
         assert_eq!(linear16_to_srgb(0), 0);

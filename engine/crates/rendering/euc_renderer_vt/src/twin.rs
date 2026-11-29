@@ -36,7 +36,8 @@ impl CpuAtlas {
             let (sx, sy) = slot_origin(upload.slot, self.slots_per_side, self.slot_texels);
             for row in 0..s {
                 let dst = ((sy as usize + row) * self.side as usize + sx as usize) * 4;
-                self.texels[dst..dst + s * 4].copy_from_slice(&upload.bytes[row * s * 4..(row + 1) * s * 4]);
+                self.texels[dst..dst + s * 4]
+                    .copy_from_slice(&upload.bytes[row * s * 4..(row + 1) * s * 4]);
             }
         }
     }
@@ -90,7 +91,10 @@ pub fn bilinear_with(x: f32, y: f32, texel: impl Fn(i64, i64) -> [f32; 4]) -> [f
 /// The texel at which a slot's page (with its border) starts in the atlas.
 pub fn slot_origin(slot: u16, slots_per_side: u32, slot_texels: u32) -> (u32, u32) {
     let s = u32::from(slot);
-    ((s % slots_per_side) * slot_texels, (s / slots_per_side) * slot_texels)
+    (
+        (s % slots_per_side) * slot_texels,
+        (s / slots_per_side) * slot_texels,
+    )
 }
 
 /// The texture coordinate brought inside 0..1 by the address mode.

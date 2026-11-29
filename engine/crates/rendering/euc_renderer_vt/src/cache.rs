@@ -123,12 +123,7 @@ impl PageCache {
 
     /// Takes every page of one texture out.
     pub fn remove_texture(&mut self, vt: VirtualTextureId) -> Vec<PageKey> {
-        let keys: Vec<PageKey> = self
-            .pages
-            .keys()
-            .filter(|k| k.vt == vt)
-            .copied()
-            .collect();
+        let keys: Vec<PageKey> = self.pages.keys().filter(|k| k.vt == vt).copied().collect();
         for key in &keys {
             self.remove(*key);
         }
@@ -156,10 +151,19 @@ mod tests {
         assert_eq!(cache.insert(key(1), 2, false).unwrap().slot, 1);
         // Both were used before frame 3; key 0 longest ago.
         let placed = cache.insert(key(2), 3, false).unwrap();
-        assert_eq!(placed, Placed { slot: 0, evicted: Some(key(0)) });
+        assert_eq!(
+            placed,
+            Placed {
+                slot: 0,
+                evicted: Some(key(0))
+            }
+        );
         // Key 1 is touched in frame 4, so key 2 goes.
         cache.touch(key(1), 4);
-        assert_eq!(cache.insert(key(3), 4, false).unwrap().evicted, Some(key(2)));
+        assert_eq!(
+            cache.insert(key(3), 4, false).unwrap().evicted,
+            Some(key(2))
+        );
         // Every page was used this frame: nothing goes.
         assert_eq!(cache.insert(key(4), 4, false), None);
     }

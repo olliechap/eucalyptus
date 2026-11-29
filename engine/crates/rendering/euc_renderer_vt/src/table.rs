@@ -101,8 +101,7 @@ impl PageTable {
     /// The mip a page would be sampled from now: its own when resident, an ancestor's, or one
     /// past the top mip when nothing over it is resident.
     pub fn resolved_mip(&self, mip: u8, x: u32, y: u32) -> u8 {
-        self.entry(mip, x, y)
-            .map_or(self.layout.mips(), |e| e.mip)
+        self.entry(mip, x, y).map_or(self.layout.mips(), |e| e.mip)
     }
 
     /// Every packed entry of one mip, rows in order.
@@ -122,7 +121,10 @@ impl PageTable {
         level.own[(y * level.width + x) as usize] = slot.map_or(u32::MAX, u32::from);
         for m in (0..=mip).rev() {
             let shift = mip - m;
-            let (width, height) = (self.mips[usize::from(m)].width, self.mips[usize::from(m)].height);
+            let (width, height) = (
+                self.mips[usize::from(m)].width,
+                self.mips[usize::from(m)].height,
+            );
             let x0 = (x << shift).min(width);
             let y0 = (y << shift).min(height);
             let x1 = ((x + 1) << shift).min(width);
@@ -223,8 +225,20 @@ mod tests {
         assert_eq!(
             dirty,
             vec![
-                DirtyRect { mip: 0, x: 2, y: 0, width: 2, height: 2 },
-                DirtyRect { mip: 1, x: 1, y: 0, width: 1, height: 1 },
+                DirtyRect {
+                    mip: 0,
+                    x: 2,
+                    y: 0,
+                    width: 2,
+                    height: 2
+                },
+                DirtyRect {
+                    mip: 1,
+                    x: 1,
+                    y: 0,
+                    width: 1,
+                    height: 1
+                },
             ]
         );
         assert_eq!(table.rect_words(&dirty[0]), vec![pack_entry(1, 1); 4]);

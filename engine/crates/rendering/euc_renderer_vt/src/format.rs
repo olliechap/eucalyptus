@@ -138,8 +138,8 @@ impl VtHeader {
             return bad("unknown address mode");
         };
         let layout = VtLayout::new(
+            u32_at(12),
             u32_at(16),
-            u32_at(20),
             u32::from(u16_at(8)),
             u32::from(h[10]),
         )
@@ -147,18 +147,18 @@ impl VtHeader {
         if layout.mips() != h[11] {
             return bad("the mip count does not match the size");
         }
-        if layout.page_count() != u32_at(24) {
+        if layout.page_count() != u32_at(20) {
             return bad("the page count does not match the size");
         }
         if u32_at(36) != 0 {
             return bad("the reserved word is not 0");
         }
-        let total_bytes = u64::from_le_bytes(h[32..40].try_into().expect("8 bytes"));
+        let total_bytes = u64::from_le_bytes(h[28..36].try_into().expect("8 bytes"));
         let header = Self {
             layout,
             format,
             address,
-            fallback: [h[28], h[29], h[30], h[31]],
+            fallback: [h[24], h[25], h[26], h[27]],
             total_bytes,
         };
         let pages = u64::from(layout.page_count()) * layout.page_bytes() as u64;
@@ -206,7 +206,11 @@ impl VtIndex {
                     "a page of {size} bytes; pages are {page}"
                 )));
             }
-            if offset < len || offset.checked_add(page).is_none_or(|end| end > header.total_bytes) {
+            if offset < len
+                || offset
+                    .checked_add(page)
+                    .is_none_or(|end| end > header.total_bytes)
+            {
                 return Err(VtError::Format(format!(
                     "a page at {offset} outside the file's pages"
                 )));

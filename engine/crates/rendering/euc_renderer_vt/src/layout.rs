@@ -64,7 +64,9 @@ impl VtLayout {
     pub fn new(width: u32, height: u32, page_texels: u32, border: u32) -> Result<Self, VtError> {
         let bad = |why: String| Err(VtError::Layout(why));
         if !width.is_power_of_two() || !height.is_power_of_two() {
-            return bad(format!("{width}x{height} is not a power of two on both sides"));
+            return bad(format!(
+                "{width}x{height} is not a power of two on both sides"
+            ));
         }
         if !page_texels.is_power_of_two() || !(16..=1024).contains(&page_texels) {
             return bad(format!(
@@ -116,19 +118,13 @@ impl VtLayout {
 
     /// Texels of mip `mip`.
     pub fn mip_size(&self, mip: u8) -> (u32, u32) {
-        (
-            (self.width >> mip).max(1),
-            (self.height >> mip).max(1),
-        )
+        ((self.width >> mip).max(1), (self.height >> mip).max(1))
     }
 
     /// Pages of mip `mip` along each side.
     pub fn pages(&self, mip: u8) -> (u32, u32) {
         let (w, h) = self.mip_size(mip);
-        (
-            w.div_ceil(self.page_texels),
-            h.div_ceil(self.page_texels),
-        )
+        (w.div_ceil(self.page_texels), h.div_ceil(self.page_texels))
     }
 
     /// Pages in every mip.

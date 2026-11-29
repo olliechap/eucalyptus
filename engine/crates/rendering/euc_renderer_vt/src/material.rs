@@ -114,22 +114,23 @@ impl VtTestMaterial {
             ))
             .map_err(rhi)?;
         let source = format!("{VT_WGSL}\n{MATERIAL_WGSL}");
-        let pipeline = |label: &str, entry: &str, format: Format| -> Result<PipelineHandle, VtError> {
-            let mut desc = GraphicsPipelineDesc::new(label, shaders.stage(&source, "vs"));
-            desc.fragment = Some(shaders.stage(&source, entry));
-            desc.color_targets = vec![ColorTarget::new(format)];
-            desc.layouts = vec![plane_layout, vt_layout];
-            let handle = device
-                .pipeline_cache()
-                .get_or_create_blocking(&PipelineDesc::Graphics(desc), shaders);
-            match device.pipeline_cache().status(handle) {
-                PipelineStatus::Ready => Ok(handle),
-                _ => Err(VtError::Gpu(format!(
-                    "{label}: {:?}",
-                    device.pipeline_cache().error(handle)
-                ))),
-            }
-        };
+        let pipeline =
+            |label: &str, entry: &str, format: Format| -> Result<PipelineHandle, VtError> {
+                let mut desc = GraphicsPipelineDesc::new(label, shaders.stage(&source, "vs"));
+                desc.fragment = Some(shaders.stage(&source, entry));
+                desc.color_targets = vec![ColorTarget::new(format)];
+                desc.layouts = vec![plane_layout, vt_layout];
+                let handle = device
+                    .pipeline_cache()
+                    .get_or_create_blocking(&PipelineDesc::Graphics(desc), shaders);
+                match device.pipeline_cache().status(handle) {
+                    PipelineStatus::Ready => Ok(handle),
+                    _ => Err(VtError::Gpu(format!(
+                        "{label}: {:?}",
+                        device.pipeline_cache().error(handle)
+                    ))),
+                }
+            };
         let color = pipeline("vt.test_material.color", "fs_color", color_format)?;
         let feedback = pipeline("vt.test_material.feedback", "fs_feedback", Format::Rg32Uint)?;
         let uniform = device
@@ -162,7 +163,13 @@ impl VtTestMaterial {
     }
 
     /// Clears `target` to `clear` and draws the plane into it.
-    pub fn draw_color(&self, encoder: &mut CommandEncoder, target: Texture, clear: [f64; 4], vt: BindGroup) {
+    pub fn draw_color(
+        &self,
+        encoder: &mut CommandEncoder,
+        target: Texture,
+        clear: [f64; 4],
+        vt: BindGroup,
+    ) {
         encoder.begin_render_pass(&RenderPassDesc {
             label: "vt.test_material.color".into(),
             color: vec![ColorAttachment::clear(target, clear)],
@@ -177,7 +184,12 @@ impl VtTestMaterial {
     }
 
     /// Clears the feedback target to "no texture" and draws the plane's requests into it.
-    pub fn draw_feedback(&self, encoder: &mut CommandEncoder, target: &FeedbackTarget, vt: BindGroup) {
+    pub fn draw_feedback(
+        &self,
+        encoder: &mut CommandEncoder,
+        target: &FeedbackTarget,
+        vt: BindGroup,
+    ) {
         encoder.begin_render_pass(&RenderPassDesc {
             label: "vt.test_material.feedback".into(),
             color: vec![ColorAttachment::clear(target.texture(), [0.0; 4])],

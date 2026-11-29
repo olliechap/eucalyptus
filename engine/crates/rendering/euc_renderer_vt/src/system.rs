@@ -220,8 +220,10 @@ impl VtStats {
     }
 }
 
-/// Request order: larger error first, then more pixels, then key.
-type Rank = (Reverse<u8>, Reverse<u32>, PageKey);
+/// Request order: a top-mip page first, then coarser mips, then more pixels, then key. Coarse
+/// first closes the gap between what is shown and what is asked for fastest, a mip at a time
+/// over the widest area; a page's ancestors are few, so its own read follows soon after.
+type Rank = (Reverse<bool>, Reverse<u8>, Reverse<u32>, PageKey);
 
 #[derive(Clone, Copy, Debug)]
 struct InFlight {
@@ -344,7 +346,7 @@ impl VirtualTextureSystem {
             self.in_flight.remove(&key);
             self.to_cancel.insert(key);
         }
-        self.waiting.retain(|rank, _| rank.2.vt != id);
+        self.waiting.retain(|rank, _| rank.3.vt != id);
         self.retry_after.retain(|k, _| k.vt != id);
     }
 
@@ -488,23 +490,25 @@ impl VirtualTextureSystem {
 
         // 4. Ask for the best-ranked missing pages, up to the in-flight cap.
         self.retry_after.retain(|_, after| *after > frame);
-        let waiting: BTreeSet<PageKey> = self.waiting.keys().map(|r| r.2).collect();
-        let mut ranked: Vec<Rank> = candidates
+        let waiting: BTreeSet<PageKey> = self.waiting.keys().map(|r| r.3).collect();
+        let mut ranked: Vec<(Rank, u8)> = candidates
             .iter()
             .filter(|(k, _)| {
                 !self.in_flight.contains_key(k)
                     && !self.retry_after.contains_key(k)
                     && !waiting.contains(k)
             })
-            .map(|(k, &(error, count))| (Reverse(error), Reverse(count), *k))
+            .map(|(k, &(error, count))| {
+                let top = k.mip == self.textures[&k.vt].header.layout.top_mip();
+                ((Reverse(top), Reverse(k.mip), Reverse(count), *k), error)
+            })
             .collect();
         ranked.sort_unstable();
-        let room = (self.settings.max_requests_in_flight as usize).saturating_sub(self.in_flight.len());
-        for rank in ranked.into_iter().take(room) {
-            let key = rank.2;
-            let top = self.textures[&key.vt].header.layout.top_mip();
-            let critical = key.mip == top;
-            let error = rank.0 .0;
+        let room =
+            (self.settings.max_requests_in_flight as usize).saturating_sub(self.in_flight.len());
+        for (rank, error) in ranked.into_iter().take(room) {
+            let key = rank.3;
+            let critical = rank.0 .0;
             let priority = if critical {
                 IoPriority::Critical
             } else if key.mip < NEAR_MIPS || error >= 3 {
@@ -567,16 +571,16 @@ impl VirtualTextureSystem {
             let Some((&rank, _)) = self.waiting.first_key_value() else {
                 break;
             };
-            let key = rank.2;
-            let top = self.textures[&key.vt].header.layout.top_mip();
-            let Some(spot) = self.cache.insert(key, frame, key.mip == top) else {
+            let key = rank.3;
+            let Some(spot) = self.cache.insert(key, frame, rank.0 .0) else {
                 self.stats.atlas_full_total += 1;
                 break;
             };
             let waiting = self.waiting.remove(&rank).expect("first entry");
             if let Some(victim) = spot.evicted {
                 if let Some(t) = self.textures.get_mut(&victim.vt) {
-                    t.table.set(victim.mip, victim.x.into(), victim.y.into(), None);
+                    t.table
+                        .set(victim.mip, victim.x.into(), victim.y.into(), None);
                 }
                 self.frame.evicted.push(victim);
                 self.stats.evicted_total += 1;

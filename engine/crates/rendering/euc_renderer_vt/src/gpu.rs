@@ -55,7 +55,11 @@ pub struct VtGpu {
 
 impl VtGpu {
     /// The atlas for `format`, `r.vt.atlas_size` texels a side.
-    pub fn new(device: &Device, settings: VtSettings, format: VtPageFormat) -> Result<Self, VtError> {
+    pub fn new(
+        device: &Device,
+        settings: VtSettings,
+        format: VtPageFormat,
+    ) -> Result<Self, VtError> {
         let side = settings.atlas_size;
         let max = device.caps().max_texture_dimension_2d;
         if side > max {
@@ -83,7 +87,11 @@ impl VtGpu {
                     BindGroupLayoutEntry::new(0, stages, BindingType::UniformBuffer),
                     BindGroupLayoutEntry::new(1, stages, BindingType::TEXTURE_2D_UINT),
                     BindGroupLayoutEntry::new(2, stages, BindingType::TEXTURE_2D),
-                    BindGroupLayoutEntry::new(3, stages, BindingType::Sampler(SamplerKind::Filtering)),
+                    BindGroupLayoutEntry::new(
+                        3,
+                        stages,
+                        BindingType::Sampler(SamplerKind::Filtering),
+                    ),
                 ],
             ))
             .map_err(rhi)?;
@@ -109,7 +117,12 @@ impl VtGpu {
 
     /// Creates a texture's indirection texture and parameters. Its table is written by the
     /// next [`VtGpu::apply`].
-    pub fn add(&mut self, device: &Device, id: VirtualTextureId, header: &VtHeader) -> Result<(), VtError> {
+    pub fn add(
+        &mut self,
+        device: &Device,
+        id: VirtualTextureId,
+        header: &VtHeader,
+    ) -> Result<(), VtError> {
         if header.format != self.format {
             return Err(VtError::Layout(format!(
                 "a {:?} texture in the {:?} atlas",
@@ -220,7 +233,11 @@ impl VtGpu {
 
     /// Writes every texture's whole table: after [`VtGpu::add`] of a texture that already has
     /// resident pages.
-    pub fn write_tables(&self, device: &Device, system: &VirtualTextureSystem) -> Result<(), VtError> {
+    pub fn write_tables(
+        &self,
+        device: &Device,
+        system: &VirtualTextureSystem,
+    ) -> Result<(), VtError> {
         for (id, t) in &self.textures {
             let Some(table) = system.table(*id) else {
                 continue;
@@ -228,7 +245,11 @@ impl VtGpu {
             let layout = table.layout();
             for m in 0..layout.mips() {
                 let (w, h) = layout.pages(m);
-                let bytes: Vec<u8> = table.mip_words(m).iter().flat_map(|w| w.to_le_bytes()).collect();
+                let bytes: Vec<u8> = table
+                    .mip_words(m)
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .collect();
                 let region = TextureRegion {
                     mip: u32::from(m),
                     origin: [0; 3],
@@ -270,7 +291,12 @@ pub struct FeedbackTarget {
 }
 
 impl FeedbackTarget {
-    pub fn new(device: &Device, view_width: u32, view_height: u32, scale: u32) -> Result<Self, VtError> {
+    pub fn new(
+        device: &Device,
+        view_width: u32,
+        view_height: u32,
+        scale: u32,
+    ) -> Result<Self, VtError> {
         let scale = scale.max(1);
         let width = view_width.div_ceil(scale).max(1);
         let height = view_height.div_ceil(scale).max(1);
@@ -321,7 +347,11 @@ impl FeedbackTarget {
 
     /// Copies the target and reads it, after the feedback pass, in the same list. Outside any
     /// pass.
-    pub fn record_readback(&mut self, encoder: &mut CommandEncoder, frame: u64) -> Result<(), VtError> {
+    pub fn record_readback(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        frame: u64,
+    ) -> Result<(), VtError> {
         if self.pending.len() >= FEEDBACK_IN_FLIGHT {
             self.skipped += 1;
             return Ok(());
@@ -337,7 +367,11 @@ impl FeedbackTarget {
             },
         );
         let read = encoder
-            .read_buffer(self.buffer, 0, u64::from(self.row_bytes) * u64::from(self.height))
+            .read_buffer(
+                self.buffer,
+                0,
+                u64::from(self.row_bytes) * u64::from(self.height),
+            )
             .map_err(rhi)?;
         self.pending.push_back((frame, read));
         Ok(())
@@ -368,7 +402,10 @@ impl FeedbackTarget {
         for row in 0..self.height as usize {
             let start = row * self.row_bytes as usize;
             let line = &bytes[start..start + self.width as usize * 8];
-            words.extend(line.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+            words.extend(
+                line.chunks_exact(4)
+                    .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+            );
         }
         words
     }
