@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
-pub const USAGE: &str = "cargo run --release -p xtask -- mutants [--base REF] [--crate C]... [--file F]... [--seed S] [--max N] [--minutes M] [--list]";
+pub const USAGE: &str = "cargo run --release -p xtask -- mutants [--base REF] [--crate C]... [--file F]... [--seed S] [--max N] [--skip N] [--minutes M] [--list]";
 
 /// The settings this command reads.
 pub const SURVIVAL_KEY: &str = "verify.mutation_survival_max";
@@ -54,6 +54,9 @@ pub struct MutantsArgs {
     pub seed: Option<u64>,
     pub max: Option<usize>,
     pub minutes: Option<u64>,
+    /// Leave out the first N selected mutants, in run order: resumes a run cut off after
+    /// `mutant N/...` (VER-39). The skipped ones are not counted.
+    pub skip: usize,
     pub list: bool,
 }
 
@@ -75,6 +78,7 @@ impl MutantsArgs {
                 "--file" => out.files.push(args.next().ok_or("--file needs a value")?),
                 "--seed" => out.seed = Some(number("--seed", args.next())?),
                 "--max" => out.max = Some(number("--max", args.next())?.max(1) as usize),
+                "--skip" => out.skip = number("--skip", args.next())? as usize,
                 "--minutes" => out.minutes = Some(number("--minutes", args.next())?.max(1)),
                 "--list" => out.list = true,
                 other => return Err(format!("unknown argument {other}\nusage: {USAGE}")),
@@ -1213,6 +1217,19 @@ pub fn mutants(engine: &Path, args: &MutantsArgs) -> Result<i32, String> {
                 .push(mutant);
         }
     }
+    let mut skip = args.skip;
+    for mutants in by_crate.values_mut() {
+        let cut = skip.min(mutants.len());
+        mutants.drain(..cut);
+        skip -= cut;
+    }
+    by_crate.retain(|_, mutants| !mutants.is_empty());
+    if args.skip > 0 {
+        println!(
+            "mutants: skipped the first {} selected mutants (--skip)",
+            args.skip
+        );
+    }
     let selected: usize = by_crate.values().map(Vec::len).sum();
     println!(
         "mutants: base {base} ({how}), {} changed files, {total} mutants, {selected} selected in {} crates (at most {max}, seed {seed}; rerun with --base {base} --seed {seed}), {minutes} min budget, survival limit {survival_max:.2}",
@@ -1358,6 +1375,8 @@ mod tests {
                 "9",
                 "--minutes",
                 "5",
+                "--skip",
+                "12",
                 "--list",
             ]
             .map(String::from)
@@ -1367,6 +1386,7 @@ mod tests {
         assert_eq!(args.base.as_deref(), Some("origin/main"));
         assert_eq!(args.crates, ["a", "b"]);
         assert_eq!(args.files, ["src/hidden.rs"]);
+        assert_eq!(args.skip, 12);
         assert_eq!(
             (args.seed, args.max, args.minutes, args.list),
             (Some(7), Some(9), Some(5), true)
