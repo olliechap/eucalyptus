@@ -39,6 +39,7 @@ pub mod bench;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 pub mod fuzz;
+pub mod hidden;
 pub mod scratch;
 
 /// The environment variable naming the file test records are appended to.

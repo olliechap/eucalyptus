@@ -35,6 +35,12 @@
 //! target for a time with a new seed each night, in release with overflow checks on. There is no
 //! coverage feedback: `cargo fuzz` on a nightly (`engine/fuzz/`) remains the deeper tool, and
 //! these targets are the floor every decoder gets on the pinned stable toolchain.
+//!
+//! On the gate host, a target also runs its hidden variants (VER-38): the `fuzz.<target>`
+//! family of the store [`hidden::Setup::from_env`](crate::hidden::Setup::from_env) opens, after
+//! its public inputs. A hidden input is never traced or kept, and its failure names the target
+//! and the variant's index only ([`FailureKind::Hidden`]); with no store, or no signed policy,
+//! the report's `hidden` line says they were skipped.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -43,6 +49,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use crate::hidden::{Family, Guard, Setup, VariantId};
 
 /// The seed, a `u64` in decimal or `0x` hex. Without it every run uses [`DEFAULT_SEED`].
 pub const SEED_ENV: &str = "EUC_FUZZ_SEED";
@@ -60,6 +68,8 @@ pub const HANG_ENV: &str = "EUC_FUZZ_HANG_S";
 /// A folder: each input is written to `<folder>/<target>.bin` before it runs, so an input that
 /// aborts the process (an allocation the machine refuses) is on disk afterwards.
 pub const TRACE_ENV: &str = "EUC_FUZZ_TRACE";
+/// Run only hidden variant `n` of each target that has one (on the gate host).
+pub const HIDDEN_ENV: &str = "EUC_FUZZ_HIDDEN";
 
 /// Inputs a target runs in `cargo test`.
 pub const SMOKE_CASES: u64 = 200;
@@ -404,6 +414,8 @@ pub struct Config {
     pub replay: Option<PathBuf>,
     pub hang_s: u64,
     pub trace: Option<PathBuf>,
+    /// Only this hidden variant of each target, and no public input.
+    pub hidden: Option<u32>,
 }
 
 impl Default for Config {
@@ -417,6 +429,7 @@ impl Default for Config {
             replay: None,
             hang_s: HANG_SECONDS,
             trace: None,
+            hidden: None,
         }
     }
 }
@@ -464,6 +477,9 @@ impl Config {
         config.trace = lookup(TRACE_ENV)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
+        config.hidden = number(HIDDEN_ENV).map(|n| {
+            u32::try_from(n).unwrap_or_else(|_| panic!("{HIDDEN_ENV}={n} is past the last index"))
+        });
         config
     }
 
@@ -482,6 +498,13 @@ pub enum FailureKind {
     /// The input ran past `verify.fuzz_hang_s`. Reported by the watchdog, which then ends the
     /// process, so a [`Report`] never holds one; it is here for the printed line.
     Hang,
+    /// A hidden variant failed: the kind (`panic`, `alloc`, `hang`, `store`, `withheld`) and,
+    /// for a panic, its place in the engine's code. The panic's message and the allocation's
+    /// size are withheld: both are computed from the variant.
+    Hidden {
+        kind: &'static str,
+        place: Option<String>,
+    },
 }
 
 impl FailureKind {
@@ -490,6 +513,7 @@ impl FailureKind {
             Self::Panic(_) => "panic",
             Self::Alloc { .. } => "alloc",
             Self::Hang => "hang",
+            Self::Hidden { kind, .. } => kind,
         }
     }
 }
@@ -505,6 +529,13 @@ impl fmt::Display for FailureKind {
                 )
             }
             Self::Hang => f.write_str("ran past its time"),
+            Self::Hidden { kind, place } => {
+                write!(f, "a hidden variant failed: {kind}")?;
+                if let Some(place) = place {
+                    write!(f, " at {place}")?;
+                }
+                f.write_str(" (its message, sizes and bytes are withheld)")
+            }
         }
     }
 }
@@ -519,11 +550,44 @@ pub struct Failure {
     pub kind: FailureKind,
     pub input_len: usize,
     pub reproducer: Option<PathBuf>,
+    /// The hidden variant that failed. Such a failure has no reproducer, and its `input_len`
+    /// and `seed` are 0.
+    pub variant: Option<VariantId>,
+}
+
+impl Failure {
+    fn hidden(target: &str, variant: VariantId, kind: FailureKind) -> Self {
+        Self {
+            target: target.to_string(),
+            seed: 0,
+            case: None,
+            kind,
+            input_len: 0,
+            reproducer: None,
+            variant: Some(variant),
+        }
+    }
 }
 
 impl fmt::Display for Failure {
     /// One line `xtask fuzz` reads, then the detail and the replay command.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(variant) = &self.variant {
+            let krate = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "<crate>".to_string());
+            writeln!(
+                f,
+                "fuzz failure: target={} variant={variant} kind={}",
+                self.target,
+                self.kind.label()
+            )?;
+            writeln!(f, "  {}", self.kind)?;
+            return write!(
+                f,
+                "  replay on the gate host: {TARGET_ENV}={} {HIDDEN_ENV}={} cargo test -p {krate} \
+                 --test fuzz",
+                self.target, variant.index
+            );
+        }
         let case = self
             .case
             .map_or_else(|| "replay".to_string(), |c| c.to_string());
@@ -573,10 +637,15 @@ pub struct TargetRun {
 pub struct Report {
     pub runs: Vec<TargetRun>,
     pub failures: Vec<Failure>,
+    /// What happened to hidden variants: how many ran from what kind of store, or why none did.
+    pub hidden: String,
 }
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.hidden.is_empty() {
+            writeln!(f, "fuzz {}", self.hidden)?;
+        }
         for run in &self.runs {
             writeln!(
                 f,
@@ -598,7 +667,7 @@ thread_local! {
     /// Whether this thread is running a fuzz input: its panics are recorded, not printed.
     static FUZZING: Cell<bool> = const { Cell::new(false) };
     /// The message and place of this thread's last panic while fuzzing.
-    static LAST_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_PANIC: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
 /// Installs, once, a panic hook that keeps quiet about panics on a fuzzing thread and records
@@ -611,11 +680,10 @@ fn install_quiet_hook() {
             if FUZZING.try_with(Cell::get).unwrap_or(false) {
                 let place = info
                     .location()
-                    .map(|l| format!(" at {}:{}", l.file(), l.line()))
+                    .map(|l| format!("{}:{}", l.file(), l.line()))
                     .unwrap_or_default();
                 let message = payload_text(info.payload());
-                let _ =
-                    LAST_PANIC.try_with(|p| *p.borrow_mut() = Some(format!("{message}{place}")));
+                let _ = LAST_PANIC.try_with(|p| *p.borrow_mut() = Some((message, place)));
             } else {
                 previous(info);
             }
@@ -638,7 +706,9 @@ struct Running {
     target: String,
     seed: u64,
     case: Option<u64>,
+    /// Empty for a hidden variant, which the watchdog never writes out.
     input: Vec<u8>,
+    hidden: Option<(VariantId, String)>,
     since: Instant,
 }
 
@@ -669,14 +739,27 @@ impl Watchdog {
         }
     }
 
-    fn begin(&self, target: &str, seed: u64, case: Option<u64>, input: &[u8]) {
+    /// `hidden` is the variant and its failure line, already guarded, printed on a hang.
+    fn begin(
+        &self,
+        target: &str,
+        seed: u64,
+        case: Option<u64>,
+        input: &[u8],
+        hidden: Option<(VariantId, String)>,
+    ) {
         let (lock, wake) = &*self.shared;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.running = Some(Running {
             target: target.to_string(),
             seed,
             case,
-            input: input.to_vec(),
+            input: if hidden.is_some() {
+                Vec::new()
+            } else {
+                input.to_vec()
+            },
+            hidden,
             since: Instant::now(),
         });
         wake.notify_one();
@@ -713,6 +796,10 @@ fn watch(shared: &(Mutex<WatchState>, Condvar), hang: Duration) {
                 if spent >= hang {
                     let running = state.running.take().expect("checked above");
                     drop(state);
+                    if let Some((_, line)) = running.hidden {
+                        eprintln!("{line}");
+                        std::process::exit(101);
+                    }
                     let failure = Failure {
                         reproducer: keep_reproducer(
                             &running.target,
@@ -725,6 +812,7 @@ fn watch(shared: &(Mutex<WatchState>, Condvar), hang: Duration) {
                         case: running.case,
                         kind: FailureKind::Hang,
                         input_len: running.input.len(),
+                        variant: None,
                     };
                     eprintln!("{failure}");
                     std::process::exit(101);
@@ -754,6 +842,7 @@ fn keep_reproducer(target: &str, seed: u64, case: Option<u64>, input: &[u8]) -> 
 pub struct Fuzzer {
     probe: Option<AllocProbe>,
     targets: Vec<Target>,
+    hidden: Option<Setup>,
 }
 
 impl Fuzzer {
@@ -762,7 +851,14 @@ impl Fuzzer {
         Self {
             probe,
             targets: Vec::new(),
+            hidden: None,
         }
+    }
+
+    /// Hidden variants from `setup` rather than from the environment ([`Setup::from_env`]).
+    pub fn with_hidden(mut self, setup: Setup) -> Self {
+        self.hidden = Some(setup);
+        self
     }
 
     pub fn target(mut self, target: Target) -> Self {
@@ -796,6 +892,12 @@ impl Fuzzer {
             std::fs::read(path)
                 .unwrap_or_else(|err| panic!("{REPLAY_ENV}={}: {err}", path.display()))
         });
+        let hidden = match (&replay, &self.hidden) {
+            // A replay runs its file and nothing else.
+            (Some(_), _) => None,
+            (None, Some(setup)) => Some(Hidden::new(setup)),
+            (None, None) => Some(Hidden::from(HiddenSetup::Owned(Setup::from_env()))),
+        };
         for target in self.targets.iter().filter(|t| config.keeps(&t.name)) {
             let started = Instant::now();
             let mut run = TargetRun {
@@ -806,18 +908,19 @@ impl Fuzzer {
             };
             if let Some(bytes) = &replay {
                 run.cases = 1;
-                if let Some(kind) = self.check(target, config, &watchdog, None, bytes) {
+                if let Some(fail) = self.check(target, config, &watchdog, None, bytes, None) {
                     run.failed = true;
                     report.failures.push(Failure {
                         target: target.name.clone(),
                         seed: config.seed,
                         case: None,
-                        kind,
+                        kind: fail.public(),
                         input_len: bytes.len(),
                         reproducer: Some(config.replay.clone().expect("replaying")),
+                        variant: None,
                     });
                 }
-            } else {
+            } else if config.hidden.is_none() {
                 let deadline = config.seconds.map(|s| started + Duration::from_secs(s));
                 let cases = config.cases.map(|c| c.max(target.seeds.len() as u64));
                 let mut case = 0u64;
@@ -829,15 +932,15 @@ impl Fuzzer {
                         break;
                     }
                     let input = target.input(config.seed, case);
-                    let outcome = self.check(target, config, &watchdog, Some(case), &input);
+                    let outcome = self.check(target, config, &watchdog, Some(case), &input, None);
                     case += 1;
-                    if let Some(kind) = outcome {
+                    if let Some(fail) = outcome {
                         run.failed = true;
                         report.failures.push(Failure {
                             target: target.name.clone(),
                             seed: config.seed,
                             case: Some(case - 1),
-                            kind,
+                            kind: fail.public(),
                             input_len: input.len(),
                             reproducer: keep_reproducer(
                                 &target.name,
@@ -845,20 +948,115 @@ impl Fuzzer {
                                 Some(case - 1),
                                 &input,
                             ),
+                            variant: None,
                         });
                         break;
                     }
                 }
                 run.cases = case;
             }
+            if let Some(hidden) = &hidden {
+                let (cases, failures) = self.run_hidden(target, config, &watchdog, hidden);
+                run.cases += cases;
+                run.failed |= !failures.is_empty();
+                report.failures.extend(failures);
+            }
             run.millis = started.elapsed().as_millis() as u64;
             report.runs.push(run);
         }
         drop(watchdog);
+        if let Some(hidden) = hidden {
+            report.hidden = hidden.summary();
+        }
         report
     }
 
-    /// Runs one input: `None` when it passes.
+    /// Runs `target`'s hidden family; returns how many variants ran and the failures, each
+    /// already through the guard.
+    fn run_hidden(
+        &self,
+        target: &Target,
+        config: &Config,
+        watchdog: &Watchdog,
+        hidden: &Hidden,
+    ) -> (u64, Vec<Failure>) {
+        let Some(store) = hidden.setup.store() else {
+            return (0, Vec::new());
+        };
+        // A target whose name is not a plain family name has no hidden variants.
+        let Ok(family) = Family::fuzz(&target.name) else {
+            return (0, Vec::new());
+        };
+        let store_failure = |err: crate::hidden::HiddenError| {
+            let id = VariantId {
+                family: family.clone(),
+                index: 0,
+            };
+            let failure = Failure::hidden(
+                &target.name,
+                id,
+                FailureKind::Hidden {
+                    kind: "store",
+                    place: Some(err.to_string()),
+                },
+            );
+            (0, vec![hidden.guarded(failure)])
+        };
+        let count = match store.count(&family) {
+            Ok(count) => count,
+            Err(err) => return store_failure(err),
+        };
+        let indices: Vec<u32> = match config.hidden {
+            Some(n) if n < count => vec![n],
+            Some(_) => Vec::new(),
+            None => (0..count).collect(),
+        };
+        let mut ran = 0;
+        for index in indices {
+            let id = VariantId {
+                family: family.clone(),
+                index,
+            };
+            let variant = match store.fetch(&id) {
+                Ok(variant) => variant,
+                Err(err) => return store_failure(err),
+            };
+            let mut input = variant.bytes().to_vec();
+            if let Some(fixup) = &target.fixup {
+                fixup(&mut input);
+            }
+            hidden.add(&variant);
+            let hang_line = hidden
+                .guarded(Failure::hidden(
+                    &target.name,
+                    id.clone(),
+                    FailureKind::Hidden {
+                        kind: "hang",
+                        place: None,
+                    },
+                ))
+                .to_string();
+            let outcome = self.check(
+                target,
+                config,
+                watchdog,
+                None,
+                &input,
+                Some((id.clone(), hang_line)),
+            );
+            ran += 1;
+            if let Some(fail) = outcome {
+                hidden.count(ran);
+                let failure = Failure::hidden(&target.name, id, fail.hidden());
+                return (ran, vec![hidden.guarded(failure)]);
+            }
+        }
+        hidden.count(ran);
+        (ran, Vec::new())
+    }
+
+    /// Runs one input: `None` when it passes. A hidden input (`hidden` is its id and the line
+    /// a hang prints) is never written to the trace folder.
     fn check(
         &self,
         target: &Target,
@@ -866,12 +1064,13 @@ impl Fuzzer {
         watchdog: &Watchdog,
         case: Option<u64>,
         input: &[u8],
-    ) -> Option<FailureKind> {
-        if let Some(dir) = &config.trace {
+        hidden: Option<(VariantId, String)>,
+    ) -> Option<Fail> {
+        if let (Some(dir), None) = (&config.trace, &hidden) {
             let _ = std::fs::create_dir_all(dir);
             let _ = std::fs::write(dir.join(format!("{}.bin", target.name)), input);
         }
-        watchdog.begin(&target.name, config.seed, case, input);
+        watchdog.begin(&target.name, config.seed, case, input, hidden);
         if let Some(probe) = self.probe {
             (probe.reset)();
         }
@@ -881,15 +1080,132 @@ impl Fuzzer {
         let largest = self.probe.map(|probe| (probe.largest)());
         watchdog.end();
         if let Err(payload) = outcome {
-            let message = LAST_PANIC
+            let (message, place) = LAST_PANIC
                 .with(|p| p.borrow_mut().take())
-                .unwrap_or_else(|| payload_text(payload.as_ref()));
-            return Some(FailureKind::Panic(message));
+                .unwrap_or_else(|| (payload_text(payload.as_ref()), String::new()));
+            return Some(Fail::Panic { message, place });
         }
         let bound = target.bound.limit(input.len());
         match largest {
-            Some(bytes) if bytes > bound => Some(FailureKind::Alloc { bytes, bound }),
+            Some(bytes) if bytes > bound => Some(Fail::Alloc { bytes, bound }),
             _ => None,
+        }
+    }
+}
+
+/// How one input failed, before it is reported as public or hidden.
+enum Fail {
+    Panic { message: String, place: String },
+    Alloc { bytes: u64, bound: u64 },
+}
+
+impl Fail {
+    fn public(self) -> FailureKind {
+        match self {
+            Self::Panic { message, place } if place.is_empty() => FailureKind::Panic(message),
+            Self::Panic { message, place } => FailureKind::Panic(format!("{message} at {place}")),
+            Self::Alloc { bytes, bound } => FailureKind::Alloc { bytes, bound },
+        }
+    }
+
+    /// The kind and the place only.
+    fn hidden(self) -> FailureKind {
+        match self {
+            Self::Panic { place, .. } => FailureKind::Hidden {
+                kind: "panic",
+                place: (!place.is_empty()).then_some(place),
+            },
+            Self::Alloc { .. } => FailureKind::Hidden {
+                kind: "alloc",
+                place: None,
+            },
+        }
+    }
+}
+
+/// A run's hidden variants: the store's setup, the guard over every variant fetched, and the
+/// count for the report's line.
+struct Hidden<'a> {
+    setup: HiddenSetup<'a>,
+    guard: RefCell<Guard>,
+    ran: Cell<u64>,
+    targets: Cell<u64>,
+}
+
+/// The setup, borrowed from the fuzzer or owned when read from the environment.
+enum HiddenSetup<'a> {
+    Borrowed(&'a Setup),
+    Owned(Setup),
+}
+
+impl HiddenSetup<'_> {
+    fn get(&self) -> &Setup {
+        match self {
+            Self::Borrowed(setup) => setup,
+            Self::Owned(setup) => setup,
+        }
+    }
+
+    fn store(&self) -> Option<&dyn crate::hidden::VariantStore> {
+        self.get().store()
+    }
+}
+
+impl<'a> Hidden<'a> {
+    fn new(setup: &'a Setup) -> Self {
+        Self::from(HiddenSetup::Borrowed(setup))
+    }
+
+    fn from(setup: HiddenSetup<'a>) -> Self {
+        let guard = match setup.store() {
+            Some(store) => Guard::for_store(store),
+            None => Guard::new(),
+        };
+        Self {
+            setup,
+            guard: RefCell::new(guard),
+            ran: Cell::new(0),
+            targets: Cell::new(0),
+        }
+    }
+
+    fn add(&self, variant: &crate::hidden::Variant) {
+        self.guard.borrow_mut().with_variant(variant);
+    }
+
+    fn count(&self, ran: u64) {
+        if ran > 0 {
+            self.ran.set(self.ran.get() + ran);
+            self.targets.set(self.targets.get() + 1);
+        }
+    }
+
+    /// `failure`, or a failure that says its output was withheld when the guard finds any of
+    /// a variant or the store in what it would print.
+    fn guarded(&self, failure: Failure) -> Failure {
+        let text = format!("{failure}\n{failure:?}");
+        match self.guard.borrow().check(&text) {
+            Ok(()) => failure,
+            Err(_) => Failure {
+                kind: FailureKind::Hidden {
+                    kind: "withheld",
+                    place: None,
+                },
+                ..failure
+            },
+        }
+    }
+
+    fn summary(&self) -> String {
+        let setup = self.setup.get();
+        match setup {
+            Setup::Ready { .. } => format!(
+                "{}; {} variants run over {} targets",
+                setup.line(),
+                self.ran.get(),
+                self.targets.get()
+            ),
+            _ => setup.line(),
         }
     }
 }
