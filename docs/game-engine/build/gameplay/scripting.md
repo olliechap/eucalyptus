@@ -655,7 +655,7 @@ with its location; `CallError::Failed` contributes only the function's own messa
 reflected call taking an `Int`, a `Float` and a `&mut` context allocate nothing). No micro-bench:
 the allocation test covers the per-call cost that matters.
 
-Provisional on: REFL-17 (review).
+Provisional on: REFL-17 (done).
 
 Still open:
 - `Vec3` has no `Reflect` impl, so a reflected function cannot take or return one yet; text,

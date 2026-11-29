@@ -32,6 +32,9 @@
   unread target is a printed note and the hard limit stays enforced.
 - VER-05 (done): `euc_verify_bots::net_soak`, the deterministic 16-client soak, as a short test
   and as the nightly `gate.net_soak` (`xtask soak net`).
+- Note (no WP; `reviews/p4m-b14b-pr836-review.md` N1): `net_soak` does not `put` the GAME-53
+  mirrors `NetSprint` and `NetSprintParams`. That is harmless while no soak pawn carries
+  `SprintStamina`; the soak must `put` both before any soak pawn sprints with stamina.
 - VER-35 (review): `euc_verify_harness::scratch_dir`, a folder per test, and `xtask check-deps`'
   scratch path check against tests that share one.
 - **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), fuzz and mutation workers, hidden variants,
@@ -1121,6 +1124,11 @@ Still open:
 - Person check: ECS-10: run `bench_rollback_restore` (0.1 ms / 0.2 ms), `bench_rollback_capture_10k_x8` (0.25 ms / 0.5 ms) and `bench_rollback_restore_10k_x8` (1 ms / 2 ms) on the reference machine against their rows (`verify/baselines/reference/euc_ecs.json`). The container measured 0.048 ms, 0.32 to 0.38 ms and 0.55 ms. A result over a hard limit reopens ECS-10 as a defect; one over its target goes to a person as a budget question (a budget change or a layout WP).
 - Person check: VER-29: record bench_emit's baseline on the reference machine
 - Person check: VER-29: `euc_transport`'s `bench_load_16x60_sans_io` and `euc_anticheat`'s `bench_motion` (`bench_ac_16`, `bench_ac_150x60`) measure a budgeted time but only print it; on the reference machine, decide with each module's owner whether each becomes a recorded row against its spec's budget, so a budgeted bench does not stay untracked.
+- Person check: ENV-16: on the reference GPU with `r.env.cloud_temporal` on, record `env.clouds`' GPU time at quarter resolution against the cloud budget (0.8 ms, hard 1.2 ms).
+- Person check: GEOM-26: on the reference GPU, measure the visibility buffer's id raster with and without the impostor fade's `discard`; if the fade costs, file a WP that gives fading records groups of their own.
+- Person check: LGT-31: run `cargo test -p euc_lighting --test bench -- --ignored capture` on the reference GPU and record the four `bench_capture_*` rows with `budgets-sync --write`; the targets were set from the work, so a row over its target goes to a person to rule on the row.
+- Person check: POST-05: with DRS on, record the longest run of frames over the GPU budget in the spec's spike row (target ≤ 2 consecutive, hard 4). On lavapipe timings land two frames late and the run is 3; if the reference GPU shows the same, a person decides whether to restate the target or add the renderer's heavy-frame hint. The row is not changed before then.
+- Person check: MEM-13: in a P4 game session on the reference machine with `mem.budget_profile` `auto`, record each tag's peak `subtree_bytes` from the memory report against the chosen built-in profile; a tag over its soft budget in normal play goes to a person to restate the profile's row.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -1260,6 +1268,13 @@ Still open:
 - Person check: LGT-08, LGT-29: run `euc_lighting_bake` `the_field_bytes_are_pinned` and `the_card_bytes_are_pinned` on an ARM machine and on Windows; the pinned bytes must hold there (if the field's differ, see reviews/done-sweep/retro-b30-prs.md LGT-08 N1).
 - Person check: DIAG-05: connect the Tracy 0.11 GUI to a client that installs `TracyProfiler` and `Device::use_profiler_clock`, and confirm the GPU zones sit on the CPU timeline under their frames.
 - Person check: GEOM-25: on real GPU hardware with TAA on, watch the impostor cross-fade for screen-door shimmer under TAA jitter, check whether the 8 m fade suits real content, and run `euc_geometry` `tests/impostor.rs` there.
+- Person check: ENV-16: on a real scene and GPU with `r.env.cloud_temporal` on, the spec's Temporal row: no visible ghost trails under a 300 km/h camera and a 500 km/h flight, and at most 2% of cloud pixels re-marched by rejection (the tests hold this on lavapipe at 16 × 16).
+- Person check: GEOM-26: on real GPU hardware with TAA and shadow filtering on, watch a caster inside the impostor band: its screen-door shadow should blur to a partial shadow with no crawling; and run `euc_geometry` `tests/impostor.rs` and `tests/visbuffer.rs` there.
+- Person check: LGT-31: run `euc_lighting_bake` `tests/relit_captures.rs` on real GPU hardware; the bounds measured on lavapipe (the slot within a half step of the CPU twin; on a key within 0.13% of a direct bake; between keys a capture mean under 0.18 and image FLIP under 0.09) must hold there.
+- Person check: POST-05: run a real scene on a real GPU with DRS on at 60 and 120 fps targets; look for popping as the scale steps and for the restarts of render-size histories (lighting's denoiser, culling's HZB).
+- Person check: WPART-27 (carried from WPART-09): look at HLOD proxies fading in a viewport now that `euc_world_render` draws them; and run `euc_world_render` `tests/hlod.rs` on real GPU hardware (its goldens compare on software drivers only, so record whether its other assertions hold).
+- Person check: LGT-19: run `euc_lighting` `tests/impostor_shadows.rs` on real GPU hardware; then look at a far tree's impostor shadow in the sun's cascades and under a spot light against its mesh's, on real content, with TAA and shadow filtering.
+- Person check: MEM-13: in the same Windows run as MEM-06's, `auto_picks_by_role_and_memory` (`euc_memory`) must pass; `physical_memory_bytes` reads `GlobalMemoryStatusEx` there, which has only been type-checked.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

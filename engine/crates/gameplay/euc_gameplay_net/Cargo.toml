@@ -63,6 +63,10 @@ euc_replication = { workspace = true, features = ["test-faults"] }
 name = "late_alloc"
 harness = false
 
+[[test]]
+name = "anim_predict_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

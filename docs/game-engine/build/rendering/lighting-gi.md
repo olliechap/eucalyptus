@@ -31,7 +31,7 @@
   the subdivided light grid and the sun's visibility, published as `forward.lighting_volume`
   and read in O(1) by `fwd_volume_irradiance` (LGT-16, review).
 - Shadow maps switch casters to their impostors by geometry's rule and band, measured from the
-  view's camera, and draw them with geometry's impostor pipeline (LGT-19, review).
+  view's camera, and draw them with geometry's impostor pipeline (LGT-19, done).
 - `euc_lighting_bake`: `BakeScene`, a deterministic CPU path tracer and `ProbeBakeStep`
   (`euc.lighting.probe_bake`), which bakes L2 SH probe volumes in `ProbeVolume`'s format through
   the derived-data cache; goldens against the reference (LGT-07, review).
@@ -55,7 +55,7 @@
   a roughness corrected for the distance to the box wall (LGT-28, review); rendered at run time
   as capture views a few faces a frame and GGX-prefiltered on the GPU into the same slots
   (LGT-24, review); baked with light terms and relit on the GPU when the sun and the sky change,
-  with bench rows for capture faces, the prefilter, the encode and the relight (LGT-31, review).
+  with bench rows for capture faces, the prefilter, the encode and the relight (LGT-31, done).
 - Baked time keys blended at run time: a keyed probe volume and keyed lightmap atlases read as
   the two keys nearest the sun by LGT-31's rule, probes through `lighting.probe_blend` and
   lightmaps in the lightmap pass, with only the pair on the GPU (LGT-36, review).
@@ -1436,7 +1436,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-24 | review |
+| P4 | M | LGT-24 | done |
 
 **Scope (outline, as filed).** The cheap path for low tiers, split from LGT-24: a baked capture
 records the probes' irradiance at its position when baked; at run time each capture's mips are
@@ -1666,14 +1666,18 @@ Still open:
 - Between keys the sun's patches cross-fade rather than move (above); point lights and emitters
   are baked into the static term and do not follow changes.
 - The bake costs about one more shadow ray a key a bounce and a prefilter and encode a term.
-- Person check: the decision to relight by light terms rather than the outline's probe ratio.
-- Person check: the new `lighting.capture_relight` pipeline (above).
-- Person check: the four budget rows' targets and hard limits, and their baselines in
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch31-ruling.md P4. The decision to relight by light terms rather than the outline's probe ratio.
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch31-ruling.md P4. The new `lighting.capture_relight` pipeline (above).
+- Person check (delegated, Decision Maker, 2026-11-29): met, the qa-lead sign-off below, reviews/done-sweep/batch31-ruling.md Q2; the samples carried to VER-20, reviews/done-sweep/batch31-ruling.md P2. The four budget rows' targets and hard limits, and their baselines in
   `verify/baselines/reference/euc_lighting.json` (a protected path); the samples above are
   lavapipe's, to be replaced by `bench_capture_*` on the reference GPU.
-- Person check: the goldens and bounds were measured on lavapipe only; a run on real GPU
+- Person check (delegated, Decision Maker, 2026-11-29): carried to VER-23, reviews/done-sweep/batch31-ruling.md P1. The goldens and bounds were measured on lavapipe only; a run on real GPU
   hardware.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+QA-lead sign-off (delegated, Decision Maker, 2026-11-29, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `verify/baselines/reference/euc_lighting.json`, rows `bench_capture_face`, `bench_capture_prefilter`, `bench_capture_encode`, `bench_capture_relight` (33836c48, #774), approved, reviews/done-sweep/retro-b31-prs.md
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 3; relighting by light terms and `lighting.capture_relight` decided (P4); its ignored capture benches run in `ci-logs/done-sweep/extra-b31-2.log`; carries: the four rows' samples to VER-20 (P2), `relit_captures.rs` on real GPU to VER-23 (P1); record `reviews/done-sweep/LGT-31.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### LGT-32 Run-time captures kept as BC6H
 
@@ -2718,7 +2722,7 @@ N2's golden rule applies if a measured FLIP moves.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-14, GEOM-26 | review |
+| P4 | M | LGT-14, GEOM-26 | done |
 
 **Goal.** Lighting's own shadow maps (the sun's cascades and the spot and point maps, culled on
 the CPU) switch a GPU scene instance to its impostor at the distance and with the cross-fade the
@@ -2909,7 +2913,7 @@ points); [geometry.md](../../modules/rendering/geometry.md) (Imposters).
 - Without impostors, with impostors and no instance that switches, and with `geo.imposters` off,
   both cascades and the spot map are the same bit for bit.
 
-Provisional on: GEOM-26 (review), and through it GEOM-22 to GEOM-25 (done). LGT-14 is done.
+Provisional on: GEOM-26 (done), and through it GEOM-22 to GEOM-25 (done). LGT-14 is done.
 Choices made here, for a person to confirm:
 - **The same rule on the CPU, not lighting's maps on the GPU cull** (the reasons under "The
   choice" above). The GPU path for lighting's shadows comes with virtual shadow maps (LGT-06),
@@ -2958,11 +2962,15 @@ Still open:
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- `engine/layers.ron` gains the peer edge `("euc_lighting", "euc_geometry")` (protected file).
-- A run of `tests/impostor_shadows.rs` on real GPU hardware; no golden is added.
-- Look at a far tree's impostor shadow in the sun's cascades and under a spot light against its
+- (Delegated, Decision Maker, 2026-11-29: met, the architect sign-off below, reviews/done-sweep/batch31-ruling.md Q2.) `engine/layers.ron` gains the peer edge `("euc_lighting", "euc_geometry")` (protected file).
+- (Delegated, Decision Maker, 2026-11-29: carried to VER-23, reviews/done-sweep/batch31-ruling.md P1.) A run of `tests/impostor_shadows.rs` on real GPU hardware; no golden is added.
+- (Delegated, Decision Maker, 2026-11-29: carried to VER-23, reviews/done-sweep/batch31-ruling.md P1.) Look at a far tree's impostor shadow in the sun's cascades and under a spot light against its
   mesh's, on real content, with TAA and shadow filtering (the band's screen door is in shadow
   texels, so PCF blurs it into a partial shadow).
+
+Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/layers.ron` `("euc_lighting", "euc_geometry")` (22ca5c6e, #658), approved, reviews/done-sweep/retro-b31-prs.md
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 10; its choices decided as built (P7); carry: the real-GPU run and the look to VER-23 (P1); record `reviews/done-sweep/LGT-19.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### LGT-20 Lightmap UVs and the lightmap bake
 
@@ -3395,7 +3403,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-07 | review |
+| P4 | M | LGT-07 | done |
 
 **Goal.** A game's world bakes its lighting from what its cook already made, with no scene
 built by hand. For each leaf cell of a cooked world, the bake reads the cell's cooked static
@@ -3636,13 +3644,17 @@ Still open:
 - No bench row for bake time yet: it is CPU-bound and scales with the cook's workers; the
   reference world (PROC-11) holds terrain and foliage but no static meshes, so it waits for a
   generated world with buildings.
-- Person check: the new peer edge `("euc_lighting_bake", "euc_world")` in `engine/layers.ron`
+- Person check (delegated, Decision Maker, 2026-11-29): met, the architect sign-off below, reviews/done-sweep/batch31-ruling.md Q2. The new peer edge `("euc_lighting_bake", "euc_world")` in `engine/layers.ron`
   (protected), named in both module specs.
-- Person check: the new cell payload kind `static_lighting` (`MSLG`) and its layout; a client
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch31-ruling.md P7. The new cell payload kind `static_lighting` (`MSLG`) and its layout; a client
   that does not register it skips it (`unknown_kind_payloads`), and a ship cook may want to
   leave it out.
-- Person check: the defaults of the five `r.gi.bake_*` settings (2 m, 8 m, 32,768 probes,
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch31-ruling.md P7. The defaults of the five `r.gi.bake_*` settings (2 m, 8 m, 32,768 probes,
   1,024 rays, 16 m).
+
+Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/layers.ron` `("euc_lighting_bake", "euc_world")` (18512cba, #782), approved, reviews/done-sweep/retro-b31-prs.md
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 4; the `MSLG` payload kind and the five `r.gi.bake_*` defaults decided as built (P7); record `reviews/done-sweep/LGT-22.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### LGT-35 The `light.bake` agent tool
 

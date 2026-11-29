@@ -43,7 +43,7 @@ pub use kernel::{
     LATENCY_METRICS, SERVER_METRICS,
 };
 pub use memory_config::{memory_config, parse_budget_profile, MemoryConfigError};
-pub use metrics::{Histogram, MetricKey, Metrics, Recorded, HISTOGRAM_BOUNDS};
+pub use metrics::{Histogram, MetricKey, MetricRecorder, Metrics, Recorded, HISTOGRAM_BOUNDS};
 pub use overlay::{
     publish_frame, publish_gpu_frame, OverlayPageId, OverlayPages, OverlayRow, OverlaySettings,
     PageView, FRAME_METRICS, MAX_PAGE_ROWS, OVERLAY_KEY, OVERLAY_TOGGLE_KEY, SPARK_LEN,

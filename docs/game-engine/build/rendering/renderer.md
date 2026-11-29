@@ -2461,7 +2461,7 @@ cell and leaves with it); `a_layer_brings_its_statics_and_takes_them_away`.
 **Review.** No renderer or shader change. The callbacks never touch the scene. A cell's frame is a
 function of the cell and its payload. Nothing here runs on a server (`server_relevant` false).
 
-**Built (review).** As above. Provisional on: WPART-27 (review), whose crate this adds to.
+**Built (review).** As above. Provisional on: WPART-27 (done), whose crate this adds to.
 Measured on lavapipe: a source walking a row of twelve 128 m cells 100 km from the world origin
 keeps several cells live at once (more than one, never all twelve), loading ahead and unloading
 behind; every streamed mesh is a compact instance within half a

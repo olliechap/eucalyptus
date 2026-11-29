@@ -342,7 +342,7 @@ includes its sprite.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-07a, REND-27 | review |
+| P3c | M | ISO-07a, REND-27 | done |
 
 **Scope.** The GPU frame drawn inside the pixel canvas's pass instead of uploaded from the CPU. A
 small additive hook in `euc_renderer`'s canvas, named in both module specs, lets a peer record a
@@ -374,6 +374,8 @@ Differences from the scope:
   an encode and a submit.
 - After a device loss the painted texture is transparent until the game makes its
   `IsoGpuCanvas` again on the new device.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 15; record `reviews/done-sweep/ISO-07c.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### ISO-07d Shading, shadows, edges and AO on the GPU
 
@@ -1678,6 +1680,7 @@ Still open:
   measures it.
 
 Person check:
+- Decided (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/batch31-ruling.md P11; held only until ISO-07b, ISO-07d and ISO-07e are done (Q1).
 - **PSOs changed.** `iso.wgsl`'s fragment body moved into a function (`fs` returns `prim(in)`)
   and `ground.wgsl`'s likewise (`fs` returns `ground_texel(pos)`), so `iso.gpu.prims`,
   `iso.gpu.ground` and `iso.gpu.ground.repaint` are rebuilt from new text with the same results

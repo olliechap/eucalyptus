@@ -3451,7 +3451,7 @@ it); an arena with no views frees at release exactly as before; `euc_memory` is 
 [world-partition.md](../../modules/world/world-partition.md) (Threading and memory).
 
 **Built (review).** As above. Provisional on: WPART-30 (review; the staged methods and
-`CellStaging`), and through it WPART-22, MEM-06 and MEM-13 (review). Choices made here:
+`CellStaging`), and through it WPART-22, MEM-06 and MEM-13 (done). Choices made here:
 - **The arena copy is the only copy, for the cell's life.** WPART-30 lent the arena only during
   a callback, so a kind could stage there but `Terrain` (a world resource) could not read it,
   and copying the arrays out at activation would have left a dead copy in the bump arena until

@@ -883,7 +883,7 @@ change sends them once.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-13, REPL-06 | review |
+| P3b | S | GAME-13, REPL-06 | done |
 
 **Goal.** A networked game uses REPL-06's spatial relevancy with no setup of its own. Filed by
 REPL-06 (`reviews/repl06-plan-review.md`, Q5): without it, spatial mode sends a real game's
@@ -943,6 +943,8 @@ tests pass in spatial mode.
     `NetViews` drops a client's entry on disconnect, with one assertion if no test covers it.
   - Document that the last pawn wins when several pawns share an owner.
   - REPL-12's critical-path measurement includes `gameplay_net.publish_interest`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 16, reviewed in `reviews/game41-pr387-review.md`; record `reviews/done-sweep/GAME-41.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### GAME-42 Emit gameplay loudness
 
@@ -2598,13 +2600,27 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-52 | todo |
+| P4m | S | GAME-52 | review |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md` N6). GAME-52 made presentation allocation-free, but `frame_rig` still clones `CameraRig` every frame, so a frame with a running shake allocates, and shakes are when frames matter. Evaluate the rig in place or into scratch storage.
 
 **Tests.** `present_record_alloc` with shakes running throughout 600 presented frames counts zero allocations.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (camera).
+
+**Built (review).** Plan `plans/p4m-b15-plan.md` PR A as amended by `reviews/p4m-b15-plan-ruling.md` G1 to G3. `frame_rig` (`euc_gameplay/src/plugin.rs`) no longer clones the `CameraRig`: it computes the follow pose from the rig borrowed in the world, and only after its last early return (no physics, no rig, `follow_pose` returning `None`) takes the rig out with `std::mem::take` (the default rig's empty shake list holds no allocation), so a frame whose follow fails leaves the rig in the world untouched (G1). Nothing called while the rig is out reads this entity's `CameraRig`; `note_followed` may insert `RigFollowed`, which moves the entity to another archetype, so the rig goes back through a fresh `get_mut` (G2). The rig's output is unchanged: every existing camera, presentation and replay test passes as it was. Tests: `present_record_alloc` gains a case with two shakes that outlast the 600 presented frames (one started in the warm-up) and one that ends about a second into them, so the frame that drops a finished shake is counted (G3): zero allocations, and afterwards two shakes run and still offset the view. `a_rig_whose_target_is_gone_keeps_its_shakes` (`tests/shake.rs`): after the rig's follow target is despawned, ticks and presented frames leave the rig, its running shake and its state, equal to what it was.
+
+### GAME-55 Set a predicted pawn's sprint meter from the server
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | GAME-53 | todo |
+
+**Goal.** Filed by the review of PR #836 (`reviews/p4m-b14b-pr836-review.md` N2). While a pawn is predicted, the server's `NetSprint` is its meter's source and the pawn step overwrites `SprintStamina.meter` every tick, so a game that refills the meter directly (a pickup, say) has no effect until prediction hands the pawn back; the params, by contrast, follow `SprintStamina` live. Give a game a server-side way to set a predicted pawn's meter (for example a component or call the server's pawn step reads into `NetSprint` before it steps the meter), so the change reaches the owner as a correction like any other server state. Until then `SprintStamina`'s docs state the limit.
+
+**Tests.** A server-side refill of an owned pawn's meter reaches the owner's prediction within one round trip on a clean link, with one correction at most, and the meters agree afterwards; an unowned pawn's refill keeps working as today.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
 
 ## Module rules for implementers
 

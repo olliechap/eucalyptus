@@ -3272,7 +3272,7 @@ the ring, the capture's per-component tick) before code.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | NETC-19, VER-05 | review |
+| P4m | M | NETC-19, VER-05 | done |
 
 **Goal.** A compact hit confirm reaches the shooter in the first snapshot or reliable message
 after the tick that judged it, so a soak times its arrival directly instead of the tick it
@@ -3343,6 +3343,8 @@ gets a person's review.
   `test-net`.
 - **Deviations.** Hitscan only: projectile and melee confirms are NETC-49. The proxy's removal
   is NETC-50.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 14, reviewed in `reviews/netc32-pr650-review.md` (its M8 built and tested); record `reviews/done-sweep/NETC-32.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### NETC-49 Hit confirms for projectiles and melee
 

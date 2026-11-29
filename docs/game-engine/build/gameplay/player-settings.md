@@ -237,7 +237,7 @@ values are a choice made here and say so.
 **Spec.** Evolution path v1 (P4).
 
 **Built (review).**
-- Provisional on: POST-05 (review), whose dynamic resolution and HDR rows this page shows
+- Provisional on: POST-05 (done), whose dynamic resolution and HDR rows this page shows
   unchanged.
 - New machine player rows, each already live:
   - `foliage.impostor_distance_m`, tiers 200 / 300 / 400 / 800 m;
