@@ -32,6 +32,8 @@
   LRU eviction and `bench_msdf` (UI-18, review).
 - A field for every printable ASCII glyph of the engine font and a generator doing a fifth fewer
   instructions with the same bytes (UI-19, review).
+- No holes where contours meet: a pass that mends a channel where the field, drawn, reads the
+  wrong side deep inside a quad of texels; only `*` changes (UI-20, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -848,13 +850,158 @@ Still open:
   IEEE operations, so the same bytes), or msdfgen's newer error correction in place of the
   legacy clash pass if bytes may move.
 - `*` has two small holes where its arms meet, at 96 px and up (worst error 1.0 at 200 px),
-  which the legacy clash pass misses; the new test exempts `*` from its worst-error bound.
+  which the legacy clash pass misses; the new test exempts `*` from its worst-error bound. Filed
+  as UI-20.
 - Person check: approve the new field bytes of `K` and `N` (`K_N_FIELDS` in
   `tests/bench_msdf.rs`): they now draw from fields at `ui.msdf.min_px` and up, as every other
   glyph does.
 - Person check: accept `bench_msdf` over its 150 µs hard limit for now (about 220 µs a glyph
   here, 1.98 M instructions), with the work on jobs since UI-18, or hold UI-19 open until it
   meets the limit.
+
+### UI-20 Distance fields have no holes where contours meet
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | UI-19 | review |
+
+**Goal.** A distance-field glyph draws without holes or blots where its contours meet, at
+every size up to the module's largest, as hinted text would. The engine font's `*` has two
+small holes where its arms meet, at 96 px and up (worst error 0.67 at 96 px and 1.0 at 200 px
+since UI-10), and is the one glyph `every_printable_ascii_glyph_has_a_good_field` exempts from
+its worst-error bound (UI-19, Still open). The fix is general: no glyph is named, and shapes
+built in the tests (stars of narrow spokes as one contour and as overlapping contours, crossing
+bars) show the same class mended. The other 93 glyphs keep their bytes (UI-10's hash and
+`K_N_FIELDS`), the generator stays deterministic, and it does not get meaningfully slower.
+
+**Read first.** Module spec: "Text" (the MSDF atlas), the `bench_msdf` budget row, module rule
+1. UI-10, UI-18 and UI-19 above: their **Built** paragraphs and Still open lists, the UI-10
+ruling (`reviews/done-sweep/batch27-ruling-C.md` P14 to P17: MTSDF, the 48 px em and 12-texel
+range as constants, no new crate) and its retro (`reviews/done-sweep/retro-UI-10.md`).
+`euc_ui_core/src/field.rs`: `color_contour` (edge colouring), `Edge::pseudo_distance` (the
+extension of an edge beyond its ends), `texel_distances`, `outline_of_fill`, the sign pass and
+crack check in `generate`, `correct_clashes` and `clash` (the legacy error correction).
+`src/text.rs` (`every_printable_ascii_glyph_has_a_good_field`, `field_error`) and
+`tests/bench_msdf.rs` (the pinned hashes, the bench). Chlumsky's MSDF thesis and msdfgen's
+newer error correction, read as algorithms (no code taken).
+
+**Change.** `euc_ui_core`: `src/field.rs` (a pass after the clash pass that finds where the
+field, drawn bilinearly, reads the wrong side of the fill deep inside a quad of texels and
+mends the one channel that most lowers it; the clash pass hands on each texel's sign mask with
+its fill; constructed-shape tests), `src/text.rs` (`*` held to the worst-error bound),
+`tests/bench_msdf.rs` (the pinned hash split into the 91 glyphs, `K` and `N`, and `*`). No
+settings, no new crate, no layer edge.
+
+**API.** No public change. Inside `field.rs`:
+
+```rust
+const INVERSION_DEPTH: f64 = 0.125;   // texels from every edge before a wrong point is a hole
+fn generate_with(shape: &Shape, width: u32, height: u32, limit: f64, inversions: bool) -> Field;
+fn correct_inversions(texels: &mut [[f64; 4]], sides: &mut [u8], width: u32, height: u32,
+                      edges: &[Edge], fill: &FillEdges);
+fn walk(w: &QuadWalk, x0: f64, y0: f64, size: f64, c: &[[f64; 3]; 4],
+        wrong: &mut impl FnMut(P, f64) -> bool) -> bool;   // the wrong points of a quad
+fn correct_clashes(texels: &mut [[f64; 4]], fills: &[bool], width: u32, height: u32) -> Vec<u8>;
+```
+
+**Steps.**
+1. Diagnose `*`: is it overlapping contours, edge colouring at a shared corner, or a pass
+   inverting a texel? Check the other glyphs at 24, 48, 96 and 200 px and constructed shapes
+   (overlapping squares, crossing bars, narrow spokes) for the same class.
+2. Mend it in the generator for every shape, after the clash pass, without moving a byte of a
+   field that has no such fault.
+3. Hold `*` to the worst-error bound; add constructed-shape tests that have a hole without the
+   pass and none with it, for one contour, overlapping contours and crossing contours.
+4. Split the pinned hash so the 91 glyphs, `K` and `N`, and `*` are pinned apart; measure
+   `bench_msdf` and `xtask instr` before and after on this container.
+
+**Tests.** `every_printable_ascii_glyph_has_a_good_field`: every printable ASCII glyph, `*`
+included, at 24, 48, 96 and 200 px, within mean 0.06 and worst 0.65 of swash's unhinted
+coverage. `latin_field_bytes_are_pinned`: the 91 glyphs hash as UI-10 made them, `K` and `N`
+as UI-19 pinned them, `*` as pinned here. In `field.rs`: `holes_where_spokes_meet_are_mended`
+(5 and 6 spokes 1.4 to 1.6 texels across where they meet, as one contour and as overlapping
+contours), `holes_where_bars_cross_are_mended` (bars 2 texels across: a plus, rotated, three
+bars): each has a point visibly wrong deeper than a quarter texel at 4 px a texel without the
+pass, and none with it; `a_field_with_no_dip_is_not_touched` (a square, a ring, overlapping
+squares and wide crossing bars keep every texel); the same shape gives the same bytes, a mended
+one too. UI-10's field tests unchanged and passing.
+
+**Settings.** None. The depth, the sampling and the sweeps are constants of the generator, as
+the em size and range are (UI-10 ruling P17).
+
+**Done when.** `cargo test -p euc_ui_core -p euc_ui -p euc_client`, `cargo test --release -p
+euc_ui_core --test bench_msdf -- --include-ignored`, `cargo run -p xtask -- instr --bench
+euc_ui_core:bench_msdf:bench_msdf`, `check-plan`, `check-settings`, `check-deps`, `check-server`
+and `cargo run -p xtask -- ci` pass.
+
+**Review.** No new crate, no layer edge, no setting. The 91 old fields and `K` and `N` keep
+their bytes (the hashes); `*`'s bytes are new and listed for approval. No golden moves (no
+golden draws `*` from a field). The generator still uses only `+ - * /` and `sqrt` in `f64`.
+The before and after numbers on the same container are in the Built paragraph.
+
+**Built (review).** As above, with these choices:
+- **The cause: two channels crossing over between texels, not overlap or colouring.** `*` is
+  one contour (no overlap), coloured as every glyph is. Its arms are about 1.44 texels across
+  where they meet, between two concave junctions. A channel of a texel there takes the
+  pseudo-distance of the neighbouring arm's side, extended beyond its end at the junction,
+  which reads the other side of the fill (texel (16, 14): blue -0.81 where the median is
+  +0.64). Between two such texels, with different channels crossed over, the median of the
+  interpolated channels dips to the wrong side: a hole 0.62 texels deep. Each texel reads
+  right at its centre, and the legacy clash pass, which needs two channels to jump between
+  neighbours, misses it (one channel jumps). msdfgen's current selector extends an edge beyond
+  its ends in the same way and leaves this to its newer error correction. Every other glyph of
+  the engine font reads the wrong side no deeper than a sixteenth of a texel.
+- **A pass that looks at the field as drawn.** After the clash pass, every quad of texels whose
+  four texels share a side (a texel on the outline counts for either) but have no two channels
+  on that side at all four corners can dip: about nine a glyph. In those, a recursive walk finds
+  the points, on a grid of eight a texel side, that read the other side while lying on the
+  quad's own side more than an eighth of a texel from every edge. Sub-squares are passed over
+  when the medians of their channels' least and greatest values say they cannot read that side,
+  and a corner texel's true distance gives an edge-free disc where the fill is known without
+  asking. Where such a point is found, the pass tries moving each corner channel that sits on the
+  other side from its texel's median a quarter, half, three quarters or all the way to it, and
+  keeps the change that most lowers the deepest wrong point in the four quads that texel touches.
+  A change that lowers nothing is not made, so a field with no such point is untouched, byte for
+  byte. Flattening whole texels to their median (msdfgen's choice) or to their true distance was
+  tried: on `*` both left a blot in the narrow wedge outside a junction, worse than one channel
+  moved part way.
+- **Bytes kept.** Only `*` changes: four texels, one channel each. The 91 glyphs hash as UI-10
+  made them, `K` and `N` as UI-19 pinned them, and no golden moves. `*` draws within the
+  sample's bounds: worst error 0.31, 0.32, 0.52 and 0.50 at 24, 48, 96 and 200 px (0.67 at 96 px
+  and 1.0 at 200 px before), mean at most 0.055.
+- **Constructed shapes.** Stars of five and six spokes, 0.8 to 2.4 texels across at the centre
+  and 3.25 at the tips, at 32 placements each, as one contour and as overlapping spokes: a point
+  visibly wrong (off by more than 0.65 of a pixel's coverage at 4 px a texel) deeper than a
+  quarter texel in 1,008 of 2,176 fields before, 479 after. At 1.6 texels and up: 84 of 1,152
+  before, 9 after; at 1.2 to 1.5, 420 of 512 before, 116 after. Bars 2 texels and more across
+  crossing (two and three bars): 21 of 192 before, none after. Overlapping spokes draw like the
+  one contour they make (`outline_of_fill` resolves them first).
+- **Measured.** On this container, same session: before, 1,979,333 instructions a glyph
+  (`xtask instr`) and `bench_msdf` 280, 284 and 287 µs (medians of 15 samples, three runs); after,
+  2,064,728 (+4.3%) and 279, 283 and 291 µs, within the container's noise. About 1% is the scan
+  of every quad's sign masks, 1.8% the walks of the quads that may dip, and 1.5% weighing the
+  four changes of `*` (one glyph in 94). Making the scan branch-free and a tighter pairwise
+  bound in the walk were tried and cost more than they saved.
+
+Provisional on: UI-19 and UI-18 (review, not yet `done`). Their person checks carry forward:
+`bench_msdf` over its hard limit, and the swap of a 24 px title from bitmaps to fields.
+
+Still open:
+- Quads that straddle the outline are not looked at. In constructed shapes some holes lie there:
+  a bar 2 texels across leaving a square (5 of 16 overlapping-square fields keep a wrong point
+  0.56 deep), the narrow wedge where two bars cross at 0.3 to 0.6 radians (21 of 48, 0.39 deep).
+  Looking at them too mended more (stars: 186 left instead of 479, in a trial that also weighed
+  the total depth) but made the generator about 2.9 times dearer, since the outline runs through every such quad; a cheap test for which of
+  them can hold a hole is the next step.
+- Pinholes: a point about a sixteenth of a texel across, on the line between two texels, where
+  the three channels cross nearly together, is finer than the grid of eight a texel the pass
+  looks on. An exact search along texel pairs at the channels' crossings (msdfgen's way) would
+  find them.
+- Spokes under about 1.5 texels across where they meet are finer than a 48 px em resolves; the
+  pass mends most, not all (116 of 512 star fields at 1.2 to 1.5 texels keep a hole).
+- Person check: approve the new field bytes of `*` (`STAR_FIELD` in `tests/bench_msdf.rs`).
+- Person check: accept the pass's cost, 4.3% more instructions a glyph (1.98 M to 2.06 M; wall
+  time within noise here), on top of `bench_msdf` already over its 150 µs limit.
 
 ## Module rules for implementers
 

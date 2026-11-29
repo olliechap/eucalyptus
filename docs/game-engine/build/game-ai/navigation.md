@@ -1099,7 +1099,7 @@ world-partition); [world-partition.md](../../modules/world/world-partition.md) (
 memory).
 
 **Built (review).** As above. Provisional on: TERR-29 (review; `ArenaView`, `CellStaging`),
-WPART-30 (review; `on_loaded_staged`), and through them WPART-22, MEM-06 and MEM-13 (review);
+WPART-30 (review; `on_loaded_staged`), and through them WPART-22, MEM-06 and MEM-13 (done);
 NAV-15 (review). Choices made here:
 - **`euc_memory`'s view, not `euc_world`'s `StagedSlice`.** The layer map keeps `euc_nav` free
   of the world crates (2D games use its grid paths and link no 3D world), so `NavTile` holds

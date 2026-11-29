@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes), `euc_procgen_bake` (tool side, the bake) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) with one height per anchor (PROC-24, review) and end stretches checked against avoid (PROC-26, review), the bake with provenance and overrides (PROC-10, done), bake writers into terrain (PROC-21, review), source inputs, field deltas and lock regions (PROC-23, review), the P4 reference world `pg_valley_1km` with goldens (PROC-11, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) with one height per anchor (PROC-24, review) and end stretches checked against avoid (PROC-26, review), the bake with provenance and overrides (PROC-10, done), bake writers into terrain (PROC-21, done), source inputs, field deltas and lock regions (PROC-23, review), the P4 reference world `pg_valley_1km` with goldens (PROC-11, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1999,7 +1999,7 @@ clock and no hashed container; `SplineRoad`, the edit log and `MTRD` are unchang
 layer edge; `euc_procgen_nodes_offline` is a dev-dependency of the bake for the gate (dev
 dependencies are not layer edges). `SplineRoad`, the `MTED` edit log and `MTRD` are unchanged;
 the PROC-21 tests pass unchanged apart from the new `TerrainWrite::splines` field. Provisional
-on: PROC-09 and PROC-10 (done) and PROC-21 (review), whose `GenSpline`, `.procset.ron` and record this
+on: PROC-09 and PROC-10 (done) and PROC-21 (done), whose `GenSpline`, `.procset.ron` and record this
 builds on, and TERR-07's `SplineRoad`. Choices made here, for a person to confirm:
 - **The writer is terrain's, beside the tile writer.** `TerrainSplineWriter` in
   `euc_terrain_cook` takes `SplineRoad`s under caller-chosen keys and knows nothing of graphs;
@@ -2065,7 +2065,7 @@ networks, step 4 Output).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-10, TERR-08 | review |
+| P4 | M | PROC-10, TERR-08 | done |
 
 **Goal.** Split from PROC-10. A bake's outputs become terrain's source data, chosen per output
 in the bake file: a height field becomes the heights of terrain source tiles, a mask becomes one
@@ -2293,16 +2293,20 @@ Still open:
 - The studio's side: showing `Edited` and `NotWritten` parts and offering to hand a cell back.
 
 Person check:
-- `engine/layers.ron` (protected): the peer edges `("euc_procgen_bake", "euc_terrain")`,
+- (Delegated, Decision Maker, 2026-11-29: met, the architect sign-off below, reviews/done-sweep/batch31-ruling.md Q2.) `engine/layers.ron` (protected): the peer edges `("euc_procgen_bake", "euc_terrain")`,
   `("euc_procgen_bake", "euc_terrain_cook")` and `("euc_procgen_bake", "euc_world")`.
-- The ownership rule (per part, by hash, kept on edit, adding absent layers) and the record file
+- (Delegated, Decision Maker, 2026-11-29: decided as built, reviews/done-sweep/batch31-ruling.md P7.) The ownership rule (per part, by hash, kept on edit, adding absent layers) and the record file
   `bake.terrain.ron` (`SOURCE_WRITE_RECORD_VERSION = 1`), a new format.
-- `TerrainSourceWriter` in `euc_terrain_cook`, not `euc_terrain` as the interface request says.
-- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+- (Delegated, Decision Maker, 2026-11-29: decided as built, reviews/done-sweep/batch31-ruling.md P7.) `TerrainSourceWriter` in `euc_terrain_cook`, not `euc_terrain` as the interface request says.
+- (Delegated, Decision Maker, 2026-11-29: met, reviews/done-sweep/batch31-ruling.md Q3: both are steps of the ci at edf7aee2; the board part is moot: the marking records the status.) `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
   connect, so the task board was not updated.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Data formats:
 baked outputs; Integration points: terrain-foliage).
+
+Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/layers.ron` `("euc_procgen_bake", "euc_terrain")`, `("euc_procgen_bake", "euc_terrain_cook")`, `("euc_procgen_bake", "euc_world")` (890795f5, #732), approved, reviews/done-sweep/retro-b31-prs.md
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 20; the ownership rule, `bake.terrain.ron` and the writer's crate decided as built (P7); record `reviews/done-sweep/PROC-21.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### PROC-22 Bake provenance in the asset database
 

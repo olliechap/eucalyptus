@@ -123,7 +123,7 @@ from one biped play on another.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | APIPE-04 | review |
+| P3a | L | APIPE-04 | done |
 
 **Goal.** Clip and graph cook processors, a `.mclip` format with notifies stored in the clip, and
 graph hot reload in the editor. Keep the pipeline's range quantisation; ACL needs a person's
@@ -146,6 +146,8 @@ is allocated, and the value buffer is sized exactly. Test: `morph_weights_decode
 64 KiB; the old code allocated 24 MB; a clip just under the budget still decodes). The same
 expansion in the pipeline's own `CompressedClip::decode` and `to_ir` is for the filing the ruling
 names (APIPE-29 "Bounded clip decode"), not this fix.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 8 and Q4: #539 (59cd25b4) resolves `reviews/done-sweep/batch11-ruling-b.md` B2, approved in `reviews/b11-fixes-pr539-review.md` E3; record `reviews/done-sweep/ANIM-06.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### ANIM-07 LOD update rates
 
@@ -693,7 +695,7 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 - **The clean link's check (S1).** `a_clean_link_predicts_root_motion_bit_for_bit` also asserts that no tick after the hand-over was re-simulated, so no compared row was overwritten by a re-simulation and the one allowed rollback is the hand-over's.
 - **`ModelFacing` must agree on both sides (N1).** `root_motion_of` reads it, and it is a local component a game sets per world: a server and a client that give the pawn different values mispredict every tick. Binding it into the graph or skeleton identity, so `net_hash` covers it, is left for later.
 - **A snapped correction cuts the pose (N2).** When netcode snaps a server state (outside the history, or newer than the newest prediction), nothing is re-simulated, the first-time tick loads the new mirrors with no clone, and the pose cuts with no fade. That is the right result for a snap.
-- **Allocations (N3).** `anim_predict` builds an entity list, a notifies list and an `AnimNotifies` value each tick (plus one clone per correction, accepted by R9): ANIM-23.
+- **Allocations (N3).** `anim_predict` builds an entity list, a notifies list and an `AnimNotifies` value each tick (plus one clone per correction, accepted by R9): ANIM-23 (review).
 - **The bench row (N4)** was measured in a debug build only (1.01× and 1.18× of `anim.evaluate` for 64 pawns, a shared container); a release figure is a person check for VER-20's reference benches.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #7 (`reviews/anim20-pr704-review.md`, #704; its N3 stays a note); record `reviews/done-sweep/ANIM-20b.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
@@ -731,7 +733,7 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ANIM-20b | todo |
+| P4m | S | ANIM-20b | review |
 
 **Goal.** Filed by the review of PR #704 (`reviews/anim20-pr704-review.md` N3). `gameplay_net.anim_predict` builds an entity list, a notifies list and an `AnimNotifies` value every tick; ANIM-08's R11 S1 had made the owner path it replaces allocation-free. Keep cached queries and scratch lists in the system's state and write notifies in place. The clone per correction stays (R9).
 
@@ -739,11 +741,13 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (root motion, ANIM-08).
 
+**Built (review).** Plan `plans/p4m-b15-plan.md` PR A as amended by `reviews/p4m-b15-plan-ruling.md` A1 to A6. `ANIM_PREDICT`'s closure owns its state (`AnimPredict` in `euc_gameplay_net/src/anim.rs`): a cached `QueryState` for the predicted pawns with an instance, a scratch entity list cleared, refilled and sorted with `sort_unstable_by_key(|e| e.to_bits())` (the order `sorted` gave, A3), and a scratch notifies list. `AnimNotifies` is cleared and refilled in place on first-time ticks, inserted only the first time, and left alone on a re-simulated tick (A5). The pawn's `NetAnimPredict` goes back through `get_mut`. `NetAnimStats` is written in place through `resource_mut` and inserted only when missing (A2). The fallback `NetPawnParams` is still read each tick, so a replaced resource is followed (A1; `MovementParams` is plain numbers, so the copy allocates nothing). The clone per correction stays (R9). `NetAnimPlugin::register` registers no new type and keeps the system's name, so the gameplay registry's `schema_hash` stays `0xd0643df1100146b2` (A6). One more allocation was the tick's largest: `euc_gameplay::anim::write_anim_params`, which `anim_predict` and `gameplay.anim_params` call, set by name every movement parameter, and each one the graph does not declare (or declares with another kind) built an error holding the name as a `String`, 16 a tick for the networked pawn graph; it now checks the parameter's kind first (`AnimGraphInstance::param`), so nothing is written differently and nothing is allocated. Test `tests/anim_predict_alloc.rs` (`harness = false`, a counting allocator, the `late_alloc.rs` model, A4): probe systems registered just before and just after `gameplay_net.anim_predict` in the after-physics list on both sides (the harness's `Setup::before_anim_predict`) count only its own allocations; an owned pawn on a clean link starts and stops walking, then stands. After a 60-tick warm-up (extended until each side has sent a notify, which sizes the notifies list and the event queue), 600 server and 599 client predicted ticks allocate exactly once for each `AnimNotifyEvent` sent (each one box in the ECS's event queue; 6 a side), and 229 and 234 notify-free ticks in a row allocate nothing; no tick is re-simulated after the warm-up. No `euc_ecs` change. The `anim_predict` tests (`tests/anim_predict.rs`, traces bit for bit with the server's) pass unchanged.
+
 ### ANIM-24 Warped vaults and door interactions in gameplay
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ANIM-09 | review |
+| P4 | M | ANIM-09 | done |
 
 **Goal.** Filed by ANIM-09, which built the animation side. Gameplay's vaults and mantles follow a planned path (`euc_gameplay/src/movement.rs`, `LedgePath`) and play no montage. Let a game author a vault or mantle as a root-motion montage with a `MotionWarp` whose target is the path's landing point, so the body's motion and the capsule's agree; the pawn follows the warped root motion in a movement mode that does not add gravity or ground snapping to it, and falls back to the path when the warp cannot be placed. Doors: an interaction that plays a door montage warped to a point and facing in front of the handle, and fires the door's open on a notify. Generic test rigs only.
 
@@ -821,9 +825,11 @@ Still open:
 - A blocked approach stops the montage with a fixed 0.1 s blend.
 
 Person check:
-- `gameplay.warped_moves` (between `gameplay.root_motion` and `gameplay.movement`) and `gameplay.warped_starts` (between `gameplay.movement` and `physics.pose_colliders`) are new systems in `GameplayPlugin` with the animation hook's access.
-- `InteractOutcome` gained `Approaching`; nothing outside `euc_gameplay` matches on it exhaustively.
-- `TraversalMontages` and `WarpedMove` are registered for snapshots (`euc_gameplay::TraversalMontages`, `euc_gameplay::WarpedMove`).
+- (Delegated, Decision Maker, 2026-11-29: decided as built, reviews/done-sweep/batch31-ruling.md P10.) `gameplay.warped_moves` (between `gameplay.root_motion` and `gameplay.movement`) and `gameplay.warped_starts` (between `gameplay.movement` and `physics.pose_colliders`) are new systems in `GameplayPlugin` with the animation hook's access.
+- (Delegated, Decision Maker, 2026-11-29: decided as built, reviews/done-sweep/batch31-ruling.md P10.) `InteractOutcome` gained `Approaching`; nothing outside `euc_gameplay` matches on it exhaustively.
+- (Delegated, Decision Maker, 2026-11-29: decided as built, reviews/done-sweep/batch31-ruling.md P10.) `TraversalMontages` and `WarpedMove` are registered for snapshots (`euc_gameplay::TraversalMontages`, `euc_gameplay::WarpedMove`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 17; its checks decided as built (P10); record `reviews/done-sweep/ANIM-24.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### ANIM-25 Mount and dismount in gameplay
 

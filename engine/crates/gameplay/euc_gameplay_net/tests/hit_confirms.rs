@@ -188,6 +188,7 @@ macro_rules! scene_for {
                 anim: false,
                 anim_server_only: false,
                 anim_predict: None,
+                before_anim_predict: None,
             },
         )
     }};

@@ -25,7 +25,7 @@
   (POST-09, review). Post-process materials from `euc_materials`
   before the grade, named by a view's stack and blended by its volumes (MAT-17, review).
   Dynamic resolution: a latency-matched controller on the renderer's whole-frame GPU time
-  picks the render scale within `r.post.drs_*` bounds (POST-05, review), and a step allocates
+  picks the render scale within `r.post.drs_*` bounds (POST-05, done), and a step allocates
   nothing: render-size targets at the largest scale, drawn in a rectangle (POST-18, review).
   The `Upscaler` trait with post's TAAU built in and an FSR 1 plugin (EASU and RCAS ported
   from AMD's MIT source), selected by `r.post.upscaler` (POST-06, review). 27 of 30 settings live.
@@ -165,7 +165,7 @@ selectable in player settings.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POST-03, DIAG-05 | review |
+| P4 | M | POST-03, DIAG-05 | done |
 
 **Goal.** The render scale follows the GPU's load: a frame that runs long lowers the scale of
 the frames after it, and room to spare raises it again, within bounds the game and the profile
@@ -366,15 +366,17 @@ frames with timings three frames late, and the scale holds still under ±3% nois
 Provisional on: DIAG-05 (done; its GPU timestamps under the frame stamps).
 
 Still open:
-- Person check: the spec's spike target ("≤ 2 consecutive" frames over budget) cannot be met
+- Person check (delegated, Decision Maker, 2026-11-29): carried to VER-20, reviews/done-sweep/batch31-ruling.md P2, the target unchanged. The spec's spike target ("≤ 2 consecutive" frames over budget) cannot be met
   without a hint when timings land two frames after the frame they measure; the tests hold the
   measured three, inside the hard limit of 4. Confirm the target or the measurement delay.
-- Person check: run a real scene on a real GPU with DRS on, at 60 and 120 fps targets, and look
+- Person check (delegated, Decision Maker, 2026-11-29): carried to VER-23, reviews/done-sweep/batch31-ruling.md P1. Run a real scene on a real GPU with DRS on, at 60 and 120 fps targets, and look
   for popping as the scale steps and for the restarts of render-size histories (lighting's
   denoiser, culling's HZB) noted under invariant 4; nothing here was measured above 64 pixels.
-- Person check: the departure from the sketch's PID (`PidGains`) and the defaults (1/32 steps,
+- Person check (delegated, Decision Maker, 2026-11-29): decided as built, reviews/done-sweep/batch31-ruling.md P7. The departure from the sketch's PID (`PidGains`) and the defaults (1/32 steps,
   0.02 hysteresis, a quarter of the way up a frame, 10% largest hint drop).
-- Person check: the board was not updated; the `eucalyptus` MCP server did not connect.
+- Person check (delegated, Decision Maker, 2026-11-29): moot: the marking records the status. The board was not updated; the `eucalyptus` MCP server did not connect.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 5; the controller and its defaults decided as built (P7); `cargo test -p euc_post --features tools` run in `ci-logs/done-sweep/extra-b31.log`; carries: the spike row, target unchanged, to VER-20 (P2), DRS on a real GPU to VER-23 (P1); record `reviews/done-sweep/POST-05.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### POST-06 Upscaler trait and FSR
 
@@ -1591,7 +1593,7 @@ Choices made, beyond the decisions above:
   to do it.
 - `ResourcePool::created` now also counts history textures.
 
-Provisional on: POST-05 (review), DIAG-05 (done; the frame timings the post tests drive DRS
+Provisional on: POST-05 (done), DIAG-05 (done; the frame timings the post tests drive DRS
 with).
 
 Still open:

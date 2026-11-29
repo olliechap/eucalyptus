@@ -2215,7 +2215,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-06 | review |
+| P4 | M | ENV-06 | done |
 
 **Goal.** The spec's temporal clouds ("Volumetric clouds": "a checkerboard of 1/16 pixels per
 frame, reprojected using cloud motion (wind)"): `env.clouds` marches one texel of every 4 × 4
@@ -2383,12 +2383,14 @@ Still open:
 - The rest of ENV-06's follow-up: ENV-21 to ENV-25.
 
 Person checks:
-- The spec's "Temporal" row (no visible ghost trails under a 300 km/h camera and a 500 km/h
+- (Delegated, Decision Maker, 2026-11-29: carried to VER-23, reviews/done-sweep/batch31-ruling.md P1.) The spec's "Temporal" row (no visible ghost trails under a 300 km/h camera and a 500 km/h
   flight, at most 2% of pixels flagged) on a real scene and GPU. The numbers test above holds
   the 2% on a 16 × 16 image over five frames; ghosting needs a person's eye.
-- The cloud budget (0.8 ms at quarter resolution, hard 1.2 ms) on the reference GPU, now that
+- (Delegated, Decision Maker, 2026-11-29: carried to VER-20, reviews/done-sweep/batch31-ruling.md P2.) The cloud budget (0.8 ms at quarter resolution, hard 1.2 ms) on the reference GPU, now that
   one texel in 16 is marched; the tests ran on lavapipe only. No golden was added.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch31-ruling.md` row 1; its choices decided as built (P3); carries: the Temporal row to VER-23 (P1), the cloud budget to VER-20 (P2); record `reviews/done-sweep/ENV-16.md`, on the full ci at edf7aee2 (`ci-logs/done-sweep/pr-ci-86239dec.log`, run at the #824 head with main edf7aee2's tree, one full `xtask ci`, all passed, 0 skips), the targeted reruns at ce3685c5 (`ci-logs/done-sweep/extra-b31-ruler.log`) and main's own full ci with Miri after KERN-34, which the PR cites (condition 2 as amended). Every dependency is `done`.
 
 ### ENV-21 Cooked cloud noise
 
@@ -2767,7 +2769,7 @@ mapping and read; `atmosphere_gpu.rs`: the capture's second set of sums, the cap
 cube's table bindings (`CubeTarget` grows to 32 bytes); `feature.rs`: `CLOUD_SKY_PASS`, the table
 and its schedule, `EnvironmentHandle::cloud_sky`, `cloud_sky_marches`, `clear_sky_sh`.
 
-Provisional on: ENV-14 and ENV-16 (review), and the module owner's review of the choices below.
+Provisional on: ENV-14 and ENV-16 (done), and the module owner's review of the choices below.
 
 Choices:
 - **A table of the cloudy sky, not a march per capture direction.** The capture reads 1,024
@@ -2939,7 +2941,7 @@ reads the clouds, so the modes differ in the image only.
 `EnvironmentHandle::cloud_layer`, the held shadow frame, the table's 8 × 8 schedule in flat mode,
 `build_flat_clouds`. `r.env.cloud_mode` is live. `cloud_sky_marches` now counts texels.
 
-Provisional on: ENV-22 (review), ENV-16 (review).
+Provisional on: ENV-22 (review), ENV-16 (done).
 
 Choices:
 - **The cached 3D clouds are ENV-22's table.** The spec's "2D cloud layer + cached 3D clouds" is
@@ -3090,7 +3092,7 @@ on real hardware. The debug view replaces the frame, as the other environment vi
 the view's gate and pass; `atmosphere_gpu.rs`: the sky pass draws black under it;
 `tests/goldens/clouds_{morning,noon,evening,overcast,front,night}.png` (64 × 64, lavapipe).
 
-Provisional on: ENV-16 (review).
+Provisional on: ENV-16 (done).
 
 Choices:
 - **Two slices a layer, side by side.** A horizontal slice at the layer's middle over 32 km

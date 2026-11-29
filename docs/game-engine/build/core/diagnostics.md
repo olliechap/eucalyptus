@@ -410,7 +410,8 @@ Still open:
 
 **Goal.** The `euc.diagnostics.aggregate` job, or the kernel's frame end, calls `Metrics::merge`;
 today nothing on main outside the crate's tests calls `Metrics::record` or `Metrics::merge`. Add
-`bench_counter_inc` (keyed `record`), `bench_histogram` and `bench_aggregate`, recording samples for
+`bench_counter_inc` (keyed `record`; since DIAG-10 a `MetricRecorder::record`, with the keyed path
+in `bench_record_keyed`), `bench_histogram` and `bench_aggregate`, recording samples for
 the existing baseline rows in `verify/baselines/reference/euc_diagnostics.json` (the budgets at
 `diagnostics.md`:421 to 423: counter increment ≤ 8 ns, histogram record ≤ 40 ns, aggregate
 ≤ 0.08 ms). Off the P3b → P4 gate. Filed by the DIAG-04 done ruling
@@ -442,13 +443,16 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | DIAG-09 | todo |
+| P4m | S | DIAG-09 | review |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` N7). DIAG-09's `bench_counter_inc` and `bench_histogram` measured about 31 ns in a container, against a counter increment target of 8 ns and a 20 ns hard limit. `Metrics::record` clones an `Arc` and searches its keys linearly on every call. Give callers a registered handle (or an index) so a record is a lookup-free atomic or local write, keeping the keyed `record` for tools.
 
 **Tests.** The two benches within budget on the reference machine (a VER-20 person check); recorded values unchanged.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (metrics).
+
+**Built (review).** Plan `plans/p4m-b15-plan.md` PR A as amended by `reviews/p4m-b15-plan-ruling.md` D1 to D5 and Q1. `Metrics::recorder(&self) -> MetricRecorder` returns a handle on this thread's shard for that `Metrics`, the same thread-local entry the keyed `record` uses (D2), made and registered on first use; if the thread-locals are gone (thread teardown) it gets a fresh shard registered only in the `Metrics`, which only it writes. `MetricRecorder::record(key, value)` is the slot's index arithmetic, one `OnceLock::get` and the writes. The handle holds `PhantomData<*const ()>`, so it is neither `Send` nor `Sync` (D1; two `compile_fail` doctests, sending it and sharing it by reference), and holds its shard, so one that outlives its `Metrics` is safe and records into a shard no one reads. `Slot::add` is single-writer: relaxed loads and stores, the count and bucket by `wrapping_add` as `fetch_add` did, and the sum the same expression as before, so totals are bit-identical (D3); the single-writer invariant is stated on `Slot`, `MetricRecorder` and the module docs in place of the `try_update` comment, with what a merge during recording may see. The keyed `record` works on the borrowed shard inside `try_with`, with no `Arc` clone, and keeps its first-call registration. The recorder is scoped, one per job, batch or frame update; it cannot live in a world system or a resource, which need `Send + Sync` (D4). No engine code calls `Metrics::record` today, so no caller changes. Tests: the existing `metrics` tests unchanged; `a_recorder_records_what_the_keyed_record_does` (six threads over three rounds record the same samples keyed, through a recorder, and half and half on one shard: equal `Recorded`s, sums bit for bit, one shard per thread per `Metrics`), `a_recorder_shares_the_thread_shard_and_may_outlive_its_metrics`, `a_slot_count_wraps`; `the_bench_fixtures_record_what_they_say` records through a recorder too. Miri ran the metrics tests (D5). Benches (Q1): `bench_counter_inc` and `bench_histogram` keep their names and now record through a `MetricRecorder`, so `verify/baselines/reference/euc_diagnostics.json` and `budgets-sync --check` are untouched; `bench_record_keyed` times the keyed `record` and has no Performance budgets row. In a shared cloud container, release build (`ci-logs/p4m/diag10-bench.log`): `bench_counter_inc` 24.2 ns before, 2.6 ns after; `bench_histogram` 24.6 ns before, 6.2 ns after; `bench_record_keyed` 4.6 ns; `bench_aggregate` (unchanged code) 0.041 and 0.074 ms, host noise.
+- Person check: DIAG-10: the reference-machine samples of `bench_counter_inc` and `bench_histogram` are VER-20's (its DIAG-09 check, taken after DIAG-10 lands); DIAG-10 stays at `review` until then.
 
 ### DIAG-11 Capture agent commands
 

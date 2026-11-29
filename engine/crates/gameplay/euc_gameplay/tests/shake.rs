@@ -166,3 +166,31 @@ fn a_shake_aimed_at_a_pawn_moves_only_rigs_that_frame_it() {
     boom(&mut h, Some(controller));
     assert_eq!(shakes(&h), 2, "the rig's own entity");
 }
+
+/// GAME-54 (`reviews/p4m-b15-plan-ruling.md` G1): a frame whose follow fails, here because the
+/// rig's target was despawned, leaves the rig as it was, its running shake and its state
+/// included, on the tick's path and on the presented frame's.
+#[test]
+fn a_rig_whose_target_is_gone_keeps_its_shakes() {
+    for frame in [false, true] {
+        let mut h = harness(frame);
+        let target = h.world.spawn();
+        let at = *h.world.get::<euc_physics::WorldTransform>(h.pawn).unwrap();
+        h.world.insert(target, at).unwrap();
+        let controller = h.controller;
+        h.world.get_mut::<CameraRig>(controller).unwrap().target = Some(target);
+        let mut presenter = FramePresenter::new();
+        boom(&mut h, Some(target));
+        presenter.present(&mut h.world, TICK, None);
+        assert_eq!(shakes(&h), 1, "the rig frames its target (frames: {frame})");
+        let before = h.world.get::<CameraRig>(controller).unwrap().clone();
+        assert!(before.started);
+        h.world.despawn(target).unwrap();
+        for _ in 0..4 {
+            h.step(MoveIntent::idle_at(0.0));
+            presenter.present(&mut h.world, TICK, None);
+        }
+        let after = h.world.get::<CameraRig>(controller).unwrap();
+        assert_eq!(*after, before, "frames: {frame}");
+    }
+}
