@@ -39,8 +39,9 @@
   `euc_reflect` 0 and 5, `euc_gameplay` 0 and 1. The kernel, platform, diagnostics, transport and
   audio read the clock by design.
 - **Missing:** the editor, console and cook-worker profiles, the committed build-time baseline,
-  the codegen tools (schema, cvars, bindgen) and `check-hot-reload` in the pre-merge pipeline, the forge hook, warm snapshots, remote execution. Settings: 5 keys,
-  4 live (`build.jobs`, `build.sccache`, `build.affected_tests`, `build.pre_merge_timeout_min`).
+  the codegen tools (schema, cvars, bindgen) and `check-hot-reload` in the pre-merge pipeline, the forge hook, a cache shared across machines (BUILD-34), remote execution. Settings: 8 keys,
+  7 live (`build.jobs`, `build.sccache`, `build.affected_tests`, `build.pre_merge_timeout_min`,
+  and BUILD-10's `build.snapshot_keep`, `build.snapshot_max_gib`, `build.sccache_max_gib`).
 
 ## Work packages
 

@@ -71,6 +71,38 @@ Dropbox), point `CARGO_TARGET_DIR` outside it. Give each checkout or worktree it
 can link one checkout's crates into another's build when they share one (NETC-27). `CARGO_PROFILE_DEV_DEBUG=0` and
 `CARGO_INCREMENTAL=0` keep the target folder small.
 
+### Warm builds: snapshots and sccache
+
+Both are optional and local to one machine; `xtask ci` needs neither and gives the same results
+with or without them. They keep their files in one cache folder: `EUC_CACHE_DIR`, else
+`~/.cache/eucalyptus` (`$XDG_CACHE_HOME/eucalyptus`, or `%LOCALAPPDATA%\eucalyptus` on Windows).
+
+```bash
+cargo run -q -p xtask -- cache snapshot            # save engine/target under the current key
+cargo run -q -p xtask -- cache restore --replace   # put the snapshot for the key in engine/target
+cargo run -q -p xtask -- cache status              # key, snapshots, sccache
+cargo run -q -p xtask -- cache prune               # apply the retention limits now
+eval "$(cargo run -q -p xtask -- cache env)"       # turn sccache on in this shell
+```
+
+A snapshot is keyed by `Cargo.lock`, the toolchain, Cargo's config files and the environment that
+changes outputs (`CARGO_PROFILE_*`, `CARGO_INCREMENTAL`, `RUSTFLAGS` and the like), so export the
+same variables when you snapshot and when you restore. A key that differs is a miss, never a stale
+build: restore then prints `cache miss` and the lines that differ, and exits 0 (`--require` makes
+it exit 3). Third-party crates always come back. Workspace crates come back only into the same
+folder with the same source tree; anywhere else Cargo builds them again. `--replace` is needed
+because `cargo run` builds xtask into the target folder first, which takes about half a minute; to
+skip that in a new worktree, run an xtask another checkout already built and name the workspace:
+`../main/engine/target/debug/xtask cache restore --workspace engine` (on Windows, where a running
+program's folder cannot be moved, this is the way). Snapshots are pruned to
+`build.snapshot_keep` and `build.snapshot_max_gib`, least recently used first.
+
+sccache is a separate program (`cargo install sccache --locked`); `cache env` prints the lines
+that put it in front of rustc with its cache in the cache folder, sized by `build.sccache_max_gib`,
+or says it is not installed. It shares third-party crates between checkouts; workspace crates are
+compiled with their checkout's paths, so expect misses for those. It does not cache incremental
+builds, which is one more reason for `CARGO_INCREMENTAL=0`.
+
 ## Making a change
 
 - Work on a branch. For a WP, name it `wp/<ID>-<slug>` and set the WP's status to `doing`, then to

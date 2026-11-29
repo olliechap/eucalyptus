@@ -277,10 +277,10 @@ fn read_u64(b: &[u8]) -> u64 {
 
 /// XXH64 with seed 0.
 pub fn xxh64(data: &[u8]) -> u64 {
-    let mut stripes = data.chunks_exact(32);
+    let (stripes, mut rest) = data.as_chunks::<32>();
     let mut h = if data.len() >= 32 {
         let mut v = [P1.wrapping_add(P2), P2, 0, 0u64.wrapping_sub(P1)];
-        for stripe in &mut stripes {
+        for stripe in stripes {
             v[0] = xxh_round(v[0], read_u64(&stripe[0..8]));
             v[1] = xxh_round(v[1], read_u64(&stripe[8..16]));
             v[2] = xxh_round(v[2], read_u64(&stripe[16..24]));
@@ -299,7 +299,6 @@ pub fn xxh64(data: &[u8]) -> u64 {
         P5
     };
     h = h.wrapping_add(data.len() as u64);
-    let mut rest = stripes.remainder();
     while rest.len() >= 8 {
         h ^= xxh_round(0, read_u64(rest));
         h = h.rotate_left(27).wrapping_mul(P1).wrapping_add(P4);

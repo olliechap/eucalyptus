@@ -26,7 +26,7 @@ use crate::target_guard;
 use archive::{Entry, Source};
 use key::{KeyInputs, SourceTree};
 
-pub const USAGE: &str = "cargo run -p xtask -- cache snapshot|restore [--replace] [--require]|prune [--keep N] [--max-gib N]|status|env [--target-dir <dir>]";
+pub const USAGE: &str = "cargo run -p xtask -- cache snapshot|restore [--replace] [--require]|prune [--keep N] [--max-gib N]|status|env [--target-dir <dir>] [--workspace <dir>]";
 
 /// Top-level target folders that are outputs or scratch, not build state.
 const SKIPPED_TOP: &[&str] = &[
@@ -936,6 +936,14 @@ pub fn restore(ctx: &Ctx, replace: bool) -> Result<Restored, String> {
     })
 }
 
+fn absolute(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    }
+}
+
 fn is_empty_dir(path: &Path) -> bool {
     std::fs::read_dir(path).is_ok_and(|mut r| r.next().is_none())
 }
@@ -987,8 +995,14 @@ pub fn run(workspace: &Path, args: Vec<String>) -> Result<(), String> {
     let mut require = false;
     let mut keep = None;
     let mut max_gib = None;
+    let mut workspace = workspace.to_path_buf();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--workspace" => {
+                workspace = absolute(PathBuf::from(
+                    args.next().ok_or("--workspace needs a folder")?,
+                ))
+            }
             "--target-dir" => {
                 target = Some(PathBuf::from(
                     args.next().ok_or("--target-dir needs a folder")?,
@@ -1013,13 +1027,8 @@ pub fn run(workspace: &Path, args: Vec<String>) -> Result<(), String> {
             other => return Err(format!("cache: unknown argument {other}\nusage: {USAGE}")),
         }
     }
-    let target = target.map(|t| {
-        if t.is_absolute() {
-            t
-        } else {
-            std::env::current_dir().unwrap_or_default().join(t)
-        }
-    });
+    let target = target.map(absolute);
+    let workspace = workspace.as_path();
     match command.as_str() {
         "snapshot" => {
             let ctx = Ctx::gather(workspace, target)?;

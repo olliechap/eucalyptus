@@ -15,7 +15,8 @@ use std::time::SystemTime;
 pub const FORMAT: u32 = 1;
 
 /// Environment variables that change outputs although Cargo's own fingerprints may not see
-/// them, matched by exact name.
+/// them, matched by exact name. `RUSTUP_TOOLCHAIN` is not one: rustup sets it for whatever it
+/// runs, and `rustc -vV` already names the toolchain.
 const ENV_EXACT: &[&str] = &[
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
@@ -25,7 +26,6 @@ const ENV_EXACT: &[&str] = &[
     "RUSTC",
     "RUSTC_BOOTSTRAP",
     "RUSTC_WORKSPACE_WRAPPER",
-    "RUSTUP_TOOLCHAIN",
     "CC",
     "CXX",
     "CFLAGS",
