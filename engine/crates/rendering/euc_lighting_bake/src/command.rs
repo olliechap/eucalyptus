@@ -27,7 +27,9 @@
 //! sun at its time, which names it at run time (LGT-36); a sunlit key may give one too. With
 //! `--payloads DIR` the command writes each baked cell's streamed payloads there (LGT-37):
 //! `<asset id, 32 hex>.mblc` (the cell's `baked_lighting` index) and `.mblk` (a key's
-//! `baked_lighting_key`), for the world cook to list in the manifest.
+//! `baked_lighting_key`), and for a cell with baked captures `.mrci` (its `reflection_captures`
+//! index) and `.mrcp` (each `reflection_capture` part, LGT-27), for the world cook to list in
+//! the manifest.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -177,7 +179,8 @@ impl LightBakeReport {
 /// project at `project`, whose content is at `content`, with `bake_file`'s keys and materials.
 /// With `out`, writes each result there: `<cell bits, 16 hex>.<key>.probes` (`MPRB`),
 /// `.<key>.lightmap` (the cooked lightmap) and `.<n>.capture` (`MRCP`). With `payloads`, writes
-/// each cell's streamed payloads there (LGT-37): `<asset id, 32 hex>.mblc` and `.mblk`.
+/// each cell's streamed payloads there (LGT-37): `<asset id, 32 hex>.mblc` and `.mblk`, and its
+/// streamed reflection captures (LGT-27): `.mrci` (the index) and `.mrcp` (each part).
 pub fn cook_light_bake(
     project: &Path,
     content: &Path,
@@ -312,10 +315,13 @@ pub fn cook_light_bake(
             for p in crate::cell_payloads::baked_cell_payloads(world, cell, directions)
                 .map_err(|e| e.to_string())?
             {
-                let ext = if p.record.kind
-                    == euc_world::payload_kind_hash(euc_lighting::BAKED_LIGHTING_NAME)
-                {
+                let kind = |name: &str| p.record.kind == euc_world::payload_kind_hash(name);
+                let ext = if kind(euc_lighting::BAKED_LIGHTING_NAME) {
                     "mblc"
+                } else if kind(euc_lighting::REFLECTION_CAPTURES_NAME) {
+                    "mrci"
+                } else if kind(euc_lighting::REFLECTION_CAPTURE_NAME) {
+                    "mrcp"
                 } else {
                     "mblk"
                 };

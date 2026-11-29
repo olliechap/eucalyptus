@@ -45,6 +45,8 @@ pub const TIME_KEY_HYSTERESIS: &str = "r.gi.time_key_hysteresis_deg";
 pub const PROBE_BLEND_STEP: &str = "r.gi.probe_blend_step";
 pub const PROBE_PAGE_SEAMS: &str = "r.gi.probe_page_seams";
 pub const STREAM_KEY_READS: &str = "r.gi.stream_key_reads";
+pub const CAPTURE_STREAM_READS: &str = "r.gi.capture_stream_reads";
+pub const CAPTURE_STREAM_HYSTERESIS: &str = "r.gi.capture_stream_hysteresis_m";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -90,6 +92,8 @@ pub const KEYS: &[&str] = &[
     PROBE_BLEND_STEP,
     PROBE_PAGE_SEAMS,
     STREAM_KEY_READS,
+    CAPTURE_STREAM_READS,
+    CAPTURE_STREAM_HYSTERESIS,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -275,6 +279,12 @@ pub struct LightingSettings {
     pub probe_page_seams: bool,
     /// Time-key payloads a streamed world may be reading at once, 1 to 64 (LGT-37).
     pub stream_key_reads: u32,
+    /// Reflection capture parts a streamed world may be reading at once, 1 to 64 (LGT-27).
+    pub capture_stream_reads: u32,
+    /// Metres taken off a placed streamed capture's distance from the view when the nearest
+    /// `r.gi.capture_slots` are chosen, 0 to 64 (LGT-27), so a view on a border does not swap
+    /// two captures back and forth.
+    pub capture_stream_hysteresis_m: f32,
 }
 
 impl Default for LightingSettings {
@@ -345,6 +355,8 @@ impl LightingSettings {
             probe_blend_step: 1.0 / 256.0,
             probe_page_seams: true,
             stream_key_reads: 8,
+            capture_stream_reads: 8,
+            capture_stream_hysteresis_m: 2.0,
         }
     }
 
@@ -462,6 +474,12 @@ impl LightingSettings {
                 .map(|on| self.probe_page_seams = on)
                 .is_some(),
             STREAM_KEY_READS => set(&mut self.stream_key_reads, int(1, 64)),
+            CAPTURE_STREAM_READS => set(&mut self.capture_stream_reads, int(1, 64)),
+            CAPTURE_STREAM_HYSTERESIS => value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| self.capture_stream_hysteresis_m = (v as f32).clamp(0.0, 64.0))
+                .is_some(),
             CAPTURE_RELIGHT_DEG => value
                 .as_f64()
                 .filter(|v| v.is_finite())

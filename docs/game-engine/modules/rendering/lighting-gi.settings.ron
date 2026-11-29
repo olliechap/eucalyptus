@@ -778,6 +778,35 @@
             spec: "Baked fallback",
         ),
         (
+            // LGT-27: streamed reflection capture parts read at once.
+            key: "r.gi.capture_stream_reads",
+            name: "Reflection capture reads in flight",
+            help: "How many parts of reflection captures a streamed world may be reading from disk at once. More brings the captures near a moving camera in sooner and puts more reads in the queue at once.",
+            section: "Global illumination",
+            kind: Int(min: 1, max: 64),
+            default: 8,
+            scope: Game,
+            cost: [Latency],
+            phase: 4,
+            live: true,
+            spec: "Reflections",
+        ),
+        (
+            // LGT-27: how much nearer another capture must be before it replaces a placed one.
+            key: "r.gi.capture_stream_hysteresis_m",
+            name: "Reflection capture swap margin",
+            help: "A streamed world keeps the reflection captures nearest the camera, as many as there are resident captures. A capture already kept counts as this many metres nearer, so a camera standing between two captures does not swap them back and forth.",
+            section: "Global illumination",
+            kind: Float(min: 0.0, max: 64.0),
+            default: 2.0,
+            unit: "m",
+            scope: Game,
+            cost: [Latency],
+            phase: 4,
+            live: true,
+            spec: "Reflections",
+        ),
+        (
             // LGT-22: the cell bake places a cell's probes at the finest spacing its budget
             // allows, from this up to the widest. The spec gives 1 probe per 2 to 8 m.
             key: "r.gi.bake_probe_min_spacing_m",
