@@ -29,6 +29,7 @@ serde = { workspace = true }
 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }
+# tests/perceive_alloc.rs and the fuzz targets (VER-07) count allocations.
 euc_memory = { workspace = true }
 euc_nav_build = { workspace = true }
 

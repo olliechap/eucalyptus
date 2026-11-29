@@ -54,8 +54,11 @@ euc_audio_codec = { workspace = true, features = ["encode"] }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
-# The decoder benchmarks record their samples for the perf gate (AUD-01).
+# The decoder benchmarks record their samples for the perf gate (AUD-01), and the fuzz targets
+# (VER-07).
 euc_verify_harness = { workspace = true }
+# The fuzz targets (VER-07).
+euc_memory = { workspace = true }
 
 [lints.rust]
 unsafe_code = "deny"

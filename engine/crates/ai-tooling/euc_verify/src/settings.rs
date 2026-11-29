@@ -16,6 +16,11 @@ pub const DETERMINISM_SMOKE_TICKS: &str = "verify.determinism_smoke_ticks";
 /// Ticks each trace covers in the determinism step's comparison across builds (VER-14). `xtask`
 /// reads it from the project's settings for the trace tests it runs.
 pub const CROSS_BUILD_TICKS: &str = "verify.cross_build_ticks";
+/// Seconds each fuzz target runs in the nightly gate, and seconds one input may take before it
+/// counts as a hang (VER-07). `xtask fuzz` reads both from the project's settings and passes the
+/// hang time to the harness (`euc_verify_harness::fuzz::HANG_ENV`).
+pub const FUZZ_SECONDS: &str = "verify.fuzz_seconds";
+pub const FUZZ_HANG_S: &str = "verify.fuzz_hang_s";
 pub const SCENARIO_STEP_TICKS: &str = "verify.scenario_step_ticks";
 pub const FINDING_LOG_LINES: &str = "verify.finding_log_lines";
 pub const QUARANTINE_AFTER: &str = "verify.quarantine_after";
@@ -43,6 +48,10 @@ pub struct VerifySettings {
     pub cross_build_ticks: u64,
     /// Ticks a scenario steps between assertion checks.
     pub scenario_step_ticks: u64,
+    /// Seconds a fuzz target runs in the nightly gate (VER-07).
+    pub fuzz_seconds: u64,
+    /// Seconds one fuzz input may take before it is a hang (VER-07).
+    pub fuzz_hang_s: u64,
     /// Log lines kept with a finding.
     pub finding_log_lines: usize,
     /// Flakes within the window that quarantine a gate.
@@ -65,6 +74,8 @@ impl Default for VerifySettings {
             determinism_smoke_ticks: 1000,
             cross_build_ticks: 600,
             scenario_step_ticks: 60,
+            fuzz_seconds: 30,
+            fuzz_hang_s: 10,
             finding_log_lines: 200,
             quarantine_after: 3,
             quarantine_window_days: 7,
@@ -94,6 +105,8 @@ impl VerifySettings {
             determinism_smoke_ticks: whole(DETERMINISM_SMOKE_TICKS, d.determinism_smoke_ticks),
             cross_build_ticks: whole(CROSS_BUILD_TICKS, d.cross_build_ticks).max(1),
             scenario_step_ticks: whole(SCENARIO_STEP_TICKS, d.scenario_step_ticks).max(1),
+            fuzz_seconds: whole(FUZZ_SECONDS, d.fuzz_seconds).max(1),
+            fuzz_hang_s: whole(FUZZ_HANG_S, d.fuzz_hang_s).max(1),
             finding_log_lines: whole(FINDING_LOG_LINES, d.finding_log_lines as u64) as usize,
             quarantine_after: whole(QUARANTINE_AFTER, d.quarantine_after.into()).max(1) as u32,
             quarantine_window_days: whole(QUARANTINE_WINDOW_DAYS, d.quarantine_window_days.into())

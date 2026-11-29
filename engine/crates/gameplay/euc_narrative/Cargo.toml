@@ -46,7 +46,7 @@ euc_agent_surface = { workspace = true, features = ["host"] }
 # tests/challenge_tools.rs calls the `narrative_*` tools the `tools` feature builds (NARR-16).
 euc_narrative = { path = ".", features = ["tools"] }
 serde_json = { workspace = true }
-# tests/journal_net_alloc.rs counts allocations (NARR-07).
+# tests/journal_net_alloc.rs counts allocations (NARR-07), as do the fuzz targets (VER-07).
 euc_memory = { workspace = true }
 
 # The allocation count runs alone, without libtest's threads.

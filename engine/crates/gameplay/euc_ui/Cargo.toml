@@ -42,6 +42,9 @@ euc_kernel = { workspace = true }
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
 image = { workspace = true }
+# The fuzz targets (VER-07).
+euc_verify_harness = { workspace = true }
+euc_memory = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

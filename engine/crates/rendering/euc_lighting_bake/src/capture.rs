@@ -71,6 +71,14 @@ impl SunKeys {
             } else {
                 *k
             };
+            // A key so short that its length underflows does not come out unit, and would be
+            // made unit again on every read: refused, so the settings keep one encoding.
+            let unit = (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt();
+            if (unit - 1.0).abs() > 1e-6 {
+                return Err(BakeError::BadSettings(
+                    "a sun key is too short to be a direction".into(),
+                ));
+            }
         }
         Ok(Self {
             keys: out,

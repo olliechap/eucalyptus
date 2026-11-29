@@ -37,8 +37,10 @@
   `SprintStamina`; the soak must `put` both before any soak pawn sprints with stamina.
 - VER-35 (review): `euc_verify_harness::scratch_dir`, a folder per test, and `xtask check-deps`'
   scratch path check against tests that share one.
-- **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), fuzz and mutation workers, hidden variants,
-  a command to lift a quarantine. Settings: 40 keys, 22 live.
+- VER-07 (review): `euc_verify_harness::fuzz`, a deterministic stable fuzzer; 116 targets in 36
+  decoder crates, a smoke in `cargo test` and `xtask fuzz` for the nightly `gate.fuzz`.
+- **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), mutation workers (VER-37), hidden variants (VER-38),
+  a command to lift a quarantine. Settings: 47 keys, 29 live.
 
 ## Work packages
 
@@ -459,16 +461,315 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-b.md` B6, with VER-28 filed and a Person check carried to VER-20; record `reviews/done-sweep/VER-06.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
-### VER-07 Fuzz and mutation workers
+### VER-07 Fuzz workers for every decoder
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VER-02 | todo |
+| P4 | L | VER-02 | review |
 
-**Scope.** Nightly fuzz targets for every decoder and mutation testing on chosen crates, with the
-hidden-variant store whose access policy a person reviews.
+**Goal.** Every decoder that reads bytes a game did not make itself (saves, mods, downloaded
+content, cooked assets from a package, recordings, ghosts and challenge results) is fuzzed:
+no input panics it, hangs it, overflows an integer in it, or makes it ask for an allocation far
+beyond what the input holds; and where a writer exists, what it decodes writes back and decodes
+to the same bytes. TERR-30 found five decoders that trusted a decoded count, two of which could
+reserve 16 GiB, and added a textual guard; fuzzing finds the cases a text check cannot see.
+Every target runs a short, deterministic smoke in `cargo test` and a long run in a nightly
+gate, and a failure leaves a reproducer file and the seed that made it. Task slicing step 10;
+the mutation half and the hidden-variant store are split out as VER-37 and VER-38.
 
-**Spec.** Task slicing step 10.
+**Read first.** Module spec: "Anti-gaming", "Open-source starting points" (`cargo-fuzz`),
+"Everything needed to be fully operational" (mutation and fuzz workers), task slicing step 10,
+VER-D1 and VER-D7. This build spec: VER-02 (the gate runner), VER-28 (a nightly gate),
+VER-35 (`scratch_dir`). `verify/gates/engine.ron` (`gate.import_robustness`, the one Fuzz gate
+today) and `engine/ci/nightly.ron`. TERR-30's Built paragraph and `xtask/src/reserve_guard.rs`.
+`euc_memory::CountingAllocator` (`largest_allocation`, APIPE-33) and the tests that bound one
+input's allocations with it (`euc_terrain_cook/tests/edit_log_reserve.rs`,
+`euc_asset_pipeline/tests/robustness.rs`). `engine/fuzz/` (RHI-20: `cargo fuzz` targets on a
+pinned nightly, out of the workspace). The decoders listed under Change.
+
+**Change.**
+- `euc_verify_harness`: new `src/fuzz.rs` (exported as `euc_verify_harness::fuzz`), std only,
+  so any crate at any layer takes it as it takes `scratch_dir` (VER-D1); `tests/fuzzer.rs` (not
+  `fuzz.rs`, which `xtask fuzz` takes for a crate of targets).
+- One `tests/fuzz.rs` in each decoder crate this WP may edit, a single test `fuzz_decoders`
+  that runs every target of the crate in one process (so the counting allocator measures one
+  input at a time), with its seeds made by the crate's own encoders from the values its golden
+  and round-trip tests use. Crates: `euc_asset_format`, `euc_asset_pipeline` (cooked readers;
+  the importers stay in `tests/robustness.rs`), `euc_asset_db`, `euc_compress`, `euc_io`
+  (signatures and package reads, through its public API), `euc_audio_codec`, `euc_terrain`,
+  `euc_terrain_cook` (MTED), `euc_world`, `euc_world_cook`, `euc_procgen`, `euc_procgen_bake`,
+  `euc_tilemap_cook`, `euc_lighting`, `euc_lighting_bake`, `euc_env_render`,
+  `euc_env_render_cook`, `euc_voxel`, `euc_geometry_format`, `euc_materials`, `euc_narrative`
+  (ghosts, challenge results, quest saves), `euc_gameplay` (saves), `euc_input` (recordings),
+  `euc_nav_world`, `euc_behavior`, `euc_population`, `euc_animation` where it has a reader.
+  The final list, with a target per decoder, is in the Built paragraph.
+- `xtask`: new `src/fuzz.rs` and a `fuzz` command (the nightly runner).
+- `verify/gates/engine.ron`: `gate.fuzz` (Fuzz, Nightly and Release). Protected: a separate
+  commit, waiting for the qa-lead.
+- `verification.settings.ron`: `verify.fuzz_seconds`, `verify.fuzz_hang_s`.
+- Fixes for real bugs the targets find in crates this WP may edit, each with a regression test.
+- Not changed: networking, online, packaging (`euc_package`), kernel, ECS, physics, MCP and web
+  crates, which another agent holds. Their decoders already have `cargo fuzz` targets in
+  `engine/fuzz/` (replication, online, RHI); any other found there is listed for its owner.
+
+**API.**
+
+```rust
+// euc_verify_harness::fuzz
+pub const SEED_ENV: &str = "EUC_FUZZ_SEED";       // u64, default a fixed seed
+pub const CASES_ENV: &str = "EUC_FUZZ_CASES";     // inputs per target, default SMOKE_CASES
+pub const SECONDS_ENV: &str = "EUC_FUZZ_SECONDS"; // wall time per target; replaces the count
+pub const TARGET_ENV: &str = "EUC_FUZZ_TARGET";   // run only targets whose name contains it
+pub const REPLAY_ENV: &str = "EUC_FUZZ_REPLAY";   // a reproducer file: run only it
+pub const HANG_ENV: &str = "EUC_FUZZ_HANG_S";     // seconds one input may take
+pub const TRACE_ENV: &str = "EUC_FUZZ_TRACE";     // a folder: write each input there first
+pub const SMOKE_CASES: u64;
+pub const HANG_SECONDS: u64;
+
+pub struct AllocProbe { pub reset: fn(), pub largest: fn() -> u64 }
+pub struct AllocBound { pub floor: u64, pub per_byte: u64 }
+pub struct Rng(u64);                               // splitmix64, the same on every machine
+pub fn mutate(rng: &mut Rng, seeds: &[Vec<u8>], max_len: usize) -> Vec<u8>;
+pub fn round_trip<T, E: Debug>(bytes: &[u8], decode: impl Fn(&[u8]) -> Result<T, E>,
+                               encode: impl Fn(&T) -> Vec<u8>);
+pub struct Target { /* name, seeds, run, fixup, bound, max_len */ }
+impl Target {
+    pub fn new(name: &str, seeds: impl IntoIterator<Item = Vec<u8>>,
+               run: impl Fn(&[u8]) + RefUnwindSafe + 'static) -> Self;
+    pub fn fixup(self, f: impl Fn(&mut Vec<u8>) + RefUnwindSafe + 'static) -> Self;
+    pub fn alloc_bound(self, bound: AllocBound) -> Self;
+    pub fn max_len(self, bytes: usize) -> Self;
+}
+pub struct Fuzzer { /* probe, targets */ }
+impl Fuzzer {
+    pub fn new(probe: Option<AllocProbe>) -> Self;
+    pub fn target(self, target: Target) -> Self;
+    pub fn run(self) -> Report;                    // from the environment (Config::from_env)
+    pub fn run_with(self, config: &Config) -> Report;
+    pub fn run_or_panic(self);                     // the test's body
+}
+pub struct Config { pub seed, pub cases: Option<u64>, pub seconds: Option<u64>, pub filter,
+                    pub replay, pub hang_s, pub trace }
+pub struct Report { pub runs: Vec<TargetRun>, pub failures: Vec<Failure> }
+pub struct Failure { pub target: String, pub seed: u64, pub case: Option<u64>, // None: a replay
+                     pub kind: FailureKind, pub input_len: usize, pub reproducer: Option<PathBuf> }
+pub enum FailureKind { Panic(String), Alloc { bytes: u64, bound: u64 }, Hang }
+```
+
+**Steps.**
+1. The fuzzer. Coverage-free and deterministic: input `i` of a target is a function of the seed,
+   the target's name and `i` alone (the first inputs are the seeds unchanged), so a failure
+   reproduces from the seed, and the reproducer file reproduces without it. The mutator mixes
+   bit flips, random bytes, interesting integers (0, 1, -1, the widths' limits, the input's own
+   length) written little-endian at 1, 2, 4 or 8 bytes over a random offset, truncation,
+   insertion, deletion, duplicated ranges and splices from another seed, one to eight per input.
+   A target's `fixup` re-seals what a mutation breaks before the code it wants to reach
+   (a checksum, a hash, a length header), so inputs get past integrity checks.
+2. Each input checks: no panic (`catch_unwind`, with the panic hook silenced and its message and
+   place kept); no allocation larger than `max(floor, per_byte × input length)` through the
+   test's `CountingAllocator` (largest single request, as APIPE-33 counts it, so a refused
+   request still shows); no input over `verify.fuzz_hang_s` (a watchdog thread writes the
+   reproducer and exits the process); and, where the target says so, `round_trip`. A failure
+   stops that target, keeps a reproducer in a kept `scratch_dir` (`fuzz-<target>`), and prints
+   the target, seed, case, kind and the command that replays it.
+3. A request beyond what the machine grants aborts the process before Rust can report it. The
+   nightly runner sees the abort and runs the same seed again with `EUC_FUZZ_TRACE`, which
+   writes each input to a folder before it runs, so the input that aborts is on disk.
+4. Targets: a `tests/fuzz.rs` per crate listed under Change, one target per decoder, seeded from
+   its encoder; integrity fields re-sealed by `fixup`; `round_trip` where the crate has a
+   writer. Smoke: `SMOKE_CASES` inputs a target in `cargo test` (debug), measured to keep all
+   targets together within a few seconds of test time.
+5. `xtask fuzz [--seconds N] [--seed S] [--crate C] [--target T]`: finds every crate with a
+   `tests/fuzz.rs`, runs each in release with overflow checks on (as `gate.import_robustness`
+   does), `verify.fuzz_seconds` per target by default and the day number as the seed by
+   default, printed, so each night tries new inputs and any night reproduces. It ends with a
+   table of targets and inputs run, and fails naming each failure and its reproducer.
+6. `gate.fuzz` in `verify/gates/engine.ron`: `xtask fuzz`, Nightly and Release, in its own
+   commit for the qa-lead.
+7. Fix what the targets find in crates this WP may edit, each with a regression test under the
+   crate's tests; list what they find elsewhere for its owner, with the seed.
+
+**Tests.** `euc_verify_harness/tests/fuzzer.rs` (a probe the toy targets set themselves):
+`inputs_are_the_same_for_a_seed_and_differ_across_seeds`, `the_seeds_run_first_unchanged`,
+`a_panicking_target_fails_with_a_reproducer_that_replays`,
+`an_allocation_past_the_bound_fails_and_one_inside_it_passes`, `a_fixup_runs_before_every_input`,
+`a_round_trip_that_writes_different_bytes_fails`, `a_target_filter_runs_only_matching_targets`,
+`a_time_budget_runs_until_it_is_spent`;
+unit tests for the mutator (stays under `max_len`, changes the input, handles empty seeds).
+Hangs are tested in the xtask runner's unit tests by the parse of the child's report, not by a
+sleeping test. `xtask` `fuzz::tests`: crate discovery finds the crates with `tests/fuzz.rs`, the
+report parser reads a failure line, and the default seed is the day number. Each crate's
+`tests/fuzz.rs` is the smoke; each bug fixed has its own regression test.
+
+**Settings.** `verify.fuzz_seconds` (Int, 1 to 3600, default 30: seconds a target runs in the
+nightly gate; read by `xtask fuzz`, live; 30 s × 116 targets is about an hour) and `verify.fuzz_hang_s` (Int, 1 to 600, default 10:
+seconds one input may take before it counts as a hang; read by `xtask fuzz` and passed to the
+harness, whose default matches it, live).
+
+**Done when.** From `engine/`: `cargo test -p euc_verify_harness`, `cargo test -p xtask fuzz`,
+each crate's `cargo test -p <crate> --test fuzz`, `cargo run --release -p xtask -- fuzz --seconds 5`
+with no failures left (the bugs found fixed or listed), `cargo run -p xtask -- check-plan`,
+`check-settings`, `check-deps`, `check-server`; the smoke's added test time measured and recorded
+here; `cargo run -p xtask -- ci`.
+
+**Review.** A reviewer checks that every decoder in the crates this WP may edit has a target (or
+a reason it has none), that seeds reach past each format's header (the round-trip seeds decode),
+that no target's allocation bound is looser than the format needs and each loose one says why,
+and that `gate.fuzz` is in a commit of its own.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (task slicing step 10,
+"Anti-gaming").
+
+**Built (review).**
+- **Provisional on:** the qa-lead approving `gate.fuzz` (its own commit) and VER-02's runner, which
+  is in review. Until a scheduled nightly runs `ci/nightly.ron`, the long run happens when a person
+  or agent runs `cargo run --release -p xtask -- fuzz`.
+- **Toolchain choice.** No nightly is installed here and the repository pins 1.99 stable, so the
+  fuzzer is in-repo and coverage-free: a structure-aware mutator over seed corpora, deterministic
+  from a seed, with no new crate (no `arbitrary`). Input `i` is a function of the seed, the target's
+  name and `i` only, so a failure reproduces from its printed seed and case, and its reproducer file
+  reproduces alone. `engine/fuzz/` (RHI-20's `cargo fuzz` on a pinned nightly, for the networking,
+  online and RHI decoders) is left as it is: coverage-guided fuzzing stays the deeper tool, and
+  these targets are the floor every decoder gets in every `cargo test`. Moving those targets onto
+  the stable harness too would put the other owner's decoders in the nightly; it is theirs to do.
+- **What each input checks:** no panic (the hook kept quiet, the message and place kept); the
+  largest single allocation within `max(floor, per_byte × input)` (default 1 MiB or 16×) through
+  the binary's `euc_memory::CountingAllocator`, as TERR-30 and APIPE-33 bound one input; no input
+  past `verify.fuzz_hang_s` (a watchdog thread writes the reproducer and exits); and a
+  decode → encode → decode → encode round trip whose two writes must be the same bytes, which needs
+  no `PartialEq` and is not fooled by a NaN. A target's `fixup` re-seals hashes, lengths and
+  checksums so mutations reach the body. An allocation the machine refuses aborts before Rust can
+  report it; `xtask fuzz` then reruns the seed with `EUC_FUZZ_TRACE`, so the input is on disk.
+- **Seeds** are made in each test by the crate's own encoder from small values, most from the
+  values its golden and round-trip tests build; the narrative targets also take its committed
+  goldens, `procgen_graph` the engine's reference graph and `io_package_mpak` `tests/fixtures/v1.mpak`.
+  Each test asserts its seeds decode, so a seed that rots is caught. No binary seed is committed.
+- **Coverage: 116 targets in 36 crates.** Assets: `euc_asset_format` (MTEX textures in all seven
+  formats, MSPR sprite sheets, the generic `Wire` codec), `euc_asset_pipeline` (cooked MSH1/MSH2
+  meshes, MANI clips, MIR0 scene IR, MSCN scenes, MMAT materials, MSKL skeletons, cooked audio, and
+  `physics_mphys`: `euc_physics_format`'s `.mphys` reader through its public API, since the format
+  crate is physics-owned), `euc_asset_db` (MREG registry, meta, source lists, budget profiles, ids),
+  `euc_compress` (zstd blocks, with and without dictionaries), `euc_io` (`.mpak` packages with every
+  read path, verifying keys). World and game AI: `euc_terrain` (tiles, foliage, roads, removals),
+  `euc_terrain_cook` (MTED, source tiles, write records), `euc_world` (static meshes, entities,
+  instances, levels, HLOD, cell deltas from saves, the manifest, data layers), `euc_world_cook`,
+  `euc_procgen` (DDC entries, graphs), `euc_procgen_bake` (fields, sets, specs, overrides,
+  manifests), `euc_tilemap_cook` (Tiled TMX/TMJ/TSX and LDtk imports), `euc_tilemap`,
+  `euc_nav_world`, `euc_population`. Rendering: `euc_lighting` (7), `euc_lighting_bake` (11),
+  `euc_env_render`, `euc_env_render_cook`, `euc_voxel`, `euc_geometry_format`, `euc_materials` (PSO
+  blob, record and manifest), `euc_world_render`, `euc_vfx_graph`, `euc_vfx`. Gameplay, audio and
+  simulation: `euc_audio_codec` (EAM1 PCM, ADPCM, Opus streams), `euc_audio`, `euc_narrative`
+  (ghosts, challenge results and records, mission graphs, journal saves, the replicated journal),
+  `euc_gameplay` (saves, schema 1, 2 and 4 seeds so migrations run), `euc_input` (raw and frame
+  recordings, redundant frames), `euc_ui`, `euc_ui_core`, `euc_settings`, `euc_behavior`,
+  `euc_animation`, `euc_vehicles`. Each test file says which decoders it skips and why
+  (authoring-side RON a cook reads, private readers reached only through a cook step, one-word
+  setting parsers, GPU readbacks).
+- **Bugs found and fixed** (each with a regression test built from bytes in code):
+  1. `euc_asset_pipeline` `mesh.rs`: decoded skin weights summing past about 2 were written not
+     summing to one (the rounding error went to one clamped weight), so a cooked mesh did not
+     write back the same (`skin_weights_that_sum_past_two_are_written_summing_to_one`).
+  2. `euc_asset_db` `sources.rs`: a source list's date with a huge year overflowed (`days_and_vendors`).
+  3. `euc_procgen_bake` `sets.rs`: a `.procfield` header's sample count × 4 overflowed before the
+     length check (`a_field_too_large_for_any_file_is_refused`).
+  4. `euc_narrative` `quest.rs`: a patched journal load latched a checkpoint again and kept two
+     snapshots of it, so the player's next save was refused as damaged
+     (`a_patched_load_that_latches_a_checkpoint_again_saves_a_loadable_journal`).
+  5. `euc_lighting` `probes.rs`: a header's probe count reserved 28 MB from 103 bytes; the reservation
+     is now capped by the bytes left (`a_probe_count_the_bytes_cannot_hold_reserves_nothing`).
+  6. `euc_lighting` `mesh_sdf.rs` and `baked_cells.rs`: brick and probe grid products overflowed u64
+     (`a_brick_grid_past_u64_is_refused`, `a_probe_grid_past_u64_is_refused`).
+  7. `euc_lighting_bake` `lib.rs`: `ProbeBakeSettings::count` overflowed; it saturates and `check`
+     refuses (`a_probe_grid_past_u64_is_refused`).
+  8. `euc_lighting_bake` `capture.rs`: a sun key too short to normalise changed on every decode, so
+     settings that are part of a cache key had no single encoding; refused now
+     (`a_sun_key_too_short_to_normalise_is_refused`).
+  9. `euc_geometry_format`: a cluster at level 65535 overflowed `level_count`, refused by
+     `validate` (`a_cluster_at_the_last_level_is_refused`); `source_triangles` saturates
+     (`source_triangles_saturate`, found by reading, past the 1 MiB input cap).
+  10. Found by the first nightly-style run (`xtask fuzz --seconds 2`, seed 20786, the day number),
+      which the per-crate runs at seeds 0 to 2 had not reached:
+      `euc_asset_format` `sprite_sheet.rs`: `ClipIr::events_between` near `u64::MAX` saturated its
+      step count on a zero-length frame and never ended, a hang (`events_near_the_end_of_time_end`);
+      `euc_asset_pipeline` `ir.rs`: `TextureIr::validate`'s texel count × 4 overflowed
+      (`a_texture_too_large_to_count_is_refused`); `euc_gameplay` `save.rs`: a number past `f32`
+      range loaded as infinity and was written back as `null`, so the next save never loaded; a
+      save that does not write back is refused
+      (`a_number_past_f32_range_is_refused_rather_than_saved_as_null`); and a float outside
+      serde_json's fast path (4.4e147) moved one unit in the last place on each load and save:
+      `euc_gameplay` now takes serde_json's `float_roundtrip`, which Cargo turns on for the whole
+      build (`a_float_outside_the_fast_path_writes_back_the_same`).
+- **Runs.** Every target ran the 200-input smoke, 20,000 to 200,000 inputs in debug at seeds 0, 1
+  and 2, and 200,000 inputs in release with overflow checks, all passing after the fixes (the cloud
+  noise set, 4.3 MB an input, 3,000 in release). The smoke over all 36 crates takes 2.7 s of test
+  time in debug (`cargo test --test fuzz`, measured with a warm build on four cores; the slowest are
+  `terrain_tile` 0.26 s, `terrain_source_tile` 0.19 s and `materials_pso_blob` 0.16 s). The cloud
+  noise target is left out of the debug smoke (0.2 s an input there) and runs in release and
+  whenever a count or time is given. `cargo run --release -p xtask -- fuzz --seconds 2` took 15 minutes on four cores, release builds
+  included, and found the four bugs under item 10; after the fixes the three crates ran 5 s a
+  target at that seed (12.9 million inputs) and `gameplay_save` 30 s (3.2 million), clean.
+- **Allocation bounds above the default**, each the format's own ratio: `io_package_mpak` 2,048×
+  (a level is allocated at its stated size, up to 64 KiB per 24-byte block row and frame);
+  `eam_opus`, `audio_decode_media`, `audio_stream_decoder` 2,560× (a 3-byte Opus packet is 960
+  stereo f32 frames); `terrain_source_tile` a 4 MiB floor (a hero tile's weights are 2.1 MB from
+  a few hundred zstd bytes). Every other target keeps 1 MiB or 16×.
+- **Public API added for a target:** `euc_procgen::ProcDdc::decode_entry` and `encode_entry`,
+  wrappers of the crate's own DDC entry codec, which was reachable only through an evaluator run
+  against a disk cache.
+- **Still open:**
+  - Mutation testing (VER-37) and the hidden-variant store (VER-38), split out as P4 outlines.
+  - No coverage feedback: a check behind a 64-bit magic or a deep state is reached only if a seed
+    reaches it. `cargo fuzz` on the nightly (`engine/fuzz/`) remains for that; a coverage build on
+    stable (`-C instrument-coverage` read back per input) is possible later.
+  - The counting allocator sees Rust allocations only: libzstd and libopus allocate through C
+    `malloc`, which the bound does not see.
+  - The bound is the largest single allocation, not the peak of live bytes; many small allocations
+    adding up past the bound are not caught.
+  - Other owners' decoders (networking, online, packaging, kernel, ECS, physics, MCP, web) have no
+    stable target here; replication, online, RHI and world-manifest decoders have `cargo fuzz`
+    targets in `engine/fuzz/`. `euc_package`, `euc_ecs`'s snapshot reader, `euc_physics`' readers,
+    `euc_transport`/`euc_netcode` codecs and the engine-mcp request parser are for their owners to
+    target with `euc_verify_harness::fuzz`. No bug was found in them, since none was fuzzed.
+  - `euc_audio::decode_media` reserves its declared length up front (within the Opus ratio), where
+    `euc_audio_codec::decode_media` grows as packets decode (AUD-17); routing one through the other
+    is a small cleanup for audio's owner.
+- **Person check:** `gate.fuzz` in `verify/gates/engine.ron` (its own commit, qa-lead); the
+  allocation bounds above the default and their reasons; that `verify.fuzz_seconds` 30 keeps the
+  nightly inside "Nightly wall time" (116 targets, about an hour with the release builds); that the
+  coverage-free fuzzer on stable is the right floor beside the nightly `cargo fuzz` crate. The
+  `eucalyptus` MCP server did not connect, so the board was not updated.
+
+### VER-37 Mutation workers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VER-07 | todo |
+
+**Scope.** Split from VER-07. Nightly `cargo-mutants` (or an in-repo mutator on stable, as VER-07
+chose for fuzzing) over the crates with agent-written tests, limited to the code a day's changes
+touched; survival above `verify.mutation_survival_max` (0.20) in changed code files a `Test`
+finding and a task. A `gate.mutation` (Mutation, Nightly) for the qa-lead, the module spec's
+deliberately weak fixture test (survival over 20% opens a `Test` finding), and the nightly
+wall-time cost measured against "Nightly wall time".
+
+**Spec.** Module spec "Anti-gaming" (mutation testing), "Testing and acceptance criteria"
+(Anti-gaming row), task slicing step 10.
+
+### VER-38 The hidden-variant store
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VER-07 | todo |
+
+**Scope.** Split from VER-07. Held-out seeds, maps and parameters for scenarios, property tests
+and fuzz targets, stored outside the repository (VER-D5) with their own access control; the
+runner fetches them on the gate host only, and a failure names the scenario or target id and
+never the variant source (invariant 5): findings, logs and context packs are checked for it.
+VER-07's fuzz seeds are the first family (a private corpus beside the public seeds). A person
+reviews and signs the access policy before any variant is stored.
+
+**Spec.** Module spec "Anti-gaming" (hidden variants), VER-D5, "Definition of done" (hidden-variant
+failure names the scenario id), task slicing step 10.
 
 ### VER-08 Visual classifier checks
 

@@ -16,6 +16,11 @@ euc_reflect = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# The fuzz targets (VER-07).
+euc_verify_harness = { workspace = true, default-features = false }
+euc_memory = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 
