@@ -1030,6 +1030,7 @@ impl Fuzzer {
             if let Some(fixup) = &target.fixup {
                 fixup(&mut input);
             }
+            // mutants: equivalent defence in depth: no failure text holds variant bytes today; the guard it feeds is tested apart
             hidden.add(&variant);
             let hang_line = hidden
                 .guarded(Failure::hidden(
