@@ -30,6 +30,11 @@ protox = { workspace = true }
 prost-build = { workspace = true }
 prost-types = { workspace = true }
 tonic-prost-build = { workspace = true }
+# `xtask mutants` (VER-37): the mutator parses changed sources and needs each node's line and
+# column outside a proc macro (`span-locations`).
+syn = { workspace = true, features = ["full", "visit"] }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+quote = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

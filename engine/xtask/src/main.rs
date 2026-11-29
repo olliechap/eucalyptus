@@ -14,6 +14,7 @@ mod hot;
 mod layers;
 mod lockfile;
 mod manifest;
+mod mutants;
 mod plan;
 mod proto;
 mod provenance;
@@ -42,6 +43,7 @@ fn main() {
         Some("determinism") => check_determinism(),
         Some("determinism-net") => check_determinism_net(),
         Some("fuzz") => run_fuzz(args.collect()),
+        Some("mutants") => run_mutants(args.collect()),
         Some("miri") => miri(args.collect()),
         Some("check-plan") => check_plan(),
         Some("loc-keys") => loc_keys(args.collect()),
@@ -77,6 +79,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- determinism-net");
             eprintln!("       {}", fuzz::USAGE);
+            eprintln!("       {}", mutants::USAGE);
             eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
             eprintln!("       cargo run -p xtask -- check-plan");
             eprintln!(
@@ -1131,6 +1134,19 @@ fn verify(command: &[&str], args: Vec<String>) {
 /// The nightly fuzz run over every crate's `tests/fuzz.rs` (VER-07).
 fn run_fuzz(args: Vec<String>) {
     let result = fuzz::FuzzArgs::parse(args).and_then(|args| fuzz::fuzz(&workspace_root(), &args));
+    match result {
+        Ok(code) => std::process::exit(code),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The nightly mutation run over the code a day's changes touched (VER-37).
+fn run_mutants(args: Vec<String>) {
+    let result = mutants::MutantsArgs::parse(args)
+        .and_then(|args| mutants::mutants(&workspace_root(), &args));
     match result {
         Ok(code) => std::process::exit(code),
         Err(err) => {

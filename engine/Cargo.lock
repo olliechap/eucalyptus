@@ -6909,12 +6909,15 @@ dependencies = [
  "euc_io",
  "euc_knowledge",
  "image",
+ "proc-macro2",
  "prost-build",
  "prost-types",
  "protox",
+ "quote",
  "ron",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tonic-prost-build",
 ]
 
