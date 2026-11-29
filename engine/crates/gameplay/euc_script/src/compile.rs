@@ -73,8 +73,8 @@ impl std::fmt::Display for GraphDiagnostic {
 
 /// Checks graphs and compiles them to [`GraphProgram`].
 ///
-/// The Rust and WASM back ends (`emit_rust`, `emit_wasm`) are later work; graphs run on the
-/// interpreter in [`crate::ScriptHost`].
+/// Programs run on the interpreter in [`crate::ScriptHost`], or as Rust from
+/// [`GraphCompiler::emit_rust`] (SCRIPT-06). The WASM back end (`emit_wasm`) is later work.
 pub struct GraphCompiler;
 
 impl GraphCompiler {
