@@ -20,7 +20,7 @@ use euc_rhi::{
 use crate::format::{VtHeader, VtPageFormat};
 use crate::layout::VirtualTextureId;
 use crate::shader::VtParams;
-use crate::system::{VirtualTextureSystem, VtFrame, VtSettings};
+use crate::system::{AtlasResize, VirtualTextureSystem, VtFrame, VtSettings};
 use crate::twin::slot_origin;
 use crate::VtError;
 
@@ -39,6 +39,7 @@ pub fn atlas_format(format: VtPageFormat) -> Format {
 struct GpuTexture {
     table: Texture,
     params: Buffer,
+    values: VtParams,
     group: BindGroup,
     table_bytes: u64,
 }
@@ -48,34 +49,41 @@ pub struct VtGpu {
     settings: VtSettings,
     format: VtPageFormat,
     atlas: Texture,
+    /// The atlas's size now: [`VirtualTextureSystem::slots_per_side`] follows a budget and
+    /// memory pressure (REND-42).
+    slots_per_side: u32,
+    side: u32,
     sampler: Sampler,
     layout: BindGroupLayout,
     textures: BTreeMap<VirtualTextureId, GpuTexture>,
 }
 
 impl VtGpu {
-    /// The atlas for `format`, `r.vt.atlas_size` texels a side.
+    /// The atlas for `format`, `r.vt.atlas_size` texels a side. A system that has already
+    /// resized its atlas passes its size with [`VtGpu::with_slots`].
     pub fn new(
         device: &Device,
         settings: VtSettings,
         format: VtPageFormat,
     ) -> Result<Self, VtError> {
-        let side = settings.atlas_size;
+        Self::with_slots(device, settings, format, settings.slots_per_side())
+    }
+
+    /// The atlas for `format` at `slots_per_side` slots a side.
+    pub fn with_slots(
+        device: &Device,
+        settings: VtSettings,
+        format: VtPageFormat,
+        slots_per_side: u32,
+    ) -> Result<Self, VtError> {
+        let side = settings.atlas_side(slots_per_side);
         let max = device.caps().max_texture_dimension_2d;
         if side > max {
             return Err(VtError::Gpu(format!(
                 "an atlas of {side} texels; this adapter allows {max}"
             )));
         }
-        let atlas = device
-            .create_texture(&TextureDesc::d2(
-                "vt.atlas",
-                side,
-                side,
-                atlas_format(format),
-                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
-            ))
-            .map_err(rhi)?;
+        let atlas = Self::make_atlas(device, side, format)?;
         let mut sampler = SamplerDesc::linear("vt.atlas");
         sampler.mip_filter = euc_rhi::FilterMode::Nearest;
         let sampler = device.create_sampler(&sampler).map_err(rhi)?;
@@ -99,10 +107,56 @@ impl VtGpu {
             settings,
             format,
             atlas,
+            slots_per_side,
+            side,
             sampler,
             layout,
             textures: BTreeMap::new(),
         })
+    }
+
+    fn make_atlas(device: &Device, side: u32, format: VtPageFormat) -> Result<Texture, VtError> {
+        device
+            .create_texture(&TextureDesc::d2(
+                "vt.atlas",
+                side,
+                side,
+                atlas_format(format),
+                // Copied from when the atlas resizes.
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+            ))
+            .map_err(rhi)
+    }
+
+    fn make_group(
+        &self,
+        device: &Device,
+        id: VirtualTextureId,
+        params: Buffer,
+        table: Texture,
+    ) -> Result<BindGroup, VtError> {
+        device
+            .create_bind_group(&BindGroupDesc::sequential(
+                format!("vt.texture.{}", id.0),
+                self.layout,
+                vec![
+                    BindingResource::buffer(params),
+                    BindingResource::Texture(table),
+                    BindingResource::Texture(self.atlas),
+                    BindingResource::Sampler(self.sampler),
+                ],
+            ))
+            .map_err(rhi)
+    }
+
+    /// Slots a side of the atlas now.
+    pub fn slots_per_side(&self) -> u32 {
+        self.slots_per_side
+    }
+
+    /// Texels a side of the atlas now.
+    pub fn atlas_side(&self) -> u32 {
+        self.side
     }
 
     /// Group layout of a texture's bindings: 0 its `VtParams` uniform, 1 its indirection
@@ -149,7 +203,8 @@ impl VtGpu {
                 .with_mips(u16::from(layout.mips())),
             )
             .map_err(rhi)?;
-        let params = VtParams::new(id, header, &self.settings);
+        let values =
+            VtParams::new(id, header, &self.settings).with_atlas(self.slots_per_side, self.side);
         let params = device
             .create_buffer_init(
                 &BufferDesc::new(
@@ -157,27 +212,17 @@ impl VtGpu {
                     VtParams::BYTES,
                     BufferUsage::UNIFORM,
                 ),
-                &params.to_bytes(),
+                &values.to_bytes(),
             )
             .map_err(rhi)?;
-        let group = device
-            .create_bind_group(&BindGroupDesc::sequential(
-                format!("vt.texture.{}", id.0),
-                self.layout,
-                vec![
-                    BindingResource::buffer(params),
-                    BindingResource::Texture(table),
-                    BindingResource::Texture(self.atlas),
-                    BindingResource::Sampler(self.sampler),
-                ],
-            ))
-            .map_err(rhi)?;
+        let group = self.make_group(device, id, params, table)?;
         let table_bytes = u64::from(layout.page_count()) * 4;
         self.textures.insert(
             id,
             GpuTexture {
                 table,
                 params,
+                values,
                 group,
                 table_bytes,
             },
@@ -187,6 +232,7 @@ impl VtGpu {
 
     pub fn remove(&mut self, device: &Device, id: VirtualTextureId) {
         if let Some(t) = self.textures.remove(&id) {
+            device.destroy_bind_group(t.group);
             device.destroy_texture(t.table);
             device.destroy_buffer(t.params);
         }
@@ -208,11 +254,20 @@ impl VtGpu {
         self.textures.get(&id).map(|t| t.group)
     }
 
-    /// Writes a frame's uploads into the atlas and its table rows into indirection textures.
-    pub fn apply(&self, device: &Device, frame: &VtFrame) -> Result<(), VtError> {
+    /// Writes a frame's uploads into the atlas and its table rows into indirection textures,
+    /// after resizing the atlas if the frame does ([`VtGpu::resize`]). True when the atlas
+    /// texture changed, so whatever binds it (a material's group) must bind the new one.
+    pub fn apply(&mut self, device: &Device, frame: &VtFrame) -> Result<bool, VtError> {
+        let resized = match &frame.resize {
+            Some(r) => {
+                self.resize(device, r)?;
+                true
+            }
+            None => false,
+        };
         let s = self.settings.slot_texels();
         for upload in &frame.uploads {
-            let (x, y) = slot_origin(upload.slot, self.settings.slots_per_side(), s);
+            let (x, y) = slot_origin(upload.slot, self.slots_per_side, s);
             let region = TextureRegion {
                 mip: 0,
                 origin: [x, y, 0],
@@ -238,6 +293,55 @@ impl VtGpu {
             device
                 .write_texture(t.table, &region, &bytes, None)
                 .map_err(rhi)?;
+        }
+        Ok(resized)
+    }
+
+    /// Makes an atlas of the new size and copies every page that stays into its new slot, on
+    /// the GPU: the pending uploads into the old atlas are submitted first, then one list of
+    /// copies; nothing waits. The old atlas is destroyed once the GPU is done with it. Every
+    /// texture's `VtParams` takes the new size and its group the new atlas.
+    pub fn resize(&mut self, device: &Device, resize: &AtlasResize) -> Result<(), VtError> {
+        let atlas = Self::make_atlas(device, resize.side, self.format)?;
+        let old = self.atlas;
+        let s = self.settings.slot_texels();
+        let (from_side, to_side) = (self.slots_per_side, resize.slots_per_side);
+        device.flush_uploads();
+        device.submit_with("vt.atlas_resize", |encoder| {
+            for &(from, to) in &resize.moves {
+                let (fx, fy) = slot_origin(from, from_side, s);
+                let (tx, ty) = slot_origin(to, to_side, s);
+                let region = |x, y| TextureRegion {
+                    mip: 0,
+                    origin: [x, y, 0],
+                    extent: [s, s, 1],
+                    aspect: TextureAspect::All,
+                };
+                encoder.copy_texture(old, &region(fx, fy), atlas, &region(tx, ty));
+            }
+        });
+        device.destroy_texture(old);
+        self.atlas = atlas;
+        self.slots_per_side = to_side;
+        self.side = resize.side;
+        let ids: Vec<VirtualTextureId> = self.textures.keys().copied().collect();
+        for id in ids {
+            let (params, table, values) = {
+                let t = &self.textures[&id];
+                (
+                    t.params,
+                    t.table,
+                    t.values.with_atlas(self.slots_per_side, self.side),
+                )
+            };
+            device
+                .write_buffer(params, 0, &values.to_bytes())
+                .map_err(rhi)?;
+            let group = self.make_group(device, id, params, table)?;
+            let t = self.textures.get_mut(&id).expect("listed");
+            device.destroy_bind_group(t.group);
+            t.group = group;
+            t.values = values;
         }
         Ok(())
     }
@@ -277,7 +381,7 @@ impl VtGpu {
 
     /// GPU memory held: the atlas, the indirection textures and the parameters.
     pub fn memory_bytes(&self) -> u64 {
-        let side = u64::from(self.settings.atlas_size);
+        let side = u64::from(self.side);
         side * side * 4
             + self
                 .textures

@@ -29,9 +29,25 @@ impl CpuAtlas {
         }
     }
 
-    /// Writes a frame's uploads into their slots.
+    /// Writes a frame's uploads into their slots, after resizing as the frame does: the
+    /// twin of [`crate::VtGpu::resize`].
     pub fn apply(&mut self, frame: &VtFrame) {
         let s = self.slot_texels as usize;
+        if let Some(r) = &frame.resize {
+            let mut texels = vec![0u8; r.side as usize * r.side as usize * 4];
+            for &(from, to) in &r.moves {
+                let (fx, fy) = slot_origin(from, self.slots_per_side, self.slot_texels);
+                let (tx, ty) = slot_origin(to, r.slots_per_side, self.slot_texels);
+                for row in 0..s {
+                    let src = ((fy as usize + row) * self.side as usize + fx as usize) * 4;
+                    let dst = ((ty as usize + row) * r.side as usize + tx as usize) * 4;
+                    texels[dst..dst + s * 4].copy_from_slice(&self.texels[src..src + s * 4]);
+                }
+            }
+            self.texels = texels;
+            self.side = r.side;
+            self.slots_per_side = r.slots_per_side;
+        }
         for upload in &frame.uploads {
             let (sx, sy) = slot_origin(upload.slot, self.slots_per_side, self.slot_texels);
             for row in 0..s {

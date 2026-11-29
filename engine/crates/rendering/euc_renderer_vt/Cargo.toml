@@ -16,6 +16,8 @@ euc_asset_db = { workspace = true }
 euc_io = { workspace = true }
 # The cook cuts pages on kernel jobs.
 euc_kernel = { workspace = true }
+# Memory pressure levels shrink the atlas (REND-42).
+euc_memory = { workspace = true }
 euc_reflect = { workspace = true }
 # The render feature (REND-39): a peer at L3, listed in layers.ron's peers.
 euc_renderer = { workspace = true }
@@ -24,7 +26,6 @@ euc_rhi = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-euc_memory = { workspace = true }
 euc_verify_harness = { workspace = true }
 
 [lints.rust]
