@@ -77,8 +77,10 @@ pub struct KeyInputs {
 }
 
 impl KeyInputs {
-    /// Reads the inputs for the workspace at `workspace` from this machine.
-    pub fn gather(workspace: &Path) -> Result<Self, String> {
+    /// Reads the inputs for the workspace at `workspace` from this machine. A file inside
+    /// `checkout` (the repository's top folder) is named by its path there, so two worktrees of
+    /// one commit share a key; one outside it by its absolute path.
+    pub fn gather(workspace: &Path, checkout: &Path) -> Result<Self, String> {
         let lock = std::fs::read(workspace.join("Cargo.lock")).unwrap_or_default();
         let rustc_bin = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
         let rustc = run(Command::new(rustc_bin).arg("-vV").current_dir(workspace))?;
@@ -104,9 +106,16 @@ impl KeyInputs {
             candidates.push(cargo_home.join("config.toml"));
             candidates.push(cargo_home.join("config"));
         }
+        let checkout = checkout
+            .canonicalize()
+            .unwrap_or_else(|_| checkout.to_path_buf());
         for path in candidates {
             if let Ok(bytes) = std::fs::read(&path) {
-                files.insert(path.to_string_lossy().into_owned(), bytes);
+                let name = match path.strip_prefix(&checkout) {
+                    Ok(rel) => format!("<checkout>/{}", rel.to_string_lossy().replace('\\', "/")),
+                    Err(_) => path.to_string_lossy().into_owned(),
+                };
+                files.insert(name, bytes);
             }
         }
         let env = std::env::vars()
@@ -347,6 +356,29 @@ mod tests {
         ] {
             assert!(!affects_outputs(name), "{name}");
         }
+    }
+
+    #[test]
+    fn two_checkouts_of_one_tree_share_a_key() {
+        let scratch = euc_verify_harness::scratch_dir("cache_key_checkouts");
+        let toolchain =
+            std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../rust-toolchain.toml"))
+                .unwrap();
+        let mut texts = Vec::new();
+        for name in ["a", "deeper/b"] {
+            let checkout = scratch.path().join(name);
+            let ws = checkout.join("engine");
+            std::fs::create_dir_all(&ws).unwrap();
+            std::fs::write(ws.join("rust-toolchain.toml"), &toolchain).unwrap();
+            std::fs::write(ws.join("Cargo.lock"), "lock").unwrap();
+            texts.push(KeyInputs::gather(&ws, &checkout).unwrap().text());
+        }
+        assert_eq!(texts[0], texts[1]);
+        assert!(
+            texts[0].contains("file <checkout>/engine/rust-toolchain.toml "),
+            "{}",
+            texts[0]
+        );
     }
 
     #[test]
