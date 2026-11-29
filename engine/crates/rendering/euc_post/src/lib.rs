@@ -47,8 +47,9 @@ pub use effects::{
 };
 pub use exposure::{ExposureMode, ExposureSettings, Metering, PhysicalCamera};
 pub use feature::{
-    taa_history_bytes, ExposureReadout, PostFeature, PostHandle, PostStats, Stage, EXPOSURE,
-    EXPOSURE_BYTES, HISTOGRAM, POST_COLOR, REACTIVE_MASK, TAA_DEPTH, TAA_HISTORY, TAA_LOCK,
+    taa_history_alpha, taa_history_bytes, taa_history_decode, ExposureReadout, PostFeature,
+    PostHandle, PostStats, Stage, EXPOSURE, EXPOSURE_BYTES, HISTOGRAM, POST_COLOR, REACTIVE_MASK,
+    TAA_DEPTH, TAA_HISTORY, TAA_LOCK, TAA_MAX_HISTORY,
 };
 pub use fsr::{fsr_upscale, FsrUpscaler, FSR_CAPS};
 pub use output::{pq_decode, pq_encode, HdrOutput, OutputMode};

@@ -1133,8 +1133,8 @@ fn taa_history_memory_matches_its_budget_and_the_lock_can_be_left_out() {
             .collect::<std::collections::BTreeMap<_, _>>()
     };
     assert_eq!(taa(&native), expected(true), "the lock is kept by default");
-    // A 64x64 Rgba16Float pair is 64 KiB.
-    assert_eq!(native[TAA_LOCK], 2 * 64 * 64 * 8);
+    // A 64x64 Rg16Float pair is 32 KiB (POST-22; Rgba16Float before).
+    assert_eq!(native[TAA_LOCK], 2 * 64 * 64 * 4);
 
     let mut off = stack.clone();
     assert!(off.apply_setting(TAA_LOCK_NATIVE, &SettingValue::Bool(false)));
@@ -1164,6 +1164,8 @@ struct PostMemory {
     transients: u64,
     /// Slots post shares with a renderer texture (counted whole in `transients`).
     shared_slots: usize,
+    /// The bytes of those shared slots: memory the renderer holds anyway, so not post's own.
+    shared_bytes: u64,
     /// Post's transient buffers (the histogram).
     transient_buffers: u64,
     /// Textures and buffers post made itself (the grading and look LUTs, the exposure state,
@@ -1176,6 +1178,11 @@ impl PostMemory {
         self.history.values().sum::<u64>() + self.transients + self.transient_buffers + self.owned
     }
 
+    /// The whole-slot total less the slots a renderer texture shares: what post adds.
+    fn added(&self) -> u64 {
+        self.total() - self.shared_bytes
+    }
+
     fn report(&self, case: &str) {
         let mb = |b: u64| b as f64 / 1e6;
         let pairs: Vec<String> = self
@@ -1184,11 +1191,13 @@ impl PostMemory {
             .map(|(n, b)| format!("{n} {:.1}", mb(*b)))
             .collect();
         eprintln!(
-            "post memory {case}: total {:.1} MB = pairs [{}] + transients {:.1} ({} slots shared) + transient buffers {:.3} + owned {:.3}",
+            "post memory {case}: whole-slot total {:.1} MB, post-added total {:.1} MB = pairs [{}] + transients {:.1} ({} slots shared, {:.1} MB) + transient buffers {:.3} + owned {:.3}",
             mb(self.total()),
+            mb(self.added()),
             pairs.join(", "),
             mb(self.transients),
             self.shared_slots,
+            mb(self.shared_bytes),
             mb(self.transient_buffers),
             mb(self.owned),
         );
@@ -1292,7 +1301,8 @@ fn post_memory(stack: PostStack, output: [u32; 2]) -> Option<PostMemory> {
     Some(PostMemory {
         history,
         transients: post_slots.clone().map(|s| s.0).sum(),
-        shared_slots: post_slots.filter(|s| s.2).count(),
+        shared_slots: post_slots.clone().filter(|s| s.2).count(),
+        shared_bytes: post_slots.filter(|s| s.2).map(|s| s.0).sum(),
         transient_buffers,
         owned: r.device().labelled_bytes("post."),
     })
@@ -1701,7 +1711,8 @@ impl RenderFeature for ReactiveMask {
     }
 }
 
-/// Copies TAA's thin-feature lock out after post, for the test to read.
+/// Copies TAA's colour history out after post, for the test to read the thin-feature lock
+/// from its alpha (POST-22: the lock is packed there with the history length).
 struct LockReadback {
     texture: Arc<Mutex<Option<Texture>>>,
 }
@@ -1726,7 +1737,7 @@ impl RenderFeature for LockReadback {
         let Some(out) = *self.texture.lock().unwrap() else {
             return;
         };
-        let name = format!("{}.current", euc_post::TAA_LOCK);
+        let name = format!("{}.current", euc_post::TAA_HISTORY);
         graph.add_pass(
             "test.lock_readback",
             InsertionPoint::Post,
@@ -1780,7 +1791,10 @@ fn the_reactive_mask_ends_thin_feature_locks() {
             texels
                 .iter()
                 .enumerate()
-                .filter(|(i, t)| (*i as u32 % OUT < OUT / 2) == left && t[0] > 0.0)
+                .filter(|(i, t)| {
+                    (*i as u32 % OUT < OUT / 2) == left
+                        && euc_post::taa_history_decode(t[3]).1 > 0.0
+                })
                 .count()
         };
         (half(true), half(false))

@@ -1675,7 +1675,7 @@ required.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | POST-17 | todo |
+| P4m | M | POST-17 | review |
 
 **Goal.** Filed by POST-17. Post's Performance budgets set its GPU memory at a 4K output to 180 MB
 (hard limit 240 MB), but one TAA view's history pairs alone are 332 MB there (`post.taa` and
@@ -1691,6 +1691,89 @@ and the transients, read from the pool and the RHI, against the budget row; the 
 thin-feature tests unchanged or re-approved by a person.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
+
+**Built (review).** Planned in the batch 15 plan (`plans/p4m-b15-plan.md`, PR C) as amended by
+its ruling (`reviews/p4m-b15-plan-ruling.md`, C1 to C5 and Q3).
+- Measurement first (C1): `tests/gpu.rs` `post_gpu_memory_at_4k` renders a wall at a 3840x2160
+  output with the default stack (TAA and bloom on) and totals post's GPU memory: the `post.*`
+  history pairs, both halves (`ResourcePool::history_bytes`, checked against
+  `taa_history_bytes`); the transients at their aliased peak, every slot of the compiled graph
+  that holds a `post.*` texture, counted whole even when a renderer texture shares it; the
+  histogram buffer; and the textures and buffers post makes itself (the grading and look LUTs,
+  the exposure state, uniforms, the dummy, the lens dirt), by their `post.` labels through the
+  RHI's new `Device::labelled_bytes` (`euc_rhi` test
+  `labelled_bytes_sum_live_resources_by_label_prefix`).
+
+  | Case (4K output) | Before | After |
+  |---|---|---|
+  | Native, lock on | 420.6 MB | 321.1 MB |
+  | Native, lock off (Low preset) | 287.9 MB | 254.7 MB |
+  | Scale 0.67, lock kept | 420.6 MB | 321.1 MB |
+
+  After, native with the lock: pairs `post.taa` 132.7, `post.taa_depth` 33.2, `post.taa_lock`
+  66.4 MB (232.2 MB); transients 88.5 MB (`post.color` 66.4 MB, which shares its slot with
+  `gbuffer.normal` at native, and the bloom chain 22.1 MB); the histogram 1 KB; post's own
+  resources 0.35 MB. Before, the depth pair was 66.4 and the lock pair 132.7 MB.
+- The lock (C2): `post.taa_lock` is a Rg16Float pair holding only the motion a lock was set
+  with; the lock value rides in `post.taa`'s alpha with the history length `n`, as
+  `n + lock / 2`. Integer-coded: 16 times the alpha is `16 n + 8 lock`, exact in Rgba16Float for
+  every whole `n` from 1 to `TAA_MAX_HISTORY` (127) and every lock step of `LOCK_DECAY` (1/8);
+  `TaaSettings::max_history` is used clamped to 1..=127 and rounded down. `taa_history_alpha`
+  and `taa_history_decode` are the CPU's copy and the WGSL's `taa_history_*` functions the
+  shader's; the resolve decodes `n` and the lock, the history-length debug view
+  (`tone.w == 1`) decodes `n`, and `fs_taa_nolock` writes a lock of 0. A lock is read only
+  while its lock pair is valid (bit 1 of the TAA pass's history flag), as the zero dummy did
+  before. `TAA_HISTORY`'s and `TAA_LOCK`'s docs and the spec state the contract. Test
+  `stack::tests::the_taa_history_alpha_round_trips_every_length_and_lock` (all 1143 pairs
+  through f16, and the WGSL text is the CPU's). `the_reactive_mask_ends_thin_feature_locks`
+  now reads the lock from the colour history's alpha; its assertions are unchanged.
+- The depth (C3, the linear view distance option): `post.taa_depth` is a R16Float pair holding
+  the closest depth's view distance in metres (0 for the sky, a surface held to at least
+  1e-4 m and at most 65504 m), and the disocclusion test compares it with the expected
+  distance clamped the same way. Past 65.5 km no disocclusion is detected. Test
+  `stack::tests::the_taa_depth_history_keeps_view_distance_within_the_disocclusion_tolerance`
+  (every distance from 0.1 mm to 65 km in 1% steps within a hundredth of
+  `depth_tolerance * d + 0.01`, 1, 10 and 30 km within 2^-11; the stored value is the distance,
+  so it holds for orthographic and perspective views alike).
+- Bounds (C4): no bound changed, and every measured number is the same before and after, to the
+  printed digit, on lavapipe: native thin wires FLIP 0.015703654, flicker 0.0006707445, ghost
+  0.002922058, luma spread 0.0021310463; MovingWire at 1 FLIP 0.007009991 (ghost 0.0053710938);
+  Pan at 1 FLIP 0.020746082; TAAU at 0.67 and 0.5 (ThinWires 0.014205487 and 0.02707773,
+  MovingWire 0.0072855996 and 0.005784384, Pan 0.026968455 and 0.035076443); FSR 0.1395. The
+  tests without printed numbers (`taa_converges_a_jittered_edge_to_its_coverage`,
+  `taa_drops_history_where_a_surface_is_uncovered`, `scale_one_matches_native_taa`, the DRS and
+  reactive-mask tests) pass unchanged. Size checks moved with the formats:
+  `the_taa_lock_setting_and_its_memory` (132.7, 33.2 and 66.4 MB at 4K; 33.2, 8.3 and 16.6 MB
+  at 1080p) and the 64x64 lock pair in
+  `taa_history_memory_matches_its_budget_and_the_lock_can_be_left_out` (32 KiB).
+- Spec (C5): the three changed TAA rows of Performance budgets give the new exact pair sizes,
+  still measured allocations held to POST-22; the "Post GPU memory at 4K" row (180/240 MB) is
+  unchanged; `verify/baselines` and the settings file are untouched.
+
+Still open:
+- Person check: post's GPU memory at a 4K output, after both format changes, over the 240 MB
+  hard limit in two of three cases under either accounting. `post_gpu_memory_at_4k` prints
+  both under `--nocapture`: the whole-slot total counts every graph slot holding a `post.*`
+  texture in full, and the post-added total leaves out the slots a renderer texture shares
+  (at native `post.color`'s 66.4 MB shares a slot with `gbuffer.normal`; at 0.67 no slot is
+  shared, so the two totals are equal there).
+  - Native, lock on: whole-slot 321.1 MB, post-added 254.7 MB.
+  - Native, lock off (the Low preset): whole-slot 254.7 MB, post-added 188.4 MB (under 240).
+  - Scale 0.67 (the games' default; the lock is always kept): 321.1 MB under both.
+  Options, costed from the measured parts (pairs, plus 88.5 MB of transients and 0.35 MB of
+  post's own); which accounting the row uses is part of the choice:
+  - Colour history at R11G11B10 plus one Rgba16Float aux pair (motion, depth, packed `n` and
+    lock): 66.4 + 132.7 = 199.1 MB of pairs, about 288 MB in all whole-slot (222 MB
+    post-added at native; 288 MB at 0.67); changes the TAA output, so the bounds would need re-measuring and a
+    person's approval. The packing here ties `n` and the lock to a four-channel colour format;
+    this option would move both into the aux pair.
+  - The lock off at native by default at 4K (a change to `r.post.taa_lock_native`'s default,
+    a settings-file row): 254.7 MB whole-slot and 188.4 MB post-added at native, but the
+    0.67 default keeps the lock, 321.1 MB.
+  - A different limit for post's GPU memory at 4K.
+  No WP is filed; the person's choice files the one that builds it.
+- Still open for P7: the 180 MB target ("all target budgets met", v3).
+- Not tested: a surface past 65.5 km (no disocclusion is detected there).
 
 ## Module rules for implementers
 
