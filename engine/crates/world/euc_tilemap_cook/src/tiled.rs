@@ -1134,6 +1134,14 @@ fn tile_layers(
 fn tile_set(set: &TSet, options: &ImportOptions) -> Result<TileSet, String> {
     let image = resolve(&set.file, set.image.as_deref().unwrap_or_default())?;
     let columns = if set.columns > 0 { set.columns } else { 1 };
+    // The tile count sizes the flag table below, so it is held to what a `TileId` can name
+    // before anything is reserved for it, as the LDtk importer does (TERR-30).
+    if set.count > u32::from(EMPTY_TILE) {
+        return Err(format!(
+            "tile set {:?} has {} tiles, more than a TileId holds",
+            set.name, set.count
+        ));
+    }
     if set.tiles.len() > set.count as usize {
         return Err(format!(
             "tile set {:?} describes more tiles than it has",
