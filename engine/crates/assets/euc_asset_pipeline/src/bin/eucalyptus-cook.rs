@@ -10,6 +10,8 @@
 //! eucalyptus-cook provenance credits [--project DIR] [--content DIR] [--out FILE]
 //! eucalyptus-cook double-cook [--project DIR] [--content DIR] [--target T]
 //! eucalyptus-cook ddc-stats [--project DIR]
+//! eucalyptus-cook ddc prune --shared [--dry-run|--apply] [--max-age-days N] [--max-gb N] [--project DIR]
+//! eucalyptus-cook ddc lifecycle [--project DIR]
 //! eucalyptus-cook fbx-worker
 //! eucalyptus-cook <other> ARGS...   runs eucalyptus-cook-<other> from beside this binary
 //! ```
@@ -28,8 +30,8 @@ use euc_asset_db::{
     SOURCE_LIST_FILE,
 };
 use euc_asset_pipeline::{
-    importer_for, AssetError, CookMode, CookTarget, Cooker, DerivedDataCache, PipelineSettings,
-    DDC_DIR,
+    importer_for, open_prunable_cache, prune, shared_lifecycle_rule, AssetError, CookMode,
+    CookTarget, Cooker, DerivedDataCache, PipelineSettings, DDC_DIR,
 };
 
 const USAGE: &str = "usage:
@@ -40,6 +42,8 @@ const USAGE: &str = "usage:
   eucalyptus-cook provenance credits [--project DIR] [--content DIR] [--out FILE]
   eucalyptus-cook double-cook [--project DIR] [--content DIR] [--target editor|pc-client|pc-server]
   eucalyptus-cook ddc-stats [--project DIR]
+  eucalyptus-cook ddc prune --shared [--dry-run|--apply] [--max-age-days N] [--max-gb N] [--project DIR]
+  eucalyptus-cook ddc lifecycle [--project DIR]
   eucalyptus-cook fbx-worker
   eucalyptus-cook world hlod --world FILE [--project DIR] [--content DIR] [--out DIR]
   eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--content DIR] [--cell L/X/Y/S]... [--out DIR]
@@ -50,7 +54,12 @@ source list (assets.json by default) and checks each file's size and SHA-256 fir
 provenance check exits 1 when the database and the list disagree.
 provenance agent records that an agent wrote the current bytes of each PATH (content-relative).
 provenance credits writes CREDITS.md (at the project root by default): every third-party asset
-once, under its author, with its licence and source page.";
+once, under its author, with its licence and source page.
+ddc prune --shared reports what the shared cache's retention (ddc.shared_max_age_days,
+ddc.shared_max_gb; the flags override them for one run) would remove from a folder share or an
+s3:// bucket; it removes nothing without --apply. An HTTP cache's retention is its server's.
+ddc lifecycle prints the S3 bucket lifecycle rule that expires the entries instead, the
+preferred retention for a bucket.";
 
 struct Args {
     project: PathBuf,
@@ -65,6 +74,11 @@ struct Args {
     run: Option<String>,
     task: Option<String>,
     licence: Option<String>,
+    shared: bool,
+    dry_run: bool,
+    apply: bool,
+    max_age_days: Option<u64>,
+    max_gb: Option<u64>,
     paths: Vec<String>,
 }
 
@@ -82,6 +96,11 @@ fn parse(rest: &[String]) -> Result<Args, String> {
         run: None,
         task: None,
         licence: None,
+        shared: false,
+        dry_run: false,
+        apply: false,
+        max_age_days: None,
+        max_gb: None,
         paths: Vec::new(),
     };
     let mut it = rest.iter();
@@ -104,9 +123,33 @@ fn parse(rest: &[String]) -> Result<Args, String> {
             "--release" => args.release = true,
             "--playtest" => args.playtest = true,
             "--ship" => args.ship = true,
+            "--shared" => args.shared = true,
+            "--dry-run" => args.dry_run = true,
+            "--apply" => args.apply = true,
+            "--max-age-days" => {
+                let v = value()?;
+                args.max_age_days = Some(
+                    v.parse()
+                        .ok()
+                        .filter(|d| (1..=3650).contains(d))
+                        .ok_or_else(|| {
+                            format!("--max-age-days {v}: a number of days, 1 to 3650")
+                        })?,
+                );
+            }
+            "--max-gb" => {
+                let v = value()?;
+                args.max_gb =
+                    Some(v.parse().ok().filter(|g| *g <= 1_048_576).ok_or_else(|| {
+                        format!("--max-gb {v}: gigabytes, 0 (no cap) to 1048576")
+                    })?);
+            }
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             path => args.paths.push(path.to_string()),
         }
+    }
+    if args.dry_run && args.apply {
+        return Err("--dry-run and --apply contradict each other; give one".into());
     }
     if args.release && args.playtest {
         return Err("--release and --playtest are two different cooks; give one".into());
@@ -354,17 +397,74 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
             }
             Ok(true)
         }
+        "ddc" => ddc(&args),
         other => Err(AssetError::Cook(format!("unknown command {other}"))),
     }
 }
 
+/// `ddc prune --shared` and `ddc lifecycle` (APIPE-42). A prune is a dry run unless `--apply`
+/// is given; nothing else in the engine prunes a shared cache.
+fn ddc(args: &Args) -> Result<bool, AssetError> {
+    let mut settings = PipelineSettings::load(&args.project)?;
+    if let Some(days) = args.max_age_days {
+        settings.ddc_shared_max_age_days = days;
+    }
+    if let Some(gb) = args.max_gb {
+        settings.ddc_shared_max_gb = gb;
+    }
+    match args.paths.first().map(String::as_str) {
+        Some("prune") => {
+            if !args.shared {
+                return Err(AssetError::Cook(
+                    "ddc prune removes from the shared cache: pass --shared (the local cache \
+                     trims itself to ddc.local_max_gb as it cooks)"
+                        .into(),
+                ));
+            }
+            let cache = open_prunable_cache(&settings, &args.project, args.apply)?;
+            // Ages are measured from now, which is wall-clock by nature.
+            #[allow(clippy::disallowed_methods)]
+            let now = std::time::SystemTime::now();
+            let report = prune(cache.as_ref(), &settings.ddc_retention(), now, args.apply)?;
+            println!(
+                "retention: unused for {} days{}",
+                settings.ddc_shared_max_age_days,
+                match settings.ddc_shared_max_gb {
+                    0 => String::new(),
+                    gb => format!(", at most {gb} GB"),
+                }
+            );
+            for line in report.lines() {
+                println!("{line}");
+            }
+            Ok(report.failed == 0)
+        }
+        Some("lifecycle") => {
+            print!("{}", shared_lifecycle_rule(&settings)?);
+            eprintln!(
+                "apply with: aws s3api put-bucket-lifecycle-configuration --bucket BUCKET \
+                 --lifecycle-configuration file://rule.json (it replaces the bucket's whole \
+                 lifecycle configuration: merge it into any rules the bucket has)"
+            );
+            Ok(true)
+        }
+        Some(other) => Err(AssetError::Cook(format!(
+            "unknown ddc action {other}; prune or lifecycle"
+        ))),
+        None => Err(AssetError::Cook(
+            "ddc needs an action: prune or lifecycle".into(),
+        )),
+    }
+}
+
 /// The commands this binary runs itself.
-const BUILT_IN: [&str; 6] = [
+const BUILT_IN: [&str; 7] = [
     "cook",
     "validate",
     "provenance",
     "double-cook",
     "ddc-stats",
+    "ddc",
     "fbx-worker",
 ];
 

@@ -1,13 +1,16 @@
 //! `RemoteShare`: the shared cache in an S3-compatible bucket or behind a plain HTTP cache.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use euc_ddc::{CacheKey, DdcError, SharedCache, DDC_LAYOUT_VERSION};
+use euc_ddc::{
+    CacheKey, DdcError, PrunableCache, Removed, SharedCache, SharedEntry, DDC_LAYOUT_VERSION,
+};
 use euc_tls::{TlsClient, TlsRoots};
 
-use crate::address::{parse_http, parse_s3, Credentials, RemoteEnv, Scheme, Secret};
+use crate::address::{parse_http, parse_s3, Credentials, RemoteEnv, S3Style, Scheme, Secret};
 use crate::http::{write_request, Client, HttpError, Response, Wire};
+use crate::list::{list_query, parse_list};
 use crate::sigv4::{now_amz_date, sha256_hex, sign, ToSign, EMPTY_SHA256};
 
 /// The largest entry a remote cache may send: 2 GiB. A response that declares more, or sends
@@ -71,6 +74,9 @@ pub struct RemoteShare {
     base: String,
     auth: Auth,
     connections: usize,
+    /// For an S3 bucket, where a listing goes: the bucket's path (`/bucket`, or `/` for a
+    /// virtual-host bucket) and the object-key prefix of the entries (`prefix/v1/entries/`).
+    listing: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for RemoteShare {
@@ -101,6 +107,7 @@ impl RemoteShare {
         env: &RemoteEnv,
     ) -> Result<Self, DdcError> {
         let url = url.trim();
+        let mut listing = None;
         let (endpoint, base, kind, auth) = if url.starts_with("s3://") {
             let s3 = parse_s3(url, env).map_err(|e| url_error(url, e))?;
             let creds = Credentials::from_env(env);
@@ -111,6 +118,16 @@ impl RemoteShare {
                      machine's environment",
                 ));
             }
+            let entries = if s3.prefix.is_empty() {
+                format!("v{DDC_LAYOUT_VERSION}/entries/")
+            } else {
+                format!("{}/v{DDC_LAYOUT_VERSION}/entries/", s3.prefix)
+            };
+            let bucket_path = match s3.style {
+                S3Style::Path => format!("/{}", s3.bucket),
+                S3Style::VirtualHost => "/".to_string(),
+            };
+            listing = Some((bucket_path, entries));
             let auth = Auth::S3 {
                 region: s3.region,
                 creds,
@@ -154,6 +171,7 @@ impl RemoteShare {
             base,
             auth,
             connections,
+            listing,
         };
         if write {
             share
@@ -181,10 +199,22 @@ impl RemoteShare {
         &self,
         method: &str,
         key: &CacheKey,
+        headers: Vec<(String, String)>,
+        body: &[u8],
+    ) -> Wire {
+        self.request_at(method, &self.path(key), "", headers, body)
+    }
+
+    /// A request for `path` with a `query` already in canonical form (or empty), written out
+    /// with its authentication.
+    fn request_at(
+        &self,
+        method: &str,
+        path: &str,
+        query: &str,
         mut headers: Vec<(String, String)>,
         body: &[u8],
     ) -> Wire {
-        let path = self.path(key);
         let host = self.client.host_header();
         match &self.auth {
             Auth::None => {}
@@ -206,8 +236,8 @@ impl RemoteShare {
                 let added = sign(
                     &ToSign {
                         method,
-                        path: &path,
-                        query: "",
+                        path,
+                        query,
                         host: &host,
                         headers: &headers,
                         payload_sha256: &payload,
@@ -221,7 +251,12 @@ impl RemoteShare {
             }
             Auth::S3 { creds: None, .. } => {}
         }
-        write_request(method, &path, &host, &headers, body)
+        let target = if query.is_empty() {
+            path.to_string()
+        } else {
+            format!("{path}?{query}")
+        };
+        write_request(method, &target, &host, &headers, body)
     }
 
     /// What to call a failed request in an error: the address and the key, never a header.
@@ -380,6 +415,104 @@ impl SharedCache for RemoteShare {
     fn write_behind(&self) -> bool {
         true
     }
+}
+
+/// The longest listing a prune reads: 100,000 pages of 1,000 keys. A store that keeps
+/// answering past it is refused rather than followed for ever.
+const MAX_LIST_PAGES: usize = 100_000;
+
+/// Retention for a remote cache (APIPE-42). An S3 bucket's own lifecycle rule is the first
+/// choice ([`s3_lifecycle_rule`](crate::s3_lifecycle_rule)); this is the explicit fallback for a
+/// store with none: ListObjectsV2 for the scan, with `LastModified` as the last use (S3 keeps
+/// no access time), and a DELETE for each chosen entry. Only objects whose keys are entries
+/// under this address's prefix are listed, so nothing else in the bucket can be chosen. An
+/// HTTP cache refuses: its retention is its server's.
+impl PrunableCache for RemoteShare {
+    fn describe(&self) -> String {
+        self.address.clone()
+    }
+
+    fn scan(&self) -> Result<Vec<SharedEntry>, DdcError> {
+        let Some((bucket_path, entries)) = &self.listing else {
+            return Err(http_retention_error(&self.address));
+        };
+        let mut out = Vec::new();
+        let mut token: Option<String> = None;
+        for _ in 0..MAX_LIST_PAGES {
+            let query = list_query(entries, token.as_deref());
+            let wire = self.request_at("GET", bucket_path, &query, Vec::new(), b"");
+            let fail = |why: String| DdcError::Io {
+                path: format!("{} (list {entries})", self.address),
+                reason: why,
+            };
+            let response = self.client.send(&wire).map_err(|e| fail(e.to_string()))?;
+            if response.status != 200 {
+                let hint = match response.status {
+                    401 | 403 => {
+                        " (refused: listing needs s3:ListBucket for the credentials in this \
+                         machine's environment)"
+                    }
+                    _ => "",
+                };
+                return Err(fail(format!("HTTP {}{hint}", response.status)));
+            }
+            let text = String::from_utf8(response.body)
+                .map_err(|_| fail("the listing is not UTF-8".into()))?;
+            let page = parse_list(&text).map_err(fail)?;
+            for object in page.objects {
+                let Some(key) = entry_key(entries, &object.key) else {
+                    continue;
+                };
+                out.push(SharedEntry {
+                    key,
+                    bytes: object.size,
+                    last_used: SystemTime::UNIX_EPOCH + Duration::from_secs(object.modified),
+                });
+            }
+            match page.next {
+                Some(next) if token.as_deref() == Some(next.as_str()) => {
+                    return Err(fail("the listing repeated its continuation token".into()));
+                }
+                Some(next) => token = Some(next),
+                None => return Ok(out),
+            }
+        }
+        Err(DdcError::Io {
+            path: self.address.clone(),
+            reason: format!("the listing ran past {MAX_LIST_PAGES} pages"),
+        })
+    }
+
+    fn remove(&self, entry: &SharedEntry) -> Result<Removed, DdcError> {
+        if self.listing.is_none() {
+            return Err(http_retention_error(&self.address));
+        }
+        let key = &entry.key;
+        let response = self.send("DELETE", key, &self.request("DELETE", key, Vec::new(), b""))?;
+        match response.status {
+            200 | 204 | 404 => Ok(Removed::Gone),
+            _ => Err(self.status_error("DELETE", key, &response)),
+        }
+    }
+}
+
+/// The key of an object that is an entry under `entries` (`<entries>ab/<64 hex>`, the shard
+/// matching the key), or `None` for anything else.
+fn entry_key(entries: &str, object: &str) -> Option<CacheKey> {
+    let rest = object.strip_prefix(entries)?;
+    let (shard, hex) = rest.split_once('/')?;
+    let key = CacheKey::parse(hex)?;
+    (hex.get(..2) == Some(shard)).then_some(key)
+}
+
+/// Why an HTTP cache is not pruned from here.
+pub(crate) fn http_retention_error(url: &str) -> DdcError {
+    url_error(
+        url,
+        "an HTTP cache keeps its own size: retention is the server's job (bazel-remote's \
+         --max_size, nginx's proxy_cache_path max_size and inactive, or the cache product's \
+         eviction settings), so nothing here lists or deletes on it",
+    )
 }
 
 /// The endpoint a share connects to, for tests.

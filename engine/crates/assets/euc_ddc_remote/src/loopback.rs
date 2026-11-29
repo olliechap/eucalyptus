@@ -1,7 +1,8 @@
 //! A loopback HTTP server for tests (the `loopback` feature): std threads, objects in memory,
 //! switches for the ways a real cache fails, and a log of what was asked. It speaks enough of
 //! HTTP/1.1 and of S3 for this crate's client: GET, HEAD and PUT with `If-None-Match: *`,
-//! keep-alive and pipelining, and an optional SigV4 check against known test keys. Never in a
+//! DELETE, ListObjectsV2 with paging and object times (APIPE-42), keep-alive and pipelining,
+//! and an optional SigV4 check against known test keys. Never in a
 //! shipping build; it opens no port but 127.0.0.1's.
 
 use std::collections::BTreeMap;
@@ -14,6 +15,7 @@ use std::time::Duration;
 use euc_tls::{self_signed, TlsServer};
 
 use crate::address::{Credentials, Secret};
+use crate::list::{iso8601, uri_decode, LIST_PAGE};
 use crate::sigv4::{sha256_hex, sign, ToSign};
 
 /// How the server answers.
@@ -63,6 +65,10 @@ struct SigCheck {
 #[derive(Default)]
 struct State {
     objects: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// Each object's `LastModified`, in seconds since 1970.
+    modified: Mutex<BTreeMap<String, u64>>,
+    /// The most keys a listing page holds (S3's 1,000 when 0).
+    list_page: AtomicUsize,
     log: Mutex<Vec<Logged>>,
     logging: AtomicBool,
     mode: Mutex<Option<Mode>>,
@@ -201,6 +207,21 @@ impl LoopbackServer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(path.into(), bytes);
+    }
+
+    /// Sets an object's `LastModified` (seconds since 1970), as if it had been written then.
+    pub fn set_object_modified(&self, path: &str, unix_seconds: u64) {
+        self.state
+            .modified
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(path.into(), unix_seconds);
+    }
+
+    /// The most keys one listing page holds, so a test can make a listing span pages; 0 is
+    /// S3's 1,000.
+    pub fn set_list_page(&self, keys: usize) {
+        self.state.list_page.store(keys, Ordering::Relaxed);
     }
 
     pub fn requests(&self) -> Vec<Logged> {
@@ -429,6 +450,32 @@ fn serve<S: Read + Write>(state: &State, mut io: BufReader<S>) {
             _ => {
                 let mut objects = state.objects.lock().unwrap_or_else(|e| e.into_inner());
                 match req.method.as_str() {
+                    "GET" if req.path.contains('?') => {
+                        let listing = list(state, &objects, &req.path);
+                        drop(objects);
+                        match listing {
+                            Some(body) => {
+                                headers.push(("Content-Length", body.len().to_string()));
+                                headers.push(("Content-Type", "application/xml".into()));
+                                respond(out, 200, &headers, body.as_bytes())
+                            }
+                            None => {
+                                headers.push(("Content-Length", "0".into()));
+                                respond(out, 400, &headers, b"")
+                            }
+                        }
+                    }
+                    "DELETE" => {
+                        objects.remove(&req.path);
+                        drop(objects);
+                        state
+                            .modified
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&req.path);
+                        // S3 answers 204 whether or not the object was there.
+                        respond(out, 204, &headers, b"")
+                    }
                     "GET" => match objects.get(&req.path) {
                         Some(body) => {
                             let body = body.clone();
@@ -460,6 +507,11 @@ fn serve<S: Read + Write>(state: &State, mut io: BufReader<S>) {
                             412
                         } else {
                             objects.insert(req.path.clone(), req.body);
+                            state
+                                .modified
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(req.path.clone(), now_unix());
                             200
                         };
                         drop(objects);
@@ -478,4 +530,83 @@ fn serve<S: Read + Write>(state: &State, mut io: BufReader<S>) {
             return;
         }
     }
+}
+
+/// Now, for a written object's `LastModified`. Test-only wall-clock read.
+fn now_unix() -> u64 {
+    #[allow(clippy::disallowed_methods)] // An object's write time is wall-clock by nature.
+    let now = std::time::SystemTime::now();
+    now.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// A ListObjectsV2 answer for `target` (`/bucket?list-type=2&prefix=…`), or `None` for a query
+/// this server does not take. The continuation token is the last key of the page before,
+/// percent-encoded on the wire like any other value.
+fn list(state: &State, objects: &BTreeMap<String, Vec<u8>>, target: &str) -> Option<String> {
+    let (path, query) = target.split_once('?')?;
+    let mut params = BTreeMap::new();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        params.insert(name.to_string(), uri_decode(value)?);
+    }
+    if params.get("list-type").map(String::as_str) != Some("2") {
+        return None;
+    }
+    let prefix = params.get("prefix").cloned().unwrap_or_default();
+    let asked: usize = params
+        .get("max-keys")
+        .map_or(Some(LIST_PAGE), |v| v.parse().ok())?;
+    let cap = match state.list_page.load(Ordering::Relaxed) {
+        0 => LIST_PAGE,
+        n => n,
+    };
+    let page = asked.min(cap).max(1);
+    let base = if path.ends_with('/') {
+        path.to_string()
+    } else {
+        format!("{path}/")
+    };
+    let after = params.get("continuation-token");
+    let modified = state.modified.lock().unwrap_or_else(|e| e.into_inner());
+    let mut keys = objects
+        .iter()
+        .filter_map(|(full, body)| {
+            let key = full.strip_prefix(&base)?;
+            (key.starts_with(&prefix) && after.is_none_or(|a| key > a.as_str()))
+                .then(|| (key.to_string(), body.len(), modified.get(full).copied()))
+        })
+        .peekable();
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">",
+    );
+    let mut last = None;
+    let mut count = 0;
+    while count < page {
+        let Some((key, size, when)) = keys.next() else {
+            break;
+        };
+        let escaped = key.replace('&', "&amp;").replace('<', "&lt;");
+        out.push_str(&format!(
+            "<Contents><Key>{escaped}</Key><LastModified>{}</LastModified>\
+             <ETag>&quot;0&quot;</ETag><Size>{size}</Size>\
+             <StorageClass>STANDARD</StorageClass></Contents>",
+            iso8601(when.unwrap_or(0))
+        ));
+        last = Some(key);
+        count += 1;
+    }
+    let truncated = keys.peek().is_some();
+    out.push_str(&format!(
+        "<KeyCount>{count}</KeyCount><MaxKeys>{page}</MaxKeys><IsTruncated>{truncated}</IsTruncated>"
+    ));
+    if let (true, Some(last)) = (truncated, last) {
+        let escaped = last.replace('&', "&amp;").replace('<', "&lt;");
+        out.push_str(&format!(
+            "<NextContinuationToken>{escaped}</NextContinuationToken>"
+        ));
+    }
+    out.push_str("</ListBucketResult>");
+    Some(out)
 }
