@@ -95,6 +95,12 @@ pub struct BuildSettings {
     pub jobs: u16,
     /// `build.sccache`: put sccache in front of rustc when it is installed.
     pub sccache: bool,
+    /// `build.snapshot_keep`: the most warm target snapshots `xtask cache` keeps (BUILD-10).
+    pub snapshot_keep: u16,
+    /// `build.snapshot_max_gib`: the most disk, in GiB, those snapshots take together.
+    pub snapshot_max_gib: u32,
+    /// `build.sccache_max_gib`: the size `xtask cache env` gives sccache's local cache.
+    pub sccache_max_gib: u32,
 }
 
 impl Default for BuildSettings {
@@ -102,6 +108,9 @@ impl Default for BuildSettings {
         Self {
             jobs: 0,
             sccache: true,
+            snapshot_keep: 3,
+            snapshot_max_gib: 20,
+            sccache_max_gib: 10,
         }
     }
 }
@@ -118,6 +127,22 @@ impl BuildSettings {
         }
         if let Some(SettingValue::Bool(on)) = values.get("build.sccache") {
             out.sccache = *on;
+        }
+        let int = |key: &str, max: f64| {
+            values
+                .get(key)
+                .and_then(SettingValue::as_f64)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(1.0, max))
+        };
+        if let Some(v) = int("build.snapshot_keep", 64.0) {
+            out.snapshot_keep = v as u16;
+        }
+        if let Some(v) = int("build.snapshot_max_gib", 4096.0) {
+            out.snapshot_max_gib = v as u32;
+        }
+        if let Some(v) = int("build.sccache_max_gib", 4096.0) {
+            out.sccache_max_gib = v as u32;
         }
         out
     }
@@ -618,6 +643,7 @@ mod tests {
         let settings = BuildSettings {
             jobs: 3,
             sccache: false,
+            ..BuildSettings::default()
         };
         let plan = ship.plan(&[], &settings, &ci);
         assert!(plan.args.ends_with(&["-j".into(), "3".into()]));
@@ -632,8 +658,19 @@ mod tests {
             BuildSettings::from_values(&values),
             BuildSettings {
                 jobs: 6,
-                sccache: false
+                sccache: false,
+                ..BuildSettings::default()
             }
+        );
+        // BUILD-10: the cache's limits, clamped to their ranges.
+        let values = Values::from_ron(
+            r#"{ "build.snapshot_keep": 5, "build.snapshot_max_gib": 0, "build.sccache_max_gib": 99999 }"#,
+        )
+        .unwrap();
+        let s = BuildSettings::from_values(&values);
+        assert_eq!(
+            (s.snapshot_keep, s.snapshot_max_gib, s.sccache_max_gib),
+            (5, 1, 4096)
         );
     }
 

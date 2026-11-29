@@ -459,6 +459,14 @@ What worked, and what cost time:
   build links that build's crates. NETC-27's "build-dependent" failure was this
   (`ci-logs/netc27-stale-repro.log`). `xtask ci` refuses a target directory another checkout ran
   it in (`--shared-target` overrides); a plain `cargo test` is not checked.
+- **Start warm, not clean.** A new worktree on a machine that has built the engine before can
+  start from a snapshot: `cargo run -q -p xtask -- cache restore --replace` from `engine/` (or,
+  quicker, another checkout's built `target/debug/xtask cache restore --workspace engine`), with
+  the same `CARGO_*` variables exported as when the snapshot was taken (CONTRIBUTING, "Warm
+  builds"). Third-party crates come back; Cargo builds the worktree's own crates. After a clean
+  `xtask ci`, `cargo run -q -p xtask -- cache snapshot` saves the target for the next agent. The
+  gate itself still runs from a clean target; a cache folder lives on one machine, so a fresh
+  container starts empty until BUILD-35 adds a shared one.
 - **Never name a model** in commit messages or pull request bodies.
 - **Provenance trailers go in the last paragraph.** When a commit carries `Task:`, `Harness:` or
   `Gates:`, put them in the message's final paragraph, together with `Co-Authored-By` and any other
