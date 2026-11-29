@@ -117,10 +117,10 @@ fn fuzz_decoders() {
             round_trip(bytes, BakedVoxels::decode, |b| {
                 b.encode().expect("a decoded field encodes")
             });
-            if let Ok(b) = BakedVoxels::decode(bytes) {
-                if let Ok(chunks) = b.chunks() {
-                    let _ = b.lod_atlas(&chunks);
-                }
+            if let Ok(b) = BakedVoxels::decode(bytes)
+                && let Ok(chunks) = b.chunks()
+            {
+                let _ = b.lod_atlas(&chunks);
             }
         }))
         .run_or_panic();

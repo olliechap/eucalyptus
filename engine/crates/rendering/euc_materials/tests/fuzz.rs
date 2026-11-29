@@ -23,7 +23,7 @@ const PROBE: AllocProbe = AllocProbe {
 const MPSO_HEADER: usize = 32;
 
 /// Writes the length and hash a blob's payload has, so a mutation reaches the checks after them.
-fn fix_blob(bytes: &mut Vec<u8>) {
+fn fix_blob(bytes: &mut [u8]) {
     if bytes.len() < MPSO_HEADER {
         return;
     }
@@ -99,7 +99,7 @@ fn fuzz_decoders() {
                     encode_blob(*target, payload)
                 });
             })
-            .fixup(fix_blob),
+            .fixup(|b| fix_blob(b)),
         )
         .target(Target::new("materials_pso_entry", records, |bytes| {
             let Some(text) = text(bytes) else { return };
