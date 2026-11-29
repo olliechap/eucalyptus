@@ -323,7 +323,10 @@ mod tests {
         // 25 × 13 cells of 4 × 4 pixels: 100 × 52 words after 650 feedback words.
         assert_eq!(on.residency_bytes(), 100 * 52 * 4);
         assert_eq!(on.residency_slot([0, 0]), Some(25 * 13 * 2));
-        assert_eq!(on.residency_slot([99, 51]), Some(25 * 13 * 2 + 51 * 100 + 99));
+        assert_eq!(
+            on.residency_slot([99, 51]),
+            Some(25 * 13 * 2 + 51 * 100 + 99)
+        );
         assert_eq!(on.residency_slot([100, 0]), None);
         assert_eq!(on.residency_slot([0, 52]), None);
         // The pixel the entry names when it names none.

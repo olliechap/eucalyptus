@@ -1955,7 +1955,9 @@ mod model_word_tests {
         // Every class is far from every other in each channel sum, so they read apart.
         for (i, (_, a)) in legend.iter().enumerate() {
             for (_, b) in &legend[i + 1..] {
-                let d: i32 = (0..3).map(|c| (i32::from(a[c]) - i32::from(b[c])).abs()).sum();
+                let d: i32 = (0..3)
+                    .map(|c| (i32::from(a[c]) - i32::from(b[c])).abs())
+                    .sum();
                 assert!(d >= 80, "{a:?} {b:?}");
             }
         }

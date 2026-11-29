@@ -76,7 +76,7 @@ pub const VT_RESIDENCY_PASS: &str = "vt.residency";
 fn residency_overlay_wgsl() -> String {
     let mut colors = String::new();
     for (class, (_, rgb)) in VT_RESIDENCY_LEGEND.iter().enumerate() {
-        let [r, g, b] = rgb.map(|c| crate::cook::srgb_to_linear(c));
+        let [r, g, b] = rgb.map(crate::cook::srgb_to_linear);
         colors.push_str(&format!(
             "        case {}u: {{ return vec3<f32>({r:.6}, {g:.6}, {b:.6}); }}\n",
             class + 1
