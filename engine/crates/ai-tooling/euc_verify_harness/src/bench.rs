@@ -450,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn measure_records_and_so_needs_the_guard() {
+    fn a_measure_records_and_so_needs_the_guard() {
         let unguarded = std::thread::spawn(|| measure("euc_verify_harness::bench_unheld", || ()));
         assert!(unguarded.join().is_err(), "measure records its samples");
     }
