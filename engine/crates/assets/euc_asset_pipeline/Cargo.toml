@@ -45,7 +45,7 @@ name = "record_links"
 required-features = ["opus", "mesh"]
 
 [features]
-default = ["opus", "mesh", "import"]
+default = ["opus", "mesh", "import", "remote"]
 # Source images: PNG, JPEG, EXR and KTX2 decoding and encoding through image, exr and ktx2
 # (APIPE-37). Without it, a source image is a cook and load error that names this feature.
 # Cooked textures and sprite sheets still decode. A browser build (wasm32) builds neither this
@@ -66,6 +66,11 @@ mesh = [
     "dep:euc_geometry_build",
     "dep:euc_geometry_format",
 ]
+# `ddc.shared_url` may name an S3-compatible bucket or an HTTP cache (APIPE-22), through
+# euc_ddc_remote: a blocking HTTP client over euc_tls, no async runtime. Without it, such an
+# address is refused with an error that names this feature, and a folder share still works.
+# Native only, like the importers.
+remote = ["dep:euc_ddc_remote"]
 # Cooks sounds to Opus (the encoder and the 48 kHz resampler; AUD-12). Without it, a sound that
 # resolves to Opus is a cook error that names this feature and `snd.cook_opus`.
 opus = ["euc_audio_codec/encode"]
@@ -110,12 +115,16 @@ euc_physics_cook = { workspace = true, optional = true }
 # builders and the cooked `MIMP`, `MCLM` and `MFBK` formats, with `mesh`.
 euc_geometry_build = { workspace = true, optional = true }
 euc_geometry_format = { workspace = true, optional = true }
+# The remote shared caches, with `remote` (APIPE-22).
+euc_ddc_remote = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 # The `bench_bc7_4k` bench records its samples through the perf harness (APIPE-14).
 euc_verify_harness = { workspace = true }
+# The remote cache tests and `bench_ddc_remote_batch` run against its loopback server (APIPE-22).
+euc_ddc_remote = { workspace = true, features = ["loopback"] }
 
 [lints.rust]
 unsafe_code = "forbid"

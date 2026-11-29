@@ -1045,6 +1045,7 @@ dependencies = [
  "euc_asset_format",
  "euc_audio_codec",
  "euc_ddc",
+ "euc_ddc_remote",
  "euc_geometry_build",
  "euc_geometry_format",
  "euc_io",

@@ -164,8 +164,9 @@ pub fn open_shared(
         return Err(DdcError::SharedUrl {
             url: url.into(),
             reason: format!(
-                "{scheme} shared caches are opened by euc_ddc_remote; this opener takes a \
-                 folder every machine can reach (a path or file:///path)"
+                "{scheme} addresses are not opened here: this opener takes a folder every \
+                 machine can reach (a path or file:///path), and euc_ddc_remote opens s3:// \
+                 and http(s)://"
             ),
         });
     } else {
