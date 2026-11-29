@@ -40,6 +40,8 @@ euc_geometry_format = { workspace = true }
 euc_verify = { workspace = true }
 # A scratch cache folder per cook (VER-35).
 euc_verify_harness = { workspace = true, default-features = false }
+# The fuzz targets (VER-07).
+euc_memory = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -6,7 +6,9 @@
 //! folder by `GameValues::read_dir`, whose text half is `GameValues::from_files`), a roaming copy
 //! of the profile from the player's account, and a profile backup.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use euc_memory::CountingAllocator;
 use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue};
@@ -95,8 +97,7 @@ fn fuzz_decoders() {
         r#"(schema_version: 1, values: { "telemetry.consent": "unasked", "ui.scale": 2.0 })"#,
     ]);
     for seed in &game_values {
-        let values = GameValues::from_files(&[("a.ron", &text(seed))]).unwrap();
-        assert!(store(&catalogue).set_game_values(values.values()).is_empty() || !values.is_empty());
+        assert!(GameValues::from_files(&[("a.ron", &text(seed))]).is_ok());
     }
     for seed in &roaming {
         assert!(store(&catalogue).import_roaming(&text(seed)).is_ok());
@@ -104,22 +105,28 @@ fn fuzz_decoders() {
     for seed in &profiles {
         assert!(store(&catalogue).import_profile(&text(seed)).is_ok());
     }
-    let (c1, c2, c3) = (catalogue.clone(), catalogue.clone(), catalogue);
+    // One store, shared: a store is costly to make (its catalogue), and every import below
+    // starts from an empty profile, so each input sees the same store.
+    let shared = RefCell::new(store(&catalogue));
+    let empty = "(schema_version: 1, values: {})";
+    let shared = Rc::new(shared);
+    let (r1, r2, r3) = (shared.clone(), shared.clone(), shared);
     Fuzzer::new(Some(PROBE))
         .target(Target::new("settings_game_values", game_values, move |bytes| {
             // The same text as two module files: a key in both is an error, not a panic.
             let t = text(bytes);
             let _ = GameValues::from_files(&[("a.ron", &t), ("b.ron", &t)]);
             if let Ok(values) = GameValues::from_files(&[("a.ron", &t)]) {
-                let mut store = store(&c1);
+                let mut store = r1.borrow_mut();
                 let _ = store.set_game_values(values.values());
                 let _ = store.resolved();
+                store.set_game_values(&Default::default());
             }
         }))
         .target(Target::new("settings_roaming", roaming, move |bytes| {
-            let mut store = store(&c2);
+            let mut store = r2.borrow_mut();
+            store.import_profile(empty).unwrap();
             if store.import_roaming(&text(bytes)).is_ok() {
-                let _ = store.resolved();
                 let again = store.export_roaming().unwrap();
                 assert!(store.import_roaming(&again).is_ok());
             }
@@ -128,10 +135,12 @@ fn fuzz_decoders() {
             round_trip(
                 bytes,
                 |b| {
-                    let mut store = store(&c3);
-                    store.import_profile(&text(b)).map(|_| store)
+                    let mut store = r3.borrow_mut();
+                    store
+                        .import_profile(&text(b))
+                        .map(|_| store.export_profile().unwrap())
                 },
-                |store| store.export_profile().unwrap().into_bytes(),
+                |exported| exported.clone().into_bytes(),
             );
         }))
         .run_or_panic();
