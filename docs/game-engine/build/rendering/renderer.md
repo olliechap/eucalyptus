@@ -528,7 +528,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-04 | todo |
+| P4 | L | REND-04 | doing |
 
 **Scope.** Filed by REND-04, which built the core with its own test material. A
 `VirtualTextureFeature` owns the `VirtualTextureSystem` and `VtGpu`, applies uploads in

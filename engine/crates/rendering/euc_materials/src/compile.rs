@@ -3012,6 +3012,59 @@ mod tests {
         assert_eq!(format!("{:?}", compiled.hash), STANDARD_OPAQUE_HASH);
     }
 
+    /// Every standard material's module hash in both variants, recorded before REND-39 added
+    /// virtual texture parameters and the `material.virtual_texture_sample` node. A graph that
+    /// samples no virtual texture compiles to the same text, so its cooked pipelines stay
+    /// valid; only graphs that use a virtual texture get new modules. If this fails, a change
+    /// re-cooks PSO payloads: say so loudly in the PR.
+    #[test]
+    fn standard_modules_hash_as_before_virtual_textures() {
+        let materials = [
+            crate::standard_material(MaterialDomain::Surface),
+            crate::standard_material(MaterialDomain::Masked),
+            crate::standard_material(MaterialDomain::Translucent),
+            crate::material::standard_decal_material(),
+            crate::material::standard_particle_material(),
+            crate::material::standard_particle_flipbook_material(),
+            crate::material::standard_post_material(),
+            crate::material::standard_ui_material(),
+            crate::material::standard_volume_material(),
+            crate::material::standard_foliage_material(),
+            crate::material::standard_terrain_material(),
+        ];
+        let mut got = Vec::new();
+        for material in &materials {
+            for variant in [ShaderVariant::Raster, ShaderVariant::Resolve] {
+                if variant == ShaderVariant::Resolve
+                    && material.graph.domain != MaterialDomain::Surface
+                {
+                    continue;
+                }
+                let compiled = material.graph.compile(&options(variant)).unwrap();
+                got.push(format!("{} {variant:?} {:?}", material.name, compiled.hash));
+            }
+        }
+        let want = STANDARD_HASHES_BEFORE_VT;
+        println!("{}", got.join("\n"));
+        assert_eq!(got, want);
+    }
+
+    /// Recorded on `main` at `f99f2c5`, before REND-39 (`standard_modules_hash_as_before_virtual_textures`).
+    const STANDARD_HASHES_BEFORE_VT: [&str; 12] = [
+        "standard.opaque Raster ContentHash(11155015131173919928)",
+        "standard.opaque Resolve ContentHash(9307924111206687338)",
+        "standard.masked Raster ContentHash(4089439615912746946)",
+        "standard.translucent Raster ContentHash(9833956307634045834)",
+        "standard.decal Raster ContentHash(5541705431166228560)",
+        "standard.particle Raster ContentHash(3947866247421288849)",
+        "standard.particle_flipbook Raster ContentHash(2142105916575439894)",
+        "standard.post Raster ContentHash(18306229226686157486)",
+        "standard.ui Raster ContentHash(8291109985691104133)",
+        "standard.volume Raster ContentHash(3975514408496695339)",
+        "standard.foliage Raster ContentHash(6317381576233503958)",
+        "standard.terrain Raster ContentHash(10198552063252766047)",
+    ];
+
     #[test]
     fn terrain_modules_take_no_implicit_derivative() {
         // A plain texture parameter read at the surface's uv, scaled: explicit gradients by
