@@ -61,8 +61,8 @@ use euc_rhi::{
 
 use crate::captures::{
     capture_coverage, select_view_captures, CaptureDesc, CaptureEncoding, CaptureId, CaptureLight,
-    CaptureRefresh, CaptureResidency, PlacedCapture, ReflectionCapture, RuntimeCaptures,
-    ScheduledFace, CAPTURE_FACES,
+    CaptureRefresh, CaptureResidency, CaptureTerms, PlacedCapture, ReflectionCapture,
+    RuntimeCaptures, ScheduledFace, CAPTURE_FACES,
 };
 use crate::cluster::{ClusterConfig, ClusterGrid};
 use crate::components::{
@@ -387,6 +387,7 @@ impl Shared {
                 desc,
                 baked,
                 generation,
+                terms_generation: generation,
             },
         );
         Ok(())
@@ -582,6 +583,35 @@ impl LightingHandle {
         }
         let desc = capture.desc;
         s.place_capture(id, desc, Some(capture))
+    }
+
+    /// Swaps the light terms (LGT-31) of the placed baked capture `id` for `terms` (LGT-27):
+    /// its own mips, generation and slot stay, so it is not uploaded again, and its slot is
+    /// relit with the new terms by the next relight that reaches it. A streamed capture holds
+    /// the sun terms of the time keys the sun's pair names only, and swaps them as the pair
+    /// moves. An error when `id` is not a placed baked capture with terms, or when `terms` do
+    /// not match it ([`ReflectionCapture::with_terms`]).
+    pub fn set_reflection_capture_terms(
+        &self,
+        id: CaptureId,
+        terms: CaptureTerms,
+    ) -> Result<(), LightingError> {
+        let mut s = self.lock();
+        let not_placed =
+            || LightingError::BadCapture(format!("capture {} is not a placed relit capture", id.0));
+        let baked = s
+            .reflection_captures
+            .get(&id)
+            .and_then(|c| c.baked.clone())
+            .filter(|b| b.terms().is_some())
+            .ok_or_else(not_placed)?;
+        let swapped = Arc::new(baked.without_terms().with_terms(terms)?);
+        s.next_capture_generation += 1;
+        let terms_generation = s.next_capture_generation;
+        let placed = s.reflection_captures.get_mut(&id).ok_or_else(not_placed)?;
+        placed.baked = Some(swapped);
+        placed.terms_generation = terms_generation;
+        Ok(())
     }
 
     /// Places, replaces (`Some`) or removes (`None`) the run-time reflection capture `id`
@@ -1703,7 +1733,8 @@ pub struct LightingFeature {
     capture_update: Option<CaptureUpdate>,
     /// The light each relightable capture's slot holds (LGT-31): its generation, its slot and
     /// the light.
-    relit: BTreeMap<CaptureId, (u64, u32, CaptureLight)>,
+    /// The terms generation it was relit with (LGT-27) is last.
+    relit: BTreeMap<CaptureId, (u64, u32, CaptureLight, u64)>,
     /// The last frame a capture was relit in: one a frame, as the terms texture holds one.
     relit_frame: Option<u64>,
     /// Keyed probes' resident keys and blend pass (LGT-36).
@@ -1904,26 +1935,28 @@ impl LightingFeature {
         let (light, candidates) = {
             let s = self.shared.lock();
             let ids = s.view_captures.get(&view).cloned().unwrap_or_default();
-            let candidates: Vec<(CaptureId, u64, Arc<ReflectionCapture>)> = ids
+            let candidates: Vec<(CaptureId, u64, u64, Arc<ReflectionCapture>)> = ids
                 .into_iter()
                 .filter_map(|id| {
                     let c = s.reflection_captures.get(&id)?;
                     let baked = c.baked.clone().filter(|b| b.terms().is_some())?;
-                    Some((id, c.generation, baked))
+                    Some((id, c.generation, c.terms_generation, baked))
                 })
                 .collect();
             (self.capture_light(&s), candidates)
         };
-        for (id, generation, baked) in candidates {
+        for (id, generation, terms_generation, baked) in candidates {
             let Some(slot) = self.residency.slot_of(id, generation) else {
                 continue;
             };
-            let Some(&(g, s, held)) = self.relit.get(&id) else {
+            let Some(&(g, s, held, tg)) = self.relit.get(&id) else {
                 continue;
             };
+            // Terms swapped in place (LGT-27) relight the slot under the same light.
             if g != generation
                 || s != slot
-                || !light.moved_from(&held, settings.capture_relight_deg)
+                || (tg == terms_generation
+                    && !light.moved_from(&held, settings.capture_relight_deg))
             {
                 continue;
             }
@@ -1955,7 +1988,8 @@ impl LightingFeature {
                 },
                 blocks,
             )?;
-            self.relit.insert(id, (generation, slot, light));
+            self.relit
+                .insert(id, (generation, slot, light, terms_generation));
             self.relit_frame = Some(frame);
             break;
         }
@@ -2066,7 +2100,8 @@ impl LightingFeature {
                     continue;
                 };
                 if let Some(t) = terms {
-                    self.relit.insert(id, (c.generation, slot, t.bake_light));
+                    self.relit
+                        .insert(id, (c.generation, slot, t.bake_light, c.terms_generation));
                 }
                 for mip in 0..mips {
                     let size = (face >> mip).max(1);

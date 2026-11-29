@@ -379,14 +379,14 @@ impl CaptureEncoding {
         }
     }
 
-    fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         match self {
             CaptureEncoding::Half => 0,
             CaptureEncoding::Bc6h => 1,
         }
     }
 
-    fn from_byte(b: u8) -> Option<Self> {
+    pub(crate) fn from_byte(b: u8) -> Option<Self> {
         match b {
             0 => Some(CaptureEncoding::Half),
             1 => Some(CaptureEncoding::Bc6h),
@@ -753,6 +753,16 @@ impl ReflectionCapture {
         Ok(self)
     }
 
+    /// The capture's own mips with no light terms: what an unrelit pool holds of it, and the
+    /// part a capture's terms are put back on (LGT-27).
+    pub fn without_terms(&self) -> ReflectionCapture {
+        Self {
+            desc: self.desc,
+            texels: self.texels.clone(),
+            relight: None,
+        }
+    }
+
     /// The light terms of a relightable capture (LGT-31).
     pub fn terms(&self) -> Option<&CaptureTerms> {
         self.relight.as_deref()
@@ -1069,6 +1079,10 @@ pub struct PlacedCapture {
     /// slot.
     pub baked: Option<Arc<ReflectionCapture>>,
     pub generation: u64,
+    /// Bumped when a baked capture's light terms are swapped in place
+    /// (`LightingHandle::set_reflection_capture_terms`, LGT-27): its slot is relit, not
+    /// uploaded again.
+    pub terms_generation: u64,
 }
 
 /// How a run-time capture is kept up to date (LGT-24).
@@ -1784,6 +1798,7 @@ mod tests {
             ),
             baked: None,
             generation: 0,
+            terms_generation: 0,
         };
         let mut all = BTreeMap::new();
         all.insert(CaptureId(1), place(0.0, 50.0));
@@ -1808,6 +1823,7 @@ mod tests {
             ),
             baked: None,
             generation: 0,
+            terms_generation: 0,
         };
         let mut all = BTreeMap::new();
         // A hall 40 m ahead, a cupboard 4 m ahead, a room behind the camera.
