@@ -13,6 +13,7 @@ use euc_io::{
     Io, IoConfig, PackageAsset, PackageMount, PackageReader, PackageWriter, ResidencyManager,
     VerifyMode, Vfs,
 };
+use euc_memory::PressureLevel;
 use euc_renderer_vt::twin::{sample_lod, CpuAtlas};
 use euc_renderer_vt::{
     analyse_feedback, pack_feedback, FeedbackTarget, IoPageSource, TestPlane, VirtualTextureId,
@@ -468,5 +469,75 @@ fn the_test_material_converges_to_the_resident_image() {
     assert!(first_mean > mean);
     // The view needs mip 0 near the camera: fine pages were streamed, not just the top.
     assert!(system.stats().uploaded_total > 10, "{:?}", system.stats());
+    assert!(device.take_validation_errors().is_empty());
+}
+
+/// REND-42: the atlas shrinks under pressure and grows back on the GPU by copies, without a
+/// wait, and samples the same as its twin after each resize.
+#[test]
+fn gpu_atlas_resizes_match_the_twin() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let cooked = cook(1024, 1024, &unorm());
+    let header = VtHeader::decode(&cooked).unwrap();
+    let settings = VtSettings {
+        pressure_recover_frames: 0,
+        ..settings()
+    };
+    let mut system = VirtualTextureSystem::new(settings, header.format);
+    let id = system.add(&header).unwrap();
+    let mut gpu = VtGpu::new(&device, settings, header.format).unwrap();
+    gpu.add(&device, id, &header).unwrap();
+    let mut atlas = CpuAtlas::new(&settings, header.format);
+    let mut source = ScriptedSource::new(0).with(0, cooked);
+    let layout = system.layout(id).unwrap();
+    let words = ask_mip(&layout, 0, 0);
+    let mut queries = Vec::new();
+    for j in 0..9 {
+        for i in 0..9 {
+            for lod in [0.0, 0.6, 1.5, 9.0] {
+                queries.push([i as f32 / 8.0, j as f32 / 8.0 + 0.003, lod]);
+            }
+        }
+    }
+    let mut frame = 0;
+    let mut sides = Vec::new();
+    for level in [
+        PressureLevel::Ok,
+        PressureLevel::Critical,
+        PressureLevel::Hard,
+        PressureLevel::Ok,
+    ] {
+        system.on_memory_pressure(level);
+        for _ in 0..4 {
+            source.frame = frame;
+            system.submit_feedback(frame, &words);
+            let update = system.update(frame, &mut source);
+            gpu.apply(&device, update).unwrap();
+            atlas.apply(update);
+            frame += 1;
+        }
+        assert_eq!(gpu.slots_per_side(), system.slots_per_side());
+        assert_eq!(gpu.atlas_side(), system.atlas_side());
+        sides.push(gpu.atlas_side());
+        let got = probe(&device, &gpu, id, &queries);
+        let mut worst = 0.0f32;
+        for (q, g) in queries.iter().zip(&got) {
+            let want = sample_lod(&system, &atlas, id, [q[0], q[1]], q[2]);
+            for c in 0..4 {
+                worst = worst.max((g[c] - want[c]).abs());
+            }
+        }
+        println!(
+            "{level:?}: atlas {} texels, {} resident, largest GPU and twin difference {worst}",
+            gpu.atlas_side(),
+            system.stats().resident
+        );
+        assert!(worst <= 2.0 / 255.0, "{level:?}: {worst}");
+    }
+    // 85 pages: critical keeps 7 a side (49 slots), hard 10 (100), and back to the full 2048.
+    assert_eq!(sides, [2048, 7 * 136, 10 * 136, 2048]);
+    assert_eq!(gpu.memory_bytes(), 2048 * 2048 * 4 + 85 * 4 + 64);
     assert!(device.take_validation_errors().is_empty());
 }

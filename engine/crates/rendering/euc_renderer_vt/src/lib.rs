@@ -45,11 +45,11 @@ mod system;
 mod table;
 pub mod twin;
 
-pub use budget::{pressure_pct, VtBudget};
+pub use budget::{atlas_asset_id, pressure_pct, AtlasCharge, VtBudget};
 pub use cache::{default_order, Moved, PageCache, Placed};
 pub use cook::{cook_virtual_texture, srgb_to_linear, VtCookDesc};
 pub use feature::{
-    atlas_asset_id, SharedVtBindings, VirtualTextureFeature, VirtualTextures, VtBinding, VtBindingTable, VtPages,
+    SharedVtBindings, VirtualTextureFeature, VirtualTextures, VtBinding, VtBindingTable, VtPages,
     VT_FEATURE, VT_FEEDBACK, VT_FEEDBACK_PASS,
 };
 pub use feedback::{
@@ -69,9 +69,9 @@ pub use system::{
     VirtualTextureSystem, VtFrame, VtSettings, VtStats, ATLAS_SIZE, FAR_DEADLINE_FRAMES,
     FEEDBACK_SCALE, LATENCY_BUCKETS, MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME,
     MAX_WEIGHT_MIPS, NEAR_DEADLINE_FRAMES, NEAR_MIPS, PAGE_SIZE, PREFETCH_ATLAS_DIVISOR,
-    PREFETCH_HOLD_FRAMES, PREFETCH_MAX_IN_FLIGHT, PREFETCH_PROTECT_FRAMES,
-    PRESSURE_CRITICAL_PCT, PRESSURE_HARD_PCT, PRESSURE_RECOVER_FRAMES, PRESSURE_SOFT_PCT,
-    RETRY_FRAMES, STALE_FRAMES, TEXTURE_BUDGET_PCT,
+    PREFETCH_HOLD_FRAMES, PREFETCH_MAX_IN_FLIGHT, PREFETCH_PROTECT_FRAMES, PRESSURE_CRITICAL_PCT,
+    PRESSURE_HARD_PCT, PRESSURE_RECOVER_FRAMES, PRESSURE_SOFT_PCT, RETRY_FRAMES, STALE_FRAMES,
+    TEXTURE_BUDGET_PCT,
 };
 pub use table::{pack_entry, DirtyRect, PageTable, TableEntry, ENTRY_VALID};
 

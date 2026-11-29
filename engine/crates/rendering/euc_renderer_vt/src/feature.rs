@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_asset_db::AssetId;
-use euc_io::{IoPriority, ResidencyManager, StreamCategory};
+use euc_io::ResidencyManager;
 use euc_memory::{MemorySystem, PressureLevel, SubscriptionId};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -33,6 +33,7 @@ use euc_renderer::{
 };
 use euc_rhi::{AccessScope, Buffer, BufferDesc, BufferUsage, Device, Readback, Sampler, Texture};
 
+use crate::budget::AtlasCharge;
 use crate::format::{VtHeader, VtIndex, VtPageFormat};
 use crate::gpu::{VtGpu, FEEDBACK_IN_FLIGHT};
 use crate::io::IoPageSource;
@@ -131,13 +132,8 @@ struct VtState {
     feedback_on: bool,
     /// The last frame `prepare` ran: hints' deadlines count from it.
     frame: u64,
-    /// Where the atlas is charged, and whether its entry is held there yet.
-    residency: Option<(Arc<ResidencyManager>, bool)>,
-}
-
-/// The `ResidencyManager` entry an atlas of `format` is charged as.
-pub fn atlas_asset_id(format: VtPageFormat) -> AssetId {
-    AssetId::from_path(&format!("euc_renderer_vt/atlas/{format:?}"))
+    /// Where the atlas is charged.
+    residency: Option<AtlasCharge>,
 }
 
 fn level_from(v: u8) -> PressureLevel {
@@ -362,21 +358,15 @@ impl VirtualTextures {
         self.lock().system.set_budget_bytes(bytes);
     }
 
-    /// Charges the atlas to `manager`'s texture budget (`None` stops): every frame the atlas's
-    /// bytes are admitted as one held `StreamCategory::Textures` entry ([`atlas_asset_id`]),
-    /// so other streamed textures are evicted to make room for it and the manager never evicts
-    /// it, and the atlas's own budget is `r.vt.texture_budget_pct` of the texture budget.
+    /// Charges the atlas to `manager`'s texture budget from the next frame (`None` stops):
+    /// see [`AtlasCharge`].
     pub fn charge_to(&self, manager: Option<Arc<ResidencyManager>>) {
         let mut state = self.lock();
         let format = state.system.format();
-        if let Some((old, held)) = state.residency.take() {
-            if held {
-                old.release(atlas_asset_id(format));
-            }
-            old.remove(atlas_asset_id(format));
-            state.system.set_budget_bytes(None);
+        if let Some(old) = state.residency.take() {
+            old.detach(&mut state.system);
         }
-        state.residency = manager.map(|m| (m, false));
+        state.residency = manager.map(|m| AtlasCharge::new(m, format));
     }
 
     /// Runs `f` over the system: its page tables, slots and last frame.
@@ -630,7 +620,6 @@ impl VirtualTextureFeature {
             state.kept.extend(landed);
         }
         state.frame = ctx.frame;
-        let format = self.format;
         let VtState {
             system,
             pages,
@@ -638,34 +627,23 @@ impl VirtualTextureFeature {
             ..
         } = &mut *state;
         system.on_memory_pressure(level_from(self.pressure.load(Ordering::Relaxed)));
-        if let Some((manager, _)) = residency {
-            let budget = manager.budget(StreamCategory::Textures);
-            let pct = u64::from(self.settings.texture_budget_pct);
-            system.set_budget_bytes(Some(budget / 100 * pct + budget % 100 * pct / 100));
+        if let Some(charge) = residency.as_ref() {
+            charge.before_update(system);
         }
         let frame = system.update(ctx.frame, pages);
-        if let Some(gpu) = &mut self.gpu {
-            if gpu.apply(device, frame)? {
-                let atlas = gpu.atlas();
-                let mut table = self.bindings.lock().unwrap_or_else(|p| p.into_inner());
-                for binding in table.textures.values_mut() {
-                    binding.atlas = atlas;
-                }
-                table.revision += 1;
+        if let Some(gpu) = &mut self.gpu
+            && gpu.apply(device, frame)?
+        {
+            // The atlas resized: materials rebind the new one.
+            let atlas = gpu.atlas();
+            let mut table = self.bindings.lock().unwrap_or_else(|p| p.into_inner());
+            for binding in table.textures.values_mut() {
+                binding.atlas = atlas;
             }
+            table.revision += 1;
         }
-        if let Some((manager, held)) = residency {
-            let id = atlas_asset_id(format);
-            manager.admit(
-                id,
-                StreamCategory::Textures,
-                0,
-                system.atlas_bytes(),
-                IoPriority::Critical,
-            );
-            if !*held {
-                *held = manager.acquire(id);
-            }
+        if let Some(charge) = residency {
+            charge.after_update(system);
         }
         self.stats = system.stats().clone();
         self.pressure_applied = system.applied_pressure();

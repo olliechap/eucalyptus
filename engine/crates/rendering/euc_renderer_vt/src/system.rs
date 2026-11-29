@@ -289,7 +289,7 @@ pub struct VtStats {
     pub fallback_frames: u64,
     /// Live hints.
     pub prefetch_hints: usize,
-    /// Pages the live hints want this frame (capped at half the atlas).
+    /// Pages the live hints want that are not resident (hints cover at most half the atlas).
     pub prefetch_pages: usize,
     pub prefetch_in_flight: usize,
     pub prefetch_requested_total: u64,
@@ -521,8 +521,7 @@ impl VirtualTextureSystem {
             return;
         }
         texture.bias = bias;
-        self.cache
-            .reorder(id, |k| i32::from(k.mip) * 16 + bias);
+        self.cache.reorder(id, |k| i32::from(k.mip) * 16 + bias);
     }
 
     /// A texture's weight as [`VirtualTextureSystem::set_weight`] keeps it.
@@ -541,11 +540,14 @@ impl VirtualTextureSystem {
     ///   `IoPriority::Prefetch`, below any page feedback asks for; its arrivals are placed after
     ///   every feedback arrival of the frame; it never takes the slot of a page feedback asked
     ///   for in the last [`PREFETCH_PROTECT_FRAMES`]; and hints hold at most half the atlas.
+    ///   What a hint does take is room from pages feedback has stopped asking for, which a view
+    ///   that turns back to them reads again.
     /// - Ranked among themselves by due frame, then coarse first, then key, so the same hints
     ///   and frames make the same requests.
-    /// - The hint's resident pages count as used every frame until `r.vt.prefetch_hold_frames`
-    ///   after its due frame, so the least recently used eviction keeps them for the arrival;
-    ///   then the hint ends and feedback takes over.
+    /// - The hint's resident pages count as used in the previous frame, every frame, until
+    ///   `r.vt.prefetch_hold_frames` after its due frame: the least recently used eviction keeps
+    ///   them over pages feedback stopped asking for, but a page feedback asks for may always
+    ///   take their slot. Then the hint ends and feedback takes over.
     /// - A page feedback also asks for is feedback's: ranked and placed as visible.
     /// - [`VirtualTextureSystem::cancel_prefetch`] and [`VirtualTextureSystem::replace_prefetch`]
     ///   end or change a hint; its reads that nothing else wants are cancelled at the next update.
@@ -858,10 +860,13 @@ impl VirtualTextureSystem {
             }
         }
 
-        // 2b. Hints: their resident pages are used this frame; the missing ones are candidates
-        // behind feedback's. A page feedback asks for stays feedback's.
-        self.hints
-            .retain(|_, h| frame <= h.hint.due_frame + u64::from(self.settings.prefetch_hold_frames));
+        // 2b. Hints: their resident pages count as used in the frame before this one, so a page
+        // feedback asks for may always take their slots, while a page it stopped asking for goes
+        // first and another hint's arrival never does. The missing ones are candidates behind
+        // feedback's. A page feedback asks for stays feedback's.
+        self.hints.retain(|_, h| {
+            frame <= h.hint.due_frame + u64::from(self.settings.prefetch_hold_frames)
+        });
         let mut hinted: BTreeMap<PageKey, u64> = BTreeMap::new();
         let mut cap = (self.cache.capacity() / PREFETCH_ATLAS_DIVISOR) as usize;
         let mut hints: Vec<(u64, PrefetchId)> = self
@@ -876,7 +881,7 @@ impl VirtualTextureSystem {
             cap -= self.hint_pages(&hint, cap, |key| pages.push(key));
             let mut all = true;
             for key in pages {
-                if self.cache.touch(key, frame) {
+                if self.cache.touch(key, frame.saturating_sub(1)) {
                     continue;
                 }
                 all = false;
@@ -990,7 +995,11 @@ impl VirtualTextureSystem {
             }))
             .collect();
         ranked.sort_unstable();
-        let prefetching = self.in_flight.values().filter(|f| f.rank.prefetch()).count();
+        let prefetching = self
+            .in_flight
+            .values()
+            .filter(|f| f.rank.prefetch())
+            .count();
         let mut room = (self.settings.max_requests_in_flight as usize)
             .saturating_sub(self.in_flight.len() - prefetching);
         let mut prefetch_room =
@@ -1152,7 +1161,11 @@ impl VirtualTextureSystem {
         self.stats.resident = self.cache.len();
         self.stats.prefetch_hints = self.hints.len();
         self.stats.prefetch_pages = hinted.len();
-        self.stats.prefetch_in_flight = self.in_flight.values().filter(|f| f.rank.prefetch()).count();
+        self.stats.prefetch_in_flight = self
+            .in_flight
+            .values()
+            .filter(|f| f.rank.prefetch())
+            .count();
         self.stats.slots = self.cache.capacity();
         self.stats.max_slots = self.settings.slots();
         self.stats.atlas_bytes = self.atlas_bytes();

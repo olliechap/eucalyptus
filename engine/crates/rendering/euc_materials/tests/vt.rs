@@ -40,6 +40,7 @@ fn vt_settings(feedback_scale: u32) -> VtSettings {
         page_size: 128,
         max_uploads_per_frame: 64,
         max_requests_in_flight: 256,
+        ..VtSettings::default()
     }
 }
 

@@ -180,7 +180,8 @@ impl PageCache {
         let capacity = capacity.min(1 << 16).max(self.pages.len() as u32);
         let mut moved = Vec::new();
         if capacity >= self.capacity {
-            self.free.extend((self.capacity..capacity).map(|s| s as u16));
+            self.free
+                .extend((self.capacity..capacity).map(|s| s as u16));
         } else {
             let end = capacity;
             self.free.retain(|&s| u32::from(s) < end);
@@ -289,8 +290,16 @@ mod tests {
         assert_eq!(
             moved,
             [
-                Moved { key: key(4), from: 4, to: 1 },
-                Moved { key: key(5), from: 5, to: 2 },
+                Moved {
+                    key: key(4),
+                    from: 4,
+                    to: 1
+                },
+                Moved {
+                    key: key(5),
+                    from: 5,
+                    to: 2
+                },
             ]
         );
         assert!(cache.iter().all(|(_, s)| s < 4));
@@ -316,9 +325,15 @@ mod tests {
         // Both used in frame 10: a prefetch at frame 12 that spares the last 8 frames waits.
         assert_eq!(cache.insert_with(key(2), 12, false, 0, 4), None);
         // A feedback insert takes the lower order first: key 1.
-        assert_eq!(cache.insert(key(3), 12, false).unwrap().evicted, Some(key(1)));
+        assert_eq!(
+            cache.insert(key(3), 12, false).unwrap().evicted,
+            Some(key(1))
+        );
         cache.reorder(VirtualTextureId(0), |_| 0);
         // key 0 (frame 10) is now older than key 3 (frame 12).
-        assert_eq!(cache.insert(key(4), 13, false).unwrap().evicted, Some(key(0)));
+        assert_eq!(
+            cache.insert(key(4), 13, false).unwrap().evicted,
+            Some(key(0))
+        );
     }
 }

@@ -8,9 +8,75 @@
 //! `r.vt.pressure_recover_frames`, so a level that flickers does not resize the atlas back and
 //! forth. A side never drops below what the pinned top mips need.
 
+use std::sync::Arc;
+
+use euc_asset_db::AssetId;
+use euc_io::{IoPriority, ResidencyManager, StreamCategory};
 use euc_memory::PressureLevel;
 
-use crate::system::VtSettings;
+use crate::format::VtPageFormat;
+use crate::system::{VirtualTextureSystem, VtSettings};
+
+/// The `ResidencyManager` entry an atlas of `format` is charged as.
+pub fn atlas_asset_id(format: VtPageFormat) -> AssetId {
+    AssetId::from_path(&format!("euc_renderer_vt/atlas/{format:?}"))
+}
+
+/// The atlas charged to a `ResidencyManager`'s texture budget.
+///
+/// Before each update the atlas's budget becomes `r.vt.texture_budget_pct` of the manager's
+/// texture budget; after it, the atlas's bytes are admitted as one `StreamCategory::Textures`
+/// entry ([`atlas_asset_id`]) that the charge holds, so the manager evicts other streamed
+/// textures to make room for it and never evicts it: the atlas evicts its own pages.
+pub struct AtlasCharge {
+    manager: Arc<ResidencyManager>,
+    id: AssetId,
+    held: bool,
+}
+
+impl AtlasCharge {
+    pub fn new(manager: Arc<ResidencyManager>, format: VtPageFormat) -> Self {
+        Self {
+            manager,
+            id: atlas_asset_id(format),
+            held: false,
+        }
+    }
+
+    pub fn manager(&self) -> &Arc<ResidencyManager> {
+        &self.manager
+    }
+
+    /// Sets the system's budget from the manager's texture budget.
+    pub fn before_update(&self, system: &mut VirtualTextureSystem) {
+        let budget = self.manager.budget(StreamCategory::Textures);
+        let pct = u64::from(system.settings().texture_budget_pct);
+        system.set_budget_bytes(Some(budget / 100 * pct + budget % 100 * pct / 100));
+    }
+
+    /// Admits the atlas's bytes now, and holds the entry.
+    pub fn after_update(&mut self, system: &VirtualTextureSystem) {
+        self.manager.admit(
+            self.id,
+            StreamCategory::Textures,
+            0,
+            system.atlas_bytes(),
+            IoPriority::Critical,
+        );
+        if !self.held {
+            self.held = self.manager.acquire(self.id);
+        }
+    }
+
+    /// Stops charging: the entry leaves the manager and the system's budget is lifted.
+    pub fn detach(self, system: &mut VirtualTextureSystem) {
+        if self.held {
+            self.manager.release(self.id);
+        }
+        self.manager.remove(self.id);
+        system.set_budget_bytes(None);
+    }
+}
 
 /// Where the atlas's size comes from: a budget and the memory pressure it is under.
 #[derive(Clone, Debug)]

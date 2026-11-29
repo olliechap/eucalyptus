@@ -203,8 +203,8 @@ impl VtGpu {
                 .with_mips(u16::from(layout.mips())),
             )
             .map_err(rhi)?;
-        let values = VtParams::new(id, header, &self.settings)
-            .with_atlas(self.slots_per_side, self.side);
+        let values =
+            VtParams::new(id, header, &self.settings).with_atlas(self.slots_per_side, self.side);
         let params = device
             .create_buffer_init(
                 &BufferDesc::new(
