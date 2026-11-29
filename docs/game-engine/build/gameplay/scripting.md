@@ -316,9 +316,248 @@ Architect sign-off (delegated, Decision Maker, 2026-11-28, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | SCRIPT-05 | todo |
+| P4 | L | SCRIPT-05 | doing |
 
-**Scope.** `emit_rust` so shipped graphs compile to Rust. Gate: graph equivalence corpus.
+**Goal.** A game turns its graph assets into Rust that it compiles into its own crate, and the
+host runs that code wherever it would have interpreted the graph, with the same results bit for
+bit: the same variables, node state and registers after every tick, the same host calls with
+the same arguments in the same order, the same events, the same faults with the same messages
+under the same fault policy, and the same op counts. A graph equivalence corpus proves it over
+many seeded inputs and ticks, with and without strict math, and names the graph, the seed and
+the first diverging node when it fails. Emitted code is readable, formatted, deterministic (the
+same program gives the same text) and has no `unsafe`; it calls a reflected host function
+through its Rust path directly, not through `FnInfo::call`, and allocates nothing per call
+where the interpreter allocates nothing. A test in the game's own workspace keeps the checked-in
+code fresh (`EUC_BLESS=1` rewrites it), as SCRIPT-05's bindgen output is kept.
+
+**Read first.** Module spec "Visual scripting" (the Rust back end, source maps), What to build
+item 16, "Testing and acceptance criteria" (Graph equivalence), "Task slicing" step 10,
+invariants 6 and 8, SCRIPT-D7. This build spec's SCRIPT-03 (`GraphBackend`), SCRIPT-04
+(breakpoints at block ends), SCRIPT-05 (the `sync` freshness check), SCRIPT-18 (`reflected.rs`:
+`Conv`, `plan`, `ReflectedFn::call`, the fault messages), SCRIPT-20 (math pins, `rotation.rs`)
+and SCRIPT-22 (the engine's functions, all with a `World` context). `euc_script`: `ir.rs`,
+`interp.rs` (`Run`, the terminators, `op`), `host.rs` (`GraphModule`, `tick`, `fault`),
+`compile.rs` (registers: one type each for the program's life; pure nodes evaluated again in
+every block), `api.rs` (`HostBindings`); `euc_reflect/src/function.rs` (`FnInfo::module`,
+`name`, `params`, `context`, `fallible`); `euc_script_bindgen/src/lib.rs` (`Generated::sync`);
+`docs/games.md`.
+
+**Change.**
+- `euc_script`: new `src/compiled.rs` (the runtime emitted code calls: `CompiledGraph`, `Frame`,
+  `Lend`, `rt`, `prelude`), new `src/emit_rust.rs` (the emitter), `ir.rs`
+  (`GraphProgram::fingerprint`), `interp.rs` (`Run` becomes the public `Frame`; its terminators,
+  host reads, writes and calls, and the ops' arithmetic move into methods and `rt` functions
+  that both back ends call), `host.rs` (a module runs its compiled code when the back end asks
+  for it and the bindings hold code with its fingerprint), `api.rs`
+  (`HostBindings::add_compiled`), `lib.rs` (exports, `GraphBackend` and `graph_backend` docs),
+  `compile.rs` (the `GraphCompiler` doc). Unit tests for the fingerprint and literal printing.
+- `euc_script_bindgen`: new `src/graphs.rs` (`RustGraphs`, `GeneratedGraphs`, `StaleGraphs`),
+  the equivalence corpus `tests/graph_equivalence.rs` and `tests/graph_equivalence_strict.rs`
+  with shared modules under `tests/graph_equivalence/` and the checked-in emitted code under
+  `tests/graph_equivalence/compiled/`, and a strict-mode hash golden.
+- `euc_script_engine_api`: `tests/graphs.rs` with its emitted code checked in under
+  `tests/graphs/`: graphs over every engine function, called directly, equal to the interpreter.
+- No new crate, no new third-party dependency, no `layers.ron` change. No reflection or math
+  crate change. Outline WPs for what is left (below).
+
+**Design.**
+- **One runtime, two back ends.** The interpreter's `Run` becomes `compiled::Frame`, the one
+  value both back ends run a block against: typed register reads with the interpreter's
+  defaults, writes, variables, host get, set and call through the bindings, the per-op budget,
+  wind and time, emitting events, the gate, do-once and delay terminators, and the breakpoint
+  check at a block's end. The arithmetic whose rules are the engine's (a float result that is
+  NaN reads as 0, division by 0 gives 0, clamp with swapped bounds, floor and round to `Int`,
+  wrapping `Int` maths, `quat.make`'s normalising, Euler degrees) lives once in `compiled::rt`,
+  which the interpreter calls too. The emitted code is the interpreter's dispatch unrolled:
+  each block a function, each op its typed Rust, so drift is what the corpus catches, not what
+  two copies of the rules invite.
+- **Registers stay in `GraphState`.** Emitted code reads an operand from a typed local when the
+  block computed it, inlines a constant register as a Rust literal (bit-exact: `f64::from_bits`
+  for non-finite values), and reads any other register through the frame; it writes every
+  result back. So a module's `GraphState` is the same under both back ends after every tick:
+  a module switches back end between ticks with its state, hot reload's state carry
+  (`carry_state`) and the debugger's pin values work on compiled code, and the corpus compares
+  whole states. Eliding the write-back of block-local registers is SCRIPT-25.
+- **Same budget, same faults.** Emitted code charges the op budget before every op and the
+  terminator, as the interpreter does, so a graph that runs out does so at the same op with the
+  same effects before it. Every op error is prefixed `node <id>: ` from the source map, written
+  into the code; host errors carry the interpreter's text (`host item <name> failed: ...`).
+- **Direct calls.** For a host item the emitter is given a `&'static FnInfo` for, a free
+  function marked `call` that `plan` accepts, the call is the function's Rust path
+  (`FnInfo::module` and `name`, `crate::` for the local crate, or a path the game gives). The
+  arguments go through `rt::arg_*` with `ReflectedFn::call`'s checks and messages (an `Int`
+  that does not fit an `i32`, `u8`, `u16` or `u32`; no entity where one is needed), all before
+  the call; a fallible function's error is its `Display` text, as `CallError::Failed` carries.
+  Context parameters are lent by the `Lend<T>` trait on the host context type (`impl<T> Lend<T>
+  for T` covers a host whose context is the parameter's type, as `lend_self` does); the type is
+  inferred from the callee, so the emitter never names it. A function with more than one context
+  parameter, one of them `&mut`, an associated function, and any item without a `FnInfo` (a
+  closure) are called through the bindings, as the interpreter calls them.
+- **Code finds its program by fingerprint.** `GraphProgram::fingerprint` is FNV-1a 64 over a
+  canonical encoding of everything the code depends on (registers and their bits, blocks, ops,
+  terminators, entries, state layout, host item and event names, the source map, the API
+  version), not the asset id or the debugger's pin table. Emitted code records it and
+  `compiled::EMIT_VERSION`; `HostBindings::add_compiled` holds the code, and a module runs it
+  only when the back end asks for compiled graphs (`script.graph.interpret_in_pie` off, or
+  outside Play) and the fingerprint and version match. Otherwise it interprets, and
+  `ScriptHost::graph_backend` and `module_backend` say what runs.
+- **Specialised to the host's context type.** The emitted code names the game's context type
+  (`RustEmit::new(name, "crate::GameCtx")`), so the host stores no generic code: a
+  `CompiledGraph<C>` is a name, a fingerprint, the version and one `fn` pointer, held in the
+  game's `HostBindings<C>`.
+- **How a game uses it.** A `#[test]` in the game's workspace fills its bindings and registry
+  with its own registration code, compiles its graph assets, and calls
+  `RustGraphs::generate().sync(dir)` on a directory inside its crate: one `<name>.rs` per graph
+  and a `mod.rs` with `add_all(&mut HostBindings<C>)`. The test fails on stale code and names
+  the first differing line; `EUC_BLESS=1` rewrites it and removes generated files of graphs
+  that are gone. No xtask: as with bindgen, the registry exists only when the game's code runs.
+
+**API.**
+
+```rust
+// euc_script::compiled
+pub const EMIT_VERSION: u32 = 1;
+pub type BlockFn<C> = fn(&mut Frame<'_, C>, BlockId) -> Result<Option<BlockId>, String>;
+pub struct CompiledGraph<C> { /* name, fingerprint, version, run */ }
+impl<C> CompiledGraph<C> {
+    pub const fn new(name: &'static str, fingerprint: u64, version: u32, run: BlockFn<C>) -> Self;
+    pub fn name(&self) -> &'static str;
+    pub fn fingerprint(&self) -> u64;
+    pub fn version(&self) -> u32;
+}
+pub trait Lend<T: ?Sized> { fn lend(&self) -> &T; fn lend_mut(&mut self) -> &mut T; }
+impl<T> Lend<T> for T { /* itself */ }
+pub struct Frame<'r, C> { /* the interpreter's run state */ }
+impl<C> Frame<'_, C> {
+    pub fn charge(&mut self) -> Result<(), String>;
+    pub fn get(&self, reg: Reg) -> Value;
+    pub fn float(&self, reg: Reg) -> f64;   // and int, boolean, vec2, vec3, vec4, quat,
+    pub fn set(&mut self, reg: Reg, value: Value); // transform, entity
+    pub fn load_var(&self, var: u32) -> Result<Value, String>;
+    pub fn store_var(&mut self, var: u32, value: Value) -> Result<(), String>;
+    pub fn host_get(&mut self, item: u32, dst: Reg) -> Result<(), String>;
+    pub fn host_set(&mut self, item: u32, value: Value) -> Result<(), String>;
+    pub fn host_call(&mut self, item: u32, args: &[Value], dst: Option<Reg>) -> Result<(), String>;
+    pub fn direct_call(&mut self) -> &mut C;   // counts the host call, then lends the context
+    pub fn wind(&self, position: Vec3, altitude: f64) -> (Vec3, f64, f64);
+    pub fn game_seconds(&self) -> f64;
+    pub fn tick(&self) -> i64;
+    pub fn emit(&mut self, event: u32) -> Result<(), String>;
+    pub fn end_block(&mut self, block: BlockId);
+    pub fn sequence(&mut self, targets: &[Option<BlockId>]) -> Option<BlockId>;
+    pub fn gate(&mut self, slot: u32, action: GateAction, exit: Option<BlockId>) -> Result<Option<BlockId>, String>;
+    pub fn do_once(&mut self, slot: u32, reset: bool, completed: Option<BlockId>) -> Result<Option<BlockId>, String>;
+    pub fn delay(&mut self, slot: u32, ticks: i64, completed: Option<BlockId>) -> Result<Option<BlockId>, String>;
+}
+pub mod rt { /* nan0, float_div, float_min, float_max, float_clamp, float_lerp, floor_to_int,
+    round_to_int, int_div, int_rem, quat_make, quat_from_euler, quat_to_euler,
+    quat_from_axis_angle, arg_i32, arg_u8, arg_u16, arg_u32, arg_entity, at_node, failed,
+    lend, lend_mut, missing_block */ }
+pub mod prelude { /* what emitted code uses: the above, Reg, BlockId, Value, Entity and the
+    euc_math types, so a game's crate needs no other import */ }
+
+// euc_script::emit_rust
+pub struct RustEmit { /* graph name, context type path, functions, paths, local crate */ }
+impl RustEmit {
+    pub fn new(name: &str, context: &str) -> Self;
+    pub fn with_function(self, info: &'static FnInfo) -> Self;
+    pub fn with_registry(self, registry: &TypeRegistry) -> Self;   // every `call` function
+    pub fn with_rust_path(self, item: &str, path: &str) -> Self;
+    pub fn with_local_crate(self, name: &str) -> Self;             // `name::` becomes `crate::`
+    pub fn direct_items(&self, program: &GraphProgram) -> Vec<String>; // which items call directly
+}
+impl GraphCompiler { pub fn emit_rust(program: &GraphProgram, options: &RustEmit) -> String; }
+impl GraphProgram { pub fn fingerprint(&self) -> u64; }
+impl<C> HostBindings<C> {
+    pub fn add_compiled(&mut self, code: CompiledGraph<C>);   // replaces one with its fingerprint
+    pub fn compiled_graphs(&self) -> &[CompiledGraph<C>];
+}
+impl ScriptHost { pub fn module_backend(&self, id: ScriptModuleId) -> Option<GraphBackend>; }
+
+// euc_script_bindgen::graphs
+pub struct RustGraphs { /* context, functions, paths, local crate, graphs by name */ }
+impl RustGraphs {
+    pub fn new(context: &str) -> Self;
+    pub fn with_registry(self, registry: &TypeRegistry) -> Self;
+    pub fn with_function(self, info: &'static FnInfo) -> Self;
+    pub fn with_rust_path(self, item: &str, path: &str) -> Self;
+    pub fn with_local_crate(self, name: &str) -> Self;
+    pub fn add(&mut self, name: &str, program: &GraphProgram) -> Result<(), String>; // a Rust identifier, once
+    pub fn generate(&self) -> GeneratedGraphs;
+}
+pub struct GeneratedGraphs { /* (file name, text) in name order */ }
+impl GeneratedGraphs {
+    pub const MOD: &'static str = "mod.rs";
+    pub fn files(&self) -> &[(String, String)];
+    pub fn write(&self, dir: &Path) -> io::Result<()>;   // also removes generated files no graph makes
+    pub fn check(&self, dir: &Path) -> Result<(), StaleGraphs>;
+    pub fn sync(&self, dir: &Path) -> Result<(), StaleGraphs>;  // write when EUC_BLESS=1, then check
+}
+pub struct StaleGraphs { pub dir: PathBuf, pub files: Vec<StaleGraphFile> }
+pub struct StaleGraphFile { pub name: String, pub why: StaleGraphWhy }
+pub enum StaleGraphWhy { Missing, Differs { line: usize }, Unreadable(String), Unexpected }
+```
+
+**Steps.**
+1. `rt` and `Frame`: move the interpreter's arithmetic rules into `rt` and its run state, reads,
+   host access and terminators into `Frame` methods, with no change to what the interpreter
+   does (the existing tests, the strict rotation hash among them, pass unchanged).
+2. `GraphProgram::fingerprint` over the canonical encoding above.
+3. The emitter: a header (banner, graph, fingerprint, version), `#![forbid(unsafe_code)]`, the
+   `GRAPH` constant, a `run` dispatch over block ids and one function per block, each op
+   preceded by `f.charge()?` and a `// node <id>: <op>` source-map comment, the block's
+   `f.end_block`, then the terminator. Literals print the shortest text that reads back to the
+   same bits, with a type suffix. Text is formatted as `rustfmt` would leave it, so a game's
+   `cargo fmt --check` passes over it, and the same program and options give the same bytes.
+4. Direct calls (above), with `rt::arg_*` and the interpreter's messages.
+5. The host: a module looks up compiled code by fingerprint when it resolves its host items, and
+   again when the back end or the bindings change; `run_block` runs the code's blocks through
+   the same loop and `Frame` as the interpreter.
+6. `RustGraphs` and its freshness check in `euc_script_bindgen`.
+7. The corpus and its gate; the engine API's graphs.
+8. Outline WPs for the rest.
+
+**Tests.**
+- `euc_script_bindgen/tests/graph_equivalence.rs`, over 200 graphs: hand-built fixtures that
+  between them use every core node kind, every pin type, every terminator and every fault path
+  (a failing closure, a failing fallible reflected function, an `Int` that does not fit, no
+  entity where one is needed, an exhausted op budget, an event loop); and generated, seeded,
+  well-typed random graphs (events, flow, latent nodes, variables, maths over every pin type,
+  host get, set and call through closures and through reflected functions called directly).
+  `compiled_code_is_fresh` (the checked-in code is what `RustGraphs` gives; `EUC_BLESS=1`
+  rewrites it), `every_graph_runs_the_same_on_both_back_ends` (each graph over seeds × ticks of
+  random events, host values and variable writes, under each fault policy: `GraphState` bits,
+  the host's call log, events, faults and their messages, module status and op counts, compared
+  after every tick; a failure names the graph, the seed, the tick and the first diverging node),
+  `the_corpus_covers_every_node_kind`, `compiled_code_runs_only_when_asked_and_matching`
+  (interpreter in Play while `interpret_in_pie` is on; a changed program falls back to the
+  interpreter; `graph_backend` and `module_backend` report it), `switching_back_end_keeps_state`,
+  `hot_reload_carries_state_into_compiled_code`, `breakpoints_hit_in_compiled_code`,
+  `emitting_twice_gives_the_same_text`, `emitted_code_has_no_unsafe`,
+  `direct_calls_allocate_nothing` (100 ticks of directly called math functions, counted by a
+  counting allocator), `a_closure_item_is_called_through_the_bindings`.
+- `euc_script_bindgen/tests/graph_equivalence_strict.rs` (its own binary: strict mode is
+  process-wide): the corpus with `det` strict on, equal on both back ends, and a hash of every
+  graph's final state pinned in a golden.
+- `euc_script_engine_api/tests/graphs.rs`: `engine_graphs_are_fresh`,
+  `engine_functions_run_the_same_compiled` (wind, time, damage and attribute functions called
+  directly with the `World` lent as itself, over positions, altitudes, clocks and entities).
+- `euc_script` unit tests: the fingerprint changes with any op, register bit or name and not with
+  the asset id; literals print and read back bit for bit (NaN, infinities, -0.0, subnormals);
+  `RustGraphs` refuses a name that is not an identifier and a name given twice.
+
+**Settings.** None new. `script.graph.interpret_in_pie` (already live) now chooses compiled code
+where a game provides it.
+
+**Done when.** `cargo test -p euc_script -p euc_script_bindgen -p euc_script_engine_api`;
+`cargo run -p xtask -- check-deps`, `check-server`, `check-plan`, `check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Equivalence is whole-state, per tick, under every fault policy and in strict mode;
+the interpreter's behaviour is unchanged (its existing tests pass untouched); emitted code has no
+`unsafe`, is formatted, and is the same text twice; reflected functions are called by Rust path
+with the interpreter's checks and messages; no allocation per direct call; the corpus holds no
+game content; a game runs it from its own workspace with no engine checkout.
 
 **Spec.** Task slicing step 10.
 
@@ -1314,6 +1553,40 @@ already grew by goes (the loader, thread-locals or the host's own per-load state
 record it. Test: `plugin_host --leak` reports no growth of the copies after the first load.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
+### SCRIPT-24 Graph Rust at cook time
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | SCRIPT-06 | todo |
+
+**Scope.** Filed by SCRIPT-06, which emits graphs from a game's own test (`RustGraphs::sync`).
+Move emission into the build: the asset pipeline cooks each graph asset's program and re-emits
+only graphs whose fingerprint changed, a game's build step (or `xtask codegen` for the engine's
+own graphs) writes the module, and the shipping build fails on stale code rather than falling
+back to the interpreter. Serve `script.emit_rust` (`{program_id}`, the module spec's agent
+surface) from `ScriptSurface` behind `tools`. Decide where a game declares its graph set and
+host context type (a manifest beside its graphs, or its codegen test as today).
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting" (regenerated
+at cook time), Agent surface.
+
+### SCRIPT-25 Compiled-only graphs in shipping
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | SCRIPT-06 | todo |
+
+**Scope.** Filed by SCRIPT-06. Emitted code writes every register back to `GraphState` so both
+back ends hold the same state (switching, reload carry, debugger pin values, whole-state
+equivalence). Make invariant 6 true: a shipping build runs compiled graphs with no interpreter
+path and no `GraphProgram` beyond the state layout and names it needs; registers no other block
+reads become Rust locals with no write-back, behind a debug-only switch that keeps the
+whole-state comparison; and a bench (`euc_verify` budget) records compiled against interpreted
+cost per tick on the corpus, which the module spec puts at 10 to 30 times.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) invariant 6, "Visual scripting",
+Performance budgets.
 
 ## Module rules for implementers
 
