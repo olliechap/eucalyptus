@@ -3887,7 +3887,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | WPART-30 | todo |
+| P4m | S | WPART-30 | review |
 
 **Goal.** Filed by the WPART-30 done ruling (`reviews/done-sweep/batch32-ruling.md` F3; `reviews/done-sweep/retro-b32-prs.md` WPART-30
 W1), a correctness gap. WPART-30's Critical rule drops every HLOD hold, including `find_held`'s
@@ -3898,6 +3898,12 @@ cells).
 
 **Tests.** At Critical, a visible cell whose proxy is loading stays loaded until the proxy is
 resident; a fade hold is still dropped; `holds_dropped_on_pressure` is updated to the two cases.
+
+**Built (review).**
+- `HlodRuntime::find_held` records, beside `held`, the cells held because the nearest proxy that could stand in for them is still loading (`held_loading`, read through `holds_for_load`).
+- `WorldPartition::update_with_sources`: at Critical a hold is dropped only when it is not `holds_for_load`, so only fade holds go; `holds_dropped_on_pressure` counts those.
+- Tests (`euc_world/tests/pressure.rs`): `critical_lets_a_cell_held_for_its_proxy_go_and_hard_does_not` is split into the two cases. `hard_keeps_a_cell_held_for_its_proxy` keeps its Hard half. `critical_keeps_a_cell_whose_proxy_is_loading_and_drops_a_fade_hold`: at Critical with the proxy stalled, the leaves stay active for 40 ticks with no hold dropped; once the proxy's reads come back, no leaf leaves Active before the proxy is resident, then every leaf unloads and at least 4 fade holds are counted dropped. It fails on main before the change (the leaves unload while the proxy loads).
+- Docs: the module spec's eviction-on-pressure paragraph and a WPART-33 entry in Implementation status; `progress.md`.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (invariant 2), WPART-30.
 
