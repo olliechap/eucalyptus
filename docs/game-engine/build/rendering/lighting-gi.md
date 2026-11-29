@@ -2073,9 +2073,9 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-33, LGT-31 | todo |
+| P4 | M | LGT-33, LGT-31 | doing |
 
-**Scope (outline).** LGT-32's GPU encoder writes mode 11 only, held bit for bit to the texture
+**Scope (outline, as filed).** LGT-32's GPU encoder writes mode 11 only, held bit for bit to the texture
 cook's `bc6h_encode_block_mode11`; since LGT-33 the cook also writes the ten two-region modes,
 so run-time captures keep mode 11's hue loss in small strongly coloured mips (LGT-25's painted
 capture: a worst of 34% of a channel, against 15% baked). Port LGT-33's partition score and
@@ -2083,6 +2083,102 @@ two-region fit to `CAPTURE_ENCODE_WGSL` with the same rules, integers wherever W
 loose, held to `bc6h_encode_block` by LGT-32's share-and-tolerance test, once LGT-31's bench rows
 give the mode 11 encode's GPU time on real hardware to weigh the cost against (the CPU search
 costs about 4 to 5 times mode 11's). Filed by LGT-33.
+
+**Goal.** A run-time capture encoded on the GPU gets the same blocks the texture cook's
+`bc6h_encode_block` writes for the same halves: mode 11, or one of the ten two-region modes where
+it has less error. So run-time and baked captures share one error model again (LGT-25's painted
+capture: a worst of about 15% of a channel rather than 34%), the relit captures (LGT-31) gain it
+too, and a game whose GPU budget cannot afford the search turns it off with one key and keeps
+LGT-32's mode 11 encoder, unchanged.
+
+**Read first.** This spec: LGT-25's, LGT-31's, LGT-32's, LGT-33's and LGT-36's work packages and
+Built paragraphs (the slot path, the bench rows, the GPU encoder and its share-and-tolerance
+test, the CPU two-region search and its cost). Asset-pipeline build spec: APIPE-14 and APIPE-39
+(a deterministic encoder kept fast without changing its bytes). Code:
+`euc_lighting/src/shaders.rs` (`CAPTURE_ENCODE_WGSL`), `src/runtime_captures.rs`
+(`encode_pipeline`, `encode_targets`, `record_encode`, `gpu_bc6h_encode`, `SlotWrite`),
+`src/feature.rs` (where a slot's write is chosen), `src/settings.rs`, `src/bench.rs`
+(`measure_captures`), `tests/runtime_captures.rs`; `euc_asset_pipeline/src/texture.rs`
+(`bc6h_encode_block`, `bc6h_two_region`, `RegionLine`, `bc6h_two_region_fit`,
+`bc6h_quantize_bits`, `bc6h_quantize_ends`, `bc6h_two_region_refit`); `euc_asset_format/src/bc.rs`
+(`BC6H_MODES`, `BC6H_PARTITIONS`, `BC6H_ANCHORS`, `BC6H_WEIGHTS3`, `bc6h_unquantize_bits`,
+`bc6h_interpolate`, `bc6h_pack_block`).
+
+**Change.**
+- WGSL (`src/shaders.rs`): `CAPTURE_ENCODE_WGSL` keeps LGT-32's mode 11 search as it is, then,
+  behind a constant `ENC_TWO_REGION` the pipeline's source sets, runs `bc6h_two_region` step for
+  step: every partition scored from each region's sums in the CPU's order of additions (the
+  power iteration, the line's extent, its squared distance and the 7-step spread), the best two
+  (the lower partition on equal scores) fitted in the ten modes only when the best score is
+  below mode 11's error (converted from 64 bits to f32 with round-to-nearest-even in
+  integers), quantised at each mode's base precision within its deltas, two least-squares
+  refits, the anchors' swaps, two rounds of nudges, and the mode's bit layout packed from tables.
+  Integers wherever WGSL leaves floats loose: quantisation's round-half-away, every palette and
+  error (64-bit sums as two words), the first of equal errors, the u64 to f32 conversion. The
+  power iteration, the score and the least squares keep the CPU's float steps in its order, as
+  LGT-32's mode 11 path does. The mode tables in the WGSL (layout runs, precisions, partitions,
+  anchors) are checked against `euc_asset_format`'s by a unit test, so they cannot drift.
+- `euc_lighting::runtime_captures`: the encode pipeline is made from the source with
+  `ENC_TWO_REGION` true or false: two variants of one shader, each made the first time a capture
+  needs it, so the mode 11 variant compiles to exactly LGT-32's work. `SlotWrite::Bc6h` carries
+  which; the timer's pass name stays `lighting.capture_encode` (LGT-31's bench row times either).
+  `gpu_bc6h_encode` gains the same choice.
+- `euc_lighting::feature`: a BC6H slot write (run-time render or relight) takes
+  `r.gi.capture_bc6h_two_region`.
+- Settings: `r.gi.capture_bc6h_two_region`.
+- **PSO.** `lighting.capture_encode` changes: a new shader (the two-region variant, labelled
+  `lighting.capture_encode_two_region`) beside the mode 11 one, the same layout (record, half
+  texture, block buffer). The mode 11 variant's WGSL changes too (the constant and the dead
+  branch), so its shader hash moves although its work does not. No other shader, binding,
+  block or material changes: no material hash changes.
+
+**API.**
+
+```rust
+// euc_lighting (hidden, for tests)
+#[doc(hidden)]
+pub fn gpu_bc6h_encode(device: &Device, shaders: &ShaderLibrary, width: u32, height: u32,
+    texels: &[[f32; 3]], two_region: bool) -> Result<Vec<[u8; 16]>, RenderError>;
+// euc_lighting::settings
+pub const CAPTURE_BC6H_TWO_REGION: &str = "r.gi.capture_bc6h_two_region";
+```
+
+**Steps.**
+1. The WGSL tables and helpers (the modes' runs and precisions, partitions, anchors, the 3-bit
+   palette, quantisation at any precision, the packer), checked against `euc_asset_format`'s.
+2. The score, the fits, the refits and the nudges, and `gpu_bc6h_encode(.., true)` held to
+   `bc6h_encode_block` on LGT-32's test blocks and on blocks that go two-region.
+3. The setting, the two pipeline variants, the slot path and the relight; the painted capture
+   and the rendered slot measured; the GPU cost of both variants on lavapipe.
+
+**Tests.**
+- `euc_lighting` unit: `capture_encode_tables_match_the_format` (the WGSL's tables against
+  `BC6H_MODES`, `BC6H_PARTITIONS` and `BC6H_ANCHORS`); `painted_capture_on_the_gpu_keeps_both_hues`
+  (LGT-25's painted capture, every mip encoded by `gpu_bc6h_encode` both ways: against the
+  halves, the two-region worst near the CPU cook's 15% and below mode 11's; skipped without a
+  GPU); settings parse.
+- `euc_lighting` GPU (`tests/runtime_captures.rs`): `gpu_bc6h_matches_the_cpu_encoder` runs
+  both variants (mode 11 against `bc6h_encode_block_mode11`, two-region against
+  `bc6h_encode_block`) with LGT-32's test: the share bit for bit stated (at least 90%), every
+  block's error within 1.05 × the CPU block's + 48, the total within 1% + 48;
+  `gpu_two_region_blocks_are_the_cooks` (blocks built to go two-region: two hues a block, edges,
+  saturated small mips: most blocks written two-region, the same share-and-tolerance test);
+  `gpu_bc6h_encode_is_deterministic` (the same texels twice, the same bytes);
+  `bc6h_slot_is_the_cpu_encoding_of_the_halves` (the rendered slot against `bc6h_encode_block`
+  with the key on, `bc6h_encode_block_mode11` with it off).
+- `euc_lighting` bench (ignored): `measure_capture_encode_two_region` (the encode pass's GPU time
+  for one 128² capture with the key off and on, through the timer, recorded in Built).
+
+**Settings.** Live: `r.gi.capture_bc6h_two_region` (toggle; the default is chosen in Built from
+the measured cost).
+
+**Done when.** `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
+
+**Review.** The changed pipeline (listed above, PSO change); the share and tolerance on lavapipe
+only; the cost on lavapipe and the default; the GPU time on a reference GPU (a Person check).
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
+fallback").
 
 ### LGT-25 BC6H reflection captures
 
