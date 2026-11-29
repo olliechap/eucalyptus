@@ -381,6 +381,31 @@ fn indexed_indirect_and_count_draws_render() {
     assert!(device.take_validation_errors().is_empty());
 }
 
+/// POST-22: a feature's own resources, summed by the label prefix it gives them.
+#[test]
+fn labelled_bytes_sum_live_resources_by_label_prefix() {
+    let Some(device) = device() else { return };
+    let before = device.labelled_bytes("feature.");
+    let buffer = readable(&device, "feature.buffer", 256);
+    let texture = device
+        .create_texture(&TextureDesc::d2(
+            "feature.texture",
+            4,
+            4,
+            Format::Rgba16Float,
+            TextureUsage::SAMPLED,
+        ))
+        .unwrap();
+    let other = readable(&device, "other.buffer", 64);
+    assert_eq!(device.labelled_bytes("feature.") - before, 256 + 4 * 4 * 8);
+    device.destroy_buffer(buffer);
+    device.destroy_texture(texture);
+    device.destroy_buffer(other);
+    device.wait_idle().unwrap();
+    assert_eq!(device.labelled_bytes("feature."), before);
+    assert!(device.take_validation_errors().is_empty());
+}
+
 #[test]
 fn destroyed_resources_free_after_the_gpu_finishes() {
     let Some(device) = device() else { return };

@@ -2680,6 +2680,26 @@ impl Device {
         }
     }
 
+    /// Bytes of the live textures and buffers whose label starts with `prefix`, sized as
+    /// [`Device::memory_report`] sizes them (external textures excepted): what a feature's own
+    /// resources take, found by the labels it gives them (POST-22).
+    pub fn labelled_bytes(&self, prefix: &str) -> u64 {
+        let resources = self.resources();
+        let textures: u64 = resources
+            .textures
+            .iter()
+            .filter(|e| !e.external && e.desc.label.starts_with(prefix))
+            .map(|e| e.desc.size_bytes())
+            .sum();
+        let buffers: u64 = resources
+            .buffers
+            .iter()
+            .filter(|e| e.desc.label.starts_with(prefix))
+            .map(|e| e.desc.size)
+            .sum();
+        textures + buffers
+    }
+
     /// The adapter and caps as JSON, for agents and crash reports.
     pub fn info_json(&self) -> String {
         self.shared.info.to_json()
