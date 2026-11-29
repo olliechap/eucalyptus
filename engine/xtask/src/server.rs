@@ -112,6 +112,10 @@ pub const LEAN: &[(&str, &[&str])] = &[
     (
         "euc_asset_pipeline",
         &[
+            // The remote shared caches and their TLS stack are a cook-machine concern
+            // (APIPE-22): a lean build of the pipeline links neither.
+            "euc_ddc_remote",
+            "rustls",
             "opus",
             "opusic-sys",
             "euc_physics_cook",

@@ -509,7 +509,7 @@ gains a reflected component whose field is renamed, added and removed between bu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-15 | review |
+| P4m | S | SCRIPT-15 | done |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` N2). SCRIPT-15 copies registered names into the world, but `reflected_info` and `reflected_resource_info` still return the library's `&'static TypeInfo`, `SystemDesc::reads`/`writes` and the anchors still point into the library, and query `type_name`s come from it too. UI bindings and tools could keep a `TypeInfo` across a swap and read unmapped memory. Copy or intern them at registration, or return owned or borrowed views, as SCRIPT-15 did for names.
 
@@ -527,6 +527,8 @@ gains a reflected component whose field is renamed, added and removed between bu
 - **Miri.** The unload test cannot run under Miri: it spawns the host process and the host loads a library with `dlopen`, and Miri models neither. `euc_reflect` forbids `unsafe`, so its test cannot free an original to show a use after free; it checks pointer identity instead. `tests/detached.rs` passes under Miri (`nightly-2026-11-01`, `-Zmiri-ignore-leaks`, since the copies are leaked on purpose; the run without that flag reports only those leaks).
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 20, reviewed in `reviews/p4m-b13a-pr804-review.md` (code approved; conditions 1 to 3 met on main); `euc_build` passes at f176a02d (`extra-b33.log` L1013); D5; record `reviews/done-sweep/SCRIPT-17.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### SCRIPT-18 Graph host calls through reflected functions
 
@@ -798,7 +800,7 @@ two reflected functions of different shapes beside the core nodes).
 **Review.** Old graph files load; literals round-trip bit for bit; every angle through `det`; no
 per-call allocation; no reflection or math crate edits; `WorldPos` never reaches a graph.
 
-**Built (review).** As above. Provisional on: REFL-19 (review), SCRIPT-18 (done), MATH-11
+**Built (review).** As above. Provisional on: REFL-19 (done), SCRIPT-18 (done), MATH-11
 and MATH-14 (review). Choices made here, each a person check below:
 - **The pins** are the four above, and `WorldPos` stays host-side, for the reasons under
   "Which pins". No new implicit conversions.

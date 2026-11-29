@@ -185,7 +185,9 @@ impl Content {
                 vfs.mount(Box::new(mount), priority::BASE);
             }
             ContentSource::Package(file) => {
-                let mount = PackageMount::open(file, settings.verify_blocks)?;
+                // Read with `io.backend`'s pool (IO-07).
+                let mount =
+                    PackageMount::open_with(file, settings.verify_blocks, settings.file_reads()?)?;
                 paths = package_paths(&mount);
                 // The registry beside the package must list the package's build id, so a
                 // registry from another cook is refused rather than read.

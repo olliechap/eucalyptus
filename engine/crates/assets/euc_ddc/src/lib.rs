@@ -20,7 +20,10 @@ mod key;
 mod shared;
 mod step;
 
-pub use cache::{DdcError, DdcStats, DerivedDataCache, DDC_DIR, DDC_LAYOUT_VERSION};
+pub use cache::{
+    DdcError, DdcStats, DerivedDataCache, DDC_DIR, DDC_LAYOUT_VERSION, DEFAULT_SHARED_QUEUE_BYTES,
+    DROP_FLUSH_TIMEOUT,
+};
 pub use host::{host_math_fingerprint, host_math_hex, host_tag, host_triple, HOST_MATH_FUNCTIONS};
 pub use key::{CacheKey, CacheKeyBuilder};
 pub use shared::{open_shared, FolderShare, SharedCache};

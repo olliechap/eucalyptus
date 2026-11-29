@@ -1049,6 +1049,7 @@ dependencies = [
  "euc_asset_format",
  "euc_audio_codec",
  "euc_ddc",
+ "euc_ddc_remote",
  "euc_geometry_build",
  "euc_geometry_format",
  "euc_io",
@@ -1254,6 +1255,17 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_ddc_remote"
+version = "0.1.0"
+dependencies = [
+ "euc_ddc",
+ "euc_ddc_remote",
+ "euc_tls",
+ "euc_verify_harness",
+ "sha2",
 ]
 
 [[package]]

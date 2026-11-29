@@ -169,6 +169,8 @@ A pin is two or more `::`-separated identifiers ending in the type's name. Tools
 accept the short name (`Health`) while no other reflected type has it. The rules are in the
 reflection spec's "Type paths" section.
 
+`FieldInfo::type_info` and `TypeInfo::element` are `euc_reflect::TypeRef` since SCRIPT-17; read them with `field_type` and `element_type`, and build them with `with_type_info` and `with_element`.
+
 ## Network telemetry
 
 A game that owns its network endpoint reports it through `euc_telemetry` with the `net` feature on

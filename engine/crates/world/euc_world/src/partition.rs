@@ -308,17 +308,22 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         // held at once; before the state machine, which asks whether it may let the cell go.
         self.hlod.update(tick, sources, &self.streamer, io);
         let hlod = &self.hlod;
-        // WPART-30: at Critical a released cell is not held for its proxy. The state machine
-        // asks once per active released cell, and the cell then starts to go, so each one
-        // dropped is counted once.
+        // WPART-30: at Critical a released cell is not held for its proxy's fade. A cell held
+        // because its proxy is still loading stays (WPART-33): nothing resident stands in for
+        // it yet, and a visible cell never unloads before its HLOD is resident (invariant 2).
+        // The state machine asks once per active released cell, and a cell let go then starts
+        // to go, so each one dropped is counted once.
         let critical = pressure >= PressureLevel::Critical;
         let dropped = std::cell::Cell::new(0u64);
         let hold = |cell: CellId| {
-            let held = hlod.holds(cell);
-            if held && critical {
-                dropped.set(dropped.get() + 1);
+            if !hlod.holds(cell) {
+                return false;
             }
-            held && !critical
+            if critical && !hlod.holds_for_load(cell) {
+                dropped.set(dropped.get() + 1);
+                return false;
+            }
+            true
         };
         let mut activator = self.activation.with_world(world).holding(&hold);
         self.streamer.update(tick, io, &mut activator);

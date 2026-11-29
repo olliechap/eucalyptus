@@ -33,9 +33,12 @@
   `DatagramBuf::fill`.
 - PLAT-20 (review): `guard_current_thread` and `spawn_guarded` in `crash.rs` give a thread a
   guarded 64 KiB alternate signal stack, so a stack overflow there writes a crash report.
-- PLAT-17 (review): on Linux a crash report lists every loaded shared library with a build-id
+- PLAT-17 (done): on Linux a crash report lists every loaded shared library with a build-id
   as a module; `refresh_crash_modules` (called by `DynLib`) gathers the list again.
-- **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring`, RIO,
+- For IO-07 (review): `ReadQueue` (`reads.rs`, `reads_uring.rs`), batched file reads on io_uring
+  on Linux or positional reads elsewhere, with `submit_reads`, `poll_completions`,
+  `wait_completions` and `cancel`; IOCP is IO-18.
+- **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring` datagrams, RIO,
   power and thermal events, VFS mounts, consoles.
   Settings: 13 keys, 6 live.
 
@@ -806,7 +809,7 @@ Mach-O UUID as the id), so macOS frames can be rebased and symbolicated (TELE-19
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-02 | review |
+| P4 | S | PLAT-02 | done |
 
 **Goal.** A crash report lists every loaded image that has a GNU build-id, not only the
 executable: the game's plugin libraries, the engine's own shared libraries and the system's
@@ -973,11 +976,13 @@ Still open:
   weight yet.
 - System libraries' symbols: a frame in `libc` or a driver rebases, but nothing publishes those
   tables; a store could take them from a distribution's debuginfod later.
-- Person check: read the head swap (the acquire load in `write_report`, the release store and
+- Person check (delegated, Decision Maker, 2026-11-29): read and sound, reviews/done-sweep/batch33-ruling.md P6 (`reviews/done-sweep/retro-b33-prs.md`). Read the head swap (the acquire load in `write_report`, the release store and
   the leaked heads in `refresh_crash_modules`), `write_all`, and the `unsafe` in the
   `dl_iterate_phdr` visitor (every image's name, program headers and note segments).
-- Person check: the one-line change to `euc_package/tests/symbols.rs` (another agent's crate),
+- Person check (delegated, Decision Maker, 2026-11-29): approved, reviews/done-sweep/batch33-ruling.md P6. The one-line change to `euc_package/tests/symbols.rs` (another agent's crate),
   made so main's ci stays green.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 6, with `reviews/done-sweep/retro-b33-prs.md` (every `unsafe` line read, sound); its checks decided (P6); the macOS `cargo check` passes at f176a02d (`extra-b33.log` L1289); record `reviews/done-sweep/PLAT-17.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### PLAT-20 Crash reports for stack overflows on every thread
 

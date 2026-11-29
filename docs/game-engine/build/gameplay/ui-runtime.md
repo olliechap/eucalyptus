@@ -736,7 +736,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | UI-18 | review |
+| P4 | M | UI-18 | todo |
 
 **Goal.** Every glyph of the engine font's printable ASCII set has a distance field, and
 `bench_msdf` comes in under the module's 150 µs hard limit a glyph, on the way to its 60 µs
@@ -854,10 +854,10 @@ Still open:
 - `*` has two small holes where its arms meet, at 96 px and up (worst error 1.0 at 200 px),
   which the legacy clash pass misses; the new test exempts `*` from its worst-error bound. Filed
   as UI-20.
-- Person check: approve the new field bytes of `K` and `N` (`K_N_FIELDS` in
+- Person check (delegated, Decision Maker, 2026-11-29): the field bytes of `K` and `N` (`K_N_FIELDS`): approved for UI-19's marking, reviews/done-sweep/batch33-ruling.md P11. Approve the new field bytes of `K` and `N` (`K_N_FIELDS` in
   `tests/bench_msdf.rs`): they now draw from fields at `ui.msdf.min_px` and up, as every other
   glyph does.
-- Person check: accept `bench_msdf` over its 150 µs hard limit for now (about 220 µs a glyph
+- Not accepted (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/batch33-ruling.md Q1: the Done when stands; UI-19 is reopened until `bench_msdf` is under 150 µs a glyph here (2,064,727 instructions a glyph at f176a02d, `extra-b33.log` L1032; about 1.2 M needed). Person check: accept `bench_msdf` over its 150 µs hard limit for now (about 220 µs a glyph
   here, 1.98 M instructions), with the work on jobs since UI-18, or hold UI-19 open until it
   meets the limit.
 

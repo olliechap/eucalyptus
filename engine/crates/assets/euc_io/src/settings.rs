@@ -3,12 +3,15 @@
 use std::path::Path;
 use std::time::Duration;
 
+use std::sync::Arc;
+
+use euc_platform::ReadBackendChoice;
 use euc_reflect::settings::{SettingValue, Values};
 
 use crate::package::VerifyMode;
 use crate::residency::StreamCategory;
 use crate::sched::IoConfig;
-use crate::IoError;
+use crate::{FileReads, IoError};
 
 const MB: u64 = 1024 * 1024;
 
@@ -29,6 +32,8 @@ pub struct IoSettings {
     pub verify_blocks: VerifyMode,
     /// `io.zstd_level`: the level the cook compresses package blocks at; 0 stores them raw.
     pub zstd_level: u8,
+    /// `io.backend`: what package files are read with (IO-07).
+    pub backend: ReadBackendChoice,
 }
 
 impl Default for IoSettings {
@@ -45,6 +50,7 @@ impl Default for IoSettings {
             budgets_mb: [0; 7],
             verify_blocks: VerifyMode::FirstRead,
             zstd_level: 9,
+            backend: ReadBackendChoice::Auto,
         }
     }
 }
@@ -111,6 +117,13 @@ impl IoSettings {
         if let Some(value) = int("io.zstd_level") {
             out.zstd_level = value.min(u64::from(crate::package::MAX_ZSTD_LEVEL)) as u8;
         }
+        if let Some(backend) = values
+            .get("io.backend")
+            .and_then(SettingValue::as_str)
+            .and_then(ReadBackendChoice::parse)
+        {
+            out.backend = backend;
+        }
         if let Some(mode) = values
             .get("io.verify_blocks")
             .and_then(SettingValue::as_str)
@@ -152,6 +165,12 @@ impl IoSettings {
         })
     }
 
+    /// The process's read pool for `io.backend`. `native` where the OS refuses it is an
+    /// error; `auto` falls back to the portable backend.
+    pub fn file_reads(&self) -> Result<Arc<FileReads>, IoError> {
+        FileReads::shared(self.backend)
+    }
+
     pub fn io_config(&self) -> IoConfig {
         IoConfig {
             threads: match self.queue_depth {
@@ -187,6 +206,7 @@ mod tests {
                 "io.budget_textures_mb": 300,
                 "io.verify_blocks": "always",
                 "io.zstd_level": 25,
+                "io.backend": "portable",
             }"#,
         )
         .unwrap();
@@ -209,6 +229,8 @@ mod tests {
         assert_eq!(settings.verify_blocks, VerifyMode::Always);
         assert_eq!(settings.zstd_level, 19, "levels past 19 are not offered");
         assert_eq!(IoSettings::default().zstd_level, 9);
+        assert_eq!(settings.backend, ReadBackendChoice::Portable);
+        assert_eq!(IoSettings::default().backend, ReadBackendChoice::Auto);
         assert_eq!(IoSettings::default().io_config().threads, 4);
         let shares: u64 = StreamCategory::ALL
             .iter()
