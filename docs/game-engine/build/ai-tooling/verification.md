@@ -687,13 +687,27 @@ and that `gate.fuzz` is in a commit of its own.
   9. `euc_geometry_format`: a cluster at level 65535 overflowed `level_count`, refused by
      `validate` (`a_cluster_at_the_last_level_is_refused`); `source_triangles` saturates
      (`source_triangles_saturate`, found by reading, past the 1 MiB input cap).
+  10. Found by the first nightly-style run (`xtask fuzz --seconds 2`, seed 20786, the day number),
+      which the per-crate runs at seeds 0 to 2 had not reached:
+      `euc_asset_format` `sprite_sheet.rs`: `ClipIr::events_between` near `u64::MAX` saturated its
+      step count on a zero-length frame and never ended, a hang (`events_near_the_end_of_time_end`);
+      `euc_asset_pipeline` `ir.rs`: `TextureIr::validate`'s texel count × 4 overflowed
+      (`a_texture_too_large_to_count_is_refused`); `euc_gameplay` `save.rs`: a number past `f32`
+      range loaded as infinity and was written back as `null`, so the next save never loaded; a
+      save that does not write back is refused
+      (`a_number_past_f32_range_is_refused_rather_than_saved_as_null`); and a float outside
+      serde_json's fast path (4.4e147) moved one unit in the last place on each load and save:
+      `euc_gameplay` now takes serde_json's `float_roundtrip`, which Cargo turns on for the whole
+      build (`a_float_outside_the_fast_path_writes_back_the_same`).
 - **Runs.** Every target ran the 200-input smoke, 20,000 to 200,000 inputs in debug at seeds 0, 1
   and 2, and 200,000 inputs in release with overflow checks, all passing after the fixes (the cloud
   noise set, 4.3 MB an input, 3,000 in release). The smoke over all 36 crates takes 2.7 s of test
   time in debug (`cargo test --test fuzz`, measured with a warm build on four cores; the slowest are
   `terrain_tile` 0.26 s, `terrain_source_tile` 0.19 s and `materials_pso_blob` 0.16 s). The cloud
   noise target is left out of the debug smoke (0.2 s an input there) and runs in release and
-  whenever a count or time is given. `cargo run --release -p xtask -- fuzz --seconds 2`: RESULT.
+  whenever a count or time is given. `cargo run --release -p xtask -- fuzz --seconds 2` took 15 minutes on four cores, release builds
+  included, and found the four bugs under item 10; after the fixes the three crates ran 5 s a
+  target at that seed (12.9 million inputs) and `gameplay_save` 30 s (3.2 million), clean.
 - **Allocation bounds above the default**, each the format's own ratio: `io_package_mpak` 2,048×
   (a level is allocated at its stated size, up to 64 KiB per 24-byte block row and frame);
   `eam_opus`, `audio_decode_media`, `audio_stream_decoder` 2,560× (a 3-byte Opus packet is 960
