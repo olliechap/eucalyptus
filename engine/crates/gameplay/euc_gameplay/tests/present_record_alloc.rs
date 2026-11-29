@@ -1,13 +1,16 @@
 //! GAME-29: in steady state the presentation record at a tick's start allocates nothing.
 //! GAME-52: nor do 600 presented frames, with the tick's present watch, the look rig's lookup
-//! and shake settings published while they run. Its own test binary without libtest's harness,
-//! so nothing else allocates on another thread while the counting allocator counts.
+//! and shake settings published while they run. GAME-54: nor do they with shakes running on the
+//! rig throughout, two that outlast the run (one started in the warm-up) and one that ends
+//! inside it, so the frame that drops a finished shake is counted too. Its own test binary
+//! without libtest's harness, so nothing else allocates on another thread while the counting
+//! allocator counts.
 
 use euc_ecs::{Entity, World, WorldDesc};
-use euc_gameplay::camera::{CameraRig, CameraView, ShakeSettings};
+use euc_gameplay::camera::{CameraRig, CameraView, Shake, ShakeSettings};
 use euc_gameplay::harness::{TraversalHarness, FACE_PLUS_X};
 use euc_gameplay::{
-    AimRig, AimStance, CameraPresentation, ControllerKind, FramePresenter, MoveIntent,
+    AimRig, AimStance, CameraClock, CameraPresentation, ControllerKind, FramePresenter, MoveIntent,
     MovementParams, PlayerController, PresentWatch, PresentationRecorder, PreviousAimPose,
     ShakeSettingsFeed,
 };
@@ -21,7 +24,8 @@ const RIGS: usize = 64;
 
 fn main() {
     record_allocates_nothing();
-    frames_allocate_nothing();
+    frames_allocate_nothing(false);
+    frames_allocate_nothing(true);
 }
 
 fn record_allocates_nothing() {
@@ -66,7 +70,23 @@ fn record_allocates_nothing() {
 
 const FRAMES: usize = 600;
 
-fn frames_allocate_nothing() {
+/// A shake that lasts `duration_s` and does not die away, so it shows until it ends.
+fn shake(duration_s: f32, seed: u64) -> Shake {
+    Shake {
+        rotation_deg: 2.0,
+        translation_m: 0.05,
+        decay_per_s: 0.0,
+        duration_s,
+        seed,
+        ..Shake::default()
+    }
+}
+
+fn clock(world: &World) -> f64 {
+    world.resource::<CameraClock>().map_or(0.0, |c| c.now_s)
+}
+
+fn frames_allocate_nothing(shaken: bool) {
     let (mut h, _) =
         TraversalHarness::on_course(0, MovementParams::default(), |c| c.vault).unwrap();
     let controller = h.controller;
@@ -91,12 +111,28 @@ fn frames_allocate_nothing() {
     let feed = ShakeSettingsFeed::new();
     feed.publish(ShakeSettings::default());
     let mut presenter = FramePresenter::new();
+    if shaken {
+        // Outlasts the run (600 frames at 240 Hz are 2.5 s).
+        let now = clock(world);
+        let rig = world.get_mut::<CameraRig>(controller).unwrap();
+        rig.start_shake(shake(60.0, 1), now);
+    }
     // Two frames: the queries exist and every resource the driver writes is in the world.
-    for _ in 0..2 {
+    for i in 0..2 {
         PresentWatch::count_tick(world, 60);
         presenter.apply_shake_settings(world, &feed);
         presenter.present(world, 1.0 / 240.0, Some((PlayerSlot(0), latched)));
+        if shaken && i == 0 {
+            // One started in the warm-up that outlasts the run, and one that ends about a
+            // second into it.
+            let now = clock(world);
+            let rig = world.get_mut::<CameraRig>(controller).unwrap();
+            rig.start_shake(shake(60.0, 2), now);
+            rig.start_shake(shake(1.0, 3), now);
+        }
     }
+    let running = world.get::<CameraRig>(controller).unwrap().shakes.len();
+    assert_eq!(running, if shaken { 3 } else { 0 });
 
     let before = GLOBAL.report().allocations;
     for frame in 0..FRAMES {
@@ -115,7 +151,17 @@ fn frames_allocate_nothing() {
         presenter.present(world, 1.0 / 240.0, Some((PlayerSlot(0), latched)));
     }
     let allocated = GLOBAL.report().allocations - before;
-    assert_eq!(allocated, 0, "a presented frame allocated");
+    assert_eq!(
+        allocated, 0,
+        "a presented frame allocated (shakes running: {shaken})"
+    );
+    if shaken {
+        // The short shake ended inside the run and was dropped; the two long ones still show.
+        let mut rig = world.get::<CameraRig>(controller).unwrap().clone();
+        assert_eq!(rig.shakes.len(), 2, "{:?}", rig.shakes);
+        let offset = rig.shake_at(clock(world), 1.0);
+        assert_ne!(offset, Default::default(), "no shake drawn");
+    }
     // The frames did present: the view turned to the latched look, and the watch was cleared.
     assert_ne!(*world.get::<CameraView>(controller).unwrap(), start);
     assert_eq!(
@@ -126,5 +172,12 @@ fn frames_allocate_nothing() {
         world.resource::<ShakeSettings>().map(|s| s.scale),
         Some(1.25)
     );
-    println!("GAME-52: {FRAMES} presented frames allocated nothing");
+    if shaken {
+        println!(
+            "GAME-54: {FRAMES} presented frames with shakes running allocated nothing (one \
+             ended inside the run)"
+        );
+    } else {
+        println!("GAME-52: {FRAMES} presented frames allocated nothing");
+    }
 }

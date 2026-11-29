@@ -215,6 +215,9 @@ pub struct Setup {
     /// With `anim`: prediction systems a test adds on each side after networked animation's
     /// (ANIM-20b): an input-started montage before the physics step, a record after it.
     pub anim_predict: Option<fn(&mut Prediction, NetSide)>,
+    /// With `anim`: prediction systems a test adds on each side just before networked
+    /// animation's, after every other system of the list it joins (ANIM-23's probes).
+    pub before_anim_predict: Option<fn(&mut Prediction, NetSide)>,
 }
 
 /// Adds plugins to an app that already has transport, replication and netcode.
@@ -243,6 +246,7 @@ impl Setup {
             anim: false,
             anim_server_only: false,
             anim_predict: None,
+            before_anim_predict: None,
         }
     }
 }
@@ -340,6 +344,9 @@ fn anim_prediction(mut p: Prediction, anim: bool, side: NetSide, setup: &Setup) 
             NetSide::Server => crate::NetAnimSide::Server,
             NetSide::Client => crate::NetAnimSide::Client,
         };
+        if let Some(before) = setup.before_anim_predict {
+            before(&mut p, side);
+        }
         crate::NetAnimPlugin { side: anim_side }.register(&mut p);
         if let Some(extra) = setup.anim_predict {
             extra(&mut p, side);
