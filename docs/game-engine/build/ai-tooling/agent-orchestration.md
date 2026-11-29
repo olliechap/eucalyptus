@@ -605,7 +605,7 @@ use that join. Refuse a `game` that is not a single plain segment, at `TaskMeta`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AGENT-18 | review |
+| P4m | S | AGENT-18 | done |
 
 **Goal.** Filed by the #608 review (`reviews/p4m-b4a-pr608-review.md`, N2). `inclusions` misses
 `#[cfg_attr(cond, path = "x.txt")]`, and a non-`.rs` file named only through `concat!` is not
@@ -639,6 +639,8 @@ shapes are in that test, not the corpus, since each needs a 400 KB body to be li
 
 Round 1 of the #715 review (`reviews/p4m-b8-pr715-review.md`) filed AGENT-21 (S4); its re-review
 folded B4 to B6 into AGENT-21.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 7, reviewed in `reviews/p4m-b8-pr715-review.md` (B3 fixed with its corpus case; B4 to B6 folded into AGENT-21); record `reviews/done-sweep/AGENT-20.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### AGENT-21 Gates follow includes from unchanged files
 

@@ -33,7 +33,7 @@
   `EditOp::Paint` and `EditOp::Blend` change the texels the chunks hold (`with_texels`) with
   their base beside the heights', persisting in `ChunkEdits`; a painted chunk rewrites its fine
   texels and every level's averages without meshing, and `MVED` version 2 holds texel ops while
-  height-only lists keep version 1 (VOX-09, review).
+  height-only lists keep version 1 (VOX-09, done).
   `euc_voxel_bake` bakes a `.voxbake.ron` (an image and its heights) in the cook into a
   `.voxbaked` file (`BakedVoxels`, `MVXB`): every chunk's levels and their atlas, which a game
   loads with no meshing as live chunks (VOX-06, review).
@@ -564,7 +564,7 @@ Every test named above passes. The golden of `the_same_field_gives_the_same_byte
 bytes for the 70 by 45 test field in 16-pixel chunks with two levels) was taken on x86-64 Linux.
 `check-deps`, `check-server` and `check-plan` pass.
 
-Provisional on: VOX-05, VOX-07 and VOX-09 (review), whose chunks, levels and held texels the
+Provisional on: VOX-05, VOX-07 and VOX-09 (done), whose chunks, levels and held texels the
 bake builds, and PROC-22 (review), whose `SourceGenerator` runs it in the cook; APIPE-04 and
 APIPE-09 are done.
 
@@ -853,7 +853,7 @@ No shader, material, PSO or material hash changes. No dependency or `layers.ron`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VOX-07 | review |
+| P4 | M | VOX-07 | done |
 
 **Goal.** A game changes the colours of a height field while it runs (paints a column, leaves a
 scorch mark, stains the ground under a spill) with the same plain, integer-only edit commands
@@ -1053,16 +1053,20 @@ Still open:
 - Replicating paint with the other edits (VOX-08, P4m): the encoding is ready for it.
 
 Person check:
-- The budget row (0.25 ms target, 0.5 ms hard limit) wants samples from the reference machine.
-- The paint charge (a chunk's pixels) and whether it should be cheaper.
-- `ChunkEdits` gained a persisted field (`texels`, defaulted) under its pinned path
+- (Delegated, Decision Maker, 2026-11-29: carried to VER-20, reviews/done-sweep/batch32-ruling.md P2; the row approved, the qa-lead approval below, reviews/done-sweep/batch32-ruling.md Q4.) The budget row (0.25 ms target, 0.5 ms hard limit) wants samples from the reference machine.
+- (Delegated, Decision Maker, 2026-11-29: decided as built, reviews/done-sweep/batch32-ruling.md P4.) The paint charge (a chunk's pixels) and whether it should be cheaper.
+- (Delegated, Decision Maker, 2026-11-29: decided, reviews/done-sweep/batch32-ruling.md P4.) `ChunkEdits` gained a persisted field (`texels`, defaulted) under its pinned path
   `euc_voxel::ChunkEdits`.
-- The three new golden hashes (`GOLDEN_TEXELS`, `GOLDEN_MESHES`, `GOLDEN_ATLAS` in
+- (Delegated, Decision Maker, 2026-11-29: carried to VER-23, reviews/done-sweep/batch32-ruling.md P1.) The three new golden hashes (`GOLDEN_TEXELS`, `GOLDEN_MESHES`, `GOLDEN_ATLAS` in
   `tests/texels.rs`) were taken on x86-64 Linux; another platform must match them.
-- The board was not updated: the `eucalyptus` MCP server does not connect in these containers.
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The board was not updated: the `eucalyptus` MCP server does not connect in these containers.
 
 No shader, material, PSO or material hash changes. No dependency, setting or `layers.ron`
 change.
+
+qa-lead approval of the `euc_voxel::bench_voxel_paint_frame` row in `verify/baselines/reference/euc_voxel.json`: given (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/batch32-ruling.md Q4
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 4; the paint charge and `ChunkEdits.texels` decided (P4); carries: the row's samples to VER-20 (P2), the goldens on another platform to VER-23 (P1); record `reviews/done-sweep/VOX-09.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### VOX-08 Replicated voxel edits
 

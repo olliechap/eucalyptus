@@ -1430,6 +1430,8 @@ Still open:
 - Person check: LGT-31: run `cargo test -p euc_lighting --test bench -- --ignored capture` on the reference GPU and record the four `bench_capture_*` rows with `budgets-sync --write`; the targets were set from the work, so a row over its target goes to a person to rule on the row.
 - Person check: POST-05: with DRS on, record the longest run of frames over the GPU budget in the spec's spike row (target ≤ 2 consecutive, hard 4). On lavapipe timings land two frames late and the run is 3; if the reference GPU shows the same, a person decides whether to restate the target or add the renderer's heavy-frame hint. The row is not changed before then.
 - Person check: MEM-13: in a P4 game session on the reference machine with `mem.budget_profile` `auto`, record each tag's peak `subtree_bytes` from the memory report against the chosen built-in profile; a tag over its soft budget in normal play goes to a person to restate the profile's row.
+- Person check: VOX-09: on the reference machine, run `cargo test --release -p euc_voxel --test bench_rebuild -- --include-ignored` and record `euc_voxel::bench_voxel_paint_frame` with `budgets-sync --write` (target 0.25 ms, hard 0.5 ms; 0.128 ms median on a 4-core container, `extra-b32-ruler.log`); a row over its target goes to a person to rule on the row.
+- Person check: MEM-18: in a browser session of the 2D client on the reference machine with `mem.budget_profile` `auto` (so `web`), record each tag's peak `subtree_bytes` from the memory report against the `web` profile; a tag over its soft budget in normal play goes to a person to restate the row.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -1576,6 +1578,13 @@ Still open:
 - Person check: WPART-27 (carried from WPART-09): look at HLOD proxies fading in a viewport now that `euc_world_render` draws them; and run `euc_world_render` `tests/hlod.rs` on real GPU hardware (its goldens compare on software drivers only, so record whether its other assertions hold).
 - Person check: LGT-19: run `euc_lighting` `tests/impostor_shadows.rs` on real GPU hardware; then look at a far tree's impostor shadow in the sun's cascades and under a spot light against its mesh's, on real content, with TAA and shadow filtering.
 - Person check: MEM-13: in the same Windows run as MEM-06's, `auto_picks_by_role_and_memory` (`euc_memory`) must pass; `physical_memory_bytes` reads `GlobalMemoryStatusEx` there, which has only been type-checked.
+- Person check: UI-18: in a running game, look at a 24 px title as its glyph fields land (hinted bitmaps, then about a frame later fields) and accept the swap.
+- Person check: VOX-09: run `euc_voxel` `tests/texels.rs` on Windows and macOS; the three golden hashes (`GOLDEN_TEXELS`, `GOLDEN_MESHES`, `GOLDEN_ATLAS`), taken on x86-64 Linux, must match there.
+- Person check: WPART-31: on real GPU hardware with sun shadows, TAA and shadow filtering on, watch a far city cell being released into its proxy in a viewport (the screen door is in shadow texels); and run `euc_world_render` `tests/hlod_shadows.rs` there (no golden is added).
+- Person check: MEM-18: in desktop Chrome, the memory page of the overlay shows `euc.mem.linear_bytes` and the `web` profile's budgets; and in the same Windows run as MEM-13's, the `euc_memory` and `euc_diagnostics` tests pass.
+- Person check: PKG-24: upload a release folder from `xtask web --package` to a static host (GitHub Pages or itch.io) and play it in desktop Chrome; on a host that reads `_headers` (Netlify or Cloudflare Pages), the hashed files come back with `immutable`.
+- Person check: PLAT-26: in desktop Chrome, a game that asks for mouse look locks the pointer on the first click, Esc lets it go and the next click takes it back; a fullscreen button enters fullscreen and Esc leaves it for good; F5, Tab and the arrows do nothing to the page while the canvas has focus; switching tabs silences the game and coming back does not jump it forward; zooming the page (Ctrl and +) keeps the canvas sharp.
+- Person check: CHAR-21: run `euc_char_render` `tests/map_shadows.rs` on real GPU hardware, and look at a lit character's sun shadow in a viewport (bias and acne at character scale, the holes of its hair cards; no golden is added).
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

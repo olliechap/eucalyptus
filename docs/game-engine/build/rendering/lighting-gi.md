@@ -2953,7 +2953,7 @@ Still open:
 - Impostor placement groups (HLOD proxies' impostors, `Impostors::set_group`) still cast only in
   the renderer's shadow views, not in lighting's maps, so a far HLOD cell drawn as impostors casts
   no shadow in play. Their CPU path could draw through the same kit with the CPU fetch; the GPU
-  pool needs its cull per map. Filed and built as WPART-31 (review): groups and HLOD proxy meshes
+  pool needs its cull per map. Filed and built as WPART-31 (done): groups and HLOD proxy meshes
   cast through geometry's `MapCasters` hook, culled per map on the CPU.
 - Masked casters cross-fading: one `mesh_faded_out` test in the materials' shadow stage
   (`euc_materials`, changes every masked material's hash). Unfiled; the materials owner's call.
