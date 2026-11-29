@@ -763,6 +763,12 @@ impl ReflectionCapture {
         }
     }
 
+    /// Whether `other` has this capture's description and own mips, bit for bit, whatever
+    /// their light terms.
+    pub fn same_mips(&self, other: &ReflectionCapture) -> bool {
+        self.desc == other.desc && self.texels == other.texels
+    }
+
     /// The light terms of a relightable capture (LGT-31).
     pub fn terms(&self) -> Option<&CaptureTerms> {
         self.relight.as_deref()

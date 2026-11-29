@@ -61,8 +61,8 @@ use euc_rhi::{
 
 use crate::captures::{
     capture_coverage, select_view_captures, CaptureDesc, CaptureEncoding, CaptureId, CaptureLight,
-    CaptureRefresh, CaptureResidency, CaptureTerms, PlacedCapture, ReflectionCapture,
-    RuntimeCaptures, ScheduledFace, CAPTURE_FACES,
+    CaptureRefresh, CaptureResidency, PlacedCapture, ReflectionCapture, RuntimeCaptures,
+    ScheduledFace, CAPTURE_FACES,
 };
 use crate::cluster::{ClusterConfig, ClusterGrid};
 use crate::components::{
@@ -585,31 +585,37 @@ impl LightingHandle {
         s.place_capture(id, desc, Some(capture))
     }
 
-    /// Swaps the light terms (LGT-31) of the placed baked capture `id` for `terms` (LGT-27):
-    /// its own mips, generation and slot stay, so it is not uploaded again, and its slot is
-    /// relit with the new terms by the next relight that reaches it. A streamed capture holds
-    /// the sun terms of the time keys the sun's pair names only, and swaps them as the pair
-    /// moves. An error when `id` is not a placed baked capture with terms, or when `terms` do
-    /// not match it ([`ReflectionCapture::with_terms`]).
+    /// Replaces the placed baked capture `id` with `capture`, the same capture with other light
+    /// terms (LGT-31), in place (LGT-27): it keeps its generation and slot, so it is not
+    /// uploaded again, and its slot is relit with the new terms by the next relight that
+    /// reaches it. A streamed capture holds the sun terms of the keys the sun's pair names only,
+    /// and swaps them so as the pair moves. An error when `id` is not a placed baked capture with
+    /// terms, or `capture` has no terms or other mips ([`ReflectionCapture::same_mips`]).
     pub fn set_reflection_capture_terms(
         &self,
         id: CaptureId,
-        terms: CaptureTerms,
+        capture: Arc<ReflectionCapture>,
     ) -> Result<(), LightingError> {
         let mut s = self.lock();
         let not_placed =
             || LightingError::BadCapture(format!("capture {} is not a placed relit capture", id.0));
-        let baked = s
+        let fits = s
             .reflection_captures
             .get(&id)
-            .and_then(|c| c.baked.clone())
+            .and_then(|c| c.baked.as_ref())
             .filter(|b| b.terms().is_some())
-            .ok_or_else(not_placed)?;
-        let swapped = Arc::new(baked.without_terms().with_terms(terms)?);
+            .ok_or_else(not_placed)?
+            .same_mips(&capture);
+        if !fits || capture.terms().is_none() {
+            return Err(LightingError::BadCapture(format!(
+                "capture {} is replaced in place only by its own mips with light terms",
+                id.0
+            )));
+        }
         s.next_capture_generation += 1;
         let terms_generation = s.next_capture_generation;
         let placed = s.reflection_captures.get_mut(&id).ok_or_else(not_placed)?;
-        placed.baked = Some(swapped);
+        placed.baked = Some(capture);
         placed.terms_generation = terms_generation;
         Ok(())
     }
