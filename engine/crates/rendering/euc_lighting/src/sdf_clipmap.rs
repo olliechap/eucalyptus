@@ -134,16 +134,6 @@ impl ClipSource<'_> {
         }
         (min, max)
     }
-
-    /// The field's distance at world point `p`, metres.
-    fn distance(&self, p: [f64; 3]) -> f32 {
-        let o = [self.position.0.x, self.position.0.y, self.position.0.z];
-        let r = [0, 1, 2].map(|k| (p[k] - o[k]) as f32);
-        let c = &self.columns;
-        let inv = 1.0 / self.scale;
-        let m = [0, 1, 2].map(|k| (c[k][0] * r[0] + c[k][1] * r[1] + c[k][2] * r[2]) * inv);
-        self.sdf.sample(m) * self.scale
-    }
 }
 
 /// What the last update did.
@@ -343,12 +333,22 @@ impl SdfClipmap {
             let s = g.map(|v| v.rem_euclid(c) as usize);
             l * per_level + s[0] + cu * (s[1] + cu * s[2])
         };
-        // Dirty cells read 0 at once (always safe) and wait their turn.
+        // Dirty cells with no instance in reach are far everywhere, at once; the others read 0
+        // (always safe) and wait their turn.
         for (l, g) in dirty {
             let slot = slot_of(l, g);
-            self.data[slot * CLIPMAP_CELL_VOXELS..(slot + 1) * CLIPMAP_CELL_VOXELS].fill(0);
+            let mc = self.min_cell[l].expect("placed above");
+            let local = [0, 1, 2].map(|k| (g[k] - mc[k]) as usize);
+            let window_cell = l * per_level + local[0] + cu * (local[1] + cu * local[2]);
+            let empty = self.compose[window_cell].is_empty();
+            self.data[slot * CLIPMAP_CELL_VOXELS..(slot + 1) * CLIPMAP_CELL_VOXELS]
+                .fill(if empty { 255 } else { 0 });
             self.dirty_slots.insert(slot as u32);
-            self.queue.insert((l, g));
+            if empty {
+                self.queue.remove(&(l, g));
+            } else {
+                self.queue.insert((l, g));
+            }
         }
         let windows = self.min_cell;
         let inside = |l: usize, g: &[i64; 3]| {
@@ -404,26 +404,37 @@ impl SdfClipmap {
         let far = CLIPMAP_FAR_VOXELS * vf;
         let mut best = [far; CLIPMAP_CELL_VOXELS];
         let n = CLIPMAP_CELL as i64;
+        let reach = f64::from(far + HALF_DIAGONAL * vf);
         for &i in instances {
             let s = &sources[i as usize];
             let (bmin, bmax) = s.bounds();
-            for z in 0..n {
-                for y in 0..n {
-                    for x in 0..n {
-                        let g = [cell[0] * n + x, cell[1] * n + y, cell[2] * n + z];
-                        let p = g.map(|q| (q as f64 + 0.5) * v);
+            // The voxels whose centres are within reach of the instance's box: only they can
+            // take a lower bound from it.
+            let mut range = [(0i64, 0i64); 3];
+            for k in 0..3 {
+                let base = cell[k] * n;
+                let lo = ((bmin[k] - reach) / v - 0.5).ceil() as i64 - base;
+                let hi = ((bmax[k] + reach) / v - 0.5).floor() as i64 - base;
+                range[k] = (lo.max(0), hi.min(n - 1));
+            }
+            if range.iter().any(|(lo, hi)| lo > hi) {
+                continue;
+            }
+            // The first voxel's centre in mesh space, and a voxel's step along each axis.
+            let o = [s.position.0.x, s.position.0.y, s.position.0.z];
+            let r0 = [0, 1, 2].map(|k| ((cell[k] * n) as f64 + 0.5).mul_add(v, -o[k]) as f32);
+            let c = &s.columns;
+            let inv = 1.0 / s.scale;
+            let m0 = [0, 1, 2].map(|k| (c[k][0] * r0[0] + c[k][1] * r0[1] + c[k][2] * r0[2]) * inv);
+            let step = [0, 1, 2].map(|a| [0, 1, 2].map(|k| c[k][a] * vf * inv));
+            for z in range[2].0..=range[2].1 {
+                for y in range[1].0..=range[1].1 {
+                    for x in range[0].0..=range[0].1 {
+                        let (fx, fy, fz) = (x as f32, y as f32, z as f32);
+                        let m = [0, 1, 2]
+                            .map(|k| m0[k] + fx * step[0][k] + fy * step[1][k] + fz * step[2][k]);
                         let at = (x + n * (y + n * z)) as usize;
-                        // Outside the instance's box by more than the far distance: nothing to do.
-                        let mut out = 0.0f64;
-                        for k in 0..3 {
-                            let e = (bmin[k] - p[k]).max(p[k] - bmax[k]).max(0.0);
-                            out += e * e;
-                        }
-                        let out = out.sqrt() as f32 - HALF_DIAGONAL * vf;
-                        if out >= best[at] {
-                            continue;
-                        }
-                        let d = s.distance(p) - HALF_DIAGONAL * vf;
+                        let d = s.sdf.sample(m) * s.scale - HALF_DIAGONAL * vf;
                         if d < best[at] {
                             best[at] = d;
                         }

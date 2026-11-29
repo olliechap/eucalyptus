@@ -417,7 +417,7 @@ impl LightingSettings {
             // Both tiers' clipmaps and probe windows reach 256 m a side at their coarsest.
             sdf_clipmap_resolution: pick([64, 64, 128, 128]),
             sdf_clipmap_voxel_m: if pick([0, 0, 1, 1]) == 1 { 0.25 } else { 0.5 },
-            sdf_clipmap_update_cells: pick([64, 64, 128, 128]),
+            sdf_clipmap_update_cells: pick([32, 32, 64, 64]),
             radiance_cache_probes: pick([16, 16, 32, 32]),
             radiance_cache_spacing_m: if pick([0, 0, 1, 1]) == 1 { 1.0 } else { 2.0 },
             // About an eighth of the probes a frame.

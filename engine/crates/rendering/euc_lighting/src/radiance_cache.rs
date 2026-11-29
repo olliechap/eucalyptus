@@ -145,6 +145,8 @@ pub struct RadianceCache {
     stale: BTreeSet<(u32, u32, u32)>,
     /// Slots near a change, to trace soon.
     near_change: BTreeSet<u32>,
+    /// Regions to refresh at the next plan ([`Self::invalidate`]).
+    invalidated: Vec<WorldBounds>,
     cursor: u32,
     frame: u64,
     stats: RadianceCacheStats,
@@ -159,6 +161,7 @@ impl RadianceCache {
             held: vec![None; settings.total() as usize],
             stale: BTreeSet::new(),
             near_change: BTreeSet::new(),
+            invalidated: Vec::new(),
             cursor: 0,
             frame: 0,
             stats: RadianceCacheStats::default(),
@@ -182,6 +185,12 @@ impl RadianceCache {
 
     pub fn stats(&self) -> RadianceCacheStats {
         self.stats
+    }
+
+    /// Traces the probes near `bounds` before the round-robin at the next plan, as if the scene
+    /// changed there (a light switched off, a door opened): the spec's `invalidate`.
+    pub fn invalidate(&mut self, bounds: WorldBounds) {
+        self.invalidated.push(bounds);
     }
 
     /// Level `l`'s window: its lowest world probe, once placed.
@@ -270,7 +279,8 @@ impl RadianceCache {
             }
             // Stale entries of slots that now hold their probe, or moved, are dropped below.
         }
-        for b in &surface.changed {
+        let extra = std::mem::take(&mut self.invalidated);
+        for b in surface.changed.iter().chain(&extra) {
             for l in 0..RADIANCE_CACHE_LEVELS {
                 let s = self.settings.spacing(l);
                 let mp = self.min_probe[l].expect("placed above");

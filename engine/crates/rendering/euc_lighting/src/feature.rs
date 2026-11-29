@@ -1150,6 +1150,12 @@ impl LightingHandle {
         self.lock().radiance_cache.stats()
     }
 
+    /// Refreshes the radiance cache's probes near `bounds` first at the next frame (after a
+    /// change the surface cache cannot see, such as a light switched off).
+    pub fn invalidate_gi(&self, bounds: crate::sdf_clipmap::WorldBounds) {
+        self.lock().radiance_cache.invalidate(bounds);
+    }
+
     /// What the global distance-field clipmap held and did as of the last frame it ran.
     pub fn sdf_clipmap_stats(&self) -> ClipmapStats {
         self.lock().surface_cache.clipmap().stats()

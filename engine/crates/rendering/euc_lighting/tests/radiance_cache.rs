@@ -1011,6 +1011,10 @@ fn the_schedule_covers_every_probe_and_changes_come_first() {
             );
         }
     }
+    // An invalidated region, the same.
+    rc.invalidate(near);
+    let plan = frame(&mut rc, Vec::new(), camera);
+    assert!(plan.priority > 0);
     // A camera move: the probes that left are invalidated and their new ones traced first.
     let plan = frame(&mut rc, Vec::new(), at(1.5, 0.5, 0.5));
     assert!(!plan.invalidated.is_empty());
