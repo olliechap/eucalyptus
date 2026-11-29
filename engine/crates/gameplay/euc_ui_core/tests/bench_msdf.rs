@@ -77,16 +77,20 @@ fn fnv(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
-/// The hash of the engine font's printable ASCII fields but `K` and `N`, in that order. The
-/// generator's bytes are the same on every platform (only `+ - * /` and `sqrt` in `f64`), so
+/// The hash of the engine font's printable ASCII fields but `K`, `N` and `*`, in that order.
+/// The generator's bytes are the same on every platform (only `+ - * /` and `sqrt` in `f64`), so
 /// this holds everywhere; a change to the generator that moves a byte changes it, on purpose or
-/// not. UI-18's and UI-19's speed-ups left it as UI-10 made it.
-const LATIN_FIELDS: u64 = 0xbe02_27df_9ce3_c9af;
+/// not. UI-18's and UI-19's speed-ups and UI-20's inversion pass left these as UI-10 made them.
+const LATIN_FIELDS: u64 = 0xbf74_dc22_f04d_ba3b;
 
 /// The hash of the fields of `K` and `N`, which have had fields since UI-19 (before, a texel
 /// at a notch or spike thinner than a texel looked like an edge inside the fill to the
 /// generator, so they drew from coverage bitmaps).
 const K_N_FIELDS: u64 = 0x471a_792f_9b54_efcc;
+
+/// The hash of the field of `*`, whose arms meet in junctions under two texels apart: since
+/// UI-20 the median no longer dips to the wrong side between them (holes at 96 px and up).
+const STAR_FIELD: u64 = 0x3e61_74e9_8df2_5dc9;
 
 #[test]
 fn latin_field_bytes_are_pinned() {
@@ -96,8 +100,8 @@ fn latin_field_bytes_are_pinned() {
     let layout = sys.layout_in(None, &text, 48.0, None, TextAlign::Start);
     let glyphs: Vec<_> = layout.lines.iter().flat_map(|l| &l.glyphs).collect();
     assert_eq!(glyphs.len(), text.len(), "one glyph a character");
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    let mut k_n = 0xcbf2_9ce4_8422_2325u64;
+    let start = 0xcbf2_9ce4_8422_2325u64;
+    let (mut rest, mut k_n, mut star) = (start, start, start);
     let mut made = 0;
     for (g, c) in glyphs.iter().zip(text.chars()) {
         let Some(e) = sys.field_glyph(g.font, g.id) else {
@@ -105,15 +109,16 @@ fn latin_field_bytes_are_pinned() {
         };
         made += 1;
         let page = &sys.atlas().pages()[usize::from(e.page)];
-        let into = if c == 'K' || c == 'N' {
-            &mut k_n
-        } else {
-            &mut hash
+        let into = match c {
+            'K' | 'N' => &mut k_n,
+            '*' => &mut star,
+            _ => &mut rest,
         };
         fnv(into, &[e.w as u8, e.h as u8, e.left as u8, e.top as u8]);
         fnv(into, &page.region_pixels([e.x, e.y, e.w, e.h]));
     }
     assert_eq!(made, text.len(), "every printable ASCII glyph has a field");
-    assert_eq!(hash, LATIN_FIELDS, "the field bytes moved: {hash:#018x}");
+    assert_eq!(rest, LATIN_FIELDS, "the field bytes moved: {rest:#018x}");
     assert_eq!(k_n, K_N_FIELDS, "the bytes of K and N moved: {k_n:#018x}");
+    assert_eq!(star, STAR_FIELD, "the bytes of * moved: {star:#018x}");
 }

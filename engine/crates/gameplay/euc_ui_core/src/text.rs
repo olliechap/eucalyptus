@@ -1576,11 +1576,6 @@ pub(crate) mod tests {
             for size in [24.0, 48.0, 96.0, 200.0] {
                 let (mean, worst) = field_error(&mut text, &c.to_string(), size);
                 assert!(mean < 0.06, "{c:?} at {size} px: mean error {mean}");
-                // `*` has one wrong pixel at 96 px and up, at the root of a spoke (UI-19 still
-                // open); every other glyph is held to the sample's bound.
-                if c == '*' {
-                    continue;
-                }
                 assert!(
                     worst < 0.65,
                     "{c:?} at {size} px: a stray pixel, error {worst}"
