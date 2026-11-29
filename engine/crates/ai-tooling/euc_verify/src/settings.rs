@@ -21,6 +21,14 @@ pub const CROSS_BUILD_TICKS: &str = "verify.cross_build_ticks";
 /// hang time to the harness (`euc_verify_harness::fuzz::HANG_ENV`).
 pub const FUZZ_SECONDS: &str = "verify.fuzz_seconds";
 pub const FUZZ_HANG_S: &str = "verify.fuzz_hang_s";
+/// The nightly mutation run (VER-37): the share of mutants in changed code a crate's tests may let
+/// survive, the wall minutes and the most mutants a run spends, and a mutant's test timeout as a
+/// multiple of the unmutated run. `xtask mutants` reads them from the project's settings;
+/// `euc_verify::mutation` reads its verdict from the lines it prints.
+pub const MUTATION_SURVIVAL_MAX: &str = "verify.mutation_survival_max";
+pub const MUTATION_MINUTES: &str = "verify.mutation_minutes";
+pub const MUTATION_MAX_MUTANTS: &str = "verify.mutation_max_mutants";
+pub const MUTATION_TIMEOUT_FACTOR: &str = "verify.mutation_timeout_factor";
 pub const SCENARIO_STEP_TICKS: &str = "verify.scenario_step_ticks";
 pub const FINDING_LOG_LINES: &str = "verify.finding_log_lines";
 pub const QUARANTINE_AFTER: &str = "verify.quarantine_after";
