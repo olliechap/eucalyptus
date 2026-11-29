@@ -48,9 +48,7 @@ impl FuzzArgs {
                 "--seconds" => out.seconds = Some(number("--seconds", args.next())?.max(1)),
                 "--seed" => out.seed = Some(number("--seed", args.next())?),
                 "--hang" => out.hang = Some(number("--hang", args.next())?.max(1)),
-                "--crate" | "-p" => out
-                    .crates
-                    .push(args.next().ok_or("--crate needs a value")?),
+                "--crate" | "-p" => out.crates.push(args.next().ok_or("--crate needs a value")?),
                 "--target" => out.target = Some(args.next().ok_or("--target needs a value")?),
                 "--list" => out.list = true,
                 other => return Err(format!("unknown argument {other}\nusage: {USAGE}")),
@@ -118,7 +116,14 @@ pub struct CrateOutcome {
 pub fn parse_output(text: &str) -> CrateOutcome {
     let mut out = CrateOutcome::default();
     for line in text.lines() {
-        let line = line.trim();
+        // libtest can print `test fuzz_decoders ... ` on the same line as the first report.
+        let line = match line
+            .find("fuzz target ")
+            .or_else(|| line.find("fuzz failure: "))
+        {
+            Some(at) => &line[at..],
+            None => line.trim(),
+        };
         if let Some(rest) = line.strip_prefix("fuzz target ") {
             // `<name>: <n> inputs in <ms> ms[, FAILED]`
             let Some((name, tail)) = rest.split_once(": ") else {
@@ -154,11 +159,22 @@ struct Plan {
     target: Option<String>,
 }
 
-fn run_crate(engine: &Path, krate: &str, plan: &Plan, trace: Option<&Path>) -> Result<String, String> {
+fn run_crate(
+    engine: &Path,
+    krate: &str,
+    plan: &Plan,
+    trace: Option<&Path>,
+) -> Result<String, String> {
     let mut command = Command::new(cargo());
     command
         .current_dir(engine)
-        .args(["test", "--release", "--config", "profile.release.overflow-checks=true", "-p"])
+        .args([
+            "test",
+            "--release",
+            "--config",
+            "profile.release.overflow-checks=true",
+            "-p",
+        ])
         .arg(krate)
         .args(["--test", "fuzz", "--", "--nocapture", "--test-threads=1"])
         .env("EUC_FUZZ_SEED", plan.seed.to_string())
@@ -235,7 +251,11 @@ pub fn fuzz(engine: &Path, args: &FuzzArgs) -> Result<i32, String> {
         let mut outcome = parse_output(&text);
         if outcome.aborted && outcome.failures.is_empty() {
             let dir = trace_dir(engine, krate);
-            println!("{krate}: the run aborted; running seed {} again, tracing inputs to {}", plan.seed, dir.display());
+            println!(
+                "{krate}: the run aborted; running seed {} again, tracing inputs to {}",
+                plan.seed,
+                dir.display()
+            );
             let _ = std::fs::remove_dir_all(&dir);
             let again = run_crate(engine, krate, &plan, Some(&dir))?;
             let traced = parse_output(&again);
@@ -259,12 +279,19 @@ pub fn fuzz(engine: &Path, args: &FuzzArgs) -> Result<i32, String> {
         }
         failures.extend(outcome.failures);
     }
-    println!("{:<24} {:<32} {:>12} {:>9}", "crate", "target", "inputs", "ms");
+    println!(
+        "{:<24} {:<32} {:>12} {:>9}",
+        "crate", "target", "inputs", "ms"
+    );
     for (krate, target, inputs, ms) in &rows {
         println!("{krate:<24} {target:<32} {inputs:>12} {ms:>9}");
     }
     let total: u64 = rows.iter().map(|r| r.2).sum();
-    println!("fuzz: {} targets, {total} inputs, seed {}", rows.len(), plan.seed);
+    println!(
+        "fuzz: {} targets, {total} inputs, seed {}",
+        rows.len(),
+        plan.seed
+    );
     if failures.is_empty() {
         println!("fuzz ok");
         Ok(0)
@@ -294,9 +321,20 @@ mod tests {
     #[test]
     fn arguments_parse() {
         let args = FuzzArgs::parse(
-            ["--seconds", "5", "--seed", "0x10", "--crate", "a", "-p", "b", "--target", "t"]
-                .map(String::from)
-                .to_vec(),
+            [
+                "--seconds",
+                "5",
+                "--seed",
+                "0x10",
+                "--crate",
+                "a",
+                "-p",
+                "b",
+                "--target",
+                "t",
+            ]
+            .map(String::from)
+            .to_vec(),
         )
         .unwrap();
         assert_eq!(args.seconds, Some(5));
@@ -318,7 +356,7 @@ mod tests {
     fn the_report_lines_are_read() {
         let text = "\
 running 1 test
-fuzz target terrain_edit_log: 300000 inputs in 3401 ms
+test fuzz_decoders ... fuzz target terrain_edit_log: 300000 inputs in 3401 ms
 fuzz target mesh: 12 inputs in 5 ms, FAILED
 
 fuzz failure: target=mesh seed=0x10 case=11 kind=panic len=40 reproducer=/x/seed-10-case-11.bin

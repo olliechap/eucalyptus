@@ -293,12 +293,16 @@ impl TextureIr {
     }
 
     pub fn validate(&self) -> Result<(), AssetError> {
-        let texels = self.width as usize * self.height as usize;
+        // Checked: a decoded scene's sizes are untrusted, and on a 32-bit target (or with a
+        // 2^32 × 2^32 texture anywhere) the product overflows (VER-07).
+        let values = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|texels| texels.checked_mul(4));
         let len = match &self.pixels {
             Pixels::Rgba8(p) => p.len(),
             Pixels::RgbaF32(p) => p.len(),
         };
-        if self.width == 0 || self.height == 0 || len != texels * 4 {
+        if self.width == 0 || self.height == 0 || values != Some(len) {
             return Err(AssetError::Texture(format!(
                 "{}: {}x{} has {len} values",
                 self.name, self.width, self.height

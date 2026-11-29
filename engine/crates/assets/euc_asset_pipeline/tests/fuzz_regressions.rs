@@ -56,3 +56,23 @@ fn skin_weights_that_sum_past_two_are_written_summing_to_one() {
         [49151.0 / 65535.0, 16384.0 / 65535.0, 0.0, 0.0]
     );
 }
+
+/// A decoded scene's texture of u32::MAX × u32::MAX: the texel count times four overflowed in
+/// `TextureIr::validate` (seed 20786, case 59887 of `pipeline_scene_ir`). It is refused instead.
+#[test]
+fn a_texture_too_large_to_count_is_refused() {
+    let texture = euc_asset_pipeline::TextureIr {
+        name: "huge".into(),
+        width: u32::MAX,
+        height: u32::MAX,
+        pixels: euc_asset_pipeline::Pixels::Rgba8(vec![0; 4]),
+        srgb: true,
+    };
+    assert!(texture.validate().is_err());
+    let small = euc_asset_pipeline::TextureIr {
+        width: 1,
+        height: 1,
+        ..texture
+    };
+    assert!(small.validate().is_ok());
+}
