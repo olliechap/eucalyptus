@@ -99,6 +99,11 @@ pub const KEYS: &[&str] = &[
     STREAM_KEY_READS,
     CAPTURE_STREAM_READS,
     CAPTURE_STREAM_HYSTERESIS,
+    SURFACE_CACHE_BUDGET,
+    SURFACE_CACHE_UPDATE_TEXELS,
+    SURFACE_CACHE_LOD_BIAS,
+    SURFACE_CACHE_BOUNCE_RAYS,
+    SURFACE_CACHE_LOD_DISTANCE,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).

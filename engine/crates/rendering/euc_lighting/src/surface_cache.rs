@@ -1635,15 +1635,16 @@ mod tests {
         let mut a = CardAtlas::new([64, 64]);
         assert_eq!(a.alloc([32, 32]), Some([0, 0]));
         assert_eq!(a.alloc([32, 32]), Some([32, 0]));
+        // Two wide rectangles share a 16-texel square, stacked.
         assert_eq!(a.alloc([16, 8]), Some([0, 32]));
-        assert_eq!(a.alloc([16, 8]), Some([16, 32]));
+        assert_eq!(a.alloc([16, 8]), Some([0, 40]));
         assert_eq!(a.free_texels(), 64 * 64 - 2 * 1024 - 2 * 128);
         // Not a power of two.
         assert_eq!(a.alloc([12, 8]), None);
         // Too big for what is left.
         assert_eq!(a.alloc([64, 32]), None);
         a.free([0, 32], [16, 8]);
-        a.free([16, 32], [16, 8]);
+        a.free([0, 40], [16, 8]);
         a.free([0, 0], [32, 32]);
         a.free([32, 0], [32, 32]);
         assert_eq!(a.free_texels(), 64 * 64);
@@ -1709,7 +1710,10 @@ mod tests {
             a.free(at, size);
         }
         assert_eq!(a.free_texels(), 128 * 64);
-        assert_eq!(a.alloc([128, 64]), Some([0, 0]));
+        // Both root squares merged back.
+        assert_eq!(a.alloc([64, 64]), Some([0, 0]));
+        assert_eq!(a.alloc([64, 64]), Some([64, 0]));
+        assert_eq!(a.alloc([4, 4]), None);
     }
 
     #[test]
