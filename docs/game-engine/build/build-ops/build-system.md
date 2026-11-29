@@ -1617,6 +1617,73 @@ incremental-builds within budget.
 
 **Spec.** Task slicing step 8; [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v2.
 
+### BUILD-36 ci runs rustdoc and the fuzz workspace's clippy
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | BUILD-08 | todo |
+
+**Goal.** Filed from the VOX-08b review (`reviews/p4m-b16b-pr859-review.md` S5). rustdoc with
+`-D warnings` and the fuzz workspace's clippy fail on main, and `xtask ci` runs neither, so both
+regress unseen. Fix the failures and add both to ci.
+
+Both failures, confirmed on main c8bd78c8 with Rust 1.99:
+- **rustdoc.** `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --keep-going` fails in
+  36 crates, about 65 errors, almost all broken or private intra-doc links, plus one
+  `bench` that is both a module and an attribute macro
+  (`euc_verify_harness/src/lib.rs:6`). The two the review named are in `euc_reflect`:
+  `src/loc.rs:28` (a public doc links to the private `self`) and `src/settings.rs:12` (`files`
+  is unresolved). The second one shows only with `-p euc_reflect`, because the workspace build
+  turns on `project-files`. The other files are:
+  - ai-tooling: `euc_agent_surface/src/{audit,session}.rs`, `euc_agents/src/workspace.rs`,
+    `euc_engine_mcp/src/{lib,process}.rs`, `euc_verify/src/determinism.rs`,
+    `euc_verify_bots/src/explorer.rs`, `euc_verify_harness/src/lib.rs`,
+    `euc_verify_scenes/src/process.rs`;
+  - assets: `euc_asset_pipeline/src/{impostor_cook,lib,mesh,obj_import}.rs`,
+    `euc_ddc/src/cache.rs`, `euc_ddc_remote/src/lib.rs`;
+  - audio: `euc_audio/src/engine.rs`;
+  - build-ops: `euc_build/src/ci.rs`, `euc_telemetry/src/{crash,upload}.rs`;
+  - core: `euc_client/src/input.rs`, `euc_kernel/src/scope.rs`, `euc_memory/src/arena.rs`,
+    `euc_platform/src/{input,page}.rs`;
+  - gameplay: `euc_gameplay_camera/src/{lib,view}.rs`, `euc_script/src/plugin.rs`,
+    `euc_ui_core/src/{field,hud_data}.rs`;
+  - networking: `euc_netcode/src/{interp,reconcile,report}.rs`, `euc_online/src/lib.rs`,
+    `euc_online_svc/src/fleet.rs`, `euc_replication/src/server.rs`,
+    `euc_transport/src/{server_io,stats}.rs`;
+  - rendering: `euc_env_render/src/clouds.rs`, `euc_iso/src/gpu/instances.rs`,
+    `euc_lighting/src/probe_pages.rs`, `euc_materials/src/{graph,runtime,shader}.rs`,
+    `euc_renderer/src/{forward_light,translucency}.rs`, `euc_rhi/src/command.rs`,
+    `euc_vfx/src/impact.rs`;
+  - world: `euc_procgen_bake/src/lib.rs`, `euc_terrain_cook/src/{forest,roads}.rs`,
+    `euc_world_cook/src/hlod_cache.rs`.
+- **The fuzz workspace's clippy.** The pinned nightly in `engine/fuzz/rust-toolchain.toml`
+  has no clippy component, so it runs from `engine/` with the engine's toolchain:
+  `cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings`. It fails on two
+  lints in `euc_replication`'s test fixtures, which `engine/fuzz/src/lib.rs` compiles by path:
+  - `crates/networking/euc_replication/tests/common/raw.rs:27`: `new_without_default` on
+    `RawServer`;
+  - `crates/networking/euc_replication/tests/common/mod.rs:606`: `should_implement_trait`, a
+    method named `next`.
+
+**Scope.**
+- Fix every rustdoc failure in place: fix or drop the link, or write the private name as code.
+  Allow no lint, and change no public API.
+- Fix the two clippy lints in the fixtures without changing what the replication tests and the
+  fuzz seeds do. The seeds must stay byte-identical.
+- Add two steps to `engine/ci/pre-merge.ron`:
+  - `rustdoc`: `cargo doc --no-deps --workspace` with `RUSTDOCFLAGS=-D warnings`, and the same
+    for `-p euc_reflect` alone, or a per-crate form that catches feature-gated links;
+  - `fuzz clippy`: the command above.
+
+  If `CiStep::Cargo` cannot set an environment variable, the rustdoc step is an `xtask` step.
+
+**Tests.** Both new steps pass on the branch. Each fails on a fixture: a broken intra-doc link in a
+scratch crate, and a lint in the fuzz library. `xtask ci` lists both steps in its report.
+`engine/ci/pre-merge.ron` is a protected path: qa-lead approves it at review.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md); BUILD-08 (the pipeline as
+data); RHI-20 and REPL-28 (the fuzz workspace).
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
