@@ -16,7 +16,8 @@ use euc_asset_pipeline::{bc6h_encode_block, bc6h_encode_block_mode11};
 use euc_lighting::captures::block_texels;
 use euc_lighting::captures::{capture_specular, cube_texel_dir, prefilter_ggx, CAPTURE_FACES};
 use euc_lighting::settings::{
-    CAPTURE_BC6H, CAPTURE_FACES_PER_FRAME, REFLECTION_METHOD, RUNTIME_CAPTURES,
+    CAPTURE_BC6H, CAPTURE_BC6H_TWO_REGION, CAPTURE_FACES_PER_FRAME, REFLECTION_METHOD,
+    RUNTIME_CAPTURES,
 };
 use euc_lighting::units::luminance;
 use euc_lighting::CaptureEncoding;
@@ -661,6 +662,19 @@ fn hold_to_the_cpu(
     (exact, split)
 }
 
+/// Texels given block by block (16 a block, `width / 4` blocks a row of blocks) laid out as an
+/// image `width` wide, row-major, as `hold_to_the_cpu` reads them.
+fn blocks_as_rows(texels: &[[f32; 3]], width: u32) -> Vec<[f32; 3]> {
+    let across = (width / 4) as usize;
+    let mut out = vec![[0.0; 3]; texels.len()];
+    for (k, t) in texels.iter().enumerate() {
+        let (b, i) = (k / 16, k % 16);
+        let (x, y) = ((b % across) * 4 + i % 4, (b / across) * 4 + i / 4);
+        out[y * width as usize + x] = *t;
+    }
+    out
+}
+
 /// LGT-32, LGT-34: the GPU encoder against the texture cook's on LGT-32's test blocks, both
 /// ways: mode 11 only against `bc6h_encode_block_mode11`, and with the two-region modes against
 /// `bc6h_encode_block` (measured on lavapipe: every block bit for bit, both ways).
@@ -703,8 +717,16 @@ fn two_region_texels(size: u32) -> Vec<[f32; 3]> {
             let b = by * across + bx;
             let partition = euc_asset_format::bc::BC6H_PARTITIONS[(b % 32) as usize];
             let scale = 10f32.powf(next() * 4.0 - 2.0);
-            let warm = [scale * (1.0 + next()), scale * 0.3 * next(), scale * 0.05 * next()];
-            let cold = [scale * 0.05 * next(), scale * 0.4 * next(), scale * (1.0 + next())];
+            let warm = [
+                scale * (1.0 + next()),
+                scale * 0.3 * next(),
+                scale * 0.05 * next(),
+            ];
+            let cold = [
+                scale * 0.05 * next(),
+                scale * 0.4 * next(),
+                scale * (1.0 + next()),
+            ];
             for t in 0..16u32 {
                 let (x, y) = (bx * 4 + t % 4, by * 4 + t / 4);
                 let side = match (b / 32) % 3 {
@@ -827,7 +849,13 @@ fn painted_capture_on_the_gpu_keeps_both_hues() {
                 two_region,
             )
             .expect("encode");
-            hold_to_the_cpu(&gpu, &halves, size, two_region, &format!("painted mip {mip}"));
+            hold_to_the_cpu(
+                &gpu,
+                &halves,
+                size,
+                two_region,
+                &format!("painted mip {mip}"),
+            );
             let across = (size / 4) as usize;
             for (b, g) in gpu.iter().enumerate() {
                 let decoded = bc6h_decode_block(g).expect("block");
@@ -851,14 +879,29 @@ fn painted_capture_on_the_gpu_keeps_both_hues() {
     assert!(device.take_validation_errors().is_empty());
     // LGT-33's bounds for the cook (the measured values × 1.3), and below mode 11's.
     assert!(mean2 < 0.014 && mean2 < mean11, "{mean2} against {mean11}");
-    assert!(worst2 < 0.2 && worst2 < worst11, "{worst2} against {worst11}");
+    assert!(
+        worst2 < 0.2 && worst2 < worst11,
+        "{worst2} against {worst11}"
+    );
 }
 
 /// A run-time capture of the off-screen scene rendered on `device` with `r.gi.capture_bc6h`
-/// set to `encode`, read back from its slot.
-fn rendered_capture(device: Device, face: u32, encode: bool) -> ReflectionCapture {
+/// set to `encode` and `r.gi.capture_bc6h_two_region` to `two_region`, read back from its slot.
+fn rendered_capture(
+    device: Device,
+    face: u32,
+    encode: bool,
+    two_region: bool,
+) -> ReflectionCapture {
     let setup = offscreen_scene();
-    let settings = with(base_settings(), &[faces(6), bc6h(encode)]);
+    let settings = with(
+        base_settings(),
+        &[
+            faces(6),
+            bc6h(encode),
+            (CAPTURE_BC6H_TWO_REGION, SettingValue::Bool(two_region)),
+        ],
+    );
     let mut rig = Rig::on(device, &setup, settings, 64, None);
     let desc = offscreen_desc(&setup, face);
     rig.lighting
@@ -873,57 +916,46 @@ fn rendered_capture(device: Device, face: u32, encode: bool) -> ReflectionCaptur
         .expect("rendered")
 }
 
-/// LGT-32: the slot of a BC6H pool holds the texture cook's encoding of the capture the halves
-/// path writes: every mip's blocks against `bc6h_encode_block_mode11` of the half slot's texels,
-/// rendered the same way. And on a device without BC the pool stays halves.
+/// LGT-32, LGT-34: the slot of a BC6H pool holds the texture cook's encoding of the capture the
+/// halves path writes: every mip's blocks against `bc6h_encode_block` of the half slot's texels
+/// with `r.gi.capture_bc6h_two_region` on (the default), and against `bc6h_encode_block_mode11`
+/// with it off, rendered the same way. And on a device without BC the pool stays halves.
 #[test]
 fn bc6h_slot_is_the_cpu_encoding_of_the_halves() {
     let Some(device) = Device::headless_for_test() else {
         return;
     };
     let face = 64;
-    let halves = rendered_capture(device, face, false);
+    let halves = rendered_capture(device, face, false, true);
     assert_eq!(halves.encoding(), CaptureEncoding::Half);
-    let device = Device::headless_for_test().expect("a second device");
-    let has_bc = device.caps().texture_compression_bc;
-    let encoded = rendered_capture(device, face, true);
-    if !has_bc {
-        assert_eq!(encoded.encoding(), CaptureEncoding::Half);
-        return;
-    }
-    assert_eq!(encoded.encoding(), CaptureEncoding::Bc6h);
-    assert_eq!(encoded.mips(), halves.mips());
-    let (mut exact, mut blocks, mut cpu_total, mut gpu_total) = (0usize, 0usize, 0u64, 0u64);
-    for mip in 0..halves.mips() {
-        let size = face >> mip;
-        let level = halves.level(mip);
-        let got = encoded.bc6h(mip).expect("blocks");
-        let n = got.len() / 16;
-        assert_eq!(n as u32, (size / 4) * (size / 4) * CAPTURE_FACES);
-        for b in 0..n {
-            let texels = block_texels(&level, size, b);
-            let cpu = bc6h_encode_block_mode11(&texels);
-            let gpu: [u8; 16] = got[b * 16..b * 16 + 16].try_into().unwrap();
-            let (ec, eg) = (
-                bc6h_block_error(&cpu, &texels),
-                bc6h_block_error(&gpu, &texels),
-            );
-            cpu_total += ec;
-            gpu_total += eg;
-            exact += usize::from(cpu == gpu);
-            blocks += 1;
-            assert!(
-                eg as f64 <= 1.05 * ec as f64 + 48.0,
-                "mip {mip} block {b}: GPU error {eg}, CPU {ec}"
-            );
+    for two_region in [true, false] {
+        let device = Device::headless_for_test().expect("a second device");
+        let has_bc = device.caps().texture_compression_bc;
+        let encoded = rendered_capture(device, face, true, two_region);
+        if !has_bc {
+            assert_eq!(encoded.encoding(), CaptureEncoding::Half);
+            return;
+        }
+        assert_eq!(encoded.encoding(), CaptureEncoding::Bc6h);
+        assert_eq!(encoded.mips(), halves.mips());
+        for mip in 0..halves.mips() {
+            let size = face >> mip;
+            let level = halves.level(mip);
+            let got: Vec<[u8; 16]> = encoded
+                .bc6h(mip)
+                .expect("blocks")
+                .as_chunks::<16>()
+                .0
+                .to_vec();
+            assert_eq!(got.len() as u32, (size / 4) * (size / 4) * CAPTURE_FACES);
+            // The slot's blocks are a face's rows, face after face: one image `size` wide.
+            let texels: Vec<[f32; 3]> = (0..got.len())
+                .flat_map(|b| block_texels(&level, size, b))
+                .collect();
+            let rows = blocks_as_rows(&texels, size);
+            hold_to_the_cpu(&got, &rows, size, two_region, &format!("slot mip {mip}"));
         }
     }
-    eprintln!(
-        "slot: {exact} of {blocks} blocks are the CPU encoder's bit for bit; error {gpu_total} \
-         against {cpu_total}"
-    );
-    // Bit for bit on lavapipe; other GPUs may round a division or fuse a multiply-add.
-    assert!(exact * 10 >= blocks * 9, "{exact} of {blocks}");
 
     // Without BC the pool is halves, and the capture is the halves path's.
     let plain = Device::for_test(Device::headless_with(&DeviceDesc {
@@ -932,7 +964,7 @@ fn bc6h_slot_is_the_cpu_encoding_of_the_halves() {
     }))
     .expect("a device without BC");
     assert!(!plain.caps().texture_compression_bc);
-    let fallback = rendered_capture(plain, face, true);
+    let fallback = rendered_capture(plain, face, true, true);
     assert_eq!(fallback.encoding(), CaptureEncoding::Half);
     assert_eq!(fallback.level(0), halves.level(0));
 }

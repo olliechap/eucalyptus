@@ -338,7 +338,7 @@ impl LightingSettings {
             capture_faces_per_frame: pick([1, 1, 2, 3]),
             capture_relight_deg: 2.0,
             capture_bc6h: true,
-            capture_bc6h_two_region: true,
+            capture_bc6h_two_region: pick([0, 0, 1, 1]) == 1,
             relit_captures: true,
             time_key_blend: true,
             time_key_hysteresis_deg: 1.0,

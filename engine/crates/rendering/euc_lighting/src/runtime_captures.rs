@@ -1124,7 +1124,13 @@ mod tests {
             for row in values.chunks(8) {
                 let cells: Vec<String> = row
                     .iter()
-                    .map(|v| if hex { format!("{v:#x}u") } else { format!("{v}u") })
+                    .map(|v| {
+                        if hex {
+                            format!("{v:#x}u")
+                        } else {
+                            format!("{v}u")
+                        }
+                    })
                     .collect();
                 let _ = writeln!(out, "    {},", cells.join(", "));
             }

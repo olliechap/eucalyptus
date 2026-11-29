@@ -192,6 +192,7 @@
             section: "Global illumination",
             kind: Toggle,
             default: true,
+            tiers: (low: false, medium: false, high: true, ultra: true),
             scope: Game,
             cost: [Gpu],
             phase: 4,

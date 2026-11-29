@@ -3699,7 +3699,9 @@ fn capture_encode(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         bit = bit + 4u;
     }
-    if (ENC_TWO_REGION) {
+    // Every score is at least 0, so a block mode 11 fits exactly never tries the partitions
+    // (the CPU's own rule: no score below mode 11's error), and skips their cost.
+    if (ENC_TWO_REGION && (best.x != 0u || best.y != 0u)) {
         let two = enc_two_region(best);
         if (two.better) {
             words = two.words;

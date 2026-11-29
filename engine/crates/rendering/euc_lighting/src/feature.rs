@@ -1932,8 +1932,8 @@ impl LightingFeature {
             };
             let write = if array.format == Format::Bc6hRgbUfloat {
                 SlotWrite::Bc6h {
-                two_region: settings.capture_bc6h_two_region,
-            }
+                    two_region: settings.capture_bc6h_two_region,
+                }
             } else {
                 SlotWrite::Halves(self.pool_views.clone())
             };
@@ -2142,8 +2142,8 @@ impl LightingFeature {
                 if let Some((slot, _)) = self.residency.request(f.id, f.generation, frame) {
                     let write = if array.format == Format::Bc6hRgbUfloat {
                         SlotWrite::Bc6h {
-                two_region: settings.capture_bc6h_two_region,
-            }
+                            two_region: settings.capture_bc6h_two_region,
+                        }
                     } else {
                         SlotWrite::Halves(self.pool_views.clone())
                     };
