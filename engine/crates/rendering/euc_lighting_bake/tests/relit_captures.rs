@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use euc_asset_format::bc6h_decode_block;
-use euc_asset_pipeline::bc6h_encode_block_mode11;
+use euc_asset_pipeline::{bc6h_encode_block, bc6h_encode_block_mode11};
 use euc_lighting::captures::{block_texels, CaptureBox, CaptureDesc};
 use euc_lighting::{
     AoMethod, CaptureEncoding, CaptureId, CaptureLight, GiMethod, LightDesc, LightingFeature,
@@ -343,6 +343,7 @@ fn relit_slot_matches_the_cpu_relight() {
     }
     assert_eq!(slot.encoding(), CaptureEncoding::Bc6h);
     let twin = c.relit(&light(deg)).unwrap();
+    let two_region = settings(true).capture_bc6h_two_region;
     let (mut same, mut blocks) = (0usize, 0usize);
     let mut cpu = Vec::new();
     for mip in 0..c.mips() {
@@ -351,8 +352,14 @@ fn relit_slot_matches_the_cpu_relight() {
         let got = slot.bc6h(mip).unwrap();
         let mut encoded = Vec::with_capacity(got.len());
         for (b, bytes) in got.as_chunks::<16>().0.iter().enumerate() {
-            // The GPU encoder is mode 11 only (LGT-33).
-            let want = bc6h_encode_block_mode11(&block_texels(&level, size, b));
+            // The GPU encoder writes the two-region modes as the cook does where
+            // `r.gi.capture_bc6h_two_region` is on (LGT-34; High's default), else mode 11 only.
+            let texels = block_texels(&level, size, b);
+            let want = if two_region {
+                bc6h_encode_block(&texels)
+            } else {
+                bc6h_encode_block_mode11(&texels)
+            };
             blocks += 1;
             same += usize::from(*bytes == want);
             assert!(bc6h_decode_block(bytes).is_ok());
