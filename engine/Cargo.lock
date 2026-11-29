@@ -1546,6 +1546,8 @@ dependencies = [
 name = "euc_geometry_format"
 version = "0.1.0"
 dependencies = [
+ "euc_memory",
+ "euc_verify_harness",
  "thiserror 2.0.21",
 ]
 
@@ -1682,6 +1684,7 @@ dependencies = [
  "euc_reflect",
  "euc_renderer",
  "euc_rhi",
+ "euc_verify_harness",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2652,6 +2655,7 @@ dependencies = [
  "euc_lighting",
  "euc_lighting_bake",
  "euc_math",
+ "euc_memory",
  "euc_reflect",
  "euc_renderer",
  "euc_rhi",
