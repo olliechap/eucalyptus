@@ -902,7 +902,7 @@ The manifest lists the Ubuntu font and its licence, the sample box, the locomoti
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PKG-02 | todo |
+| P4 | XS | PKG-02 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PKG-02 done ruling (`reviews/done-sweep/batch16-ruling-c.md`, sign-offs). `xtask ci
 --pipeline <file>` runs another pipeline but ends with the same `ci ok`, so a log's evidence is its
@@ -939,6 +939,21 @@ impl CiReport {
 **Review.** The default line is unchanged byte for byte; the pipeline is told apart by its id, not its file path; the two notices read as one parenthesis.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (ci).
+
+**Built (review).** `CiReport::ok_line` (`euc_build`'s `ci.rs`) names the pipeline when the report's id is not `euc_build::PRE_MERGE_ID` (`ci.pre-merge`, the id in `ci/pre-merge.ron`): `ci ok (pipeline ci.nightly)`. When steps were also skipped, both notices share one parenthesis, the pipeline first: `ci ok (pipeline ci.nightly; skipped: cargo deny, not installed)`. The default pipeline's line is unchanged: `ci ok`, or `ci ok (skipped: ...)`. `xtask ci` still prints `report.ok_line()`, so it needed no change. `CONTRIBUTING.md` shows the new line. Nothing in the repository parses the line: the only code that builds or matches it is `ok_line` and its tests; `CONTRIBUTING.md`, `AGENTS.md` and the review records quote it as prose, and `docs/agents.md` does not mention it. Tests: `euc_build`'s `ci::tests::a_non_default_pipeline_run_ends_with_its_id` (`ci/pre-merge.ron`'s id is `PRE_MERGE_ID` and its run ends `ci ok`; `ci/nightly.ron`'s run ends `ci ok (pipeline ci.nightly)`; a custom pipeline with two skips ends with both notices) and `the_ok_line_names_every_skipped_step` (now on the default id, so it pins the default line with and without skips).
+
+Provisional on: the default pipeline being `ci.pre-merge`, the one `xtask ci` runs without `--pipeline`.
+
+Choices:
+- The pipeline is told apart by its id, not by the `--pipeline` path: the report already carries the id, `ok_line` stays a pure function of the report, and `ci/nightly.ron`, `./ci/nightly.ron` and an absolute path read the same. A copy of `pre-merge.ron` under another file name with the same id ends with a bare `ci ok`; it runs the same steps, so that is accurate.
+- The id, not the file name, goes on the line: it is what `report.json` records as `pipeline`, so the log and the report agree.
+- One parenthesis with `; `-separated notes rather than two parentheses, pipeline first, so a reader or a script splits on the first `(` and sees what ran before what was skipped.
+
+Still open:
+- None.
+
+Person check:
+- That `ci ok (pipeline ci.nightly; skipped: ...)` reads well in a log; a script that looked for the exact line `ci ok` after a nightly run would now need to accept the suffix (none exists in this repository).
 
 ### BUILD-28 A client crate never depends on a server crate
 
