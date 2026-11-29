@@ -1,6 +1,6 @@
 // Build system settings. Format: docs/game-engine/settings.md.
 //
-// The five settings in "Data formats and schemas". They are shared by the project's laptops,
+// The settings in "Data formats and schemas". They are shared by the project's laptops,
 // agents and CI, so they are Project settings. The remote compile cache endpoint is an
 // environment variable that is never committed, so it is not a setting.
 (
@@ -29,6 +29,45 @@
             default: true,
             scope: Project,
             phase: 1,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "build.snapshot_keep",
+            name: "Warm snapshots kept",
+            help: "Most warm target snapshots `xtask cache` keeps in this machine's cache folder. The least recently used go first.",
+            section: "Compilation",
+            kind: Int(min: 1, max: 64),
+            default: 3,
+            unit: "snapshots",
+            scope: Project,
+            phase: 4,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "build.snapshot_max_gib",
+            name: "Warm snapshot disk",
+            help: "Most disk the warm target snapshots take together. A snapshot larger than this alone is not saved.",
+            section: "Compilation",
+            kind: Int(min: 1, max: 4096),
+            default: 20,
+            unit: "GiB",
+            scope: Project,
+            phase: 4,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "build.sccache_max_gib",
+            name: "Compile cache disk",
+            help: "Size `xtask cache env` gives sccache's local cache in this machine's cache folder.",
+            section: "Compilation",
+            kind: Int(min: 1, max: 4096),
+            default: 10,
+            unit: "GiB",
+            scope: Project,
+            phase: 4,
             live: true,
             spec: "Data formats and schemas",
         ),

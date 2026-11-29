@@ -335,12 +335,126 @@ stubs that exec missing tools with a clear error.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | BUILD-07 | todo |
+| P4 | L | BUILD-07 | doing |
 
-**Scope.** A shared sccache or cache folder for agents and cook workers; warm snapshots so a new
-worktree starts with a built target.
+**Goal.** A new worktree, a fresh container or a `rm -rf target` before the gate starts from a
+warm target instead of compiling every third-party crate again, and a machine with sccache shares
+compiled crates between its checkouts. Both are opt-in, both are local to one machine, and neither
+can give a stale build: when anything that changes build outputs differs, the result is a cache
+miss. The remote half (a cache shared across machines, for agents on many hosts and cook workers)
+is BUILD-34.
 
-**Spec.** Task slicing step 8; [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v2.
+**Read first.** Module spec: What to build items 6 and 15, "Cache key", "Data formats" (cache
+config, warm snapshot), task slicing step 8, Evolution path v2, BUILD-D5. `docs/agents.md` ("Several
+agents at once": one target directory per checkout, NETC-27) and `xtask/src/target_guard.rs`;
+`CONTRIBUTING.md` (the gate, `CARGO_INCREMENTAL=0`, debug info off); `euc_build::profile`
+(`BuildSettings`, `BuildHost::sccache_installed`, BUILD-07); `euc_compress` (the one zstd wrapper).
+Cargo's freshness rules: a registry or git unit is fresh by its version and checksum; a path
+(workspace) unit is fresh when its dep-info is newer than every source file, and its unit hash is
+the same in every checkout of the workspace, which is why NETC-27 happened.
+
+**Change.** New `engine/xtask/src/cache.rs` (the key, the archive, snapshot, restore, prune,
+status, the sccache report) and `engine/xtask/src/cache/` for its parts if it grows; the `cache`
+subcommand in `xtask/src/main.rs`; three settings in `euc_build::BuildSettings`
+(`crates/build-ops/euc_build/src/profile.rs`) and `build-system.settings.ron`; xtask depends on
+`euc_compress` and `blake3` (both already in the workspace, no new third-party crate). Docs:
+`CONTRIBUTING.md`, `docs/agents.md`, the module spec's Implementation status, `progress.md`.
+
+**Design.**
+
+- *Where.* One cache folder per machine: `EUC_CACHE_DIR`, else `$XDG_CACHE_HOME/eucalyptus`, else
+  `~/.cache/eucalyptus` (`%LOCALAPPDATA%\eucalyptus` on Windows). Snapshots live in
+  `<cache>/snapshots/<key>/`, sccache's local cache in `<cache>/sccache`. A machine path, so an
+  environment variable, not a setting; nothing in it is a secret.
+- *Key.* blake3 over a canonical text of everything that changes every output at once: the
+  snapshot format version, `Cargo.lock`, `rustc -vV` (version, commit, host triple), `cargo -V`,
+  `rust-toolchain.toml`, every `.cargo/config.toml` Cargo reads for the workspace (the workspace's,
+  its parents', `CARGO_HOME`'s), `CARGO_HOME` itself, and the environment that changes outputs
+  (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTDOCFLAGS`, `CARGO_INCREMENTAL`, `CARGO_BUILD_*`,
+  every `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `AR`,
+  `PKG_CONFIG_PATH`, `CMAKE_*`, `SDKROOT`, `MACOSX_DEPLOYMENT_TARGET`). Profiles, features and
+  target triples need no key of their own: a snapshot holds the whole target folder, and Cargo
+  keeps every profile, feature set and triple in a unit of its own, hashed by them. The key text
+  is kept beside the snapshot, so a miss names the lines that differ from the nearest snapshot.
+  `RUSTC_WRAPPER` is not in the key: sccache returns the bytes rustc wrote.
+- *What a snapshot holds.* The target folder without what is not build state: `tmp`, `ci`,
+  `ci-debug`, `hot`, `build-times`, `package`, `doc`, `incremental` folders, the checkout marker
+  (`.euc-checkout`) and Cargo's lock files. Each file is stored as zstd frames of at most 128 KiB
+  (the largest window `euc_compress` decodes) in a few pack files, with an index of path, mode,
+  modification time, size and blake3. Restore checks every file's hash.
+- *Workspace crates.* Third-party units are safe to reuse whenever the key matches: Cargo judges
+  them by version and checksum. A workspace unit is judged by file times, and its test binaries
+  carry the checkout's absolute paths (`CARGO_MANIFEST_DIR`), so the index marks each file that
+  belongs to a workspace unit (by the unit hash in its `.fingerprint/<package>-<hash>` folder)
+  and whether that unit is *current*: started after the newest file of the source tree changed.
+  Restore keeps workspace units only when the checkout is at the same absolute path and its
+  source tree (every tracked and untracked, not ignored file, by content) hashes the same as at
+  snapshot time; it then keeps the current ones and gives them the restore time, so Cargo sees
+  them newer than the sources it was built from. Otherwise it leaves every workspace unit out and
+  Cargo builds them. A wrong guess is always a rebuild, never a stale crate.
+- *Safety with several worktrees.* Snapshot writes into `<cache>/snapshots/.tmp-*` and renames into
+  place; restore writes a sibling `.target-restore-*` beside the target folder and renames it to
+  the target, so a reader never sees half a folder and two restores cannot both win. A restore
+  holds a shared lock on the snapshot (`std::fs::File::lock_shared`); prune and a replacing
+  snapshot take it exclusively and skip a snapshot in use. Restore refuses a target folder that
+  exists and is not empty (`--replace` moves it aside first), then writes the checkout marker, so
+  `xtask ci`'s NETC-27 guard accepts it. Snapshot refuses a target folder another checkout marked.
+- *Disk.* `build.snapshot_keep` snapshots at most and `build.snapshot_max_gib` in total, the most
+  recently used kept; `snapshot` prunes after writing, and `prune` runs it alone. A snapshot that
+  would not fit alone is refused before it is written.
+- *sccache.* A separate binary, never a dependency, never needed by `xtask ci`. `xtask cache env`
+  prints the lines that turn it on for a shell (`RUSTC_WRAPPER`, `SCCACHE_DIR` in the cache
+  folder, `SCCACHE_CACHE_SIZE` from `build.sccache_max_gib`), or says it is not installed and how
+  to install it. `status` reports it and its stats. `xtask build` and `hot-build` keep using it
+  when `build.sccache` is on, as before. Cargo itself has no stable shared cache for several
+  checkouts (a shared `CARGO_TARGET_DIR` is NETC-27), so sccache is the shared compile cache.
+
+**API.** `cargo run -p xtask -- cache <command>`:
+
+```text
+cache snapshot [--target-dir <dir>]           save the target folder under the current key
+cache restore  [--target-dir <dir>] [--replace]  restore the snapshot for the current key
+cache prune    [--keep N] [--max-gib N]       apply the retention limits now
+cache status                                  key, snapshots, hit or miss, sccache
+cache env                                     shell lines that turn sccache on
+```
+
+A miss is not an error: `restore` prints `cache miss` and the differing key lines and exits 0,
+so a script runs `restore` then the build. `--require` makes a miss exit 3.
+
+**Steps.**
+1. The key text and hash, the cache folder, the source-tree hash.
+2. The archive: pack writer and reader on `euc_compress`, the index, hash checks, in threads.
+3. Snapshot: classify workspace units, write to a temporary folder, rename, prune.
+4. Restore: lock, unpack into a sibling, drop or keep workspace units, set times, rename, marker.
+5. Prune, status and env; the settings; docs.
+6. Prove it here: a crate's tests from clean and from a restored snapshot (same path, other
+   worktree, other source tree), with the times and the disk used recorded below.
+
+**Tests.** xtask unit tests on scratch folders (no Cargo run): the key changes with each input
+and not with `RUSTC_WRAPPER`; an archive round-trips files, modes and times and refuses a
+corrupted pack; restore into an existing target is refused and `--replace` works; a second restore
+racing the first loses cleanly; workspace units are dropped for another root or another tree and
+kept with the restore time for the same tree, and a non-current unit is dropped; prune keeps the
+newest within both limits and skips a locked snapshot; a snapshot of a target marked by another
+checkout is refused. Against real Cargo builds of a fixture workspace (one member, `app`, using
+`gitdep` from a local git repository, which Cargo judges as it judges a crates.io crate), with
+its own `CARGO_HOME`: the same folder and tree restores everything and Cargo compiles nothing; an
+edited source leaves `app` out, Cargo compiles it and the binary prints the edit, while `gitdep`
+stays fresh; a copy of the checkout in another folder rebuilds `app` and keeps `gitdep`; a source
+touched after the build makes no unit current; two restores into one target folder do not both
+win and leave nothing behind.
+
+**Settings.** `build.snapshot_keep` (Int 1 to 64, default 3), `build.snapshot_max_gib` (Int 1 to
+4096, default 20), `build.sccache_max_gib` (Int 1 to 4096, default 10), each `live: true`.
+
+**Done when.** `cargo test -p xtask -p euc_build`; `cargo run -p xtask -- check-settings`;
+`check-plan`; the proof run recorded below; `cargo run -p xtask -- ci` from a clean target.
+
+**Review.** No path to a stale build: every input that changes outputs is in the key or judged by
+Cargo, and workspace units are kept only on an identical tree at the same path. Restore is atomic
+and safe beside other worktrees. Disk stays within the settings. `xtask ci` and its results are
+unchanged, with or without sccache.
 
 ### BUILD-11 Remote execution for rustc
 
@@ -1288,6 +1402,22 @@ the runner cannot be installed. The step is skippable with `--allow-missing` lik
 tests run in it. It changes `pre-merge.ron`, a protected path: qa-lead approval at its review.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md), KERN-32.
+
+### BUILD-34 Remote compile cache and shared snapshots
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | BUILD-10 | todo |
+
+**Scope.** Split from BUILD-10. A cache shared across machines: sccache's remote backend for
+agents on many hosts and cook workers, configured only from the environment
+(`EUCALYPTUS_SCCACHE_ENDPOINT` and the backend's own variables; no secret in the repository), and
+BUILD-10's snapshots pushed to and fetched from an object store by key, with the same refusal of
+a key mismatch. Read APIPE-22's object-store client first and reuse it rather than adding a second
+HTTP client. The gate from task slicing step 8: a second machine restores a snapshot and
+incremental-builds within budget.
+
+**Spec.** Task slicing step 8; [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v2.
 
 ## Module rules for implementers
 

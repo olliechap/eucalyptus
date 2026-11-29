@@ -2,6 +2,7 @@ mod affected;
 mod agent_code;
 mod bench_guard;
 mod build;
+mod cache;
 mod cdp;
 mod content;
 mod cross_build;
@@ -30,6 +31,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("build") => build(args.collect()),
+        Some("cache") => cache(args.collect()),
         Some("check-deps") => check_deps(),
         Some("check-lockfile") => check_lockfile(),
         Some("check-server") => check_server(),
@@ -59,6 +61,7 @@ fn main() {
         Some("web") => web(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
+            eprintln!("       {}", cache::USAGE);
             eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- debug-test");
             eprintln!(
@@ -108,6 +111,14 @@ fn build(args: Vec<String>) {
     let result =
         build::BuildArgs::parse(args).and_then(|args| build::build(&workspace_root(), &args));
     if let Err(err) = result {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+}
+
+/// Warm target snapshots and the sccache switch (BUILD-10).
+fn cache(args: Vec<String>) {
+    if let Err(err) = cache::run(&workspace_root(), args) {
         eprintln!("{err}");
         std::process::exit(1);
     }

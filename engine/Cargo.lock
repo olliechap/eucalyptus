@@ -6852,12 +6852,15 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "euc_agents",
  "euc_asset_db",
  "euc_asset_format",
  "euc_build",
+ "euc_compress",
  "euc_io",
  "euc_knowledge",
+ "euc_verify_harness",
  "image",
  "prost-build",
  "prost-types",
