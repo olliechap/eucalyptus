@@ -15,13 +15,15 @@ use euc_materials::{
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::test_scene::grid_plane;
 use euc_renderer::{
-    FrameInput, InstanceDesc, PipelineKind, Renderer, RendererDesc, RendererSettings, View, ViewId,
-    GBUFFER_ALBEDO,
+    DebugView, FrameInput, InstanceDesc, PipelineKind, Renderer, RendererDesc, RendererSettings,
+    View, ViewId, GBUFFER_ALBEDO,
 };
+use euc_renderer_vt::twin::VtResidency;
 use euc_renderer_vt::{
     analyse_feedback, cook_virtual_texture, unpack_feedback, FeedbackTarget, PageArrival, PageKey,
     PageSource, TestPlane, VirtualTextureFeature, VirtualTextureSystem, VirtualTextures, VtAddress,
-    VtCookDesc, VtGpu, VtIndex, VtPageFormat, VtPages, VtSettings, VtTestMaterial, VT_FEATURE,
+    VtCookDesc, VtFeedbackHeader, VtGpu, VtIndex, VtPageFormat, VtPages, VtSettings,
+    VtTestMaterial, VT_FEATURE,
 };
 use euc_rhi::{Device, Format, ShaderLibrary};
 
@@ -75,11 +77,13 @@ fn cooked() -> Vec<u8> {
     .expect("the pattern cooks")
 }
 
-/// Pages from memory, each handed over the frame after it is asked for.
+/// Pages from memory, each handed over the frame after it is asked for; pages finer than
+/// `min_mip` never arrive (REND-45's known residency).
 struct MemorySource {
     cooked: Vec<u8>,
     index: VtIndex,
     pending: BTreeSet<PageKey>,
+    min_mip: u8,
 }
 
 impl PageSource for MemorySource {
@@ -92,7 +96,12 @@ impl PageSource for MemorySource {
     }
 
     fn poll(&mut self, out: &mut Vec<PageArrival>) {
-        for key in std::mem::take(&mut self.pending) {
+        let (held, ready): (BTreeSet<PageKey>, BTreeSet<PageKey>) =
+            std::mem::take(&mut self.pending)
+                .into_iter()
+                .partition(|k| k.mip < self.min_mip);
+        self.pending = held;
+        for key in ready {
             let (offset, len) = self
                 .index
                 .page_range(key.mip, key.x.into(), key.y.into())
@@ -141,6 +150,16 @@ impl Rig {
 
     /// [`Rig::new`], with the material pass timed by GPU timestamps when `timed`.
     fn with(feedback_scale: u32, instance_texture: &str, timed: bool) -> Option<Self> {
+        Self::gated(feedback_scale, instance_texture, timed, 0)
+    }
+
+    /// [`Rig::with`], with pages finer than `min_mip` never arriving.
+    fn gated(
+        feedback_scale: u32,
+        instance_texture: &str,
+        timed: bool,
+        min_mip: u8,
+    ) -> Option<Self> {
         let device = Device::headless_for_test()?;
         if !device.caps().gpu_driven() {
             return None;
@@ -162,6 +181,7 @@ impl Rig {
             cooked,
             index: index.clone(),
             pending: BTreeSet::new(),
+            min_mip,
         };
         let feature = VirtualTextureFeature::new(
             vt_settings(feedback_scale),
@@ -643,6 +663,204 @@ fn a_material_naming_a_missing_texture_samples_the_placeholder_until_it_is_added
         covered.len()
     );
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// The legend class whose colour `rgb` is, within the output's rounding.
+fn legend_class(rgb: [u8; 3]) -> Option<VtResidency> {
+    euc_renderer::VT_RESIDENCY_LEGEND
+        .iter()
+        .position(|(_, c)| (0..3).all(|i| c[i].abs_diff(rgb[i]) <= 3))
+        .and_then(|i| VtResidency::from_code(i as u32))
+}
+
+impl Rig {
+    /// Renders and captures a frame with the residency view on, and returns its output and
+    /// the feedback words that frame's resolve wrote, once they land.
+    fn residency_frame(&mut self) -> (Vec<[u8; 4]>, u64, Vec<u32>) {
+        self.vt.set_keep_feedback(true);
+        drop(self.vt.take_feedback());
+        let image = self
+            .r
+            .render_and_capture(std::slice::from_ref(&self.view), self.view.id)
+            .expect("capture");
+        let frame = self.r.frame() - 1;
+        let rgba = image.to_rgba8().expect("an 8-bit output");
+        let pixels = rgba.as_chunks::<4>().0.to_vec();
+        for _ in 0..20 {
+            self.r.device().wait_idle().unwrap();
+            self.frame();
+            if let Some((_, words)) = self
+                .vt
+                .take_feedback()
+                .into_iter()
+                .find(|(f, _)| *f == frame)
+            {
+                return (pixels, frame, words);
+            }
+        }
+        panic!("frame {frame}'s feedback never landed");
+    }
+}
+
+/// REND-45: the `vt_residency` view, drawn from the resolve, against its CPU twin. Pages finer
+/// than mip 4 (the top) never arrive, so a pixel's class is fixed by the mip it asks for. For the pixel
+/// of each feedback block that wrote feedback in the captured frame, the colour the view drew
+/// is the class the twin gives for the page that pixel asked for (the same level of detail
+/// from the same resolve), through the page table as it was drawn. Pixels without a virtual
+/// texture show no legend colour. Normal frames compile no variant.
+#[test]
+fn the_residency_view_matches_its_cpu_twin() {
+    let scale = 4;
+    let Some(mut rig) = Rig::gated(scale, "ground.vt", false, 4) else {
+        return;
+    };
+    rig.until_resolved();
+    assert!(
+        rig.runtime
+            .lock()
+            .unwrap()
+            .residency_wgsl("vt_ground")
+            .is_none(),
+        "a normal frame compiles no residency variant"
+    );
+    rig.r.set_debug_view(DebugView::VtResidency);
+    for _ in 0..30 {
+        rig.frame();
+        rig.r.device().wait_idle().unwrap();
+    }
+    assert!(rig
+        .runtime
+        .lock()
+        .unwrap()
+        .residency_wgsl("vt_ground")
+        .is_some_and(|w| w.contains("vt_residency_class")));
+    let (pixels, frame, words) = rig.residency_frame();
+    let header = VtFeedbackHeader::new(WIDTH, HEIGHT, scale, frame);
+    let [px, py] = header.phase;
+    let mut counts = [0usize; 5];
+    let (mut checked, mut empty) = (0, 0);
+    let mut mismatches = Vec::new();
+    for cy in 0..header.size[1] {
+        for cx in 0..header.size[0] {
+            let (x, y) = (cx * scale + px, cy * scale + py);
+            if x >= WIDTH || y >= HEIGHT {
+                continue;
+            }
+            let cell = header.slot([x, y]).expect("the phase pixel writes");
+            let p = pixels[(y * WIDTH + x) as usize];
+            let drawn = legend_class([p[0], p[1], p[2]]);
+            let Some(key) = unpack_feedback([words[cell], words[cell + 1]]) else {
+                empty += 1;
+                assert_eq!(drawn, None, "({x}, {y}) samples no virtual texture");
+                continue;
+            };
+            let want = rig.vt.with_system(|s| {
+                let word = s.table(key.vt).expect("the ground's table").word(
+                    key.mip,
+                    key.x.into(),
+                    key.y.into(),
+                );
+                VtResidency::of_entry(word, key.mip)
+            });
+            checked += 1;
+            counts[want.code() as usize] += 1;
+            if drawn != Some(want) {
+                mismatches.push(((x, y), key, want, drawn, p));
+            }
+        }
+    }
+    println!(
+        "vt_residency at frame {frame}: {checked} pixels checked, {empty} without a virtual \
+         texture, classes {counts:?}"
+    );
+    assert!(
+        mismatches.is_empty(),
+        "{} of {checked}: {:?}",
+        mismatches.len(),
+        &mismatches[..mismatches.len().min(8)]
+    );
+    assert!(checked > 500, "{checked}");
+    // Near pixels ask for fine mips, far ones for coarse: every class but the fallback shows.
+    assert!(counts[..4].iter().all(|c| *c > 0), "{counts:?}");
+    assert_eq!(counts[VtResidency::Fallback.code() as usize], 0);
+    // Turning the view off draws the materials' own pipelines again: no legend colour.
+    rig.r.set_debug_view(DebugView::None);
+    rig.frame();
+    rig.r.device().wait_idle().unwrap();
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// REND-45: with no page of the texture resident, every pixel that samples it shows the
+/// fallback class.
+#[test]
+fn with_nothing_resident_the_residency_view_shows_the_fallback() {
+    let Some(mut rig) = Rig::gated(4, "ground.vt", false, u8::MAX) else {
+        return;
+    };
+    rig.r.set_debug_view(DebugView::VtResidency);
+    rig.until_resolved();
+    for _ in 0..4 {
+        rig.frame();
+        rig.r.device().wait_idle().unwrap();
+    }
+    let (pixels, _, _) = rig.residency_frame();
+    let mut counts = [0usize; 5];
+    for p in &pixels {
+        if let Some(class) = legend_class([p[0], p[1], p[2]]) {
+            counts[class.code() as usize] += 1;
+        }
+    }
+    println!("vt_residency with nothing resident: classes {counts:?}");
+    assert!(
+        counts[VtResidency::Fallback.code() as usize] > 5000,
+        "{counts:?}"
+    );
+    assert_eq!(counts[..4].iter().sum::<usize>(), 0, "{counts:?}");
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// REND-45: the `vt.*` counters are rows of every frame report, named as the budget rows name
+/// them, with REND-42's prefetch, pressure and atlas counters among them.
+#[test]
+fn the_vt_counters_are_frame_report_rows() {
+    let Some(mut rig) = Rig::new(4, "ground.vt") else {
+        return;
+    };
+    rig.until_resolved();
+    rig.frame();
+    let report = rig.r.last_report().clone();
+    let rows: Vec<String> = report.counters.iter().map(|r| r.name()).collect();
+    for name in [
+        "vt.page_latency_frames",
+        "vt.fallback_frames",
+        "vt.resident",
+        "vt.in_flight",
+        "vt.memory_bytes",
+        "vt.prefetch_hints",
+        "vt.prefetch_in_flight",
+        "vt.prefetch_requested",
+        "vt.prefetch_uploaded",
+        "vt.prefetch_late",
+        "vt.pressure",
+        "vt.slots",
+        "vt.max_slots",
+        "vt.atlas_bytes",
+        "vt.resizes",
+    ] {
+        assert!(rows.iter().any(|r| r == name), "{name} is not in {rows:?}");
+    }
+    // Only features that report their counters have rows, and each is the counter's value.
+    assert!(rows.iter().all(|r| r.starts_with("vt.")), "{rows:?}");
+    for row in &report.counters {
+        assert_eq!(
+            rig.counter(VT_FEATURE, row.counter),
+            row.value,
+            "{}",
+            row.name()
+        );
+    }
+    assert!(report.counter("vt.atlas_bytes").unwrap() > 0);
+    assert!(report.counter("vt.max_slots").unwrap() > 0);
 }
 
 /// What the resolve's feedback adds: the material pass's GPU time over the ground, which fills

@@ -1942,6 +1942,26 @@ mod model_word_tests {
     use super::*;
 
     #[test]
+    fn debug_views_round_trip_and_the_vt_residency_view_has_a_legend() {
+        for (code, view) in DebugView::ALL.iter().enumerate() {
+            assert_eq!(DebugView::from_key(view.key()), Some(*view));
+            assert_eq!(view.code(), code as u32);
+            assert_eq!(view.legend().is_some(), *view == DebugView::VtResidency);
+        }
+        // `fs_debug`'s case for it.
+        assert_eq!(DebugView::VtResidency.code(), 16);
+        let legend = DebugView::VtResidency.legend().unwrap();
+        assert_eq!(legend.len(), 5);
+        // Every class is far from every other in each channel sum, so they read apart.
+        for (i, (_, a)) in legend.iter().enumerate() {
+            for (_, b) in &legend[i + 1..] {
+                let d: i32 = (0..3).map(|c| (i32::from(a[c]) - i32::from(b[c])).abs()).sum();
+                assert!(d >= 80, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn model_word_round_trips_through_f16() {
         for word in 0..=MODEL_WORD_MAX {
             let half = euc_rhi::f32_to_f16(word as f32);

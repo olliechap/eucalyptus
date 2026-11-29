@@ -2396,7 +2396,7 @@ fn vt_decls(layout: &ParameterLayout, residency: bool) -> String {
     if residency {
         let _ = writeln!(
             out,
-            "\nvar<private> mat_vt_class: u32 = 0u;\n\nfn mat_vt_residency(class: u32) {{\n    mat_vt_class = max(mat_vt_class, class + 1u);\n    let i = vt_residency_slot(mat_vt_feedback.header, mat_vt_px);\n    if (i < 0) {{\n        return;\n    }}\n    mat_vt_feedback.words[u32(i)] = mat_vt_class;\n}}"
+            "\nvar<private> mat_vt_class: u32 = 0u;\n\nfn mat_vt_residency(c: u32) {{\n    mat_vt_class = max(mat_vt_class, c + 1u);\n    let i = vt_residency_slot(mat_vt_feedback.header, mat_vt_px);\n    if (i < 0) {{\n        return;\n    }}\n    mat_vt_feedback.words[u32(i)] = mat_vt_class;\n}}"
         );
     }
     for k in 0..n {

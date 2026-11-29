@@ -1141,3 +1141,27 @@ impl Renderer {
         Some(prev.view_proj(self.scene.origin()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counter_rows_are_named_feature_dot_counter() {
+        let row = |counter, value| CounterRow {
+            feature: "vt",
+            counter,
+            value,
+        };
+        let report = FrameReport {
+            counters: vec![row("page_latency_frames", 1), row("fallback_frames", 0)],
+            ..FrameReport::default()
+        };
+        assert_eq!(report.counters[0].name(), "vt.page_latency_frames");
+        assert_eq!(report.counter("vt.page_latency_frames"), Some(1));
+        assert_eq!(report.counter("vt.fallback_frames"), Some(0));
+        assert_eq!(report.counter("vt.fallback"), None);
+        assert_eq!(report.counter("vtfallback_frames"), None);
+        assert_eq!(report.counter("fallback_frames"), None);
+    }
+}

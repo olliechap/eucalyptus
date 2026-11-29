@@ -1493,13 +1493,21 @@ impl MaterialRuntime {
         let Some(compiled) = part.compiled.clone() else {
             return;
         };
+        let culls: Vec<bool> = module
+            .pipes
+            .keys()
+            .filter(|c| !part.pipes.contains_key(c))
+            .copied()
+            .collect();
+        let wants_resolve = self.resolve
+            && part.resolve.is_none()
+            && module.compiled.domain == MaterialDomain::Surface;
+        if culls.is_empty() && !wants_resolve {
+            return;
+        }
         self.store.add(&compiled);
         let blocking = !self.settings.uber_fallback;
-        let culls: Vec<bool> = module.pipes.keys().copied().collect();
         for two_sided in culls {
-            if part.pipes.contains_key(&two_sided) {
-                continue;
-            }
             let mut pipes = Vec::with_capacity(WINDING_BINS as usize);
             for bin in 0..WINDING_BINS {
                 let record = record(material, &compiled, bin, two_sided, &self.layouts);
@@ -1516,10 +1524,7 @@ impl MaterialRuntime {
                 either_side([pipes[0], pipes[1], pipes[2], pipes[3]]),
             );
         }
-        if self.resolve
-            && part.resolve.is_none()
-            && module.compiled.domain == MaterialDomain::Surface
-        {
+        if wants_resolve {
             let options = CompileOptions {
                 vt_residency: true,
                 ..resolve_options(
@@ -1550,7 +1555,14 @@ impl MaterialRuntime {
             return;
         }
         self.vt_residency = on;
-        if !on {
+        if on {
+            self.fill_residency();
+        }
+    }
+
+    /// Adds what is missing of every module's `vt_residency` variant, while the view is on.
+    fn fill_residency(&mut self) {
+        if !self.vt_residency {
             return;
         }
         let slots: Vec<(String, BTreeMap<String, bool>)> = self
@@ -1681,6 +1693,8 @@ impl MaterialRuntime {
         for (material, switches) in slots {
             self.add_missing_resolves(&material, &switches);
         }
+        // Residency variants made before resolve was on get their resolve pipelines.
+        self.fill_residency();
     }
 
     pub fn resolve_enabled(&self) -> bool {
