@@ -384,7 +384,7 @@ impl LightingSettings {
             capture_stream_hysteresis_m: 2.0,
             // Medium is `sdf`; High and Ultra are `hwrt`, which runs as `sdf` until LGT-10.
             surface_cache: tier != QualityTier::Low,
-            surface_cache_budget_mb: pick([64, 128, 256, 512]),
+            surface_cache_budget_mb: pick([64, 128, 256, 256]),
             surface_cache_update_texels: pick([131_072, 131_072, 524_288, 524_288]),
             surface_cache_lod_bias: pick([1, 1, 0, 0]),
             surface_cache_bounce_rays: pick([4, 4, 8, 8]),

@@ -3159,6 +3159,12 @@ impl LightingFeature {
     ) -> Result<(), RenderError> {
         let mut s = self.shared.lock();
         if !s.settings.surface_cache || s.surface_cache.is_empty() {
+            // Off, the atlas goes back; it is made again when the cache next runs.
+            if !s.settings.surface_cache
+                && let Some(old) = s.surface_cache_gpu.take()
+            {
+                old.destroy(device);
+            }
             return Ok(());
         }
         let lighting_err = |e: LightingError| RenderError::BadTexture(e.to_string());

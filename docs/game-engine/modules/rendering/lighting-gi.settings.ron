@@ -328,14 +328,15 @@
             spec: "Public API sketch",
         ),
         (
-            // The spec sizes the surface-cache atlas at 256 MB on High and names this cvar.
+            // The spec sizes the surface-cache atlas at 256 MB on High and names this cvar. The
+            // atlas stops at 2048² (about 240 MB) until its irradiance buffer is split (LGT-09).
             key: "r.gi.surface_cache_budget",
             name: "Surface cache",
             help: "GPU memory for the world-space cards that store surface colour and light for GI.",
             section: "Global illumination",
             kind: Int(min: 32, max: 1024),
             default: 256,
-            tiers: (low: 64, medium: 128, high: 256, ultra: 512),
+            tiers: (low: 64, medium: 128, high: 256, ultra: 256),
             unit: "MB",
             scope: Game,
             cost: [Vram],

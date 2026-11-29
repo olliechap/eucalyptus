@@ -478,9 +478,13 @@ impl CardAtlas {
     }
 }
 
+/// Most texels an atlas holds: its direct and indirect irradiance (32 bytes a texel) stay in
+/// one storage binding of WebGPU's default 128 MiB.
+pub const MAX_ATLAS_TEXELS: u64 = 2048 * 2048;
+
 /// The largest power-of-two atlas (square, or twice as wide as high) whose texels fit
-/// `budget_mb` at [`SURFACE_CACHE_BYTES_PER_TEXEL`], at least 256 × 256 and at most 8192 a
-/// side.
+/// `budget_mb` at [`SURFACE_CACHE_BYTES_PER_TEXEL`], at least 256 × 256 and at most
+/// [`MAX_ATLAS_TEXELS`].
 pub fn atlas_size_for_budget(budget_mb: u32) -> [u32; 2] {
     let texels = u64::from(budget_mb) * 1024 * 1024 / SURFACE_CACHE_BYTES_PER_TEXEL;
     let mut size = [256u32, 256u32];
@@ -490,7 +494,8 @@ pub fn atlas_size_for_budget(budget_mb: u32) -> [u32; 2] {
         } else {
             [size[0], size[1] * 2]
         };
-        if next[0] > 8192 || u64::from(next[0]) * u64::from(next[1]) > texels {
+        let n = u64::from(next[0]) * u64::from(next[1]);
+        if n > MAX_ATLAS_TEXELS || n > texels {
             return size;
         }
         size = next;
@@ -1813,7 +1818,8 @@ mod tests {
         assert_eq!(atlas_size_for_budget(256), [2048, 2048]);
         assert_eq!(atlas_size_for_budget(128), [2048, 1024]);
         assert_eq!(atlas_size_for_budget(32), [1024, 512]);
-        assert_eq!(atlas_size_for_budget(1024), [4096, 4096]);
+        // Capped: the irradiance buffer stays in one 128 MiB binding.
+        assert_eq!(atlas_size_for_budget(1024), [2048, 2048]);
         assert_eq!(atlas_size_for_budget(1), [256, 256]);
         for mb in [32, 64, 128, 256, 512, 1024] {
             let [w, h] = atlas_size_for_budget(mb);

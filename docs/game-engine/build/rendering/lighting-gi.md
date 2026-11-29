@@ -850,7 +850,8 @@ section is marked Decided):
 - **Atlas size from the budget, 60 bytes a texel.** Albedo `Rgba8Unorm`, normal and depth,
   emissive and radiance `Rgba16Float`, and direct and indirect irradiance as `f32` in a storage
   buffer (full precision keeps the twin exact and the running mean stable). 256 MB (High) is
-  2048², 128 MB (Medium) 2048×1024.
+  2048², 128 MB (Medium) 2048×1024. The atlas stops at 2048², so the irradiance buffer stays in
+  one storage binding of WebGPU's default 128 MiB; Ultra's tier is 256 MB until it is split.
 - **Residency by distance, nearest first, with hysteresis.** A level a doubling of the distance
   past `r.gi.surface_cache_lod_distance_m` plus the bias, cards never under 4 texels a side,
   25% hysteresis held against the level an instance was placed for (so a full atlas does not
@@ -900,6 +901,8 @@ Still open:
 - Area lights, emissive-mesh lights and the SH sky in the card lighting; the cache's atlas under
   `MemTag::Lighting` in the renderer's memory report; residency by screen coverage once the
   screen probes cull.
+- Atlases past 2048² (budgets over about 240 MB): the irradiance buffer split across
+  bindings, or held as halves.
 - The field buffer is rebuilt whole when a mesh is added or removed; incremental upload with
   streaming (world partition's cells) comes with LGT-39's clipmap.
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
