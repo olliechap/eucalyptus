@@ -55,6 +55,13 @@ mod raw_mouse;
 mod raw_mouse_evdev;
 #[cfg(windows)]
 mod raw_mouse_windows;
+// Batched file reads under io-streaming (IO-07): portable everywhere, io_uring on Linux.
+mod reads;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod reads_uring;
 mod stop;
 mod storage;
 pub mod time;
@@ -93,6 +100,10 @@ pub use net::{open_udp, DatagramBuf, PlatformUdp, UdpOptions};
 pub use raw_mouse::{
     decode_raw_mouse, event_ring, EventConsumer, EventProducer, MouseBackend, RawMouseThread,
     RawOpener, RawSink, RawSource, BACKLOG_LIMIT,
+};
+pub use reads::{
+    native_available, ReadBackendChoice, ReadBackendKind, ReadCompletion, ReadError, ReadOp,
+    ReadQueue,
 };
 pub use stop::{install_stop_signals, stop_requested, StopSignal};
 pub use storage::{
