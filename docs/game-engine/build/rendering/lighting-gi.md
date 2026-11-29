@@ -2513,7 +2513,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-25, LGT-22 | doing |
+| P4 | M | LGT-25, LGT-22 | review |
 
 **Scope (outline, as filed).** A level's captures are authored as cell content: the world cook
 bakes each with `euc.lighting.capture_bake` over LGT-22's bake scene of its cell (and the
@@ -2589,22 +2589,23 @@ only by a later queue write (LGT-17's pool, unchanged).
 
 **Decision: keys change without an upload.** When the sun's pair changes, a placed relit capture
 reads the new key's term, keeps the keys it has until the pair is in (as LGT-37's cells do),
-then swaps its terms with `LightingHandle::set_reflection_capture_terms`: the capture keeps its
-generation and slot (no upload of the bake's own mips, which would show the bake's light for a
+then swaps its terms with `LightingHandle::set_reflection_capture_terms` (the same capture with
+the new pair's terms, which shares the streamer's copy): the capture keeps its generation and slot (no upload of the bake's own mips, which would show the bake's light for a
 frame or more while one capture a frame is relit) and its slot is relit with the new terms on
 the next relight (`PlacedCapture::terms_generation`). With the sun below the horizon, no key is
 wanted and only the fixed terms are held.
 
 **Change.**
 - `euc_lighting`: new `src/streamed_captures.rs` (`MRCI`, `split_capture`, `assemble_capture`);
-  `src/captures.rs` (`ReflectionCapture::without_terms`, `PlacedCapture::terms_generation`);
+  `src/captures.rs` (`ReflectionCapture::without_terms` and `same_mips`,
+  `PlacedCapture::terms_generation`);
   `src/feature.rs` (`set_reflection_capture_terms`; the relit map relights a slot whose terms
   changed); `src/settings.rs`; `src/lib.rs`.
 - `euc_lighting_bake`: `src/cell.rs` (`capture_scene`, the gather shared with `cell_scene`;
   `CellBaker` bakes each capture over its own scene); `src/cell_payloads.rs`
   (`capture_payloads`, called by `baked_cell_payloads`); `src/command.rs` (`--payloads` writes
   `.mrci` and `.mrcp`).
-- `euc_world_render`: new `src/captures.rs` (`WorldCaptures`, `streamed_capture_id`).
+- `euc_world_render`: new `src/streamed_captures.rs` (`WorldCaptures`, `streamed_capture_id`).
 - Settings in `lighting-gi.settings.ron`. No new crate edge, crate or third-party dependency.
 
 **API.**
@@ -2624,10 +2625,14 @@ pub fn assemble_capture(base: &ReflectionCapture, keys: &[(Vec3, ReflectionCaptu
     -> Result<ReflectionCapture, LightingError>;
 
 // euc_lighting
-impl ReflectionCapture { pub fn without_terms(&self) -> ReflectionCapture; }
+impl ReflectionCapture {
+    pub fn without_terms(&self) -> ReflectionCapture;
+    pub fn same_mips(&self, other: &ReflectionCapture) -> bool; // description and own mips
+}
 impl LightingHandle {
-    /// Swaps a placed baked capture's light terms; texels, generation and slot stay.
-    pub fn set_reflection_capture_terms(&self, id: CaptureId, terms: CaptureTerms)
+    /// Replaces a placed baked capture with the same capture under other light terms; its
+    /// generation and slot stay, and its slot is relit.
+    pub fn set_reflection_capture_terms(&self, id: CaptureId, capture: Arc<ReflectionCapture>)
         -> Result<(), LightingError>;
 }
 
@@ -2636,7 +2641,7 @@ pub fn capture_scene<B: AsRef<[u8]>>(manifest: &WorldManifest<B>, content: &dyn 
     desc: &CaptureDesc, settings: &CellBakeSettings) -> Result<BakeScene, BakeError>;
 pub fn capture_payloads(world: AssetId, bake: &CellBake) -> Result<Vec<CellPayload>, BakeError>;
 
-// euc_world_render::captures
+// euc_world_render::streamed_captures
 pub fn streamed_capture_id(cell: CellId, index: u32) -> CaptureId; // top bit set
 pub struct WorldCaptures; // Clone: the kind and the client's copy share it
 impl WorldCaptures {
@@ -2647,7 +2652,10 @@ impl WorldCaptures {
                    lighting: &LightingHandle, eye: WorldPos);
     pub fn counters(&self) -> StreamedCaptureCounters;
     pub fn placed(&self) -> Vec<CaptureId>;
+    pub fn wanted(&self) -> Vec<CaptureId>;
+    pub fn held_keys(&self, id: CaptureId) -> Option<Vec<usize>>;
     pub fn loaded_keys(&self, id: CaptureId) -> Option<Vec<usize>>;
+    pub fn capture(&self, id: CaptureId) -> Option<Arc<ReflectionCapture>>;
 }
 ```
 
@@ -2688,7 +2696,7 @@ impl WorldCaptures {
   `only_the_pairs_terms_are_read` (a sun sweep: each placed capture holds at most the pair's
   keys, three during a swap, and its terms swap without a new generation).
 
-**Settings.** New, section "Reflections", `live: true`: `r.gi.capture_stream_reads` (capture
+**Settings.** New, section "Global illumination" (beside `r.gi.capture_slots`), `live: true`: `r.gi.capture_stream_reads` (capture
 parts read at once, 8), `r.gi.capture_stream_hysteresis_m` (metres a placed capture is favoured
 by, 2).
 
@@ -2704,6 +2712,85 @@ material hash changes.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
 fallback").
+
+**Built (review).** As above. `euc_lighting`: new `src/streamed_captures.rs` (`MRCI` v1,
+`StreamedCaptures::check_part`, `split_capture`, `assemble_capture`); `src/captures.rs`
+(`ReflectionCapture::without_terms`, `same_mips`, `PlacedCapture::terms_generation`);
+`src/feature.rs` (`set_reflection_capture_terms`; the relit map keeps the terms generation a slot
+was relit with); `src/settings.rs` (two keys). `euc_lighting_bake`: `src/cell.rs` (`gather`
+shared by `cell_scene` and the new `capture_scene`; `CellBaker` bakes each capture over its own
+scene); `src/cell_payloads.rs` (`capture_payloads`, `reflection_captures_asset`,
+`capture_part_asset`; `baked_cell_payloads` appends them); `src/command.rs` (`--payloads`
+writes `.mrci` and `.mrcp`). `euc_world_render`: new `src/streamed_captures.rs`
+(`WorldCaptures`, `StreamedCapturesKind`, `streamed_capture_id`). Tests: 3 unit tests in
+`streamed_captures.rs` and a fuzz target (`lighting_streamed_captures`) in `euc_lighting`; 2 in
+`euc_lighting_bake/tests/cell_bake.rs` and the GPU test `swapped_terms_relight_the_slot` in
+`tests/relit_captures.rs`; 5 in `euc_world_render/tests/streamed_captures.rs` (four need no
+device; `only_the_pairs_terms_are_read` renders on lavapipe) and a unit test.
+
+Provisional on: LGT-37 (`review`), whose deferred payload kinds, `baked_cell_payloads` and
+streaming pattern this follows; through LGT-22's scenes and steps, LGT-31's terms and LGT-36's
+pair rule (all `done`). LGT-25 is `done`.
+
+Choices made here, each for the long term of an open-source engine used by small and huge games:
+
+- **A scene a capture, not the cell's** (the decision above). A capture's step is keyed by the
+  content within the margin of its own box, so a city cell with dozens of rooms retraces one
+  room's capture when one room is edited, not all of them, and a street capture whose box spans
+  three cells sees all three. On the test world an edit in a cell four cells away (inside the far
+  capture's box) rebaked that capture only: the cell's probes, lightmaps and its other capture
+  came from the cache. The cost: content beyond the margin of the box shows the sky, as content
+  beyond a cell's margin already did for probes.
+- **Parts split by key.** A 128² BC6H capture is 131,040 bytes with every mip; relit at eight
+  keys it is twelve such images (1.5 MiB), of which the pair needs six (768 KiB); at thirteen
+  keys, 2.1 MiB against 768 KiB. One `reflection_capture` kind for every part (each an `MRCP`, so
+  no new texel layout; a base is `MRCP` v3 with no sun key, already a valid capture) and a small
+  index read with the cell; the payload count is a capture's keys plus two, which the manifest
+  carries at a record each.
+- **The streamer decides residency, by distance**, because lighting keeps a CPU copy of every
+  placed capture: placing every active cell's captures would hold all of them. The nearest
+  `r.gi.capture_slots` (distance to the box, smaller box first on a tie, as LGT-17 orders a
+  blend) are placed and the rest removed at once, so no more than the slots are ever placed and
+  every placed capture can hold a slot; each view still picks its `r.gi.captures_per_view` among
+  them by coverage (LGT-26). A placed capture is favoured by `r.gi.capture_stream_hysteresis_m`
+  (2 m) so a view on a border does not swap two captures back and forth. A capture that falls
+  out of the nearest goes before the one that replaces it is read, which leaves its region on
+  the probes for the few ticks the read takes; holding it would break the bound.
+- **Terms swapped in place.** A new placement of the same id would upload the bake's own mips to
+  the slot and show the bake's light until the relight reaches it, one capture a frame: on a pair
+  change every streamed capture swaps at once. `set_reflection_capture_terms` keeps the
+  generation and slot and relights the slot with the new terms; it takes the capture the
+  streamer built, so the two share one copy.
+- **No sun, no keys.** With the sun below the horizon (or no sun yet) a relit capture is placed
+  with its fixed terms only, which is exact: the sun terms' weights are zero.
+- **Determinism**: the payloads are a pure function of the cached steps' bytes; the same on 1 and
+  4 workers (`the_cook_is_the_same_bytes_on_any_worker_count`). **No cook step's version
+  changes**; existing caches miss the capture steps once because the scenes they are keyed by
+  are new. The index layout is version 1 (`STREAMED_CAPTURES_VERSION`), with one valid encoding.
+- **Eviction is safe mid-frame**: removal goes through `set_reflection_capture(id, None)`, as
+  before; the feature builds each view from its own copy of the placed set, and a freed slot is
+  written for another capture only by a later queue write.
+- **No shader, pipeline layout, PSO or material hash changes**, and no new crate edge
+  (`euc_world_render → euc_lighting` is LGT-37's).
+
+Still open:
+
+- The ranking is by distance from one eye; a game with several views (split screen) passes the
+  one it wants, or would need a ranking over several eyes.
+- Every streamed capture in a handle has one face size and encoding (lighting's rule); a cell
+  of another is refused and counted (`StreamedCaptureCounters::refused`). The cook does not
+  check it across cells.
+- A prefetch of captures just outside the nearest (to hide the read on a swap) is not built; the
+  read budget goes nearest first.
+- Data layers carry no captures (LGT-22 bakes base content only).
+- Person check: the change to how LGT-22 bakes captures (a scene a capture, origin at the
+  capture; every existing capture bake rebakes once), and its effect on capture quality where a
+  box's margin cuts off content the cell's scene held.
+- Person check: the new payload kinds `reflection_captures` (`MRCI` v1) and deferred
+  `reflection_capture` (parts as `MRCP`), and `LightingHandle::set_reflection_capture_terms`.
+- Person check: the defaults of `r.gi.capture_stream_reads` (8) and
+  `r.gi.capture_stream_hysteresis_m` (2 m).
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### LGT-28 Roughness correction for captures read at the box wall
 
