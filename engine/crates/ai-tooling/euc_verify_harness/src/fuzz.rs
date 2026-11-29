@@ -1030,7 +1030,6 @@ impl Fuzzer {
             if let Some(fixup) = &target.fixup {
                 fixup(&mut input);
             }
-            // mutants: equivalent defence in depth: a hidden failure's text is the target, id, kind and a code place, none taken from the variant
             hidden.add(&variant);
             let hang_line = hidden
                 .guarded(Failure::hidden(
@@ -1449,6 +1448,42 @@ mod tests {
             )
         );
         assert_eq!(Report::default().to_string(), "");
+    }
+
+    #[test]
+    fn a_hidden_failure_that_would_show_a_fetched_variant_is_withheld() {
+        let setup = Setup::NotConfigured;
+        let hidden = Hidden::new(&setup);
+        let id = VariantId {
+            family: Family::fuzz("t").unwrap(),
+            index: 0,
+        };
+        let bytes = b"VARIANT-BYTES-0123456789";
+        let failure = |place: &str| {
+            Failure::hidden(
+                "t",
+                id.clone(),
+                FailureKind::Hidden {
+                    kind: "panic",
+                    place: Some(place.into()),
+                },
+            )
+        };
+        let leaking = format!("src/{}.rs:1", String::from_utf8_lossy(bytes));
+        // Before the variant is added the guard knows nothing of it.
+        assert_eq!(hidden.guarded(failure(&leaking)).kind.label(), "panic");
+        hidden.add(&crate::hidden::Variant::new(id.clone(), bytes.to_vec()));
+        let withheld = hidden.guarded(failure(&leaking));
+        assert_eq!(
+            withheld.kind,
+            FailureKind::Hidden {
+                kind: "withheld",
+                place: None
+            }
+        );
+        assert_eq!(withheld.variant, Some(id.clone()));
+        assert_eq!(hidden.guarded(failure("src/a.rs:1")).kind.label(), "panic");
+        assert_eq!(hidden.summary(), setup.line());
     }
 
     #[test]
