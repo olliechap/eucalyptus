@@ -7,17 +7,27 @@
 //! the atlas and the page table rows to write into the indirection textures. For a fixed
 //! feedback stream and a fixed arrival stream every decision is the same, whatever order the
 //! source hands arrivals over in.
+//!
+//! REND-42 adds three things. Gameplay hints ([`VirtualTextureSystem::prefetch`]) ask for a
+//! region's pages before any feedback does, ranked behind feedback. Per-texture priority
+//! weights ([`VirtualTextureSystem::set_weight`]) rank a texture's pages as if they were
+//! coarser or finer. And the atlas's size follows a budget and memory pressure
+//! ([`crate::VtBudget`]): it shrinks by evicting the least recently used pages and moving the
+//! rest into a smaller square, and grows back when the pressure has eased.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use euc_io::IoPriority;
+use euc_memory::PressureLevel;
 use euc_reflect::settings::SettingValue;
 
-use crate::cache::PageCache;
+use crate::budget::VtBudget;
+use crate::cache::{Moved, PageCache};
 use crate::feedback::analyse_feedback;
 use crate::format::{VtHeader, VtPageFormat};
 use crate::layout::{PageKey, VirtualTextureId, VtLayout, VT_BORDER};
+use crate::prefetch::{PrefetchId, PrefetchStatus, VtPrefetch};
 use crate::table::{DirtyRect, PageTable};
 use crate::VtError;
 
@@ -26,6 +36,13 @@ pub const ATLAS_SIZE: &str = "r.vt.atlas_size";
 pub const PAGE_SIZE: &str = "r.vt.page_size";
 pub const MAX_UPLOADS_PER_FRAME: &str = "r.vt.max_uploads_per_frame";
 pub const MAX_REQUESTS_IN_FLIGHT: &str = "r.vt.max_requests_in_flight";
+pub const PREFETCH_MAX_IN_FLIGHT: &str = "r.vt.prefetch_max_in_flight";
+pub const PREFETCH_HOLD_FRAMES: &str = "r.vt.prefetch_hold_frames";
+pub const TEXTURE_BUDGET_PCT: &str = "r.vt.texture_budget_pct";
+pub const PRESSURE_SOFT_PCT: &str = "r.vt.pressure_soft_pct";
+pub const PRESSURE_HARD_PCT: &str = "r.vt.pressure_hard_pct";
+pub const PRESSURE_CRITICAL_PCT: &str = "r.vt.pressure_critical_pct";
+pub const PRESSURE_RECOVER_FRAMES: &str = "r.vt.pressure_recover_frames";
 
 /// Mips 0 and 1 are "near": their requests are `Visible` and due in 2 frames, and the page
 /// latency budget row is measured on them.
@@ -40,6 +57,13 @@ pub const STALE_FRAMES: u64 = 30;
 pub const RETRY_FRAMES: u64 = 60;
 /// Latency histogram buckets, in frames; the last holds everything longer.
 pub const LATENCY_BUCKETS: usize = 32;
+/// A prefetched page never takes the slot of a page feedback asked for in this many frames.
+pub const PREFETCH_PROTECT_FRAMES: u64 = 8;
+/// Hints hold at most this share of the atlas's slots (one in this many), so feedback always
+/// has the rest.
+pub const PREFETCH_ATLAS_DIVISOR: u32 = 2;
+/// The most a priority weight moves a texture's pages, in mips either way.
+pub const MAX_WEIGHT_MIPS: i32 = 4;
 
 /// Virtual texturing settings (`r.vt.*`). Missing or malformed values keep the defaults.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,6 +79,21 @@ pub struct VtSettings {
     pub max_uploads_per_frame: u32,
     /// `r.vt.max_requests_in_flight`.
     pub max_requests_in_flight: u32,
+    /// `r.vt.prefetch_max_in_flight`: reads for hints, on top of the feedback reads.
+    pub prefetch_max_in_flight: u32,
+    /// `r.vt.prefetch_hold_frames`: frames past its due frame a hint keeps its pages.
+    pub prefetch_hold_frames: u32,
+    /// `r.vt.texture_budget_pct`: the share of `ResidencyManager`'s texture budget the atlas
+    /// may take, when the feature charges one.
+    pub texture_budget_pct: u32,
+    /// `r.vt.pressure_soft_pct`: the share of its budget the atlas keeps under soft pressure.
+    pub pressure_soft_pct: u32,
+    /// `r.vt.pressure_hard_pct`.
+    pub pressure_hard_pct: u32,
+    /// `r.vt.pressure_critical_pct`.
+    pub pressure_critical_pct: u32,
+    /// `r.vt.pressure_recover_frames`: frames pressure must stay lower before the atlas grows.
+    pub pressure_recover_frames: u32,
 }
 
 impl Default for VtSettings {
@@ -65,6 +104,13 @@ impl Default for VtSettings {
             page_size: 128,
             max_uploads_per_frame: 32,
             max_requests_in_flight: 64,
+            prefetch_max_in_flight: 16,
+            prefetch_hold_frames: 120,
+            texture_budget_pct: 50,
+            pressure_soft_pct: 75,
+            pressure_hard_pct: 50,
+            pressure_critical_pct: 25,
+            pressure_recover_frames: 120,
         }
     }
 }
@@ -95,7 +141,43 @@ impl VtSettings {
         if let Some(v) = int(MAX_REQUESTS_IN_FLIGHT, 1.0, 1024.0) {
             s.max_requests_in_flight = v;
         }
+        if let Some(v) = int(PREFETCH_MAX_IN_FLIGHT, 0.0, 1024.0) {
+            s.prefetch_max_in_flight = v;
+        }
+        if let Some(v) = int(PREFETCH_HOLD_FRAMES, 0.0, 3600.0) {
+            s.prefetch_hold_frames = v;
+        }
+        if let Some(v) = int(TEXTURE_BUDGET_PCT, 1.0, 100.0) {
+            s.texture_budget_pct = v;
+        }
+        if let Some(v) = int(PRESSURE_SOFT_PCT, 1.0, 100.0) {
+            s.pressure_soft_pct = v;
+        }
+        if let Some(v) = int(PRESSURE_HARD_PCT, 1.0, 100.0) {
+            s.pressure_hard_pct = v;
+        }
+        if let Some(v) = int(PRESSURE_CRITICAL_PCT, 1.0, 100.0) {
+            s.pressure_critical_pct = v;
+        }
+        if let Some(v) = int(PRESSURE_RECOVER_FRAMES, 0.0, 3600.0) {
+            s.pressure_recover_frames = v;
+        }
         s
+    }
+
+    /// Bytes a slot takes in an RGBA8 atlas.
+    pub fn slot_bytes(&self) -> u64 {
+        u64::from(self.slot_texels()) * u64::from(self.slot_texels()) * 4
+    }
+
+    /// Texels a side of an atlas of `slots_per_side` slots a side: `r.vt.atlas_size` at the
+    /// largest, so a full atlas is the one REND-04 made, and exactly the slots otherwise.
+    pub fn atlas_side(&self, slots_per_side: u32) -> u32 {
+        if slots_per_side >= self.slots_per_side() {
+            self.atlas_size
+        } else {
+            slots_per_side * self.slot_texels()
+        }
     }
 
     /// Texels a slot takes: a page and its border.
@@ -147,10 +229,24 @@ pub struct TableUpload {
     pub words: Vec<u32>,
 }
 
+/// The atlas changed size this frame (REND-42). Before this frame's uploads, the GPU makes a
+/// new atlas of `side` texels and copies every page in `moves` from its old slot in the old
+/// atlas to its new slot in the new one; pages not listed were evicted. Every texture's
+/// `VtParams` takes the new `slots_per_side` and `side`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AtlasResize {
+    pub slots_per_side: u32,
+    pub side: u32,
+    /// `(from, to)` slot of every page resident after the resize, in key order.
+    pub moves: Vec<(u16, u16)>,
+}
+
 /// What one [`VirtualTextureSystem::update`] decided.
 #[derive(Clone, Debug, Default)]
 pub struct VtFrame {
     pub frame: u64,
+    /// Applied before `uploads`.
+    pub resize: Option<AtlasResize>,
     pub uploads: Vec<PageUpload>,
     pub tables: Vec<TableUpload>,
     pub evicted: Vec<PageKey>,
@@ -191,6 +287,23 @@ pub struct VtStats {
     /// Frames whose feedback had a pixel sampling more than 2 mips coarser than it asked:
     /// `vt.fallback_frames`.
     pub fallback_frames: u64,
+    /// Live hints.
+    pub prefetch_hints: usize,
+    /// Pages the live hints want this frame (capped at half the atlas).
+    pub prefetch_pages: usize,
+    pub prefetch_in_flight: usize,
+    pub prefetch_requested_total: u64,
+    pub prefetch_uploaded_total: u64,
+    /// Hints whose pages were not all resident at their due frame.
+    pub prefetch_late_total: u64,
+    /// Slots the atlas has now, and the most it can have.
+    pub slots: u32,
+    pub max_slots: u32,
+    /// Bytes of the atlas now.
+    pub atlas_bytes: u64,
+    pub resizes_total: u64,
+    /// Pages evicted to shrink the atlas.
+    pub shrink_evicted_total: u64,
 }
 
 impl VtStats {
@@ -220,10 +333,28 @@ impl VtStats {
     }
 }
 
-/// Request order: a top-mip page first, then coarser mips, then more pixels, then key. Coarse
-/// first closes the gap between what is shown and what is asked for fastest, a mip at a time
-/// over the widest area; a page's ancestors are few, so its own read follows soon after.
-type Rank = (Reverse<bool>, Reverse<u8>, Reverse<u32>, PageKey);
+/// Request order: a top-mip page first, then every page feedback asks for, then hints'
+/// pages. Feedback pages go coarser mips first, then more pixels, then key. Coarse first
+/// closes the gap between what is shown and what is asked for fastest, a mip at a time over
+/// the widest area; a page's ancestors are few, so its own read follows soon after. A weight
+/// moves a texture's pages by sixteenths of a mip in `coarse`. Hints' pages go by due frame,
+/// then coarse first, then key.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Rank {
+    top: Reverse<bool>,
+    /// 0 for feedback, 1 for hints.
+    tier: u8,
+    due: u64,
+    coarse: Reverse<i32>,
+    count: Reverse<u32>,
+    key: PageKey,
+}
+
+impl Rank {
+    fn prefetch(&self) -> bool {
+        self.tier == 1
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct InFlight {
@@ -231,6 +362,13 @@ struct InFlight {
     wanted: u64,
     rank: Rank,
     critical: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Hint {
+    hint: VtPrefetch,
+    /// The hint's pages were all resident at its due frame, or it was counted late.
+    judged: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -243,6 +381,15 @@ struct Waiting {
 struct Texture {
     header: VtHeader,
     table: PageTable,
+    /// The priority weight as sixteenths of a mip: positive ranks the texture's pages as if
+    /// coarser (sooner asked, later evicted).
+    bias: i32,
+}
+
+impl Texture {
+    fn coarse(&self, mip: u8) -> i32 {
+        i32::from(mip) * 16 + self.bias
+    }
 }
 
 /// Every virtual texture's page table, the shared page cache and the request queue.
@@ -257,6 +404,10 @@ pub struct VirtualTextureSystem {
     waiting: BTreeMap<Rank, Waiting>,
     retry_after: BTreeMap<PageKey, u64>,
     to_cancel: BTreeSet<PageKey>,
+    hints: BTreeMap<PrefetchId, Hint>,
+    next_hint: u64,
+    budget: VtBudget,
+    slots_per_side: u32,
     frame: VtFrame,
     stats: VtStats,
     scratch_words: Vec<u64>,
@@ -278,6 +429,10 @@ impl VirtualTextureSystem {
             waiting: BTreeMap::new(),
             retry_after: BTreeMap::new(),
             to_cancel: BTreeSet::new(),
+            hints: BTreeMap::new(),
+            next_hint: 0,
+            budget: VtBudget::default(),
+            slots_per_side: settings.slots_per_side(),
             frame: VtFrame::default(),
             stats: VtStats::default(),
             scratch_words: Vec::new(),
@@ -311,11 +466,11 @@ impl VirtualTextureSystem {
             )));
         }
         let (px, py) = layout.pages(layout.top_mip());
-        if px * py * 2 > self.cache.capacity() {
+        if px * py * 2 > self.settings.slots() {
             return Err(VtError::Layout(format!(
                 "a top mip of {} pages needs more of the atlas's {} slots",
                 px * py,
-                self.cache.capacity()
+                self.settings.slots()
             )));
         }
         let id = VirtualTextureId(self.next_id);
@@ -325,6 +480,7 @@ impl VirtualTextureSystem {
             Texture {
                 header: *header,
                 table: PageTable::new(layout),
+                bias: 0,
             },
         );
         Ok(id)
@@ -346,8 +502,232 @@ impl VirtualTextureSystem {
             self.in_flight.remove(&key);
             self.to_cancel.insert(key);
         }
-        self.waiting.retain(|rank, _| rank.3.vt != id);
+        self.waiting.retain(|rank, _| rank.key.vt != id);
         self.retry_after.retain(|k, _| k.vt != id);
+        self.hints.retain(|_, h| h.hint.vt != id);
+    }
+
+    /// Sets a texture's priority weight (1 by default): its pages rank as if `log2(weight)`
+    /// mips coarser, at most [`MAX_WEIGHT_MIPS`] either way, in sixteenths of a mip. A
+    /// heavier texture's pages are asked for and placed sooner and evicted later than a
+    /// lighter one's at the same mip, so when the atlas is short the heavier keeps finer mips.
+    /// Weights never put a page ahead of a top mip, nor a hint's page ahead of feedback.
+    pub fn set_weight(&mut self, id: VirtualTextureId, weight: f32) {
+        let bias = weight_bias(weight);
+        let Some(texture) = self.textures.get_mut(&id) else {
+            return;
+        };
+        if texture.bias == bias {
+            return;
+        }
+        texture.bias = bias;
+        self.cache
+            .reorder(id, |k| i32::from(k.mip) * 16 + bias);
+    }
+
+    /// A texture's weight as [`VirtualTextureSystem::set_weight`] keeps it.
+    pub fn weight(&self, id: VirtualTextureId) -> Option<f32> {
+        self.textures
+            .get(&id)
+            .map(|t| (t.bias as f32 / 16.0).exp2())
+    }
+
+    /// Asks for a region's pages before feedback does: a gameplay hint.
+    ///
+    /// The rules:
+    /// - Pages go coarse first, from the top mip down to `mip`, over the region.
+    /// - **A hint never starves feedback.** Its reads have their own allowance
+    ///   (`r.vt.prefetch_max_in_flight`) on top of `r.vt.max_requests_in_flight`, at
+    ///   `IoPriority::Prefetch`, below any page feedback asks for; its arrivals are placed after
+    ///   every feedback arrival of the frame; it never takes the slot of a page feedback asked
+    ///   for in the last [`PREFETCH_PROTECT_FRAMES`]; and hints hold at most half the atlas.
+    /// - Ranked among themselves by due frame, then coarse first, then key, so the same hints
+    ///   and frames make the same requests.
+    /// - The hint's resident pages count as used every frame until `r.vt.prefetch_hold_frames`
+    ///   after its due frame, so the least recently used eviction keeps them for the arrival;
+    ///   then the hint ends and feedback takes over.
+    /// - A page feedback also asks for is feedback's: ranked and placed as visible.
+    /// - [`VirtualTextureSystem::cancel_prefetch`] and [`VirtualTextureSystem::replace_prefetch`]
+    ///   end or change a hint; its reads that nothing else wants are cancelled at the next update.
+    pub fn prefetch(&mut self, hint: VtPrefetch) -> Result<PrefetchId, VtError> {
+        let hint = self.check_hint(hint)?;
+        let id = PrefetchId(self.next_hint);
+        self.next_hint += 1;
+        self.hints.insert(
+            id,
+            Hint {
+                hint,
+                judged: false,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Replaces a live hint's region, mip and due frame, keeping its handle: a camera path
+    /// that changed. False when the hint has ended.
+    pub fn replace_prefetch(&mut self, id: PrefetchId, hint: VtPrefetch) -> Result<bool, VtError> {
+        let hint = self.check_hint(hint)?;
+        Ok(match self.hints.get_mut(&id) {
+            Some(h) => {
+                *h = Hint {
+                    hint,
+                    judged: false,
+                };
+                true
+            }
+            None => false,
+        })
+    }
+
+    /// Ends a hint. False when it had already ended.
+    pub fn cancel_prefetch(&mut self, id: PrefetchId) -> bool {
+        self.hints.remove(&id).is_some()
+    }
+
+    /// How far a live hint has got; `None` once it has ended.
+    pub fn prefetch_status(&self, id: PrefetchId) -> Option<PrefetchStatus> {
+        let h = self.hints.get(&id)?;
+        let mut status = PrefetchStatus {
+            due_frame: h.hint.due_frame,
+            ..PrefetchStatus::default()
+        };
+        self.hint_pages(&h.hint, usize::MAX, |key| {
+            status.pages += 1;
+            if self.cache.slot(key).is_some() {
+                status.resident += 1;
+            }
+        });
+        Some(status)
+    }
+
+    fn check_hint(&self, hint: VtPrefetch) -> Result<VtPrefetch, VtError> {
+        let Some(t) = self.textures.get(&hint.vt) else {
+            return Err(VtError::Layout(format!(
+                "no virtual texture {} to prefetch",
+                hint.vt.0
+            )));
+        };
+        let layout = t.header.layout;
+        if hint.region.pages(&layout, 0).is_none() {
+            return Err(VtError::Layout(format!(
+                "an empty prefetch region {:?}",
+                hint.region
+            )));
+        }
+        Ok(VtPrefetch {
+            mip: hint.mip.min(layout.top_mip()),
+            ..hint
+        })
+    }
+
+    /// A hint's pages, coarse first, stopping after `cap`.
+    fn hint_pages(&self, hint: &VtPrefetch, cap: usize, mut f: impl FnMut(PageKey)) -> usize {
+        let Some(t) = self.textures.get(&hint.vt) else {
+            return 0;
+        };
+        let layout = t.header.layout;
+        let mut n = 0;
+        for mip in (hint.mip..=layout.top_mip()).rev() {
+            let Some((x0, y0, x1, y1)) = hint.region.pages(&layout, mip) else {
+                return n;
+            };
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    if n >= cap {
+                        return n;
+                    }
+                    f(PageKey::new(hint.vt, mip, x, y));
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Sets the atlas's budget in bytes (`None`: only `r.vt.atlas_size` limits it). The atlas
+    /// resizes at the next update.
+    pub fn set_budget_bytes(&mut self, bytes: Option<u64>) {
+        self.budget.set_budget_bytes(bytes);
+    }
+
+    pub fn budget_bytes(&self) -> Option<u64> {
+        self.budget.budget_bytes()
+    }
+
+    /// The memory pressure the atlas is under. A higher level shrinks the atlas at the next
+    /// update; a lower one grows it after `r.vt.pressure_recover_frames`.
+    pub fn on_memory_pressure(&mut self, level: PressureLevel) {
+        self.budget.set_pressure(level);
+    }
+
+    /// The pressure level the atlas is sized for now.
+    pub fn applied_pressure(&self) -> PressureLevel {
+        self.budget.applied()
+    }
+
+    /// Slots a side of the atlas now.
+    pub fn slots_per_side(&self) -> u32 {
+        self.slots_per_side
+    }
+
+    /// Texels a side of the atlas now.
+    pub fn atlas_side(&self) -> u32 {
+        self.settings.atlas_side(self.slots_per_side)
+    }
+
+    /// Bytes of the atlas now.
+    pub fn atlas_bytes(&self) -> u64 {
+        let side = u64::from(self.atlas_side());
+        side * side * 4
+    }
+
+    /// Shrinks or grows the atlas to what the budget and the pressure allow.
+    fn follow_budget(&mut self, frame: u64) {
+        self.budget
+            .step(frame, u64::from(self.settings.pressure_recover_frames));
+        let side = self
+            .budget
+            .slots_per_side(&self.settings, self.cache.pinned_len() as u32);
+        if side == self.slots_per_side {
+            return;
+        }
+        let capacity = side * side;
+        while self.cache.len() > capacity as usize {
+            let Some(victim) = self.cache.evict_lru() else {
+                break;
+            };
+            if let Some(t) = self.textures.get_mut(&victim.vt) {
+                t.table
+                    .set(victim.mip, victim.x.into(), victim.y.into(), None);
+            }
+            self.frame.evicted.push(victim);
+            self.stats.evicted_total += 1;
+            self.stats.shrink_evicted_total += 1;
+        }
+        let moved: BTreeMap<PageKey, Moved> = self
+            .cache
+            .resize(capacity)
+            .into_iter()
+            .map(|m| (m.key, m))
+            .collect();
+        for m in moved.values() {
+            if let Some(t) = self.textures.get_mut(&m.key.vt) {
+                t.table
+                    .set(m.key.mip, m.key.x.into(), m.key.y.into(), Some(m.to));
+            }
+        }
+        let moves = self
+            .cache
+            .iter()
+            .map(|(key, slot)| (moved.get(&key).map_or(slot, |m| m.from), slot))
+            .collect();
+        self.slots_per_side = side;
+        self.frame.resize = Some(AtlasResize {
+            slots_per_side: side,
+            side: self.settings.atlas_side(side),
+            moves,
+        });
+        self.stats.resizes_total += 1;
     }
 
     pub fn header(&self, id: VirtualTextureId) -> Option<&VtHeader> {
@@ -392,6 +772,7 @@ impl VirtualTextureSystem {
                 | (u64::from(k.y) << 16)
                 | u64::from(k.x)
         };
+        mix(u64::from(self.cache.capacity()));
         for (key, slot) in self.cache.iter() {
             mix(word(key));
             mix(u64::from(slot));
@@ -415,6 +796,9 @@ impl VirtualTextureSystem {
             self.frame.cancelled.push(key);
             self.stats.cancelled_total += 1;
         }
+
+        // 0. The atlas's size under the budget and memory pressure.
+        self.follow_budget(frame);
 
         // 1. Feedback: every page asked for, with its pixel count.
         let mut asked: BTreeMap<PageKey, u32> = BTreeMap::new();
@@ -474,11 +858,91 @@ impl VirtualTextureSystem {
             }
         }
 
-        // 3. Cancel reads nothing has wanted for a while.
+        // 2b. Hints: their resident pages are used this frame; the missing ones are candidates
+        // behind feedback's. A page feedback asks for stays feedback's.
+        self.hints
+            .retain(|_, h| frame <= h.hint.due_frame + u64::from(self.settings.prefetch_hold_frames));
+        let mut hinted: BTreeMap<PageKey, u64> = BTreeMap::new();
+        let mut cap = (self.cache.capacity() / PREFETCH_ATLAS_DIVISOR) as usize;
+        let mut hints: Vec<(u64, PrefetchId)> = self
+            .hints
+            .iter()
+            .map(|(id, h)| (h.hint.due_frame, *id))
+            .collect();
+        hints.sort_unstable();
+        for (_, id) in hints {
+            let hint = self.hints[&id].hint;
+            let mut pages = Vec::new();
+            cap -= self.hint_pages(&hint, cap, |key| pages.push(key));
+            let mut all = true;
+            for key in pages {
+                if self.cache.touch(key, frame) {
+                    continue;
+                }
+                all = false;
+                if candidates.contains_key(&key) {
+                    continue;
+                }
+                let due = hinted.entry(key).or_insert(hint.due_frame);
+                *due = (*due).min(hint.due_frame);
+                if let Some(f) = self.in_flight.get_mut(&key) {
+                    f.wanted = frame;
+                }
+            }
+            let h = self.hints.get_mut(&id).expect("listed");
+            if !h.judged && frame >= hint.due_frame {
+                h.judged = true;
+                if !all {
+                    self.stats.prefetch_late_total += 1;
+                }
+            }
+        }
+        // A page in flight for a hint that feedback now asks for is placed as feedback's.
+        for (key, &(_, count)) in &candidates {
+            let Some(f) = self.in_flight.get_mut(key) else {
+                continue;
+            };
+            if f.rank.prefetch() {
+                let t = &self.textures[&key.vt];
+                f.rank = Rank {
+                    top: Reverse(false),
+                    tier: 0,
+                    due: 0,
+                    coarse: Reverse(t.coarse(key.mip)),
+                    count: Reverse(count),
+                    key: *key,
+                };
+            }
+        }
+
+        let promote: Vec<Rank> = self
+            .waiting
+            .keys()
+            .filter(|r| r.prefetch() && candidates.contains_key(&r.key))
+            .copied()
+            .collect();
+        for old in promote {
+            let w = self.waiting.remove(&old).expect("listed");
+            let t = &self.textures[&old.key.vt];
+            let rank = Rank {
+                top: Reverse(false),
+                tier: 0,
+                due: 0,
+                coarse: Reverse(t.coarse(old.key.mip)),
+                count: Reverse(candidates[&old.key].1),
+                key: old.key,
+            };
+            self.waiting.insert(rank, w);
+        }
+
+        // 3. Cancel reads nothing has wanted for a while, and hints' reads nothing wants now.
         let stale: Vec<PageKey> = self
             .in_flight
             .iter()
-            .filter(|(_, f)| !f.critical && f.wanted + STALE_FRAMES < frame)
+            .filter(|(_, f)| {
+                !f.critical
+                    && (f.wanted + STALE_FRAMES < frame || (f.rank.prefetch() && f.wanted < frame))
+            })
             .map(|(k, _)| *k)
             .collect();
         for key in stale {
@@ -490,37 +954,81 @@ impl VirtualTextureSystem {
 
         // 4. Ask for the best-ranked missing pages, up to the in-flight cap.
         self.retry_after.retain(|_, after| *after > frame);
-        let waiting: BTreeSet<PageKey> = self.waiting.keys().map(|r| r.3).collect();
+        let waiting: BTreeSet<PageKey> = self.waiting.keys().map(|r| r.key).collect();
+        let open = |k: &PageKey| {
+            !self.in_flight.contains_key(k)
+                && !self.retry_after.contains_key(k)
+                && !waiting.contains(k)
+        };
         let mut ranked: Vec<(Rank, u8)> = candidates
             .iter()
-            .filter(|(k, _)| {
-                !self.in_flight.contains_key(k)
-                    && !self.retry_after.contains_key(k)
-                    && !waiting.contains(k)
-            })
+            .filter(|(k, _)| open(k))
             .map(|(k, &(error, count))| {
-                let top = k.mip == self.textures[&k.vt].header.layout.top_mip();
-                ((Reverse(top), Reverse(k.mip), Reverse(count), *k), error)
+                let t = &self.textures[&k.vt];
+                let top = k.mip == t.header.layout.top_mip();
+                let rank = Rank {
+                    top: Reverse(top),
+                    tier: 0,
+                    due: 0,
+                    coarse: Reverse(t.coarse(k.mip)),
+                    count: Reverse(count),
+                    key: *k,
+                };
+                (rank, error)
             })
+            .chain(hinted.iter().filter(|(k, _)| open(k)).map(|(k, &due)| {
+                let t = &self.textures[&k.vt];
+                let rank = Rank {
+                    top: Reverse(false),
+                    tier: 1,
+                    due,
+                    coarse: Reverse(t.coarse(k.mip)),
+                    count: Reverse(0),
+                    key: *k,
+                };
+                (rank, 0)
+            }))
             .collect();
         ranked.sort_unstable();
-        let room =
-            (self.settings.max_requests_in_flight as usize).saturating_sub(self.in_flight.len());
-        for (rank, error) in ranked.into_iter().take(room) {
-            let key = rank.3;
-            let critical = rank.0 .0;
-            let priority = if critical {
+        let prefetching = self.in_flight.values().filter(|f| f.rank.prefetch()).count();
+        let mut room = (self.settings.max_requests_in_flight as usize)
+            .saturating_sub(self.in_flight.len() - prefetching);
+        let mut prefetch_room =
+            (self.settings.prefetch_max_in_flight as usize).saturating_sub(prefetching);
+        for (rank, error) in ranked {
+            if room == 0 && prefetch_room == 0 {
+                break;
+            }
+            let key = rank.key;
+            let critical = rank.top.0;
+            let left = if rank.prefetch() {
+                &mut prefetch_room
+            } else {
+                &mut room
+            };
+            if *left == 0 {
+                continue;
+            }
+            *left -= 1;
+            let priority = if rank.prefetch() {
+                IoPriority::Prefetch
+            } else if critical {
                 IoPriority::Critical
             } else if key.mip < NEAR_MIPS || error >= 3 {
                 IoPriority::Visible
             } else {
                 IoPriority::Near
             };
-            let deadline = if key.mip < NEAR_MIPS {
+            let deadline = if rank.prefetch() {
+                rank.due.saturating_sub(frame).clamp(1, u64::from(u32::MAX)) as u32
+            } else if key.mip < NEAR_MIPS {
                 NEAR_DEADLINE_FRAMES
             } else {
                 FAR_DEADLINE_FRAMES
             };
+            if rank.prefetch() {
+                self.stats.prefetch_requested_total += 1;
+            }
             source.request(key, priority, deadline);
             self.in_flight.insert(
                 key,
@@ -571,9 +1079,24 @@ impl VirtualTextureSystem {
             let Some((&rank, _)) = self.waiting.first_key_value() else {
                 break;
             };
-            let key = rank.3;
-            let Some(spot) = self.cache.insert(key, frame, rank.0 .0) else {
-                self.stats.atlas_full_total += 1;
+            let key = rank.key;
+            let spot = if rank.prefetch() {
+                // Behind every feedback arrival; never in a slot feedback used lately.
+                self.cache.insert_with(
+                    key,
+                    frame,
+                    false,
+                    rank.coarse.0,
+                    frame.saturating_sub(PREFETCH_PROTECT_FRAMES),
+                )
+            } else {
+                self.cache
+                    .insert_with(key, frame, rank.top.0, rank.coarse.0, frame)
+            };
+            let Some(spot) = spot else {
+                if !rank.prefetch() {
+                    self.stats.atlas_full_total += 1;
+                }
                 break;
             };
             let waiting = self.waiting.remove(&rank).expect("first entry");
@@ -590,7 +1113,9 @@ impl VirtualTextureSystem {
                 .table
                 .set(key.mip, key.x.into(), key.y.into(), Some(spot.slot));
             let latency = ((frame - waiting.asked) as usize).min(LATENCY_BUCKETS - 1);
-            if key.mip < NEAR_MIPS {
+            if rank.prefetch() {
+                self.stats.prefetch_uploaded_total += 1;
+            } else if key.mip < NEAR_MIPS {
                 self.stats.near_latency[latency] += 1;
             } else {
                 self.stats.far_latency[latency] += 1;
@@ -625,6 +1150,12 @@ impl VirtualTextureSystem {
             }
         }
         self.stats.resident = self.cache.len();
+        self.stats.prefetch_hints = self.hints.len();
+        self.stats.prefetch_pages = hinted.len();
+        self.stats.prefetch_in_flight = self.in_flight.values().filter(|f| f.rank.prefetch()).count();
+        self.stats.slots = self.cache.capacity();
+        self.stats.max_slots = self.settings.slots();
+        self.stats.atlas_bytes = self.atlas_bytes();
         self.stats.in_flight = self.in_flight.len();
         self.stats.waiting = self.waiting.len();
         &self.frame
@@ -639,4 +1170,14 @@ impl VirtualTextureSystem {
     pub fn slot(&self, key: PageKey) -> Option<u16> {
         self.cache.slot(key)
     }
+}
+
+/// A weight as sixteenths of a mip: `16 log2(weight)`, rounded, at most [`MAX_WEIGHT_MIPS`]
+/// either way. Not finite or not positive counts as 1.
+pub fn weight_bias(weight: f32) -> i32 {
+    if !weight.is_finite() || weight <= 0.0 {
+        return 0;
+    }
+    let limit = MAX_WEIGHT_MIPS * 16;
+    ((weight.log2() * 16.0).round() as i32).clamp(-limit, limit)
 }

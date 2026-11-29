@@ -306,6 +306,16 @@ impl VtParams {
         }
     }
 
+    /// The same parameters for an atlas of `slots_per_side` slots and `side` texels a side
+    /// (REND-42: the atlas resizes).
+    pub fn with_atlas(self, slots_per_side: u32, side: u32) -> Self {
+        Self {
+            slots_per_side,
+            atlas_texels: side as f32,
+            ..self
+        }
+    }
+
     pub fn to_bytes(&self) -> [u8; 64] {
         let mut out = [0u8; 64];
         let words: [u32; 16] = [

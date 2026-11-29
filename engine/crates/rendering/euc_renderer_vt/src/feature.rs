@@ -20,9 +20,12 @@
 //! material instance names the texture it samples.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_asset_db::AssetId;
+use euc_io::{IoPriority, ResidencyManager, StreamCategory};
+use euc_memory::{MemorySystem, PressureLevel, SubscriptionId};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     BufferWrite, BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError,
@@ -34,10 +37,13 @@ use crate::format::{VtHeader, VtIndex, VtPageFormat};
 use crate::gpu::{VtGpu, FEEDBACK_IN_FLIGHT};
 use crate::io::IoPageSource;
 use crate::layout::VirtualTextureId;
+use crate::prefetch::{PrefetchId, PrefetchStatus, VtPrefetch, VtRegion};
 use crate::shader::VtFeedbackHeader;
 use crate::system::{
     PageArrival, PageSource, VirtualTextureSystem, VtSettings, VtStats, ATLAS_SIZE, FEEDBACK_SCALE,
-    MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME, PAGE_SIZE,
+    MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME, PAGE_SIZE, PREFETCH_HOLD_FRAMES,
+    PREFETCH_MAX_IN_FLIGHT, PRESSURE_CRITICAL_PCT, PRESSURE_HARD_PCT, PRESSURE_RECOVER_FRAMES,
+    PRESSURE_SOFT_PCT, TEXTURE_BUDGET_PCT,
 };
 use crate::{PageKey, VtError};
 
@@ -123,6 +129,33 @@ struct VtState {
     kept: Vec<(u64, Vec<u32>)>,
     /// Materials write feedback; off freezes what is asked for.
     feedback_on: bool,
+    /// The last frame `prepare` ran: hints' deadlines count from it.
+    frame: u64,
+    /// Where the atlas is charged, and whether its entry is held there yet.
+    residency: Option<(Arc<ResidencyManager>, bool)>,
+}
+
+/// The `ResidencyManager` entry an atlas of `format` is charged as.
+pub fn atlas_asset_id(format: VtPageFormat) -> AssetId {
+    AssetId::from_path(&format!("euc_renderer_vt/atlas/{format:?}"))
+}
+
+fn level_from(v: u8) -> PressureLevel {
+    match v {
+        0 => PressureLevel::Ok,
+        1 => PressureLevel::Soft,
+        2 => PressureLevel::Hard,
+        _ => PressureLevel::Critical,
+    }
+}
+
+fn level_to(level: PressureLevel) -> u8 {
+    match level {
+        PressureLevel::Ok => 0,
+        PressureLevel::Soft => 1,
+        PressureLevel::Hard => 2,
+        PressureLevel::Critical => 3,
+    }
 }
 
 /// The game's handle on a [`VirtualTextureFeature`]: adds and removes textures by name and
@@ -131,6 +164,9 @@ struct VtState {
 pub struct VirtualTextures {
     state: Arc<Mutex<VtState>>,
     bindings: SharedVtBindings,
+    /// The memory pressure level, set from any thread without a lock (a pressure callback may
+    /// run inside a `Drop`); `prepare` hands it to the system.
+    pressure: Arc<AtomicU8>,
 }
 
 impl VirtualTextures {
@@ -235,6 +271,114 @@ impl VirtualTextures {
         std::mem::take(&mut self.lock().kept)
     }
 
+    /// Asks for a region of the texture named `name` down to `mip`, wanted within
+    /// `deadline_frames` frames of the last one prepared: a gameplay hint (REND-42). See
+    /// [`VirtualTextureSystem::prefetch`] for how hints rank against feedback.
+    pub fn prefetch(
+        &self,
+        name: &str,
+        region: VtRegion,
+        mip: u8,
+        deadline_frames: u32,
+    ) -> Result<PrefetchId, VtError> {
+        let mut state = self.lock();
+        let hint = Self::hint(&state, name, region, mip, deadline_frames)?;
+        state.system.prefetch(hint)
+    }
+
+    /// Changes a live hint, keeping its handle: a camera path that changed. False when the
+    /// hint has ended.
+    pub fn replace_prefetch(
+        &self,
+        id: PrefetchId,
+        name: &str,
+        region: VtRegion,
+        mip: u8,
+        deadline_frames: u32,
+    ) -> Result<bool, VtError> {
+        let mut state = self.lock();
+        let hint = Self::hint(&state, name, region, mip, deadline_frames)?;
+        state.system.replace_prefetch(id, hint)
+    }
+
+    fn hint(
+        state: &VtState,
+        name: &str,
+        region: VtRegion,
+        mip: u8,
+        deadline_frames: u32,
+    ) -> Result<VtPrefetch, VtError> {
+        let vt = *state
+            .names
+            .get(name)
+            .ok_or_else(|| VtError::Layout(format!("no virtual texture named {name}")))?;
+        Ok(VtPrefetch {
+            vt,
+            region,
+            mip,
+            due_frame: state.frame + u64::from(deadline_frames),
+        })
+    }
+
+    /// Ends a hint. False when it had already ended.
+    pub fn cancel_prefetch(&self, id: PrefetchId) -> bool {
+        self.lock().system.cancel_prefetch(id)
+    }
+
+    /// How far a hint has got: a loading screen can wait for [`PrefetchStatus::ready`].
+    pub fn prefetch_status(&self, id: PrefetchId) -> Option<PrefetchStatus> {
+        self.lock().system.prefetch_status(id)
+    }
+
+    /// Sets the priority weight of the texture named `name` (1 by default; see
+    /// [`VirtualTextureSystem::set_weight`]).
+    pub fn set_weight(&self, name: &str, weight: f32) {
+        let mut state = self.lock();
+        if let Some(id) = state.names.get(name).copied() {
+            state.system.set_weight(id, weight);
+        }
+    }
+
+    /// Reports the memory pressure level; the atlas follows from the next frame. Takes no
+    /// lock, so it may be called from a pressure callback.
+    pub fn set_memory_pressure(&self, level: PressureLevel) {
+        self.pressure.store(level_to(level), Ordering::Relaxed);
+    }
+
+    /// Follows the process's memory pressure ([`MemorySystem::on_pressure`]) from now on, and
+    /// takes its level now. Unsubscribe with [`MemorySystem::unsubscribe`].
+    pub fn follow_memory_pressure(&self) -> SubscriptionId {
+        let pressure = self.pressure.clone();
+        let id = MemorySystem::on_pressure(Box::new(move |level| {
+            pressure.store(level_to(level), Ordering::Relaxed);
+        }));
+        self.set_memory_pressure(MemorySystem::pressure());
+        id
+    }
+
+    /// Sets the atlas's budget in bytes directly (`None`: only `r.vt.atlas_size` limits it).
+    /// A manager given to [`VirtualTextures::charge_to`] sets it every frame instead.
+    pub fn set_budget_bytes(&self, bytes: Option<u64>) {
+        self.lock().system.set_budget_bytes(bytes);
+    }
+
+    /// Charges the atlas to `manager`'s texture budget (`None` stops): every frame the atlas's
+    /// bytes are admitted as one held `StreamCategory::Textures` entry ([`atlas_asset_id`]),
+    /// so other streamed textures are evicted to make room for it and the manager never evicts
+    /// it, and the atlas's own budget is `r.vt.texture_budget_pct` of the texture budget.
+    pub fn charge_to(&self, manager: Option<Arc<ResidencyManager>>) {
+        let mut state = self.lock();
+        let format = state.system.format();
+        if let Some((old, held)) = state.residency.take() {
+            if held {
+                old.release(atlas_asset_id(format));
+            }
+            old.remove(atlas_asset_id(format));
+            state.system.set_budget_bytes(None);
+        }
+        state.residency = manager.map(|m| (m, false));
+    }
+
     /// Runs `f` over the system: its page tables, slots and last frame.
     pub fn with_system<R>(&self, f: impl FnOnce(&VirtualTextureSystem) -> R) -> R {
         f(&self.lock().system)
@@ -270,8 +414,10 @@ pub struct VirtualTextureFeature {
     /// The frame whose main view last read the feedback.
     read_frame: Option<u64>,
     feedback_skipped: Arc<Mutex<u64>>,
+    pressure: Arc<AtomicU8>,
     counters: Counters,
     stats: VtStats,
+    pressure_applied: PressureLevel,
     error: Option<String>,
 }
 
@@ -289,6 +435,8 @@ impl VirtualTextureFeature {
             keep_feedback: false,
             kept: Vec::new(),
             feedback_on: true,
+            frame: 0,
+            residency: None,
         };
         Self {
             settings,
@@ -300,8 +448,10 @@ impl VirtualTextureFeature {
             retired: Vec::new(),
             read_frame: None,
             feedback_skipped: Arc::new(Mutex::new(0)),
+            pressure: Arc::new(AtomicU8::new(0)),
             counters: Counters::default(),
             stats: VtStats::default(),
+            pressure_applied: PressureLevel::Ok,
             error: None,
         }
     }
@@ -311,6 +461,7 @@ impl VirtualTextureFeature {
         VirtualTextures {
             state: self.state.clone(),
             bindings: self.bindings.clone(),
+            pressure: self.pressure.clone(),
         }
     }
 
@@ -478,12 +629,46 @@ impl VirtualTextureFeature {
         if state.keep_feedback {
             state.kept.extend(landed);
         }
-        let VtState { system, pages, .. } = &mut *state;
+        state.frame = ctx.frame;
+        let format = self.format;
+        let VtState {
+            system,
+            pages,
+            residency,
+            ..
+        } = &mut *state;
+        system.on_memory_pressure(level_from(self.pressure.load(Ordering::Relaxed)));
+        if let Some((manager, _)) = residency {
+            let budget = manager.budget(StreamCategory::Textures);
+            let pct = u64::from(self.settings.texture_budget_pct);
+            system.set_budget_bytes(Some(budget / 100 * pct + budget % 100 * pct / 100));
+        }
         let frame = system.update(ctx.frame, pages);
-        if let Some(gpu) = &self.gpu {
-            gpu.apply(device, frame)?;
+        if let Some(gpu) = &mut self.gpu {
+            if gpu.apply(device, frame)? {
+                let atlas = gpu.atlas();
+                let mut table = self.bindings.lock().unwrap_or_else(|p| p.into_inner());
+                for binding in table.textures.values_mut() {
+                    binding.atlas = atlas;
+                }
+                table.revision += 1;
+            }
+        }
+        if let Some((manager, held)) = residency {
+            let id = atlas_asset_id(format);
+            manager.admit(
+                id,
+                StreamCategory::Textures,
+                0,
+                system.atlas_bytes(),
+                IoPriority::Critical,
+            );
+            if !*held {
+                *held = manager.acquire(id);
+            }
         }
         self.stats = system.stats().clone();
+        self.pressure_applied = system.applied_pressure();
         let textures = system.textures().count() as u64;
         let feedback_on = state.feedback_on;
         drop(state);
@@ -585,6 +770,13 @@ impl RenderFeature for VirtualTextureFeature {
             PAGE_SIZE,
             MAX_UPLOADS_PER_FRAME,
             MAX_REQUESTS_IN_FLIGHT,
+            PREFETCH_MAX_IN_FLIGHT,
+            PREFETCH_HOLD_FRAMES,
+            TEXTURE_BUDGET_PCT,
+            PRESSURE_SOFT_PCT,
+            PRESSURE_HARD_PCT,
+            PRESSURE_CRITICAL_PCT,
+            PRESSURE_RECOVER_FRAMES,
         ]
     }
 
@@ -623,6 +815,17 @@ impl RenderFeature for VirtualTextureFeature {
             ("fallback_frames", s.fallback_frames),
             ("fallback_worst", u64::from(s.worst_fallback())),
             ("memory_bytes", self.counters.memory_bytes),
+            ("prefetch_hints", s.prefetch_hints as u64),
+            ("prefetch_in_flight", s.prefetch_in_flight as u64),
+            ("prefetch_requested", s.prefetch_requested_total),
+            ("prefetch_uploaded", s.prefetch_uploaded_total),
+            ("prefetch_late", s.prefetch_late_total),
+            ("slots", u64::from(s.slots)),
+            ("max_slots", u64::from(s.max_slots)),
+            ("atlas_bytes", s.atlas_bytes),
+            ("resizes", s.resizes_total),
+            ("shrink_evicted", s.shrink_evicted_total),
+            ("pressure", u64::from(level_to(self.pressure_applied))),
             ("error", u64::from(self.error.is_some())),
         ]
     }
