@@ -53,7 +53,11 @@ fn edit_logs() -> Vec<Vec<u8>> {
             max: [10.0, 10.0],
         }),
     ];
-    let mut logs: Vec<Vec<u8>> = edits.iter().map(std::iter::once).map(encode_edits).collect();
+    let mut logs: Vec<Vec<u8>> = edits
+        .iter()
+        .map(std::iter::once)
+        .map(encode_edits)
+        .collect();
     logs.push(encode_edits(&edits));
     logs.push(encode_edits(&[]));
     logs
@@ -109,10 +113,15 @@ fn restamp(bytes: &mut Vec<u8>) {
         if line.starts_with("    height_blake3: ") {
             meta.push_str(&format!("    height_blake3: \"{}\",\n", hex(&files.height)));
         } else if line.starts_with("    weights_blake3: ") {
-            meta.push_str(&format!("    weights_blake3: \"{}\",\n", hex(&files.weights)));
+            meta.push_str(&format!(
+                "    weights_blake3: \"{}\",\n",
+                hex(&files.weights)
+            ));
         } else if line.starts_with("    holes_blake3: ") {
             match &files.holes {
-                Some(holes) => meta.push_str(&format!("    holes_blake3: Some(\"{}\"),\n", hex(holes))),
+                Some(holes) => {
+                    meta.push_str(&format!("    holes_blake3: Some(\"{}\"),\n", hex(holes)))
+                }
                 None => meta.push_str("    holes_blake3: None,\n"),
             }
         } else {
@@ -136,7 +145,9 @@ fn source_tiles() -> Vec<Vec<u8>> {
     for id in [1u16, 4] {
         rich.layers.push(SourceLayer {
             id: TerrainLayerId(id),
-            weights: (0..n * n).map(|i| (i / 64 * usize::from(id)) as u8).collect(),
+            weights: (0..n * n)
+                .map(|i| (i / 64 * usize::from(id)) as u8)
+                .collect(),
         });
     }
     rich.holes = (0..(n - 1) * (n - 1)).map(|i| i % 13 == 0).collect();
@@ -178,7 +189,10 @@ fn write_records() -> Vec<Vec<u8>> {
         WrittenCell {
             cell: CellId::new(0, 1, 2, 0).unwrap(),
             heights: Some(hash('a')),
-            layers: vec![(TerrainLayerId(1), hash('b')), (TerrainLayerId(7), hash('c'))],
+            layers: vec![
+                (TerrainLayerId(1), hash('b')),
+                (TerrainLayerId(7), hash('c')),
+            ],
         },
         WrittenCell {
             cell: CellId::new(0, 3, 2, 0).unwrap(),
@@ -232,7 +246,10 @@ fn fuzz_decoders() {
                     return;
                 };
                 let again = decode_packed(&encode_packed(&value)).expect("a written tile decodes");
-                assert!(same_tile(&value, &again), "a tile changed through a write and read");
+                assert!(
+                    same_tile(&value, &again),
+                    "a tile changed through a write and read"
+                );
             })
             .fixup(restamp)
             // The height and weights files are zstd blocks: a 64 KiB block of one value is a

@@ -95,7 +95,9 @@ fn entities() -> Vec<Vec<u8>> {
 fn hut() -> Vec<u8> {
     let mut level = LevelBuilder::new();
     for local in 1..=3u64 {
-        level.entities.add_value(local, "game::Prop", &prop(local as i32));
+        level
+            .entities
+            .add_value(local, "game::Prop", &prop(local as i32));
     }
     level.finish().unwrap()
 }
@@ -183,7 +185,10 @@ fn cell_deltas() -> Vec<Vec<u8>> {
         EntityGuid(0x21),
         BTreeMap::from([
             ("game::Prop".to_string(), set("serial", Value::I32(77))),
-            ("game::Label".to_string(), set("text", Value::Str("open".into()))),
+            (
+                "game::Label".to_string(),
+                set("text", Value::Str("open".into())),
+            ),
         ]),
     );
     rich.added.insert(
@@ -304,7 +309,9 @@ fn fuzz_decoders() {
     let grid = GridDesc::default();
     Fuzzer::new(Some(PROBE))
         .target(Target::new("world_static_meshes", meshes, |bytes| {
-            round_trip(bytes, StaticMeshes::decode, |m| m.encode().expect("a decoded payload encodes"));
+            round_trip(bytes, StaticMeshes::decode, |m| {
+                m.encode().expect("a decoded payload encodes")
+            });
         }))
         // No round trip: the payload may carry component layout hashes, which the builder
         // writes only from a type registry, so the parsed form cannot be written back as is.
@@ -328,31 +335,39 @@ fn fuzz_decoders() {
             }
         }))
         .target(Target::new("world_hlod_desc", hlods, |bytes| {
-            round_trip(bytes, HlodDesc::decode, |d| d.encode().expect("a decoded descriptor encodes"));
+            round_trip(bytes, HlodDesc::decode, |d| {
+                d.encode().expect("a decoded descriptor encodes")
+            });
         }))
         .target(Target::new("world_cell_delta", deltas, |bytes| {
-            round_trip(bytes, CellDelta::decode, |d| d.encode().expect("a decoded delta encodes"));
+            round_trip(bytes, CellDelta::decode, |d| {
+                d.encode().expect("a decoded delta encodes")
+            });
         }))
         // No encoder on the read side: a manifest is used in place. Every accessor a streamer
         // calls must be safe on whatever `open` accepted.
-        .target(Target::new("world_manifest", manifest_seeds, move |bytes| {
-            let Ok(manifest) = WorldManifest::open(bytes) else {
-                return;
-            };
-            let _ = (manifest.layers().count(), manifest.kinds().count());
-            let _ = manifest.layer_index(DataLayerId(1));
-            for record in manifest.cells() {
-                let _ = record.content_bounds(&grid);
-                let _ = manifest.payloads(&record).count();
-                let _ = manifest.dependencies(&record).count();
-                let _ = manifest.find(record.id);
-            }
-            for level in [0, 1, 7, 255] {
-                let _ = manifest.level_range(level);
-                let _ = manifest.descendants(cell(1, 1, 2), level);
-            }
-            let _ = manifest.cell(manifest.cell_count());
-        }))
+        .target(Target::new(
+            "world_manifest",
+            manifest_seeds,
+            move |bytes| {
+                let Ok(manifest) = WorldManifest::open(bytes) else {
+                    return;
+                };
+                let _ = (manifest.layers().count(), manifest.kinds().count());
+                let _ = manifest.layer_index(DataLayerId(1));
+                for record in manifest.cells() {
+                    let _ = record.content_bounds(&grid);
+                    let _ = manifest.payloads(&record).count();
+                    let _ = manifest.dependencies(&record).count();
+                    let _ = manifest.find(record.id);
+                }
+                for level in [0, 1, 7, 255] {
+                    let _ = manifest.level_range(level);
+                    let _ = manifest.descendants(cell(1, 1, 2), level);
+                }
+                let _ = manifest.cell(manifest.cell_count());
+            },
+        ))
         .target(Target::new("world_layer_table", tables, |bytes| {
             round_trip(bytes, read_layers, |t| {
                 t.to_ron().expect("a read table writes").into_bytes()

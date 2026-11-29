@@ -43,6 +43,8 @@ euc_asset_db = { workspace = true }
 euc_world_cook = { workspace = true }
 # The lane router's test cooks a road (POP-03). The crate itself never bakes.
 euc_nav_build = { workspace = true, default-features = false }
+# The fuzz targets (VER-07).
+euc_verify_harness = { workspace = true }
 
 # The allocation count runs alone, without libtest's threads.
 [[test]]

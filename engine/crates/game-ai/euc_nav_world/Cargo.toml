@@ -25,6 +25,8 @@ euc_asset_db = { workspace = true }
 euc_memory = { workspace = true }
 euc_nav_build = { workspace = true, default-features = false }
 euc_world_cook = { workspace = true }
+# The fuzz targets (VER-07).
+euc_verify_harness = { workspace = true }
 
 # Memory budgets are process-wide: the arena test has a binary of its own (NAV-18).
 [[test]]

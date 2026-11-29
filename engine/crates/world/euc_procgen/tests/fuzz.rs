@@ -130,13 +130,11 @@ fn fuzz_decoders() {
         assert!(read_graph(seed).is_ok());
     }
     Fuzzer::new(Some(PROBE))
-        .target(
-            Target::new("procgen_ddc_entry", entries, |bytes| {
-                round_trip(bytes, ProcDdc::decode_entry, |outputs| {
-                    ProcDdc::encode_entry(outputs).expect("decoded outputs encode")
-                });
-            })
-        )
+        .target(Target::new("procgen_ddc_entry", entries, |bytes| {
+            round_trip(bytes, ProcDdc::decode_entry, |outputs| {
+                ProcDdc::encode_entry(outputs).expect("decoded outputs encode")
+            });
+        }))
         .target(Target::new("procgen_graph", graph_seeds, |bytes| {
             round_trip(bytes, read_graph, |graph| {
                 graph.to_ron().expect("a read graph writes").into_bytes()

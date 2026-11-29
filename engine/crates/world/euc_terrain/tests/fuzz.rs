@@ -31,10 +31,14 @@ fn tile(layers: usize, salt: u32) -> Vec<u8> {
         height_scale_log2: -4,
         height_offset_steps: -1000 * salt as i32,
         heights: (0..n * n).map(|i| (i as u32 * 7 + salt) as u16).collect(),
-        normals: (0..n * n).map(|i| OctNormal16(0x8080 ^ (i as u16 & 0x0303))).collect(),
+        normals: (0..n * n)
+            .map(|i| OctNormal16(0x8080 ^ (i as u16 & 0x0303)))
+            .collect(),
         weights: (0..2 * n * n).map(|i| [i as u8, 0, 255, 0]).collect(),
         layer_ids: (0..layers).map(|l| TerrainLayerId(l as u16 * 3)).collect(),
-        holes: (0..q * q / 8).map(|i| if i % 97 == 0 { 0x81 } else { 0 }).collect(),
+        holes: (0..q * q / 8)
+            .map(|i| if i % 97 == 0 { 0x81 } else { 0 })
+            .collect(),
         quad_material: (0..q * q).map(|i| (i % layers.max(1)) as u8).collect(),
     })
     .unwrap()
@@ -45,8 +49,18 @@ fn foliage() -> Vec<Vec<u8>> {
     let cell = CellId::new(0, 12, 34, 0).unwrap();
     let instances = vec![
         FoliageInstance::new(0, [1.0, 2.0, 3.0], Quat::IDENTITY, 1.0),
-        FoliageInstance::new(0, [-5.0, 0.0, 60.0], Quat::from_axis_angle(Vec3::Y, 1.0), 0.5),
-        FoliageInstance::new(4, [10.0, 7.5, -3.0], Quat::from_axis_angle(Vec3::Y, -2.0), 2.0),
+        FoliageInstance::new(
+            0,
+            [-5.0, 0.0, 60.0],
+            Quat::from_axis_angle(Vec3::Y, 1.0),
+            0.5,
+        ),
+        FoliageInstance::new(
+            4,
+            [10.0, 7.5, -3.0],
+            Quat::from_axis_angle(Vec3::Y, -2.0),
+            2.0,
+        ),
     ];
     vec![
         FoliageCellData {
@@ -127,7 +141,10 @@ fn removals() -> Vec<Vec<u8>> {
         .encode()
         .to_vec()
     };
-    vec![removed(0, 0, 0, 0.0, 0.0), removed(77, 1 << 20, 9, -12.5, 64.0)]
+    vec![
+        removed(0, 0, 0, 0.0, 0.0),
+        removed(77, 1 << 20, 9, -12.5, 64.0),
+    ]
 }
 
 #[test]
@@ -150,9 +167,18 @@ fn fuzz_decoders() {
             // The format promises `encode(decode(b)) == b` for every `b` it accepts, a stronger
             // check than `round_trip` and one decode of 218 KB instead of three.
             if let Ok(tile) = HeightfieldTile::decode(bytes) {
-                assert!(tile.encode() == bytes, "a decoded tile does not encode back");
+                assert!(
+                    tile.encode() == bytes,
+                    "a decoded tile does not encode back"
+                );
                 // A consumer samples a tile it was handed: every sample must be safe and finite.
-                for (gx, gz) in [(-3.0, -3.0), (0.0, 0.0), (64.5, 17.25), (128.0, 128.0), (900.0, 1.0)] {
+                for (gx, gz) in [
+                    (-3.0, -3.0),
+                    (0.0, 0.0),
+                    (64.5, 17.25),
+                    (128.0, 128.0),
+                    (900.0, 1.0),
+                ] {
                     let sample = tile.sample_grid(gx, gz);
                     assert!(sample.height_m.is_finite());
                     let _ = tile.quad_layer(sample.quad_x, sample.quad_z);
@@ -172,11 +198,15 @@ fn fuzz_decoders() {
         .target(Target::new("terrain_road", road(), |bytes| {
             round_trip(bytes, RoadCellData::decode, RoadCellData::encode);
         }))
-        .target(Target::new("terrain_foliage_removal", removals(), |bytes| {
-            round_trip(bytes, FoliageRemoved::decode, |r| r.encode().to_vec());
-            if let Ok(removed) = FoliageRemoved::decode(bytes) {
-                let _ = removed.cell();
-            }
-        }))
+        .target(Target::new(
+            "terrain_foliage_removal",
+            removals(),
+            |bytes| {
+                round_trip(bytes, FoliageRemoved::decode, |r| r.encode().to_vec());
+                if let Ok(removed) = FoliageRemoved::decode(bytes) {
+                    let _ = removed.cell();
+                }
+            },
+        ))
         .run_or_panic();
 }
