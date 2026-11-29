@@ -2177,9 +2177,12 @@ name = "euc_script_bindgen"
 version = "0.1.0"
 dependencies = [
  "euc_ecs",
+ "euc_math",
+ "euc_memory",
  "euc_reflect",
  "euc_script",
  "euc_verify_harness",
+ "euc_weather",
  "serde_json",
 ]
 

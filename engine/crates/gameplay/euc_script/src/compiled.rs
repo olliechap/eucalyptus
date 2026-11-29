@@ -165,14 +165,12 @@ pub mod rt {
         nan0(a.max(b))
     }
 
-    /// `float.clamp`: `value` within `min..=max`, either way round.
+    /// `float.clamp`: `value` within `min..=max`, either way round. A bound that is not a
+    /// number leaves `value` unclamped (`f64::clamp` would panic).
     #[inline]
     pub fn float_clamp(value: f64, min: f64, max: f64) -> f64 {
-        nan0(if min <= max {
-            value.clamp(min, max)
-        } else {
-            value.clamp(max, min)
-        })
+        let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+        nan0(if lo <= hi { value.clamp(lo, hi) } else { value })
     }
 
     /// `float.lerp`: `a + (b - a) * t`.

@@ -7,12 +7,12 @@ use euc_math::{DVec3, Quat, Transform, Vec2, Vec3, Vec4, WorldPos};
 use euc_weather::WindField;
 
 use crate::api::{Binding, HostBindings};
+use crate::compiled::rt;
 use crate::graph::{NodeId, Value};
 use crate::ir::{
     BinaryOp, BlockId, Compound, EntryEvent, GateAction, GraphProgram, IrLoc, IrOp, IrTerm,
     NodeStateKind, Reg, TernaryOp, UnaryOp,
 };
-use crate::compiled::rt;
 
 /// What the host passes to one fixed tick.
 #[derive(Clone, Copy, Debug)]
@@ -149,6 +149,11 @@ impl GraphState {
 
     pub fn variables(&self) -> &[Value] {
         &self.variables
+    }
+
+    /// The register file, which both back ends leave the same (SCRIPT-06).
+    pub fn registers(&self) -> &[Value] {
+        &self.registers
     }
 
     pub fn slots(&self) -> &[SlotState] {

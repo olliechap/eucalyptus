@@ -48,8 +48,8 @@ pub use agent_surface::ScriptSurface;
 pub use api::{ApiItem, ApiItemKind, ApiVersion, CompatReport, HostBindings, ScriptApi, Stability};
 pub use compile::{DiagnosticSite, GraphCompiler, GraphDiagnostic, Severity};
 pub use compiled::{CompiledGraph, Frame, Lend, EMIT_VERSION};
-pub use emit_rust::RustEmit;
 pub use debug::{BreakpointHit, DebugRequest, DebugResponse, DebugValue, PinValue, VariableValue};
+pub use emit_rust::RustEmit;
 pub use graph::{
     GraphLink, GraphNode, GraphVariable, Literal, NodeId, PinId, PinRef, PinType, ScriptGraph,
     Value, GRAPH_EXTENSION, GRAPH_VERSION,

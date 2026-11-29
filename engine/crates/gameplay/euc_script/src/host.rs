@@ -6,9 +6,9 @@ use std::sync::Arc;
 use euc_ecs::Entity;
 
 use crate::api::{ApiVersion, HostBindings};
+use crate::compiled::EMIT_VERSION;
 use crate::debug::BreakpointHit;
 use crate::graph::{NodeId, PinType, Value};
-use crate::compiled::EMIT_VERSION;
 use crate::interp::{
     delay_targets, resolve, Counters, Frame, GraphState, RawHit, Scratch, ScriptEvent, SlotState,
     TickEnv,

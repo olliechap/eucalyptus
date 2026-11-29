@@ -125,9 +125,17 @@ impl RustEmit {
                 format!("{module}::{}", raw_ident(info.name))
             }
         };
-        // Two context parameters with one `&mut` would borrow the context twice.
-        if info.context.len() > 1 && info.context.iter().any(|c| c.pass == Pass::Mut) {
+        // Two context parameters with one `&mut` would borrow the context twice; two of one
+        // type are refused by `FnInfo::call` (`ContextOverlap`), so the bindings path keeps that
+        // fault.
+        let contexts = info.context;
+        if contexts.len() > 1 && contexts.iter().any(|c| c.pass == Pass::Mut) {
             return None;
+        }
+        for (i, a) in contexts.iter().enumerate() {
+            if contexts[..i].iter().any(|b| (b.type_id)() == (a.type_id)()) {
+                return None;
+            }
         }
         let total = info.params.len() + info.context.len();
         let mut order = Vec::with_capacity(total);
@@ -304,7 +312,10 @@ impl<'a> Emitter<'a> {
         let name = self.options.name.clone();
         let context = self.options.context.clone();
         let header = [
-            format!("//! Graph `{}` compiled to Rust by euc_script's graph back end.", name),
+            format!(
+                "//! Graph `{}` compiled to Rust by euc_script's graph back end.",
+                name
+            ),
             "//!".to_string(),
             "//! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again."
                 .to_string(),
@@ -444,10 +455,7 @@ impl<'a> Emitter<'a> {
                 completed,
             } => {
                 let ticks = self.operand(*ticks, Want::Int);
-                format!(
-                    "f.delay({slot}, {ticks}, {})",
-                    Self::block_ref(*completed)
-                )
+                format!("f.delay({slot}, {ticks}, {})", Self::block_ref(*completed))
             }
         }
     }
@@ -613,8 +621,7 @@ impl<'a> Emitter<'a> {
                     }
                     Compound::Transform => {
                         let t = self.operand(*src, Want::Transform);
-                        for (reg, field) in parts.iter().zip(["translation", "rotation", "scale"])
-                        {
+                        for (reg, field) in parts.iter().zip(["translation", "rotation", "scale"]) {
                             self.bind(*reg, &format!("{t}.{field}"));
                         }
                     }
@@ -629,7 +636,8 @@ impl<'a> Emitter<'a> {
             IrOp::Copy { dst, src } => {
                 self.comment(node, "Copy");
                 self.line(1, "f.charge()?;");
-                if self.constant.get(src.0 as usize) == Some(&true) || self.locals.contains(&src.0) {
+                if self.constant.get(src.0 as usize) == Some(&true) || self.locals.contains(&src.0)
+                {
                     let expr = self.operand(*src, Want::of(self.ty(*src)));
                     if self.ty(*src) == self.ty(*dst) {
                         self.bind(*dst, &expr);
@@ -845,7 +853,10 @@ impl<'a> Emitter<'a> {
             UnaryOp::Vec3Length => format!("f64::from({}.length())", self.operand(a, Want::Vec3)),
             UnaryOp::BoolNot => format!("!{}", self.operand(a, Want::Bool)),
             UnaryOp::EntityValid => {
-                format!("matches!({}, Value::Entity(Some(_)))", self.operand(a, Want::Raw))
+                format!(
+                    "matches!({}, Value::Entity(Some(_)))",
+                    self.operand(a, Want::Raw)
+                )
             }
             UnaryOp::Vec2Length => format!("f64::from({}.length())", self.operand(a, Want::Vec2)),
             UnaryOp::Vec4Length => format!("f64::from({}.length())", self.operand(a, Want::Vec4)),
@@ -898,7 +909,11 @@ impl<'a> Emitter<'a> {
                 self.operand(a, Want::Vec3),
                 self.operand(b, Want::Vec3)
             ),
-            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Eq
+            BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge
+            | BinaryOp::Eq
             | BinaryOp::Ne => {
                 let sign = match op {
                     BinaryOp::Lt => "<",
