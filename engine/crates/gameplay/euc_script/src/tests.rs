@@ -1532,3 +1532,52 @@ fn debug_protocol_round_trips() {
             .paused
     );
 }
+
+/// SCRIPT-06: compiled code finds its program by fingerprint, so the fingerprint follows every
+/// op, register bit and name, and nothing that changes no result.
+#[test]
+fn program_fingerprint_follows_behaviour_only() {
+    let b = bindings();
+    let program = GraphCompiler::compile(&gate_graph(), b.api()).unwrap();
+    let base = program.fingerprint();
+    assert_eq!(base, program.clone().fingerprint());
+    let mut moved = program.clone();
+    moved.source.0 ^= 1;
+    moved.pin_registers.clear();
+    moved.capabilities = CapabilitySet::default();
+    moved.max_args += 1;
+    assert_eq!(moved.fingerprint(), base, "asset id and debugger table");
+    let mut changed: Vec<GraphProgram> = Vec::new();
+    let mut p = program.clone();
+    let reg = p
+        .registers
+        .iter()
+        .position(|v| matches!(v, Value::Int(_)))
+        .unwrap();
+    p.registers[reg] = match p.registers[reg] {
+        Value::Int(n) => Value::Int(n ^ 1),
+        v => v,
+    };
+    changed.push(p);
+    let mut p = program.clone();
+    let block = p.blocks.iter().position(|b| !b.ops.is_empty()).unwrap();
+    p.blocks[block].ops.pop();
+    changed.push(p);
+    let mut p = program.clone();
+    p.host_items[0].push('x');
+    changed.push(p);
+    let mut p = program.clone();
+    p.source_map[0].1 = NodeId(p.source_map[0].1 .0 + 1);
+    changed.push(p);
+    let mut p = program.clone();
+    p.api.minor += 1;
+    changed.push(p);
+    for (i, p) in changed.iter().enumerate() {
+        assert_ne!(p.fingerprint(), base, "change {i}");
+    }
+    let mut float = program.clone();
+    float.registers.push(Value::Float(-0.0));
+    let negative = float.fingerprint();
+    *float.registers.last_mut().unwrap() = Value::Float(0.0);
+    assert_ne!(float.fingerprint(), negative, "a sign bit");
+}

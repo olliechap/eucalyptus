@@ -1,0 +1,296 @@
+//! Graph `rand_177` compiled to Rust by euc_script's graph back end.
+//!
+//! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x78b026071d77bcd8`, back end version 1.
+//! Each op names the graph node it came from.
+
+#![forbid(unsafe_code)]
+#![allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
+
+use euc_script::compiled::prelude::*;
+
+/// `rand_177`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_177", FINGERPRINT, 1, run);
+
+/// The fingerprint of the program this code was emitted from.
+pub const FINGERPRINT: u64 = 0x78b026071d77bcd8;
+
+type F<'r> = Frame<'r, crate::probe::Probe>;
+
+fn run(f: &mut F<'_>, block: BlockId) -> Step {
+    match block.0 {
+        0 => b0(f),
+        1 => b1(f),
+        2 => b2(f),
+        3 => b3(f),
+        4 => b4(f),
+        5 => b5(f),
+        6 => b6(f),
+        7 => b7(f),
+        8 => b8(f),
+        9 => b9(f),
+        10 => b10(f),
+        _ => Err(rt::missing_block(block)),
+    }
+}
+
+/// Block 0, from node 4.
+fn b0(f: &mut F<'_>) -> Step {
+    // node 5: get "p.float"
+    f.charge()?;
+    f.host_get(1, Reg(2)).map_err(|e| rt::at_node(5, e))?;
+    // node 4: call "fx.wrong"
+    f.charge()?;
+    f.host_call(0, &[f.get(Reg(2))], Some(Reg(1))).map_err(|e| rt::at_node(4, e))?;
+    f.end_block(BlockId(0));
+    f.charge()?;
+    Ok(Some(BlockId(1)))
+}
+
+/// Block 1, from node 6.
+fn b1(f: &mut F<'_>) -> Step {
+    f.end_block(BlockId(1));
+    f.charge()?;
+    Ok(f.sequence(&[None, Some(BlockId(2))]))
+}
+
+/// Block 2, from node 7.
+fn b2(f: &mut F<'_>) -> Step {
+    // node 11: get "p.vec3"
+    f.charge()?;
+    f.host_get(4, Reg(6)).map_err(|e| rt::at_node(11, e))?;
+    // node 10: QuatFromEuler
+    f.charge()?;
+    let r5: Quat = rt::quat_from_euler(f.vec3(Reg(6)));
+    f.set(Reg(5), Value::Quat(r5));
+    // node 13: get "p.quat"
+    f.charge()?;
+    f.host_get(2, Reg(11)).map_err(|e| rt::at_node(13, e))?;
+    // node 12: Break Quat
+    f.charge()?;
+    let r7: f64 = f64::from(f.quat(Reg(11)).x);
+    f.set(Reg(7), Value::Float(r7));
+    let r8: f64 = f64::from(f.quat(Reg(11)).y);
+    f.set(Reg(8), Value::Float(r8));
+    let r9: f64 = f64::from(f.quat(Reg(11)).z);
+    f.set(Reg(9), Value::Float(r9));
+    let r10: f64 = f64::from(f.quat(Reg(11)).w);
+    f.set(Reg(10), Value::Float(r10));
+    // node 9: call "fx.spin"
+    f.charge()?;
+    f.host_call(3, &[Value::Quat(r5), Value::Float(r7)], Some(Reg(4))).map_err(|e| rt::at_node(9, e))?;
+    // node 14: Break Quat
+    f.charge()?;
+    let r12: f64 = f64::from(f.quat(Reg(11)).x);
+    f.set(Reg(12), Value::Float(r12));
+    let r13: f64 = f64::from(f.quat(Reg(11)).y);
+    f.set(Reg(13), Value::Float(r13));
+    let r14: f64 = f64::from(f.quat(Reg(11)).z);
+    f.set(Reg(14), Value::Float(r14));
+    let r15: f64 = f64::from(f.quat(Reg(11)).w);
+    f.set(Reg(15), Value::Float(r15));
+    // node 8: QuatSlerp
+    f.charge()?;
+    let r3: Quat = f.quat(Reg(4)).slerp(Quat { x: 0.5, y: 0.5, z: 0.5, w: 0.5 }, r15 as f32);
+    f.set(Reg(3), Value::Quat(r3));
+    // node 7: set "p.quat"
+    f.charge()?;
+    f.host_set(2, Value::Quat(r3)).map_err(|e| rt::at_node(7, e))?;
+    f.end_block(BlockId(2));
+    f.charge()?;
+    Ok(None)
+}
+
+/// Block 3, from node 15.
+fn b3(f: &mut F<'_>) -> Step {
+    // node 16: variable "v1"
+    f.charge()?;
+    f.load_var(1, Reg(17)).map_err(|e| rt::at_node(16, e))?;
+    // node 15: set variable "v1"
+    f.charge()?;
+    f.store_var(1, f.get(Reg(17))).map_err(|e| rt::at_node(15, e))?;
+    // node 15: Copy
+    f.charge()?;
+    f.set(Reg(16), f.get(Reg(17)));
+    f.end_block(BlockId(3));
+    f.charge()?;
+    Ok(Some(BlockId(4)))
+}
+
+/// Block 4, from node 17.
+fn b4(f: &mut F<'_>) -> Step {
+    // node 21: variable "v0"
+    f.charge()?;
+    f.load_var(0, Reg(22)).map_err(|e| rt::at_node(21, e))?;
+    // node 20: Int to Float
+    f.charge()?;
+    let r45: f64 = f.float(Reg(22));
+    f.set(Reg(45), Value::Float(r45));
+    // node 22: get "p.float"
+    f.charge()?;
+    f.host_get(1, Reg(23)).map_err(|e| rt::at_node(22, e))?;
+    // node 20: Make Vec2
+    f.charge()?;
+    let r21: Vec2 = Vec2::new(r45 as f32, f.float(Reg(23)) as f32);
+    f.set(Reg(21), Value::Vec2(r21));
+    // node 19: Break Vec2
+    f.charge()?;
+    let r19: f64 = f64::from(r21.x);
+    f.set(Reg(19), Value::Float(r19));
+    let r20: f64 = f64::from(r21.y);
+    f.set(Reg(20), Value::Float(r20));
+    // node 13: get "p.quat"
+    f.charge()?;
+    f.host_get(2, Reg(11)).map_err(|e| rt::at_node(13, e))?;
+    // node 14: Break Quat
+    f.charge()?;
+    let r12: f64 = f64::from(f.quat(Reg(11)).x);
+    f.set(Reg(12), Value::Float(r12));
+    let r13: f64 = f64::from(f.quat(Reg(11)).y);
+    f.set(Reg(13), Value::Float(r13));
+    let r14: f64 = f64::from(f.quat(Reg(11)).z);
+    f.set(Reg(14), Value::Float(r14));
+    let r15: f64 = f64::from(f.quat(Reg(11)).w);
+    f.set(Reg(15), Value::Float(r15));
+    // node 25: variable "v0"
+    f.charge()?;
+    f.load_var(0, Reg(26)).map_err(|e| rt::at_node(25, e))?;
+    // node 24: Int to Float
+    f.charge()?;
+    let r47: f64 = f.float(Reg(26));
+    f.set(Reg(47), Value::Float(r47));
+    // node 24: FloatLerp
+    f.charge()?;
+    let r25: f64 = rt::float_lerp(7.0, r14, r47);
+    f.set(Reg(25), Value::Float(r25));
+    // node 27: get "p.quat"
+    f.charge()?;
+    f.host_get(2, Reg(31)).map_err(|e| rt::at_node(27, e))?;
+    // node 26: Break Quat
+    f.charge()?;
+    let r27: f64 = f64::from(f.quat(Reg(31)).x);
+    f.set(Reg(27), Value::Float(r27));
+    let r28: f64 = f64::from(f.quat(Reg(31)).y);
+    f.set(Reg(28), Value::Float(r28));
+    let r29: f64 = f64::from(f.quat(Reg(31)).z);
+    f.set(Reg(29), Value::Float(r29));
+    let r30: f64 = f64::from(f.quat(Reg(31)).w);
+    f.set(Reg(30), Value::Float(r30));
+    // node 23: FloatAdd
+    f.charge()?;
+    let r24: f64 = rt::float_add(r25, r27);
+    f.set(Reg(24), Value::Float(r24));
+    // node 18: Ne
+    f.charge()?;
+    let r18: bool = r19 != r24;
+    f.set(Reg(18), Value::Bool(r18));
+    f.end_block(BlockId(4));
+    f.charge()?;
+    Ok(if r18 { Some(BlockId(5)) } else { Some(BlockId(7)) })
+}
+
+/// Block 5, from node 28.
+fn b5(f: &mut F<'_>) -> Step {
+    // node 13: get "p.quat"
+    f.charge()?;
+    f.host_get(2, Reg(11)).map_err(|e| rt::at_node(13, e))?;
+    // node 14: Break Quat
+    f.charge()?;
+    let r12: f64 = f64::from(f.quat(Reg(11)).x);
+    f.set(Reg(12), Value::Float(r12));
+    let r13: f64 = f64::from(f.quat(Reg(11)).y);
+    f.set(Reg(13), Value::Float(r13));
+    let r14: f64 = f64::from(f.quat(Reg(11)).z);
+    f.set(Reg(14), Value::Float(r14));
+    let r15: f64 = f64::from(f.quat(Reg(11)).w);
+    f.set(Reg(15), Value::Float(r15));
+    // node 28: set "p.float"
+    f.charge()?;
+    f.host_set(1, Value::Float(r14)).map_err(|e| rt::at_node(28, e))?;
+    f.end_block(BlockId(5));
+    f.charge()?;
+    Ok(None)
+}
+
+/// Block 6, from node 29.
+fn b6(f: &mut F<'_>) -> Step {
+    f.end_block(BlockId(6));
+    f.charge()?;
+    f.do_once(0, false, None)
+}
+
+/// Block 7, from node 29.
+fn b7(f: &mut F<'_>) -> Step {
+    f.end_block(BlockId(7));
+    f.charge()?;
+    f.do_once(0, true, None)
+}
+
+/// Block 8, from node 30.
+fn b8(f: &mut F<'_>) -> Step {
+    // node 30: emit "e2"
+    f.charge()?;
+    f.emit(0).map_err(|e| rt::at_node(30, e))?;
+    f.end_block(BlockId(8));
+    f.charge()?;
+    Ok(Some(BlockId(9)))
+}
+
+/// Block 9, from node 31.
+fn b9(f: &mut F<'_>) -> Step {
+    // node 34: get "p.vec4"
+    f.charge()?;
+    f.host_get(5, Reg(34)).map_err(|e| rt::at_node(34, e))?;
+    // node 35: get "p.vec4"
+    f.charge()?;
+    f.host_get(5, Reg(35)).map_err(|e| rt::at_node(35, e))?;
+    // node 33: Vec4Dot
+    f.charge()?;
+    let r33: f64 = f64::from(f.vec4(Reg(34)).dot(f.vec4(Reg(35))));
+    f.set(Reg(33), Value::Float(r33));
+    // node 32: FloatFloor
+    f.charge()?;
+    let r32: i64 = rt::floor_to_int(r33);
+    f.set(Reg(32), Value::Int(r32));
+    f.end_block(BlockId(9));
+    f.charge()?;
+    f.delay(1, r32, Some(BlockId(10)))
+}
+
+/// Block 10, from node 36.
+fn b10(f: &mut F<'_>) -> Step {
+    // node 40: time
+    f.charge()?;
+    let r39: f64 = f.game_seconds();
+    f.set(Reg(39), Value::Float(r39));
+    let r40: i64 = f.tick();
+    f.set(Reg(40), Value::Int(r40));
+    // node 21: variable "v0"
+    f.charge()?;
+    f.load_var(0, Reg(22)).map_err(|e| rt::at_node(21, e))?;
+    // node 39: IntMin
+    f.charge()?;
+    let r38: i64 = i64::min(r40, f.int(Reg(22)));
+    f.set(Reg(38), Value::Int(r38));
+    // node 38: IntMin
+    f.charge()?;
+    let r37: i64 = i64::min(r38, 7);
+    f.set(Reg(37), Value::Int(r37));
+    // node 42: get "p.int"
+    f.charge()?;
+    f.host_get(6, Reg(42)).map_err(|e| rt::at_node(42, e))?;
+    // node 43: get "p.int"
+    f.charge()?;
+    f.host_get(6, Reg(43)).map_err(|e| rt::at_node(43, e))?;
+    // node 41: IntDiv
+    f.charge()?;
+    let r41: i64 = rt::int_div(f.int(Reg(42)), f.int(Reg(43)));
+    f.set(Reg(41), Value::Int(r41));
+    // node 37: IntMul
+    f.charge()?;
+    let r36: i64 = i64::wrapping_mul(r37, r41);
+    f.set(Reg(36), Value::Int(r36));
+    f.end_block(BlockId(10));
+    f.charge()?;
+    f.delay(2, r36, None)
+}

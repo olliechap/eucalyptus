@@ -19,6 +19,11 @@ serde_json = { workspace = true }
 # A scratch folder per test (VER-35).
 euc_verify_harness = { workspace = true, default-features = false }
 euc_ecs = { workspace = true }
+# The graph equivalence corpus (SCRIPT-06): math values, the wind it samples, and the
+# allocation count of compiled calls.
+euc_math = { workspace = true }
+euc_memory = { workspace = true }
+euc_weather = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
