@@ -579,18 +579,309 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | LGT-08, LGT-29, LGT-03 | todo |
+| P4 | L | LGT-08, LGT-29, LGT-03 | doing |
 
-**Scope.** Surface cache, radiance cache and screen probes (three sub-PRs), integrated. Gate: goldens
-at Medium and High, response test, leaking test.
+**Goal.** The Medium tier's real-time GI (module spec, "Global illumination") is three pieces:
+a surface cache of lit cards, a radiance cache of world-space probes, and screen probes that
+gather from both. This WP builds the first, which the other two read: the **surface cache**.
+Every registered mesh instance's cards (LGT-29's `MeshCards`) get a rectangle of a card atlas
+sized from a memory budget; each card's material attributes (albedo, emissive, normal, depth
+in the card's box) are captured once and uploaded when it becomes resident; and each frame,
+within an update budget in texels, the most needed cards are relit on the GPU: direct light from
+the sun and the local point and spot lights, each shadowed by a ray through the scene's mesh
+distance fields (LGT-08's `MeshSdf`), plus one bounce of indirect light from rays traced through
+the same fields that read the radiance of the cards they hit (the previous frame's, so bounces
+accumulate over frames) or the sky where they miss. The result is a radiance atlas and the
+buffers that describe it, published in the render graph with WGSL to trace and read them: the
+API the radiance cache (LGT-39) and hit lighting (LGT-10) build on. A CPU twin runs the same
+update for tests. The resolve, the screen-space GI and every existing pass are unchanged; the
+cache runs only when GI instances are registered and `r.gi.method` is `sdf` (or `hwrt`, which
+falls back to software tracing until LGT-10).
 
-**Spec.** Task slicing step 9.
+The outline's XL is split (see "Split" below): the radiance cache (LGT-39), screen probes
+(LGT-40), the integration with the baked fallback and tier selection (LGT-41) and the response
+and leaking gates (LGT-42) are new P4 outline WPs.
+
+**Read first.** Module spec: "Global illumination" (items 2 to 5), "Threading and memory"
+(the 256 MB atlas), "Performance budgets" ("Surface cache + radiance cache update"), "Data
+formats and schemas" (surface cards, mesh distance fields, `r.gi.surface_cache_budget`), Task
+slicing step 9, invariant 1 (camera-relative). LGT-08's and LGT-29's API and Built paragraphs
+(`MeshSdf::sample` is the GPU read's twin; `MeshCards`, `CardAxis::uv_axes`). LGT-21, LGT-36,
+LGT-37 and LGT-27's Built paragraphs (the baked fallback this GI blends with in LGT-41). The
+renderer spec's render graph (imported resources, per-view scopes, `InsertionPoint`,
+`PassKind::Compute`). `euc_lighting/src/probe_keys.rs` (a once-a-frame compute pass added from
+`LightingFeature::build`), `src/gpu.rs`, `src/lights.rs` (`GpuLight::pack`), `src/settings.rs`.
+
+**Change.** `euc_lighting`: new `src/surface_cache.rs` (the scene, the capture, the atlas, the
+residency and the schedule, the CPU twin) and `src/surface_cache_gpu.rs` (buffers, uploads, the
+two compute passes and their WGSL), exported from `lib.rs`; `LightingHandle` gains the scene's
+methods; `LightingFeature::build` adds the cache's passes once a frame, before the first view's
+passes; `settings.rs` reads four new keys and `r.gi.surface_cache_budget`. New tests in
+`tests/surface_cache.rs` and goldens in `tests/goldens/`. **No change to any existing shader,
+pipeline, binding or material hash**: the cache's two pipelines are new and run only when it is
+on. No new crate, dependency or layer edge. Docs: the module spec's Implementation status,
+this build spec, `lighting-gi.settings.ron`, `progress.md`.
+
+**API.**
+
+```rust
+// euc_lighting::surface_cache
+pub const SURFACE_CACHE_TILE: u32 = 8;               // texels a side of an update tile
+pub const SURFACE_CACHE_BYTES_PER_TEXEL: u64 = 60;   // every atlas a texel holds
+pub const SURFACE_CACHE_TRACE_M: f32 = 200.0;        // longest shadow and bounce ray
+pub const MAX_GI_INSTANCES: usize = 4096;
+pub const BOUNCE_DIRECTIONS: usize = 64;             // the fixed cosine-weighted set
+pub struct CardTexel { pub albedo: [f32; 3], pub emissive: [f32; 3], pub normal: [f32; 3],
+    pub depth: f32, pub valid: bool }                // mesh space; depth 0 at the card's face
+pub struct CardCapture { pub size: [u32; 2], pub texels: Vec<CardTexel> }
+pub fn capture_cards(positions: &[[f32; 3]], indices: &[u32], albedo: &[[f32; 3]],
+    emissive: &[[f32; 3]], cards: &MeshCards) -> Result<Vec<CardCapture>, LightingError>;
+pub struct GiMeshDesc { pub cards: MeshCards, pub sdf: MeshSdf, pub captures: Vec<CardCapture> }
+pub struct GiMeshId(pub u32);
+pub struct GiInstance { pub mesh: GiMeshId, pub position: WorldPos, pub rotation: Quat,
+    pub scale: f32 }
+pub struct CardAtlas;                                // a 2D binary buddy over power-of-two rects
+impl CardAtlas { pub fn new(size: [u32; 2]) -> Self; pub fn size(&self) -> [u32; 2];
+    pub fn alloc(&mut self, size: [u32; 2]) -> Option<[u32; 2]>;
+    pub fn free(&mut self, at: [u32; 2], size: [u32; 2]); pub fn free_texels(&self) -> u64 }
+pub fn atlas_size_for_budget(budget_mb: u32) -> [u32; 2];
+pub struct SurfaceCacheSettings { pub budget_mb: u32, pub update_texels: u32,
+    pub lod_bias: u32, pub bounce_rays: u32, pub lod_distance_m: f32 }
+impl SurfaceCacheSettings { pub fn from_lighting(s: &LightingSettings) -> Self }
+pub struct CacheLighting { pub sun: Option<SunState>, pub sky: ([f32; 3], [f32; 3]),
+    pub lights: Vec<LightDesc> }
+pub struct ResidentCard { pub instance: u64, pub axis: CardAxis, pub at: [u32; 2],
+    pub size: [u32; 2], pub level: u32, pub lit: bool }
+pub struct FramePlan { pub frame: u64, pub origin: WorldPos, pub uploads: Vec<usize>,
+    pub updates: Vec<usize>, pub tiles: Vec<[u32; 4]>, pub texels: u64 }
+pub struct SurfaceCacheStats { pub meshes: u32, pub instances: u32, pub resident_cards: u32,
+    pub dropped_cards: u32, pub atlas_texels: u64, pub used_texels: u64,
+    pub updated_texels: u64, pub uploads: u64, pub frames: u64 }
+pub struct SurfaceCache;
+impl SurfaceCache {
+    pub fn new(settings: SurfaceCacheSettings) -> Self;
+    pub fn add_mesh(&mut self, desc: GiMeshDesc) -> Result<GiMeshId, LightingError>;
+    pub fn remove_mesh(&mut self, id: GiMeshId);     // and its instances
+    pub fn set_instance(&mut self, key: u64, instance: GiInstance) -> Result<(), LightingError>;
+    pub fn remove_instance(&mut self, key: u64);
+    pub fn set_settings(&mut self, settings: SurfaceCacheSettings);
+    pub fn plan(&mut self, camera: WorldPos) -> FramePlan;   // residency, then the schedule
+    pub fn cards(&self) -> &[ResidentCard];          // the layout, in a fixed order
+    pub fn stats(&self) -> SurfaceCacheStats;
+}
+pub struct CpuSurfaceCache;                          // the twin of the GPU atlas
+impl CpuSurfaceCache { pub fn new(cache: &SurfaceCache) -> Self;
+    pub fn apply(&mut self, cache: &SurfaceCache, plan: &FramePlan, lighting: &CacheLighting);
+    pub fn radiance(&self) -> &[[f32; 4]]; pub fn irradiance(&self) -> (&[[f32; 4]], &[[f32; 4]]) }
+
+// euc_lighting (graph names and WGSL the radiance cache reads)
+pub const SURFACE_CACHE_LIGHT_PASS: &str = "lighting.surface_cache_light";
+pub const SURFACE_CACHE_COMBINE_PASS: &str = "lighting.surface_cache_combine";
+pub const SURFACE_CACHE_RADIANCE: &str = "lighting.surface_cache.radiance"; // Rgba16Float atlas
+pub const SURFACE_CACHE_SCENE: &str = "lighting.surface_cache.scene";       // instances, cards
+pub const SURFACE_CACHE_SDF: &str = "lighting.surface_cache.sdf";           // fields, bricks
+pub const SURFACE_CACHE_TRACE_WGSL: &str;            // sdf_trace(), card_radiance()
+
+// LightingHandle
+pub fn add_gi_mesh(&self, desc: GiMeshDesc) -> Result<GiMeshId, LightingError>;
+pub fn remove_gi_mesh(&self, id: GiMeshId);
+pub fn set_gi_instance(&self, key: u64, instance: GiInstance) -> Result<(), LightingError>;
+pub fn remove_gi_instance(&self, key: u64);
+pub fn surface_cache_stats(&self) -> SurfaceCacheStats;
+pub fn read_surface_cache(&self, device: &Device) -> Result<Vec<[f32; 4]>, LightingError>;
+```
+
+**Steps.**
+1. Capture. `capture_cards` looks along each card's axis from its outer face, one ray a texel
+   centre at the card's cooked resolution: the first triangle hit gives the texel's albedo and
+   emissive (per triangle), its geometric normal in mesh space and its depth into the box
+   (0 at the face, 1 at the far side); a texel that hits nothing or a back face is not valid.
+   Triangles are binned by their projected bounds into the card's texel grid, so each ray tests
+   only those over it. A game supplies per-triangle albedo and emissive (a material capture
+   through the material graph on the GPU is LGT-41's or later; the spec captures cards at cook
+   time, and this function is what a cook step would call).
+2. The atlas. Its size is the largest power-of-two rectangle (square, or twice as wide) whose
+   texels fit `r.gi.surface_cache_budget` at 60 bytes a texel: albedo `Rgba8Unorm`, normal and
+   depth `Rgba16Float`, emissive `Rgba16Float`, radiance `Rgba16Float`, and direct and indirect
+   irradiance as `vec4<f32>` each in a storage buffer (256 MB: 2048²). A 2D binary buddy hands
+   out power-of-two rectangles: a free node splits across its longer side until it is the size
+   asked for, the lowest free address of that size is taken first, and buddies merge when both
+   are free, so the layout depends only on the order of allocations.
+3. Residency. Each frame, before scheduling, each instance's level is
+   `lod_bias + floor(log2(distance / lod_distance_m))` (0 when nearer), clamped so no card side
+   drops under 4 texels, with a hysteresis of 25% of the distance so a camera on a boundary
+   does not flip it. Instances whose level changed, or that left, free their rectangles; then
+   the instances without rectangles allocate, nearest first (ties by key), each card at its
+   cooked resolution halved `level` times; when the atlas is full a card tries coarser levels,
+   then evicts the farthest resident instance that is farther than it and tries again, else it is
+   dropped (counted in `dropped_cards`). A newly resident card's capture is box-filtered down to
+   its level (normals renormalised, depth and colour averaged over valid texels, valid where at
+   least half are) and uploaded.
+4. Scheduling. A card's priority is `(age + 1) × 1024 / (16 + distance in metres)`, where age is
+   the frames since it was last lit, and a never-lit card goes first. Cards are taken in
+   priority order (ties by instance key and axis) until the next would pass
+   `r.gi.surface_cache_update_texels`; at least one card is lit each frame. Each card is cut
+   into 8×8 tiles, the dispatch list.
+5. Light. `lighting.surface_cache_light` runs a thread a texel of each tile: the texel's world
+   position (camera-relative to the plan's origin) and normal from its card's box, its depth
+   and its instance's transform; direct irradiance from the sun (`N·L × lux`) and each point and
+   spot light in range (the resolve's window and cone), each times a shadow ray through the
+   distance fields; and indirect irradiance as π times the mean radiance of `bounce_rays` rays
+   from the fixed set of 64 cosine-weighted directions about the normal (rotated by the texel
+   and the frame), each traced through the fields to its first hit, whose radiance is the
+   previous frame's at the hit card's texel (the instance's lit card facing the hit normal best,
+   whose captured depth there is within two voxels of the hit), else none; a miss reads the
+   sky's hemisphere radiance. Indirect light is a running mean: the first update writes it, later
+   ones move halfway to the new estimate. `lighting.surface_cache_combine` writes radiance
+   `albedo × (direct + indirect) / π + emissive` into the radiance atlas.
+6. The trace. For each instance whose field's lattice box the ray crosses (in the instance's
+   mesh space, distances scaled), sphere-trace from the box entry: at most 64 steps a field, a
+   step the sampled distance or a quarter voxel, a hit under a quarter voxel; empty bricks step
+   by their bound; the nearest hit over every instance wins. The normal at a hit is the field's
+   central difference. Rays start two voxels off the surface along its normal. Instances are
+   walked in a list (no acceleration structure yet: the global distance-field clipmap is
+   LGT-39's), so the cost is linear in instances and `MAX_GI_INSTANCES` caps it.
+7. Twin. `CpuSurfaceCache::apply` runs steps 5 and 6 on the CPU over the same plan with the
+   same arithmetic (no `sin`, `cos` or `pow` in either: the directions are a table, the
+   rotation an integer offset), reads the fields with `MeshSdf::sample` (the GPU decodes the same
+   bricks from a storage buffer and interpolates in `f32`), and stores the atlases quantised as
+   the GPU does (albedo to 8 bits, the rest to halves).
+8. Feature. `LightingHandle` holds the `SurfaceCache`; `LightingFeature::build` plans and adds
+   the two passes once a frame, in the first view built that frame, when the cache is on
+   (`r.gi.method` is `sdf` or `hwrt`, and an instance is registered), and imports the radiance
+   atlas and the scene buffers into every view's scope under the names above. Nothing reads them
+   yet: the resolve's GI is unchanged until LGT-41.
+
+**Tests.** `tests/surface_cache.rs`, GPU tests skipping without a GPU:
+`the_atlas_allocates_splits_and_merges` (power-of-two rectangles, lowest address first,
+buddies merging back to one free rectangle, a full atlas refusing, unit test in the module),
+`atlas_sizes_follow_the_budget`, `a_box_captures_full_cards` (six full cards of a box with the
+faces' normals, depth 0 on the faces, albedo per triangle), `residency_is_nearest_first_within_the_budget`
+(a scene over the atlas: the nearest instances resident at level 0, the far ones coarser or
+dropped, every rectangle inside the atlas and disjoint), `levels_follow_distance_with_hysteresis`,
+`the_layout_is_deterministic_for_a_scene` (two caches fed the same scene in a different
+registration order give the same layout, and a pinned hash of it),
+`updates_stay_within_the_budget_and_every_card_is_lit` (texels a frame at most the budget or one
+card; every card lit within `ceil(total / budget) + 1` frames), and on the twin:
+`a_lone_floor_gets_lambert_sun` (an open floor under the sun alone: radiance
+`albedo × lux × cosθ / π` within 1%), `a_box_shadows_the_floor_under_it`, `the_sky_lights_an_open_floor`
+(sky only: converges to `albedo × L` within 3%), `a_lit_wall_bounces_onto_the_floor` (indirect
+light on a floor next to a sunlit wall, none without the wall), `point_and_spot_lights_light_cards`
+(analytic falloff and cone), `the_gpu_matches_the_twin` (eight frames of a test scene on the GPU
+against the twin within a tolerance, the justification beside it), `medium_and_high_goldens`
+(the radiance atlas of a generic test scene, a room of boxes under the sun and the sky, after
+the same frames at the Medium and High presets, against `tests/goldens/surface_cache_{medium,high}.png`
+by FLIP on a software driver, bless with `EUC_LIGHTING_BLESS=1`), `the_feature_runs_the_cache_only_when_on`
+(with `r.gi.method = sdf` and instances, both passes run and the stats count updates; with
+`screen`, or with no instances, neither pass is in the graph; the lit image is the same either
+way), `measure_surface_cache_update` (GPU milliseconds of the two passes at the Medium and High
+budgets, printed, under the bench guard).
+
+**Settings.** `r.gi.surface_cache_budget` becomes live, with tiers (Medium 128 MB, High 256 MB).
+New, live: `r.gi.surface_cache_update_texels` (texels relit a frame; Medium 131,072, High
+524,288, the spec's 512k), `r.gi.surface_cache_lod_bias` (card resolution halved this many
+times; Medium 1, High 0), `r.gi.surface_cache_bounce_rays` (Medium 4, High 8) and
+`r.gi.surface_cache_lod_distance_m` (16 m, no tiers).
+
+**Done when.** `cargo test -p euc_lighting --test surface_cache`, `cargo test -p euc_lighting
+--lib`, `cargo run -p xtask -- check-settings`, `check-plan`, `check-deps`, `check-server` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** No existing shader, pipeline or binding changed (the resolve's source is
+byte-identical). The twin and the shader use the same arithmetic: no transcendental functions,
+the bounce directions a table. The layout depends only on the scene and the camera: maps are
+`BTreeMap`, ties broken by keys. Nothing is allocated per frame on the GPU beyond the plan's
+upload. The cache reads no setting it does not declare.
+
+**Split.** The outline's XL is cut into five P4 WPs; this one is the first:
+- LGT-39: the radiance cache: four clipmap levels of 8×8 octahedral probes around the camera,
+  updated round-robin and when the surface cache changes, traced through a global distance-field
+  clipmap composed from the mesh fields (replacing this WP's instance list), reading the
+  surface cache's radiance at hits; misses beyond it read the sky.
+- LGT-40: screen probes: adaptive placement, 64 importance-sampled rays a probe, the HZB trace
+  then the distance-field trace, spatial filtering to L1 SH, the full-resolution gather with
+  bent normals and temporal reprojection.
+- LGT-41: integration: the resolve's diffuse indirect from the screen probes under
+  `r.gi.method = sdf`, blending with baked probes and lightmaps where cards and fields are
+  missing (LGT-21, LGT-36, LGT-37) and with captures for specular (LGT-27), the tier selection
+  (`hwrt` falling back to `sdf`), the card capture through the material graph, the
+  `surface_cache` debug view, and the budgets on a person's GPU.
+- LGT-42: the gates: goldens of the whole GI at Medium and High against the path-traced
+  reference, `test_gi_response` (a light switched on reaches 90% in four frames) and the leaking
+  test (no light through a closed wall into a dark room).
+
+### LGT-39 Radiance cache
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | LGT-09 | todo |
+
+**Scope.** The radiance cache of "Global illumination" item 4: four clipmap levels of probes
+around the camera, each 8×8 octahedral radiance, updated round-robin (about an eighth a frame)
+and where the surface cache's cards changed, translated by whole probes on `OriginShift`. Rays
+are traced through a global distance-field clipmap composed from the mesh fields (replacing the
+surface cache's per-instance walk, which then traces through it too) and lit at hits from the
+surface cache's radiance atlas (LGT-09's `SURFACE_CACHE_TRACE_WGSL`); misses read the sky. The
+surface cache's bounce reads the radiance cache where its own rays end beyond the clipmap. CPU
+twin and determinism as LGT-09; the spec's 64 MB.
+
+**Spec.** Task slicing step 9; "Global illumination" items 2 and 4; "Threading and memory";
+LGT-09's Built paragraph.
+
+### LGT-40 Screen probes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | LGT-39 | todo |
+
+**Scope.** The screen probes of "Global illumination" items 1, 2 and 5: probes placed
+adaptively at `r.gi.probe_spacing` (more at depth edges), `r.gi.rays_per_probe` rays each,
+importance-sampled from the previous frame's probe lighting and the BRDF, traced in screen space
+first and then through the distance-field clipmap, hits lit from the surface cache and far rays
+from the radiance cache; spatial filtering, L1 SH, the full-resolution gather from the four
+nearest probes with bent-normal weights, temporal reprojection with motion vectors and more
+samples at disocclusions. Published as `lighting.diffuse_indirect`'s replacement for LGT-41.
+
+**Spec.** Task slicing step 9; "Global illumination" items 1, 2 and 5; the budget row
+"Screen probes + integrate (1440p)".
+
+### LGT-41 SDF GI in the resolve, the baked fallback and tier selection
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-40 | todo |
+
+**Scope.** `r.gi.method = sdf` reads the screen probes' diffuse indirect in the resolve, and
+`hwrt` falls back to it until LGT-10. Where a surface has no cards or field (dynamic meshes,
+meshes flagged by LGT-29's validator, cells not yet streamed), the GI blends to the baked probes
+and lightmaps (LGT-21, LGT-36, LGT-37) by a validity weight, and specular keeps the captures
+(LGT-27). The card capture moves from per-triangle colours to the material graph on the GPU;
+the `r.gi.debug_view` values `surface_cache` and `radiance_probes`; the competitive rule's fixed
+Medium GI; the budgets on a person's reference GPU.
+
+**Spec.** Task slicing step 9; "Baked fallback"; "Performance budgets"; LGT-09's Built
+paragraph ("Still open").
+
+### LGT-42 SDF GI gates: goldens, response and leaking
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-41 | todo |
+
+**Scope.** The step-9 gate over the integrated GI: goldens of the lit image at Medium and High
+against the path-traced reference (LGT-03), `test_gi_response` (the budget row: a light
+switched on, or a door opened, reaches 90% of its converged indirect light within 4 frames, hard
+limit 8) and a leaking test (a lit room beside a dark one, the wall between them closed: no
+light reaches the dark room's floor beyond a set fraction; thin walls at the field's
+resolution included).
+
+**Spec.** Task slicing step 9 (gate); "Performance budgets" ("GI lag after light switch").
 
 ### LGT-10 Hardware RT GI and hit lighting
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | LGT-09, RHI-16 | todo |
+| P5 | XL | LGT-41, RHI-16 | todo |
 
 **Scope.** HWRT tracing backend for GI and shadows, hit lighting.
 
