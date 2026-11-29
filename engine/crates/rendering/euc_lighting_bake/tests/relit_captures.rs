@@ -468,3 +468,82 @@ fn relighting_off_or_no_terms_changes_nothing() {
         }
     }
 }
+
+/// Values of `a` more than a half step (2^-10 relative, and the smallest normal half) from `b`,
+/// over every texel of every mip.
+fn off_by_more_than_a_half_step(a: &ReflectionCapture, b: &ReflectionCapture) -> usize {
+    let mut off = 0;
+    for mip in 0..b.mips() {
+        for (x, y) in a.level(mip).iter().zip(b.level(mip)) {
+            for ch in 0..3 {
+                if (x[ch] - y[ch]).abs() > y[ch].abs() / 1024.0 + 6.2e-5 {
+                    off += 1;
+                }
+            }
+        }
+    }
+    off
+}
+
+/// LGT-27: a streamed capture holds the sun terms of the sun's pair of keys only and swaps them
+/// in place. Placed with one key's term, its slot is that capture relit; its terms swapped for
+/// the pair's under the same light (nothing else moved), the slot is relit again, to the twin of
+/// the new capture, which is the whole capture's relight; the capture keeps its slot. A capture
+/// of other mips is refused.
+#[test]
+fn swapped_terms_relight_the_slot() {
+    use euc_lighting::streamed_captures::{assemble_capture, split_capture};
+    let deg = 45.0;
+    let c = relightable(CaptureEncoding::Half);
+    let (base, terms) = split_capture(&c);
+    let dirs = c.terms().unwrap().sun_keys.clone();
+    // 45° lies between the keys at 35° and 55°.
+    let one = assemble_capture(&base, &[(dirs[1], terms[1].clone())]).unwrap();
+    let pair = assemble_capture(
+        &base,
+        &[(dirs[1], terms[1].clone()), (dirs[2], terms[2].clone())],
+    )
+    .unwrap();
+    let Some(mut rig) = Rig::new(deg, true, Some(one.clone()), true) else {
+        return;
+    };
+    rig.shoot(3);
+    let first = rig.slot();
+    assert_eq!(
+        off_by_more_than_a_half_step(&first, &one.relit(&light(deg)).unwrap()),
+        0
+    );
+    let held = rig.lighting.view_captures(rig.view.id);
+    assert_eq!(held, [ID]);
+
+    rig.lighting
+        .set_reflection_capture_terms(ID, Arc::new(pair.clone()))
+        .unwrap();
+    rig.shoot(2);
+    let second = rig.slot();
+    let twin = pair.relit(&light(deg)).unwrap();
+    assert_eq!(off_by_more_than_a_half_step(&second, &twin), 0);
+    // The pair's relight is the whole capture's.
+    assert_eq!(
+        off_by_more_than_a_half_step(&twin, &c.relit(&light(deg)).unwrap()),
+        0
+    );
+    // And the slot did change: one key's sun is not the pair's.
+    assert!(off_by_more_than_a_half_step(&first, &second) > 0);
+    assert_eq!(rig.lighting.view_captures(rig.view.id), [ID]);
+
+    // Other mips, or no terms, are refused.
+    let other = relightable(CaptureEncoding::Bc6h);
+    assert!(rig
+        .lighting
+        .set_reflection_capture_terms(ID, Arc::new(other))
+        .is_err());
+    assert!(rig
+        .lighting
+        .set_reflection_capture_terms(ID, Arc::new(c.without_terms()))
+        .is_err());
+    assert!(rig
+        .lighting
+        .set_reflection_capture_terms(CaptureId(99), Arc::new(pair))
+        .is_err());
+}
