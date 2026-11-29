@@ -306,3 +306,59 @@ fn with_upload_off_nothing_is_kept() {
     assert_eq!(ended, [DisconnectReason::Kicked], "the session ran");
     assert_eq!((client, server), (Vec::new(), Vec::new()));
 }
+
+/// TELE-23 review N3: a followed connection that vanishes from the endpoint without the host
+/// passing a `disconnected` event (here the host drops the poll's events on that tick) is let
+/// go, so the client's next connection is reported as a new life.
+#[test]
+fn a_link_that_vanishes_without_an_event_is_let_go() {
+    let client_t = telemetry(on(), SessionId(201));
+    let net = LoopbackNet::new();
+    let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), key());
+    sdesc.crypto.cookie_key = Some(Key::derive("cookie", b"host"));
+    let mut server = Endpoint::loopback(sdesc, &net, addr(SERVER_PORT)).unwrap();
+    let desc = EndpointDesc::client(PROTOCOL, layout());
+    let mut client = Endpoint::loopback(desc, &net, addr(CLIENT_PORT)).unwrap();
+    let first = client.connect(START, token(CLIENT_ID)).unwrap();
+    let mut client_net = ClientNetTelemetry::new();
+    let (mut sev, mut cev) = (TransportEvents::default(), TransportEvents::default());
+    let none = TransportEvents::default();
+    let mut vanished = None;
+    let mut second = None;
+    for step in 1..=STEPS {
+        let now = START.add_millis(step * STEP_MS);
+        let now_s = (step * STEP_MS) as f64 / 1000.0;
+        client.flush(now).unwrap();
+        server.poll(now, &mut sev).unwrap();
+        if step == KICK / 2 {
+            let id = server.connections().next().map(|c| c.id()).unwrap();
+            server.disconnect(id, DisconnectReason::Kicked);
+        }
+        server.flush(now).unwrap();
+        client.poll(now, &mut cev).unwrap();
+        let ended = cev.disconnected.iter().any(|(id, _)| *id == first);
+        if ended {
+            vanished = Some(step);
+            assert!(client.connection(first).is_none(), "the connection is gone");
+        }
+        // The host misses the event that said so.
+        let events = if ended { &none } else { &cev };
+        client_net.step(&client_t, &client, events, None, now_s);
+        if vanished.is_some_and(|v| step == v + 5) {
+            second = Some(client.connect(now, token(CLIENT_ID + 7)).unwrap());
+        }
+    }
+    assert!(vanished.is_some(), "the server's kick reached the client");
+    let second = second.unwrap();
+    assert!(client.connection(second).is_some_and(|c| c.is_connected()));
+    let events = kept(&client_t);
+    let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+    let count = |name: &str| names.iter().filter(|n| **n == name).count();
+    assert_eq!(
+        count("net.connect"),
+        2,
+        "the second life was found: {names:?}"
+    );
+    assert_eq!(count("net.disconnect"), 0, "no reason was seen: {names:?}");
+    assert_eq!(names.last(), Some(&"net.stats"), "{names:?}");
+}

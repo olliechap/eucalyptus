@@ -1082,7 +1082,14 @@ runtime is added. Tests (`tests/net_host.rs`, over transport's in-memory loopbac
 `euc_gameplay_net`): `a_headless_client_and_server_report_their_links`,
 `without_consent_nothing_is_kept`, `with_upload_off_nothing_is_kept`. The host call is KERN-35's:
 the engine's dedicated-server host on KERN-10's server loop and the client's networked loop, whose
-acceptance includes owning both drivers.
+acceptance includes owning both drivers. Review follow-up (`reviews/p4m-b14b-pr836-review.md` N3,
+in TELE-23's scope while it is at `review`; `reviews/p4m-b15-plan-ruling.md`): a followed
+connection that vanishes from the endpoint without a `disconnected` event is let go when
+`endpoint.connection(id)` is `None`, so the next connection is found as a new life; that life
+sends no `net.disconnect`, having no reason to give. No change to `euc_transport` or
+`DisconnectReason`. Test `a_link_that_vanishes_without_an_event_is_let_go` (`tests/net_host.rs`,
+over the loopback: the host drops the poll's events on the tick the server's kick arrives, and the
+reconnect is reported as a second `net.connect`; it fails without the change).
 
 ## Module rules for implementers
 

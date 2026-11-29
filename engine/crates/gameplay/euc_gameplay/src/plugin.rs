@@ -464,20 +464,31 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
         return;
     };
     let query = physics.query();
-    let Some(mut rig) = world.get::<CameraRig>(e).cloned() else {
+    let Some(rig) = world.get::<CameraRig>(e) else {
         return;
     };
-    let Some(follow) = follow_pose(world, &query, &rig, e, look) else {
+    let Some(follow) = follow_pose(world, &query, rig, e, look) else {
         return;
     };
+    // Past the last early return, the rig is taken out of the world rather than cloned, so a
+    // frame with running shakes copies no list (GAME-54); the empty rig left behind holds no
+    // allocation. Nothing below reads this entity's `CameraRig` until it is put back.
+    let Some(slot) = world.get_mut::<CameraRig>(e) else {
+        return;
+    };
+    let mut rig = std::mem::take(slot);
     if follow.cut {
         rig.started = false;
     }
-    // A new target or a snapped one is a discontinuity of the view (GAME-23).
+    // A new target or a snapped one is a discontinuity of the view (GAME-23). It may insert
+    // `RigFollowed`, which moves the entity to another archetype, so the rig goes back through
+    // a fresh `get_mut`.
     crate::camera::note_followed(world, e, &mut rig, follow.target);
     let shake = rig.shake_at(crate::shake::clock(world), crate::shake::scale(world));
     let view = rig.update_shaken(&query, &follow.filter, &follow.pose, dt, &shake);
-    let _ = world.insert(e, rig);
+    if let Some(slot) = world.get_mut::<CameraRig>(e) {
+        *slot = rig;
+    }
     let _ = world.insert(e, view);
     if follow.interpolating {
         crate::present::remember_target(world, e, follow.target);

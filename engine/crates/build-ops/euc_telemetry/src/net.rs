@@ -880,6 +880,14 @@ mod adapters {
                 let code = DisconnectCode::from(*reason);
                 kept += usize::from(self.reporter.disconnected(telemetry, now_s, code) == Ok(true));
             }
+            // A followed connection gone from the endpoint with no `disconnected` event (transport
+            // always sends one today) is let go, so a later connection is found as a new life
+            // (TELE-23 review, N3). Its life sends no `net.disconnect`: there is no reason to give.
+            if let Some((id, _)) = self.link
+                && endpoint.connection(id).is_none()
+            {
+                self.link = None;
+            }
             if self.link.is_none() {
                 let Some(conn) = endpoint.connections().find(|c| !c.id().is_local_seat()) else {
                     return kept;

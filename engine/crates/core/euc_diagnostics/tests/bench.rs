@@ -2,13 +2,16 @@
 //! `verify/baselines/reference/euc_diagnostics.json` (diagnostics spec, Performance budgets):
 //! `cargo test --release -p euc_diagnostics --test bench -- --ignored bench_`. Each records its
 //! samples through `euc_verify_harness::bench`; the reference-machine numbers are a person's run.
+//! DIAG-10: `bench_counter_inc` and `bench_histogram` record through a `MetricRecorder`, the hot
+//! path the budget rows name; `bench_record_keyed` times the keyed `Metrics::record` and has no
+//! budget row.
 // A benchmark reads the wall clock.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
 
-use euc_diagnostics::{MetricDesc, MetricKey, MetricRegistry, Metrics};
+use euc_diagnostics::{MetricDesc, MetricKey, MetricRecorder, MetricRegistry, Metrics};
 use euc_verify_harness::bench;
 
 /// Records a sample takes in each timed batch: enough that the clock's own cost disappears.
@@ -34,44 +37,69 @@ fn keys(n: usize) -> (MetricRegistry, Vec<MetricKey>) {
 }
 
 /// Nanoseconds per call of `record` over [`BATCH`] calls, one sample a batch.
-fn per_record(metrics: &Metrics, mut value: impl FnMut(u64) -> (MetricKey, f64)) -> Vec<f64> {
+fn per_record(
+    mut record: impl FnMut(MetricKey, f64),
+    mut value: impl FnMut(u64) -> (MetricKey, f64),
+) -> Vec<f64> {
     (0..bench::sample_count())
         .map(|_| {
             let started = Instant::now();
             for i in 0..BATCH {
                 let (key, v) = value(i);
-                metrics.record(key, std::hint::black_box(v));
+                record(key, std::hint::black_box(v));
             }
             started.elapsed().as_nanos() as f64 / BATCH as f64
         })
         .collect()
 }
 
-/// Counter increment: a keyed `Metrics::record` of 1 on a thread whose shard exists.
+/// Through the recorder, the hot path.
+fn through(recorder: &MetricRecorder) -> impl FnMut(MetricKey, f64) + '_ {
+    |key, v| recorder.record(key, v)
+}
+
+/// Counter increment: a `MetricRecorder::record` of 1 (DIAG-10).
 #[test]
 #[ignore = "a benchmark"]
 fn bench_counter_inc() {
     let _alone = bench::exclusive();
     let (_registry, keys) = keys(1);
     let metrics = Metrics::new();
-    metrics.record(keys[0], 1.0);
-    let samples = per_record(&metrics, |_| (keys[0], 1.0));
+    let recorder = metrics.recorder();
+    recorder.record(keys[0], 1.0);
+    let samples = per_record(through(&recorder), |_| (keys[0], 1.0));
     bench::record(&bench_name("bench_counter_inc"), "ns", &samples);
     metrics.merge();
     assert!(metrics.recorded(keys[0]).count > BATCH);
 }
 
-/// Histogram record: values spread over every bucket and 32 histograms.
+/// The keyed `Metrics::record` of 1 on a thread whose shard exists, for tools. No budget row.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_record_keyed() {
+    let _alone = bench::exclusive();
+    let (_registry, keys) = keys(1);
+    let metrics = Metrics::new();
+    metrics.record(keys[0], 1.0);
+    let samples = per_record(|key, v| metrics.record(key, v), |_| (keys[0], 1.0));
+    bench::record(&bench_name("bench_record_keyed"), "ns", &samples);
+    metrics.merge();
+    assert!(metrics.recorded(keys[0]).count > BATCH);
+}
+
+/// Histogram record: values spread over every bucket and 32 histograms, through a
+/// `MetricRecorder` (DIAG-10).
 #[test]
 #[ignore = "a benchmark"]
 fn bench_histogram() {
     let _alone = bench::exclusive();
     let (_registry, keys) = keys(32);
     let metrics = Metrics::new();
+    let recorder = metrics.recorder();
     for key in &keys {
-        metrics.record(*key, 0.0);
+        recorder.record(*key, 0.0);
     }
-    let samples = per_record(&metrics, |i| {
+    let samples = per_record(through(&recorder), |i| {
         (keys[(i % 32) as usize], ((i * 7919) % 2_000) as f64 / 10.0)
     });
     bench::record(&bench_name("bench_histogram"), "ns", &samples);
@@ -122,7 +150,9 @@ fn the_bench_fixtures_record_what_they_say() {
     for (i, key) in keys.iter().enumerate() {
         metrics.record(*key, i as f64);
     }
+    let recorder = metrics.recorder();
+    recorder.record(keys[1_023], 1.0);
     metrics.merge();
-    assert_eq!(metrics.recorded(keys[1_023]).count, 1);
-    assert_eq!(metrics.recorded(keys[1_023]).sum, 1_023.0);
+    assert_eq!(metrics.recorded(keys[1_023]).count, 2);
+    assert_eq!(metrics.recorded(keys[1_023]).sum, 1_024.0);
 }
