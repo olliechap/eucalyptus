@@ -202,7 +202,46 @@ fn a_round_trip_that_writes_different_bytes_fails() {
     let caught = std::panic::catch_unwind(|| round_trip(&[2, 7, 7], decode, growing));
     let message = caught.unwrap_err();
     let text = message.downcast_ref::<String>().unwrap();
-    assert!(text.contains("round trip"), "{text}");
+    // [2, 7, 7] decodes to [7, 7]; written as [3, 7, 7, 0], which decodes to [7, 7, 0] and is
+    // written as [4, 7, 7, 0, 0]: the first byte differs.
+    assert_eq!(
+        text,
+        "round trip: writing a decoded value twice gave different bytes (4 then 5 bytes, first \
+         difference at byte 0)"
+    );
+    // A writer whose second write differs later: the first difference is where it is.
+    // [7, 7] is written [2, 9, 9], which decodes to [9, 9] and is written [2, 9, 11].
+    let tagged = |v: &Vec<u8>| vec![2, 9, v.len() as u8 + v[0]];
+    let caught = std::panic::catch_unwind(|| round_trip(&[2, 7, 7], decode, tagged));
+    let text = caught
+        .unwrap_err()
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap();
+    assert!(
+        text.ends_with("(3 then 3 bytes, first difference at byte 2)"),
+        "{text}"
+    );
+    // A writer whose bytes do not decode.
+    let broken = |_: &Vec<u8>| vec![9];
+    let caught = std::panic::catch_unwind(|| round_trip(&[1, 7], decode, broken));
+    let text = caught
+        .unwrap_err()
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        text,
+        "round trip: the 1 bytes written from a decoded value do not decode: \"short\""
+    );
+}
+
+#[test]
+fn a_target_keeps_its_name_and_length_limit() {
+    let target = Target::new("short", seeds(), |_| {}).max_len(5);
+    assert_eq!(target.name(), "short");
+    assert!((2..500).all(|case| target.input(3, case).len() <= 5));
+    assert!((2..500).any(|case| target.input(3, case).len() == 5));
 }
 
 #[test]

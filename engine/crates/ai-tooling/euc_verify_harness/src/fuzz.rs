@@ -1268,6 +1268,69 @@ mod tests {
         let filtered = Config::from_lookup(env(&[(TARGET_ENV, "mted"), (HANG_ENV, "0")]));
         assert_eq!(filtered.filter.as_deref(), Some("mted"));
         assert_eq!(filtered.hang_s, 1);
+        let everything = Config::from_lookup(env(&[
+            (SEED_ENV, " 42 "),
+            (CASES_ENV, "9"),
+            (TARGET_ENV, "png"),
+            (REPLAY_ENV, "/r/case.bin"),
+            (HANG_ENV, "3"),
+            (TRACE_ENV, "/t"),
+            (HIDDEN_ENV, "0x2"),
+        ]));
+        assert_eq!(
+            everything,
+            Config {
+                seed: 42,
+                cases: Some(9),
+                seconds: None,
+                filter: Some("png".into()),
+                replay: Some(PathBuf::from("/r/case.bin")),
+                hang_s: 3,
+                trace: Some(PathBuf::from("/t")),
+                hidden: Some(2),
+            }
+        );
+        // Set but empty is not set.
+        let empty = Config::from_lookup(env(&[
+            (SEED_ENV, ""),
+            (TARGET_ENV, ""),
+            (REPLAY_ENV, ""),
+            (TRACE_ENV, ""),
+            (HIDDEN_ENV, ""),
+        ]));
+        assert_eq!(empty, Config::default());
+        assert_eq!(parse_u64("0xff"), Some(255));
+        assert_eq!(parse_u64("ff"), None);
+        let typo = std::panic::catch_unwind(|| Config::from_lookup(env(&[(CASES_ENV, "ten")])));
+        assert!(typo.is_err(), "a value that does not parse panics");
+        let past =
+            std::panic::catch_unwind(|| Config::from_lookup(env(&[(HIDDEN_ENV, "4294967296")])));
+        assert!(past.is_err(), "an index past u32 panics");
+        assert!(Config::from_lookup(env(&[(HIDDEN_ENV, "4294967295")])).hidden == Some(u32::MAX));
+    }
+
+    #[test]
+    fn a_config_keeps_the_targets_its_filter_names() {
+        let all = Config::default();
+        assert!(all.keeps("anything"));
+        let some = Config {
+            filter: Some("mesh".into()),
+            ..Config::default()
+        };
+        assert!(some.keeps("skinned_mesh_v2"));
+        assert!(!some.keeps("texture"));
+    }
+
+    #[test]
+    fn the_probe_and_bound_defaults() {
+        let probe = AllocProbe {
+            reset: || {},
+            largest: || 0,
+        };
+        assert_eq!(format!("{probe:?}"), "AllocProbe");
+        assert_eq!(AllocBound::default(), AllocBound::DEFAULT);
+        assert_eq!(AllocBound::DEFAULT.limit(0), 1 << 20);
+        assert_eq!(AllocBound::DEFAULT.limit(1 << 20), 16 << 20);
     }
 
     /// FNV-1a over a stream of byte strings, each followed by its length.
@@ -1312,8 +1375,16 @@ mod tests {
         assert_ne!(first(7, "t", 3), first(8, "t", 3));
         assert_ne!(first(7, "t", 3), first(7, "u", 3));
         assert_eq!(
-            [first(0, "", 0), first(7, "mted", 1), first(u64::MAX, "t", 99)],
-            [13_580_814_506_428_387_636, 1_638_218_436_525_756_785, 12_919_978_538_212_436_144]
+            [
+                first(0, "", 0),
+                first(7, "mted", 1),
+                first(u64::MAX, "t", 99)
+            ],
+            [
+                13_580_814_506_428_387_636,
+                1_638_218_436_525_756_785,
+                12_919_978_538_212_436_144
+            ]
         );
     }
 
@@ -1330,16 +1401,25 @@ mod tests {
         let inputs: Vec<Vec<u8>> = (0..3000)
             .map(|case| mutate(&mut case_rng(11, "pinned", case), &seeds, 300))
             .collect();
-        assert_eq!(digest(inputs.iter().map(Vec::as_slice)), 17_417_411_927_180_529_365);
+        assert_eq!(
+            digest(inputs.iter().map(Vec::as_slice)),
+            17_417_411_927_180_529_365
+        );
         // One seed of one byte, then no seed at all, reach the short paths.
         let tiny: Vec<Vec<u8>> = (0..3000)
             .map(|case| mutate(&mut case_rng(5, "tiny", case), &[vec![7]], 64))
             .collect();
-        assert_eq!(digest(tiny.iter().map(Vec::as_slice)), 14_614_459_966_284_648_339);
+        assert_eq!(
+            digest(tiny.iter().map(Vec::as_slice)),
+            14_614_459_966_284_648_339
+        );
         let none: Vec<Vec<u8>> = (0..500)
             .map(|case| mutate(&mut case_rng(5, "none", case), &[], 64))
             .collect();
-        assert_eq!(digest(none.iter().map(Vec::as_slice)), 11_905_433_649_174_662_100);
+        assert_eq!(
+            digest(none.iter().map(Vec::as_slice)),
+            11_905_433_649_174_662_100
+        );
         assert!(none.iter().all(|input| input.len() <= 64));
         assert!(none.iter().filter(|input| !input.is_empty()).count() > 400);
         let mut values = Vec::new();
@@ -1366,7 +1446,13 @@ mod tests {
         let mut rng = Rng::new(9);
         let wide: std::collections::BTreeSet<u64> =
             (0..5000).map(|_| interesting(&mut rng, 8, 3)).collect();
-        for edge in [u64::MAX, u64::MAX >> 1, (u64::MAX >> 1) + 1, u64::MAX - 1, 0xffff_ffff] {
+        for edge in [
+            u64::MAX,
+            u64::MAX >> 1,
+            (u64::MAX >> 1) + 1,
+            u64::MAX - 1,
+            0xffff_ffff,
+        ] {
             assert!(wide.contains(&edge), "{edge:#x} never came up");
         }
     }
