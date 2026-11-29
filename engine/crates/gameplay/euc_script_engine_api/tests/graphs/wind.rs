@@ -1,7 +1,7 @@
 //! Graph `wind` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0xa75b076dd8dc4401`, back end version 1.
+//! Source asset `81ade173f2a14700128cad205b3d7d51`, program fingerprint `0xa75b076dd8dc4401`, back end version 1.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]

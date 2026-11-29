@@ -65,6 +65,7 @@ use euc_reflect::{FnInfo, TypeRegistry};
 use euc_script::{ApiItem, ApiVersion, ScriptApi, ScriptError};
 
 mod docs;
+mod graph_build;
 mod graphs;
 mod json;
 mod nodes;
@@ -72,8 +73,13 @@ mod wit;
 mod wit_check;
 
 pub use docs::BANNER;
+pub use graph_build::{
+    GraphBuild, GraphManifest, GraphSet, ShipGraphsError, StaleShipped, GRAPHS_LOCK,
+    GRAPHS_MANIFEST,
+};
 pub use graphs::{
-    GeneratedGraphs, RustGraphs, StaleGraphFile, StaleGraphWhy, StaleGraphs, GRAPHS_BANNER,
+    EmittedGraph, GeneratedGraphs, RustGraphs, StaleGraphFile, StaleGraphWhy, StaleGraphs,
+    EMIT_STEP, EMIT_STEP_VERSION, GRAPHS_BANNER,
 };
 pub use nodes::{FORMAT as NODES_FORMAT, VERSION as NODES_VERSION};
 pub use wit::{wit_name, CAPABILITY_ATTR, CAPABILITY_GROUPS, WIT_BANNER, WIT_PACKAGE};

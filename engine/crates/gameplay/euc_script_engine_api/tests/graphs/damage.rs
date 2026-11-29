@@ -1,7 +1,7 @@
 //! Graph `damage` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x2832f1cf3424a6e2`, back end version 1.
+//! Source asset `6c1c08d1482f6e4c1574d2504ad0622d`, program fingerprint `0x2832f1cf3424a6e2`, back end version 1.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]

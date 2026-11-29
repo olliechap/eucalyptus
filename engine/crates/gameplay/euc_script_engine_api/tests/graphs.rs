@@ -2,19 +2,27 @@
 //! function by its Rust path with the ECS `World` lent as itself, give what the interpreter gives
 //! through `FnInfo::call`: the same variables, registers, world changes and faults, over wind
 //! positions and altitudes, clock times, entities and attribute indices. The compiled code is
-//! checked in under `tests/graphs/` and kept fresh by `engine_graphs_are_fresh`.
+//! checked in under `tests/graphs/` and kept fresh by `engine_graphs_are_fresh`; since SCRIPT-24
+//! the graphs' sources are the set under `graphs/`, which `graphs()` builds.
 
+use std::fs;
 use std::path::Path;
+use std::sync::Arc;
+
+use euc_ddc::{DerivedDataCache, StepRunner};
+use euc_verify_harness::ScratchDir;
 
 use euc_ecs::{Entity, World, WorldDesc};
 use euc_gameplay::{AttributeDef, AttributeSet, AttributeSetDef, DamageTaker, LifeState};
 use euc_math::Vec3;
 use euc_script::{
-    lend_self, FaultPolicy, GraphBackend, GraphCompiler, GraphProgram, HostBindings, Literal,
-    PinType, ScriptGraph, ScriptHost, ScriptSettings, TickEnv, Value,
+    FaultPolicy, GraphBackend, GraphCompiler, GraphProgram, HostBindings, Literal, PinType,
+    ScriptGraph, ScriptHost, ScriptSettings, TickEnv, Value,
 };
-use euc_script_bindgen::RustGraphs;
-use euc_script_engine_api::{engine_registry, ENGINE_API_VERSION};
+use euc_script_engine_api::{
+    build_engine_graphs, engine_bindings, engine_graph_set, engine_registry, engine_rust_graphs,
+    ENGINE_API_VERSION,
+};
 use euc_weather::{WindField, WindProfile, WorldClock};
 
 #[path = "graphs/mod.rs"]
@@ -25,10 +33,7 @@ fn text(s: &str) -> Literal {
 }
 
 fn bindings() -> HostBindings<World> {
-    let mut b = HostBindings::new(ENGINE_API_VERSION);
-    let refused = b.add_registry(&engine_registry(), lend_self::<World>);
-    assert!(refused.is_empty(), "{refused:?}");
-    b
+    engine_bindings()
 }
 
 /// A pure call node of `item` with its inputs linked from `inputs`.
@@ -163,33 +168,58 @@ fn graphs() -> Vec<(&'static str, ScriptGraph)> {
     vec![("clock", clock), ("damage", damage), ("wind", wind)]
 }
 
+/// The engine graphs as their checked-in sources compile them.
 fn programs() -> Vec<(&'static str, GraphProgram)> {
+    let set = engine_graph_set().unwrap();
     let b = bindings();
-    graphs()
+    ["clock", "damage", "wind"]
         .into_iter()
-        .map(|(name, g)| (name, GraphCompiler::compile(&g, b.api()).unwrap()))
+        .map(|name| {
+            let path = set.source_path(name).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            let graph = ScriptGraph::load(&format!("{name}.mgraph"), &text).unwrap();
+            (name, GraphCompiler::compile(&graph, b.api()).unwrap())
+        })
         .collect()
 }
 
+fn runner(dir: &Path) -> StepRunner {
+    StepRunner::new(Arc::new(
+        DerivedDataCache::open(&dir.join("ddc"), 1 << 26).unwrap(),
+    ))
+}
+
+fn scratch(name: &str) -> ScratchDir {
+    euc_verify_harness::scratch_dir_in(
+        &Path::new(env!("CARGO_TARGET_TMPDIR")).join("euc_script_engine_api"),
+        name,
+    )
+}
+
+/// The graph sources are what [`graphs`] builds, the module is what they compile to, and the
+/// module passes the shipping check. `EUC_BLESS=1` writes both, sources first.
 #[test]
 fn engine_graphs_are_fresh() {
-    let registry = engine_registry();
-    let mut graphs = RustGraphs::new("euc_ecs::World").with_registry(&registry);
-    // Weather's functions are in a private module, re-exported at their pinned paths; `revive`
-    // is re-exported at the crate root.
-    for info in registry.functions() {
-        if info.path().starts_with("euc_weather::") {
-            graphs = graphs.with_rust_path(&info.path(), &info.path());
+    let set = engine_graph_set().unwrap();
+    let bless = std::env::var("EUC_BLESS").as_deref() == Ok("1");
+    for (name, graph) in graphs() {
+        let path = set.source_path(name).unwrap();
+        let text = graph.to_ron().unwrap();
+        if bless && fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            fs::write(&path, &text).unwrap();
         }
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            text,
+            "{} is not what graphs() builds; rerun with EUC_BLESS=1",
+            path.display()
+        );
     }
-    graphs = graphs.with_rust_path("euc_gameplay::damage::revive", "euc_gameplay::revive");
-    for (name, program) in programs() {
-        graphs.add(name, &program).unwrap();
-    }
-    let generated = graphs.generate();
+    let dir = scratch("engine_graphs_fresh");
+    let build = build_engine_graphs(&runner(&dir)).unwrap();
     // Every engine function is called directly.
     for (name, program) in programs() {
-        let text = generated.file(&format!("{name}.rs")).unwrap();
+        let text = build.generated.file(&format!("{name}.rs")).unwrap();
         for item in &program.host_items {
             assert!(
                 text.contains(&format!("call {item:?}, directly")),
@@ -197,10 +227,41 @@ fn engine_graphs_are_fresh() {
             );
         }
     }
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/graphs");
-    if let Err(stale) = generated.sync(&dir) {
+    if let Err(stale) = build.generated.sync(&set.out_dir()) {
         panic!("{stale}");
     }
+    assert_eq!(set.check_shipping(), Ok(3));
+}
+
+/// A binding change emits again only the graphs that use the item it changes.
+#[test]
+fn a_binding_change_emits_again_only_the_graphs_that_use_it() {
+    let dir = scratch("engine_graphs_bindings");
+    let runner = runner(&dir);
+    let set = engine_graph_set().unwrap();
+    let registry = engine_registry();
+    let api = bindings();
+    let first = set
+        .build(engine_rust_graphs(&set, &registry), api.api(), &runner)
+        .unwrap();
+    assert_eq!(first.emitted(), 3);
+    let moved = engine_rust_graphs(&set, &registry).with_rust_path(
+        "euc_gameplay::damage::revive",
+        "euc_gameplay::damage::revive",
+    );
+    let again = set.build(moved, api.api(), &runner).unwrap();
+    let emitted: Vec<&str> = again
+        .graphs
+        .iter()
+        .filter(|g| !g.cache_hit)
+        .map(|g| g.name.as_str())
+        .collect();
+    assert_eq!(emitted, ["damage"]);
+    assert!(again
+        .generated
+        .file("damage.rs")
+        .unwrap()
+        .contains("euc_gameplay::damage::revive("));
 }
 
 fn body() -> AttributeSetDef {

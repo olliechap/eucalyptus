@@ -1,0 +1,427 @@
+(
+    graph_version: 1,
+    api_version: (
+        major: 0,
+        minor: 1,
+    ),
+    nodes: [
+        (
+            id: 1,
+            kind: "var.get",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "target",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 2,
+            kind: "var.get",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "attribute",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 3,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_gameplay::damage::is_alive",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 4,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_gameplay::damage::health",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 5,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_gameplay::attributes::current",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 6,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_gameplay::attributes::base",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 7,
+            kind: "event.tick",
+            pos: (0.0, 0.0),
+            params: {},
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 8,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "alive",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 9,
+            kind: "flow.branch",
+            pos: (0.0, 0.0),
+            params: {},
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 10,
+            kind: "host.call",
+            pos: (0.0, 0.0),
+            params: {
+                "item": "euc_gameplay::damage::revive",
+            },
+            pin_defaults: {
+                "health": 42.5,
+            },
+            comment: None,
+        ),
+        (
+            id: 11,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "revived",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 12,
+            kind: "event.custom",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "read",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 13,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "health",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 14,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "current",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 15,
+            kind: "var.set",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "base",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+        (
+            id: 16,
+            kind: "event.emit",
+            pos: (0.0, 0.0),
+            params: {
+                "name": "read",
+            },
+            pin_defaults: {},
+            comment: None,
+        ),
+    ],
+    links: [
+        (
+            from: (
+                node: 1,
+                pin: "value",
+            ),
+            to: (
+                node: 3,
+                pin: "target",
+            ),
+        ),
+        (
+            from: (
+                node: 1,
+                pin: "value",
+            ),
+            to: (
+                node: 4,
+                pin: "target",
+            ),
+        ),
+        (
+            from: (
+                node: 1,
+                pin: "value",
+            ),
+            to: (
+                node: 5,
+                pin: "entity",
+            ),
+        ),
+        (
+            from: (
+                node: 2,
+                pin: "value",
+            ),
+            to: (
+                node: 5,
+                pin: "attribute",
+            ),
+        ),
+        (
+            from: (
+                node: 1,
+                pin: "value",
+            ),
+            to: (
+                node: 6,
+                pin: "entity",
+            ),
+        ),
+        (
+            from: (
+                node: 2,
+                pin: "value",
+            ),
+            to: (
+                node: 6,
+                pin: "attribute",
+            ),
+        ),
+        (
+            from: (
+                node: 7,
+                pin: "then",
+            ),
+            to: (
+                node: 8,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 3,
+                pin: "result",
+            ),
+            to: (
+                node: 8,
+                pin: "value",
+            ),
+        ),
+        (
+            from: (
+                node: 8,
+                pin: "then",
+            ),
+            to: (
+                node: 9,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 3,
+                pin: "result",
+            ),
+            to: (
+                node: 9,
+                pin: "condition",
+            ),
+        ),
+        (
+            from: (
+                node: 9,
+                pin: "false",
+            ),
+            to: (
+                node: 10,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 1,
+                pin: "value",
+            ),
+            to: (
+                node: 10,
+                pin: "target",
+            ),
+        ),
+        (
+            from: (
+                node: 10,
+                pin: "then",
+            ),
+            to: (
+                node: 11,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 10,
+                pin: "result",
+            ),
+            to: (
+                node: 11,
+                pin: "value",
+            ),
+        ),
+        (
+            from: (
+                node: 12,
+                pin: "then",
+            ),
+            to: (
+                node: 13,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 4,
+                pin: "result",
+            ),
+            to: (
+                node: 13,
+                pin: "value",
+            ),
+        ),
+        (
+            from: (
+                node: 13,
+                pin: "then",
+            ),
+            to: (
+                node: 14,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 5,
+                pin: "result",
+            ),
+            to: (
+                node: 14,
+                pin: "value",
+            ),
+        ),
+        (
+            from: (
+                node: 14,
+                pin: "then",
+            ),
+            to: (
+                node: 15,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 6,
+                pin: "result",
+            ),
+            to: (
+                node: 15,
+                pin: "value",
+            ),
+        ),
+        (
+            from: (
+                node: 9,
+                pin: "true",
+            ),
+            to: (
+                node: 16,
+                pin: "in",
+            ),
+        ),
+        (
+            from: (
+                node: 11,
+                pin: "then",
+            ),
+            to: (
+                node: 16,
+                pin: "in",
+            ),
+        ),
+    ],
+    variables: [
+        (
+            name: "target",
+            ty: Entity,
+            default: None,
+        ),
+        (
+            name: "attribute",
+            ty: Int,
+            default: Some(1),
+        ),
+        (
+            name: "health",
+            ty: Float,
+            default: None,
+        ),
+        (
+            name: "alive",
+            ty: Bool,
+            default: None,
+        ),
+        (
+            name: "current",
+            ty: Float,
+            default: None,
+        ),
+        (
+            name: "base",
+            ty: Float,
+            default: None,
+        ),
+        (
+            name: "revived",
+            ty: Bool,
+            default: None,
+        ),
+    ],
+    groups: [],
+)
