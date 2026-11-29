@@ -2774,6 +2774,150 @@ Still open:
   as BUILD-34 (review), which folds `test no import` and `test harness without fixtures` into
   its step.
 
+### APIPE-42 Shared derived-data cache retention and pruning
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | APIPE-09, APIPE-22 | doing |
+
+**Goal.** A team's or farm's shared derived-data cache stops growing without bound. Every
+processor version bump (APIPE-14's `TEXTURE_PROCESSOR_VERSION`, APIPE-30's host tags, any
+`CookStep::VERSION`) gives every entry it touches a new key, and the old entries are never read
+again. A person or a farm job runs `eucalyptus-cook ddc prune --shared`, which by default only
+reports what it would remove (entries, bytes, oldest, newest); `--apply` removes it. A folder
+share is pruned by time since last use and a total size cap, safely while other machines read
+and write. An S3 bucket's retention is a published lifecycle rule the command prints
+(`eucalyptus-cook ddc lifecycle`), with the client-side prune as an explicit fallback for stores
+that have none. An HTTP cache's retention is its server's. Nothing prunes a shared cache
+automatically.
+
+**Read first.** Module spec: "Derived-data cache" (its Eviction line: local LRU bounded by
+`ddc.local_max_gb`; shared by time since last access plus pinned-for-release retention), the
+settings table (`ddc.*`), Implementation status (APIPE-09 and APIPE-22 paragraphs, whose Not
+built lists name shared-cache retention). This build spec's APIPE-09 (write policy, integrity
+is the reader's job), APIPE-22 (Built: the remote layout, the client, SigV4, credentials from
+the environment only, the loopback server) and APIPE-30 (how per-host keys are formed).
+`euc_ddc/src/{cache,shared,key}.rs` (`DerivedDataCache::trim`, the local LRU by file time;
+`write_entry`'s temporary names; `FolderShare`; `CacheKey::builder`), `euc_ddc_remote/src/
+{remote,http,sigv4,loopback}.rs`, `euc_asset_pipeline/src/bin/eucalyptus-cook.rs` (`ddc-stats`),
+`asset-pipeline.settings.ron`. VER-35 (`euc_verify_harness::scratch_dir`).
+
+**Change.**
+- `euc_ddc`: new `src/retention.rs` (`RetentionPolicy`, `SharedEntry`, `PrunableCache`, `plan`,
+  `prune`, `PruneReport`); `src/shared.rs` (`FolderShare` implements `PrunableCache`; a read
+  refreshes a stale entry's time); `lib.rs` re-exports; `tests/retention.rs` (new; dev-dependency
+  `euc_verify_harness`).
+- `euc_ddc_remote`: new `src/list.rs` (ListObjectsV2 query and response, ISO 8601 times);
+  `src/remote.rs` (`RemoteShare` implements `PrunableCache` for S3: list and DELETE; an HTTP
+  cache refuses); `src/lib.rs` (`open_prunable`, `s3_lifecycle_rule`); `src/loopback.rs` (list
+  with paging, DELETE, object times); `tests/prune.rs` (new).
+- `euc_asset_pipeline`: `src/settings.rs` reads the two new keys; `src/bin/eucalyptus-cook.rs`
+  gains `ddc prune` and `ddc lifecycle`; `src/lib.rs` re-exports what the binary needs.
+- `asset-pipeline.settings.ron`: `ddc.shared_max_age_days`, `ddc.shared_max_gb`, both live.
+- Docs: the module spec's Derived-data cache notes and Implementation status; `progress.md`.
+
+**API.**
+
+```rust
+// euc_ddc
+pub struct RetentionPolicy {
+    pub max_age: Duration,         // ddc.shared_max_age_days: unused this long goes
+    pub max_bytes: Option<u64>,    // ddc.shared_max_gb (0 = none): oldest first past it
+}
+pub const PRUNE_GRACE: Duration;   // one hour: nothing used this recently is ever removed
+pub struct SharedEntry { pub key: CacheKey, pub bytes: u64, pub last_used: SystemTime }
+pub trait PrunableCache {
+    fn describe(&self) -> String;
+    fn scan(&self) -> Result<Vec<SharedEntry>, DdcError>;
+    /// Removes `entry` unless it was used after the scan saw it.
+    fn remove(&self, entry: &SharedEntry) -> Result<Removed, DdcError>;
+    /// Leftovers that are no entry: a folder share's trash and stale temporary files.
+    fn sweep(&self, now: SystemTime, apply: bool) -> Result<(u64, u64), DdcError>;
+}
+pub enum Removed { Gone, Kept }
+pub enum PruneReason { Age, Size }
+pub fn plan(entries: &[SharedEntry], policy: &RetentionPolicy, now: SystemTime)
+    -> Vec<(usize, PruneReason)>;
+pub fn prune(cache: &dyn PrunableCache, policy: &RetentionPolicy, now: SystemTime, apply: bool)
+    -> Result<PruneReport, DdcError>;
+pub struct PruneReport { /* scanned entries and bytes, oldest, newest, chosen by age and by
+    size, removed, kept (used since the scan), failed, debris; lines() */ }
+impl PrunableCache for FolderShare { /* file times; rename into trash, then delete */ }
+
+// euc_ddc_remote
+impl PrunableCache for RemoteShare { /* S3: ListObjectsV2 and DELETE; HTTP: refused */ }
+pub fn open_prunable(url: &str, project_root: &Path, apply: bool, options: &RemoteOptions,
+    env: &RemoteEnv) -> Result<Box<dyn PrunableCache>, DdcError>;
+/// The bucket lifecycle rule (S3 JSON) that expires this address's entries.
+pub fn s3_lifecycle_rule(url: &str, max_age_days: u32, env: &RemoteEnv)
+    -> Result<String, DdcError>;
+```
+
+**Steps.**
+1. Keys. A key is a blake3 hash over the processor name, its version and every input
+   (`CacheKey::builder`), so neither a key nor an entry says which processor or version made it;
+   an entry from an old version cannot be picked out by looking at it. It does not need to be:
+   no cook asks for an orphaned key again, so it stops being used and time since last use finds
+   it. Entries are not reframed to carry a version (that would empty every cache for a gain the
+   age rule already gives).
+2. The policy, shared by every backend: an entry not used for `max_age` goes (reason `Age`);
+   then, while the rest is over `max_bytes`, the least recently used go (reason `Size`); nothing
+   used within `PRUNE_GRACE` goes, whatever the cap, so a running cook's fresh entries survive.
+   It is the local cache's policy (LRU by file time, `DerivedDataCache::trim`) with an age limit
+   added, and it is a pure function (`plan`) of the scan and a time the caller passes in.
+3. Folder share. Last use is the later of a file's modified and accessed times. A read
+   (`FolderShare::get`) sets the modified time when it is more than a day old, best effort (a
+   read-only mount just does not refresh), so a reader marks what it uses without writing entry
+   bytes; a write already sets it. Removal renames the entry into `<root>/v1/trash/` (same volume,
+   so atomic), checks its time again and puts it back if a machine used it after the scan, then
+   deletes it. A reader that has the file open reads it to the end (the bytes are never
+   truncated); a reader that opens after the rename gets a miss. `sweep` empties the trash and
+   removes temporary files more than a day old (a writer that died mid-write).
+4. S3. Retention belongs to the bucket: `eucalyptus-cook ddc lifecycle` prints a lifecycle rule
+   (expire objects under `<prefix>/v1/entries/` after `ddc.shared_max_age_days`, abort incomplete
+   multipart uploads after a day) for `aws s3api put-bucket-lifecycle-configuration` or the
+   store's equivalent. S3 keeps no access time, so the age is since the entry was written; a hot
+   entry that expires comes back from the first writer with a local copy (a writer uploads a
+   local hit the shared cache lacks). The client-side prune is for stores with no lifecycle
+   rules: ListObjectsV2 (paged, signed like every request), only keys that parse as entries under
+   the address's prefix, last use = `LastModified`, DELETE each chosen one. Deleting needs
+   credentials, from the environment, as APIPE-22.
+5. HTTP. `open_prunable` refuses an `http(s)://` address with an error that says the server's own
+   eviction keeps it (bazel-remote's `--max_size`, nginx's `proxy_cache_path max_size`
+   `inactive`).
+6. The command. `eucalyptus-cook ddc prune --shared [--dry-run|--apply] [--max-age-days N]
+   [--max-gb N] [--project DIR]` reads the policy from the settings (flags override for one run),
+   opens `ddc.shared_url`, and prints the report; dry run is the default and changes nothing.
+   `eucalyptus-cook ddc lifecycle [--project DIR]` prints the S3 rule. No cook, editor or agent
+   path calls `prune`.
+
+**Tests.** `euc_ddc` unit: `plan` by age, by size and with the grace period. `euc_ddc/tests/
+retention.rs` with `scratch_dir`: a dry run reports and removes nothing; the age cap; the size
+cap removes the least recently used first; an entry used after the scan is kept; a reader that
+holds an entry open while it is pruned reads all of it, and readers looping over a share while
+it is pruned see only whole entries or misses; a read refreshes a stale time; the sweep removes
+the trash and stale temporary files and keeps fresh ones; files that are not entries are never
+touched. `euc_ddc_remote/tests/prune.rs` against the loopback server, with AWS's published
+example keys only: a dry run lists across pages and deletes nothing; `--apply` deletes the old
+entries signed and leaves objects that are not entries; the size cap; an HTTP cache refuses; the
+lifecycle rule's prefix. Unit: the list response parser (escapes, paging, hostile input) and
+ISO 8601 times.
+
+**Settings.** `ddc.shared_max_age_days` (Int 1 to 3650, default 30) and `ddc.shared_max_gb`
+(Int 0 to 1048576, default 0: no size cap), both `live: true` (read by `ddc prune` and
+`ddc lifecycle`). `PRUNE_GRACE` and the one-day refresh and temporary-file ages stay constants
+(safety bounds, not deployment choices).
+
+**Done when.** `cargo test -p euc_ddc -p euc_ddc_remote -p euc_asset_pipeline`; `cargo run -p
+xtask -- check-deps`, `check-server`, `check-settings`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** Nothing prunes automatically; dry run is the default; a folder entry is only ever
+renamed and then deleted, never truncated or rewritten; only objects that parse as entries under
+the address's prefix are listed for deletion; no test reaches past 127.0.0.1; no key but AWS's
+published example keys; no new third-party crate.
+
+**Spec.** [Derived-data cache](../../modules/assets/asset-pipeline.md#derived-data-cache).
+
 ## Module rules for implementers
 
 1. A cook is deterministic: same sources, settings and versions give the same bytes.
