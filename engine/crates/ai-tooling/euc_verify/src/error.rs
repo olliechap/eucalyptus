@@ -39,6 +39,10 @@ pub enum VerifyError {
     Scenario { id: String, message: String },
     #[error("perf: {0}")]
     Perf(String),
+    /// A hidden-variant store that failed to read, or output of a hidden-variant run that the
+    /// guard found variant content in (VER-38). Never holds the content or where the store is.
+    #[error("hidden variants: {0}")]
+    Hidden(String),
 }
 
 impl VerifyError {

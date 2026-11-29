@@ -11,8 +11,8 @@
 //! `cargo test --release -p euc_voxel --test bench_rebuild -- --ignored --nocapture`.
 
 use euc_voxel::{
-    Atlas, ChunkCoord, ChunkLodAtlas, ChunkParams, HeightField, PixelImage, UvMap, VoxelChunks,
-    VoxelEdit, VoxelParams,
+    Atlas, ChunkCoord, ChunkLodAtlas, ChunkMeshing, ChunkParams, HeightField, PixelImage, UvMap,
+    VoxelChunks, VoxelEdit, VoxelParams,
 };
 
 /// Uneven ground: a height per pixel from a hash in four levels, terraces, and a ditch of

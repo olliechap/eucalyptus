@@ -61,6 +61,11 @@
         "euc_agent_surface_macros": 0,
         // Server-safe audio ids and gameplay loudness; no mixer (audio spec, item 19).
         "euc_audio_types": 1,
+        // The voxel module's data model: height fields, chunks, edits, chunk edits and their byte
+        // encoding (MVED), with no renderer type, so a dedicated server links it (voxel spec,
+        // Crate(s); VOX-08a, reviews/p4m-b16-vox08-plan-ruling.md V23). euc_voxel re-exports it
+        // and adds meshing; it depends on no euc_* crate but euc_reflect. Owned by the voxel spec.
+        "euc_voxel_data": 1,
         "euc_asset_db": 1,
         "euc_io": 1,
         "euc_asset_pipeline": 1,
@@ -522,5 +527,9 @@
         ("euc_verify_bots", "euc_verify"),
         // The harness re-exports its own attribute macro.
         ("euc_verify_harness", "euc_verify_harness_macros"),
+        // The gate runner opens the hidden-variant store and guards a run's output with the
+        // harness's std-only `hidden` module, which fuzz targets in every crate also use
+        // (verification spec, VER-38).
+        ("euc_verify", "euc_verify_harness"),
     ],
 )

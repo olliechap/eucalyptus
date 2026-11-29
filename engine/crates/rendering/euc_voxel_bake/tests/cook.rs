@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use common::*;
 use euc_asset_db::{AssetDb, AssetId, ContentHash, DbSettings, NewAsset, Origin, UserId};
 use euc_asset_pipeline::{Cooker, GenerateReport, GeneratedSource, PipelineSettings};
-use euc_voxel::{BakedVoxels, ChunkCoord, EditOp, EditShape, VoxelEdit};
+use euc_voxel::{BakedVoxels, ChunkCoord, ChunkMeshing, EditOp, EditShape, VoxelEdit};
 use euc_voxel_bake::{
     HeightSource, VoxelBakeGenerator, VoxelBakeSpec, BAKED_TYPE, BAKE_STEP, BAKE_STEP_VERSION,
     GENERATOR_NAME, NO_LICENCE,

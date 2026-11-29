@@ -2588,9 +2588,9 @@ dependencies = [
  "euc_renderer",
  "euc_rhi",
  "euc_verify_harness",
+ "euc_voxel_data",
  "euc_world",
  "euc_world_cook",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2603,6 +2603,14 @@ dependencies = [
  "euc_voxel",
  "ron",
  "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_voxel_data"
+version = "0.1.0"
+dependencies = [
+ "euc_reflect",
  "thiserror 2.0.21",
 ]
 
