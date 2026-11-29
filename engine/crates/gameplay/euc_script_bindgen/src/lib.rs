@@ -35,6 +35,26 @@
 //!
 //! Rust host shims are not generated: a function marked `#[script_api(call)]` carries its own
 //! call thunk (REFL-17).
+//!
+//! [`RustGraphs`] (SCRIPT-06) writes a game's graphs as Rust the same way: one module per graph
+//! from `euc_script`'s graph back end, kept fresh by [`GeneratedGraphs::sync`] in a test of the
+//! game's own workspace.
+//!
+//! ```no_run
+//! use euc_script::{ApiVersion, GraphCompiler, HostBindings, ScriptGraph};
+//! use euc_script_bindgen::RustGraphs;
+//!
+//! struct GameCtx;
+//! let bindings: HostBindings<GameCtx> = HostBindings::new(ApiVersion::new(1, 0));
+//! // my_game::bind(&mut bindings);
+//! let door = ScriptGraph::from_ron("(api_version: (major: 1, minor: 0))").unwrap();
+//! let mut graphs = RustGraphs::new("crate::GameCtx");
+//! graphs.add("door", &GraphCompiler::compile(&door, bindings.api()).unwrap()).unwrap();
+//! let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/graphs");
+//! if let Err(stale) = graphs.generate().sync(&dir) {
+//!     panic!("{stale}");
+//! }
+//! ```
 
 use std::fmt;
 use std::fs;
@@ -45,12 +65,16 @@ use euc_reflect::{FnInfo, TypeRegistry};
 use euc_script::{ApiItem, ApiVersion, ScriptApi, ScriptError};
 
 mod docs;
+mod graphs;
 mod json;
 mod nodes;
 mod wit;
 mod wit_check;
 
 pub use docs::BANNER;
+pub use graphs::{
+    GeneratedGraphs, RustGraphs, StaleGraphFile, StaleGraphWhy, StaleGraphs, GRAPHS_BANNER,
+};
 pub use nodes::{FORMAT as NODES_FORMAT, VERSION as NODES_VERSION};
 pub use wit::{wit_name, CAPABILITY_ATTR, CAPABILITY_GROUPS, WIT_BANNER, WIT_PACKAGE};
 pub use wit_check::{check_wit, WitError};

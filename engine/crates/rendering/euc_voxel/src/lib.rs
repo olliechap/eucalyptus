@@ -60,10 +60,11 @@ pub use chunk_lod::{ChunkLodAtlas, ChunkLods, LodRebuild};
 // The voxel data model is `euc_voxel_data`'s, which a dedicated server links (VOX-08a). Every
 // name is re-exported, so `euc_voxel::VoxelChunks` and the rest are the same types as before.
 pub use euc_voxel_data::{
-    decode_edits, encode_edits, BakedBase, ChunkCoord, ChunkEdits, ChunkParams, EditOp,
-    EditReceipt, EditShape, HeightField, PixelImage, VoxelChunks, VoxelEdit, VoxelError,
-    CHUNK_LODS, CHUNK_SIZE, EDITS_MAGIC, EDITS_VERSION, EDITS_VERSION_HEIGHTS, MAX_CHUNK_LODS,
-    REBUILD_COLUMNS, UNRECORDED_CHUNK_SIZE,
+    decode_chunk_edits, decode_edits, encode_chunk_edits, encode_edits, fnv1a64, region_base_hash,
+    BakedBase, ChunkCoord, ChunkEdits, ChunkParams, ChunkRegion, EditOp, EditReceipt, EditShape,
+    HeightField, PixelImage, VoxelChunks, VoxelEdit, VoxelError, CHUNK_EDITS_MAGIC,
+    CHUNK_EDITS_VERSION, CHUNK_LODS, CHUNK_SIZE, EDITS_MAGIC, EDITS_VERSION, EDITS_VERSION_HEIGHTS,
+    MAX_CHUNK_LODS, MAX_REGION_CHUNK_SIZE, REBUILD_COLUMNS, UNRECORDED_CHUNK_SIZE,
 };
 pub use figure::{sprite_mesh, FigureParams, SpriteFrames, FIGURE_DEPTH};
 pub use lod::{upload_lods, VoxelLod, VoxelLodGeometry};

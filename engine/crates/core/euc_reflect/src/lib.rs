@@ -1179,6 +1179,40 @@ macro_rules! reflect_unsigned {
 
 reflect_unsigned!(u8, u16, u32);
 
+/// The narrow signed integers are stored as `Value::I32`, which holds every value they can take;
+/// either integer value reads back when it is in range (VOX-08b: `EditOp::Raise` holds an `i16`).
+macro_rules! reflect_signed {
+    ($($ty:ident),+) => {
+        $(
+            impl Reflect for $ty {
+                fn type_name(&self) -> &'static str {
+                    stringify!($ty)
+                }
+                primitive_info!(stringify!($ty));
+                fn to_value(&self) -> Value {
+                    Value::I32(i32::from(*self))
+                }
+                set_by_building!();
+            }
+
+            impl FromReflect for $ty {
+                fn from_value(value: &Value) -> Result<Self, ReflectError> {
+                    let wide = match value {
+                        Value::I32(v) => i64::from(*v),
+                        Value::I64(v) => *v,
+                        _ => return Err(ReflectError::Binary(concat!("expected ", stringify!($ty)).into())),
+                    };
+                    $ty::try_from(wide).map_err(|_| {
+                        ReflectError::Binary(format!(concat!("{} is out of range for ", stringify!($ty)), wide))
+                    })
+                }
+            }
+        )+
+    };
+}
+
+reflect_signed!(i8, i16);
+
 /// The containers bound their element on [`FromReflect`]: writing a list or an option in place
 /// may build new elements (REFL-15).
 impl<T: FromReflect> Reflect for Vec<T> {

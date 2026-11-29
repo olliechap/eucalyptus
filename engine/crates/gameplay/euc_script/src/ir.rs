@@ -389,3 +389,336 @@ impl GraphProgram {
         &self.pin_registers[start..end]
     }
 }
+
+impl GraphProgram {
+    /// FNV-1a 64 over a canonical encoding of everything a program's behaviour depends on: its
+    /// API version, start registers (their types and bits), blocks with their nodes, ops and
+    /// terminators, entries, state layout, host item and event names, and source map. Code the
+    /// Rust back end emits records it, and the host runs that code only for a program with the
+    /// same fingerprint (SCRIPT-06). The asset id, the capability set, `max_args` and the
+    /// debugger's `pin_registers` are left out: they change no result.
+    pub fn fingerprint(&self) -> u64 {
+        let mut h = Fnv::new();
+        h.text("euc.script.program");
+        h.u32(u32::from(self.api.major));
+        h.u32(u32::from(self.api.minor));
+        h.len(self.registers.len());
+        for value in &self.registers {
+            h.value(value);
+        }
+        h.len(self.blocks.len());
+        for block in &self.blocks {
+            h.u64(block.node.0);
+            h.len(block.ops.len());
+            for op in &block.ops {
+                h.op(op);
+            }
+            h.term(&block.term);
+        }
+        h.len(self.entries.len());
+        for entry in &self.entries {
+            h.u64(entry.node.0);
+            match &entry.event {
+                EntryEvent::BeginPlay => h.u8(0),
+                EntryEvent::Tick => h.u8(1),
+                EntryEvent::TriggerEnter { trigger } => {
+                    h.u8(2);
+                    h.opt_text(trigger.as_deref());
+                }
+                EntryEvent::TriggerExit { trigger } => {
+                    h.u8(3);
+                    h.opt_text(trigger.as_deref());
+                }
+                EntryEvent::Custom { name } => {
+                    h.u8(4);
+                    h.text(name);
+                }
+            }
+            h.block(entry.block);
+            h.regs(&entry.outputs);
+        }
+        h.len(self.state_layout.variables.len());
+        for var in &self.state_layout.variables {
+            h.text(&var.name);
+            h.text(var.ty.name());
+            h.value(&var.default);
+        }
+        h.len(self.state_layout.nodes.len());
+        for slot in &self.state_layout.nodes {
+            h.u64(slot.node.0);
+            match slot.kind {
+                NodeStateKind::Gate { start_open } => {
+                    h.u8(0);
+                    h.u8(u8::from(start_open));
+                }
+                NodeStateKind::DoOnce { start_closed } => {
+                    h.u8(1);
+                    h.u8(u8::from(start_closed));
+                }
+                NodeStateKind::Delay => h.u8(2),
+            }
+        }
+        h.len(self.host_items.len());
+        for name in &self.host_items {
+            h.text(name);
+        }
+        h.len(self.event_names.len());
+        for name in &self.event_names {
+            h.text(name);
+        }
+        h.len(self.source_map.len());
+        for (loc, node) in &self.source_map {
+            h.u32(loc.block.0);
+            h.u32(loc.op);
+            h.u64(node.0);
+        }
+        h.0
+    }
+}
+
+/// FNV-1a 64, fed little-endian integers and length-prefixed text.
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Self {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn u8(&mut self, v: u8) {
+        self.bytes(&[v]);
+    }
+
+    fn u32(&mut self, v: u32) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    fn u64(&mut self, v: u64) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    fn len(&mut self, n: usize) {
+        self.u64(n as u64);
+    }
+
+    fn text(&mut self, s: &str) {
+        self.len(s.len());
+        self.bytes(s.as_bytes());
+    }
+
+    fn opt_text(&mut self, s: Option<&str>) {
+        match s {
+            None => self.u8(0),
+            Some(s) => {
+                self.u8(1);
+                self.text(s);
+            }
+        }
+    }
+
+    fn f32s(&mut self, values: &[f32]) {
+        for v in values {
+            self.u32(v.to_bits());
+        }
+    }
+
+    fn value(&mut self, value: &Value) {
+        self.text(value.ty().name());
+        match value {
+            Value::Bool(v) => self.u8(u8::from(*v)),
+            Value::Int(v) => self.u64(*v as u64),
+            Value::Float(v) => self.u64(v.to_bits()),
+            Value::Vec2(v) => self.f32s(&[v.x, v.y]),
+            Value::Vec3(v) => self.f32s(&[v.x, v.y, v.z]),
+            Value::Vec4(v) => self.f32s(&v.to_array()),
+            Value::Quat(q) => self.f32s(&[q.x, q.y, q.z, q.w]),
+            Value::Transform(t) => {
+                let (p, r, s) = (t.translation, t.rotation, t.scale);
+                self.f32s(&[p.x, p.y, p.z, r.x, r.y, r.z, r.w, s.x, s.y, s.z]);
+            }
+            Value::Entity(None) => self.u8(0),
+            Value::Entity(Some(e)) => {
+                self.u8(1);
+                self.u64(e.to_bits());
+            }
+        }
+    }
+
+    fn reg(&mut self, reg: Reg) {
+        self.u32(reg.0);
+    }
+
+    fn regs(&mut self, regs: &[Reg]) {
+        self.len(regs.len());
+        for reg in regs {
+            self.reg(*reg);
+        }
+    }
+
+    fn block(&mut self, block: Option<BlockId>) {
+        match block {
+            None => self.u8(0),
+            Some(b) => {
+                self.u8(1);
+                self.u32(b.0);
+            }
+        }
+    }
+
+    fn op(&mut self, op: &IrOp) {
+        // Each op is its variant name (the `Debug` of a fieldless enum is its name) and its
+        // operands in field order.
+        match op {
+            IrOp::Unary { op, dst, a } => {
+                self.text("unary");
+                self.text(&format!("{op:?}"));
+                self.regs(&[*dst, *a]);
+            }
+            IrOp::Binary { op, dst, a, b } => {
+                self.text("binary");
+                self.text(&format!("{op:?}"));
+                self.regs(&[*dst, *a, *b]);
+            }
+            IrOp::Ternary { op, dst, a, b, c } => {
+                self.text("ternary");
+                self.text(&format!("{op:?}"));
+                self.regs(&[*dst, *a, *b, *c]);
+            }
+            IrOp::MakeVec3 { dst, x, y, z } => {
+                self.text("make_vec3");
+                self.regs(&[*dst, *x, *y, *z]);
+            }
+            IrOp::BreakVec3 { src, x, y, z } => {
+                self.text("break_vec3");
+                self.regs(&[*src, *x, *y, *z]);
+            }
+            IrOp::Make { what, dst, parts } => {
+                self.text("make");
+                self.text(&format!("{what:?}"));
+                self.reg(*dst);
+                self.regs(parts);
+            }
+            IrOp::Break { what, src, parts } => {
+                self.text("break");
+                self.text(&format!("{what:?}"));
+                self.reg(*src);
+                self.regs(parts);
+            }
+            IrOp::Widen { dst, src } => {
+                self.text("widen");
+                self.regs(&[*dst, *src]);
+            }
+            IrOp::Copy { dst, src } => {
+                self.text("copy");
+                self.regs(&[*dst, *src]);
+            }
+            IrOp::LoadVar { dst, var } => {
+                self.text("load_var");
+                self.reg(*dst);
+                self.u32(*var);
+            }
+            IrOp::StoreVar { var, src } => {
+                self.text("store_var");
+                self.u32(*var);
+                self.reg(*src);
+            }
+            IrOp::HostGet { dst, item } => {
+                self.text("host_get");
+                self.reg(*dst);
+                self.u32(*item);
+            }
+            IrOp::HostSet { item, src } => {
+                self.text("host_set");
+                self.u32(*item);
+                self.reg(*src);
+            }
+            IrOp::HostCall { item, args, dst } => {
+                self.text("host_call");
+                self.u32(*item);
+                self.regs(args);
+                match dst {
+                    None => self.u8(0),
+                    Some(d) => {
+                        self.u8(1);
+                        self.reg(*d);
+                    }
+                }
+            }
+            IrOp::Wind {
+                position,
+                altitude,
+                velocity,
+                speed,
+                gust,
+            } => {
+                self.text("wind");
+                self.regs(&[*position, *altitude, *velocity, *speed, *gust]);
+            }
+            IrOp::Time { seconds, tick } => {
+                self.text("time");
+                self.regs(&[*seconds, *tick]);
+            }
+            IrOp::Emit { event } => {
+                self.text("emit");
+                self.u32(*event);
+            }
+        }
+    }
+
+    fn term(&mut self, term: &IrTerm) {
+        match term {
+            IrTerm::Goto(next) => {
+                self.text("goto");
+                self.block(*next);
+            }
+            IrTerm::Branch {
+                cond,
+                on_true,
+                on_false,
+            } => {
+                self.text("branch");
+                self.reg(*cond);
+                self.block(*on_true);
+                self.block(*on_false);
+            }
+            IrTerm::Sequence(targets) => {
+                self.text("sequence");
+                self.len(targets.len());
+                for t in targets {
+                    self.block(*t);
+                }
+            }
+            IrTerm::Gate { slot, action, exit } => {
+                self.text("gate");
+                self.u32(*slot);
+                self.text(&format!("{action:?}"));
+                self.block(*exit);
+            }
+            IrTerm::DoOnce {
+                slot,
+                reset,
+                completed,
+            } => {
+                self.text("do_once");
+                self.u32(*slot);
+                self.u8(u8::from(*reset));
+                self.block(*completed);
+            }
+            IrTerm::Delay {
+                slot,
+                ticks,
+                completed,
+            } => {
+                self.text("delay");
+                self.u32(*slot);
+                self.reg(*ticks);
+                self.block(*completed);
+            }
+        }
+    }
+}

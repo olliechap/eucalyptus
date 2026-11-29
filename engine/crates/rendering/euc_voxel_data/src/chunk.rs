@@ -350,14 +350,42 @@ impl VoxelChunks {
     /// for a texel rebuild; without held texels a texel op changes nothing. Pixels outside the
     /// field are skipped.
     pub fn apply(&mut self, edit: &VoxelEdit) -> EditReceipt {
+        match edit.bounds(self.field.width(), self.field.height()) {
+            Some(bounds) => self.apply_in(edit, bounds),
+            None => EditReceipt::default(),
+        }
+    }
+
+    /// As [`Self::apply`], touching only the pixels inside `rect` (x, y, width, height); the
+    /// rest of the edit is left out, not moved. Over rectangles that tile the field (a
+    /// replicated field's regions, VOX-08b), applying an edit within each in turn gives exactly
+    /// what [`Self::apply`] gives once, with the same total receipt, so each pixel's change is
+    /// made once: [`crate::EditOp::Raise`] and [`crate::EditOp::Blend`] are not idempotent. A
+    /// `rect` past the field, or of no area, changes nothing.
+    pub fn apply_within(&mut self, edit: &VoxelEdit, rect: [u32; 4]) -> EditReceipt {
+        let Some([x0, y0, x1, y1]) = edit.bounds(self.field.width(), self.field.height()) else {
+            return EditReceipt::default();
+        };
+        let [rx, ry, rw, rh] = rect.map(u64::from);
+        // The box is inside the field, so the clipped ends fit in u32 again.
+        let x0 = u64::from(x0).max(rx);
+        let y0 = u64::from(y0).max(ry);
+        let x1 = u64::from(x1).min(rx + rw);
+        let y1 = u64::from(y1).min(ry + rh);
+        if x0 >= x1 || y0 >= y1 {
+            return EditReceipt::default();
+        }
+        self.apply_in(edit, [x0, y0, x1, y1].map(|v| v as u32))
+    }
+
+    /// Applies `edit` to the pixels of `[x0, y0, x1, y1]` (ends exclusive), a box inside the
+    /// field and inside the edit's bounds.
+    fn apply_in(&mut self, edit: &VoxelEdit, [x0, y0, x1, y1]: [u32; 4]) -> EditReceipt {
         let mut receipt = EditReceipt::default();
         let texel = edit.touches_texels();
         if texel && self.texels.is_none() {
             return receipt;
         }
-        let Some([x0, y0, x1, y1]) = edit.bounds(self.field.width(), self.field.height()) else {
-            return receipt;
-        };
         for y in y0..y1 {
             for x in x0..x1 {
                 if !edit.covers(x, y) {
@@ -452,6 +480,24 @@ impl VoxelChunks {
         receipt.changed += 1;
         if !self.dirty.contains(&chunk) && self.painted.insert(chunk) {
             receipt.dirtied += 1;
+        }
+    }
+
+    /// What in-field pixel `x`, `y` held before its first edit: its base height.
+    pub(crate) fn base_height(&self, x: u32, y: u32) -> Option<u16> {
+        let (chunk, index) = self.local(x, y);
+        match self.base.get(&chunk).and_then(|b| b.get(&index)) {
+            Some(&base) => base,
+            None => self.field.get(i64::from(x), i64::from(y)),
+        }
+    }
+
+    /// The base texel of in-field pixel `x`, `y`, when the chunks hold texels.
+    pub(crate) fn base_texel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        let (chunk, index) = self.local(x, y);
+        match self.texel_base.get(&chunk).and_then(|b| b.get(&index)) {
+            Some(&base) => Some(base),
+            None => self.texel(x, y),
         }
     }
 
@@ -652,6 +698,42 @@ impl VoxelChunks {
     /// chunk past the field, an index past the chunk, indices out of order, heights outside -1 to 65,535,
     /// channels outside 0 to 255, and texels when the chunks hold none, changing nothing.
     pub fn load_chunk_edits(&mut self, edits: &ChunkEdits) -> Result<EditReceipt, VoxelError> {
+        let (chunk, [x0, y0, w, _]) = self.check_chunk_edits(edits)?;
+        let mut receipt = EditReceipt::default();
+        let current: Vec<(u32, Option<u16>)> = self
+            .base
+            .get(&chunk)
+            .map(|b| b.iter().map(|(&i, &v)| (i, v)).collect())
+            .unwrap_or_default();
+        for (index, base) in current {
+            self.write(x0 + index % w, y0 + index / w, base, &mut receipt);
+        }
+        for &[index, height] in &edits.columns {
+            let (index, height) = (index as u32, u16::try_from(height).ok());
+            self.write(x0 + index % w, y0 + index / w, height, &mut receipt);
+        }
+        let current: Vec<(u32, [u8; 4])> = self
+            .texel_base
+            .get(&chunk)
+            .map(|b| b.iter().map(|(&i, &v)| (i, v)).collect())
+            .unwrap_or_default();
+        for (index, base) in current {
+            self.write_texel(x0 + index % w, y0 + index / w, base, &mut receipt);
+        }
+        for &[index, r, g, b, a] in &edits.texels {
+            let index = index as u32;
+            let rgba = [r, g, b, a].map(|c| c as u8);
+            self.write_texel(x0 + index % w, y0 + index / w, rgba, &mut receipt);
+        }
+        Ok(receipt)
+    }
+
+    /// [`Self::load_chunk_edits`]'s checks, changing nothing: the chunk and its pixels when
+    /// `edits` would load.
+    pub(crate) fn check_chunk_edits(
+        &self,
+        edits: &ChunkEdits,
+    ) -> Result<(ChunkCoord, [u32; 4]), VoxelError> {
         // VOX-11: the coordinate and indices mean pixels only at the size they were taken at.
         match edits.saved_chunk_size() {
             Err(size) => {
@@ -712,32 +794,6 @@ impl VoxelChunks {
             }
             last = index;
         }
-        let mut receipt = EditReceipt::default();
-        let current: Vec<(u32, Option<u16>)> = self
-            .base
-            .get(&chunk)
-            .map(|b| b.iter().map(|(&i, &v)| (i, v)).collect())
-            .unwrap_or_default();
-        for (index, base) in current {
-            self.write(x0 + index % w, y0 + index / w, base, &mut receipt);
-        }
-        for &[index, height] in &edits.columns {
-            let (index, height) = (index as u32, u16::try_from(height).ok());
-            self.write(x0 + index % w, y0 + index / w, height, &mut receipt);
-        }
-        let current: Vec<(u32, [u8; 4])> = self
-            .texel_base
-            .get(&chunk)
-            .map(|b| b.iter().map(|(&i, &v)| (i, v)).collect())
-            .unwrap_or_default();
-        for (index, base) in current {
-            self.write_texel(x0 + index % w, y0 + index / w, base, &mut receipt);
-        }
-        for &[index, r, g, b, a] in &edits.texels {
-            let index = index as u32;
-            let rgba = [r, g, b, a].map(|c| c as u8);
-            self.write_texel(x0 + index % w, y0 + index / w, rgba, &mut receipt);
-        }
-        Ok(receipt)
+        Ok((chunk, [x0, y0, w, h]))
     }
 }

@@ -615,8 +615,12 @@ fn fn_info_tokens(
                     let span = inner.span();
                     let pass_tokens = pass.tokens();
                     let id = quote_spanned!(span=> ::core::any::TypeId::of::<#inner>);
+                    // Its place among the typed parameters, for generated code that calls
+                    // the function itself (SCRIPT-06).
+                    let position = args.len();
                     contexts.push(quote!(
                         ::euc_reflect::ContextInfo::new(#pname, #text, #pass_tokens, #id)
+                            .at(#position)
                     ));
                     args.push(Arg::Context {
                         index: contexts.len() - 1,
