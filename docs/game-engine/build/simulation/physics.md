@@ -463,7 +463,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-19, NETC-07 | review |
+| P3b | M | PHYS-19, NETC-07 | done |
 
 **Goal.** A rewound view sees the statics that stood at its time. Today the rewind buffer records
 hit-relevant colliders on bodies that move and removed cover, and a view takes every other static
@@ -539,6 +539,8 @@ static changes in the window.
 - **Benches** (release, this container): `bench_rewind_rays_16` 0.036 ms median;
   `bench_rewind_rays_16_changed_statics`, the same with eight static walls teleported across the
   rays' plane inside the window, 0.026 ms. Both are inside the 0.1 ms row.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 17, reviewed in `reviews/phys20-pr378-review.md`; record `reviews/done-sweep/PHYS-20.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### PHYS-17 Snapshot and restore cost
 

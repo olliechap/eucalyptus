@@ -29,7 +29,7 @@
   tag's subtree, `BudgetProfile` with four built-in profiles, `MemoryConfig` and
   `MemorySystem::configure`, and the `FrameOwner` the game client holds to call `end_frame`
   (MEM-13, done). Diagnostics reads the profile files and settings (`memory_config`). A fifth
-  profile, `web`, which `auto` picks on wasm32, and `linear_memory_bytes` (MEM-18, review).
+  profile, `web`, which `auto` picks on wasm32, and `linear_memory_bytes` (MEM-18, done).
 - **Missing:** a server-side caller of `end_frame` (the kernel's tick loop),
   naming leak sites, `no_alloc_scope!`, the staging ledger, pressure history,
   `mem.simulate_pressure`. Settings: 13 keys, 8 live (the profile, the limit, the three
@@ -966,7 +966,7 @@ unrelated file, and with git failing.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | review |
+| P4w | S | PLAT-24 | done |
 
 **Goal.** A game built for the browser boots with memory budgets that fit a tab: `auto` picks a
 built-in `web` profile on wasm32 instead of `pc_min`'s 12 GiB, whose budgets for textures,
@@ -1118,20 +1118,24 @@ Checks run (Windows): `cargo test -p euc_memory -p euc_diagnostics`; `cargo clip
 changed files.
 
 Still open:
-- Person check: approve the `web` profile's budget values (Steps 1's table; spec, Human review
+- Person check (delegated, Decision Maker, 2026-11-29): approved as the engine's starting defaults, reviews/done-sweep/batch32-ruling.md P5; the measured tuning carried to VER-20, reviews/done-sweep/batch32-ruling.md P2. Approve the `web` profile's budget values (Steps 1's table; spec, Human review
   required), in particular the 2 GiB limit, the 256 MiB headroom and `Untagged` at 128 MiB
   rather than 256.
-- Person check: protected-area review of `euc_memory` by the `architect` role or a delegated
+- Person check (delegated, Decision Maker, 2026-11-29): met, the architect approval below, reviews/done-sweep/batch32-ruling.md Q1. Protected-area review of `euc_memory` by the `architect` role or a delegated
   reviewer (`src/profile.rs`: the `WEB` table, `auto_profile_for`, `linear_memory_bytes`).
-- Person check: `cargo run -p xtask -- miri` was not run (the pinned nightly is not installed
+- Person check (delegated, Decision Maker, 2026-11-29): met for Miri and deny, reviews/done-sweep/batch32-ruling.md P5 (b15a); the Windows run carried to VER-23, reviews/done-sweep/batch32-ruling.md P1. `cargo run -p xtask -- miri` was not run (the pinned nightly is not installed
   here), and the full `cargo run -p xtask -- ci` was not run on Windows; both belong to the Linux
   gate. `cargo deny check` was not run; no dependency changed.
-- Person check: the browser run. `xtask web --smoke` (VER-31) is not on this branch's base, so
+- Person check (delegated, Decision Maker, 2026-11-29): the first half met, reviews/done-sweep/batch32-ruling.md P5 ("memory: web budgets" in the browser smoke); the overlay in desktop Chrome carried to VER-23, reviews/done-sweep/batch32-ruling.md P1. The browser run. `xtask web --smoke` (VER-31) is not on this branch's base, so
   no browser opened this build: the 2D fixture's log should read "memory: web budgets", and the
   overlay's memory page should show `euc.mem.linear_bytes` with a value.
 - Not in scope: pressure is measured against reservations, not the linear memory's size, so a
   browser heap that grows without reserving does not raise pressure; and `mem.platform_limit_gb`
   accepts more than wasm32's 4 GiB in a browser build.
+
+Architect approval of `euc_memory` (`src/profile.rs`, `src/lib.rs`) for `532ba051`: given (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/retro-MEM-18.md
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 10 and Q1; the `web` profile's values approved as starting defaults (P5); carries: budget peaks in a browser to VER-20 (P2), Windows ci and the overlay in desktop Chrome to VER-23 (P1); record `reviews/done-sweep/MEM-18.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### MEM-19 Cell arenas on the web take what they use
 

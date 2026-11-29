@@ -2650,7 +2650,7 @@ everyone else; the wire digests are re-pinned on purpose.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-06, REPL-14, GAME-41 | review |
+| P3b | M | REPL-06, REPL-14, GAME-41 | done |
 
 **Goal.** A carried entity is relevant to a client exactly when its carrier is, under every
 policy, so a policy that hides a pawn does not leak it through its weapon (GAME-41's `place_of`
@@ -2706,6 +2706,8 @@ paths.
   hidden pawn arrives first); `euc_replication/tests/alloc.rs`'s spatial send now parents every
   fifth entity and still allocates nothing in a steady tick (link bookkeeping is a sorted `Vec`
   reused in place).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 18, reviewed in `reviews/repl26-pr391-review.md`; record `reviews/done-sweep/REPL-26.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### REPL-32 A client keeps a state the server stopped counting
 

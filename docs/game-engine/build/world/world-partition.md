@@ -2963,7 +2963,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-22, MEM-13 | review |
+| P4 | M | WPART-22, MEM-13 | done |
 
 **Goal.** Split from WPART-22. Two things the cell arenas were made for and WPART-22 left out.
 First, other modules' payload kinds (terrain, navigation, population, statics) can stage a
@@ -3124,10 +3124,12 @@ timeline and stats); `tests/pressure_memory.rs` (with `Memory`, a World budget t
 sheds the margin, the charge and the level fall, and `Fixed` is not moved by memory).
 
 Still open:
-- Person check: WPART-22 (done) and MEM-13 (done): carried; this WP is provisional on them, and on MEM-06's protected `cells.rs` review through WPART-22.
-- Person check: the Critical rule lets a cell go before its proxy is on screen, which can show a hole for the fade; confirm that order against module invariant 2.
+- Person check (delegated, Decision Maker, 2026-11-29): met, reviews/done-sweep/batch32-ruling.md P6: both are done, and MEM-06's `cells.rs` review came through WPART-22's. WPART-22 (done) and MEM-13 (done): carried; this WP is provisional on them, and on MEM-06's protected `cells.rs` review through WPART-22.
+- Person check (delegated, Decision Maker, 2026-11-29): ruled: fade holds may drop at Critical; loading-proxy holds may not; filed as WPART-33 (batch32-ruling.md F3). The Critical rule lets a cell go before its proxy is on screen, which can show a hole for the fade; confirm that order against module invariant 2.
 - Terrain's and navigation's kinds staging their decoded data in the arena: their modules' change, not built here.
 - A setting to turn the pressure response off or move it to other levels: none added; the levels follow memory's `mem.pressure_*` settings and the tags' budgets.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 5; filing: WPART-33, loading-proxy holds kept at Critical (F3); record `reviews/done-sweep/WPART-30.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### WPART-15 Interiors and portals
 
@@ -3589,7 +3591,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-27, LGT-19 | review |
+| P4 | M | WPART-27, LGT-19 | done |
 
 **Goal.** A far HLOD cell casts a shadow in play. Its proxy mesh and its proxy impostors draw
 into lighting's own shadow maps (the sun's cascades, and the spot and point maps, all culled on
@@ -3768,12 +3770,14 @@ Still open:
   no lit pixel samples (LGT-19); their impostors do.
 - Lighting walks every placement of every group per view on the CPU; per-map GPU culling of
   pooled groups comes with virtual shadow maps (LGT-06).
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- Watch a far city cell being released into its proxy in a viewport with sun shadows on real
+- (Delegated, Decision Maker, 2026-11-29: carried to VER-23, reviews/done-sweep/batch32-ruling.md P1.) Watch a far city cell being released into its proxy in a viewport with sun shadows on real
   GPU hardware, with TAA and shadow filtering (the screen door is in shadow texels).
-- A run of `tests/hlod_shadows.rs` on real GPU hardware; no golden is added.
+- (Delegated, Decision Maker, 2026-11-29: carried to VER-23, reviews/done-sweep/batch32-ruling.md P1.) A run of `tests/hlod_shadows.rs` on real GPU hardware; no golden is added.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 6; carry: the viewport look and `hlod_shadows.rs` on real GPU to VER-23 (P1); record `reviews/done-sweep/WPART-31.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### WPART-32 The HLOD runtime's walk below every proxy cell
 
@@ -3878,6 +3882,24 @@ Still open:
 
 Person check:
 - The before and after columns of the next `gate.streaming_full` run on the nightly host.
+
+### WPART-33 At Critical, keep the holds whose proxy is not resident
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | WPART-30 | todo |
+
+**Goal.** Filed by the WPART-30 done ruling (`reviews/done-sweep/batch32-ruling.md` F3; `reviews/done-sweep/retro-b32-prs.md` WPART-30
+W1), a correctness gap. WPART-30's Critical rule drops every HLOD hold, including `find_held`'s
+hold for a proxy still loading (`hlod_runtime.rs`:839, `nearest_loading == Some(true)`), so a
+visible cell can unload with no resident representative, against module invariant 2. Drop only
+fade holds at Critical; keep loading-proxy holds (memory's table: Critical drops non-visible
+cells).
+
+**Tests.** At Critical, a visible cell whose proxy is loading stays loaded until the proxy is
+resident; a fade hold is still dropped; `holds_dropped_on_pressure` is updated to the two cases.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (invariant 2), WPART-30.
 
 ## Module rules for implementers
 
