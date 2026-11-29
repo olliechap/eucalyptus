@@ -33,7 +33,7 @@ pub const CLIPMAP_STEPS_PER_VOXEL: f32 = 32.0;
 pub const CLIPMAP_FAR_VOXELS: f32 = 255.0 / CLIPMAP_STEPS_PER_VOXEL;
 /// A ray reads the exact mesh fields of its cell's instances where the stored bound is under this
 /// many voxels.
-pub const CLIPMAP_REFINE_VOXELS: f32 = 2.0;
+pub const CLIPMAP_REFINE_VOXELS: f32 = 1.0;
 /// A cell lists every instance whose bounds come within this many voxels of it, so a ray in the
 /// cell may step this far past every unlisted one.
 pub const CLIPMAP_LIST_MARGIN_VOXELS: f32 = 2.0;
@@ -116,10 +116,13 @@ pub(crate) struct ClipSource<'a> {
 }
 
 impl ClipSource<'_> {
-    /// The world box around the field's lattice.
+    /// The world box around the mesh, grown by a voxel of its field: every point the field puts
+    /// within a quarter voxel of a surface (a hit) is inside it, and the field is at least the
+    /// distance to it outside (the lattice's padding is left out, so lists stay short).
     pub fn bounds(&self) -> WorldBounds {
-        let lo = self.sdf.lattice_min;
-        let hi = self.sdf.lattice_max();
+        let v = self.sdf.voxel;
+        let lo = self.sdf.mesh_min.map(|x| x - v);
+        let hi = self.sdf.mesh_max.map(|x| x + v);
         let mut min = [f64::MAX; 3];
         let mut max = [f64::MIN; 3];
         for corner in 0..8 {
@@ -564,6 +567,24 @@ impl ClipView<'_> {
         f32::from(self.voxels[at as usize]) * (1.0 / CLIPMAP_STEPS_PER_VOXEL) * lv.voxel
     }
 
+    /// The largest of `c` and the bounds at `p` of the levels coarser than `l` that hold it.
+    fn coarser_bound(&self, p: [f32; 3], l: usize, c: f32) -> f32 {
+        let n = self.resolution;
+        let mut best = c;
+        'levels: for (m, lv) in self.levels.iter().enumerate().skip(l + 1) {
+            let mut iv = [0u32; 3];
+            for k in 0..3 {
+                let u = (p[k] - lv.min[k]) / lv.voxel;
+                if !(u >= 0.0 && u < n as f32) {
+                    continue 'levels;
+                }
+                iv[k] = (u as u32).min(n - 1);
+            }
+            best = best.max(self.bound(m, iv));
+        }
+        best
+    }
+
     /// The instances listed by the window cell holding voxel `iv` of level `l`.
     fn list(&self, l: usize, iv: [u32; 3]) -> &[u32] {
         let c = self.resolution / CLIPMAP_CELL;
@@ -578,11 +599,15 @@ impl ClipView<'_> {
     /// where it is under [`CLIPMAP_REFINE_VOXELS`], the exact fields of the cell's instances,
     /// a hit where one is under a quarter of its voxel. `field` gives instance `i`'s distance at a
     /// camera-relative point and its hit threshold.
+    /// `near2` gives the squared distance from a point to instance `i`'s bounds, which its
+    /// field is never nearer than: an instance whose box is no nearer than the best distance
+    /// found yet at a step is not read (the result is the same, the work less).
     pub fn trace(
         &self,
         o: [f32; 3],
         d: [f32; 3],
         tmax: f32,
+        near2: impl Fn(usize, [f32; 3]) -> f32,
         field: impl Fn(usize, [f32; 3]) -> (f32, f32),
     ) -> Traced {
         let mut t = 0.0f32;
@@ -597,12 +622,17 @@ impl ClipView<'_> {
             let voxel = self.levels[l].voxel;
             let c = self.bound(l, iv);
             if c >= CLIPMAP_REFINE_VOXELS * voxel {
-                t += c;
+                // Every level holding p bounds the distance from below: the coarser ones reach
+                // farther in open space.
+                t += self.coarser_bound(p, l, c);
                 continue;
             }
             let mut best = CLIPMAP_LIST_MARGIN_VOXELS * voxel;
             let mut eps = best;
             for &i in self.list(l, iv) {
+                if near2(i as usize, p) >= best * best {
+                    continue;
+                }
                 let (dist, e) = field(i as usize, p);
                 if dist < e {
                     return Traced::Hit {

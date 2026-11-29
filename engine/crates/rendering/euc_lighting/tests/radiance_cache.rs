@@ -168,6 +168,8 @@ fn box_desc(h: [f32; 3], albedo: [f32; 3], emissive: [f32; 3]) -> GiMeshDesc {
 #[derive(Clone)]
 struct Placed {
     key: u64,
+    /// The box's half extents.
+    h: [f32; 3],
     sdf: MeshSdf,
     position: WorldPos,
     rotation: Quat,
@@ -180,6 +182,13 @@ impl Placed {
         let r = p.relative_to(self.position);
         let m = self.rotation.inverse().rotate(r) * (1.0 / self.scale);
         self.sdf.sample([m.x, m.y, m.z]) * self.scale
+    }
+
+    /// The box's true distance at a world point, metres.
+    fn true_distance(&self, p: WorldPos) -> f32 {
+        let r = p.relative_to(self.position);
+        let m = self.rotation.inverse().rotate(r) * (1.0 / self.scale);
+        box_distance(self.h, [m.x, m.y, m.z]) * self.scale
     }
 }
 
@@ -212,6 +221,7 @@ fn put(
     placed.retain(|p| p.key != key);
     placed.push(Placed {
         key,
+        h,
         sdf,
         position,
         rotation,
@@ -355,8 +365,15 @@ fn eye() -> WorldPos {
 
 // ----- the clipmap -----
 
+fn true_distance(placed: &[Placed], p: WorldPos) -> f32 {
+    placed
+        .iter()
+        .map(|b| b.true_distance(p))
+        .fold(f32::MAX, f32::min)
+}
+
 #[test]
-fn the_clipmap_bounds_the_fields_from_below() {
+fn the_clipmap_bounds_the_surfaces_from_below() {
     let mut cache = SurfaceCache::new(small());
     let (placed, _) = props(&mut cache, [0.0; 3]);
     cache.plan(eye());
@@ -371,23 +388,24 @@ fn the_clipmap_bounds_the_fields_from_below() {
         let Some(bound) = cache.clipmap_bound(eye(), r) else {
             continue;
         };
-        let d = exact(&placed, eye().offset(Vec3::new(r[0], r[1], r[2])));
+        let d = true_distance(&placed, eye().offset(Vec3::new(r[0], r[1], r[2])));
         checked += 1;
-        // A lower bound: never above the field (up to the field's own quantisation, a 127th
-        // of its 4-voxel band, which trilinear interpolation can bend by).
+        // A lower bound on the distance to the surfaces: never above it by more than the
+        // fields themselves can be (trilinear interpolation over a corner or an edge, and the
+        // samples' quantisation), which a hit's quarter voxel covers.
         worst = worst.max(bound - d.max(0.0));
         if d > 0.0 && d < 1.5 {
             slack_sum += f64::from(d - bound);
             near += 1;
         }
     }
-    let quantum = 4.0 * 0.125 / 127.0;
+    let quarter_voxel = 0.25 * 0.125;
     eprintln!(
-        "{checked} points: bound above the field by at most {worst:.5} m; mean slack within 1.5 m {:.3} m over {near}",
+        "{checked} points: bound above the surfaces by at most {worst:.5} m; mean slack within 1.5 m {:.3} m over {near}",
         slack_sum / f64::from(near.max(1))
     );
     assert!(checked > 3000, "{checked}");
-    assert!(worst <= quantum, "{worst} above the field");
+    assert!(worst <= quarter_voxel, "{worst} above the surfaces");
     // And useful: within a voxel's diagonal (at the coarsest level, 2 m voxels, ~1.8 m) and
     // its quantisation of the truth on average near surfaces.
     assert!(slack_sum / f64::from(near.max(1)) < 1.0);
@@ -540,7 +558,7 @@ fn the_clipmap_is_deterministic_and_incremental() {
 
 /// The composed bytes of `props` seen from `eye`, pinned: a change to the composition, the
 /// quantisation or the layout changes it (and the GPU's reads with it).
-const PINNED_CLIPMAP_HASH: u64 = 0x1cc4_da64_fc2a_c2ac;
+const PINNED_CLIPMAP_HASH: u64 = 0xcfc9_4aa8_e31b_15cf;
 
 /// LGT-09's walk: each instance's field sphere-traced from its box entry, 64 steps a field, the
 /// nearest hit over every instance.
@@ -1311,4 +1329,76 @@ fn measure_sdf_clipmap_compose() {
             cache.clipmap().stats()
         );
     }
+}
+
+/// The clipmap's point: a scene of many instances, where LGT-09's walk grew linearly.
+#[test]
+fn measure_trace_with_many_instances() {
+    let _bench = euc_verify_harness::bench::exclusive();
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let r = euc_renderer::Renderer::new(&device, euc_renderer::RendererDesc::default())
+        .expect("renderer");
+    let preset = LightingSettings::for_tier(QualityTier::Medium);
+    let mut cache = SurfaceCache::new(SurfaceCacheSettings {
+        update_texels: 8192,
+        ..SurfaceCacheSettings::from_lighting(&preset)
+    });
+    let ground = cache
+        .add_mesh(box_desc([40.0, 0.1, 40.0], [0.5; 3], [0.0; 3]))
+        .unwrap();
+    cache
+        .set_instance(
+            1000,
+            GiInstance {
+                mesh: ground,
+                position: at(0.0, -0.1, 0.0),
+                rotation: Quat::IDENTITY,
+                scale: 1.0,
+            },
+        )
+        .unwrap();
+    let mesh = cache
+        .add_mesh(box_desc([0.8, 1.5, 0.8], [0.6; 3], [0.0; 3]))
+        .unwrap();
+    for i in 0..400u64 {
+        let x = (i % 20) as f64 * 3.5 - 33.25;
+        let z = (i / 20) as f64 * 3.5 - 33.25;
+        cache
+            .set_instance(
+                i,
+                GiInstance {
+                    mesh,
+                    position: at(x, 1.5, z),
+                    rotation: Quat::IDENTITY,
+                    scale: 1.0,
+                },
+            )
+            .unwrap();
+    }
+    let lighting = CacheLighting {
+        sun: Some(sun(Vec3::new(0.4, 0.8, 0.45), 20_000.0)),
+        sky: ([400.0, 500.0, 700.0], [40.0, 40.0, 40.0]),
+        lights: Vec::new(),
+    };
+    let mut gpu = SurfaceCacheGpu::new(&device, r.shaders(), &cache).expect("gpu");
+    let eye = at(0.0, 1.7, 0.0);
+    for _ in 0..40 {
+        let plan = cache.plan(eye);
+        gpu.update(&device, &cache, &plan, &lighting).unwrap();
+    }
+    let timer = euc_lighting::timing::GpuTimer::new(&device);
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let plan = cache.plan(eye);
+        gpu.update_timed(&device, &cache, &plan, &lighting, Some(&timer))
+            .unwrap();
+        times.push((timer.read(&device), plan.texels));
+    }
+    eprintln!(
+        "surface cache trace, 401 instances (a 20 × 20 street on a ground slab), Medium on {}: {times:?} (GPU ms a pass, texels a frame)",
+        device.info().name
+    );
+    gpu.destroy(&device);
 }

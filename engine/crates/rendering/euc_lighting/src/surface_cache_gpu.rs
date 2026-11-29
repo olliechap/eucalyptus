@@ -43,7 +43,7 @@ pub const SURFACE_CACHE_SDF: &str = "lighting.surface_cache.sdf";
 /// Words a field record takes in [`SURFACE_CACHE_SDF`].
 const FIELD_WORDS: usize = 16;
 /// `vec4<u32>`s an instance takes in [`SURFACE_CACHE_SCENE`].
-const INSTANCE_VEC4S: usize = 5;
+const INSTANCE_VEC4S: usize = 7;
 /// `vec4<u32>`s a card takes.
 const CARD_VEC4S: usize = 3;
 /// Bytes of the frame uniform: six `vec4`s, the directions, then the clipmap's and the radiance
@@ -62,13 +62,15 @@ const DISPATCH_X: u32 = 32_768;
 ///
 /// `sdf_trace` sphere-traces the global distance-field clipmap (`gsdf`: per level and toroidal
 /// cell, 512 voxels of a lower bound in 32nds of the level's voxel, four a word) and, where the
-/// bound is under two voxels, the exact fields of the instances its cell lists (`gsdf_cells`:
+/// bound is under a voxel, the exact fields of the instances its cell lists (`gsdf_cells`:
 /// `offset | count << 24` per level and window cell, then the lists); a ray that leaves the
 /// clipmap returns `SC_ESCAPED`. `rc_sample` reads the radiance cache's probes (`probes`: a
 /// state word a probe, then 64 RGB9E5 texels a probe).
 ///
-/// `scene`: instance `i` at `5 i`: three rotation columns with scale, inverse scale and voxel
-/// in `.w`, the camera-relative position, then `(field, first card, cards, 0)`; card `c` at
+/// `scene`: instance `i` at `7 i`: three rotation columns with scale, inverse scale and voxel
+/// in `.w`, the camera-relative position, `(field, first card, cards, 0)`, then the
+/// camera-relative bounds of its mesh grown by a voxel (min, max), which its field is never
+/// nearer than; card `c` at
 /// `frame.counts.z + 3 c`: its box's min and max (mesh space), then `(x | y << 16, w | h << 16,
 /// axis | lit << 8, instance)`. `sdf`: field `f`'s 16 words at `16 f` (lattice min, voxel,
 /// lattice max, band in voxels, bricks, index offset, brick offset, two-sided), its brick index
@@ -142,11 +144,11 @@ fn sc_v3(v: vec4<u32>) -> vec3<f32> {
 }
 
 fn sc_instance(i: u32) -> ScInstance {
-    let a = scene[i * 5u];
-    let b = scene[i * 5u + 1u];
-    let c = scene[i * 5u + 2u];
-    let d = scene[i * 5u + 3u];
-    let e = scene[i * 5u + 4u];
+    let a = scene[i * 7u];
+    let b = scene[i * 7u + 1u];
+    let c = scene[i * 7u + 2u];
+    let d = scene[i * 7u + 3u];
+    let e = scene[i * 7u + 4u];
     return ScInstance(sc_v3(a), sc_v3(b), sc_v3(c), sc_f(a.w), sc_f(b.w), sc_f(c.w), sc_v3(d),
         e.x, e.y, e.z);
 }
@@ -259,41 +261,73 @@ struct ScVoxel {
     level: u32,
     iv: vec3<u32>,
     found: bool,
+    // The level's voxel and storage wrap, read with constant indices.
+    voxel: f32,
+    wrap: vec3<u32>,
 };
+
+// Level lv's voxel at p (xyz), and w 1 where its window holds p.
+fn sc_level_voxel(lv: vec4<f32>, p: vec3<f32>) -> vec4<u32> {
+    let u = (p - lv.xyz) / lv.w;
+    let n = frame.gi.x;
+    let inside = all(u >= vec3<f32>(0.0)) && all(u < vec3<f32>(f32(n)));
+    return vec4<u32>(min(vec3<u32>(u), vec3<u32>(n - 1u)), select(0u, 1u, inside));
+}
 
 // The finest clipmap level whose window holds p, and the voxel there.
 fn sc_locate(p: vec3<f32>) -> ScVoxel {
-    let n = frame.gi.x;
-    for (var l = 0u; l < 4u; l = l + 1u) {
-        var lv = frame.clip_min[l];
-        var pp = p;
-        var ok = true;
-        var iv = vec3<u32>(0u);
-        for (var k = 0u; k < 3u; k = k + 1u) {
-            let u = (pp[k] - lv[k]) / lv.w;
-            if (!(u >= 0.0 && u < f32(n))) {
-                ok = false;
-                break;
-            }
-            iv[k] = min(u32(u), n - 1u);
-        }
-        if (ok) {
-            return ScVoxel(l, iv, true);
-        }
+    let v0 = sc_level_voxel(frame.clip_min[0], p);
+    if (v0.w == 1u) {
+        return ScVoxel(0u, v0.xyz, true, frame.clip_min[0].w, frame.clip_wrap[0].xyz);
     }
-    return ScVoxel(0u, vec3<u32>(0u), false);
+    let v1 = sc_level_voxel(frame.clip_min[1], p);
+    if (v1.w == 1u) {
+        return ScVoxel(1u, v1.xyz, true, frame.clip_min[1].w, frame.clip_wrap[1].xyz);
+    }
+    let v2 = sc_level_voxel(frame.clip_min[2], p);
+    if (v2.w == 1u) {
+        return ScVoxel(2u, v2.xyz, true, frame.clip_min[2].w, frame.clip_wrap[2].xyz);
+    }
+    let v3 = sc_level_voxel(frame.clip_min[3], p);
+    return ScVoxel(3u, v3.xyz, v3.w == 1u, frame.clip_min[3].w, frame.clip_wrap[3].xyz);
 }
 
 // The clipmap's lower bound at a voxel, metres.
-fn sc_clip_bound(l: u32, iv: vec3<u32>) -> f32 {
+fn sc_clip_bound(l: u32, iv: vec3<u32>, wrap: vec3<u32>, voxel: f32) -> f32 {
     let c = frame.gi.x / 8u;
     let cell = iv / 8u;
-    let s = (cell + frame.clip_wrap[l].xyz) % vec3<u32>(c);
+    // (cell + wrap) mod c, both under c: no integer division.
+    let sum = cell + wrap;
+    let s = select(sum, sum - vec3<u32>(c), sum >= vec3<u32>(c));
     let slot = l * c * c * c + s.x + c * (s.y + c * s.z);
     let w = iv % 8u;
     let at = slot * 512u + w.x + 8u * (w.y + 8u * w.z);
     let q = (gsdf[at / 4u] >> (8u * (at % 4u))) & 0xffu;
-    return f32(q) * (1.0 / 32.0) * frame.clip_min[l].w;
+    return f32(q) * (1.0 / 32.0) * voxel;
+}
+
+// The largest of c and the bounds at p of the levels coarser than l that hold it.
+fn sc_coarser_bound(p: vec3<f32>, l: u32, c: f32) -> f32 {
+    var best = c;
+    if (l < 1u) {
+        let v = sc_level_voxel(frame.clip_min[1], p);
+        if (v.w == 1u) {
+            best = max(best, sc_clip_bound(1u, v.xyz, frame.clip_wrap[1].xyz, frame.clip_min[1].w));
+        }
+    }
+    if (l < 2u) {
+        let v = sc_level_voxel(frame.clip_min[2], p);
+        if (v.w == 1u) {
+            best = max(best, sc_clip_bound(2u, v.xyz, frame.clip_wrap[2].xyz, frame.clip_min[2].w));
+        }
+    }
+    if (l < 3u) {
+        let v = sc_level_voxel(frame.clip_min[3], p);
+        if (v.w == 1u) {
+            best = max(best, sc_clip_bound(3u, v.xyz, frame.clip_wrap[3].xyz, frame.clip_min[3].w));
+        }
+    }
+    return best;
 }
 
 // The window cell's instance list: (offset, count) into gsdf_cells.
@@ -302,6 +336,14 @@ fn sc_clip_list(l: u32, iv: vec3<u32>) -> vec2<u32> {
     let cell = iv / 8u;
     let e = gsdf_cells[l * c * c * c + cell.x + c * (cell.y + c * cell.z)];
     return vec2<u32>(e & 0xffffffu, e >> 24u);
+}
+
+// The squared distance from p to instance i's bounds.
+fn sc_instance_near2(i: u32, p: vec3<f32>) -> f32 {
+    let lo = sc_v3(scene[i * 7u + 5u]);
+    let hi = sc_v3(scene[i * 7u + 6u]);
+    let e = max(max(lo - p, p - hi), vec3<f32>(0.0));
+    return e.x * e.x + e.y * e.y + e.z * e.z;
 }
 
 // Instance i's field distance at camera-relative p, metres, and its hit threshold.
@@ -324,10 +366,12 @@ fn sdf_trace(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> ScHit {
         if (!v.found) {
             return ScHit(t, SC_ESCAPED);
         }
-        let voxel = frame.clip_min[v.level].w;
-        let c = sc_clip_bound(v.level, v.iv);
-        if (c >= 2.0 * voxel) {
-            t = t + c;
+        let voxel = v.voxel;
+        let c = sc_clip_bound(v.level, v.iv, v.wrap, voxel);
+        if (c >= voxel) {
+            // Every level holding p bounds the distance from below: the coarser ones reach
+            // farther in open space.
+            t = t + sc_coarser_bound(p, v.level, c);
             continue;
         }
         let list = sc_clip_list(v.level, v.iv);
@@ -335,6 +379,9 @@ fn sdf_trace(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> ScHit {
         var eps = best;
         for (var e = 0u; e < list.y; e = e + 1u) {
             let i = gsdf_cells[list.x + e];
+            if (sc_instance_near2(i, p) >= best * best) {
+                continue;
+            }
             let de = sc_instance_distance(i, p);
             if (de.x < de.y) {
                 return ScHit(t, i);
@@ -1128,6 +1175,8 @@ impl SurfaceCacheGpu {
                 0,
             ]);
             scene.push([inst.field, inst.card_first, inst.card_count, 0]);
+            scene.push([f(inst.lo[0]), f(inst.lo[1]), f(inst.lo[2]), 0]);
+            scene.push([f(inst.hi[0]), f(inst.hi[1]), f(inst.hi[2]), 0]);
         }
         let cards_at = scene.len() as u32;
         for card in cache.cards() {

@@ -1160,6 +1160,11 @@ impl SurfaceCache {
             let sdf = &self.meshes[&p.instance.mesh.0].sdf;
             let r = rotation_columns(p.instance.rotation);
             let pos = p.instance.position.relative_to(origin);
+            let (bmin, bmax) = self.source(&p.instance).bounds();
+            let o = [origin.0.x, origin.0.y, origin.0.z];
+            // Rounded outwards by a millimetre: a box the field is never nearer than.
+            let lo = [0, 1, 2].map(|k| (bmin[k] - o[k]) as f32 - 1e-3);
+            let hi = [0, 1, 2].map(|k| (bmax[k] - o[k]) as f32 + 1e-3);
             instances.push(PackedInstance {
                 columns: r,
                 scale: p.instance.scale,
@@ -1170,6 +1175,8 @@ impl SurfaceCache {
                 card_first: first as u32,
                 card_count: count as u32,
                 key: *key,
+                lo,
+                hi,
             });
             first += count;
         }
@@ -1252,9 +1259,22 @@ pub(crate) struct PackedInstance {
     pub card_first: u32,
     pub card_count: u32,
     pub key: u64,
+    /// Camera-relative bounds of the mesh, grown by a voxel of its field.
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
 }
 
 impl PackedInstance {
+    /// The squared distance from `p` to the instance's bounds.
+    pub fn box_distance2(&self, p: [f32; 3]) -> f32 {
+        let mut d2 = 0.0f32;
+        for k in 0..3 {
+            let e = (self.lo[k] - p[k]).max(p[k] - self.hi[k]).max(0.0);
+            d2 += e * e;
+        }
+        d2
+    }
+
     pub fn world_dir(&self, v: [f32; 3]) -> [f32; 3] {
         let c = &self.columns;
         add(add(scale(c[0], v[0]), scale(c[1], v[1])), scale(c[2], v[2]))
@@ -1394,9 +1414,13 @@ pub(crate) fn trace(
     d: [f32; 3],
     tmax: f32,
 ) -> Traced {
-    cache
-        .clip_view(scene)
-        .trace(o, d, tmax, |i, p| instance_distance(cache, scene, i, p))
+    cache.clip_view(scene).trace(
+        o,
+        d,
+        tmax,
+        |i, p| scene.instances[i].box_distance2(p),
+        |i, p| instance_distance(cache, scene, i, p),
+    )
 }
 
 /// Whether camera-relative `p` is inside any instance the clipmap lists there.
