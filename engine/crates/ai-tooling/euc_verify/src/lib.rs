@@ -44,6 +44,7 @@ pub mod graph;
 pub mod hidden;
 pub mod image;
 pub mod instr;
+pub mod mutation;
 pub mod perf;
 pub mod quarantine;
 pub mod report;
