@@ -2339,7 +2339,7 @@ budgets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-27 | doing |
+| P4 | M | SCRIPT-27 | review |
 
 **Scope.** Filed by SCRIPT-27, which measured compiled graphs at 1.3× the interpreter over the
 corpus (where generated code is 7% of a compiled tick; the host's event dispatch, allocation
@@ -2416,11 +2416,21 @@ paragraphs: write-back, charge groups, the bench); `euc_script/src/host.rs` (`ti
   read. A module that runs nothing reads no clock.
 - **`EMIT_VERSION` 4**: generated functions change shape, so code at version 3 is stale.
 
-**API.** No public signature changes except `EMIT_VERSION`:
+**API.** `ScriptEvent` and the host's raise methods keep their signatures; generated code
+calls three new frame methods:
 
 ```rust
 // euc_script
 pub const EMIT_VERSION: u32 = 4;
+impl<C> Frame<'_, C> {
+    /// `charge_n` for a group that runs over the ends of blocks: on a short budget, checks the
+    /// breakpoint of each block (charges before its terminator, block) the run finished.
+    pub fn charge_over(&mut self, n: u64, ends: &[(u64, BlockId)]) -> Result<(), String>;
+    /// `sequence` that queues every target but the first and gives the first.
+    pub fn sequence_first(&mut self, targets: &[Option<BlockId>]) -> Option<BlockId>;
+    /// `var` read in place with one of `rt`'s value readers.
+    pub fn var_as<T>(&self, var: u32, of: fn(&Value) -> T) -> Result<T, String>;
+}
 ```
 
 **Steps.**
@@ -2448,6 +2458,86 @@ code has fewer `match` arms than blocks). `graph_equivalence_strict.rs` unchange
 never shadowed; starts include every sequence target and delay continuation; an inlined block
 has exactly one way in; dispatch order is load order then entry order; a name raised before
 its graph loads still runs; the emitted text is the same twice.
+
+**Built (review).** As above, with three more changes found by profiling: a charge group runs
+on over an inlined goto into the next block (`Frame::charge_over`, which on a short budget
+checks the breakpoint of every block whose ops the interpreter would have finished, then gives
+the same fault); a sequence runs on at its first target and queues the rest
+(`Frame::sequence_first`, the interpreter's order), so a loop through a sequence stays in one
+run and keeps its locals; and a typed variable read borrows the value (`Frame::var_as`) instead
+of copying a `Value`. Generated code is back end version 4; the corpus, the logic graphs, the
+engine graphs with `graphs.lock` and `compiled_only` are emitted again. The corpus passes on
+both back ends whole-state under `All` and observable under `Live`, tight budgets and code-only
+loading included; the logic graphs pass at every budget from 1 to 40 in both modes; the strict
+golden is unchanged. Over the corpus 4,201 of 5,423 registers stay in locals (SCRIPT-27: 2,949),
+`run` has 1,141 arms for 1,692 blocks, and shipped code charges 3,318 times for 6,279 ops and
+terminators (SCRIPT-27: 4,103); the logic graphs have 10 arms for 16 blocks and 22 charges for
+125.
+
+Measured in release on this container (`bench_graph_compiled_vs_interpreted`, median of 15
+samples of 40 ticks, three runs). At the start of this WP SCRIPT-27's code took 50.3 µs per
+tick interpreted and 38.5 µs compiled on the corpus's 84 fault-free graphs (1.32×), and 24.9
+against 4.8 µs on the four logic graphs (5.33×). Now: corpus 41.6 to 43.0 µs interpreted and
+28.1 to 29.2 µs compiled, 1.49 to 1.50× (every register written back: 29.0 to 30.8 µs); logic
+graphs 26.5 to 27.0 µs against 3.3 to 3.4 µs, 7.96 to 8.09×. The host changes alone took the
+corpus to about 44 and 30 µs (both back ends gain, as expected). Instruction counts (callgrind,
+400 ticks) agree: corpus 131.7 M interpreted against 80.3 M compiled (SCRIPT-27: 143.0 M against
+93.2 M), logic graphs 111.7 M against 8.5 M, 13.1× (SCRIPT-27: 113.9 M against 17.2 M).
+
+Where the compiled corpus tick goes now (callgrind, self cost): generated code about 4.6 M
+(6%); the host's tick and dispatch about 33 M of fixed work per host, module and event (the
+bench runs each graph in a host of its own, 84 hosts, so per-host costs count 84 times); the
+probe's call log and the bindings' closures, with their allocations, about 23 M; clock reads
+about 7 M (two per host tick, about 20 ns each on hardware); frame calls about 5 M. With
+generated code free the corpus ratio would be at most about 1.7×, so the corpus cannot show 10×
+on any back end; a game with many graphs in one host pays the per-host work once. On op-bound
+graphs the remaining cost per block is the budget charge through the frame (a load, compare and
+store each group), the breakpoint check, the match's jump at each arm and variable access
+through the frame's `Vec<Value>`.
+
+Provisional on: SCRIPT-27 (review) and through it SCRIPT-25, SCRIPT-06 and SCRIPT-24 (review).
+
+Choices:
+- **One `run` function with inlined arms**, not block functions with a struct of locals: the
+  compiler sees a whole path, inlined blocks share a scope (their locals and frame reads carry
+  over with no analysis), and only registers an arm reads from a local it did not bind are
+  declared at the top. A graph with no arm that continues gets a plain match, so no code is
+  unreachable.
+- **Must-be-local seeds from a pass with no seeds.** A seeded pass binds no fewer locals (a copy
+  binds when its source is a local), so the seeds are sound; the usage and output passes then
+  walk the program identically, so the write-back decision stays the emitted code's own.
+- **Starts are entries, sequence targets after the first and delay continuations**: the blocks
+  the host's `run_with` can start a run at. Unreachable blocks get no seeds.
+- **`charge_over` rather than ending a group at each block**: an inlined goto has no effect, so
+  only the breakpoint checks a short budget would have reached differ, and the cold path makes
+  them. (In shipped code a module with a breakpoint runs `run::<true>`, which charges per op, so
+  this path is for exactness, not speed.)
+- **Event names by id, unknown names as text in one buffer.** Interning every raised name would
+  grow the table with names no graph takes; keeping them as text in a buffer emptied with the
+  queue allocates nothing in steady state and still reaches a graph loaded between the raise
+  and the tick. The table is a lookup-only `HashMap` with a fixed FNV-1a hasher (the clippy
+  rule's allowed pattern), never iterated.
+- **One clock read per module switch**, not per run: a module's time now includes the host's
+  dispatch to it, and is summed in nanoseconds, so short runs no longer round to zero
+  (`cpu_us_last_tick` reads a little higher than SCRIPT-27's per-run sum of whole microseconds).
+- **The corpus ratio stays the recorded number** with the logic graphs printed beside it, as in
+  SCRIPT-27; the budget row and its baseline file are unchanged (`budgets-sync --check`), so
+  there was nothing to re-sync.
+
+Still open:
+- The module spec's "≈ 10–30×": op-bound logic graphs reach 13× in instructions and 8× in time;
+  the corpus is 1.5× and bounded near 1.7× by work both back ends share (above). No follow-up is
+  filed: the next steps on op-bound graphs (a budget counter kept in a local across a run and
+  written back at its end, variable reads cached across a run) change the frame contract and
+  would need their own measurement first.
+- Person check: the module spec's 10–30× against these numbers.
+- Person check: `EMIT_VERSION` 4 and the generated file shape (one `run` with arms and inlined
+  blocks, `let mut r<n>` declarations, `charge_over`, `sequence_first`, `var_as`); every
+  checked-in generated module changed.
+- Person check: the public API above (three new `Frame` methods), and `ModuleStats::cpu_us_*`
+  now counting from one module switch to the next.
+- Person check: the `eucalyptus` MCP server did not connect in this container, so the board was
+  not updated.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting", Performance
 budgets.
