@@ -8,11 +8,14 @@
 //! rest is the baked fallback (a lightmap where one is drawn, else the probes or the sky). Where
 //! the fallback is only the sky the probes' validity does not count, only whether any probe
 //! serves the pixel (LGT-42): the sky is no answer indoors, and a crease's few agreeing probes
-//! are. GTAO darkens the fallback; the probes already hold their gather's bent-normal
-//! visibility, so GTAO darkens them only when `r.gi.screen_probe_gtao` is on. Without reflection
-//! captures the specular's environment (the probes or the sky) is scaled by the screen probes'
-//! irradiance over that source's, never brightened ([`sdf_gi_specular`]), so a sealed room does
-//! not reflect the sky either.
+//! are. GTAO darkens the fallback; the probes' rays already see the occluders near them, so
+//! GTAO darkens them only when `r.gi.screen_probe_gtao` is on. Without reflection captures the
+//! specular's environment (the probes or the sky) is scaled by the screen probes' irradiance
+//! over that source's, never brightened, and the probes' light beyond it is added as even
+//! radiance ([`sdf_gi_specular`]), so a sealed room does not reflect the sky and a room lit by
+//! its own lamps reflects them.
+
+use std::f32::consts::PI;
 
 use euc_rhi::{Buffer, Device, Texture};
 
@@ -85,14 +88,20 @@ pub fn sdf_gi_diffuse(px: &SdfGiPixel, reach_m: f32, gtao_on_probes: bool) -> [f
     out
 }
 
-/// The factor on the specular's environment light without reflection captures (LGT-42): per
-/// channel the screen probes' irradiance over the irradiance of that environment (`ambient`:
-/// the probes' or the sky's) at the pixel's normal, at most 1, blended in by the weight `w`.
-pub fn sdf_gi_specular(probes: [f32; 4], ambient: [f32; 3], w: f32) -> [f32; 3] {
-    std::array::from_fn(|c| {
+/// The specular's environment light without reflection captures, as a factor on it and
+/// radiance added: `env × factor + add`. The factor (LGT-42) is per channel the screen
+/// probes' irradiance over the irradiance of that environment (`ambient`: the probes' or the
+/// sky's) at the pixel's normal, at most 1, blended in by the weight `w`, so a sealed room does
+/// not reflect the sky. The added radiance (LGT-44) is the probes' irradiance beyond the
+/// environment's over π, times `w`: the room's own light (its emitters and bounces), reflected
+/// as even radiance, which a rough surface's lobe sees and a white furnace needs.
+pub fn sdf_gi_specular(probes: [f32; 4], ambient: [f32; 3], w: f32) -> ([f32; 3], [f32; 3]) {
+    let factor = std::array::from_fn(|c| {
         let ratio = (probes[c] / ambient[c].max(1e-4)).clamp(0.0, 1.0);
         1.0 + (ratio - 1.0) * w
-    })
+    });
+    let add = std::array::from_fn(|c| (probes[c] - ambient[c]).max(0.0) * (w / PI));
+    (factor, add)
 }
 
 /// SDF GI's GPU memory, bytes (LGT-41): what [`crate::LightingHandle::gi_memory`] reports.
@@ -159,17 +168,24 @@ mod tests {
     }
 
     #[test]
-    fn the_specular_is_only_ever_darkened() {
-        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-6);
+    fn the_specular_reflects_the_room_s_light() {
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-4);
         // A sealed room: the probes see a tenth of the sky's light, so its reflection keeps a
-        // tenth; outdoors (the probes as bright as the sky, or brighter) it keeps all of it.
-        let s = sdf_gi_specular([10.0, 20.0, 0.0, 1.0], [100.0, 100.0, 100.0], 1.0);
-        assert!(near(s, [0.1, 0.2, 0.0]), "{s:?}");
-        let s = sdf_gi_specular([300.0, 100.0, 50.0, 1.0], [100.0, 100.0, 50.0], 1.0);
-        assert!(near(s, [1.0; 3]), "{s:?}");
-        assert!(near(sdf_gi_specular([10.0; 4], [100.0; 3], 0.0), [1.0; 3]));
-        assert!(near(sdf_gi_specular([10.0; 4], [100.0; 3], 0.5), [0.55; 3]));
-        assert!(near(sdf_gi_specular([10.0; 4], [0.0; 3], 1.0), [1.0; 3]));
+        // tenth and nothing is added.
+        let (f, a) = sdf_gi_specular([10.0, 20.0, 0.0, 1.0], [100.0, 100.0, 100.0], 1.0);
+        assert!(near(f, [0.1, 0.2, 0.0]) && near(a, [0.0; 3]), "{f:?} {a:?}");
+        // Outdoors beside a sunlit wall: the sky's reflection whole, and the light beyond the
+        // sky's added as even radiance.
+        let (f, a) = sdf_gi_specular([300.0, 100.0, 50.0, 1.0], [100.0, 100.0, 50.0], 1.0);
+        assert!(near(f, [1.0; 3]) && near(a, [200.0 / PI, 0.0, 0.0]), "{f:?} {a:?}");
+        // No weight, no change; half the weight, half of each.
+        let (f, a) = sdf_gi_specular([300.0; 4], [100.0; 3], 0.0);
+        assert!(near(f, [1.0; 3]) && near(a, [0.0; 3]));
+        let (f, a) = sdf_gi_specular([10.0; 4], [100.0; 3], 0.5);
+        assert!(near(f, [0.55; 3]) && near(a, [0.0; 3]));
+        // A white furnace under a black sky: its own light, E / π.
+        let (f, a) = sdf_gi_specular([600.0; 4], [0.0; 3], 1.0);
+        assert!(near(f, [1.0; 3]) && near(a, [600.0 / PI; 3]), "{f:?} {a:?}");
     }
 
     #[test]

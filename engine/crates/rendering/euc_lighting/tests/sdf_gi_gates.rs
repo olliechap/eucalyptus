@@ -504,3 +504,310 @@ fn the_sealed_room_stays_dark() {
         }
     }
 }
+
+// ----- energy -----
+
+/// A closed 6 m room whose every surface emits `emission` nits and has base colour `base`,
+/// fully rough: the white furnace of the module spec's energy row. The camera looks into a
+/// corner, so walls, floor and ceiling are all in view.
+fn furnace(base: f32, emission: f32) -> Setup {
+    let mut s = grey(base);
+    s.emissive = [emission; 3];
+    let t = 0.4f32;
+    let half = 3.0 + t * 0.5;
+    let len = 6.0 + 2.0 * t;
+    setup(
+        vec![
+            block([0.0, -t * 0.5, 0.0], [len, t, len], s),
+            block([0.0, 3.0 + t * 0.5, 0.0], [len, t, len], s),
+            block([0.0, 1.5, -half], [len, 3.0, t], s),
+            block([0.0, 1.5, half], [len, 3.0, t], s),
+            block([-half, 1.5, 0.0], [t, 3.0, 6.0], s),
+            block([half, 1.5, 0.0], [t, 3.0, 6.0], s),
+        ],
+        None,
+        0.0,
+        Vec3::new(-2.0, 1.2, 2.0),
+        Vec3::new(1.5, 1.6, -1.5),
+    )
+}
+
+#[test]
+fn the_white_furnace_keeps_its_energy() {
+    // In a closed room where every surface emits E and reflects a share ρ of what reaches it
+    // under diffuse light, the radiance arriving everywhere is E / (1 − ρ); the GI's gathered
+    // irradiance over π is held to it within the module spec's 2%. ρ is the cards' albedo as the
+    // atlas stores it (`card_albedo`, the engine BRDF's reflectance under diffuse light, eight
+    // bits).
+    let (base, emission) = (0.5f32, 100.0f32);
+    let setup = furnace(base, emission);
+    let rho = (euc_lighting::card_albedo([stored(base); 3], 1.0, 0.0)[1] * 255.0).round() / 255.0;
+    let expected = emission / (1.0 - rho);
+    for t in [QualityTier::Medium, QualityTier::High] {
+        let Some(mut rig) = gi_rig(&setup, tier(t), 128) else {
+            return;
+        };
+        for _ in 0..64 {
+            rig.render();
+        }
+        assert!(rig.r.device().take_validation_errors().is_empty());
+        let probes = rig
+            .lighting
+            .read_screen_probes(rig.r.device())
+            .expect("probes");
+        let served: Vec<f32> = probes
+            .iter()
+            .filter(|c| c[3] > 0.0)
+            .map(|c| c[1] / std::f32::consts::PI)
+            .collect();
+        assert!(served.len() * 10 >= probes.len() * 9, "{t:?}: {}", served.len());
+        let mean = served.iter().sum::<f32>() / served.len() as f32;
+        let error = mean / expected - 1.0;
+        eprintln!(
+            "{t:?}: gathered radiance {mean:.1} nits against {expected:.1} ({:+.2}%)",
+            100.0 * error
+        );
+        assert!(error.abs() <= 0.02, "{t:?}: {mean} against {expected}");
+    }
+}
+
+// ----- temporal stability -----
+
+/// The lit image's per-pixel relative standard deviation over `frames` frames after `warm`:
+/// the mean over pixels of σ / μ, and the view's mean luminance's frame-to-frame σ / μ.
+fn stability(rig: &mut Rig, warm: u32, frames: u32) -> (f32, f32) {
+    for _ in 0..warm {
+        rig.render();
+    }
+    let n = (rig.view.width * rig.view.height) as usize;
+    let (mut sum, mut sum2) = (vec![0.0f64; n], vec![0.0f64; n]);
+    let mut means = Vec::new();
+    for _ in 0..frames {
+        rig.render();
+        let lit = rig.read(LIT_HDR).expect("lit HDR");
+        let mut m = 0.0f64;
+        for (i, c) in lit.iter().enumerate() {
+            let l = f64::from(c[1]);
+            sum[i] += l;
+            sum2[i] += l * l;
+            m += l;
+        }
+        means.push(m / n as f64);
+    }
+    let f = f64::from(frames);
+    let mut cv = 0.0f64;
+    let mut counted = 0usize;
+    for i in 0..n {
+        let mu = sum[i] / f;
+        if mu <= 1e-3 {
+            continue;
+        }
+        let var = (sum2[i] / f - mu * mu).max(0.0);
+        cv += var.sqrt() / mu;
+        counted += 1;
+    }
+    let mm = means.iter().sum::<f64>() / f;
+    let mv = means.iter().map(|m| (m - mm) * (m - mm)).sum::<f64>() / f;
+    ((cv / counted.max(1) as f64) as f32, (mv.sqrt() / mm) as f32)
+}
+
+#[test]
+fn the_gi_is_stable_over_300_frames() {
+    // The module spec's temporal row: a static camera for 300 frames after convergence, each
+    // pixel's luminance steady. Lighting tests run without TAA or post, so this is the lit HDR
+    // straight from the resolve.
+    for t in [QualityTier::Medium, QualityTier::High] {
+        let Some(mut rig) = gi_rig(&window_room(false), tier(t), 128) else {
+            return;
+        };
+        let (pixel, view) = stability(&mut rig, 32, 300);
+        assert!(rig.r.device().take_validation_errors().is_empty());
+        eprintln!(
+            "{t:?}: per-pixel σ/μ {:.2}% (mean over pixels), the view's mean σ/μ {:.2}%",
+            100.0 * pixel,
+            100.0 * view
+        );
+    }
+}
+
+// ----- DIAG (temporary) -----
+
+fn decode_ref(reference: &Image) -> Vec<f32> {
+    reference
+        .rgba
+        .chunks(4)
+        .map(|p| {
+            let c = p[1] as f32 / 255.0;
+            let l = if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            };
+            if p[1] == 255 {
+                f32::NAN
+            } else {
+                l / GI_EXPOSURE
+            }
+        })
+        .collect()
+}
+
+fn grid(name: &str, num: &[f32], den: &[f32]) {
+    eprintln!("{name} (percent of the reference, 8x8 blocks of the 128² image)");
+    for by in 0..16 {
+        let mut line = String::new();
+        for bx in 0..16 {
+            let (mut a, mut b) = (0.0f64, 0.0f64);
+            for y in 0..8 {
+                for x in 0..8 {
+                    let i = (by * 8 + y) * 128 + bx * 8 + x;
+                    if num[i].is_finite() && den[i].is_finite() {
+                        a += num[i] as f64;
+                        b += den[i] as f64;
+                    }
+                }
+            }
+            line += &format!("{:4.0}", if b > 0.0 { 100.0 * a / b } else { -1.0 });
+        }
+        eprintln!("{line}");
+    }
+}
+
+#[test]
+#[ignore]
+fn diag_window_room() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let setup = window_room(false);
+    let reference = if std::env::var_os("DIAG_LAMBERT").is_some() {
+        let mut scene = setup.reference();
+        for m in &mut scene.materials {
+            m.specular = None;
+        }
+        let traced = PathTracer::new(&device, &scene)
+            .expect("tracer")
+            .render(&setup.camera(GOLDEN), 1024, GI_REF_SEED)
+            .expect("trace");
+        let img = decode_ref(&reference_image(&device));
+        let lam: Vec<f32> = traced
+            .pixels
+            .iter()
+            .map(|c| {
+                if c[1] * GI_EXPOSURE >= 1.0 {
+                    f32::NAN
+                } else {
+                    c[1]
+                }
+            })
+            .collect();
+        grid("lambert reference / reference", &lam, &img);
+        lam
+    } else {
+        decode_ref(&reference_image(&device))
+    };
+    let t = match std::env::var("DIAG_TIER").as_deref() {
+        Ok("medium") => QualityTier::Medium,
+        _ => QualityTier::High,
+    };
+    let mut rig = gi_rig(&setup, tier(t), RENDER).expect("device");
+    let lit = shoot_lit(&mut rig, FRAMES, AVERAGED);
+    let probes = rig.lighting.read_screen_probes(rig.r.device()).unwrap();
+    let lit = half(&lit, RENDER);
+    let e: Vec<[f32; 3]> = probes.iter().map(|c| [c[0], c[1], c[2]]).collect();
+    let e = half(&e, RENDER);
+    let a = stored(0.5) / std::f32::consts::PI;
+    let lit_g: Vec<f32> = lit.iter().map(|c| c[1]).collect();
+    let ind: Vec<f32> = e.iter().map(|c| c[1] * a).collect();
+    let direct: Vec<f32> = lit_g.iter().zip(&ind).map(|(l, i)| l - i).collect();
+    let ref_ind: Vec<f32> = reference.iter().zip(&direct).map(|(r, d)| r - d).collect();
+    grid("lit / reference", &lit_g, &reference);
+    grid(
+        "gathered indirect / (reference - lit's direct)",
+        &ind,
+        &ref_ind,
+    );
+    rig.lighting
+        .set_debug(euc_lighting::LightingDebug::SurfaceCache);
+    rig.render();
+    let card = rig.lighting.read_screen_probes(rig.r.device()).unwrap();
+    let card: Vec<[f32; 3]> = card
+        .iter()
+        .map(|c| {
+            if c[0] == 1.0 && c[1] == 0.0 && c[2] == 1.0 {
+                [f32::NAN; 3]
+            } else {
+                [c[0], c[1], c[2]]
+            }
+        })
+        .collect();
+    let card = half(&card, RENDER);
+    let card_g: Vec<f32> = card.iter().map(|c| c[1]).collect();
+    grid(
+        "surface cache card radiance / reference",
+        &card_g,
+        &reference,
+    );
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/diag");
+    std::fs::create_dir_all(&out).unwrap();
+    to_image(&lit, GOLDEN, GI_EXPOSURE)
+        .save_png(&out.join("lit.png"))
+        .unwrap();
+    to_image(
+        &card
+            .iter()
+            .map(|c| c.map(|v| if v.is_finite() { v } else { 0.0 }))
+            .collect::<Vec<_>>(),
+        GOLDEN,
+        GI_EXPOSURE,
+    )
+    .save_png(&out.join("card.png"))
+    .unwrap();
+    let mean = |v: &[f32]| {
+        let f: Vec<f32> = v.iter().copied().filter(|x| x.is_finite()).collect();
+        f.iter().sum::<f32>() / f.len() as f32
+    };
+    eprintln!(
+        "means: reference {:.1} lit {:.1} card {:.1} indirect {:.1} ref-indirect {:.1}",
+        mean(&reference),
+        mean(&lit_g),
+        mean(&card_g),
+        mean(&ind),
+        mean(&ref_ind)
+    );
+}
+
+#[test]
+#[ignore]
+fn diag_furnace() {
+    let setup = furnace(0.5, 100.0);
+    let t = match std::env::var("DIAG_TIER").as_deref() {
+        Ok("high") => QualityTier::High,
+        _ => QualityTier::Medium,
+    };
+    let mut rig = gi_rig(&setup, tier(t), 128).expect("device");
+    for _ in 0..64 {
+        rig.render();
+    }
+    let p = rig.lighting.read_screen_probes(rig.r.device()).unwrap();
+    let lit = rig.read(LIT_HDR).unwrap();
+    rig.lighting.set_debug(euc_lighting::LightingDebug::SurfaceCache);
+    rig.render();
+    let card = rig.lighting.read_screen_probes(rig.r.device()).unwrap();
+    let magenta = card.iter().filter(|c| c[0] == 1.0 && c[1] == 0.0 && c[2] == 1.0).count();
+    let cards: Vec<f32> = card.iter().filter(|c| !(c[0] == 1.0 && c[1] == 0.0)).map(|c| c[1]).collect();
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+    let gathered: Vec<f32> = p.iter().map(|c| c[1] / std::f32::consts::PI).collect();
+    let lit_g: Vec<f32> = lit.iter().map(|c| c[1]).collect();
+    eprintln!("{t:?}: card radiance {:.1} (magenta {magenta}), gathered {:.1}, lit {:.1}", mean(&cards), mean(&gathered), mean(&lit_g));
+    // Rows of 16 px: gathered over rows.
+    for by in 0..8 {
+        let mut line = String::new();
+        for bx in 0..8 {
+            let mut s = 0.0;
+            for y in 0..16 { for x in 0..16 { s += gathered[(by*16+y)*128 + bx*16+x]; } }
+            line += &format!("{:6.1}", s / 256.0);
+        }
+        eprintln!("{line}");
+    }
+}

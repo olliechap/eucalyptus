@@ -2584,6 +2584,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     var diffuse_indirect = irradiance * base * (1.0 - metallic) / PI * ao;
     var gi_debug = vec3<f32>(1.0, 0.0, 1.0);
     var gi_spec = vec3<f32>(1.0);
+    var gi_spec_add = vec3<f32>(0.0);
     if ((flags & FLAG_SDF_GI) != 0u) {
         let sp = textureLoad(gi_tex, pixel, 0);
         gi_debug = sp.rgb;
@@ -2609,18 +2610,20 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         irradiance = irradiance * (1.0 - w) + sp.rgb * w;
         // Without captures the specular's environment is the probe volume or the sky, which a
         // closed room does not see (LGT-42): scaled by the screen probes' irradiance over that
-        // source's own, never brightened, as `sdf_gi_specular` has it.
+        // source's own, never brightened, and the probes' irradiance beyond it added as even
+        // radiance (LGT-44), as `sdf_gi_specular` has it.
         if ((lighting.counts.w & FLAG_CAPTURES) == 0u) {
             let amb = ambient_irradiance(p, n);
             let ratio = clamp(sp.rgb / max(amb, vec3<f32>(1e-4)), vec3<f32>(0.0), vec3<f32>(1.0));
             gi_spec = mix(vec3<f32>(1.0), ratio, w);
+            gi_spec_add = max(sp.rgb - amb, vec3<f32>(0.0)) * (w / PI);
         }
     }
     let nv = max(dot(n, v), 1e-4);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let r = reflect(-v, n);
     let spec_occlusion = clamp(pow(nv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
-    var spec_radiance = ambient_specular(p, r, roughness) * gi_spec;
+    var spec_radiance = ambient_specular(p, r, roughness) * gi_spec + gi_spec_add;
     if ((flags & FLAG_SSR) != 0u && roughness < lighting.frame.z) {
         spec_radiance = textureLoad(reflections_tex, pixel, 0).rgb;
     }

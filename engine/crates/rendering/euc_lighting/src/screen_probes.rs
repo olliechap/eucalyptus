@@ -14,7 +14,8 @@
 use euc_renderer::{Projection, View};
 
 use crate::radiance_cache::{
-    octahedral_dir, pack_rgb9e5, sample_probes, unpack_rgb9e5, CpuRadianceCache, PROBE_SIDE,
+    octahedral_dir, pack_rgb9e5, sample_probes, sample_probes_weighted, unpack_rgb9e5,
+    CpuRadianceCache, PROBE_SIDE,
 };
 use crate::sdf_clipmap::Traced;
 use crate::surface_cache::{
@@ -57,6 +58,10 @@ pub(crate) const SP_TRACE_NEAR: f32 = 0.05;
 pub(crate) const SP_BACKOFF_M: f32 = 0.1;
 /// A pixel's history is kept where its reprojected depth is within this share.
 pub(crate) const SP_HISTORY_DEPTH: f32 = 0.1;
+/// A radiance cache read past the near field is taken where the probes that see its point keep
+/// at least this share of its trilinear weight; elsewhere (beside a wall, where the probes
+/// beyond it fail the visibility test) the ray traces on to the cards (LGT-44).
+pub(crate) const SP_RC_TRUST: f32 = 0.5;
 /// The bent normal's search radius, metres.
 pub(crate) const SP_BENT_RADIUS_M: f32 = 0.5;
 
@@ -523,6 +528,11 @@ impl World<'_> {
         sample_probes(rc.per_side(), rc.levels(), p, d, |i| rc.words()[i])
     }
 
+    fn rc_weighted(&self, p: [f32; 3], d: [f32; 3]) -> Option<([f32; 3], f32)> {
+        let rc = self.radiance?;
+        sample_probes_weighted(rc.per_side(), rc.levels(), p, d, |i| rc.words()[i])
+    }
+
     fn card(&self, o: [f32; 3], d: [f32; 3], t: f32, instance: usize) -> [f32; 3] {
         self.surface.hit_radiance(
             self.cache,
@@ -554,12 +564,15 @@ impl World<'_> {
             }
         }
         let end = add(o, scale(d, near.max(t0)));
-        if let Some(c) = self.rc(end, d) {
-            return c;
+        let rc = self.rc_weighted(end, d);
+        if let Some((c, w)) = rc {
+            if w >= SP_RC_TRUST {
+                return c;
+            }
         }
         match self.trace(end, d, SURFACE_CACHE_TRACE_M - near) {
             Traced::Hit { t, instance } => self.card(end, d, t, instance),
-            Traced::Miss | Traced::Escaped { .. } => self.sky(d),
+            Traced::Miss | Traced::Escaped { .. } => rc.map_or_else(|| self.sky(d), |(c, _)| c),
         }
     }
 }
@@ -1062,7 +1075,10 @@ impl CpuScreenProbes {
         out
     }
 
-    /// A pixel's bent normal and its cosine-weighted visibility, from four screen directions.
+    /// A pixel's bent normal, from four screen directions: the normal tilted away from the
+    /// nearest rise of the depth buffer within [`SP_BENT_RADIUS_M`] in each. The gather reads the
+    /// probes' SH there; it no longer darkens them by the rise's visibility (LGT-44): the probes'
+    /// own rays already see those occluders, lit, and a white furnace lost 5% to 8% to it.
     fn bent_normal(
         &self,
         view: &ScreenView,
@@ -1071,11 +1087,10 @@ impl CpuScreenProbes {
         pos: [f32; 3],
         n: [f32; 3],
         depth: f32,
-    ) -> ([f32; 3], f32) {
+    ) -> [f32; 3] {
         let (w, h) = (self.layout.width, self.layout.height);
         let r_px = (SP_BENT_RADIUS_M * view.proj[0] * w as f32 * 0.5 / depth).clamp(2.0, 32.0);
         let mut tilt = [0.0f32; 3];
-        let mut vis = 0.0f32;
         const C: f32 = std::f32::consts::FRAC_1_SQRT_2;
         for dir in [[C, C], [-C, C], [-C, -C], [C, -C]] {
             let mut best = 0.0f32;
@@ -1113,9 +1128,8 @@ impl CpuScreenProbes {
                     tilt = add(tilt, scale(t, best / tl));
                 }
             }
-            vis += 1.0 - best * best;
         }
-        (normalize(sub(n, scale(tilt, 0.5))), vis * 0.25)
+        normalize(sub(n, scale(tilt, 0.5)))
     }
 
     /// The full-resolution gather and the history.
@@ -1134,7 +1148,7 @@ impl CpuScreenProbes {
                     continue;
                 }
                 let (pos, n, depth) = self.surface_at(view, inputs, [x, y]);
-                let (bent, vis) = self.bent_normal(view, inputs, [x, y], pos, n, depth);
+                let bent = self.bent_normal(view, inputs, [x, y], pos, n, depth);
                 let mut sum = [0.0f32; 3];
                 let mut wsum = 0.0f32;
                 let mut lo = [f32::MAX; 3];
@@ -1157,7 +1171,7 @@ impl CpuScreenProbes {
                     if pw <= 0.0 {
                         continue;
                     }
-                    let e = scale(sh_irradiance(&self.sh[slot as usize], bent), vis);
+                    let e = sh_irradiance(&self.sh[slot as usize], bent);
                     for k in 0..3 {
                         lo[k] = lo[k].min(e[k]);
                         hi[k] = hi[k].max(e[k]);
@@ -1181,7 +1195,7 @@ impl CpuScreenProbes {
                         if p.flags & SP_VALID == 0 || bw <= 0.0 {
                             continue;
                         }
-                        let e = scale(sh_irradiance(&self.sh[slot as usize], bent), vis);
+                        let e = sh_irradiance(&self.sh[slot as usize], bent);
                         sum = add(sum, scale(e, bw));
                         bsum += bw;
                     }

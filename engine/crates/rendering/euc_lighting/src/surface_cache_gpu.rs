@@ -442,7 +442,8 @@ const RC_VISIBILITY_RAMP: f32 = 0.5;
 // Radiance arriving at camera-relative p from d out of the radiance cache: trilinear over the
 // traced probes outside geometry of the finest level whose window holds the eight around p
 // (else the coarsest, clamped), each weighted by whether p is in its view (its texel toward p
-// hit nothing nearer, LGT-42); w is 1 where any was read, else 0.
+// hit nothing nearer, LGT-42); w is the share of the trilinear weight so kept where any was
+// read (LGT-44), else 0.
 fn rc_sample(p: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
     let n = frame.gi.y;
     let nf = f32(n);
@@ -513,7 +514,7 @@ fn rc_sample(p: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
         weight = weight + w;
     }
     if (weight > 1e-4) {
-        return vec4<f32>(sum * (1.0 / weight), 1.0);
+        return vec4<f32>(sum * (1.0 / weight), weight);
     }
     return vec4<f32>(0.0);
 }
