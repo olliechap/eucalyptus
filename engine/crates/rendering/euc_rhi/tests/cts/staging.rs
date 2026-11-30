@@ -394,6 +394,7 @@ fn publishing_stats_sets_the_gauges() {
         trims: 2,
         lost: 0,
         events_dropped: 0,
+        direct_writes: 0,
     };
     publish_staging(&metrics, &stats);
     let first: Vec<i64> = STAGING_METRICS
