@@ -2142,7 +2142,7 @@ Performance budgets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-25 | todo |
+| P4 | M | SCRIPT-25 | in_progress |
 
 **Scope.** Filed by SCRIPT-25, whose bench (`bench_graph_compiled_vs_interpreted`) measured
 compiled graphs at 1.15× the interpreter's speed over the corpus's fault-free graphs, against the
@@ -2153,6 +2153,111 @@ runs out, as the corpus checks), read registers a block reads more than once int
 once, and make the frame's typed reads and host calls cheaper; keep the corpus whole-state with
 `WriteBack::All` and observable with `Live`. Record the speedup with the same bench, and the
 module spec's budget row against it.
+
+**Goal.** Compiled graphs spend their time on the graph's own work: a block charges the op
+budget once per run of ops whose effects nothing can see before the run ends, results of
+variable reads and host reads are typed locals like every other result, each register a block
+reads through the frame is read once, and the frame's reads, the breakpoint check and the host's
+per-run bookkeeping cost almost nothing when unused. Behaviour is the interpreter's to the op:
+the same op counts, the same op at which a budget runs out, the same faults and messages, the
+corpus whole-state under `WriteBack::All` and observable under `Live`, the strict golden
+unchanged. The bench records the speedup on the corpus and on op-bound graphs, with where the
+remaining time goes.
+
+**Read first.** Module spec "Visual scripting" (interpreter, Rust back end), invariant 6,
+Performance budgets ("Graph interpreter vs compiled Rust"); this build spec's SCRIPT-06
+(`Frame`, `emit_rust.rs`, `rt`) and SCRIPT-25 (write-back, `const ALL` blocks, the bench and its
+Built paragraph); `euc_script_bindgen/tests/graph_equivalence.rs` and `run.rs` (what
+"observable" is); `euc_verify_harness::bench`.
+
+**Change.**
+- `euc_script`: `src/emit_rust.rs` (charge groups, typed results of `var.get`, `host.get` and
+  calls through the bindings, frame reads cached per block, the stability pass);
+  `src/compiled.rs` (`EMIT_VERSION` 3; `rt`'s value readers); `src/interp.rs` (`Frame::charge_n`,
+  `charge_end`, `var`, `host_value`, `host_call_value`; typed reads without copying a `Value`;
+  `end_block` inlined with an early return; the interpreter's `host_get` and `host_call` on the
+  new methods so both back ends share them); `src/host.rs` (no stopwatch and no program clone
+  for a module with nothing to run).
+- `euc_script_bindgen`: the corpus emitted again; new op-bound bench graphs
+  (`tests/graph_equivalence/logic.rs`, emitted under `tests/graph_equivalence/logic/`), run on
+  both back ends and timed by the bench. `euc_script_engine_api`: engine graphs and
+  `graphs.lock` emitted again. `euc_script`: `tests/compiled_only/` emitted again.
+- Docs: this WP, the module spec (Implementation status), `progress.md`.
+- No new crate, dependency, setting or `layers.ron` change; the budget row is unchanged, so its
+  baseline file needs no re-sync (`budgets-sync --check`).
+
+**Design.**
+- **Quiet ops and charge groups.** In `run::<false>` an op is quiet when it cannot fault and
+  only binds Rust locals no block reads through the frame: arithmetic, makes and breaks, time
+  and wind, a copy into a local. A group is a run of quiet ops and the next op or the
+  terminator; the block charges the group once (`charge_n`) before it. If the budget holds `b`
+  ops fewer than the group's `n`, the interpreter would run `b` quiet ops (which change nothing
+  anyone can see) and fault charging the next, so `charge_n` takes `b`, counts `b` ops and
+  returns the same budget fault: the same op count and fault at the same op. A group that ends
+  at the terminator charges with `charge_end`, which on `b == n - 1` also records a breakpoint
+  hit first, as the interpreter does when only the terminator's charge fails. `run::<true>`
+  charges every op, since every result there is written back.
+- **Typed results.** `var.get`, `host.get` and a call through the bindings with a result bind a
+  typed local, written back under the usual rule, instead of writing the frame and reading it
+  back. Both depend on the register's type at run time (a host value converts to it), so the
+  emitter does this only for a register no op or entry can give another type (a stability pass
+  over copies, variable loads and entry outputs, to a fixed point); others keep the frame path.
+- **Frame reads once.** The first read of a register through the frame in a block, per wanted
+  type, becomes a `let` of the typed read, and later reads in the block use it; an op that
+  writes the register through the frame drops it. Reads are pure, so reading earlier changes
+  nothing.
+- **Shared rules.** The frame's typed reads are `rt`'s value readers on a borrowed `Value`, and
+  the interpreter's `host_get`/`host_call` are `host_value`/`host_call_value` plus a write, so the
+  back ends cannot disagree on a conversion or a message.
+- **Host bookkeeping.** `run_entries` and `run_delays` start their stopwatch and clone the
+  program only when an entry matches or a delay fires; `end_block` returns at once when the
+  module has no breakpoint. Same results, less fixed cost per module and event.
+- **`EMIT_VERSION` 3**: the generated functions change shape, so code at version 2 is stale.
+- **The bench.** `bench_graph_compiled_vs_interpreted` keeps its corpus measurement (the
+  recorded ratio) and adds op-bound graphs (loops of core maths, no host calls), printing both.
+  The corpus spends most of a tick in the host (events, the probe's call log, host calls through
+  the bindings), which both back ends share, so its ratio is bounded by that share; the op-bound
+  graphs show the code's own speed.
+
+**API.**
+
+```rust
+// euc_script
+pub const EMIT_VERSION: u32 = 3;
+impl<C> Frame<'_, C> {
+    pub fn charge_n(&mut self, n: u64) -> Result<(), String>;
+    pub fn charge_end(&mut self, n: u64, block: BlockId) -> Result<(), String>;
+    pub fn var(&self, var: u32) -> Result<Value, String>;
+    pub fn host_value(&mut self, item: u32, want: PinType) -> Result<Value, String>;
+    pub fn host_call_value(&mut self, item: u32, args: &[Value], want: Option<PinType>)
+        -> Result<Option<Value>, String>;
+}
+pub mod rt { pub fn bool_of(v: &Value) -> bool; pub fn int_of(v: &Value) -> i64; /* one per pin type */ }
+```
+
+**Steps.**
+1. Frame methods, `rt` readers, the interpreter on them; host bookkeeping.
+2. Emitter: stability, typed results, cached reads, charge groups; `EMIT_VERSION` 3.
+3. Emit the corpus, the engine graphs, `graphs.lock` and `compiled_only` again; equivalence in
+   both modes; the strict golden unchanged.
+4. Logic graphs, their code and equivalence; the bench; docs.
+
+**Tests.** `euc_script` unit tests: `charge_n` takes what is left and counts it on a shortfall;
+`charge_end` records a breakpoint hit only when the terminator's charge is the one that fails.
+`euc_script_bindgen/tests/graph_equivalence.rs`: the existing corpus tests (both modes, tight
+budgets, from code), `logic_graphs_run_the_same_on_both_back_ends`,
+`logic_code_is_fresh`, `charges_are_grouped` (the corpus's code charges fewer times than it has
+ops), the ignored bench. `graph_equivalence_strict.rs` unchanged and passing.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_script`, `-p euc_script --no-default-features`,
+`-p euc_script_bindgen`, `-p euc_script_engine_api`; `check-graphs -p euc_script_engine_api`,
+`budgets-sync --check`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** No quiet op has an effect anyone can see before its group ends; the shortfall path
+counts the ops the interpreter would; typed results only for stable registers; the corpus passes
+with tight budgets in both modes; the emitted text is the same twice.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting", Performance
 budgets.
