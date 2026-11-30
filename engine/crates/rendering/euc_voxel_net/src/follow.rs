@@ -107,7 +107,7 @@ struct FieldFollow {
     regions: Vec<RegionFollow>,
 }
 
-/// A client's follow state, a world resource (behind `unfinished-sync`).
+/// A client's follow state, a world resource.
 #[derive(Debug, Default)]
 pub struct VoxelFollow {
     desc: Option<VoxelNetDesc>,
@@ -137,6 +137,13 @@ impl Resource for VoxelFollow {}
 impl VoxelFollow {
     pub fn stats(&self) -> &VoxelFollowStats {
         &self.stats
+    }
+
+    /// The bytes held now: the assembly's, and the buffer's as it charges them (G4). For the
+    /// `voxel_page_assembly` fuzz target's bounds.
+    #[doc(hidden)]
+    pub fn held_bytes(&self) -> (usize, u64) {
+        (self.assembly_bytes.len(), self.buffer_bytes)
     }
 
     /// How the follow was installed.

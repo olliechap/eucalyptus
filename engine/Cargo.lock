@@ -2656,7 +2656,6 @@ dependencies = [
  "euc_replication",
  "euc_transport",
  "euc_voxel_data",
- "euc_voxel_net",
  "thiserror 2.0.21",
  "tracing",
 ]

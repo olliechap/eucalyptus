@@ -1,4 +1,4 @@
-//! The server (behind `unfinished-sync`): stage 2, the drain that applies requests and closes
+//! The server: stage 2, the drain that applies requests and closes
 //! batches, and stage 3, the flush that syncs regions to clients and multicasts batches under the
 //! byte pacing.
 
@@ -161,7 +161,7 @@ struct Projected {
     closes: u64,
 }
 
-/// The server's voxel state, a world resource (behind `unfinished-sync`): every field's regions
+/// The server's voxel state, a world resource: every field's regions
 /// and their open, closed and waiting batches, the regions synced for each client, the
 /// senders' pixel buckets and backlog shares, the byte pacing and the stats. The validator reads
 /// it as the previous tick left it.
@@ -430,6 +430,13 @@ impl VoxelNetServer {
         Some((c.field, c.coord, c.seq, c.next, c.pages))
     }
 
+    /// The bytes of `conn`'s catch-up in flight, encoded once at its seq: for the one-snapshot
+    /// test (V15).
+    #[doc(hidden)]
+    pub fn catch_up_bytes(&self, conn: ConnectionId) -> Option<&[u8]> {
+        Some(&self.catchups.get(&conn)?.active.as_ref()?.bytes)
+    }
+
     fn check_rate(&mut self) {
         if self.params.catchup_kbps > self.catchup_kbps() && !self.warned_catchup_clamp {
             self.warned_catchup_clamp = true;
@@ -529,6 +536,20 @@ impl VoxelNetServer {
             && let Some(i) = f.geom.index(region[0], region[1])
         {
             f.regions[i].seq = seq;
+        }
+    }
+
+    /// Holds every region of `field` synced for `conn`, as the sync pass would for a client that
+    /// reaches them all: the `server_rpc` fuzz target's fixture, so its inputs reach the drain.
+    #[doc(hidden)]
+    pub fn force_synced(&mut self, conn: ConnectionId, field: u8) {
+        let words = self.regions.div_ceil(64);
+        let Some(f) = self.fields.get(&field) else {
+            return;
+        };
+        let bits = self.synced.entry(conn).or_insert_with(|| vec![0; words]);
+        for i in 0..f.geom.region_count() {
+            set_bit(bits, f.offset + i, true);
         }
     }
 
@@ -837,6 +858,34 @@ pub fn apply_requests(world: &mut World) {
     }
     if let Some(slot) = world.resource_mut::<VoxelNetServer>() {
         *slot = server;
+    }
+}
+
+/// Gives the drain `requests` and then `resyncs` as one tick's arrivals, which the validator
+/// has already passed, and runs it: the `server_rpc` fuzz target's voxel entry, after
+/// `euc_replication::fuzz::server_rpc` has run the validator. Not for games.
+#[doc(hidden)]
+pub fn server_arrivals(
+    world: &mut World,
+    tick: u64,
+    requests: &[(ConnectionId, VoxelEditRequest)],
+    resyncs: &[(ConnectionId, VoxelResync)],
+) {
+    if let Some(server) = world.resource_mut::<VoxelNetServer>() {
+        server
+            .requests
+            .extend(requests.iter().cloned().map(|(from, rpc)| RpcReceived {
+                from,
+                rpc,
+                tick,
+                about: None,
+            }));
+    }
+    apply_requests(world);
+    if let Some(server) = world.resource_mut::<VoxelNetServer>() {
+        for (from, rpc) in resyncs {
+            server.resync(*from, rpc);
+        }
     }
 }
 
@@ -1333,7 +1382,7 @@ impl VoxelNetServer {
     }
 }
 
-/// Adds the server to an app (behind `unfinished-sync`): [`VoxelNetServer::install`] on the
+/// Adds the server to an app: [`VoxelNetServer::install`] on the
 /// plugin's world, with every field already in its [`VoxelNetFields`], and the flush as a
 /// `NetSend` callback at [`FLUSH_ORDER`], before replication's send. The game runs the world's
 /// schedule in `Tick`, as replication expects. `plugin` must be a server's.

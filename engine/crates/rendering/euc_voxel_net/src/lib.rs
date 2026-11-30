@@ -1,4 +1,4 @@
-//! `euc_voxel_net`: replicated voxel edits (VOX-08d).
+//! `euc_voxel_net`: replicated voxel edits (VOX-08d) and their catch-up (VOX-08e).
 //!
 //! Several players edit one voxel height field and see the same result. A client asks the
 //! server for a list of [`VoxelEdit`]s ([`VoxelEditRequest`]). The server checks it (the
@@ -19,13 +19,14 @@
 //! (`voxel.net_edits_kbps`), and every server-side cap is a named constant here or a setting in
 //! [`VoxelNetParams`].
 //!
-//! **Not for real sessions yet.** Edits replicate; there is no catch-up or resync until VOX-08e,
-//! so this is not for sessions with late joiners: a late joiner, a re-entered edited region or a
-//! dropped multicast leaves a client at its base. So the server and the follow
-//! (`add_voxel_server`, `add_voxel_follow` and what they build on) exist only under the
-//! non-default `unfinished-sync` feature (reviews/p4m-b16d-vox08d-plan-ruling.md R2). The wire
-//! types, the registration and the field set are always built, so both ends agree on the Hello
-//! hashes whatever they enable.
+//! A client that has not seen a region's batches from its first (a late joiner, a region
+//! re-entered after an edit, a dropped multicast, a gap) gets a catch-up: the server encodes the
+//! region's edits once at its seq `S` and pages them ([`VoxelRegionPage`]) at
+//! `voxel.net_catchup_kbps`, under a cap on the bytes it holds over every client
+//! ([`MAX_CATCHUP_BYTES_HELD`]). The client assembles one catch-up at a time, loads it as the
+//! region's absolute state at `S`, and applies the batches after `S`. A client that finds a gap
+//! or refuses a catch-up asks again with a [`VoxelResync`], at most [`RESYNC_PER_SECOND`] a
+//! second.
 //!
 //! Depends on `euc_voxel_data` and replication, never on `euc_voxel` or the renderer, so a
 //! dedicated server links it.
@@ -38,9 +39,7 @@ mod stats;
 mod validate;
 pub mod wire;
 
-#[cfg(feature = "unfinished-sync")]
 mod follow;
-#[cfg(feature = "unfinished-sync")]
 mod server;
 
 use std::sync::Arc;
@@ -63,16 +62,14 @@ pub use wire::v1::{
     VoxelRegionPage, VoxelResync,
 };
 
-#[cfg(feature = "unfinished-sync")]
 pub use follow::{
     add_voxel_follow, follow_arrivals, follow_state, install_voxel_follow, request_edits,
     send_voxel_resyncs, VoxelFollow, VoxelFollowState, VoxelFollowSystem, FOLLOW_SYSTEM,
     RESYNC_CALLBACK, RESYNC_ORDER,
 };
-#[cfg(feature = "unfinished-sync")]
 pub use server::{
-    add_voxel_server, apply_requests, flush_voxel_server, VoxelNetServer, APPLY_REQUESTS_SYSTEM,
-    FLUSH_CALLBACK, FLUSH_ORDER,
+    add_voxel_server, apply_requests, flush_voxel_server, server_arrivals, VoxelNetServer,
+    APPLY_REQUESTS_SYSTEM, FLUSH_CALLBACK, FLUSH_ORDER,
 };
 
 pub use euc_voxel_data::{VoxelChunks, VoxelEdit};

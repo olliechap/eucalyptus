@@ -163,8 +163,6 @@ pub(crate) struct FieldEntry {
     pub fold: u64,
 }
 
-// The server and the follow use these; without `unfinished-sync` neither is built.
-#[cfg_attr(not(feature = "unfinished-sync"), allow(dead_code))]
 impl FieldEntry {
     /// Where region `index`'s entity stands: its centre.
     pub fn centre(&self, index: usize) -> WorldPos {
@@ -265,7 +263,6 @@ impl VoxelNetFields {
     }
 }
 
-#[cfg_attr(not(feature = "unfinished-sync"), allow(dead_code))]
 impl VoxelNetFields {
     pub(crate) fn entry(&self, id: u8) -> Option<&FieldEntry> {
         self.entries.get(&id)

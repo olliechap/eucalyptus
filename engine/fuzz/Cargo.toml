@@ -32,8 +32,8 @@ blake3 = { version = "1.8", default-features = false, features = ["std", "pure"]
 euc_diagnostics = { path = "../crates/core/euc_diagnostics" }
 # VOX-08b (mvce_decode): a region's chunk edits, with the fixture euc_voxel_data's tests use.
 euc_voxel_data = { path = "../crates/rendering/euc_voxel_data" }
-# VOX-08d (client_rpc with the voxel registry): the fixture euc_voxel_net's tests use, without
-# `unfinished-sync`.
+# VOX-08d (client_rpc with the voxel registry) and VOX-08e (server_rpc with the voxel server,
+# voxel_page_assembly): the fixture euc_voxel_net's tests use.
 euc_voxel_net = { path = "../crates/rendering/euc_voxel_net" }
 euc_math = { path = "../crates/core/euc_math" }
 
@@ -118,6 +118,13 @@ bench = false
 [[bin]]
 name = "mvce_decode"
 path = "fuzz_targets/mvce_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "voxel_page_assembly"
+path = "fuzz_targets/voxel_page_assembly.rs"
 test = false
 doc = false
 bench = false

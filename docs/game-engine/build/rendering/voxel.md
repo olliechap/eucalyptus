@@ -45,12 +45,11 @@
   bytes from the network), a catch-up loads with `load_region_edits`, and `region_base_hash`
   is a region's fixed FNV-1a-64 base hash; the edit types derive `Reflect` (VOX-08b, review).
   `euc_voxel_net` (L4, shared) replicates edits: a client's request is validated, applied and
-  sent as ordered per-region batches to every client a region reaches, paced by bytes; the
-  server and the follow are behind the non-default `unfinished-sync` feature, since edits
-  replicate but there is no catch-up or resync until VOX-08e, so it is not for sessions with
-  late joiners (VOX-08d, review).
-- **Missing:** a T-junction-free mesher whose rectangles share corners, other facades,
-  catch-up and resync for replicated edits (VOX-08e), the sync pass's cost (VOX-12, review), the
+  sent as ordered per-region batches to every client a region reaches, paced by bytes (VOX-08d,
+  review); a client that missed a region's batches gets it as one snapshot, paged under its own
+  budget share, and resyncs on a gap, and the server and the follow are in every build
+  (VOX-08e, review).
+- **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, the
   connection prune (VOX-13), the agent surface (VOX-10).
 
 v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08e, VOX-12 and VOX-13 under P4m.
@@ -1349,8 +1348,8 @@ A client asks the server for a list of `VoxelEdit`s. The server checks it and ap
 sends the accepted edits in one ordered stream per region to every client the region reaches.
 Each client applies them with the same result (VOX-05's encoding and determinism).
 
-**Off by default (R2).** This package alone cannot serve a real session. Edits replicate; there
-is no catch-up or resync until VOX-08e, so it is not for sessions with late joiners.
+**Off by default (R2).** This package alone could not serve a real session: edits replicated with
+no catch-up or resync, which VOX-08e added, removing the gate.
 - A late joiner, a re-entered edited region, a dropped multicast and both R1 cases leave a client
   at its base, and in the tail cases silently.
 - `add_voxel_server` and `add_voxel_follow` exist only under a non-default cargo feature
@@ -1503,7 +1502,7 @@ P1 and P2; `reviews/p4m-b16d-vox08d-plan-ruling.md` R1 to R7, R9 and R10;
 **Built (review).** `euc_voxel_net` in `engine/crates/rendering/euc_voxel_net`, L4, `side =
 "shared"`, `"euc_voxel_net": 4` in `engine/layers.ron` with no peer edge, and a `LEAN` row in
 `engine/xtask/src/server.rs` (no `euc_voxel`, renderer, RHI, materials or wgpu). Edits replicate;
-no catch-up or resync until VOX-08e; not for sessions with late joiners.
+catch-up and resync are VOX-08e's, which removed the gate below.
 - **The gate (R2).** The server and the follow (`add_voxel_server`, `add_voxel_follow` and what
   they use) are built only under `unfinished-sync`, off by default. The crate's dev-dependency on
   itself with the feature turns it on for its own tests, so the workspace clippy
@@ -1560,7 +1559,7 @@ ran its seeds and 40 s of uninstrumented inputs). Person checks P1 and P2 stand.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VOX-08d, VOX-12 | todo |
+| P4m | M | VOX-08d, VOX-12 | review |
 
 **Goal.** Split from VOX-08d (`reviews/p4m-b16d-vox08d-plan-ruling.md`). A client that joins late,
 re-enters a region, or misses a batch gets the region's chunk edits as an absolute catch-up, and
@@ -1587,12 +1586,15 @@ and adds no layer row.
   - `pages` above `ceil(max_mvce_bytes(rect) / MAX_PAGE_BYTES)`;
   - `page >= pages`;
   - a duplicate page;
-  - a change of `pages` within one seq;
-  - a page for a region with no proxy.
+  - a change of `pages` within one seq.
+
+  A page for a region with no proxy is dropped and counted with no resync: the server has
+  already abandoned that catch-up or is about to (V12; the plan ruling's G8).
 - **No resync loop (R8).** A page whose seq is at or below a `Synced` region's seq is dropped
   without a resync, and it does not count as a refusal.
-- **Buffering.** At most `MAX_BUFFERED_BATCHES` (64) batches a region are buffered. On overflow
-  the buffer is dropped and a resync is sent.
+- **Buffering (G4).** Only the region being assembled buffers batches, bounded in bytes by
+  `MAX_ASSEMBLY_BUFFER_BYTES`. On overflow the buffer is cleared, the assembly finishes and the
+  region resyncs at the run's end.
 - **Resync sending.** On a gap the client resyncs, under its own rate bucket. `RpcNotConnected`
   (a replay) leaves the region at its base.
 - **Removing the gate (R2).** The `unfinished-sync` feature goes. The module spec's
@@ -1633,7 +1635,74 @@ written by `tests/fuzz_seeds.rs` (deferred from VOX-08b).
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Integration points: replication);
 `reviews/p4m-b16-vox08-plan-ruling.md` V3, V9, V12, V13 and V15;
 `reviews/p4m-b16d-vox08d-plan-ruling.md` R1, R2 and R8; `plans/p4m-b16-vox08d-expansion.md`
-section 4.
+section 4; the expansion `plans/p4m-b17-vox08e-expansion.md` and its ruling
+`reviews/p4m-b17-vox08e-plan-ruling.md`, whose G1 to G8 are part of this scope.
+
+**Built (review).** Built on main after VOX-12, to the ruling's G1 to G8, in two commits: the
+catch-up with the gate still on, then the gate's removal.
+- **Server (G1, G3).** One catch-up a client, in a row with its byte bucket and region cursor,
+  pruned with the connection. The flush runs, in order: the prune; the full-queue rule (a client
+  whose queue is at `MAX_QUEUED_RPCS` has every region the last flush multicast to it unsynced);
+  the sync pass, which also marks each client's round-robin candidate and abandons a catch-up
+  whose region is no longer reached; the starts, at most `MAX_CATCHUP_STARTS_PER_FLUSH` (4) a
+  flush, clients taking turns from a cursor, each only when page 0 can go now and the region's
+  `max_encoded_len()` fits under `MAX_CATCHUP_BYTES_HELD` (16 MiB), charged before the encode,
+  and nobody after a client that does not fit; the paging under `voxel.net_catchup_kbps`, with
+  the queue watermark and the `CATCHUP_STALL_SECONDS` (5) abandon; then the batches. A debug
+  assertion checks that the bytes held are the sum of the live charges. The resync handler
+  honours a resync for a region synced for the sender and not its catch-up in flight, and
+  ignores and counts the rest; its `have` is not read.
+- **Client (G2, G4, G5).** One assembly, keyed by field, region and seq: pages in order, page 0
+  always a fresh start, a refused run's resync re-armed at its end, a new or lost proxy dropping
+  the assembly and buffer, a replaced assembly leaving its region `Unsynced`. Only the region
+  being assembled buffers, within `MAX_ASSEMBLY_BUFFER_BYTES` (4 MiB, a constant: a client cannot
+  know the server's clamped rates without a wire change); no batch is applied past a gap.
+  `send_voxel_resyncs` sends the flags under the client's own bucket from a cursor;
+  `add_voxel_follow` registers it as a `NetSend` callback (`RESYNC_ORDER`, before replication's
+  send).
+- **Settings and pacing (G8).** `voxel.net_catchup_kbps`, Int 1 to 256, default 16, live, with
+  its `NoMoreThan` rule. The edits are clamped to half of `repl.budget_kbps_avg` less 1 KB/s, so
+  the catch-up's 1 KB/s floor comes out of the edit share and the sum is at most half at every
+  budget from 8; `a_catch_up_stays_within_its_budget_share` checks the default budget and 8.
+- **Docs (G7, G8).** `VoxelNetFields::chunks_mut` and the module spec's Integration points say
+  that editing the server's chunks outside the stream breaks catch-up too. `wire::v1` gains the
+  restart line and its docs are in the present tense; no name, field or hash changed
+  (`the_voxel_types_pin_the_schema_hash` passes unchanged).
+- **The gate (R2, E7).** The `unfinished-sync` feature, the crate's dev-dependency on itself
+  and every `cfg` on it are gone. `xtask check-server` keeps `check_unfinished` and its unit
+  tests with an empty `UNFINISHED` table, and the workspace test's lean count follows it.
+  BUILD-36's scope drops its `voxel net clippy, feature off` step.
+- **Tests.** `tests/catch_up_net.rs`, 24 tests: every name the WP lists, plus
+  `a_late_joiner_gets_the_regions_chunk_edits`, `a_batch_is_never_applied_past_a_gap`,
+  `a_dropped_last_batch_converges` (G3), `a_stalled_client_holds_no_catch_up_bytes` (G1's stall),
+  `a_refused_run_resyncs_only_after_it_ends` and
+  `a_catch_up_restarted_at_the_same_seq_converges` (G2), and
+  `a_catch_up_converges_under_a_full_edit_stream` (G4). The buffer-overflow test reaches the
+  4 MiB cap through the follow's arrival entry, since no fixture link carries 4 MiB inside one
+  catch-up; the memory test uses a region at `MAX_REGION_PIXELS` so the 16 MiB cap binds. In
+  `tests/edits_net.rs` four VOX-08d tests whose premise was a region left `Unsynced` now expect
+  its catch-up (`an_edited_region_is_followed_after_its_catch_up`, the reconnect half of
+  `a_seek_shows_the_base_not_stale_state`) or run without resyncs (`a_gap_warns_once_per_region`),
+  `an_edit_of_a_region_not_synced_for_the_sender_is_refused` keeps the refusal check, and the
+  pairwise model takes a pair from the server only when a catch-up completed that send.
+  `tests/alloc.rs` asserts the allocation forms: a flush where a catch-up waits allocates
+  nothing and a page sent allocates 3 times; a follow tick with an assembly in flight and no
+  new page, and one with a full buffer, allocate nothing.
+- **Fuzz (G6, E11).** `server_rpc` gains the voxel registry against a voxel server (flag bit 1):
+  the receive, then the drain and the resync handler through the hidden `server_arrivals`.
+  `voxel_page_assembly` feeds the follow raw and true pages, batches, gaps, proxy despawns and
+  respawns and field resets, and asserts the bounds and that a loaded catch-up is the reference
+  region. Both read the fixture in `tests/common/fixture.rs`; `tests/fuzz_seeds.rs` writes their
+  seeds and runs each through the target's entry.
+- **Choices made here.** A region never edited has no catch-up, so a client `Unsynced` on one
+  has nothing to resync with; an honest client never gets there (only a page the server never
+  sent puts it there). The bad-link test paces each client's requests at about half the request
+  limit: at the full limit, a loss burst on a 20% link landed enough requests together that the
+  server's two-second bucket refused one as `RateLimited` (seed 3). That is replication's
+  limiter seeing arrival bunching, not a voxel refusal, and is noted for the review.
+
+Not verified here: the reference machine, and instrumented `cargo fuzz` runs beyond the short
+runs in the PR.
 
 ### VOX-12 The voxel sync pass's cost
 

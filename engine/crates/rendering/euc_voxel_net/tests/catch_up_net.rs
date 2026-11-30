@@ -709,6 +709,10 @@ fn a_catch_up_stays_within_its_budget_share() {
         let bound =
             u64::from(c) * 1024 * ticks / u64::from(HZ) + page_message_bytes(MAX_PAGE_BYTES);
         assert!(bytes <= bound, "budget {budget}: {bytes} over {bound}");
+        println!(
+            "budget {budget} KB/s: edits {e} KB/s, catch-up {c} KB/s, {} page bytes a second",
+            bytes * u64::from(HZ) / ticks
+        );
         converge(&mut s, 12_000);
     }
     // The defaults' sum is half the default budget.
@@ -721,22 +725,53 @@ fn a_catch_up_stays_within_its_budget_share() {
 
 #[test]
 fn a_stalled_client_never_fills_its_rpc_queue() {
-    let mut s = edited(1, 1);
+    // E3: pages are queued only while the client's queue is under the watermark, and a full
+    // queue makes them wait, never skip.
+    let mut s = Session::with(1, slow_setup());
+    s.sync_all(300);
+    scatter(&mut s, 0, [0, 0], 1_600);
     let late = s.join();
     s.connect_all();
-    s.run(5);
     let conn = s.conn(late).unwrap();
-    s.clients[late].paused = true;
-    let mut worst = 0;
-    for _ in 0..300 {
+    while s.server.voxel().catch_up(conn).is_none() {
         s.step();
-        worst = worst.max(s.server.core.queued_rpcs(conn).unwrap_or(0));
     }
-    // Pages stop at the watermark; nothing else is multicast to it here.
-    assert!(worst <= CATCHUP_QUEUE_WATERMARK + 1, "queued {worst}");
+    let about = s
+        .server
+        .core
+        .net_entity(s.server.voxel().region_entity(ID, [1, 0]).unwrap())
+        .unwrap();
+    s.clients[late].paused = true;
+    let (mut worst, mut held_back, mut id) = (0, 0, 0u16);
+    for _ in 0..1_200 {
+        if held_back >= 60 {
+            break;
+        }
+        for _ in 0..16 {
+            let _ = s.server.core.multicast(about, Wave { id });
+            id = id.wrapping_add(1);
+        }
+        let queued = s.server.core.queued_rpcs(conn).unwrap_or(0);
+        let pages = s.server.voxel().stats().pages_sent;
+        s.step();
+        worst = worst.max(queued);
+        if queued >= CATCHUP_QUEUE_WATERMARK {
+            assert_eq!(
+                s.server.voxel().stats().pages_sent,
+                pages,
+                "a page queued with {queued} waiting"
+            );
+            held_back += 1;
+        }
+    }
+    assert!(
+        held_back > 0,
+        "the queue never reached the watermark: {worst}"
+    );
     s.clients[late].paused = false;
-    converge(&mut s, 6_000);
+    converge(&mut s, 12_000);
     assert_all_same(&s);
+    assert_eq!(s.clients[late].follow().stats().pages_refused, 0);
 }
 
 #[test]
@@ -786,6 +821,8 @@ fn a_catch_up_is_one_snapshot() {
     };
     let mut snapshots = std::collections::BTreeMap::new();
     let mut compared = 0;
+    let conn = s.conn(late);
+    let mut held: Option<(u32, Vec<u8>)> = None;
     for t in 0..2_400u32 {
         if t % 8 == 0 {
             s.clients[0]
@@ -799,6 +836,24 @@ fn a_catch_up_is_one_snapshot() {
         snapshots
             .entry(seq)
             .or_insert_with(|| encoded(s.server.chunks()));
+        // The catch-up's bytes are the region at its seq, and stay so while edits close.
+        let conn = conn.or_else(|| s.conn(late));
+        if let Some(c) = conn
+            && let (Some((_, _, cs, _, _)), Some(bytes)) = (
+                s.server.voxel().catch_up(c),
+                s.server.voxel().catch_up_bytes(c),
+            )
+        {
+            assert_eq!(
+                Some(bytes),
+                snapshots.get(&cs).map(Vec::as_slice),
+                "encoded at {cs}"
+            );
+            if let Some((hs, hb)) = &held {
+                assert!(*hs == cs && hb == bytes, "one encoding a catch-up");
+            }
+            held = Some((cs, bytes.to_vec()));
+        }
         if let Ok(VoxelFollowState::Synced { seq: q }) = s.clients[late].state([0, 0]) {
             let want = snapshots.get(&q).expect("a seq the server held");
             assert_eq!(&encoded(s.clients[late].chunks()), want, "at seq {q}");
@@ -806,11 +861,13 @@ fn a_catch_up_is_one_snapshot() {
         }
     }
     let c = s.clients[late].follow().stats();
-    assert!(c.catchups_loaded >= 1 && compared > 0, "{c:?}");
     assert!(
-        s.server.voxel().stats().pages_sent > 2,
-        "a catch-up of several pages"
+        c.catchups_loaded >= 1 && compared > 0 && held.is_some(),
+        "{c:?}"
     );
+    let v = s.server.voxel().stats();
+    assert_eq!(v.catchups_started, 1, "{v:?}");
+    assert!(v.pages_sent > 2, "a catch-up of several pages");
     converge(&mut s, 6_000);
     assert_all_same(&s);
 }
