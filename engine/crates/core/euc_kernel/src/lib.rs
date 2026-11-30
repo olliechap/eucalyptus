@@ -1761,7 +1761,9 @@ mod tests {
         }
     }
 
-    #[test]
+    // Natively and, in node, on wasm32 by `xtask wasm-test` (BUILD-33).
+    #[cfg_attr(not(target_family = "wasm"), test)]
+    #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
     fn a_build_without_threads_starts_no_workers() {
         let modes = [
             JobMode::Normal,
@@ -1782,8 +1784,9 @@ mod tests {
         assert_eq!(pool_workers(4, modes[3], true), 0);
     }
 
+    // Run in node by `xtask wasm-test` (BUILD-33).
     #[cfg(target_family = "wasm")]
-    #[test]
+    #[wasm_bindgen_test::wasm_bindgen_test]
     fn a_browser_pool_has_no_workers() {
         let jobs = JobSystem::with_mode(4, JobMode::Normal);
         assert_eq!(jobs.worker_count(), 0);

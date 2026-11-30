@@ -8,12 +8,13 @@ use euc_ecs::Entity;
 use crate::api::{ApiVersion, HostBindings};
 use crate::compiled::{CompiledGraph, WriteBack, EMIT_VERSION};
 use crate::debug::BreakpointHit;
+use crate::events::{EntryIndex, EventKind, Queued, Span};
 use crate::graph::{NodeId, PinType, Value};
 use crate::interp::{
     delay_targets, resolve, Counters, Frame, GraphState, RawHit, Scratch, ScriptEvent, SlotState,
     TickEnv,
 };
-use crate::ir::{BlockId, CapabilitySet, EntryEvent, GraphProgram};
+use crate::ir::{BlockId, CapabilitySet, GraphProgram};
 use crate::{FaultPolicy, GraphBackend, MigrationPolicy, ScriptError, ScriptHost};
 
 /// Id of a loaded script module.
@@ -121,7 +122,11 @@ pub(crate) struct GraphModule {
     skip: bool,
     budget: u64,
     counters: Counters,
-    cpu_us: u64,
+    /// Nanoseconds this tick, from [`Clock::lap`]s (SCRIPT-28).
+    cpu_ns: u64,
+    /// The program's entries by event, against the host's names; `None` until the tick builds
+    /// it, and again whenever the program changes (SCRIPT-28).
+    index: Option<EntryIndex>,
     clean_ticks: u64,
     pub(crate) breakpoints: BTreeSet<NodeId>,
     /// `breakpoints` as a flag per block of `program`, empty when there are none.
@@ -177,7 +182,8 @@ impl GraphModule {
             skip: false,
             budget: 0,
             counters: Counters::default(),
-            cpu_us: 0,
+            cpu_ns: 0,
+            index: None,
             clean_ticks: 0,
             breakpoints: BTreeSet::new(),
             breaks: Vec::new(),
@@ -224,6 +230,7 @@ impl GraphModule {
         self.fingerprint = fingerprint;
         self.from_code = from_code;
         self.compiled = None;
+        self.index = None;
         self.program = program;
         self.state = state;
         self.resolved_for = None;
@@ -231,43 +238,42 @@ impl GraphModule {
         self.mark_breaks();
     }
 
-    /// Runs every entry `matches` accepts, writing `payload` into the entry's outputs first.
+    /// The entries `pick` gives from the module's entry index; none before the tick builds it.
+    fn span(&self, pick: impl Fn(&EntryIndex) -> Span) -> Span {
+        self.index.as_ref().map_or(Span::default(), pick)
+    }
+
+    /// Runs the entries `span` names in the module's entry index, writing `payload` into each
+    /// entry's outputs first.
     fn run_entries<C>(
         &mut self,
-        matches: impl Fn(&EntryEvent) -> bool,
-        payload: impl Fn(&EntryEvent, usize) -> Option<Value>,
+        span: Span,
+        payload: impl Fn(usize) -> Option<Value>,
         ctx: &mut C,
         bindings: &mut HostBindings<C>,
         env: &TickEnv,
-        queue: &mut std::collections::VecDeque<ScriptEvent>,
+        queue: &mut std::collections::VecDeque<Queued>,
     ) -> Result<(), String> {
-        // Most events match no entry of most modules: those cost one scan, no stopwatch and
-        // no program clone (SCRIPT-27).
-        let Some(first) = self.program.entries.iter().position(|e| matches(&e.event)) else {
-            return Ok(());
-        };
-        let started = euc_kernel::Stopwatch::start();
         let program = Arc::clone(&self.program);
-        let mut result = Ok(());
-        for (index, entry) in program.entries.iter().enumerate().skip(first) {
-            if index != first && !matches(&entry.event) {
+        for at in span.range() {
+            let Some(entry) = self
+                .index
+                .as_ref()
+                .and_then(|index| index.entries.get(at))
+                .and_then(|e| program.entries.get(*e as usize))
+            else {
                 continue;
-            }
+            };
             for (index, reg) in entry.outputs.iter().enumerate() {
-                if let (Some(value), Some(slot)) = (
-                    payload(&entry.event, index),
-                    self.state.registers.get_mut(reg.0 as usize),
-                ) {
+                if let (Some(value), Some(slot)) =
+                    (payload(index), self.state.registers.get_mut(reg.0 as usize))
+                {
                     *slot = value;
                 }
             }
-            result = self.run_block(entry.block, &program, ctx, bindings, env, queue);
-            if result.is_err() {
-                break;
-            }
+            self.run_block(entry.block, &program, ctx, bindings, env, queue)?;
         }
-        self.cpu_us += started.elapsed().as_micros() as u64;
-        result
+        Ok(())
     }
 
     fn run_block<C>(
@@ -277,7 +283,7 @@ impl GraphModule {
         ctx: &mut C,
         bindings: &mut HostBindings<C>,
         env: &TickEnv,
-        queue: &mut std::collections::VecDeque<ScriptEvent>,
+        queue: &mut std::collections::VecDeque<Queued>,
     ) -> Result<(), String> {
         if start.is_none() {
             return Ok(());
@@ -296,6 +302,7 @@ impl GraphModule {
             ctx,
             env,
             queue,
+            emits: self.index.as_ref().map_or(&[], |index| &index.emits),
             budget: &mut self.budget,
             counters: &mut self.counters,
             breaks: &self.breaks,
@@ -311,36 +318,81 @@ impl GraphModule {
         }
     }
 
-    /// Counts down waiting delays and runs the ones that fire, in node order.
+    /// Whether a waiting delay fires at `tick`.
+    fn delay_due(&self, tick: u64) -> bool {
+        self.state.slots.iter().any(|slot| due(slot, tick))
+    }
+
+    /// Runs the delays that fire this tick, in node order.
     fn run_delays<C>(
         &mut self,
         ctx: &mut C,
         bindings: &mut HostBindings<C>,
         env: &TickEnv,
-        queue: &mut std::collections::VecDeque<ScriptEvent>,
+        queue: &mut std::collections::VecDeque<Queued>,
     ) -> Result<(), String> {
-        let due = |slot: &SlotState| matches!(slot, SlotState::Delay { due: Some(due) } if *due <= env.tick);
-        let Some(first) = self.state.slots.iter().position(due) else {
-            return Ok(());
-        };
-        let started = euc_kernel::Stopwatch::start();
         let program = Arc::clone(&self.program);
-        let mut result = Ok(());
-        for slot in first..self.state.slots.len() {
+        for slot in 0..self.state.slots.len() {
             // A block run here cannot make a delay due this tick: a delay of no ticks continues
             // at once and any other is due later.
-            if !due(&self.state.slots[slot]) {
+            if !due(&self.state.slots[slot], env.tick) {
                 continue;
             }
             self.state.slots[slot] = SlotState::Delay { due: None };
             let target = self.delays.get(slot).copied().flatten();
-            result = self.run_block(target, &program, ctx, bindings, env, queue);
-            if result.is_err() {
-                break;
-            }
+            self.run_block(target, &program, ctx, bindings, env, queue)?;
         }
-        self.cpu_us += started.elapsed().as_micros() as u64;
-        result
+        Ok(())
+    }
+}
+
+/// Whether `slot` is a delay that fires at `tick`.
+fn due(slot: &SlotState, tick: u64) -> bool {
+    matches!(slot, SlotState::Delay { due: Some(due) } if *due <= tick)
+}
+
+/// Module times for one tick (SCRIPT-28): the clock is read only when the module that runs
+/// changes, so a module's time runs from the start of its run to the start of the next other
+/// module's run (or the end of the tick's runs), the host's dispatch to it included, and a
+/// module that runs alone in a tick costs two reads.
+#[derive(Default)]
+struct Clock {
+    watch: Option<euc_kernel::Stopwatch>,
+    mark: std::time::Duration,
+    owner: Option<usize>,
+}
+
+impl Clock {
+    /// Module `to` is about to run: the nanoseconds the module before it ran, if another did.
+    fn switch(&mut self, to: usize) -> Option<(usize, u64)> {
+        if self.owner == Some(to) {
+            return None;
+        }
+        let spent = self.read();
+        self.owner = Some(to);
+        spent
+    }
+
+    /// The tick's runs are over: the last module's nanoseconds.
+    fn stop(&mut self) -> Option<(usize, u64)> {
+        self.owner?;
+        let spent = self.read();
+        self.owner = None;
+        spent
+    }
+
+    fn read(&mut self) -> Option<(usize, u64)> {
+        let now = match &self.watch {
+            Some(watch) => watch.elapsed(),
+            None if self.owner.is_none() => {
+                self.watch = Some(euc_kernel::Stopwatch::start());
+                std::time::Duration::ZERO
+            }
+            None => std::time::Duration::ZERO,
+        };
+        let ns = u64::try_from(now.saturating_sub(self.mark).as_nanos()).unwrap_or(u64::MAX);
+        self.mark = now;
+        self.owner.map(|owner| (owner, ns))
     }
 }
 
@@ -653,28 +705,30 @@ impl ScriptHost {
 
     /// Queues an event for the next tick.
     pub fn raise(&mut self, event: ScriptEvent) {
-        self.queue.push_back(event);
+        let queued = self.event_names.queued(event);
+        self.queue.push_back(queued);
     }
 
-    /// Queues a trigger-enter event.
+    /// Queues a trigger-enter event. Allocates only for a name no loaded graph names.
     pub fn trigger_enter(&mut self, trigger: &str, other: Option<Entity>) {
-        self.raise(ScriptEvent::TriggerEnter {
-            trigger: trigger.to_string(),
-            other,
-        });
+        let queued = self
+            .event_names
+            .queued_named(EventKind::Enter, trigger, other);
+        self.queue.push_back(queued);
     }
 
-    /// Queues a trigger-exit event.
+    /// Queues a trigger-exit event. Allocates only for a name no loaded graph names.
     pub fn trigger_exit(&mut self, trigger: &str, other: Option<Entity>) {
-        self.raise(ScriptEvent::TriggerExit {
-            trigger: trigger.to_string(),
-            other,
-        });
+        let queued = self
+            .event_names
+            .queued_named(EventKind::Exit, trigger, other);
+        self.queue.push_back(queued);
     }
 
-    /// Queues a named custom event.
+    /// Queues a named custom event. Allocates only for a name no loaded graph names.
     pub fn raise_custom(&mut self, name: &str) {
-        self.raise(ScriptEvent::Custom(name.to_string()));
+        let queued = self.event_names.queued_named(EventKind::Custom, name, None);
+        self.queue.push_back(queued);
     }
 
     /// Runs one fixed tick of every graph module, in load order:
@@ -701,7 +755,7 @@ impl ScriptHost {
             module.skip = false;
             module.budget = budget;
             module.counters = Counters::default();
-            module.cpu_us = 0;
+            module.cpu_ns = 0;
             // Breakpoints read pin values, so a module with one keeps every register.
             module.write_back = if module.breakpoints.is_empty() {
                 write_back
@@ -710,6 +764,9 @@ impl ScriptHost {
             };
             if !module.runnable() {
                 continue;
+            }
+            if module.index.is_none() {
+                module.index = Some(EntryIndex::build(&module.program, &mut self.event_names));
             }
             if module.resolved_for != Some((bindings.id(), want_compiled)) {
                 let resolved = resolve(&module.program, bindings).and_then(|resolved| {
@@ -743,39 +800,47 @@ impl ScriptHost {
             let module = &mut self.graphs[i];
             module.info.status = ModuleStatus::Running;
         }
+        let mut clock = Clock::default();
         // Begin play.
         for i in 0..self.graphs.len() {
             if !self.graphs[i].runnable() || self.graphs[i].state.begun {
                 continue;
             }
             self.graphs[i].state.begun = true;
-            let result = self.graphs[i].run_entries(
-                |e| *e == EntryEvent::BeginPlay,
-                |_, _| None,
-                ctx,
-                bindings,
-                env,
-                &mut self.queue,
-            );
+            let span = self.graphs[i].span(|index| index.begin);
+            if span.is_empty() {
+                continue;
+            }
+            self.switch(i, &mut clock);
+            let result =
+                self.graphs[i].run_entries(span, |_| None, ctx, bindings, env, &mut self.queue);
             if let Err(message) = result {
                 self.fault(i, message, &mut report);
             }
         }
-        self.drain(ctx, bindings, env, &mut report);
+        self.drain(ctx, bindings, env, &mut clock, &mut report);
         // Delays, then tick handlers.
         for i in 0..self.graphs.len() {
             if !self.graphs[i].runnable() {
                 continue;
             }
-            let result = self.graphs[i].run_delays(ctx, bindings, env, &mut self.queue);
-            if let Err(message) = result {
-                self.fault(i, message, &mut report);
+            if self.graphs[i].delay_due(env.tick) {
+                self.switch(i, &mut clock);
+                let result = self.graphs[i].run_delays(ctx, bindings, env, &mut self.queue);
+                if let Err(message) = result {
+                    self.fault(i, message, &mut report);
+                    continue;
+                }
+            }
+            let span = self.graphs[i].span(|index| index.tick);
+            if span.is_empty() {
                 continue;
             }
+            self.switch(i, &mut clock);
             let (dt, tick) = (env.dt, env.tick as i64);
             let result = self.graphs[i].run_entries(
-                |e| *e == EntryEvent::Tick,
-                |_, index| match index {
+                span,
+                |index| match index {
                     0 => Some(Value::Float(dt)),
                     _ => Some(Value::Int(tick)),
                 },
@@ -788,7 +853,10 @@ impl ScriptHost {
                 self.fault(i, message, &mut report);
             }
         }
-        self.drain(ctx, bindings, env, &mut report);
+        self.drain(ctx, bindings, env, &mut clock, &mut report);
+        if let Some((owner, ns)) = clock.stop() {
+            self.graphs[owner].cpu_ns += ns;
+        }
         let warn_us = (self.settings.graph_warn_ms * 1000.0) as u64;
         for module in &mut self.graphs {
             if !module.enabled {
@@ -801,9 +869,10 @@ impl ScriptHost {
             stats.ops_last_tick = ops;
             stats.ops_total += ops;
             stats.host_calls += module.counters.host_calls;
-            stats.cpu_us_last_tick = module.cpu_us;
-            stats.cpu_us_max = stats.cpu_us_max.max(module.cpu_us);
-            if module.cpu_us > warn_us {
+            let cpu_us = module.cpu_ns / 1000;
+            stats.cpu_us_last_tick = cpu_us;
+            stats.cpu_us_max = stats.cpu_us_max.max(cpu_us);
+            if cpu_us > warn_us {
                 stats.slow_ticks += 1;
             }
             if !module.skip && module.runnable() {
@@ -824,24 +893,38 @@ impl ScriptHost {
         report
     }
 
+    /// Module `index` is about to run: the module before it, if another, gets its time.
+    fn switch(&mut self, index: usize, clock: &mut Clock) {
+        if let Some((owner, ns)) = clock.switch(index) {
+            self.graphs[owner].cpu_ns += ns;
+        }
+    }
+
     /// Runs queued events until the queue is empty. Events raised while draining run too.
     fn drain<C>(
         &mut self,
         ctx: &mut C,
         bindings: &mut HostBindings<C>,
         env: &TickEnv,
+        clock: &mut Clock,
         report: &mut TickReport,
     ) {
         while let Some(event) = self.queue.pop_front() {
             report.events_dispatched += 1;
-            let other = event.other();
+            let id = self.event_names.id_of(&event.name);
+            let (kind, other) = (event.kind, event.other);
             for i in 0..self.graphs.len() {
                 if !self.graphs[i].runnable() {
                     continue;
                 }
+                let span = self.graphs[i].span(|index| index.for_event(kind, id));
+                if span.is_empty() {
+                    continue;
+                }
+                self.switch(i, clock);
                 let result = self.graphs[i].run_entries(
-                    |e| event.matches(e),
-                    |_, _| Some(Value::Entity(other)),
+                    span,
+                    |_| Some(Value::Entity(other)),
                     ctx,
                     bindings,
                     env,
@@ -852,6 +935,8 @@ impl ScriptHost {
                 }
             }
         }
+        // No queued event refers to the text of names raised before a program knew them.
+        self.event_names.clear_text();
     }
 
     fn fault(&mut self, index: usize, message: String, report: &mut TickReport) {

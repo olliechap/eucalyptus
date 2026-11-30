@@ -757,6 +757,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
     fn missing_library_errors() {
         match DynLib::open("/no/such/meridian/lib.so") {
             Err(err) => assert!(err.to_string().contains("dynamic library")),

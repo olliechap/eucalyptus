@@ -243,6 +243,101 @@ fn charges_are_grouped() {
     assert!(charges * 3 < ops, "logic: {charges} charges for {ops}");
 }
 
+/// Each block's text in `text`, by block: what follows its `// Block <n>,` comment up to the
+/// next one.
+fn block_texts(text: &str) -> Vec<(u32, String)> {
+    let mut blocks: Vec<(u32, String)> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("// Block ") {
+            let n = rest.split(',').next().and_then(|n| n.parse().ok()).unwrap();
+            blocks.push((n, String::new()));
+        } else if let Some((_, body)) = blocks.last_mut() {
+            body.push_str(trimmed);
+            body.push('\n');
+        }
+    }
+    blocks
+}
+
+/// Whether `text` uses `name` as a whole word.
+fn uses(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        !word(text[..at].chars().next_back()) && !word(text[at + name.len()..].chars().next())
+    })
+}
+
+/// SCRIPT-28: a register one block computes and a later block of the same run reads stays a
+/// Rust local (it is not written back under `Live`), and the logic graphs' loops keep theirs.
+#[test]
+fn registers_cross_blocks_in_locals() {
+    let mut crossing = 0;
+    for (name, program) in logic_programs().into_iter().chain(programs()) {
+        let text = GraphCompiler::emit_rust(&program, &emit_options(&name));
+        let blocks = block_texts(&text);
+        for reg in locals(&name, &program) {
+            let local = format!("r{}", reg.0);
+            let bound = |body: &str| {
+                body.contains(&format!("let {local}:")) || body.contains(&format!("{local} = "))
+            };
+            let writers: Vec<u32> = blocks
+                .iter()
+                .filter(|(_, b)| bound(b))
+                .map(|(n, _)| *n)
+                .collect();
+            if blocks
+                .iter()
+                .any(|(n, b)| !writers.contains(n) && uses(b, &local))
+            {
+                crossing += 1;
+            }
+        }
+    }
+    println!("{crossing} registers stay in locals across blocks");
+    assert!(crossing > 0, "no register stays in a local across blocks");
+    // `logic_float_loop`'s counter, computed in its first block and read by the next two.
+    let program = logic_programs()
+        .into_iter()
+        .find(|(n, _)| n == "logic_float_loop")
+        .unwrap()
+        .1;
+    let kept = locals("logic_float_loop", &program);
+    let text = GraphCompiler::emit_rust(&program, &emit_options("logic_float_loop"));
+    let blocks = block_texts(&text);
+    let counter = kept
+        .iter()
+        .map(|r| format!("r{}", r.0))
+        .find(|r| uses(&blocks[1].1, r) && blocks[0].1.contains(&format!("let {r}:")));
+    assert!(
+        counter.is_some(),
+        "the loop counter is written back:\n{text}"
+    );
+}
+
+/// SCRIPT-28: a block only a goto from one other block leads into is emitted inline after it,
+/// so `run` has fewer arms than the program has blocks.
+#[test]
+fn successors_are_inlined() {
+    for (label, set) in [("logic", logic_programs()), ("corpus", programs())] {
+        let (mut blocks, mut arms) = (0, 0);
+        for (name, program) in &set {
+            let text = GraphCompiler::emit_rust(program, &emit_options(name));
+            blocks += program.blocks.len();
+            arms += text
+                .lines()
+                .map(str::trim)
+                .filter(|l| {
+                    l.strip_suffix(" => {")
+                        .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+                })
+                .count();
+        }
+        println!("{label}: {arms} arms for {blocks} blocks");
+        assert!(arms < blocks, "{label}: {arms} arms for {blocks} blocks");
+    }
+}
+
 #[test]
 fn the_corpus_covers_every_node_kind() {
     let graphs = corpus::corpus();

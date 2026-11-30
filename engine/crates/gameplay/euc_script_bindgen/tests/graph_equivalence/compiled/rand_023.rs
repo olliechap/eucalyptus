@@ -1,7 +1,7 @@
 //! Graph `rand_023` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x71f0e0efad57c988`, back end version 3.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x71f0e0efad57c988`, back end version 4.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_023`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_023", FINGERPRINT, 3, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_023", FINGERPRINT, 4, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x71f0e0efad57c988;
@@ -97,357 +97,324 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     let mut block = block;
     loop {
-        let next = match block.0 {
-            0 => b0::<ALL>(f)?,
-            1 => b1::<ALL>(f)?,
-            2 => b2::<ALL>(f)?,
-            3 => b3::<ALL>(f)?,
-            4 => b4::<ALL>(f)?,
-            5 => b5::<ALL>(f)?,
-            6 => b6::<ALL>(f)?,
-            7 => b7::<ALL>(f)?,
-            8 => b8::<ALL>(f)?,
-            9 => b9::<ALL>(f)?,
-            10 => b10::<ALL>(f)?,
+        block = match block.0 {
+            0 => {
+                // Block 0, from node 5.
+                // node 7: get "p.vec2"
+                f.charge()?;
+                let r4: Vec2 = rt::vec2_of(&f.host_value(1, PinType::Vec2).map_err(|e| rt::at_node(7, e))?);
+                if ALL {
+                    f.set(Reg(4), Value::Vec2(r4));
+                }
+                if !ALL { f.charge_n(2)?; }
+                // node 6: Break Vec2
+                if ALL { f.charge()?; }
+                let r2: f64 = f64::from(r4.x);
+                if ALL {
+                    f.set(Reg(2), Value::Float(r2));
+                }
+                let r3: f64 = f64::from(r4.y);
+                if ALL {
+                    f.set(Reg(3), Value::Float(r3));
+                }
+                // node 5: set "p.float"
+                if ALL { f.charge()?; }
+                f.host_set(0, Value::Float(r2)).map_err(|e| rt::at_node(5, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(0)), (1, BlockId(1))])?; }
+                f.end_block(BlockId(0));
+                if ALL { f.charge()?; }
+                // Block 1, from node 8.
+                f.end_block(BlockId(1));
+                if ALL { f.charge()?; }
+                match f.do_once(0, false, Some(BlockId(3)))? { Some(next) => next, None => return Ok(None) }
+            }
+            2 => {
+                // Block 2, from node 8.
+                f.end_block(BlockId(2));
+                f.charge()?;
+                match f.do_once(0, true, Some(BlockId(3)))? { Some(next) => next, None => return Ok(None) }
+            }
+            3 => {
+                // Block 3, from node 9.
+                // node 13: get "p.vec4"
+                f.charge()?;
+                let r8: Vec4 = rt::vec4_of(&f.host_value(2, PinType::Vec4).map_err(|e| rt::at_node(13, e))?);
+                if ALL {
+                    f.set(Reg(8), Value::Vec4(r8));
+                }
+                if !ALL { f.charge_end(5, BlockId(3))?; }
+                // node 12: Vec4Length
+                if ALL { f.charge()?; }
+                let r7: f64 = f64::from(r8.length());
+                if ALL {
+                    f.set(Reg(7), Value::Float(r7));
+                }
+                // node 11: FloatFloor
+                if ALL { f.charge()?; }
+                let r6: i64 = rt::floor_to_int(r7);
+                if ALL {
+                    f.set(Reg(6), Value::Int(r6));
+                }
+                // node 14: IntSub
+                if ALL { f.charge()?; }
+                let r9: i64 = i64::wrapping_sub(r6, -1);
+                if ALL {
+                    f.set(Reg(9), Value::Int(r9));
+                }
+                // node 10: IntSub
+                if ALL { f.charge()?; }
+                let r5: i64 = i64::wrapping_sub(r6, r9);
+                if ALL {
+                    f.set(Reg(5), Value::Int(r5));
+                }
+                f.end_block(BlockId(3));
+                if ALL { f.charge()?; }
+                match f.delay(1, r5, Some(BlockId(4)))? { Some(next) => next, None => return Ok(None) }
+            }
+            4 => {
+                // Block 4, from node 15.
+                // node 15: set "p.vec2"
+                f.charge()?;
+                f.host_set(1, Value::Vec2(Vec2::ZERO)).map_err(|e| rt::at_node(15, e))?;
+                f.end_block(BlockId(4));
+                f.charge()?;
+                return Ok(None)
+            }
+            5 => {
+                // Block 5, from node 16.
+                // node 20: get "p.quat"
+                f.charge()?;
+                let r16: Quat = rt::quat_of(&f.host_value(5, PinType::Quat).map_err(|e| rt::at_node(20, e))?);
+                if ALL {
+                    f.set(Reg(16), Value::Quat(r16));
+                }
+                if !ALL { f.charge_n(2)?; }
+                // node 21: variable "v3"
+                if ALL { f.charge()?; }
+                let r17: Vec3 = f.var_as(3, rt::vec3_of).map_err(|e| rt::at_node(21, e))?;
+                if ALL {
+                    f.set(Reg(17), Value::Vec3(r17));
+                }
+                // node 19: call "probe::turn", directly
+                if ALL { f.charge()?; }
+                let a0 = r16;
+                let a1 = r17;
+                f.direct_call();
+                let r15: Vec3 = crate::probe::api::turn(a0, a1);
+                if ALL {
+                    f.set(Reg(15), Value::Vec3(r15));
+                }
+                if !ALL { f.charge_n(4)?; }
+                // node 22: QuatToEuler
+                if ALL { f.charge()?; }
+                let r18: Vec3 = rt::quat_to_euler(Quat::IDENTITY);
+                if ALL {
+                    f.set(Reg(18), Value::Vec3(r18));
+                }
+                // node 18: Vec3Add
+                if ALL { f.charge()?; }
+                let r14: Vec3 = r15 + r18;
+                if ALL {
+                    f.set(Reg(14), Value::Vec3(r14));
+                }
+                // node 17: BreakVec3
+                if ALL { f.charge()?; }
+                let r11: f64 = f64::from(r14.x);
+                if ALL {
+                    f.set(Reg(11), Value::Float(r11));
+                }
+                let r12: f64 = f64::from(r14.y);
+                if ALL {
+                    f.set(Reg(12), Value::Float(r12));
+                }
+                let r13: f64 = f64::from(r14.z);
+                if ALL {
+                    f.set(Reg(13), Value::Float(r13));
+                }
+                // node 16: call "fx.wrong"
+                if ALL { f.charge()?; }
+                let r10: f64 = rt::float_of(&f.host_call_value(3, &[Value::Float(r11)], PinType::Float).map_err(|e| rt::at_node(16, e))?);
+                if ALL {
+                    f.set(Reg(10), Value::Float(r10));
+                }
+                if !ALL { f.charge_over(2, &[(0, BlockId(5))])?; }
+                f.end_block(BlockId(5));
+                if ALL { f.charge()?; }
+                // Block 6, from node 23.
+                // node 24: call "probe::pick", directly
+                if ALL { f.charge()?; }
+                let f0_e = f.entity(Reg(0));
+                let a0 = f0_e;
+                let a1 = None;
+                f.direct_call();
+                let a1 = rt::arg_entity(a1).map_err(|e| rt::at_node(24, rt::arg_failed("probe::pick", "b", e)))?;
+                let r19: Option<Entity> = Some(crate::probe::api::pick(a0, a1));
+                if ALL {
+                    f.set(Reg(19), Value::Entity(r19));
+                }
+                // node 20: get "p.quat"
+                f.charge()?;
+                let r16: Quat = rt::quat_of(&f.host_value(5, PinType::Quat).map_err(|e| rt::at_node(20, e))?);
+                if ALL {
+                    f.set(Reg(16), Value::Quat(r16));
+                }
+                if !ALL { f.charge_n(2)?; }
+                // node 21: variable "v3"
+                if ALL { f.charge()?; }
+                let r17: Vec3 = f.var_as(3, rt::vec3_of).map_err(|e| rt::at_node(21, e))?;
+                if ALL {
+                    f.set(Reg(17), Value::Vec3(r17));
+                }
+                // node 19: call "probe::turn", directly
+                if ALL { f.charge()?; }
+                let a0 = r16;
+                let a1 = r17;
+                f.direct_call();
+                let r15: Vec3 = crate::probe::api::turn(a0, a1);
+                if ALL {
+                    f.set(Reg(15), Value::Vec3(r15));
+                }
+                // node 23: call "fx.note"
+                f.charge()?;
+                f.host_call(6, &[Value::Entity(r19), Value::Vec3(r15)], None).map_err(|e| rt::at_node(23, e))?;
+                f.end_block(BlockId(6));
+                f.charge()?;
+                BlockId(0)
+            }
+            7 => {
+                // Block 7, from node 25.
+                // node 13: get "p.vec4"
+                f.charge()?;
+                let r8: Vec4 = rt::vec4_of(&f.host_value(2, PinType::Vec4).map_err(|e| rt::at_node(13, e))?);
+                if ALL {
+                    f.set(Reg(8), Value::Vec4(r8));
+                }
+                if !ALL { f.charge_end(5, BlockId(7))?; }
+                // node 12: Vec4Length
+                if ALL { f.charge()?; }
+                let r7: f64 = f64::from(r8.length());
+                if ALL {
+                    f.set(Reg(7), Value::Float(r7));
+                }
+                // node 11: FloatFloor
+                if ALL { f.charge()?; }
+                let r6: i64 = rt::floor_to_int(r7);
+                if ALL {
+                    f.set(Reg(6), Value::Int(r6));
+                }
+                // node 14: IntSub
+                if ALL { f.charge()?; }
+                let r9: i64 = i64::wrapping_sub(r6, -1);
+                if ALL {
+                    f.set(Reg(9), Value::Int(r9));
+                }
+                // node 10: IntSub
+                if ALL { f.charge()?; }
+                let r5: i64 = i64::wrapping_sub(r6, r9);
+                if ALL {
+                    f.set(Reg(5), Value::Int(r5));
+                }
+                f.end_block(BlockId(7));
+                if ALL { f.charge()?; }
+                match f.delay(2, r5, Some(BlockId(8)))? { Some(next) => next, None => return Ok(None) }
+            }
+            8 => {
+                // Block 8, from node 26.
+                // node 26: call "probe::twice"
+                f.charge()?;
+                let r20: i64 = rt::int_of(&f.host_call_value(8, &[], PinType::Int).map_err(|e| rt::at_node(26, e))?);
+                if ALL {
+                    f.set(Reg(20), Value::Int(r20));
+                }
+                if !ALL { f.charge_over(2, &[(0, BlockId(8))])?; }
+                f.end_block(BlockId(8));
+                if ALL { f.charge()?; }
+                // Block 9, from node 27.
+                // node 20: get "p.quat"
+                if ALL { f.charge()?; }
+                let r16: Quat = rt::quat_of(&f.host_value(5, PinType::Quat).map_err(|e| rt::at_node(20, e))?);
+                if ALL {
+                    f.set(Reg(16), Value::Quat(r16));
+                }
+                if !ALL { f.charge_n(2)?; }
+                // node 21: variable "v3"
+                if ALL { f.charge()?; }
+                let r17: Vec3 = f.var_as(3, rt::vec3_of).map_err(|e| rt::at_node(21, e))?;
+                if ALL {
+                    f.set(Reg(17), Value::Vec3(r17));
+                }
+                // node 19: call "probe::turn", directly
+                if ALL { f.charge()?; }
+                let a0 = r16;
+                let a1 = r17;
+                f.direct_call();
+                let r15: Vec3 = crate::probe::api::turn(a0, a1);
+                if ALL {
+                    f.set(Reg(15), Value::Vec3(r15));
+                }
+                if !ALL { f.charge_n(3)?; }
+                // node 22: QuatToEuler
+                if ALL { f.charge()?; }
+                let r18: Vec3 = rt::quat_to_euler(Quat::IDENTITY);
+                if ALL {
+                    f.set(Reg(18), Value::Vec3(r18));
+                }
+                // node 18: Vec3Add
+                if ALL { f.charge()?; }
+                let r14: Vec3 = r15 + r18;
+                if ALL {
+                    f.set(Reg(14), Value::Vec3(r14));
+                }
+                // node 27: call "fx.note"
+                if ALL { f.charge()?; }
+                let f0_v = f.get(Reg(0));
+                f.host_call(6, &[f0_v, Value::Vec3(r14)], None).map_err(|e| rt::at_node(27, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(9))])?; }
+                f.end_block(BlockId(9));
+                if ALL { f.charge()?; }
+                // Block 10, from node 28.
+                // node 20: get "p.quat"
+                if ALL { f.charge()?; }
+                let r16: Quat = rt::quat_of(&f.host_value(5, PinType::Quat).map_err(|e| rt::at_node(20, e))?);
+                if ALL {
+                    f.set(Reg(16), Value::Quat(r16));
+                }
+                if !ALL { f.charge_n(3)?; }
+                // node 30: Break Quat
+                if ALL { f.charge()?; }
+                let r23: f64 = f64::from(r16.x);
+                if ALL {
+                    f.set(Reg(23), Value::Float(r23));
+                }
+                let r24: f64 = f64::from(r16.y);
+                if ALL {
+                    f.set(Reg(24), Value::Float(r24));
+                }
+                let r25: f64 = f64::from(r16.z);
+                if ALL {
+                    f.set(Reg(25), Value::Float(r25));
+                }
+                let r26: f64 = f64::from(r16.w);
+                if ALL {
+                    f.set(Reg(26), Value::Float(r26));
+                }
+                // node 29: FloatLerp
+                if ALL { f.charge()?; }
+                let r22: f64 = rt::float_lerp(1234.5678, 0.0, r24);
+                if ALL {
+                    f.set(Reg(22), Value::Float(r22));
+                }
+                // node 28: call "fx.mix"
+                if ALL { f.charge()?; }
+                let r21: f64 = rt::float_of(&f.host_call_value(9, &[Value::Int(r20), Value::Float(r22)], PinType::Float).map_err(|e| rt::at_node(28, e))?);
+                if ALL {
+                    f.set(Reg(21), Value::Float(r21));
+                }
+                f.end_block(BlockId(10));
+                f.charge()?;
+                return Ok(None)
+            }
             _ => return Err(rt::missing_block(block)),
         };
-        match next {
-            Some(next) => block = next,
-            None => return Ok(None),
-        }
     }
-}
-
-/// Block 0, from node 5.
-fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 7: get "p.vec2"
-    f.charge()?;
-    let r4: Vec2 = rt::vec2_of(&f.host_value(1, PinType::Vec2).map_err(|e| rt::at_node(7, e))?);
-    if ALL {
-        f.set(Reg(4), Value::Vec2(r4));
-    }
-    if !ALL { f.charge_n(2)?; }
-    // node 6: Break Vec2
-    if ALL { f.charge()?; }
-    let r2: f64 = f64::from(r4.x);
-    if ALL {
-        f.set(Reg(2), Value::Float(r2));
-    }
-    let r3: f64 = f64::from(r4.y);
-    if ALL {
-        f.set(Reg(3), Value::Float(r3));
-    }
-    // node 5: set "p.float"
-    if ALL { f.charge()?; }
-    f.host_set(0, Value::Float(r2)).map_err(|e| rt::at_node(5, e))?;
-    f.end_block(BlockId(0));
-    f.charge()?;
-    Ok(Some(BlockId(1)))
-}
-
-/// Block 1, from node 8.
-fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(1));
-    f.charge()?;
-    f.do_once(0, false, Some(BlockId(3)))
-}
-
-/// Block 2, from node 8.
-fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(2));
-    f.charge()?;
-    f.do_once(0, true, Some(BlockId(3)))
-}
-
-/// Block 3, from node 9.
-fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 13: get "p.vec4"
-    f.charge()?;
-    let r8: Vec4 = rt::vec4_of(&f.host_value(2, PinType::Vec4).map_err(|e| rt::at_node(13, e))?);
-    if ALL {
-        f.set(Reg(8), Value::Vec4(r8));
-    }
-    if !ALL { f.charge_end(5, BlockId(3))?; }
-    // node 12: Vec4Length
-    if ALL { f.charge()?; }
-    let r7: f64 = f64::from(r8.length());
-    if ALL {
-        f.set(Reg(7), Value::Float(r7));
-    }
-    // node 11: FloatFloor
-    if ALL { f.charge()?; }
-    let r6: i64 = rt::floor_to_int(r7);
-    if ALL {
-        f.set(Reg(6), Value::Int(r6));
-    }
-    // node 14: IntSub
-    if ALL { f.charge()?; }
-    let r9: i64 = i64::wrapping_sub(r6, -1);
-    if ALL {
-        f.set(Reg(9), Value::Int(r9));
-    }
-    // node 10: IntSub
-    if ALL { f.charge()?; }
-    let r5: i64 = i64::wrapping_sub(r6, r9);
-    if ALL {
-        f.set(Reg(5), Value::Int(r5));
-    }
-    f.end_block(BlockId(3));
-    if ALL { f.charge()?; }
-    f.delay(1, r5, Some(BlockId(4)))
-}
-
-/// Block 4, from node 15.
-fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 15: set "p.vec2"
-    f.charge()?;
-    f.host_set(1, Value::Vec2(Vec2::ZERO)).map_err(|e| rt::at_node(15, e))?;
-    f.end_block(BlockId(4));
-    f.charge()?;
-    Ok(None)
-}
-
-/// Block 5, from node 16.
-fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 20: get "p.quat"
-    f.charge()?;
-    let r16: Quat = rt::quat_of(&f.host_value(5, PinType::Quat).map_err(|e| rt::at_node(20, e))?);
-    if ALL {
-        f.set(Reg(16), Value::Quat(r16));
-    }
-    if !ALL { f.charge_n(2)?; }
-    // node 21: variable "v3"
-    if ALL { f.charge()?; }
-    let r17: Vec3 = rt::vec3_of(&f.var(3).map_err(|e| rt::at_node(21, e))?);
-    if ALL {
-        f.set(Reg(17), Value::Vec3(r17));
-    }
-    // node 19: call "probe::turn", directly
-    if ALL { f.charge()?; }
-    let a0 = r16;
-    let a1 = r17;
-    f.direct_call();
-    let r15: Vec3 = crate::probe::api::turn(a0, a1);
-    if ALL {
-        f.set(Reg(15), Value::Vec3(r15));
-    }
-    if !ALL { f.charge_n(4)?; }
-    // node 22: QuatToEuler
-    if ALL { f.charge()?; }
-    let r18: Vec3 = rt::quat_to_euler(Quat::IDENTITY);
-    if ALL {
-        f.set(Reg(18), Value::Vec3(r18));
-    }
-    // node 18: Vec3Add
-    if ALL { f.charge()?; }
-    let r14: Vec3 = r15 + r18;
-    if ALL {
-        f.set(Reg(14), Value::Vec3(r14));
-    }
-    // node 17: BreakVec3
-    if ALL { f.charge()?; }
-    let r11: f64 = f64::from(r14.x);
-    if ALL {
-        f.set(Reg(11), Value::Float(r11));
-    }
-    let r12: f64 = f64::from(r14.y);
-    if ALL {
-        f.set(Reg(12), Value::Float(r12));
-    }
-    let r13: f64 = f64::from(r14.z);
-    if ALL {
-        f.set(Reg(13), Value::Float(r13));
-    }
-    // node 16: call "fx.wrong"
-    if ALL { f.charge()?; }
-    let r10: f64 = rt::float_of(&f.host_call_value(3, &[Value::Float(r11)], PinType::Float).map_err(|e| rt::at_node(16, e))?);
-    if ALL {
-        f.set(Reg(10), Value::Float(r10));
-    }
-    f.end_block(BlockId(5));
-    f.charge()?;
-    Ok(Some(BlockId(6)))
-}
-
-/// Block 6, from node 23.
-fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 24: call "probe::pick", directly
-    f.charge()?;
-    let f0_e = f.entity(Reg(0));
-    let a0 = f0_e;
-    let a1 = None;
-    f.direct_call();
-    let a1 = rt::arg_entity(a1).map_err(|e| rt::at_node(24, rt::arg_failed("probe::pick", "b", e)))?;
-    let r19: Option<Entity> = Some(crate::probe::api::pick(a0, a1));
-    if ALL {
-        f.set(Reg(19), Value::Entity(r19));
-    }
-    // node 20: get "p.quat"
-    f.charge()?;
-    let r16: Quat = rt::quat_of(&f.host_value(5, PinType::Quat).map_err(|e| rt::at_node(20, e))?);
-    if ALL {
-        f.set(Reg(16), Value::Quat(r16));
-    }
-    if !ALL { f.charge_n(2)?; }
-    // node 21: variable "v3"
-    if ALL { f.charge()?; }
-    let r17: Vec3 = rt::vec3_of(&f.var(3).map_err(|e| rt::at_node(21, e))?);
-    if ALL {
-        f.set(Reg(17), Value::Vec3(r17));
-    }
-    // node 19: call "probe::turn", directly
-    if ALL { f.charge()?; }
-    let a0 = r16;
-    let a1 = r17;
-    f.direct_call();
-    let r15: Vec3 = crate::probe::api::turn(a0, a1);
-    if ALL {
-        f.set(Reg(15), Value::Vec3(r15));
-    }
-    // node 23: call "fx.note"
-    f.charge()?;
-    f.host_call(6, &[Value::Entity(r19), Value::Vec3(r15)], None).map_err(|e| rt::at_node(23, e))?;
-    f.end_block(BlockId(6));
-    f.charge()?;
-    Ok(Some(BlockId(0)))
-}
-
-/// Block 7, from node 25.
-fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 13: get "p.vec4"
-    f.charge()?;
-    let r8: Vec4 = rt::vec4_of(&f.host_value(2, PinType::Vec4).map_err(|e| rt::at_node(13, e))?);
-    if ALL {
-        f.set(Reg(8), Value::Vec4(r8));
-    }
-    if !ALL { f.charge_end(5, BlockId(7))?; }
-    // node 12: Vec4Length
-    if ALL { f.charge()?; }
-    let r7: f64 = f64::from(r8.length());
-    if ALL {
-        f.set(Reg(7), Value::Float(r7));
-    }
-    // node 11: FloatFloor
-    if ALL { f.charge()?; }
-    let r6: i64 = rt::floor_to_int(r7);
-    if ALL {
-        f.set(Reg(6), Value::Int(r6));
-    }
-    // node 14: IntSub
-    if ALL { f.charge()?; }
-    let r9: i64 = i64::wrapping_sub(r6, -1);
-    if ALL {
-        f.set(Reg(9), Value::Int(r9));
-    }
-    // node 10: IntSub
-    if ALL { f.charge()?; }
-    let r5: i64 = i64::wrapping_sub(r6, r9);
-    if ALL {
-        f.set(Reg(5), Value::Int(r5));
-    }
-    f.end_block(BlockId(7));
-    if ALL { f.charge()?; }
-    f.delay(2, r5, Some(BlockId(8)))
-}
-
-/// Block 8, from node 26.
-fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 26: call "probe::twice"
-    f.charge()?;
-    let r20: i64 = rt::int_of(&f.host_call_value(8, &[], PinType::Int).map_err(|e| rt::at_node(26, e))?);
-    f.set(Reg(20), Value::Int(r20));
-    f.end_block(BlockId(8));
-    f.charge()?;
-    Ok(Some(BlockId(9)))
-}
-
-/// Block 9, from node 27.
-fn b9<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 20: get "p.quat"
-    f.charge()?;
-    let r16: Quat = rt::quat_of(&f.host_value(5, PinType::Quat).map_err(|e| rt::at_node(20, e))?);
-    if ALL {
-        f.set(Reg(16), Value::Quat(r16));
-    }
-    if !ALL { f.charge_n(2)?; }
-    // node 21: variable "v3"
-    if ALL { f.charge()?; }
-    let r17: Vec3 = rt::vec3_of(&f.var(3).map_err(|e| rt::at_node(21, e))?);
-    if ALL {
-        f.set(Reg(17), Value::Vec3(r17));
-    }
-    // node 19: call "probe::turn", directly
-    if ALL { f.charge()?; }
-    let a0 = r16;
-    let a1 = r17;
-    f.direct_call();
-    let r15: Vec3 = crate::probe::api::turn(a0, a1);
-    if ALL {
-        f.set(Reg(15), Value::Vec3(r15));
-    }
-    if !ALL { f.charge_n(3)?; }
-    // node 22: QuatToEuler
-    if ALL { f.charge()?; }
-    let r18: Vec3 = rt::quat_to_euler(Quat::IDENTITY);
-    if ALL {
-        f.set(Reg(18), Value::Vec3(r18));
-    }
-    // node 18: Vec3Add
-    if ALL { f.charge()?; }
-    let r14: Vec3 = r15 + r18;
-    if ALL {
-        f.set(Reg(14), Value::Vec3(r14));
-    }
-    // node 27: call "fx.note"
-    if ALL { f.charge()?; }
-    let f0_v = f.get(Reg(0));
-    f.host_call(6, &[f0_v, Value::Vec3(r14)], None).map_err(|e| rt::at_node(27, e))?;
-    f.end_block(BlockId(9));
-    f.charge()?;
-    Ok(Some(BlockId(10)))
-}
-
-/// Block 10, from node 28.
-fn b10<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 20: get "p.quat"
-    f.charge()?;
-    let r16: Quat = rt::quat_of(&f.host_value(5, PinType::Quat).map_err(|e| rt::at_node(20, e))?);
-    if ALL {
-        f.set(Reg(16), Value::Quat(r16));
-    }
-    if !ALL { f.charge_n(3)?; }
-    // node 30: Break Quat
-    if ALL { f.charge()?; }
-    let r23: f64 = f64::from(r16.x);
-    if ALL {
-        f.set(Reg(23), Value::Float(r23));
-    }
-    let r24: f64 = f64::from(r16.y);
-    if ALL {
-        f.set(Reg(24), Value::Float(r24));
-    }
-    let r25: f64 = f64::from(r16.z);
-    if ALL {
-        f.set(Reg(25), Value::Float(r25));
-    }
-    let r26: f64 = f64::from(r16.w);
-    if ALL {
-        f.set(Reg(26), Value::Float(r26));
-    }
-    // node 29: FloatLerp
-    if ALL { f.charge()?; }
-    let r22: f64 = rt::float_lerp(1234.5678, 0.0, r24);
-    if ALL {
-        f.set(Reg(22), Value::Float(r22));
-    }
-    // node 28: call "fx.mix"
-    if ALL { f.charge()?; }
-    let f20_v = f.get(Reg(20));
-    let r21: f64 = rt::float_of(&f.host_call_value(9, &[f20_v, Value::Float(r22)], PinType::Float).map_err(|e| rt::at_node(28, e))?);
-    if ALL {
-        f.set(Reg(21), Value::Float(r21));
-    }
-    f.end_block(BlockId(10));
-    f.charge()?;
-    Ok(None)
 }

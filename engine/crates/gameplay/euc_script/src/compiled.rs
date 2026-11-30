@@ -31,7 +31,7 @@ pub use crate::interp::Frame;
 /// (SCRIPT-27) charges the op budget once per run of quiet ops, keeps variable and host reads in
 /// typed locals, reads each register through the frame once per block, and runs a path's
 /// blocks in one call.
-pub const EMIT_VERSION: u32 = 3;
+pub const EMIT_VERSION: u32 = 4;
 
 /// What one block of a compiled graph returns: the block to continue at, or `None` when this
 /// path ends; `Err` faults the module with the message.
