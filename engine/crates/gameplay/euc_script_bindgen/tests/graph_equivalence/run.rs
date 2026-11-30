@@ -1,10 +1,18 @@
 //! Runs one graph on the interpreter and on its compiled code side by side, with the same
 //! seeded host values, events and variable writes, and compares everything after every tick.
+//!
+//! With [`WriteBack::All`] that is the whole state. With [`WriteBack::Live`] (what a shipped
+//! build runs, SCRIPT-25) it is everything observable: every host call with its arguments,
+//! event, fault and message, module status and op count, every variable and node slot, and
+//! every register except the ones the compiled code keeps only in locals
+//! (`RustEmit::local_registers`), which no block reads through the frame.
+
+use std::collections::BTreeSet;
 
 use euc_math::{Quat, Transform, Vec2, Vec3, Vec4};
 use euc_script::{
     FaultPolicy, GraphBackend, GraphProgram, GraphState, HostBindings, ScriptEvent, ScriptHost,
-    ScriptModuleId, ScriptSettings, TickEnv, TickReport, Value,
+    ScriptModuleId, ScriptSettings, TickEnv, TickReport, Value, WriteBack,
 };
 use euc_weather::{WindField, WindProfile};
 
@@ -19,6 +27,11 @@ pub struct Setup {
     pub policy: FaultPolicy,
     pub max_ops: u64,
     pub wind: bool,
+    /// What the compiled side writes back.
+    pub write_back: WriteBack,
+    /// The compiled side loads the graph from its code alone (`load_compiled`), with no
+    /// program, until the reload half way gives it the program.
+    pub from_code: bool,
 }
 
 /// The value's type and bits, so NaNs and signed zeros compare exactly.
@@ -139,17 +152,22 @@ struct At<'a> {
     setup: Setup,
     tick: u64,
     program: &'a GraphProgram,
+    /// Registers left out of the comparison: the compiled code's locals under `Live`.
+    unobserved: &'a BTreeSet<usize>,
 }
 
 impl At<'_> {
     fn fail(&self, what: String) -> String {
         format!(
-            "graph {} seed {} ({:?}, budget {}, wind {}) tick {}: {what}",
+            "graph {} seed {} ({:?}, budget {}, wind {}, write-back {:?}, from code {}) tick {}: \
+             {what}",
             self.name,
             self.setup.seed,
             self.setup.policy,
             self.setup.max_ops,
             self.setup.wind,
+            self.setup.write_back,
+            self.setup.from_code,
             self.tick
         )
     }
@@ -246,7 +264,16 @@ fn compare_states(at: &At, a: &GraphState, b: &GraphState) -> Result<(), String>
             b.slots()
         )));
     }
-    if let Some(i) = same(a.registers(), b.registers()) {
+    if a.registers().len() != b.registers().len() {
+        return Err(at.fail("register files differ in size".to_string()));
+    }
+    let differs = a
+        .registers()
+        .iter()
+        .zip(b.registers())
+        .enumerate()
+        .position(|(i, (x, y))| !at.unobserved.contains(&i) && bits(x) != bits(y));
+    if let Some(i) = differs {
         return Err(at.fail(format!(
             "{}: interpreter {:?}, compiled {:?}",
             at.register_node(i),
@@ -331,14 +358,20 @@ fn wind() -> WindField {
 }
 
 /// Runs `program` on both back ends; `Err` names the graph, the seed, the tick and the first
-/// diverging node. `add_compiled` adds the compiled graphs to a set of bindings. Returns the
+/// diverging node. `add_compiled` adds the compiled graphs to a set of bindings, and `locals` is
+/// what the compiled code keeps only in locals (`RustEmit::local_registers`). Returns the
 /// interpreter's final state and probe, for hashing.
 pub fn run_both(
     name: &str,
     program: &GraphProgram,
     setup: Setup,
     add_compiled: fn(&mut HostBindings<Probe>),
+    locals: &[euc_script::ir::Reg],
 ) -> Result<(GraphState, Probe), String> {
+    let unobserved: BTreeSet<usize> = match setup.write_back {
+        WriteBack::All => BTreeSet::new(),
+        WriteBack::Live => locals.iter().map(|r| r.0 as usize).collect(),
+    };
     let settings = ScriptSettings {
         fault_policy: setup.policy,
         max_ops_per_tick: setup.max_ops,
@@ -350,10 +383,22 @@ pub fn run_both(
         // In Play the setting asks for the interpreter; outside it, for compiled code.
         host.set_in_play(!compiled);
         let mut bindings = bindings();
-        if compiled {
+        let id = if compiled {
             add_compiled(&mut bindings);
-        }
-        let id = host.load_graph(program).unwrap();
+            host.set_write_back(setup.write_back);
+            if setup.from_code {
+                let code = *bindings
+                    .compiled_graphs()
+                    .iter()
+                    .find(|c| c.name() == name)
+                    .unwrap_or_else(|| panic!("no compiled code named {name}"));
+                host.load_compiled(&code).unwrap()
+            } else {
+                host.load_graph(program).unwrap()
+            }
+        } else {
+            host.load_graph(program).unwrap()
+        };
         Side {
             host,
             bindings,
@@ -371,6 +416,7 @@ pub fn run_both(
             setup,
             tick,
             program,
+            unobserved: &unobserved,
         };
         // The same host changes on both sides.
         for index in 0..PROPS.len() {

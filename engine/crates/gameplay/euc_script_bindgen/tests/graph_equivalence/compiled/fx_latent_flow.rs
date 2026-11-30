@@ -1,7 +1,7 @@
 //! Graph `fx_latent_flow` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x58b2c2c5bdb7e962`, back end version 1.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x58b2c2c5bdb7e962`, back end version 2.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,86 +10,125 @@
 use euc_script::compiled::prelude::*;
 
 /// `fx_latent_flow`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("fx_latent_flow", FINGERPRINT, 1, run);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("fx_latent_flow", FINGERPRINT, 2, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x58b2c2c5bdb7e962;
 
 type F<'r> = Frame<'r, crate::probe::Probe>;
 
-fn run(f: &mut F<'_>, block: BlockId) -> Step {
+/// The state layout and names the host runs this code with, without its program.
+fn layout() -> GraphLayout {
+    GraphLayout::new(0x00000000000000000000000000000000, 1, 0)
+        .registers(&[
+            Value::Float(0.0),
+            Value::Int(0),
+            Value::Entity(None),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(4),
+        ])
+        .gate(2, false)
+        .do_once(6, false)
+        .delay(8)
+        .host_items(&["p.int", "fx.count"])
+        .events(&["e2"])
+        .entry(1, EntryEvent::Tick, Some(BlockId(0)), &[Reg(0), Reg(1)])
+        .entry(3, EntryEvent::Custom { name: "e0".to_string() }, Some(BlockId(1)), &[])
+        .entry(4, EntryEvent::Custom { name: "e1".to_string() }, Some(BlockId(2)), &[])
+        .entry(5, EntryEvent::Custom { name: "e2".to_string() }, Some(BlockId(3)), &[])
+        .entry(7, EntryEvent::TriggerEnter { trigger: Some("t1".to_string()) }, Some(BlockId(5)), &[Reg(2)])
+        .block(2)
+        .block(2)
+        .block(2)
+        .block(2)
+        .block(6)
+        .block(6)
+        .delay_block(8, 2, Some(BlockId(7)))
+        .block(11)
+        .block(12)
+        .capability(HostCapability::ReadProperty("p.int".to_string()))
+        .capability(HostCapability::CallFunction("fx.count".to_string()))
+        .capability(HostCapability::EmitEvents)
+}
+
+/// Runs a block; `ALL` writes every result back, as the interpreter does.
+fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
-        0 => b0(f),
-        1 => b1(f),
-        2 => b2(f),
-        3 => b3(f),
-        4 => b4(f),
-        5 => b5(f),
-        6 => b6(f),
-        7 => b7(f),
-        8 => b8(f),
+        0 => b0::<ALL>(f),
+        1 => b1::<ALL>(f),
+        2 => b2::<ALL>(f),
+        3 => b3::<ALL>(f),
+        4 => b4::<ALL>(f),
+        5 => b5::<ALL>(f),
+        6 => b6::<ALL>(f),
+        7 => b7::<ALL>(f),
+        8 => b8::<ALL>(f),
         _ => Err(rt::missing_block(block)),
     }
 }
 
 /// Block 0, from node 2.
-fn b0(f: &mut F<'_>) -> Step {
+fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(0));
     f.charge()?;
     f.gate(0, GateAction::Enter, Some(BlockId(4)))
 }
 
 /// Block 1, from node 2.
-fn b1(f: &mut F<'_>) -> Step {
+fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(1));
     f.charge()?;
     f.gate(0, GateAction::Open, Some(BlockId(4)))
 }
 
 /// Block 2, from node 2.
-fn b2(f: &mut F<'_>) -> Step {
+fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(2));
     f.charge()?;
     f.gate(0, GateAction::Close, Some(BlockId(4)))
 }
 
 /// Block 3, from node 2.
-fn b3(f: &mut F<'_>) -> Step {
+fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(3));
     f.charge()?;
     f.gate(0, GateAction::Toggle, Some(BlockId(4)))
 }
 
 /// Block 4, from node 6.
-fn b4(f: &mut F<'_>) -> Step {
+fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(4));
     f.charge()?;
     f.do_once(1, false, Some(BlockId(6)))
 }
 
 /// Block 5, from node 6.
-fn b5(f: &mut F<'_>) -> Step {
+fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(5));
     f.charge()?;
     f.do_once(1, true, Some(BlockId(6)))
 }
 
 /// Block 6, from node 8.
-fn b6(f: &mut F<'_>) -> Step {
+fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 9: get "p.int"
     f.charge()?;
     f.host_get(0, Reg(3)).map_err(|e| rt::at_node(9, e))?;
     // node 10: IntRem
     f.charge()?;
     let r4: i64 = rt::int_rem(f.int(Reg(3)), 4);
-    f.set(Reg(4), Value::Int(r4));
+    if ALL {
+        f.set(Reg(4), Value::Int(r4));
+    }
     f.end_block(BlockId(6));
     f.charge()?;
     f.delay(2, r4, Some(BlockId(7)))
 }
 
 /// Block 7, from node 11.
-fn b7(f: &mut F<'_>) -> Step {
+fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 11: call "fx.count"
     f.charge()?;
     f.host_call(1, &[], Some(Reg(5))).map_err(|e| rt::at_node(11, e))?;
@@ -99,7 +138,7 @@ fn b7(f: &mut F<'_>) -> Step {
 }
 
 /// Block 8, from node 12.
-fn b8(f: &mut F<'_>) -> Step {
+fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 12: emit "e2"
     f.charge()?;
     f.emit(0).map_err(|e| rt::at_node(12, e))?;

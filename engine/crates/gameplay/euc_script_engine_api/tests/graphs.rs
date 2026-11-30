@@ -17,7 +17,7 @@ use euc_gameplay::{AttributeDef, AttributeSet, AttributeSetDef, DamageTaker, Lif
 use euc_math::Vec3;
 use euc_script::{
     FaultPolicy, GraphBackend, GraphCompiler, GraphProgram, HostBindings, Literal, PinType,
-    ScriptGraph, ScriptHost, ScriptSettings, TickEnv, Value,
+    ScriptGraph, ScriptHost, ScriptSettings, TickEnv, Value, WriteBack,
 };
 use euc_script_engine_api::{
     build_engine_graphs, engine_bindings, engine_graph_set, engine_registry, engine_rust_graphs,
@@ -307,10 +307,26 @@ fn engine_functions_run_the_same_compiled() {
         fault_policy: FaultPolicy::SkipThisTick,
         ..ScriptSettings::default()
     };
-    for (name, program) in programs() {
+    let rust = engine_rust_graphs(&engine_graph_set().unwrap(), &engine_registry());
+    // Every register written back (the whole state agrees), then only live ones, as a shipped
+    // build runs (SCRIPT-25): the registers the code keeps in locals are left out.
+    for (write_back, (name, program)) in [WriteBack::All, WriteBack::Live]
+        .into_iter()
+        .flat_map(|w| programs().into_iter().map(move |p| (w, p)))
+    {
+        let locals: Vec<usize> = match write_back {
+            WriteBack::All => Vec::new(),
+            WriteBack::Live => rust
+                .options(name)
+                .local_registers(&program)
+                .iter()
+                .map(|r| r.0 as usize)
+                .collect(),
+        };
         let mut interp = ScriptHost::with_settings(settings.clone());
         interp.set_in_play(true);
         let mut comp = ScriptHost::with_settings(settings.clone());
+        comp.set_write_back(write_back);
         let (mut ib, mut cb) = (bindings(), bindings());
         compiled::add_all(&mut cb);
         let (ii, ci) = (
@@ -354,7 +370,7 @@ fn engine_functions_run_the_same_compiled() {
                     let env = TickEnv::fixed(tick, 1.0 / 60.0);
                     let a = interp.tick(&mut iw, &mut ib, &env);
                     let b = comp.tick(&mut cw, &mut cb, &env);
-                    let at = format!("graph {name} tick {tick}");
+                    let at = format!("graph {name} tick {tick} ({write_back:?})");
                     assert_eq!(
                         comp.module_backend(ci),
                         Some(GraphBackend::Compiled),
@@ -367,7 +383,14 @@ fn engine_functions_run_the_same_compiled() {
                         comp.graph_state(ci).unwrap(),
                     );
                     assert_eq!(bits(sa.variables()), bits(sb.variables()), "{at}");
-                    assert_eq!(bits(sa.registers()), bits(sb.registers()), "{at}");
+                    let observed = |s: &euc_script::GraphState| {
+                        let mut v = bits(s.registers());
+                        for i in &locals {
+                            v[*i].clear();
+                        }
+                        v
+                    };
+                    assert_eq!(observed(sa), observed(sb), "{at}");
                     let taker = entities[0].unwrap();
                     assert_eq!(
                         format!("{:?}", iw.get::<DamageTaker>(taker)),

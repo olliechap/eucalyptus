@@ -1,7 +1,7 @@
 //! Graph `rand_105` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x7002a1f69c56b311`, back end version 1.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x7002a1f69c56b311`, back end version 2.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,26 +10,83 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_105`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_105", FINGERPRINT, 1, run);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_105", FINGERPRINT, 2, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x7002a1f69c56b311;
 
 type F<'r> = Frame<'r, crate::probe::Probe>;
 
-fn run(f: &mut F<'_>, block: BlockId) -> Step {
+/// The state layout and names the host runs this code with, without its program.
+fn layout() -> GraphLayout {
+    GraphLayout::new(0x00000000000000000000000000000000, 1, 0)
+        .registers(&[
+            Value::Float(0.0),
+            Value::Int(0),
+            Value::Entity(None),
+            Value::Transform(Transform::IDENTITY),
+            Value::Vec2(Vec2::ZERO),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Vec4(Vec4::ZERO),
+            Value::Vec3(Vec3::ZERO),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Vec3(Vec3::ZERO),
+            Value::Vec3(Vec3::ZERO),
+            Value::Vec3(Vec3::ZERO),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Entity(None),
+            Value::Vec3(Vec3::ZERO),
+            Value::Vec3(Vec3::ZERO),
+            Value::Quat(Quat::IDENTITY),
+            Value::Vec3(Vec3::ZERO),
+            Value::Transform(Transform { translation: Vec3::new(0.0, 0.5, -1.0), rotation: Quat::IDENTITY, scale: Vec3::new(-1.0, 1.0, -1.0) }),
+        ])
+        .variable("v0", PinType::Quat, Value::Quat(Quat { x: 0.0, y: 0.70710677, z: 0.0, w: 0.70710677 }))
+        .variable("v1", PinType::Vec3, Value::Vec3(Vec3::new(0.5, 2.0, -3.25)))
+        .variable("v2", PinType::Quat, Value::Quat(Quat::IDENTITY))
+        .variable("v3", PinType::Vec3, Value::Vec3(Vec3::ZERO))
+        .host_items(&["p.transform", "p.vec2", "p.vec4", "p.vec3", "fx.note", "p.entity", "probe::turn"])
+        .entry(1, EntryEvent::BeginPlay, None, &[])
+        .entry(2, EntryEvent::Tick, Some(BlockId(0)), &[Reg(0), Reg(1)])
+        .entry(3, EntryEvent::TriggerExit { trigger: None }, Some(BlockId(1)), &[Reg(2)])
+        .entry(4, EntryEvent::Custom { name: "e0".to_string() }, None, &[])
+        .block(5)
+        .block(7)
+        .block(8)
+        .block(17)
+        .block(21)
+        .capability(HostCapability::ReadProperty("p.entity".to_string()))
+        .capability(HostCapability::ReadProperty("p.transform".to_string()))
+        .capability(HostCapability::ReadProperty("p.vec3".to_string()))
+        .capability(HostCapability::ReadProperty("p.vec4".to_string()))
+        .capability(HostCapability::WriteProperty("p.transform".to_string()))
+        .capability(HostCapability::WriteProperty("p.vec2".to_string()))
+        .capability(HostCapability::CallFunction("fx.note".to_string()))
+        .capability(HostCapability::CallFunction("probe::turn".to_string()))
+        .capability(HostCapability::ReadWind)
+}
+
+/// Runs a block; `ALL` writes every result back, as the interpreter does.
+fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
-        0 => b0(f),
-        1 => b1(f),
-        2 => b2(f),
-        3 => b3(f),
-        4 => b4(f),
+        0 => b0::<ALL>(f),
+        1 => b1::<ALL>(f),
+        2 => b2::<ALL>(f),
+        3 => b3::<ALL>(f),
+        4 => b4::<ALL>(f),
         _ => Err(rt::missing_block(block)),
     }
 }
 
 /// Block 0, from node 5.
-fn b0(f: &mut F<'_>) -> Step {
+fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 6: get "p.transform"
     f.charge()?;
     f.host_get(0, Reg(3)).map_err(|e| rt::at_node(6, e))?;
@@ -42,27 +99,35 @@ fn b0(f: &mut F<'_>) -> Step {
 }
 
 /// Block 1, from node 7.
-fn b1(f: &mut F<'_>) -> Step {
+fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(1));
     f.charge()?;
     Ok(f.sequence(&[Some(BlockId(2)), Some(BlockId(3))]))
 }
 
 /// Block 2, from node 8.
-fn b2(f: &mut F<'_>) -> Step {
+fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 11: get "p.vec4"
     f.charge()?;
     f.host_get(2, Reg(9)).map_err(|e| rt::at_node(11, e))?;
     // node 10: Break Vec4
     f.charge()?;
     let r5: f64 = f64::from(f.vec4(Reg(9)).x);
-    f.set(Reg(5), Value::Float(r5));
+    if ALL {
+        f.set(Reg(5), Value::Float(r5));
+    }
     let r6: f64 = f64::from(f.vec4(Reg(9)).y);
-    f.set(Reg(6), Value::Float(r6));
+    if ALL {
+        f.set(Reg(6), Value::Float(r6));
+    }
     let r7: f64 = f64::from(f.vec4(Reg(9)).z);
-    f.set(Reg(7), Value::Float(r7));
+    if ALL {
+        f.set(Reg(7), Value::Float(r7));
+    }
     let r8: f64 = f64::from(f.vec4(Reg(9)).w);
-    f.set(Reg(8), Value::Float(r8));
+    if ALL {
+        f.set(Reg(8), Value::Float(r8));
+    }
     // node 14: get "p.vec3"
     f.charge()?;
     f.host_get(3, Reg(14)).map_err(|e| rt::at_node(14, e))?;
@@ -72,30 +137,48 @@ fn b2(f: &mut F<'_>) -> Step {
     // node 13: Vec3Add
     f.charge()?;
     let r13: Vec3 = f.vec3(Reg(14)) + f.vec3(Reg(15));
-    f.set(Reg(13), Value::Vec3(r13));
+    if ALL {
+        f.set(Reg(13), Value::Vec3(r13));
+    }
     // node 16: Break Vec4
     f.charge()?;
     let r16: f64 = f64::from(f.vec4(Reg(9)).x);
-    f.set(Reg(16), Value::Float(r16));
+    if ALL {
+        f.set(Reg(16), Value::Float(r16));
+    }
     let r17: f64 = f64::from(f.vec4(Reg(9)).y);
-    f.set(Reg(17), Value::Float(r17));
+    if ALL {
+        f.set(Reg(17), Value::Float(r17));
+    }
     let r18: f64 = f64::from(f.vec4(Reg(9)).z);
-    f.set(Reg(18), Value::Float(r18));
+    if ALL {
+        f.set(Reg(18), Value::Float(r18));
+    }
     let r19: f64 = f64::from(f.vec4(Reg(9)).w);
-    f.set(Reg(19), Value::Float(r19));
+    if ALL {
+        f.set(Reg(19), Value::Float(r19));
+    }
     // node 12: wind
     f.charge()?;
     let wind = f.wind(r13, r16 as f32);
     let r10: Vec3 = wind.0;
-    f.set(Reg(10), Value::Vec3(r10));
+    if ALL {
+        f.set(Reg(10), Value::Vec3(r10));
+    }
     let r11: f64 = wind.1;
-    f.set(Reg(11), Value::Float(r11));
+    if ALL {
+        f.set(Reg(11), Value::Float(r11));
+    }
     let r12: f64 = wind.2;
-    f.set(Reg(12), Value::Float(r12));
+    if ALL {
+        f.set(Reg(12), Value::Float(r12));
+    }
     // node 9: Make Vec2
     f.charge()?;
     let r4: Vec2 = Vec2::new(r8 as f32, r11 as f32);
-    f.set(Reg(4), Value::Vec2(r4));
+    if ALL {
+        f.set(Reg(4), Value::Vec2(r4));
+    }
     // node 8: set "p.vec2"
     f.charge()?;
     f.host_set(1, Value::Vec2(r4)).map_err(|e| rt::at_node(8, e))?;
@@ -105,25 +188,33 @@ fn b2(f: &mut F<'_>) -> Step {
 }
 
 /// Block 3, from node 17.
-fn b3(f: &mut F<'_>) -> Step {
+fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 18: get "p.entity"
     f.charge()?;
     f.host_get(5, Reg(20)).map_err(|e| rt::at_node(18, e))?;
     // node 20: Break Transform
     f.charge()?;
     let r22: Vec3 = Transform { translation: Vec3::new(0.0, 0.5, -1.0), rotation: Quat::IDENTITY, scale: Vec3::new(-1.0, 1.0, -1.0) }.translation;
-    f.set(Reg(22), Value::Vec3(r22));
+    if ALL {
+        f.set(Reg(22), Value::Vec3(r22));
+    }
     let r23: Quat = Transform { translation: Vec3::new(0.0, 0.5, -1.0), rotation: Quat::IDENTITY, scale: Vec3::new(-1.0, 1.0, -1.0) }.rotation;
-    f.set(Reg(23), Value::Quat(r23));
+    if ALL {
+        f.set(Reg(23), Value::Quat(r23));
+    }
     let r24: Vec3 = Transform { translation: Vec3::new(0.0, 0.5, -1.0), rotation: Quat::IDENTITY, scale: Vec3::new(-1.0, 1.0, -1.0) }.scale;
-    f.set(Reg(24), Value::Vec3(r24));
+    if ALL {
+        f.set(Reg(24), Value::Vec3(r24));
+    }
     // node 19: call "probe::turn", directly
     f.charge()?;
     let a0 = r23;
     let a1 = r22;
     f.direct_call();
     let r21: Vec3 = crate::probe::api::turn(a0, a1);
-    f.set(Reg(21), Value::Vec3(r21));
+    if ALL {
+        f.set(Reg(21), Value::Vec3(r21));
+    }
     // node 17: call "fx.note"
     f.charge()?;
     f.host_call(4, &[f.get(Reg(20)), Value::Vec3(r21)], None).map_err(|e| rt::at_node(17, e))?;
@@ -133,7 +224,7 @@ fn b3(f: &mut F<'_>) -> Step {
 }
 
 /// Block 4, from node 21.
-fn b4(f: &mut F<'_>) -> Step {
+fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(4));
     f.charge()?;
     Ok(f.sequence(&[None, None]))

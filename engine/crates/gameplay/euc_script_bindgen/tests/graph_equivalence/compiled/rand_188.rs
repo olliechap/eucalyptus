@@ -1,7 +1,7 @@
 //! Graph `rand_188` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0xcea8af06ea2cf1e4`, back end version 1.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0xcea8af06ea2cf1e4`, back end version 2.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,50 +10,115 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_188`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_188", FINGERPRINT, 1, run);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_188", FINGERPRINT, 2, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0xcea8af06ea2cf1e4;
 
 type F<'r> = Frame<'r, crate::probe::Probe>;
 
-fn run(f: &mut F<'_>, block: BlockId) -> Step {
+/// The state layout and names the host runs this code with, without its program.
+fn layout() -> GraphLayout {
+    GraphLayout::new(0x00000000000000000000000000000000, 1, 0)
+        .registers(&[
+            Value::Float(0.0),
+            Value::Int(0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Quat(Quat::IDENTITY),
+            Value::Vec2(Vec2::ZERO),
+            Value::Entity(None),
+            Value::Entity(None),
+            Value::Vec3(Vec3::ZERO),
+            Value::Vec3(Vec3::new(-1.0, 0.125, -3.25)),
+            Value::Vec2(Vec2::ZERO),
+            Value::Vec3(Vec3::new(-1.0, -1.0, 0.125)),
+            Value::Float(-42.125),
+            Value::Vec3(Vec3::new(-1.0, 0.125, -3.25)),
+        ])
+        .variable("v0", PinType::Vec2, Value::Vec2(Vec2::new(0.125, 1.0)))
+        .variable("v1", PinType::Quat, Value::Quat(Quat::IDENTITY))
+        .do_once(9, false)
+        .gate(20, true)
+        .host_items(&["fx.wrong", "probe::poke", "p.entity", "probe::pick", "p.vec3"])
+        .entry(1, EntryEvent::BeginPlay, None, &[])
+        .entry(2, EntryEvent::Tick, Some(BlockId(0)), &[Reg(0), Reg(1)])
+        .entry(3, EntryEvent::Custom { name: "e0".to_string() }, Some(BlockId(2)), &[])
+        .entry(4, EntryEvent::Custom { name: "e1".to_string() }, Some(BlockId(8)), &[])
+        .block(5)
+        .block(8)
+        .block(9)
+        .block(9)
+        .block(10)
+        .block(11)
+        .block(12)
+        .block(13)
+        .block(16)
+        .block(17)
+        .block(19)
+        .block(20)
+        .block(20)
+        .block(20)
+        .block(20)
+        .capability(HostCapability::ReadProperty("p.entity".to_string()))
+        .capability(HostCapability::WriteProperty("p.entity".to_string()))
+        .capability(HostCapability::WriteProperty("p.vec3".to_string()))
+        .capability(HostCapability::CallFunction("fx.wrong".to_string()))
+        .capability(HostCapability::CallFunction("probe::pick".to_string()))
+        .capability(HostCapability::CallFunction("probe::poke".to_string()))
+}
+
+/// Runs a block; `ALL` writes every result back, as the interpreter does.
+fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
-        0 => b0(f),
-        1 => b1(f),
-        2 => b2(f),
-        3 => b3(f),
-        4 => b4(f),
-        5 => b5(f),
-        6 => b6(f),
-        7 => b7(f),
-        8 => b8(f),
-        9 => b9(f),
-        10 => b10(f),
-        11 => b11(f),
-        12 => b12(f),
-        13 => b13(f),
-        14 => b14(f),
+        0 => b0::<ALL>(f),
+        1 => b1::<ALL>(f),
+        2 => b2::<ALL>(f),
+        3 => b3::<ALL>(f),
+        4 => b4::<ALL>(f),
+        5 => b5::<ALL>(f),
+        6 => b6::<ALL>(f),
+        7 => b7::<ALL>(f),
+        8 => b8::<ALL>(f),
+        9 => b9::<ALL>(f),
+        10 => b10::<ALL>(f),
+        11 => b11::<ALL>(f),
+        12 => b12::<ALL>(f),
+        13 => b13::<ALL>(f),
+        14 => b14::<ALL>(f),
         _ => Err(rt::missing_block(block)),
     }
 }
 
 /// Block 0, from node 5.
-fn b0(f: &mut F<'_>) -> Step {
+fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 7: QuatFromEuler
     f.charge()?;
     let r7: Quat = rt::quat_from_euler(Vec3::new(-1.0, 0.125, -3.25));
-    f.set(Reg(7), Value::Quat(r7));
+    if ALL {
+        f.set(Reg(7), Value::Quat(r7));
+    }
     // node 6: Break Quat
     f.charge()?;
     let r3: f64 = f64::from(r7.x);
-    f.set(Reg(3), Value::Float(r3));
+    if ALL {
+        f.set(Reg(3), Value::Float(r3));
+    }
     let r4: f64 = f64::from(r7.y);
-    f.set(Reg(4), Value::Float(r4));
+    if ALL {
+        f.set(Reg(4), Value::Float(r4));
+    }
     let r5: f64 = f64::from(r7.z);
-    f.set(Reg(5), Value::Float(r5));
+    if ALL {
+        f.set(Reg(5), Value::Float(r5));
+    }
     let r6: f64 = f64::from(r7.w);
-    f.set(Reg(6), Value::Float(r6));
+    if ALL {
+        f.set(Reg(6), Value::Float(r6));
+    }
     // node 5: call "fx.wrong"
     f.charge()?;
     f.host_call(0, &[Value::Float(r4)], Some(Reg(2))).map_err(|e| rt::at_node(5, e))?;
@@ -63,7 +128,7 @@ fn b0(f: &mut F<'_>) -> Step {
 }
 
 /// Block 1, from node 8.
-fn b1(f: &mut F<'_>) -> Step {
+fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 8: call "probe::poke", directly
     f.charge()?;
     let cx = f.direct_call();
@@ -74,42 +139,44 @@ fn b1(f: &mut F<'_>) -> Step {
 }
 
 /// Block 2, from node 9.
-fn b2(f: &mut F<'_>) -> Step {
+fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(2));
     f.charge()?;
     f.do_once(0, false, Some(BlockId(4)))
 }
 
 /// Block 3, from node 9.
-fn b3(f: &mut F<'_>) -> Step {
+fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(3));
     f.charge()?;
     f.do_once(0, true, Some(BlockId(4)))
 }
 
 /// Block 4, from node 10.
-fn b4(f: &mut F<'_>) -> Step {
+fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 10: set variable "v0"
     f.charge()?;
     f.store_var(0, Value::Vec2(Vec2::ZERO)).map_err(|e| rt::at_node(10, e))?;
     // node 10: Copy
     f.charge()?;
     let r8: Vec2 = Vec2::ZERO;
-    f.set(Reg(8), Value::Vec2(r8));
+    if ALL {
+        f.set(Reg(8), Value::Vec2(r8));
+    }
     f.end_block(BlockId(4));
     f.charge()?;
     Ok(Some(BlockId(5)))
 }
 
 /// Block 5, from node 11.
-fn b5(f: &mut F<'_>) -> Step {
+fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(5));
     f.charge()?;
     Ok(f.sequence(&[Some(BlockId(6)), Some(BlockId(7))]))
 }
 
 /// Block 6, from node 12.
-fn b6(f: &mut F<'_>) -> Step {
+fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 12: call "probe::poke", directly
     f.charge()?;
     let cx = f.direct_call();
@@ -120,7 +187,7 @@ fn b6(f: &mut F<'_>) -> Step {
 }
 
 /// Block 7, from node 13.
-fn b7(f: &mut F<'_>) -> Step {
+fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 15: get "p.entity"
     f.charge()?;
     f.host_get(2, Reg(10)).map_err(|e| rt::at_node(15, e))?;
@@ -131,7 +198,9 @@ fn b7(f: &mut F<'_>) -> Step {
     f.direct_call();
     let a1 = rt::arg_entity(a1).map_err(|e| rt::at_node(14, rt::arg_failed("probe::pick", "b", e)))?;
     let r9: Option<Entity> = Some(crate::probe::api::pick(a0, a1));
-    f.set(Reg(9), Value::Entity(r9));
+    if ALL {
+        f.set(Reg(9), Value::Entity(r9));
+    }
     // node 13: set "p.entity"
     f.charge()?;
     f.host_set(2, Value::Entity(r9)).map_err(|e| rt::at_node(13, e))?;
@@ -141,7 +210,7 @@ fn b7(f: &mut F<'_>) -> Step {
 }
 
 /// Block 8, from node 16.
-fn b8(f: &mut F<'_>) -> Step {
+fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 16: set "p.vec3"
     f.charge()?;
     f.host_set(4, Value::Vec3(Vec3::new(-1.0, -1.0, 0.125))).map_err(|e| rt::at_node(16, e))?;
@@ -151,25 +220,37 @@ fn b8(f: &mut F<'_>) -> Step {
 }
 
 /// Block 9, from node 17.
-fn b9(f: &mut F<'_>) -> Step {
+fn b9<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 7: QuatFromEuler
     f.charge()?;
     let r7: Quat = rt::quat_from_euler(Vec3::new(-1.0, 0.125, -3.25));
-    f.set(Reg(7), Value::Quat(r7));
+    if ALL {
+        f.set(Reg(7), Value::Quat(r7));
+    }
     // node 6: Break Quat
     f.charge()?;
     let r3: f64 = f64::from(r7.x);
-    f.set(Reg(3), Value::Float(r3));
+    if ALL {
+        f.set(Reg(3), Value::Float(r3));
+    }
     let r4: f64 = f64::from(r7.y);
-    f.set(Reg(4), Value::Float(r4));
+    if ALL {
+        f.set(Reg(4), Value::Float(r4));
+    }
     let r5: f64 = f64::from(r7.z);
-    f.set(Reg(5), Value::Float(r5));
+    if ALL {
+        f.set(Reg(5), Value::Float(r5));
+    }
     let r6: f64 = f64::from(r7.w);
-    f.set(Reg(6), Value::Float(r6));
+    if ALL {
+        f.set(Reg(6), Value::Float(r6));
+    }
     // node 18: MakeVec3
     f.charge()?;
     let r11: Vec3 = Vec3::new(-42.125, r6 as f32, f.float(Reg(0)) as f32);
-    f.set(Reg(11), Value::Vec3(r11));
+    if ALL {
+        f.set(Reg(11), Value::Vec3(r11));
+    }
     // node 17: set "p.vec3"
     f.charge()?;
     f.host_set(4, Value::Vec3(r11)).map_err(|e| rt::at_node(17, e))?;
@@ -179,35 +260,35 @@ fn b9(f: &mut F<'_>) -> Step {
 }
 
 /// Block 10, from node 19.
-fn b10(f: &mut F<'_>) -> Step {
+fn b10<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(10));
     f.charge()?;
     Ok(f.sequence(&[None, Some(BlockId(12))]))
 }
 
 /// Block 11, from node 20.
-fn b11(f: &mut F<'_>) -> Step {
+fn b11<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(11));
     f.charge()?;
     f.gate(1, GateAction::Enter, None)
 }
 
 /// Block 12, from node 20.
-fn b12(f: &mut F<'_>) -> Step {
+fn b12<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(12));
     f.charge()?;
     f.gate(1, GateAction::Open, None)
 }
 
 /// Block 13, from node 20.
-fn b13(f: &mut F<'_>) -> Step {
+fn b13<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(13));
     f.charge()?;
     f.gate(1, GateAction::Close, None)
 }
 
 /// Block 14, from node 20.
-fn b14(f: &mut F<'_>) -> Step {
+fn b14<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(14));
     f.charge()?;
     f.gate(1, GateAction::Toggle, None)
