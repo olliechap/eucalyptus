@@ -19,8 +19,11 @@ use serde::{Deserialize, Serialize};
 /// The profiles file, relative to the engine workspace.
 pub const PROFILES: &str = "ci/profiles.ron";
 
-/// Features a shipping profile may never turn on, by name or as `crate/name`.
-pub const DEV_ONLY_FEATURES: &[&str] = &["editor", "tools", "leak-sampling", "fuzzing"];
+/// Features a shipping profile may never turn on, by name or as `crate/name`. `interpreter` is
+/// `euc_script`'s graph interpreter: a shipped game runs its graphs only as compiled code
+/// (SCRIPT-25).
+pub const DEV_ONLY_FEATURES: &[&str] =
+    &["editor", "tools", "leak-sampling", "fuzzing", "interpreter"];
 
 /// What a profile builds for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

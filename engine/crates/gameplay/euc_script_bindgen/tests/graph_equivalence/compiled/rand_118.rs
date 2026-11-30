@@ -1,7 +1,7 @@
 //! Graph `rand_118` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x8036a6efecb5c0a4`, back end version 1.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x8036a6efecb5c0a4`, back end version 2.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,47 +10,93 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_118`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_118", FINGERPRINT, 1, run);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_118", FINGERPRINT, 2, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x8036a6efecb5c0a4;
 
 type F<'r> = Frame<'r, crate::probe::Probe>;
 
-fn run(f: &mut F<'_>, block: BlockId) -> Step {
+/// The state layout and names the host runs this code with, without its program.
+fn layout() -> GraphLayout {
+    GraphLayout::new(0x00000000000000000000000000000000, 1, 0)
+        .registers(&[
+            Value::Float(0.0),
+            Value::Int(0),
+            Value::Vec3(Vec3::ZERO),
+            Value::Quat(Quat::IDENTITY),
+            Value::Int(0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Vec4(Vec4::ZERO),
+            Value::Vec4(Vec4::ZERO),
+            Value::Vec4(Vec4::ZERO),
+            Value::Float(0.0),
+            Value::Int(0),
+            Value::Vec3(Vec3::ZERO),
+            Value::Int(7),
+            Value::Int(2),
+            Value::Float(0.0),
+            Value::Float(0.0),
+        ])
+        .variable("v0", PinType::Float, Value::Float(0.0))
+        .variable("v1", PinType::Vec3, Value::Vec3(Vec3::new(0.125, -1.0, -3.25)))
+        .variable("v2", PinType::Vec3, Value::Vec3(Vec3::new(0.0, -3.25, -1.0)))
+        .do_once(12, false)
+        .host_items(&["p.quat", "p.vec4"])
+        .entry(1, EntryEvent::BeginPlay, Some(BlockId(0)), &[])
+        .entry(2, EntryEvent::Tick, None, &[Reg(0), Reg(1)])
+        .block(3)
+        .block(4)
+        .block(12)
+        .block(12)
+        .capability(HostCapability::ReadProperty("p.vec4".to_string()))
+        .capability(HostCapability::WriteProperty("p.quat".to_string()))
+}
+
+/// Runs a block; `ALL` writes every result back, as the interpreter does.
+fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
-        0 => b0(f),
-        1 => b1(f),
-        2 => b2(f),
-        3 => b3(f),
+        0 => b0::<ALL>(f),
+        1 => b1::<ALL>(f),
+        2 => b2::<ALL>(f),
+        3 => b3::<ALL>(f),
         _ => Err(rt::missing_block(block)),
     }
 }
 
 /// Block 0, from node 3.
-fn b0(f: &mut F<'_>) -> Step {
+fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 3: set variable "v2"
     f.charge()?;
     f.store_var(2, Value::Vec3(Vec3::ZERO)).map_err(|e| rt::at_node(3, e))?;
     // node 3: Copy
     f.charge()?;
     let r2: Vec3 = Vec3::ZERO;
-    f.set(Reg(2), Value::Vec3(r2));
+    if ALL {
+        f.set(Reg(2), Value::Vec3(r2));
+    }
     f.end_block(BlockId(0));
     f.charge()?;
     Ok(Some(BlockId(1)))
 }
 
 /// Block 1, from node 4.
-fn b1(f: &mut F<'_>) -> Step {
+fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 6: IntMul
     f.charge()?;
     let r4: i64 = i64::wrapping_mul(7, 2);
-    f.set(Reg(4), Value::Int(r4));
+    if ALL {
+        f.set(Reg(4), Value::Int(r4));
+    }
     // node 5: Int to Float
     f.charge()?;
     let r17: f64 = rt::widen(r4);
-    f.set(Reg(17), Value::Float(r17));
+    if ALL {
+        f.set(Reg(17), Value::Float(r17));
+    }
     // node 9: get "p.vec4"
     f.charge()?;
     f.host_get(1, Reg(10)).map_err(|e| rt::at_node(9, e))?;
@@ -60,27 +106,43 @@ fn b1(f: &mut F<'_>) -> Step {
     // node 8: Vec4Add
     f.charge()?;
     let r9: Vec4 = f.vec4(Reg(10)) + f.vec4(Reg(11));
-    f.set(Reg(9), Value::Vec4(r9));
+    if ALL {
+        f.set(Reg(9), Value::Vec4(r9));
+    }
     // node 7: Break Vec4
     f.charge()?;
     let r5: f64 = f64::from(r9.x);
-    f.set(Reg(5), Value::Float(r5));
+    if ALL {
+        f.set(Reg(5), Value::Float(r5));
+    }
     let r6: f64 = f64::from(r9.y);
-    f.set(Reg(6), Value::Float(r6));
+    if ALL {
+        f.set(Reg(6), Value::Float(r6));
+    }
     let r7: f64 = f64::from(r9.z);
-    f.set(Reg(7), Value::Float(r7));
+    if ALL {
+        f.set(Reg(7), Value::Float(r7));
+    }
     let r8: f64 = f64::from(r9.w);
-    f.set(Reg(8), Value::Float(r8));
+    if ALL {
+        f.set(Reg(8), Value::Float(r8));
+    }
     // node 11: time
     f.charge()?;
     let r12: f64 = f.game_seconds();
-    f.set(Reg(12), Value::Float(r12));
+    if ALL {
+        f.set(Reg(12), Value::Float(r12));
+    }
     let r13: i64 = f.tick();
-    f.set(Reg(13), Value::Int(r13));
+    if ALL {
+        f.set(Reg(13), Value::Int(r13));
+    }
     // node 5: Make Quat
     f.charge()?;
     let r3: Quat = rt::quat_make(r17 as f32, 0.0, r6 as f32, r12 as f32);
-    f.set(Reg(3), Value::Quat(r3));
+    if ALL {
+        f.set(Reg(3), Value::Quat(r3));
+    }
     // node 4: set "p.quat"
     f.charge()?;
     f.host_set(0, Value::Quat(r3)).map_err(|e| rt::at_node(4, e))?;
@@ -90,14 +152,14 @@ fn b1(f: &mut F<'_>) -> Step {
 }
 
 /// Block 2, from node 12.
-fn b2(f: &mut F<'_>) -> Step {
+fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(2));
     f.charge()?;
     f.do_once(0, false, None)
 }
 
 /// Block 3, from node 12.
-fn b3(f: &mut F<'_>) -> Step {
+fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(3));
     f.charge()?;
     f.do_once(0, true, None)

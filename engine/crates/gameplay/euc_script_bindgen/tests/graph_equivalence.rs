@@ -3,6 +3,11 @@
 //! host values, events and variable writes, under every fault policy, with a normal and a tight
 //! op budget, with and without wind; the two must agree on everything after every tick.
 //!
+//! SCRIPT-25: the compiled side runs with every register written back (the whole state must
+//! match) and with only live registers written back, as a shipped build runs (everything
+//! observable must match; `run.rs` says what that is), and loads the graph either from its
+//! program or from its code alone.
+//!
 //! The compiled code is kept fresh by `compiled_code_is_fresh`: `EUC_BLESS=1` rewrites it.
 
 use std::path::{Path, PathBuf};
@@ -11,7 +16,7 @@ use euc_memory::CountingAllocator;
 use euc_script::nodes::CORE_NODE_KINDS;
 use euc_script::{
     DebugRequest, DebugResponse, FaultPolicy, GraphBackend, GraphCompiler, GraphProgram,
-    HostBindings, PinType, RustEmit, ScriptHost, ScriptSettings, TickEnv, Value,
+    HostBindings, PinType, RustEmit, ScriptHost, ScriptSettings, TickEnv, Value, WriteBack,
 };
 use euc_script_bindgen::{GeneratedGraphs, RustGraphs};
 
@@ -45,6 +50,21 @@ fn programs() -> Vec<(String, GraphProgram)> {
             (name, program)
         })
         .collect()
+}
+
+/// The emit options `RustGraphs` gives graph `name`.
+fn emit_options(name: &str) -> RustEmit {
+    let mut options =
+        RustEmit::new(name, "crate::probe::Probe").with_local_crate(env!("CARGO_CRATE_NAME"));
+    for info in probe::functions() {
+        options = options.with_function(info);
+    }
+    options
+}
+
+/// The registers graph `name`'s code keeps only in locals.
+fn locals(name: &str, program: &GraphProgram) -> Vec<euc_script::ir::Reg> {
+    emit_options(name).local_registers(program)
 }
 
 /// The corpus as `RustGraphs` writes it.
@@ -98,13 +118,17 @@ fn setups() -> Vec<Setup> {
             FaultPolicy::ReloadLastGood,
         ] {
             for max_ops in [100_000, 60] {
-                out.push(Setup {
-                    seed,
-                    ticks: 40,
-                    policy,
-                    max_ops,
-                    wind: seed == 1,
-                });
+                for write_back in [WriteBack::All, WriteBack::Live] {
+                    out.push(Setup {
+                        seed,
+                        ticks: 40,
+                        policy,
+                        max_ops,
+                        wind: seed == 1,
+                        write_back,
+                        from_code: seed == 1,
+                    });
+                }
             }
         }
     }
@@ -115,8 +139,9 @@ fn setups() -> Vec<Setup> {
 fn every_graph_runs_the_same_on_both_back_ends() {
     let mut failures = Vec::new();
     for (name, program) in programs() {
+        let locals = locals(&name, &program);
         for setup in setups() {
-            if let Err(why) = run_both(&name, &program, setup, compiled::add_all) {
+            if let Err(why) = run_both(&name, &program, setup, compiled::add_all, &locals) {
                 failures.push(why);
                 break;
             }
@@ -293,6 +318,12 @@ fn switching_back_end_keeps_state() {
         "rand_042",
     ] {
         let program = program(name);
+        // The switching host writes back only live registers (SCRIPT-25), so the registers its
+        // code keeps in locals are left out; every value a block or a later tick reads is in.
+        let locals: Vec<usize> = locals(name, &program)
+            .iter()
+            .map(|r| r.0 as usize)
+            .collect();
         // Faults skip the tick, so a module keeps running and keeps switching.
         let settings = ScriptSettings {
             fault_policy: FaultPolicy::SkipThisTick,
@@ -334,7 +365,8 @@ fn switching_back_end_keeps_state() {
                 ra.registers()
                     .iter()
                     .zip(sa.registers())
-                    .all(|(x, y)| run::bits(x) == run::bits(y))
+                    .enumerate()
+                    .all(|(i, (x, y))| locals.contains(&i) || run::bits(x) == run::bits(y))
                     && ra
                         .variables()
                         .iter()
@@ -436,4 +468,270 @@ fn direct_calls_allocate_nothing() {
     });
     assert_eq!(allocations, 0, "a compiled tick of direct calls allocated");
     assert!(matches!(host.variable(id, "x"), Some(Value::Float(x)) if x != 0.0));
+}
+
+#[test]
+fn compiled_layouts_are_their_programs() {
+    // The layout each module carries is what the host keeps of its program when it loads the
+    // code alone (SCRIPT-25).
+    let mut b = bindings();
+    compiled::add_all(&mut b);
+    for (name, program) in programs() {
+        let code = b
+            .compiled_graphs()
+            .iter()
+            .find(|c| c.name() == name)
+            .unwrap_or_else(|| panic!("no code for {name}"));
+        assert_eq!(code.fingerprint(), program.fingerprint(), "{name}");
+        assert_eq!(
+            code.layout().into_program(),
+            program.layout_only(),
+            "{name}: the code's layout is not its program's"
+        );
+    }
+}
+
+#[test]
+fn most_results_stay_in_locals() {
+    // Over the corpus, the registers compiled code keeps only in locals (SCRIPT-25), against
+    // every register some op computes into a local.
+    let (mut local, mut graphs_with) = (0usize, 0usize);
+    let mut total = 0usize;
+    for (name, program) in programs() {
+        let n = locals(&name, &program).len();
+        local += n;
+        graphs_with += usize::from(n > 0);
+        total += program.registers.len();
+    }
+    println!("{local} of {total} registers stay in locals, in {graphs_with} graphs");
+    assert!(
+        graphs_with * 2 > corpus::SIZE,
+        "only {graphs_with} graphs keep a register in a local"
+    );
+    // A register an entry fills or a later block reads is always written back.
+    let program = program("fx_latent_flow");
+    let kept = locals("fx_latent_flow", &program);
+    for entry in &program.entries {
+        for out in &entry.outputs {
+            assert!(!kept.contains(out), "entry output {out:?} kept in a local");
+        }
+    }
+}
+
+#[test]
+fn live_write_back_leaves_locals_out_of_the_state() {
+    // The same run with every register written back and with live ones only: observable state
+    // agrees, and some local register's state differs (it was never written back).
+    let mut differed = 0;
+    for name in ["rand_007", "rand_042", "fx_variables", "fx_direct_calls"] {
+        let program = program(name);
+        let locals = locals(name, &program);
+        let mut states = Vec::new();
+        for write_back in [WriteBack::All, WriteBack::Live] {
+            let mut b = bindings();
+            compiled::add_all(&mut b);
+            let mut host = ScriptHost::with_settings(ScriptSettings {
+                fault_policy: FaultPolicy::SkipThisTick,
+                ..ScriptSettings::default()
+            });
+            host.set_write_back(write_back);
+            assert_eq!(host.write_back(), write_back);
+            let id = host.load_graph(&program).unwrap();
+            let mut probe = Probe::default();
+            let mut faults = Vec::new();
+            for n in 0..10 {
+                host.raise_custom("e0");
+                let report = host.tick(&mut probe, &mut b, &TickEnv::fixed(n, 0.5));
+                faults.extend(report.faults.into_iter().map(|(_, m)| m));
+            }
+            assert_eq!(host.module_backend(id), Some(GraphBackend::Compiled));
+            states.push((
+                host.graph_state(id).unwrap().clone(),
+                (probe.log.0.len(), faults),
+            ));
+        }
+        let (all, live) = (&states[0], &states[1]);
+        assert_eq!(all.1, live.1, "{name}: host calls or faults differ");
+        assert_eq!(all.0.variables().len(), live.0.variables().len());
+        for (i, (x, y)) in all.0.registers().iter().zip(live.0.registers()).enumerate() {
+            let local = locals.iter().any(|r| r.0 as usize == i);
+            if !local {
+                assert_eq!(
+                    run::bits(x),
+                    run::bits(y),
+                    "{name}: live register {i} differs"
+                );
+            } else if run::bits(x) != run::bits(y) {
+                differed += 1;
+            }
+        }
+    }
+    assert!(differed > 0, "no local register was left out of the state");
+}
+
+#[test]
+fn a_graph_loaded_from_its_code_runs_compiled_on_either_setting() {
+    let program = program("fx_variables");
+    let mut b = bindings();
+    compiled::add_all(&mut b);
+    let code = *b
+        .compiled_graphs()
+        .iter()
+        .find(|c| c.name() == "fx_variables")
+        .unwrap();
+    let mut host = ScriptHost::new();
+    // In Play the setting asks for the interpreter, but the module has no program to interpret.
+    host.set_in_play(true);
+    let id = host.load_compiled(&code).unwrap();
+    assert_eq!(
+        host.graph_program(id).map(|p| p.len()),
+        Some(program.blocks.len()),
+        "a layout keeps each block and no op"
+    );
+    let mut reference = ScriptHost::new();
+    reference.set_in_play(true);
+    let rid = reference.load_graph(&program).unwrap();
+    let (mut probe, mut rprobe, mut rb) = (Probe::default(), Probe::default(), bindings());
+    for n in 0..8 {
+        tick_all(&mut host, &mut probe, &mut b, n);
+        tick_all(&mut reference, &mut rprobe, &mut rb, n);
+        assert_eq!(host.module_backend(id), Some(GraphBackend::Compiled));
+        assert_eq!(
+            reference.module_backend(rid),
+            Some(GraphBackend::Interpreter)
+        );
+    }
+    for var in &program.state_layout.variables {
+        assert_eq!(
+            host.variable(id, &var.name).map(|v| run::bits(&v)),
+            reference.variable(rid, &var.name).map(|v| run::bits(&v)),
+            "variable {}",
+            var.name
+        );
+    }
+    // Without the code in the bindings it faults, naming the fingerprint, and never interprets.
+    let mut empty = bindings();
+    let mut host = ScriptHost::new();
+    let id = host.load_compiled(&code).unwrap();
+    let report = host.tick(&mut Probe::default(), &mut empty, &TickEnv::fixed(0, 0.5));
+    let fault = &report
+        .faults
+        .first()
+        .expect("a module with no code faults")
+        .1;
+    assert!(
+        fault.contains(&format!("{:#018x}", code.fingerprint()))
+            && fault.contains("HostBindings::add_compiled"),
+        "{fault}"
+    );
+    assert_eq!(host.stats(id).ops_total, 0);
+}
+
+/// A host per corpus graph, as the corpus runs them (so one graph's events do not run in the
+/// others): on the interpreter, or on compiled code with `write_back`.
+type Side = Vec<(ScriptHost, HostBindings<Probe>, Probe)>;
+
+fn corpus_hosts(programs: &[(String, GraphProgram)], write_back: Option<WriteBack>) -> Side {
+    programs
+        .iter()
+        .map(|(name, program)| {
+            let mut host = ScriptHost::with_settings(ScriptSettings {
+                fault_policy: FaultPolicy::SkipThisTick,
+                ..ScriptSettings::default()
+            });
+            let mut b = bindings();
+            match write_back {
+                None => host.set_in_play(true),
+                Some(write_back) => {
+                    compiled::add_all(&mut b);
+                    host.set_write_back(write_back);
+                }
+            }
+            host.load_graph_named(name, program).unwrap();
+            (host, b, Probe::default())
+        })
+        .collect()
+}
+
+/// Seconds for `ticks` ticks of every corpus graph, each tick raising the corpus's events.
+fn time_ticks(side: &mut Side, from: u64, ticks: u64) -> f64 {
+    let started = std::time::Instant::now();
+    for (host, b, probe) in side.iter_mut() {
+        for t in from..from + ticks {
+            host.raise_custom(["e0", "e1", "e2"][(t % 3) as usize]);
+            host.trigger_enter("t1", Some(probe::entity(t as u32 % 4)));
+            std::hint::black_box(host.tick(probe, b, &TickEnv::fixed(t, 1.0 / 30.0)));
+            // The probe logs every host call: the same work on both sides, kept from growing.
+            probe.log.0.clear();
+        }
+    }
+    started.elapsed().as_secs_f64()
+}
+
+/// SCRIPT-25: the corpus's cost per tick on the interpreter against compiled code with only
+/// live registers written back (what a shipped build runs), as a ratio: the module spec's
+/// "Graph interpreter vs compiled Rust" budget. It times the graphs that run their warm-up
+/// without a fault (about 80 of the 200): a graph that runs out of its op budget every tick
+/// measures the fault path, which both back ends share. Also prints compiled code with every
+/// register written back (the debug switch). Run it in release:
+/// `cargo test --release -p euc_script_bindgen --test graph_equivalence
+/// bench_graph_compiled_vs_interpreted -- --ignored --nocapture`.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_graph_compiled_vs_interpreted() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    const TICKS: u64 = 40;
+    // The graphs whose interpreted warm-up runs without a fault, in corpus order.
+    let all_programs = programs();
+    let mut probe_side = corpus_hosts(&all_programs, None);
+    time_ticks(&mut probe_side, 0, TICKS);
+    let programs: Vec<(String, GraphProgram)> = all_programs
+        .iter()
+        .zip(&probe_side)
+        .filter(|(_, (host, _, _))| host.modules().all(|m| host.stats(m.id).faults == 0))
+        .map(|(p, _)| p.clone())
+        .collect();
+    drop(probe_side);
+    let mut interpreted = corpus_hosts(&programs, None);
+    let mut live = corpus_hosts(&programs, Some(WriteBack::Live));
+    let mut all = corpus_hosts(&programs, Some(WriteBack::All));
+    for side in [&mut interpreted, &mut live, &mut all] {
+        time_ticks(side, 0, TICKS);
+    }
+    let (mut ratios, mut rows) = (Vec::new(), Vec::new());
+    for sample in 0..euc_verify_harness::bench::sample_count() as u64 {
+        let from = TICKS * (sample + 1);
+        let i = time_ticks(&mut interpreted, from, TICKS);
+        let l = time_ticks(&mut live, from, TICKS);
+        let a = time_ticks(&mut all, from, TICKS);
+        ratios.push(i / l);
+        rows.push((i, l, a));
+    }
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let per_tick = |s: f64| s * 1e6 / TICKS as f64;
+    let (i, l, a) = (
+        median(rows.iter().map(|r| r.0).collect()),
+        median(rows.iter().map(|r| r.1).collect()),
+        median(rows.iter().map(|r| r.2).collect()),
+    );
+    println!(
+        "{} of {} graphs (no fault) per tick: interpreted {:.1} us, compiled {:.1} us (live \
+         write-back), {:.1} us (every register written back); interpreted / compiled {:.2}x, \
+         full write-back / live {:.2}x",
+        programs.len(),
+        all_programs.len(),
+        per_tick(i),
+        per_tick(l),
+        per_tick(a),
+        median(ratios.clone()),
+        a / l
+    );
+    euc_verify_harness::bench::record(
+        "euc_script::bench_graph_compiled_vs_interpreted",
+        "",
+        &ratios,
+    );
 }
