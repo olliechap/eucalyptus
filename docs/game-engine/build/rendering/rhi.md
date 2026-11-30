@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [rendering/rhi.md](../../modules/rendering/rhi.md) |
-| Crates | `euc_rhi` (L2, over `wgpu`); `euc_rhi_vulkan` (L2, over `ash`: instance, device, queues and fences, RHI-10a; memory, RHI-10b); `euc_rhi_d3d12`, `euc_rhi_metal` are specified, not built |
+| Crates | `euc_rhi` (L2, over `wgpu`); `euc_rhi_vulkan` (L2, over `ash`: instance, device, queues and fences, RHI-10a; memory, RHI-10b; staging, ReBAR writes and copies, RHI-10c); `euc_rhi_d3d12`, `euc_rhi_metal` are specified, not built |
 | Level now | v1 on `wgpu` |
 | Next level | v1 complete (M1), low-latency present and PSO cache for the 3D slice (P3a), native backends (P4 to P5) |
 | Checked against | `main` at `7ae8947` |
@@ -47,7 +47,12 @@
   buffers and textures with deferred destruction, transient heaps and placed resources, the
   aliasing check (shared with `wgpu`, where a placed resource is a dedicated one) and budgets per
   heap class; the CTS's memory files and a shared `memory.rs` run on it (67 tests on lavapipe).
-- **Missing:** the Vulkan backend's staging, readback and passes (RHI-10c on), D3D12 and
+- Vulkan staging and copies (RHI-10c, review): the upload ring on chunks of upload memory mapped
+  once for their life, sharing `euc_rhi::staging_core` (the chunk model and serial rule) with the
+  `wgpu` ring; `DeviceUpload` buffers written in place where the memory is ReBAR or unified and
+  nothing in flight uses them; the copy commands with `euc_rhi`'s checks; the CTS's staging file
+  runs on it (91 tests on lavapipe).
+- **Missing:** the Vulkan backend's readback and passes (RHI-10d on), D3D12 and
   Metal, issued split barriers, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
   Settings: 11 keys, 4 live.
@@ -930,7 +935,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | RHI-10b | todo |
+| P4 | L | RHI-10b | review |
 
 **Goal.** Uploads on the Vulkan backend through the same `StagingRing` contract as `wgpu`'s
 (RHI-06's serial rule), over persistently mapped chunks that are never unmapped, so nothing maps or
@@ -981,6 +986,98 @@ need no readback, on Vulkan; `chunks_stay_mapped_for_their_life`; `rebar_writes_
 
 **Review.** The ring's serial rule matches RHI-06's; no chunk is reused before its serial
 completes; every `unsafe` block.
+
+**Built (review).** As above, with the changes the choices below name. `euc_rhi` gains a public
+`staging_core` module (the ring's chunk model, `StagingCore`, moved out of the `wgpu` glue with
+its unit tests, `TexelLayout`, `check_texture_upload`, the fill rules, and slice constructors
+for a backend's ring) and `StagingStats::direct_writes` (0 on `wgpu`); its behaviour is
+unchanged. `euc_rhi_vulkan` gains `src/staging.rs` (`StagingRing`), `src/uploads.rs` (the
+`Device` upload calls), `src/copy.rs` (the copy commands and the pending list's recording),
+persistent mapping in `memory.rs`, last-use serials on buffers, and the submit hooks in
+`queue.rs`. On lavapipe with the Khronos layer on and clean: the Vulkan CTS target runs 91 tests
+(67 before; the staging file joins), the unit tests 30 (22 before), `tests/vulkan.rs` 21;
+`euc_rhi`'s CTS 462 and its unit tests 87.
+Provisional on: RHI-10b (review), RHI-10a (review).
+Choices:
+- **One chunk model for both backends.** `StagingCore` (placement, closing at each submit,
+  pinned chunks tagged at `end_frame`, retire at `completed`, trim, stats and events) moved from
+  `euc_rhi/src/staging.rs` to `euc_rhi::staging_core` with its tests, unchanged; the `wgpu` ring
+  and the Vulkan ring both drive it, so the serial rule is RHI-06's on either backend by
+  construction. On Vulkan the "map again" step is a no-op: a chunk is marked writable as soon as
+  it is tagged, and retires when its serial completes.
+- **Chunks are buffers in mapped blocks.** RHI-10b's allocator now maps every host-visible block
+  and dedicated allocation once, whole, when it is allocated, and never unmaps it
+  (`vkFreeMemory` unmaps); a sub-allocation carries its host address. A staging chunk is a
+  `TRANSFER_SRC` buffer sub-allocated from upload memory (host-visible coherent, not device-local
+  where the adapter has such a type), so chunks share the upload blocks and nothing maps per
+  frame (`chunks_stay_mapped_for_their_life` counts the `vkMapMemory` calls). The same mapping
+  serves ReBAR buffers now and readback memory in RHI-10d. `StagingBacking` is always `Mapped`
+  on Vulkan; a device asked for `WriteThrough` (a `wgpu` workaround) gets `Mapped`.
+- **The pending list rides the next graphics-family submit.** Device-path uploads add a copy to
+  the ring's pending list (raw handles, a pending destination's destruction waiting one more
+  serial, as on `wgpu`); the next submit on a queue of the graphics family records the list into
+  a command buffer of its own, first in its batch, between full memory barriers. A submit on
+  another family (a dedicated copy queue) carries none of them, since resources are owned by the
+  graphics family until RHI-11 moves ownership; `flush_uploads` submits them alone on graphics.
+  A submit on another queue than the one that carried the newest uploads waits on that queue's
+  timeline semaphore at their serial while they run, so uploads land before it as on one queue.
+- **Images rest in `GENERAL`.** Each new texture's move from `UNDEFINED` to `GENERAL` rides the
+  pending list, so it runs before any submit that could use the texture; copies into images use
+  `GENERAL`, and `Barrier::Aliasing { after: texture }` moves a placed texture from `UNDEFINED`
+  again (its bytes are another resource's). RHI-11 replaces this with tracked layouts; `GENERAL`
+  is valid for every use RHI-10d and RHI-12 add before then.
+- **Copies are fenced by full barriers.** A copy has a full memory barrier before it (unless one
+  was just recorded) and its list ends with one, so a copy is ordered against everything before
+  and after it, in its list and in earlier and later submits on the queue, which is what `wgpu`
+  promises; RHI-11's precise barriers replace them.
+- **The copy commands check what Vulkan would not.** `copy_buffer`, `clear_buffer`,
+  `update_buffer`, `copy_from_staging` and `copy_staging_to_texture` make `euc_rhi`'s checks
+  word for word; `copy_buffer_to_texture`, which `euc_rhi` leaves to `wgpu`'s validation, also
+  checks the region (`check_texture_upload`), a 256-multiple row pitch holding a row, a 4- and
+  block-aligned offset, the rows inside a `COPY_SRC` source, so nothing invalid reaches the
+  driver. A compressed copy is whole blocks clamped to the mip's edge, as Vulkan asks. A bad
+  copy is logged as `EncoderState` (`InvalidHandle` for a destroyed resource) and skipped.
+- **In-place `DeviceUpload` writes.** `write_buffer` and `write_buffer_with` write a
+  `DeviceUpload` buffer's mapped memory directly when its memory type is host-visible and
+  coherent, no submit that has not completed uses it (each buffer keeps the newest serial whose
+  copies, barriers or pending uploads touch it), and no staged upload into it waits; the check
+  and the write hold the submit lock, so no submit can start between them. Otherwise the write
+  is staged, so two writes to a range always land in order. `StagingStats::direct_writes` counts
+  them. Uses through bind groups are not noted yet (none exist before RHI-12), and RHI-12 must
+  note them.
+- **RHI-10b's `DeviceUpload` fallback is kept.** Without ReBAR a `DeviceUpload` buffer is plain
+  device-local memory written through the ring, not host-visible system memory written in place
+  (the WP said "else upload"). With the ring in hand: a staged write costs one copy in a list the
+  frame's other uploads already pay for, while host memory would put every GPU read of the
+  buffer on the PCIe bus, which costs more for data read many times a frame (instance and
+  constant buffers); it keeps `euc_rhi`'s promise ("same as `DeviceLocal`" where the CPU cannot
+  write it) and the 256 MiB BAR window free for the driver. Note that a buffer rewritten every
+  frame is usually still in flight, so even with ReBAR its writes are staged: a game that wants
+  zero-copy per-frame data keeps one buffer per frame in flight.
+- **The CTS's staging file runs on Vulkan**, with the six tests that read bytes back wrapped in
+  `needs!(staging, readback; ...)` and the gauge test's `StagingStats` literal given
+  `direct_writes`; the Vulkan target keeps `memory`, `staging` and `memory, staging` items, and
+  its `device_on(WriteThrough)` gives `None`.
+Still open:
+- Texture upload contents are checked by the validation layer only: the CTS's texture upload
+  tests read back, and join in RHI-10d. Buffer copies and uploads are checked byte for byte by
+  the unit tests, which read lavapipe's host-visible device memory directly.
+- Ownership of exclusive resources between queue families (uploads are on the graphics family)
+  and image layouts beyond `GENERAL` (RHI-11).
+- The in-place read guards of RHI-27 (`writable`): they concern readback buffers (RHI-10d).
+- Debug names on staging chunks (RHI-10a's open item).
+- Person check: the public `euc_rhi::staging_core` module and `StagingStats::direct_writes`
+  (public API; one CTS literal and one unit-test literal changed with it).
+- Person check: every new `unsafe` block in `euc_rhi_vulkan` (`memory.rs` mapping and
+  `MappedPtr`'s `Send`/`Sync`, `staging.rs`, `uploads.rs`, `copy.rs`, `command.rs`), each with
+  its `SAFETY` comment; the crate's allowance is unchanged.
+- Person check: that no chunk is reused before its serial completes (the shared `StagingCore`
+  and its property test `staging_alloc_and_retire_hold_their_invariants`; on Vulkan
+  `chunks_stay_mapped_for_their_life`), and that an in-place write never races a submit
+  (`a_write_to_a_range_in_flight_goes_through_staging`, `a_write_after_a_staged_one_waits_for_it`).
+- Person check: the uploads' queue-family rule and the cross-queue wait on a discrete GPU with
+  dedicated compute and transfer families, and in-place writes on a GPU with ReBAR (lavapipe has
+  one family and unified memory).
 
 **From RHI-10b.** Memory blocks are not mapped: the ring's chunks need host-visible blocks mapped
 once (`vkMapMemory` of the whole block, kept with the block) or chunks as dedicated allocations
@@ -1036,6 +1133,15 @@ coherent; where the type chosen is not coherent, reads need `vkInvalidateMappedM
 over ranges aligned to `nonCoherentAtomSize` (sub-allocations are 256-byte aligned, which most
 drivers' atom divides). The CTS's buffer, texture and lifetime files already run on Vulkan for
 their memory-only tests; this slice turns on the `staging` and `readback` arms of the target.
+
+**From RHI-10c.** Host-visible blocks and dedicated allocations are now mapped once for their
+life (`MemAlloc::mapped`), so readback chunks need no map call; invalidate before reading where
+the type is not coherent. Images rest in `GENERAL`, so `copy_texture_to_buffer` reads from
+`GENERAL`. Copies get a full barrier before them (`CommandEncoder::begin_copy`) and a list that
+copies ends with one; a read's copy follows the same rule. Turning on the `readback` arm brings
+in the six staging tests wrapped in `needs!(staging, readback; ...)` and the texture upload tests
+that read back, which check texture upload contents for the first time on Vulkan. Buffers keep a
+last-use serial (`note_buffer_uses`); a read of a buffer should note it too.
 
 ### RHI-11 Vulkan backend: barriers and async compute
 
