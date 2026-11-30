@@ -3,8 +3,7 @@
 //! The functions take the textures and sampler as arguments, so a consumer binds them where it
 //! likes. [`crate::twin`] is the CPU twin of `vt_sample_mip`, `vt_sample_lod` and `vt_lod`.
 
-use crate::cook::srgb_to_linear;
-use crate::format::{VtAddress, VtHeader, VtPageFormat};
+use crate::format::{VtAddress, VtHeader};
 use crate::layout::VirtualTextureId;
 use crate::system::VtSettings;
 
@@ -406,13 +405,8 @@ impl VtParams {
 
     pub fn new(id: VirtualTextureId, header: &VtHeader, settings: &VtSettings) -> Self {
         let l = header.layout;
-        let fallback = std::array::from_fn(|c| {
-            if header.format == VtPageFormat::Rgba8Srgb && c < 3 {
-                srgb_to_linear(header.fallback[c])
-            } else {
-                f32::from(header.fallback[c]) / 255.0
-            }
-        });
+        // Kept in the format a device without BC holds (REND-40).
+        let fallback = crate::twin::decode(header.format.uncompressed(), &header.fallback);
         Self {
             size: [l.width, l.height],
             page_texels: l.page_texels,

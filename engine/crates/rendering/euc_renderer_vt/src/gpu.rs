@@ -17,7 +17,7 @@ use euc_rhi::{
     Texture, TextureAspect, TextureDesc, TextureRegion, TextureUsage,
 };
 
-use crate::format::{VtHeader, VtPageFormat};
+use crate::format::{decode_page, VtHeader, VtPageFormat};
 use crate::layout::VirtualTextureId;
 use crate::shader::VtParams;
 use crate::system::{AtlasResize, VirtualTextureSystem, VtFrame, VtSettings};
@@ -33,6 +33,22 @@ pub fn atlas_format(format: VtPageFormat) -> Format {
     match format {
         VtPageFormat::Rgba8Unorm => Format::Rgba8Unorm,
         VtPageFormat::Rgba8Srgb => Format::Rgba8UnormSrgb,
+        VtPageFormat::Rgba16Float => Format::Rgba16Float,
+        VtPageFormat::Bc7Unorm => Format::Bc7RgbaUnorm,
+        VtPageFormat::Bc7Srgb => Format::Bc7RgbaUnormSrgb,
+        VtPageFormat::Bc5Unorm => Format::Bc5RgUnorm,
+        VtPageFormat::Bc6hUfloat => Format::Bc6hRgbUfloat,
+    }
+}
+
+/// What an atlas of `format` pages holds on `device`: the format itself, or, for a block
+/// format on an adapter without BC (or a device asked for none), its uncompressed format,
+/// which each page is transcoded to as it lands (REND-40).
+pub fn atlas_page_format(device: &Device, format: VtPageFormat) -> VtPageFormat {
+    if format.is_block() && !device.caps().texture_compression_bc {
+        format.uncompressed()
+    } else {
+        format
     }
 }
 
@@ -48,6 +64,10 @@ struct GpuTexture {
 pub struct VtGpu {
     settings: VtSettings,
     format: VtPageFormat,
+    /// What the atlas holds: `format`, or its uncompressed format when pages are transcoded.
+    held: VtPageFormat,
+    /// Pages transcoded on upload so far.
+    transcoded: u64,
     atlas: Texture,
     /// The atlas's size now: [`VirtualTextureSystem::slots_per_side`] follows a budget and
     /// memory pressure (REND-42).
@@ -83,7 +103,8 @@ impl VtGpu {
                 "an atlas of {side} texels; this adapter allows {max}"
             )));
         }
-        let atlas = Self::make_atlas(device, side, format)?;
+        let held = atlas_page_format(device, format);
+        let atlas = Self::make_atlas(device, side, held)?;
         let mut sampler = SamplerDesc::linear("vt.atlas");
         sampler.mip_filter = euc_rhi::FilterMode::Nearest;
         let sampler = device.create_sampler(&sampler).map_err(rhi)?;
@@ -106,6 +127,8 @@ impl VtGpu {
         Ok(Self {
             settings,
             format,
+            held,
+            transcoded: 0,
             atlas,
             slots_per_side,
             side,
@@ -152,6 +175,28 @@ impl VtGpu {
     /// Slots a side of the atlas now.
     pub fn slots_per_side(&self) -> u32 {
         self.slots_per_side
+    }
+
+    /// The page format the textures are cooked in.
+    pub fn format(&self) -> VtPageFormat {
+        self.format
+    }
+
+    /// What the atlas holds: the page format, or its uncompressed format when this device has
+    /// no BC and pages are transcoded as they land (REND-40). A system charges its atlas at
+    /// this format's bytes ([`VirtualTextureSystem::set_atlas_format`]).
+    pub fn atlas_page_format(&self) -> VtPageFormat {
+        self.held
+    }
+
+    /// True when block pages are transcoded on upload.
+    pub fn transcodes(&self) -> bool {
+        self.held != self.format
+    }
+
+    /// Pages transcoded on upload so far.
+    pub fn transcoded(&self) -> u64 {
+        self.transcoded
     }
 
     /// Texels a side of the atlas now.
@@ -274,9 +319,20 @@ impl VtGpu {
                 extent: [s, s, 1],
                 aspect: TextureAspect::All,
             };
-            device
-                .write_texture(self.atlas, &region, &upload.bytes, None)
-                .map_err(rhi)?;
+            if self.transcodes() {
+                // The system checked the page's length, so it decodes.
+                let Ok(texels) = decode_page(self.format, s, &upload.bytes) else {
+                    continue;
+                };
+                device
+                    .write_texture(self.atlas, &region, &texels, None)
+                    .map_err(rhi)?;
+                self.transcoded += 1;
+            } else {
+                device
+                    .write_texture(self.atlas, &region, &upload.bytes, None)
+                    .map_err(rhi)?;
+            }
         }
         for table in &frame.tables {
             let Some(t) = self.textures.get(&table.vt) else {
@@ -302,7 +358,7 @@ impl VtGpu {
     /// copies; nothing waits. The old atlas is destroyed once the GPU is done with it. Every
     /// texture's `VtParams` takes the new size and its group the new atlas.
     pub fn resize(&mut self, device: &Device, resize: &AtlasResize) -> Result<(), VtError> {
-        let atlas = Self::make_atlas(device, resize.side, self.format)?;
+        let atlas = Self::make_atlas(device, resize.side, self.held)?;
         let old = self.atlas;
         let s = self.settings.slot_texels();
         let (from_side, to_side) = (self.slots_per_side, resize.slots_per_side);
@@ -403,8 +459,7 @@ impl VtGpu {
 
     /// GPU memory held: the atlas, the indirection textures and the parameters.
     pub fn memory_bytes(&self) -> u64 {
-        let side = u64::from(self.side);
-        side * side * 4
+        self.held.image_bytes(self.side, self.side)
             + self
                 .textures
                 .values()

@@ -134,7 +134,8 @@ impl VtSettings {
             s.feedback_scale = v;
         }
         if let Some(v) = int(ATLAS_SIZE, 2048.0, 16384.0) {
-            s.atlas_size = v;
+            // Whole 4 × 4 blocks, so a block atlas of this side can exist (REND-40).
+            s.atlas_size = v & !3;
         }
         if let Some(v) = int(PAGE_SIZE, 64.0, 256.0) {
             // A power of two: the layout needs one.
@@ -175,7 +176,13 @@ impl VtSettings {
 
     /// Bytes a slot takes in an RGBA8 atlas.
     pub fn slot_bytes(&self) -> u64 {
-        u64::from(self.slot_texels()) * u64::from(self.slot_texels()) * 4
+        self.slot_bytes_for(VtPageFormat::Rgba8Unorm)
+    }
+
+    /// Bytes a slot takes in an atlas holding `format` (REND-40): a quarter of RGBA8's for
+    /// the block formats, twice for RGBA16F.
+    pub fn slot_bytes_for(&self, format: VtPageFormat) -> u64 {
+        format.page_bytes(self.slot_texels()) as u64
     }
 
     /// Texels a side of an atlas of `slots_per_side` slots a side: `r.vt.atlas_size` at the
@@ -315,6 +322,48 @@ pub struct VtStats {
 }
 
 impl VtStats {
+    /// Adds another system's statistics to these: a feature with an atlas per page format
+    /// reports them together (REND-40). Counts, totals, histograms and the atlas's slots and
+    /// bytes add up; frame counts, the feedback's age and the frames past 2 mips take the
+    /// larger (every system sees the same frames and feedback).
+    pub fn merge(&mut self, o: &VtStats) {
+        self.frames = self.frames.max(o.frames);
+        self.feedback_frames = self.feedback_frames.max(o.feedback_frames);
+        self.feedback_age = self.feedback_age.max(o.feedback_age);
+        self.pages_asked += o.pages_asked;
+        self.resident += o.resident;
+        self.in_flight += o.in_flight;
+        self.waiting += o.waiting;
+        self.requested_total += o.requested_total;
+        self.uploaded_total += o.uploaded_total;
+        self.evicted_total += o.evicted_total;
+        self.cancelled_total += o.cancelled_total;
+        self.failed_total += o.failed_total;
+        self.dropped_total += o.dropped_total;
+        self.atlas_full_total += o.atlas_full_total;
+        for (a, b) in self.near_latency.iter_mut().zip(&o.near_latency) {
+            *a += b;
+        }
+        for (a, b) in self.far_latency.iter_mut().zip(&o.far_latency) {
+            *a += b;
+        }
+        for (a, b) in self.fallback.iter_mut().zip(&o.fallback) {
+            *a += b;
+        }
+        self.fallback_frames = self.fallback_frames.max(o.fallback_frames);
+        self.prefetch_hints += o.prefetch_hints;
+        self.prefetch_pages += o.prefetch_pages;
+        self.prefetch_in_flight += o.prefetch_in_flight;
+        self.prefetch_requested_total += o.prefetch_requested_total;
+        self.prefetch_uploaded_total += o.prefetch_uploaded_total;
+        self.prefetch_late_total += o.prefetch_late_total;
+        self.slots += o.slots;
+        self.max_slots += o.max_slots;
+        self.atlas_bytes += o.atlas_bytes;
+        self.resizes_total += o.resizes_total;
+        self.shrink_evicted_total += o.shrink_evicted_total;
+    }
+
     /// The `p`th percentile (0 to 1) of a latency histogram, in frames.
     pub fn percentile(histogram: &[u64; LATENCY_BUCKETS], p: f64) -> Option<u32> {
         let total: u64 = histogram.iter().sum();
@@ -404,6 +453,9 @@ impl Texture {
 pub struct VirtualTextureSystem {
     settings: VtSettings,
     format: VtPageFormat,
+    /// What the atlas's slots hold: `format`, or its uncompressed format on a device without
+    /// BC (REND-40). The atlas's bytes and budget follow it.
+    atlas_format: VtPageFormat,
     cache: PageCache,
     textures: BTreeMap<VirtualTextureId, Texture>,
     next_id: u32,
@@ -430,6 +482,7 @@ impl VirtualTextureSystem {
             cache: PageCache::new(settings.slots()),
             settings,
             format,
+            atlas_format: format,
             textures: BTreeMap::new(),
             next_id: 0,
             feedback: Vec::new(),
@@ -457,9 +510,37 @@ impl VirtualTextureSystem {
         self.format
     }
 
+    /// What the atlas holds: the page format, or what a device without BC transcodes it to
+    /// (REND-40; [`crate::VtGpu::atlas_page_format`]). Only `format` and
+    /// `format.uncompressed()` are taken; anything else is ignored.
+    pub fn set_atlas_format(&mut self, format: VtPageFormat) {
+        if format == self.format || format == self.format.uncompressed() {
+            self.atlas_format = format;
+        }
+    }
+
+    pub fn atlas_format(&self) -> VtPageFormat {
+        self.atlas_format
+    }
+
     /// Adds a cooked texture. Its top mip is asked for at once, as `Critical`, and stays
     /// resident. Refused when its pages are not the atlas's page size or format.
     pub fn add(&mut self, header: &VtHeader) -> Result<VirtualTextureId, VtError> {
+        let id = VirtualTextureId(self.next_id);
+        self.add_as(id, header)?;
+        Ok(id)
+    }
+
+    /// [`Self::add`] under an id the caller chose: a feature with an atlas per format gives
+    /// ids across all of them, so a feedback word names a texture in one system only
+    /// (REND-40). Refused when the id is taken.
+    pub fn add_as(&mut self, id: VirtualTextureId, header: &VtHeader) -> Result<(), VtError> {
+        if self.textures.contains_key(&id) {
+            return Err(VtError::Layout(format!(
+                "virtual texture id {} is taken",
+                id.0
+            )));
+        }
         if header.format != self.format {
             return Err(VtError::Layout(format!(
                 "a {:?} texture in the {:?} atlas",
@@ -481,8 +562,7 @@ impl VirtualTextureSystem {
                 self.settings.slots()
             )));
         }
-        let id = VirtualTextureId(self.next_id);
-        self.next_id += 1;
+        self.next_id = self.next_id.max(id.0 + 1);
         self.textures.insert(
             id,
             Texture {
@@ -491,7 +571,7 @@ impl VirtualTextureSystem {
                 bias: 0,
             },
         );
-        Ok(id)
+        Ok(())
     }
 
     /// Removes a texture: its pages leave the atlas and its reads are cancelled next update.
@@ -687,8 +767,8 @@ impl VirtualTextureSystem {
 
     /// Bytes of the atlas now.
     pub fn atlas_bytes(&self) -> u64 {
-        let side = u64::from(self.atlas_side());
-        side * side * 4
+        let side = self.atlas_side();
+        self.atlas_format.image_bytes(side, side)
     }
 
     /// Shrinks or grows the atlas to what the budget and the pressure allow.
@@ -697,7 +777,11 @@ impl VirtualTextureSystem {
             .step(frame, u64::from(self.settings.pressure_recover_frames));
         let side = self
             .budget
-            .slots_per_side(&self.settings, self.cache.pinned_len() as u32);
+            .slots_per_side_for(
+                &self.settings,
+                self.settings.slot_bytes_for(self.atlas_format),
+                self.cache.pinned_len() as u32,
+            );
         if side == self.slots_per_side {
             return;
         }
@@ -1072,7 +1156,7 @@ impl VirtualTextureSystem {
             let Some(texture) = self.textures.get(&key.vt) else {
                 continue;
             };
-            let expected = texture.header.layout.page_bytes();
+            let expected = texture.header.page_bytes();
             match arrival.bytes {
                 Ok(bytes) if bytes.len() == expected => {
                     self.waiting.insert(

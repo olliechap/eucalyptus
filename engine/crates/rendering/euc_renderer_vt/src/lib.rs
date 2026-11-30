@@ -23,9 +23,14 @@
 //! budget and memory pressure ([`VtBudget`]), shrinking and growing on the GPU without a wait.
 //! [`VirtualTextures::charge_to`] charges it to `ResidencyManager`'s texture budget.
 //!
-//! Not built yet: compressed pages (REND-40), anisotropic sampling (REND-41), the gate on
-//! reference hardware (REND-43), runtime-composed pages (REND-44), and the `vt_residency` debug
-//! view and the `vt.*` frame report rows (REND-45).
+//! Compressed pages (REND-40): pages cook to BC7, BC5 or BC6H ([`VtPageFormat`],
+//! [`cook_virtual_texture_hdr`] for HDR) and stream into an atlas of that block format, a
+//! quarter of RGBA8's memory; a device without BC holds the uncompressed format and transcodes
+//! each page as it lands ([`decode_page`]). [`VirtualTextureFeature`] keeps one atlas per page
+//! format.
+//!
+//! Not built yet: the gate on reference hardware (REND-43) and runtime-composed pages
+//! (REND-44).
 
 #![forbid(unsafe_code)]
 
@@ -47,7 +52,8 @@ pub mod twin;
 
 pub use budget::{atlas_asset_id, pressure_pct, AtlasCharge, VtBudget};
 pub use cache::{default_order, Moved, PageCache, Placed};
-pub use cook::{cook_virtual_texture, srgb_to_linear, VtCookDesc};
+pub use cook::{cook_virtual_texture, cook_virtual_texture_hdr, srgb_to_linear, VtCookDesc};
+pub use euc_asset_pipeline::Bc7Quality;
 pub use feature::{
     SharedVtBindings, VirtualTextureFeature, VirtualTextures, VtBinding, VtBindingTable, VtPages,
     VT_FEATURE, VT_FEEDBACK, VT_FEEDBACK_PASS,
@@ -55,8 +61,8 @@ pub use feature::{
 pub use feedback::{
     analyse_feedback, feedback_jitter, pack_feedback, resolve_feedback_phase, unpack_feedback,
 };
-pub use format::{VtAddress, VtHeader, VtIndex, VtPageFormat};
-pub use gpu::{atlas_format, FeedbackTarget, VtGpu, FEEDBACK_IN_FLIGHT};
+pub use format::{decode_page, VtAddress, VtHeader, VtIndex, VtPageFormat};
+pub use gpu::{atlas_format, atlas_page_format, FeedbackTarget, VtGpu, FEEDBACK_IN_FLIGHT};
 pub use io::{IoPageSource, VtOpen, VT_IO_TAG};
 pub use layout::{
     PageKey, VirtualTextureId, VtLayout, VT_BORDER, VT_MAX_MIPS, VT_MAX_PAGES_PER_SIDE,

@@ -1,10 +1,14 @@
-//! The virtual texturing render feature (REND-39): one page format's system, atlas and
-//! feedback in the renderer's frame.
+//! The virtual texturing render feature (REND-39): a system and atlas per page format, and the
+//! feedback, in the renderer's frame.
 //!
-//! [`VirtualTextureFeature`] owns a [`VirtualTextureSystem`] and its [`VtGpu`]. Each frame, in
-//! `prepare`, it takes the feedback that has landed, runs [`VirtualTextureSystem::update`]
-//! against its page source and writes the frame's uploads; then it publishes what materials
-//! bind for each texture ([`VtBindingTable`]). Materials sample a texture with `vt_sample`
+//! [`VirtualTextureFeature`] owns a [`VirtualTextureSystem`] and its [`VtGpu`] for each page
+//! format it holds textures of (REND-40): the format it is made with, and any other as a texture
+//! of that format is added. Ids are the feature's, across every format, so a feedback word names
+//! a texture in exactly one system; the page source is shared, polled once a frame and its
+//! arrivals handed to each system. Each frame, in `prepare`, it takes the feedback that has
+//! landed, runs [`VirtualTextureSystem::update`] for each format against the page source and
+//! writes the frame's uploads; then it publishes what materials bind for each texture
+//! ([`VtBindingTable`]), each with its own format's atlas. Materials sample a texture with `vt_sample`
 //! through their own group 3, which the material system declares, and write feedback from the
 //! visibility buffer's resolve: one pixel of each `r.vt.feedback_scale`² block, at a phase that
 //! moves each frame ([`crate::resolve_feedback_phase`]), into the feedback buffer
@@ -178,8 +182,41 @@ impl PageSource for VtPages {
     }
 }
 
+/// The page source as one system sees it: requests and cancels go through, and its poll returns
+/// the arrivals the feature routed to that system's format.
+struct Routed<'a> {
+    pages: &'a mut VtPages,
+    arrivals: Vec<PageArrival>,
+}
+
+impl PageSource for Routed<'_> {
+    fn request(&mut self, key: PageKey, priority: euc_io::IoPriority, deadline_frames: u32) {
+        self.pages.request(key, priority, deadline_frames);
+    }
+
+    fn cancel(&mut self, key: PageKey) {
+        self.pages.cancel(key);
+    }
+
+    fn poll(&mut self, out: &mut Vec<PageArrival>) {
+        out.append(&mut self.arrivals);
+    }
+}
+
 struct VtState {
-    system: VirtualTextureSystem,
+    settings: VtSettings,
+    /// The format the feature was made with: its system always exists.
+    primary: VtPageFormat,
+    /// One system per page format (REND-40).
+    systems: BTreeMap<VtPageFormat, VirtualTextureSystem>,
+    /// The page format, and so the system, of every texture.
+    formats: BTreeMap<VirtualTextureId, VtPageFormat>,
+    next_id: u32,
+    /// Hints by the feature's id: the format whose system holds each, and its id there.
+    hints: BTreeMap<PrefetchId, (VtPageFormat, PrefetchId)>,
+    next_hint: u64,
+    /// A budget set directly, split evenly between the atlases.
+    budget_bytes: Option<u64>,
     pages: VtPages,
     names: BTreeMap<String, VirtualTextureId>,
     /// Added or removed since the last `prepare`: the GPU side follows there.
@@ -192,8 +229,83 @@ struct VtState {
     feedback_on: bool,
     /// The last frame `prepare` ran: hints' deadlines count from it.
     frame: u64,
-    /// Where the atlas is charged.
-    residency: Option<AtlasCharge>,
+    /// Where the atlases are charged, and each format's charge.
+    manager: Option<Arc<ResidencyManager>>,
+    charges: BTreeMap<VtPageFormat, AtlasCharge>,
+}
+
+impl VtState {
+    fn new(settings: VtSettings, primary: VtPageFormat, pages: VtPages) -> Self {
+        let mut systems = BTreeMap::new();
+        systems.insert(primary, VirtualTextureSystem::new(settings, primary));
+        Self {
+            settings,
+            primary,
+            systems,
+            formats: BTreeMap::new(),
+            next_id: 0,
+            hints: BTreeMap::new(),
+            next_hint: 0,
+            budget_bytes: None,
+            pages,
+            names: BTreeMap::new(),
+            added: Vec::new(),
+            removed: Vec::new(),
+            keep_feedback: false,
+            kept: Vec::new(),
+            feedback_on: true,
+            frame: 0,
+            manager: None,
+            charges: BTreeMap::new(),
+        }
+    }
+
+    fn primary(&self) -> &VirtualTextureSystem {
+        &self.systems[&self.primary]
+    }
+
+    /// Adds a texture to its format's system, making the system if it is the first.
+    fn add_texture(&mut self, header: &VtHeader) -> Result<VirtualTextureId, VtError> {
+        let id = VirtualTextureId(self.next_id);
+        let format = header.format;
+        let made = !self.systems.contains_key(&format);
+        let system = self
+            .systems
+            .entry(format)
+            .or_insert_with(|| VirtualTextureSystem::new(self.settings, format));
+        if let Err(e) = system.add_as(id, header) {
+            if made {
+                self.systems.remove(&format);
+            }
+            return Err(e);
+        }
+        self.next_id += 1;
+        self.formats.insert(id, format);
+        if made {
+            if let Some(manager) = &self.manager {
+                self.charges
+                    .insert(format, AtlasCharge::new(manager.clone(), format));
+            }
+            self.split_budget();
+        }
+        Ok(id)
+    }
+
+    fn system_of(&mut self, id: VirtualTextureId) -> Option<&mut VirtualTextureSystem> {
+        let format = self.formats.get(&id)?;
+        self.systems.get_mut(format)
+    }
+
+    /// The direct budget, split evenly between the atlases.
+    fn split_budget(&mut self) {
+        let n = self.systems.len() as u64;
+        let share = self.budget_bytes.map(|b| b / n.max(1));
+        if self.manager.is_none() {
+            for system in self.systems.values_mut() {
+                system.set_budget_bytes(share);
+            }
+        }
+    }
 }
 
 fn level_from(v: u8) -> PressureLevel {
@@ -239,7 +351,7 @@ impl VirtualTextures {
                 "a virtual texture named {name} exists"
             )));
         }
-        let id = state.system.add(header)?;
+        let id = state.add_texture(header)?;
         state.names.insert(name.to_string(), id);
         state.added.push((name.to_string(), id));
         Ok(id)
@@ -264,7 +376,7 @@ impl VirtualTextures {
                 "a virtual texture named {name} exists"
             )));
         }
-        let id = state.system.add(&index.header)?;
+        let id = state.add_texture(&index.header)?;
         if let VtPages::Io(source) = &mut state.pages {
             source.insert(id, asset, index);
         }
@@ -279,7 +391,17 @@ impl VirtualTextures {
         let Some(id) = state.names.remove(name) else {
             return;
         };
-        state.system.remove(id);
+        if let Some(system) = state.system_of(id) {
+            system.remove(id);
+        }
+        state.formats.remove(&id);
+        // The system ended the texture's hints; forget their handles.
+        let VtState { hints, systems, .. } = &mut *state;
+        hints.retain(|_, (f, local)| {
+            systems
+                .get(f)
+                .is_some_and(|s| s.prefetch_status(*local).is_some())
+        });
         if let VtPages::Io(source) = &mut state.pages {
             source.remove(id);
         }
@@ -291,12 +413,35 @@ impl VirtualTextures {
         self.lock().names.get(name).copied()
     }
 
+    /// The systems' statistics, summed over the formats ([`VtStats::merge`]).
     pub fn stats(&self) -> VtStats {
-        self.lock().system.stats().clone()
+        let state = self.lock();
+        let mut stats = VtStats::default();
+        for system in state.systems.values() {
+            stats.merge(system.stats());
+        }
+        stats
     }
 
+    /// The residency hash of the one system, or of every system in format order.
     pub fn residency_hash(&self) -> u64 {
-        self.lock().system.residency_hash()
+        let state = self.lock();
+        if state.systems.len() == 1 {
+            return state.primary().residency_hash();
+        }
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for (format, system) in &state.systems {
+            for v in [*format as u64, system.residency_hash()] {
+                hash ^= v;
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        hash
+    }
+
+    /// The page formats the feature holds an atlas for, in order.
+    pub fn formats(&self) -> Vec<VtPageFormat> {
+        self.lock().systems.keys().copied().collect()
     }
 
     /// The table materials bind from ([`VtBindingTable`]).
@@ -339,7 +484,16 @@ impl VirtualTextures {
     ) -> Result<PrefetchId, VtError> {
         let mut state = self.lock();
         let hint = Self::hint(&state, name, region, mip, deadline_frames)?;
-        state.system.prefetch(hint)
+        let format = state.formats[&hint.vt];
+        let local = state
+            .systems
+            .get_mut(&format)
+            .expect("a texture's system")
+            .prefetch(hint)?;
+        let id = PrefetchId(state.next_hint);
+        state.next_hint += 1;
+        state.hints.insert(id, (format, local));
+        Ok(id)
     }
 
     /// Changes a live hint, keeping its handle: a camera path that changed. False when the
@@ -354,7 +508,37 @@ impl VirtualTextures {
     ) -> Result<bool, VtError> {
         let mut state = self.lock();
         let hint = Self::hint(&state, name, region, mip, deadline_frames)?;
-        state.system.replace_prefetch(id, hint)
+        let Some(&(was, local)) = state.hints.get(&id) else {
+            return Ok(false);
+        };
+        let format = state.formats[&hint.vt];
+        if format == was {
+            let live = state
+                .systems
+                .get_mut(&format)
+                .is_some_and(|s| s.replace_prefetch(local, hint).unwrap_or(false));
+            if !live {
+                state.hints.remove(&id);
+            }
+            return Ok(live);
+        }
+        // The hint moves to a texture of another format: it ends in one system and starts in
+        // the other, under the same handle.
+        let live = state
+            .systems
+            .get_mut(&was)
+            .is_some_and(|s| s.cancel_prefetch(local));
+        if !live {
+            state.hints.remove(&id);
+            return Ok(false);
+        }
+        let local = state
+            .systems
+            .get_mut(&format)
+            .expect("a texture's system")
+            .prefetch(hint)?;
+        state.hints.insert(id, (format, local));
+        Ok(true)
     }
 
     fn hint(
@@ -378,20 +562,31 @@ impl VirtualTextures {
 
     /// Ends a hint. False when it had already ended.
     pub fn cancel_prefetch(&self, id: PrefetchId) -> bool {
-        self.lock().system.cancel_prefetch(id)
+        let mut state = self.lock();
+        let Some((format, local)) = state.hints.remove(&id) else {
+            return false;
+        };
+        state
+            .systems
+            .get_mut(&format)
+            .is_some_and(|s| s.cancel_prefetch(local))
     }
 
     /// How far a hint has got: a loading screen can wait for [`PrefetchStatus::ready`].
     pub fn prefetch_status(&self, id: PrefetchId) -> Option<PrefetchStatus> {
-        self.lock().system.prefetch_status(id)
+        let state = self.lock();
+        let (format, local) = state.hints.get(&id)?;
+        state.systems.get(format)?.prefetch_status(*local)
     }
 
     /// Sets the priority weight of the texture named `name` (1 by default; see
     /// [`VirtualTextureSystem::set_weight`]).
     pub fn set_weight(&self, name: &str, weight: f32) {
         let mut state = self.lock();
-        if let Some(id) = state.names.get(name).copied() {
-            state.system.set_weight(id, weight);
+        if let Some(id) = state.names.get(name).copied()
+            && let Some(system) = state.system_of(id)
+        {
+            system.set_weight(id, weight);
         }
     }
 
@@ -412,26 +607,50 @@ impl VirtualTextures {
         id
     }
 
-    /// Sets the atlas's budget in bytes directly (`None`: only `r.vt.atlas_size` limits it).
-    /// A manager given to [`VirtualTextures::charge_to`] sets it every frame instead.
+    /// Sets the atlases' budget in bytes directly (`None`: only `r.vt.atlas_size` limits
+    /// them), split evenly between the formats' atlases. A manager given to
+    /// [`VirtualTextures::charge_to`] sets it every frame instead.
     pub fn set_budget_bytes(&self, bytes: Option<u64>) {
-        self.lock().system.set_budget_bytes(bytes);
+        let mut state = self.lock();
+        state.budget_bytes = bytes;
+        state.split_budget();
     }
 
-    /// Charges the atlas to `manager`'s texture budget from the next frame (`None` stops):
-    /// see [`AtlasCharge`].
+    /// Charges the atlases to `manager`'s texture budget from the next frame (`None` stops):
+    /// see [`AtlasCharge`]. Each format's atlas is its own entry, and the share
+    /// `r.vt.texture_budget_pct` gives is split evenly between them.
     pub fn charge_to(&self, manager: Option<Arc<ResidencyManager>>) {
         let mut state = self.lock();
-        let format = state.system.format();
-        if let Some(old) = state.residency.take() {
-            old.detach(&mut state.system);
+        let VtState {
+            systems, charges, ..
+        } = &mut *state;
+        for (format, old) in std::mem::take(charges) {
+            if let Some(system) = systems.get_mut(&format) {
+                old.detach(system);
+            }
         }
-        state.residency = manager.map(|m| AtlasCharge::new(m, format));
+        if let Some(m) = &manager {
+            for format in systems.keys() {
+                charges.insert(*format, AtlasCharge::new(m.clone(), *format));
+            }
+        }
+        state.manager = manager;
+        state.split_budget();
     }
 
-    /// Runs `f` over the system: its page tables, slots and last frame.
+    /// Runs `f` over the system of the format the feature was made with: its page tables,
+    /// slots and last frame.
     pub fn with_system<R>(&self, f: impl FnOnce(&VirtualTextureSystem) -> R) -> R {
-        f(&self.lock().system)
+        f(self.lock().primary())
+    }
+
+    /// Runs `f` over the system of `format`, if the feature holds one (REND-40).
+    pub fn with_format<R>(
+        &self,
+        format: VtPageFormat,
+        f: impl FnOnce(&VirtualTextureSystem) -> R,
+    ) -> Option<R> {
+        self.lock().systems.get(&format).map(f)
     }
 }
 
@@ -450,6 +669,8 @@ struct Counters {
     feedback_skipped: u64,
     feedback_cells: u64,
     memory_bytes: u64,
+    formats: u64,
+    transcoded: u64,
 }
 
 /// The render feature: see the module docs.
@@ -458,7 +679,8 @@ pub struct VirtualTextureFeature {
     format: VtPageFormat,
     state: Arc<Mutex<VtState>>,
     bindings: SharedVtBindings,
-    gpu: Option<VtGpu>,
+    /// Each format's atlas, made in the first `prepare` after its system.
+    gpus: BTreeMap<VtPageFormat, VtGpu>,
     feedback: Option<ResolveFeedback>,
     retired: Vec<(u64, Buffer)>,
     /// The frame whose main view last read the feedback.
@@ -478,26 +700,16 @@ pub struct VirtualTextureFeature {
 impl VirtualTextureFeature {
     pub const NAME: &'static str = VT_FEATURE;
 
-    /// A feature over one atlas of `format` pages, reading pages from `pages`.
+    /// A feature with an atlas of `format` pages, reading pages from `pages`. A texture of
+    /// another format gets its own atlas when it is added (REND-40).
     pub fn new(settings: VtSettings, format: VtPageFormat, pages: VtPages) -> Self {
-        let state = VtState {
-            system: VirtualTextureSystem::new(settings, format),
-            pages,
-            names: BTreeMap::new(),
-            added: Vec::new(),
-            removed: Vec::new(),
-            keep_feedback: false,
-            kept: Vec::new(),
-            feedback_on: true,
-            frame: 0,
-            residency: None,
-        };
+        let state = VtState::new(settings, format, pages);
         Self {
             settings,
             format,
             state: Arc::new(Mutex::new(state)),
             bindings: Arc::new(Mutex::new(VtBindingTable::default())),
-            gpu: None,
+            gpus: BTreeMap::new(),
             feedback: None,
             retired: Vec::new(),
             read_frame: None,
@@ -521,6 +733,7 @@ impl VirtualTextureFeature {
         }
     }
 
+    /// The format the feature was made with; [`VirtualTextures::formats`] lists them all.
     pub fn format(&self) -> VtPageFormat {
         self.format
     }
@@ -536,9 +749,6 @@ impl VirtualTextureFeature {
 
     /// Makes and removes the GPU side of textures added and removed since the last frame.
     fn follow_textures(&mut self, device: &Device, state: &mut VtState) -> Result<(), VtError> {
-        let Some(gpu) = &mut self.gpu else {
-            return Ok(());
-        };
         let removed = std::mem::take(&mut state.removed);
         let added = std::mem::take(&mut state.added);
         if removed.is_empty() && added.is_empty() {
@@ -547,10 +757,21 @@ impl VirtualTextureFeature {
         let mut table = self.bindings.lock().unwrap_or_else(|p| p.into_inner());
         for (name, id) in removed {
             table.textures.remove(&name);
-            gpu.remove(device, id);
+            // The texture has left `formats`: whichever atlas made its side drops it.
+            for gpu in self.gpus.values_mut() {
+                gpu.remove(device, id);
+            }
         }
         for (name, id) in &added {
-            let Some(header) = state.system.header(*id).copied() else {
+            let Some(format) = state.formats.get(id).copied() else {
+                continue;
+            };
+            let (Some(system), Some(gpu)) =
+                (state.systems.get(&format), self.gpus.get_mut(&format))
+            else {
+                continue;
+            };
+            let Some(header) = system.header(*id).copied() else {
                 continue;
             };
             gpu.add(device, *id, &header)?;
@@ -567,7 +788,11 @@ impl VirtualTextureFeature {
         }
         // The new indirection textures start from the system's tables: the top mip was asked
         // for when the texture was added, and may already be resident.
-        gpu.write_tables(device, &state.system)?;
+        for (format, gpu) in &self.gpus {
+            if let Some(system) = state.systems.get(format) {
+                gpu.write_tables(device, system)?;
+            }
+        }
         table.revision += 1;
         Ok(())
     }
@@ -668,25 +893,55 @@ impl VirtualTextureFeature {
 
     fn run_prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), VtError> {
         let device = ctx.device;
-        if self.gpu.is_none() {
-            let gpu = VtGpu::new(device, self.settings, self.format)?;
-            let mut table = self.bindings();
-            table.sampler = Some(gpu.sampler());
-            table.revision += 1;
-            drop(table);
-            self.gpu = Some(gpu);
-        }
-        if let Some(gpu) = &mut self.gpu
-            && gpu.anisotropy() != self.settings.anisotropy.max(1)
-        {
-            gpu.set_anisotropy(device, self.settings.anisotropy)?;
-        }
         let landed = self.collect(device);
         let state = self.state.clone();
         let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
+        // An atlas for every format with a system: the first in the first frame, another when a
+        // texture of a new format arrives.
+        for (format, system) in &mut state.systems {
+            if !self.gpus.contains_key(format) {
+                let gpu = VtGpu::with_slots(device, self.settings, *format, system.slots_per_side())?;
+                // A device without BC transcodes: the system charges what the atlas holds.
+                system.set_atlas_format(gpu.atlas_page_format());
+                let mut table = self.bindings();
+                if table.sampler.is_none() {
+                    table.sampler = Some(gpu.sampler());
+                }
+                table.revision += 1;
+                drop(table);
+                self.gpus.insert(*format, gpu);
+            }
+        }
+        for gpu in self.gpus.values_mut() {
+            if gpu.anisotropy() != self.settings.anisotropy.max(1) {
+                gpu.set_anisotropy(device, self.settings.anisotropy)?;
+            }
+        }
         self.follow_textures(device, &mut state)?;
+        let several = state.systems.len() > 1;
         for (frame, words) in &landed {
-            state.system.submit_feedback(*frame, words);
+            if !several {
+                for system in state.systems.values_mut() {
+                    system.submit_feedback(*frame, words);
+                }
+                continue;
+            }
+            // Each system reads only its own textures' cells; the rest are emptied.
+            let VtState {
+                systems, formats, ..
+            } = &mut *state;
+            for (format, system) in systems.iter_mut() {
+                let mut own = words.clone();
+                for cell in own.as_chunks_mut::<2>().0 {
+                    let mine = cell[0]
+                        .checked_sub(1)
+                        .is_some_and(|vt| formats.get(&VirtualTextureId(vt)) == Some(format));
+                    if !mine {
+                        *cell = [0, 0];
+                    }
+                }
+                system.submit_feedback(*frame, &own);
+            }
         }
         if state.keep_feedback {
             state.kept.extend(landed);
@@ -694,33 +949,58 @@ impl VirtualTextureFeature {
         state.frame = ctx.frame;
         self.residency = ctx.debug_view == DebugView::VtResidency;
         let VtState {
-            system,
+            systems,
+            formats,
             pages,
-            residency,
+            charges,
             ..
         } = &mut *state;
-        system.on_memory_pressure(level_from(self.pressure.load(Ordering::Relaxed)));
-        if let Some(charge) = residency.as_ref() {
-            charge.before_update(system);
-        }
-        let frame = system.update(ctx.frame, pages);
-        if let Some(gpu) = &mut self.gpu
-            && gpu.apply(device, frame)?
-        {
-            // The atlas resized: materials rebind the new one.
-            let atlas = gpu.atlas();
-            let mut table = self.bindings.lock().unwrap_or_else(|p| p.into_inner());
-            for binding in table.textures.values_mut() {
-                binding.atlas = atlas;
+        // One poll of the shared source; each system takes its own format's arrivals.
+        let mut arrivals = Vec::new();
+        pages.poll(&mut arrivals);
+        let mut routed: BTreeMap<VtPageFormat, Vec<PageArrival>> = BTreeMap::new();
+        for arrival in arrivals {
+            if let Some(format) = formats.get(&arrival.key.vt) {
+                routed.entry(*format).or_default().push(arrival);
             }
-            table.revision += 1;
         }
-        if let Some(charge) = residency {
-            charge.after_update(system);
+        let atlases = systems.len() as u64;
+        let level = level_from(self.pressure.load(Ordering::Relaxed));
+        let mut stats = VtStats::default();
+        let mut pressure_applied = PressureLevel::Ok;
+        let mut textures = 0;
+        for (format, system) in systems.iter_mut() {
+            system.on_memory_pressure(level);
+            if let Some(charge) = charges.get(format) {
+                charge.before_update_shared(system, atlases);
+            }
+            let mut source = Routed {
+                pages,
+                arrivals: routed.remove(format).unwrap_or_default(),
+            };
+            let frame = system.update(ctx.frame, &mut source);
+            if let Some(gpu) = self.gpus.get_mut(format)
+                && gpu.apply(device, frame)?
+            {
+                // The atlas resized: materials rebind the new one.
+                let atlas = gpu.atlas();
+                let mut table = self.bindings.lock().unwrap_or_else(|p| p.into_inner());
+                for binding in table.textures.values_mut() {
+                    if formats.get(&binding.id) == Some(format) {
+                        binding.atlas = atlas;
+                    }
+                }
+                table.revision += 1;
+            }
+            if let Some(charge) = charges.get_mut(format) {
+                charge.after_update(system);
+            }
+            stats.merge(system.stats());
+            pressure_applied = pressure_applied.max(system.applied_pressure());
+            textures += system.textures().count() as u64;
         }
-        self.stats = system.stats().clone();
-        self.pressure_applied = system.applied_pressure();
-        let textures = system.textures().count() as u64;
+        self.stats = stats;
+        self.pressure_applied = pressure_applied;
         let feedback_on = state.feedback_on;
         drop(state);
         self.follow_view(device, ctx.views, ctx.frame, feedback_on)?;
@@ -732,8 +1012,10 @@ impl VirtualTextureFeature {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()),
             feedback_cells: u64::from(header.size[0]) * u64::from(header.size[1]),
-            memory_bytes: self.gpu.as_ref().map_or(0, VtGpu::memory_bytes)
+            memory_bytes: self.gpus.values().map(VtGpu::memory_bytes).sum::<u64>()
                 + self.feedback.as_ref().map_or(0, |f| f.capacity),
+            formats: self.gpus.len() as u64,
+            transcoded: self.gpus.values().map(VtGpu::transcoded).sum(),
         };
         Ok(())
     }
@@ -1000,6 +1282,9 @@ impl RenderFeature for VirtualTextureFeature {
             ("fallback_frames", s.fallback_frames),
             ("fallback_worst", u64::from(s.worst_fallback())),
             ("memory_bytes", self.counters.memory_bytes),
+            // REND-40: the atlases (one per page format) and pages transcoded on upload.
+            ("formats", self.counters.formats),
+            ("transcoded", self.counters.transcoded),
             ("prefetch_hints", s.prefetch_hints as u64),
             ("prefetch_in_flight", s.prefetch_in_flight as u64),
             ("prefetch_requested", s.prefetch_requested_total),

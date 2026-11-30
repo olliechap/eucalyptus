@@ -12,6 +12,10 @@ ships = true
 
 [dependencies]
 euc_asset_db = { workspace = true }
+# The BC decoders a device without BC transcodes pages with (REND-40).
+euc_asset_format = { workspace = true }
+# The BC7, BC5 and BC6H encoders the cook writes block pages with (REND-40); no importer.
+euc_asset_pipeline = { workspace = true, default-features = false }
 # Pages stream through the IO service (REND-04).
 euc_io = { workspace = true }
 # The cook cuts pages on kernel jobs.
@@ -26,6 +30,8 @@ euc_rhi = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# What zstd makes of block pages, measured (REND-40).
+euc_compress = { workspace = true }
 euc_verify_harness = { workspace = true }
 
 [lints.rust]

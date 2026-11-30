@@ -49,9 +49,16 @@ impl AtlasCharge {
 
     /// Sets the system's budget from the manager's texture budget.
     pub fn before_update(&self, system: &mut VirtualTextureSystem) {
+        self.before_update_shared(system, 1);
+    }
+
+    /// [`Self::before_update`] for one of `atlases` atlases (one per page format, REND-40):
+    /// the share `r.vt.texture_budget_pct` gives is split evenly between them.
+    pub fn before_update_shared(&self, system: &mut VirtualTextureSystem, atlases: u64) {
         let budget = self.manager.budget(StreamCategory::Textures);
         let pct = u64::from(system.settings().texture_budget_pct);
-        system.set_budget_bytes(Some(budget / 100 * pct + budget % 100 * pct / 100));
+        let share = budget / 100 * pct + budget % 100 * pct / 100;
+        system.set_budget_bytes(Some(share / atlases.max(1)));
     }
 
     /// Admits the atlas's bytes now, and holds the entry.
@@ -153,12 +160,19 @@ impl VtBudget {
         }
     }
 
-    /// Slots a side the atlas should have: the largest square within the budget scaled by the
+    /// Slots a side an RGBA8 atlas should have: the largest square within the budget scaled by the
     /// applied pressure, no larger than `r.vt.atlas_size` allows, and no smaller than
     /// `floor_slots` (the pinned pages) needs.
     pub fn slots_per_side(&self, settings: &VtSettings, floor_slots: u32) -> u32 {
+        self.slots_per_side_for(settings, settings.slot_bytes(), floor_slots)
+    }
+
+    /// [`Self::slots_per_side`] for an atlas whose slots take `slot_bytes` each
+    /// ([`VtSettings::slot_bytes_for`]): a block atlas buys four times the slots of a budget
+    /// (REND-40).
+    pub fn slots_per_side_for(&self, settings: &VtSettings, slot_bytes: u64, floor_slots: u32) -> u32 {
         let max_side = settings.slots_per_side();
-        let slot_bytes = settings.slot_bytes();
+        let slot_bytes = slot_bytes.max(1);
         let budget_slots = self
             .budget_bytes
             .map_or(u64::MAX, |b| b / slot_bytes)
