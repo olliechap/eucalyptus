@@ -10,16 +10,45 @@
 //! still reaches it.
 
 use std::collections::BTreeMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use euc_ecs::Entity;
 
 use crate::interp::ScriptEvent;
 use crate::ir::{EntryEvent, GraphProgram};
 
+/// FNV-1a: a fixed hash, so the name table looks names up the same way on every run (it is
+/// never iterated).
+#[derive(Default)]
+pub(crate) struct Fnv(u64);
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = hash;
+    }
+}
+
+/// Lookup only, never iterated, with a fixed hasher.
+#[allow(clippy::disallowed_types)]
+type NameMap = std::collections::HashMap<Box<str>, u32, BuildHasherDefault<Fnv>>;
+
 /// Every event name a loaded program has named, each with a dense id.
 #[derive(Debug, Default)]
 pub(crate) struct EventNames {
-    ids: BTreeMap<Box<str>, u32>,
+    ids: NameMap,
     /// The text of queued names no program knew when they were raised.
     text: String,
 }
@@ -48,6 +77,7 @@ impl EventNames {
         EventName::Text {
             start,
             len: name.len() as u32,
+            known: self.ids.len() as u32,
         }
     }
 
@@ -95,7 +125,9 @@ impl EventNames {
     pub(crate) fn id_of(&self, name: &EventName) -> Option<u32> {
         match name {
             EventName::Id(id) => Some(*id),
-            EventName::Text { start, len } => self
+            // No name was added since it was raised: still unknown.
+            EventName::Text { known, .. } if *known as usize == self.ids.len() => None,
+            EventName::Text { start, len, .. } => self
                 .text
                 .get(*start as usize..(*start + *len) as usize)
                 .and_then(|text| self.get(text)),
@@ -115,10 +147,12 @@ pub(crate) enum EventKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EventName {
     Id(u32),
-    /// A name no loaded program knew when it was raised, in [`EventNames`]' text buffer.
+    /// A name no loaded program knew when it was raised, in [`EventNames`]' text buffer, with
+    /// how many names the table held then.
     Text {
         start: u32,
         len: u32,
+        known: u32,
     },
 }
 
@@ -345,7 +379,15 @@ mod tests {
     fn names_raised_before_a_program_knows_them_are_text() {
         let mut names = EventNames::default();
         let early = names.queued_named(EventKind::Custom, "go", None);
-        assert_eq!(early.name, EventName::Text { start: 0, len: 2 });
+        assert_eq!(
+            early.name,
+            EventName::Text {
+                start: 0,
+                len: 2,
+                known: 0
+            }
+        );
+        assert_eq!(names.id_of(&early.name), None);
         EntryIndex::build(&program(), &mut names);
         // Looked up again when it runs.
         assert_eq!(names.id_of(&early.name), names.get("go"));
