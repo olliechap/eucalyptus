@@ -60,12 +60,19 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::weigh".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -116,7 +123,7 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(8), Value::Float(r8));
     }
-    if !ALL { f.charge_n(3)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 8: FloatLerp
     if ALL { f.charge()?; }
     let r5: f64 = rt::float_lerp(r6, r8, 0.0);
@@ -139,7 +146,6 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(10), Value::Float(r10));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 13: time
     if ALL { f.charge()?; }
     let r11: f64 = f.game_seconds();

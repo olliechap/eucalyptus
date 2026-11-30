@@ -234,8 +234,8 @@ impl GraphModule {
     /// Runs every entry `matches` accepts, writing `payload` into the entry's outputs first.
     fn run_entries<C>(
         &mut self,
-        matches: &dyn Fn(&EntryEvent) -> bool,
-        payload: &dyn Fn(&EntryEvent, usize) -> Option<Value>,
+        matches: impl Fn(&EntryEvent) -> bool,
+        payload: impl Fn(&EntryEvent, usize) -> Option<Value>,
         ctx: &mut C,
         bindings: &mut HostBindings<C>,
         env: &TickEnv,
@@ -750,8 +750,8 @@ impl ScriptHost {
             }
             self.graphs[i].state.begun = true;
             let result = self.graphs[i].run_entries(
-                &|e| *e == EntryEvent::BeginPlay,
-                &|_, _| None,
+                |e| *e == EntryEvent::BeginPlay,
+                |_, _| None,
                 ctx,
                 bindings,
                 env,
@@ -774,8 +774,8 @@ impl ScriptHost {
             }
             let (dt, tick) = (env.dt, env.tick as i64);
             let result = self.graphs[i].run_entries(
-                &|e| *e == EntryEvent::Tick,
-                &|_, index| match index {
+                |e| *e == EntryEvent::Tick,
+                |_, index| match index {
                     0 => Some(Value::Float(dt)),
                     _ => Some(Value::Int(tick)),
                 },
@@ -796,8 +796,10 @@ impl ScriptHost {
             }
             let stats = &mut module.stats;
             stats.ticks += 1;
-            stats.ops_last_tick = module.counters.ops;
-            stats.ops_total += module.counters.ops;
+            // The ops a module ran are the budget it used.
+            let ops = budget - module.budget;
+            stats.ops_last_tick = ops;
+            stats.ops_total += ops;
             stats.host_calls += module.counters.host_calls;
             stats.cpu_us_last_tick = module.cpu_us;
             stats.cpu_us_max = stats.cpu_us_max.max(module.cpu_us);
@@ -838,8 +840,8 @@ impl ScriptHost {
                     continue;
                 }
                 let result = self.graphs[i].run_entries(
-                    &|e| event.matches(e),
-                    &|_, _| Some(Value::Entity(other)),
+                    |e| event.matches(e),
+                    |_, _| Some(Value::Entity(other)),
                     ctx,
                     bindings,
                     env,

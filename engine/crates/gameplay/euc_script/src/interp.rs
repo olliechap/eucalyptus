@@ -218,10 +218,10 @@ impl Scratch {
     }
 }
 
-/// Per-run counters.
+/// Per-tick counters. The ops a module ran in a tick are the budget it used (SCRIPT-27), so
+/// charging touches only the budget.
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
-    pub ops: u64,
     pub host_calls: u64,
 }
 
@@ -348,15 +348,14 @@ impl<C> Frame<'_, C> {
 
     /// Takes `n` ops from the budget at once, for a run of ops of which only the last can have
     /// an effect anyone sees (SCRIPT-27). When fewer than `n` are left, the interpreter would
-    /// have run as many ops as are left and faulted charging the next: this takes and counts
-    /// what is left, and faults with the same message.
+    /// have run as many ops as are left and faulted charging the next: this takes what is left,
+    /// which counts as run, and faults with the same message.
     #[inline]
     pub fn charge_n(&mut self, n: u64) -> Result<(), String> {
         if *self.budget < n {
             return Err(self.overrun());
         }
         *self.budget -= n;
-        self.counters.ops += n;
         Ok(())
     }
 
@@ -372,14 +371,13 @@ impl<C> Frame<'_, C> {
             return Err(self.overrun());
         }
         *self.budget -= n;
-        self.counters.ops += n;
         Ok(())
     }
 
-    /// Runs the budget out: counts the ops that were left and gives the budget fault.
+    /// Runs the budget out: the ops that were left count as run, and the budget faults.
     #[cold]
     fn overrun(&mut self) -> String {
-        self.counters.ops += std::mem::take(self.budget);
+        *self.budget = 0;
         "ran over its op budget for this tick".into()
     }
 
@@ -402,13 +400,17 @@ impl<C> Frame<'_, C> {
 
     /// Writes graph variable `var`, converted to its type; a value that does not convert
     /// leaves it as it was.
+    #[inline]
     pub fn store_var(&mut self, var: u32, value: Value) -> Result<(), String> {
-        let slot = self
-            .state
-            .variables
-            .get_mut(var as usize)
-            .ok_or("variable is missing")?;
-        *slot = value.convert(slot.ty()).unwrap_or(*slot);
+        let Some(slot) = self.state.variables.get_mut(var as usize) else {
+            return Err("variable is missing".into());
+        };
+        // A value of the variable's own type converts to itself.
+        if std::mem::discriminant(slot) == std::mem::discriminant(&value) {
+            *slot = value;
+        } else {
+            *slot = value.convert(slot.ty()).unwrap_or(*slot);
+        }
         Ok(())
     }
 

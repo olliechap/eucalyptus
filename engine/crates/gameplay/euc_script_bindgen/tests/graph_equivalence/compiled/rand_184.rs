@@ -56,15 +56,22 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::WriteProperty("p.vec4".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 

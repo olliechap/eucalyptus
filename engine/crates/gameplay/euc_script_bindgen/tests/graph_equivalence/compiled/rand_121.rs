@@ -101,25 +101,32 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadWind)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        9 => b9::<ALL>(f),
-        10 => b10::<ALL>(f),
-        11 => b11::<ALL>(f),
-        12 => b12::<ALL>(f),
-        13 => b13::<ALL>(f),
-        14 => b14::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            9 => b9::<ALL>(f)?,
+            10 => b10::<ALL>(f)?,
+            11 => b11::<ALL>(f)?,
+            12 => b12::<ALL>(f)?,
+            13 => b13::<ALL>(f)?,
+            14 => b14::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -182,7 +189,7 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(8), Value::Vec3(r8));
     }
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 12: Vec3Sub
     if ALL { f.charge()?; }
     let r7: Vec3 = Vec3::new(0.125, 10.0, 0.5) - r8;
@@ -195,7 +202,6 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(13), Value::Vec4(r13));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 14: Break Vec4
     if ALL { f.charge()?; }
     let r9: f64 = f64::from(r13.x);
@@ -258,7 +264,7 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(8), Value::Vec3(r8));
     }
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 12: Vec3Sub
     if ALL { f.charge()?; }
     let r7: Vec3 = Vec3::new(0.125, 10.0, 0.5) - r8;
@@ -271,7 +277,6 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(13), Value::Vec4(r13));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 14: Break Vec4
     if ALL { f.charge()?; }
     let r9: f64 = f64::from(r13.x);
@@ -461,19 +466,19 @@ fn b13<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 14, from node 32.
 fn b14<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(4)?; }
     // node 34: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r30: Vec4 = rt::vec4_of(&f.var(0).map_err(|e| rt::at_node(34, e))?);
     if ALL {
         f.set(Reg(30), Value::Vec4(r30));
     }
     // node 35: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r31: Vec4 = rt::vec4_of(&f.var(0).map_err(|e| rt::at_node(35, e))?);
     if ALL {
         f.set(Reg(31), Value::Vec4(r31));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 33: Vec4Sub
     if ALL { f.charge()?; }
     let r29: Vec4 = r30 - r31;

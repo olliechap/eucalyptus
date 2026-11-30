@@ -58,15 +58,22 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::EmitEvents)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -121,13 +128,13 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(5), Value::Bool(r5));
     }
+    if !ALL { f.charge_n(4)?; }
     // node 14: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r7: bool = rt::bool_of(&f.var(2).map_err(|e| rt::at_node(14, e))?);
     if ALL {
         f.set(Reg(7), Value::Bool(r7));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 13: BoolOr
     if ALL { f.charge()?; }
     let r6: bool = r7 || r7;

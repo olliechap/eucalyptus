@@ -82,13 +82,20 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::EmitEvents)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -104,13 +111,13 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 1, from node 6.
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(4)?; }
     // node 10: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r6: Vec3 = rt::vec3_of(&f.var(0).map_err(|e| rt::at_node(10, e))?);
     if ALL {
         f.set(Reg(6), Value::Vec3(r6));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 11: time
     if ALL { f.charge()?; }
     let r7: f64 = f.game_seconds();
@@ -236,7 +243,7 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 2, from node 22.
 fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
-    if !ALL { f.charge_n(4)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 19: time
     if ALL { f.charge()?; }
     let r18: f64 = f.game_seconds();
@@ -266,18 +273,18 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(32), Value::Vec3(r32));
     }
     // node 28: get "p.quat"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r33: Quat = rt::quat_of(&f.host_value(0, PinType::Quat).map_err(|e| rt::at_node(28, e))?);
     if ALL {
         f.set(Reg(33), Value::Quat(r33));
     }
+    if !ALL { f.charge_n(3)?; }
     // node 29: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r34: Vec3 = rt::vec3_of(&f.var(0).map_err(|e| rt::at_node(29, e))?);
     if ALL {
         f.set(Reg(34), Value::Vec3(r34));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 26: Make Transform
     if ALL { f.charge()?; }
     let r31: Transform = Transform { translation: r32, rotation: r33, scale: r34 };

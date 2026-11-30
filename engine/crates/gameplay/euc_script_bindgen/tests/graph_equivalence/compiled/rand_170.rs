@@ -110,27 +110,34 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadWind)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        9 => b9::<ALL>(f),
-        10 => b10::<ALL>(f),
-        11 => b11::<ALL>(f),
-        12 => b12::<ALL>(f),
-        13 => b13::<ALL>(f),
-        14 => b14::<ALL>(f),
-        15 => b15::<ALL>(f),
-        16 => b16::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            9 => b9::<ALL>(f)?,
+            10 => b10::<ALL>(f)?,
+            11 => b11::<ALL>(f)?,
+            12 => b12::<ALL>(f)?,
+            13 => b13::<ALL>(f)?,
+            14 => b14::<ALL>(f)?,
+            15 => b15::<ALL>(f)?,
+            16 => b16::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -150,13 +157,13 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 2, from node 7.
 fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(5)?; }
     // node 11: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r9: Vec3 = rt::vec3_of(&f.var(1).map_err(|e| rt::at_node(11, e))?);
     if ALL {
         f.set(Reg(9), Value::Vec3(r9));
     }
-    if !ALL { f.charge_n(4)?; }
     // node 10: Int to Float
     if ALL { f.charge()?; }
     let f1_f = f.float(Reg(1));
@@ -306,14 +313,15 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 6, from node 22.
 fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 11: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r9: Vec3 = rt::vec3_of(&f.var(1).map_err(|e| rt::at_node(11, e))?);
     if ALL {
         f.set(Reg(9), Value::Vec3(r9));
     }
     // node 22: set "p.vec3"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.host_set(6, Value::Vec3(r9)).map_err(|e| rt::at_node(22, e))?;
     f.end_block(BlockId(6));
     f.charge()?;
@@ -358,14 +366,15 @@ fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 8, from node 27.
 fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 28: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r25: i64 = rt::int_of(&f.var(2).map_err(|e| rt::at_node(28, e))?);
     if ALL {
         f.set(Reg(25), Value::Int(r25));
     }
     // node 27: set variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.store_var(2, Value::Int(r25)).map_err(|e| rt::at_node(27, e))?;
     if !ALL { f.charge_end(2, BlockId(8))?; }
     // node 27: Copy
@@ -394,14 +403,15 @@ fn b9<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 10, from node 30.
 fn b10<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 31: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r28: i64 = rt::int_of(&f.var(2).map_err(|e| rt::at_node(31, e))?);
     if ALL {
         f.set(Reg(28), Value::Int(r28));
     }
     // node 35: get "p.vec2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r33: Vec2 = rt::vec2_of(&f.host_value(2, PinType::Vec2).map_err(|e| rt::at_node(35, e))?);
     if ALL {
         f.set(Reg(33), Value::Vec2(r33));

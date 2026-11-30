@@ -70,12 +70,19 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadWind)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -125,7 +132,7 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(13), Value::Vec2(r13));
     }
-    if !ALL { f.charge_n(4)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 12: Vec2Dot
     if ALL { f.charge()?; }
     let r12: f64 = f64::from(Vec2::new(-1.0, 0.5).dot(r13));
@@ -151,7 +158,7 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(18), Value::Vec3(r18));
     }
     // node 18: get "p.vec3"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r22: Vec3 = rt::vec3_of(&f.host_value(1, PinType::Vec3).map_err(|e| rt::at_node(18, e))?);
     if ALL {
         f.set(Reg(22), Value::Vec3(r22));

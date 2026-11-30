@@ -82,27 +82,35 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::bump".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
 /// Block 0, from node 5.
 fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 6: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r3: Vec2 = rt::vec2_of(&f.var(1).map_err(|e| rt::at_node(6, e))?);
     if ALL {
         f.set(Reg(3), Value::Vec2(r3));
     }
     // node 5: set variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.store_var(1, Value::Vec2(r3)).map_err(|e| rt::at_node(5, e))?;
     if !ALL { f.charge_end(2, BlockId(0))?; }
     // node 5: Copy
@@ -118,19 +126,20 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 1, from node 7.
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 11: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r8: i64 = rt::int_of(&f.var(2).map_err(|e| rt::at_node(11, e))?);
     if ALL {
         f.set(Reg(8), Value::Int(r8));
     }
     // node 12: get "p.int"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r9: i64 = rt::int_of(&f.host_value(1, PinType::Int).map_err(|e| rt::at_node(12, e))?);
     if ALL {
         f.set(Reg(9), Value::Int(r9));
     }
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_n(7)?; }
     // node 10: IntMul
     if ALL { f.charge()?; }
     let r7: i64 = i64::wrapping_mul(r8, r9);
@@ -143,7 +152,6 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(11), Value::Int(r11));
     }
-    if !ALL { f.charge_n(5)?; }
     // node 13: IntSub
     if ALL { f.charge()?; }
     let r10: i64 = i64::wrapping_sub(r7, r11);

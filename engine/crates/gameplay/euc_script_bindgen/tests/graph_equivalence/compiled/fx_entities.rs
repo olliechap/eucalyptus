@@ -59,20 +59,27 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::tag".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        9 => b9::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            9 => b9::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -97,7 +104,7 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 1, from node 7.
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_end(5, BlockId(1))?; }
     // node 4: EntityValid
     if ALL { f.charge()?; }
     let f0_v = f.get(Reg(0));
@@ -111,7 +118,6 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(1), Value::Entity(r1));
     }
-    if !ALL { f.charge_end(3, BlockId(1))?; }
     // node 3: EntityEq
     if ALL { f.charge()?; }
     let r2: bool = f0_v == Value::Entity(r1);
@@ -188,7 +194,7 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 6, from node 17.
 fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_end(5, BlockId(6))?; }
     // node 14: EntityValid
     if ALL { f.charge()?; }
     let f7_v = f.get(Reg(7));
@@ -202,7 +208,6 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(8), Value::Entity(r8));
     }
-    if !ALL { f.charge_end(3, BlockId(6))?; }
     // node 13: EntityEq
     if ALL { f.charge()?; }
     let r9: bool = f7_v == Value::Entity(r8);

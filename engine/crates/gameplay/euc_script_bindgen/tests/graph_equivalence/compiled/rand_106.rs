@@ -71,20 +71,27 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::EmitEvents)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        9 => b9::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            9 => b9::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -166,14 +173,15 @@ fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 8, from node 13.
 fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 14: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r5: Quat = rt::quat_of(&f.var(0).map_err(|e| rt::at_node(14, e))?);
     if ALL {
         f.set(Reg(5), Value::Quat(r5));
     }
     // node 13: set variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.store_var(0, Value::Quat(r5)).map_err(|e| rt::at_node(13, e))?;
     if !ALL { f.charge_end(2, BlockId(8))?; }
     // node 13: Copy
@@ -189,19 +197,19 @@ fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 9, from node 15.
 fn b9<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(6)?; }
     // node 18: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r8: Option<Entity> = rt::entity_of(&f.var(2).map_err(|e| rt::at_node(18, e))?);
     if ALL {
         f.set(Reg(8), Value::Entity(r8));
     }
     // node 19: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r9: Option<Entity> = rt::entity_of(&f.var(2).map_err(|e| rt::at_node(19, e))?);
     if ALL {
         f.set(Reg(9), Value::Entity(r9));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 17: EntityEq
     if ALL { f.charge()?; }
     let r7: bool = Value::Entity(r8) == Value::Entity(r9);
@@ -229,7 +237,7 @@ fn b9<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(14), Value::Vec3(r14));
     }
     // node 23: get "p.vec3"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r15: Vec3 = rt::vec3_of(&f.host_value(2, PinType::Vec3).map_err(|e| rt::at_node(23, e))?);
     if ALL {
         f.set(Reg(15), Value::Vec3(r15));

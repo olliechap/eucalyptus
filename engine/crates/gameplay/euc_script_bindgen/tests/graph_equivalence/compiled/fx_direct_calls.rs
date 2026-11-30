@@ -59,27 +59,35 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::weigh".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
 /// Block 0, from node 5.
 fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 4: variable "t"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r4: Transform = rt::transform_of(&f.var(0).map_err(|e| rt::at_node(4, e))?);
     if ALL {
         f.set(Reg(4), Value::Transform(r4));
     }
     // node 3: call "probe::place", directly
-    f.charge()?;
+    if ALL { f.charge()?; }
     let a0 = r4;
     let a1 = Vec2::new(0.5, -0.25);
     let a2 = Vec4::new(0.0, 0.0, 1.0, 0.0);
@@ -172,14 +180,15 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 3, from node 12.
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 7: variable "n"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r7: i64 = rt::int_of(&f.var(3).map_err(|e| rt::at_node(7, e))?);
     if ALL {
         f.set(Reg(7), Value::Int(r7));
     }
     // node 8: call "probe::id", directly
-    f.charge()?;
+    if ALL { f.charge()?; }
     let a0 = r7;
     let a1 = false;
     f.direct_call();

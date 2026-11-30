@@ -29,14 +29,17 @@ pub use crate::interp::Frame;
 /// by an older back end is interpreted until it is emitted again. Version 2 (SCRIPT-25) keeps
 /// registers no other block reads in locals, and carries the graph's layout. Version 3
 /// (SCRIPT-27) charges the op budget once per run of quiet ops, keeps variable and host reads in
-/// typed locals, and reads each register through the frame once per block.
+/// typed locals, reads each register through the frame once per block, and runs a path's
+/// blocks in one call.
 pub const EMIT_VERSION: u32 = 3;
 
 /// What one block of a compiled graph returns: the block to continue at, or `None` when this
 /// path ends; `Err` faults the module with the message.
 pub type Step = Result<Option<BlockId>, String>;
 
-/// A compiled graph's entry: runs block `block` against the frame.
+/// A compiled graph's entry: runs from block `block` against the frame. Code at back end
+/// version 3 runs the path's blocks in turn and returns `None` when it ends (SCRIPT-27); the
+/// host continues at any block it returns.
 pub type BlockFn<C> = fn(&mut Frame<'_, C>, BlockId) -> Step;
 
 /// Which registers compiled code writes back to the module's [`crate::GraphState`]

@@ -71,17 +71,24 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::turn".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -187,14 +194,15 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 3, from node 19.
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 20: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r15: Vec2 = rt::vec2_of(&f.var(1).map_err(|e| rt::at_node(20, e))?);
     if ALL {
         f.set(Reg(15), Value::Vec2(r15));
     }
     // node 19: set variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.store_var(2, Value::Vec2(r15)).map_err(|e| rt::at_node(19, e))?;
     if !ALL { f.charge_end(2, BlockId(3))?; }
     // node 19: Copy

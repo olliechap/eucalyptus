@@ -47,32 +47,40 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("euc_weather::wind::velocity".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
 /// Block 0, from node 7.
 fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(3)?; }
     // node 2: variable "pos"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r2: Vec3 = rt::vec3_of(&f.var(0).map_err(|e| rt::at_node(2, e))?);
     if ALL {
         f.set(Reg(2), Value::Vec3(r2));
     }
     // node 3: variable "alt"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r3: f64 = rt::float_of(&f.var(1).map_err(|e| rt::at_node(3, e))?);
     if ALL {
         f.set(Reg(3), Value::Float(r3));
     }
     // node 4: call "euc_weather::wind::velocity", directly
-    f.charge()?;
+    if ALL { f.charge()?; }
     let a0 = r2;
     let a1 = r3;
     let cx = f.direct_call();
@@ -98,20 +106,21 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 1, from node 8.
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(3)?; }
     // node 2: variable "pos"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r2: Vec3 = rt::vec3_of(&f.var(0).map_err(|e| rt::at_node(2, e))?);
     if ALL {
         f.set(Reg(2), Value::Vec3(r2));
     }
     // node 3: variable "alt"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r3: f64 = rt::float_of(&f.var(1).map_err(|e| rt::at_node(3, e))?);
     if ALL {
         f.set(Reg(3), Value::Float(r3));
     }
     // node 5: call "euc_weather::wind::speed", directly
-    f.charge()?;
+    if ALL { f.charge()?; }
     let a0 = r2;
     let a1 = r3;
     let cx = f.direct_call();
@@ -137,20 +146,21 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 2, from node 9.
 fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(3)?; }
     // node 2: variable "pos"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r2: Vec3 = rt::vec3_of(&f.var(0).map_err(|e| rt::at_node(2, e))?);
     if ALL {
         f.set(Reg(2), Value::Vec3(r2));
     }
     // node 3: variable "alt"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r3: f64 = rt::float_of(&f.var(1).map_err(|e| rt::at_node(3, e))?);
     if ALL {
         f.set(Reg(3), Value::Float(r3));
     }
     // node 6: call "euc_weather::wind::gust", directly
-    f.charge()?;
+    if ALL { f.charge()?; }
     let a0 = r2;
     let a1 = r3;
     let cx = f.direct_call();

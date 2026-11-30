@@ -93,20 +93,27 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::scaled".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        9 => b9::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            9 => b9::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -261,13 +268,13 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 7, from node 22.
 fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(5)?; }
     // node 26: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r18: f64 = rt::float_of(&f.var(1).map_err(|e| rt::at_node(26, e))?);
     if ALL {
         f.set(Reg(18), Value::Float(r18));
     }
-    if !ALL { f.charge_n(4)?; }
     // node 25: Make Vec2
     if ALL { f.charge()?; }
     let r17: Vec2 = Vec2::new(2.25, r18 as f32);

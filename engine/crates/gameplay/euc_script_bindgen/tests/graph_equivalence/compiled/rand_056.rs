@@ -76,15 +76,22 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::poke".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -157,13 +164,13 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(13), Value::Float(r13));
     }
+    if !ALL { f.charge_n(6)?; }
     // node 19: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r14: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(19, e))?);
     if ALL {
         f.set(Reg(14), Value::Int(r14));
     }
-    if !ALL { f.charge_n(5)?; }
     // node 17: Int to Float
     if ALL { f.charge()?; }
     let r25: f64 = rt::widen(r14);
@@ -205,7 +212,7 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 4, from node 20.
 fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
-    if !ALL { f.charge_n(6)?; }
+    if !ALL { f.charge_n(10)?; }
     // node 24: time
     if ALL { f.charge()?; }
     let r18: f64 = f.game_seconds();
@@ -246,7 +253,6 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(21), Value::Int(r21));
     }
-    if !ALL { f.charge_n(4)?; }
     // node 21: Int to Float
     if ALL { f.charge()?; }
     let r30: f64 = rt::widen(r21);

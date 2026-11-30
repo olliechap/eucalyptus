@@ -74,15 +74,22 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::EmitEvents)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -94,14 +101,15 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(8), Value::Transform(r8));
     }
+    if !ALL { f.charge_n(2)?; }
     // node 10: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r9: Vec2 = rt::vec2_of(&f.var(1).map_err(|e| rt::at_node(10, e))?);
     if ALL {
         f.set(Reg(9), Value::Vec2(r9));
     }
     // node 11: get "p.vec4"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r10: Vec4 = rt::vec4_of(&f.host_value(3, PinType::Vec4).map_err(|e| rt::at_node(11, e))?);
     if ALL {
         f.set(Reg(10), Value::Vec4(r10));

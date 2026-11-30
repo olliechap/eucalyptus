@@ -71,13 +71,20 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadProperty("p.vec2".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -269,14 +276,15 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 2, from node 20.
 fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 21: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r28: f64 = rt::float_of(&f.var(2).map_err(|e| rt::at_node(21, e))?);
     if ALL {
         f.set(Reg(28), Value::Float(r28));
     }
     // node 20: set variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.store_var(0, Value::Float(r28)).map_err(|e| rt::at_node(20, e))?;
     if !ALL { f.charge_end(2, BlockId(2))?; }
     // node 20: Copy

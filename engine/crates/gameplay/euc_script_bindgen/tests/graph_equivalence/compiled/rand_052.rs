@@ -105,20 +105,27 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::EmitEvents)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        9 => b9::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            9 => b9::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -130,13 +137,13 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(4), Value::Entity(r4));
     }
+    if !ALL { f.charge_n(3)?; }
     // node 9: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r6: bool = rt::bool_of(&f.var(0).map_err(|e| rt::at_node(9, e))?);
     if ALL {
         f.set(Reg(6), Value::Bool(r6));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 8: BoolXor
     if ALL { f.charge()?; }
     let r5: bool = true ^ r6;
@@ -231,7 +238,7 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 4, from node 18.
 fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
-    if !ALL { f.charge_n(3)?; }
+    if !ALL { f.charge_n(4)?; }
     // node 16: time
     if ALL { f.charge()?; }
     let r10: f64 = f.game_seconds();
@@ -255,12 +262,12 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(19), Value::Quat(r19));
     }
     // node 24: get "p.vec3"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r20: Vec3 = rt::vec3_of(&f.host_value(5, PinType::Vec3).map_err(|e| rt::at_node(24, e))?);
     if ALL {
         f.set(Reg(20), Value::Vec3(r20));
     }
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_n(6)?; }
     // node 22: QuatRotate
     if ALL { f.charge()?; }
     let r18: Vec3 = r19.rotate(r20);
@@ -273,7 +280,6 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(22), Value::Quat(r22));
     }
-    if !ALL { f.charge_n(4)?; }
     // node 25: QuatToEuler
     if ALL { f.charge()?; }
     let r21: Vec3 = rt::quat_to_euler(r22);
@@ -305,13 +311,13 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 5, from node 27.
 fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(4)?; }
     // node 29: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r24: i64 = rt::int_of(&f.var(1).map_err(|e| rt::at_node(29, e))?);
     if ALL {
         f.set(Reg(24), Value::Int(r24));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 30: time
     if ALL { f.charge()?; }
     let r25: f64 = f.game_seconds();
@@ -349,13 +355,13 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 7, from node 32.
 fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(5)?; }
     // node 36: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r31: i64 = rt::int_of(&f.var(1).map_err(|e| rt::at_node(36, e))?);
     if ALL {
         f.set(Reg(31), Value::Int(r31));
     }
-    if !ALL { f.charge_n(4)?; }
     // node 37: time
     if ALL { f.charge()?; }
     let r32: f64 = f.game_seconds();
@@ -398,19 +404,20 @@ fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 8, from node 38.
 fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 23: variable "v3"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r19: Quat = rt::quat_of(&f.var(3).map_err(|e| rt::at_node(23, e))?);
     if ALL {
         f.set(Reg(19), Value::Quat(r19));
     }
     // node 24: get "p.vec3"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r20: Vec3 = rt::vec3_of(&f.host_value(5, PinType::Vec3).map_err(|e| rt::at_node(24, e))?);
     if ALL {
         f.set(Reg(20), Value::Vec3(r20));
     }
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 22: QuatRotate
     if ALL { f.charge()?; }
     let r18: Vec3 = r19.rotate(r20);
@@ -423,7 +430,6 @@ fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(22), Value::Quat(r22));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 25: QuatToEuler
     if ALL { f.charge()?; }
     let r21: Vec3 = rt::quat_to_euler(r22);
@@ -442,7 +448,7 @@ fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(39), Value::Vec3(r39));
     }
-    if !ALL { f.charge_n(3)?; }
+    if !ALL { f.charge_n(13)?; }
     // node 41: Vec3Sub
     if ALL { f.charge()?; }
     let r38: Vec3 = r17 - r39;
@@ -469,7 +475,6 @@ fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(31), Value::Int(r31));
     }
-    if !ALL { f.charge_n(10)?; }
     // node 37: time
     if ALL { f.charge()?; }
     let r32: f64 = f.game_seconds();

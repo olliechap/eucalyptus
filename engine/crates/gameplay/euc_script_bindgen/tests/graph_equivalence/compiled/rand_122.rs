@@ -93,27 +93,34 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadWind)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        9 => b9::<ALL>(f),
-        10 => b10::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            9 => b9::<ALL>(f)?,
+            10 => b10::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
 /// Block 0, from node 5.
 fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 8: IntMax
     if ALL { f.charge()?; }
     let f1_i = f.int(Reg(1));
@@ -127,7 +134,6 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(7), Value::Int(r7));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 11: time
     if ALL { f.charge()?; }
     let r8: f64 = f.game_seconds();
@@ -153,13 +159,13 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(4), Value::Float(r4));
     }
+    if !ALL { f.charge_end(4, BlockId(0))?; }
     // node 13: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r11: Vec2 = rt::vec2_of(&f.var(2).map_err(|e| rt::at_node(13, e))?);
     if ALL {
         f.set(Reg(11), Value::Vec2(r11));
     }
-    if !ALL { f.charge_end(3, BlockId(0))?; }
     // node 12: Vec2Length
     if ALL { f.charge()?; }
     let r10: f64 = f64::from(r11.length());
@@ -193,13 +199,13 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 3, from node 15.
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(4)?; }
     // node 10: variable "v3"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r7: i64 = rt::int_of(&f.var(3).map_err(|e| rt::at_node(10, e))?);
     if ALL {
         f.set(Reg(7), Value::Int(r7));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 11: time
     if ALL { f.charge()?; }
     let r8: f64 = f.game_seconds();
@@ -286,13 +292,13 @@ fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 9, from node 21.
 fn b9<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(9)?; }
     // node 25: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r21: f64 = rt::float_of(&f.var(0).map_err(|e| rt::at_node(25, e))?);
     if ALL {
         f.set(Reg(21), Value::Float(r21));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 24: QuatSlerp
     if ALL { f.charge()?; }
     let r20: Quat = Quat { x: 0.0, y: 0.0, z: 1.0, w: 0.0 }.slerp(Quat { x: 0.0, y: 0.0, z: 1.0, w: 0.0 }, r21 as f32);
@@ -311,7 +317,6 @@ fn b9<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(7), Value::Int(r7));
     }
-    if !ALL { f.charge_n(5)?; }
     // node 11: time
     if ALL { f.charge()?; }
     let r8: f64 = f.game_seconds();
@@ -365,13 +370,13 @@ fn b10<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(26), Value::Float(r26));
     }
+    if !ALL { f.charge_n(4)?; }
     // node 31: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r27: f64 = rt::float_of(&f.var(0).map_err(|e| rt::at_node(31, e))?);
     if ALL {
         f.set(Reg(27), Value::Float(r27));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 32: time
     if ALL { f.charge()?; }
     let r28: f64 = f.game_seconds();

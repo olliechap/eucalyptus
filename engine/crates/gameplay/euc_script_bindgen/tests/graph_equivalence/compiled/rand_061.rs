@@ -78,31 +78,39 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadWind)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
 /// Block 0, from node 3.
 fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 5: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r2: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(5, e))?);
     if ALL {
         f.set(Reg(2), Value::Entity(r2));
     }
     // node 4: call "probe::pick", directly
-    f.charge()?;
+    if ALL { f.charge()?; }
     let f0_e = f.entity(Reg(0));
     let a0 = f0_e;
     let a1 = r2;
@@ -263,14 +271,15 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 6, from node 19.
 fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 23: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r24: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(23, e))?);
     if ALL {
         f.set(Reg(24), Value::Entity(r24));
     }
     // node 24: get "p.entity"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r25: Option<Entity> = rt::entity_of(&f.host_value(0, PinType::Entity).map_err(|e| rt::at_node(24, e))?);
     if ALL {
         f.set(Reg(25), Value::Entity(r25));

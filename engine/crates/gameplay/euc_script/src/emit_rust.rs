@@ -470,7 +470,8 @@ impl<'a> Emitter<'a> {
         self.line(0, "");
         self.line(
             0,
-            "/// Runs a block; `ALL` writes every result back, as the interpreter does.",
+            "/// Runs from a block to the end of its path; `ALL` writes every result back, as the \
+             interpreter does.",
         );
         if p.blocks.is_empty() {
             self.line(
@@ -484,11 +485,20 @@ impl<'a> Emitter<'a> {
                 0,
                 "fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {",
             );
-            self.line(1, "match block.0 {");
+            // The path's blocks run here, one after another, rather than each returning to the
+            // host's loop (SCRIPT-27).
+            self.line(1, "let mut block = block;");
+            self.line(1, "loop {");
+            self.line(2, "let next = match block.0 {");
             for index in 0..p.blocks.len() {
-                self.line(2, &format!("{index} => b{index}::<ALL>(f),"));
+                self.line(3, &format!("{index} => b{index}::<ALL>(f)?,"));
             }
-            self.line(2, "_ => Err(rt::missing_block(block)),");
+            self.line(3, "_ => return Err(rt::missing_block(block)),");
+            self.line(2, "};");
+            self.line(2, "match next {");
+            self.line(3, "Some(next) => block = next,");
+            self.line(3, "None => return Ok(None),");
+            self.line(2, "}");
             self.line(1, "}");
             self.line(0, "}");
         }
@@ -1007,10 +1017,13 @@ impl<'a> Emitter<'a> {
                     .map_or("?", |v| v.name.as_str());
                 self.comment(node, &format!("variable {name:?}"));
                 self.charge();
-                self.effect = true;
                 if self.typed(*dst) {
+                    // A variable the layout has is in the state the code runs on, so reading
+                    // it cannot fault: the load is quiet unless its result is live.
+                    let missing = *var as usize >= self.program.state_layout.variables.len();
                     let read = self.reader(*dst);
                     self.bind(*dst, &format!("{read}(&f.var({var}){at}?)"));
+                    self.effect |= missing;
                 } else {
                     self.line(1, &format!("f.load_var({var}, Reg({})){at}?;", dst.0));
                     self.forget(*dst);

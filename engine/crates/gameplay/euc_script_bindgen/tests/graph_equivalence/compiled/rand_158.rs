@@ -90,16 +90,23 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::EmitEvents)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -243,7 +250,7 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(9), Value::Vec3(r9));
     }
-    if !ALL { f.charge_n(3)?; }
+    if !ALL { f.charge_n(4)?; }
     // node 9: Vec3Sub
     if ALL { f.charge()?; }
     let r7: Vec3 = r8 - r9;
@@ -263,7 +270,7 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(19), Value::Quat(r19));
     }
     // node 25: get "p.vec3"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r20: Vec3 = rt::vec3_of(&f.host_value(0, PinType::Vec3).map_err(|e| rt::at_node(25, e))?);
     if ALL {
         f.set(Reg(20), Value::Vec3(r20));
@@ -294,13 +301,13 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(24), Value::Vec4(r24));
     }
+    if !ALL { f.charge_n(3)?; }
     // node 30: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r25: f64 = rt::float_of(&f.var(1).map_err(|e| rt::at_node(30, e))?);
     if ALL {
         f.set(Reg(25), Value::Float(r25));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 28: Vec4Scale
     if ALL { f.charge()?; }
     let r23: Vec4 = r24 * r25 as f32;
@@ -336,14 +343,15 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 5, from node 31.
 fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 34: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r28: f64 = rt::float_of(&f.var(1).map_err(|e| rt::at_node(34, e))?);
     if ALL {
         f.set(Reg(28), Value::Float(r28));
     }
     // node 35: get "p.float"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r29: f64 = rt::float_of(&f.host_value(8, PinType::Float).map_err(|e| rt::at_node(35, e))?);
     if ALL {
         f.set(Reg(29), Value::Float(r29));

@@ -82,16 +82,23 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::poke".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -270,20 +277,21 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(23), Value::Quat(r23));
     }
+    if !ALL { f.charge_n(3)?; }
     // node 28: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r26: Vec3 = rt::vec3_of(&f.var(1).map_err(|e| rt::at_node(28, e))?);
     if ALL {
         f.set(Reg(26), Value::Vec3(r26));
     }
     // node 29: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r27: Vec3 = rt::vec3_of(&f.var(1).map_err(|e| rt::at_node(29, e))?);
     if ALL {
         f.set(Reg(27), Value::Vec3(r27));
     }
     // node 27: call "fx.pick"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r25: Vec3 = rt::vec3_of(&f.host_call_value(7, &[Value::Bool(true), Value::Vec3(r26), Value::Vec3(r27)], PinType::Vec3).map_err(|e| rt::at_node(27, e))?);
     if ALL {
         f.set(Reg(25), Value::Vec3(r25));

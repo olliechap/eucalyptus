@@ -99,17 +99,24 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::place".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -157,14 +164,15 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 2, from node 12.
 fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 13: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r8: Vec4 = rt::vec4_of(&f.var(0).map_err(|e| rt::at_node(13, e))?);
     if ALL {
         f.set(Reg(8), Value::Vec4(r8));
     }
     // node 12: set variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.store_var(1, Value::Vec4(r8)).map_err(|e| rt::at_node(12, e))?;
     // node 12: Copy
     f.charge()?;
@@ -310,13 +318,13 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 6, from node 29.
 fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(6)?; }
     // node 33: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r28: Vec4 = rt::vec4_of(&f.var(1).map_err(|e| rt::at_node(33, e))?);
     if ALL {
         f.set(Reg(28), Value::Vec4(r28));
     }
-    if !ALL { f.charge_n(5)?; }
     // node 32: Vec4Dot
     if ALL { f.charge()?; }
     let f7_v4 = f.vec4(Reg(7));

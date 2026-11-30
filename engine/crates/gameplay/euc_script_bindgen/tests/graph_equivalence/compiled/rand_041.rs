@@ -71,17 +71,24 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::poke".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -215,7 +222,7 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 6, from node 20.
 fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
-    if !ALL { f.charge_n(3)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 22: IntAdd
     if ALL { f.charge()?; }
     let f14_i = f.int(Reg(14));
@@ -239,7 +246,6 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(22), Value::Entity(r22));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 25: EntityValid
     if ALL { f.charge()?; }
     let r21: bool = matches!(Value::Entity(r22), Value::Entity(Some(_)));

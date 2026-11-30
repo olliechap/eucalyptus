@@ -69,14 +69,21 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::EmitEvents)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -98,7 +105,7 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(5), Value::Vec4(r5));
     }
-    if !ALL { f.charge_n(3)?; }
+    if !ALL { f.charge_n(4)?; }
     // node 8: Vec4Dot
     if ALL { f.charge()?; }
     let r4: f64 = f64::from(Vec4::new(2.0, 0.125, 2.0, -3.25).dot(r5));
@@ -119,7 +126,7 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(8), Value::Vec2(r8));
     }
     // node 13: get "p.vec2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r9: Vec2 = rt::vec2_of(&f.host_value(2, PinType::Vec2).map_err(|e| rt::at_node(13, e))?);
     if ALL {
         f.set(Reg(9), Value::Vec2(r9));
@@ -160,31 +167,31 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 2, from node 15.
 fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(6)?; }
     // node 16: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r12: Option<Entity> = rt::entity_of(&f.var(1).map_err(|e| rt::at_node(16, e))?);
     if ALL {
         f.set(Reg(12), Value::Entity(r12));
     }
     // node 18: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r14: f64 = rt::float_of(&f.var(2).map_err(|e| rt::at_node(18, e))?);
     if ALL {
         f.set(Reg(14), Value::Float(r14));
     }
     // node 21: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r17: f64 = rt::float_of(&f.var(2).map_err(|e| rt::at_node(21, e))?);
     if ALL {
         f.set(Reg(17), Value::Float(r17));
     }
     // node 22: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r18: f64 = rt::float_of(&f.var(2).map_err(|e| rt::at_node(22, e))?);
     if ALL {
         f.set(Reg(18), Value::Float(r18));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 20: FloatMin
     if ALL { f.charge()?; }
     let r16: f64 = rt::float_min(r17, r18);

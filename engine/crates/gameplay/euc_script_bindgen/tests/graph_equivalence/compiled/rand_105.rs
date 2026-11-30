@@ -73,15 +73,22 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadWind)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -141,13 +148,13 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(14), Value::Vec3(r14));
     }
+    if !ALL { f.charge_n(6)?; }
     // node 15: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r15: Vec3 = rt::vec3_of(&f.var(1).map_err(|e| rt::at_node(15, e))?);
     if ALL {
         f.set(Reg(15), Value::Vec3(r15));
     }
-    if !ALL { f.charge_n(5)?; }
     // node 13: Vec3Add
     if ALL { f.charge()?; }
     let r13: Vec3 = r14 + r15;

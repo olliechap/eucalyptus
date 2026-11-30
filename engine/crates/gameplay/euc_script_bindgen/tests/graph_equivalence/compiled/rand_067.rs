@@ -65,17 +65,24 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::WriteProperty("p.vec2".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -93,7 +100,7 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(7), Value::Vec3(r7));
     }
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 9: QuatRotate
     if ALL { f.charge()?; }
     let r5: Vec3 = r6.rotate(r7);
@@ -106,7 +113,6 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(8), Value::Quat(r8));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 8: Make Transform
     if ALL { f.charge()?; }
     let r4: Transform = Transform { translation: r5, rotation: r8, scale: Vec3::new(-1.0, -1.0, 2.0) };
@@ -170,7 +176,7 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(12), Value::Vec2(r12));
     }
-    if !ALL { f.charge_n(3)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 18: Int to Float
     if ALL { f.charge()?; }
     let f1_f = f.float(Reg(1));
@@ -190,7 +196,6 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(13), Value::Float(r13));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 17: Vec2Scale
     if ALL { f.charge()?; }
     let r10: Vec2 = r11 * r13 as f32;

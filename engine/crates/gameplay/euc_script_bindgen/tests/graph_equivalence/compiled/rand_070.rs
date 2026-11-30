@@ -54,25 +54,33 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("fx.wrong".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
 /// Block 0, from node 2.
 fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 3: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r1: Vec4 = rt::vec4_of(&f.var(0).map_err(|e| rt::at_node(3, e))?);
     if ALL {
         f.set(Reg(1), Value::Vec4(r1));
     }
     // node 2: set variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.store_var(0, Value::Vec4(r1)).map_err(|e| rt::at_node(2, e))?;
     if !ALL { f.charge_end(2, BlockId(0))?; }
     // node 2: Copy
@@ -88,13 +96,13 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 1, from node 4.
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(4)?; }
     // node 8: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r9: Vec4 = rt::vec4_of(&f.var(0).map_err(|e| rt::at_node(8, e))?);
     if ALL {
         f.set(Reg(9), Value::Vec4(r9));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 7: Break Vec4
     if ALL { f.charge()?; }
     let r5: f64 = f64::from(r9.x);

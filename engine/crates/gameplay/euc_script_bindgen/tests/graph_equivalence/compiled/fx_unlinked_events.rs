@@ -28,7 +28,7 @@ fn layout() -> GraphLayout {
         .entry(2, EntryEvent::Tick, None, &[Reg(0), Reg(1)])
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(_f: &mut F<'_>, block: BlockId) -> Step {
     Err(rt::missing_block(block))
 }

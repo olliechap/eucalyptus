@@ -88,14 +88,21 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::id".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -274,13 +281,13 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 3, from node 24.
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(6)?; }
     // node 28: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r26: Quat = rt::quat_of(&f.var(2).map_err(|e| rt::at_node(28, e))?);
     if ALL {
         f.set(Reg(26), Value::Quat(r26));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 27: QuatMul
     if ALL { f.charge()?; }
     let r25: Quat = r26 * r26;
@@ -293,7 +300,6 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(30), Value::Transform(r30));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 29: Break Transform
     if ALL { f.charge()?; }
     let r27: Vec3 = r30.translation;
@@ -324,7 +330,7 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(34), Value::Int(r34));
     }
-    if !ALL { f.charge_n(4)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 31: IntMul
     if ALL { f.charge()?; }
     let r31: i64 = i64::wrapping_mul(r33, r34);
@@ -350,7 +356,7 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(35), Value::Quat(r35));
     }
     // node 35: get "p.float"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r36: f64 = rt::float_of(&f.host_value(6, PinType::Float).map_err(|e| rt::at_node(35, e))?);
     if ALL {
         f.set(Reg(36), Value::Float(r36));

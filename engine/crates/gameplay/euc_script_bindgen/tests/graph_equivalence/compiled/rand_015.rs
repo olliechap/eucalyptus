@@ -81,17 +81,24 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadWind)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -176,7 +183,7 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(11), Value::Int(r11));
     }
-    if !ALL { f.charge_n(4)?; }
+    if !ALL { f.charge_n(9)?; }
     // node 16: IntAdd
     if ALL { f.charge()?; }
     let f1_i = f.int(Reg(1));
@@ -202,7 +209,6 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(19), Value::Transform(r19));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 20: Break Transform
     if ALL { f.charge()?; }
     let r16: Vec3 = r19.translation;
@@ -223,7 +229,6 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(21), Value::Transform(r21));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 22: TransformPoint
     if ALL { f.charge()?; }
     let r20: Vec3 = r21.transform_point(r18);

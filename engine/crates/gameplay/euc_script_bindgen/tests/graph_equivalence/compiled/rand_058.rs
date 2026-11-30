@@ -98,15 +98,22 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadWind)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -156,7 +163,7 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 1, from node 10.
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_n(9)?; }
     // node 13: Int to Float
     if ALL { f.charge()?; }
     let f1_f = f.float(Reg(1));
@@ -171,12 +178,11 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(10), Value::Float(r10));
     }
     // node 15: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r11: f64 = rt::float_of(&f.var(2).map_err(|e| rt::at_node(15, e))?);
     if ALL {
         f.set(Reg(11), Value::Float(r11));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 13: MakeVec3
     if ALL { f.charge()?; }
     let r9: Vec3 = Vec3::new(r40 as f32, r10 as f32, r11 as f32);
@@ -189,7 +195,6 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(13), Value::Float(r13));
     }
-    if !ALL { f.charge_n(4)?; }
     // node 16: QuatFromAxisAngle
     if ALL { f.charge()?; }
     let r12: Quat = rt::quat_from_axis_angle(r9, r13 as f32);
@@ -224,7 +229,7 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(17), Value::Transform(r17));
     }
-    if !ALL { f.charge_n(3)?; }
+    if !ALL { f.charge_n(11)?; }
     // node 21: TransformMul
     if ALL { f.charge()?; }
     let r16: Transform = r17.mul_transform(&Transform::IDENTITY);
@@ -245,12 +250,11 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(10), Value::Float(r10));
     }
     // node 15: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r11: f64 = rt::float_of(&f.var(2).map_err(|e| rt::at_node(15, e))?);
     if ALL {
         f.set(Reg(11), Value::Float(r11));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 13: MakeVec3
     if ALL { f.charge()?; }
     let r9: Vec3 = Vec3::new(r42 as f32, r10 as f32, r11 as f32);
@@ -263,7 +267,6 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(13), Value::Float(r13));
     }
-    if !ALL { f.charge_n(5)?; }
     // node 16: QuatFromAxisAngle
     if ALL { f.charge()?; }
     let r12: Quat = rt::quat_from_axis_angle(r9, r13 as f32);
@@ -418,7 +421,7 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 3, from node 33.
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_n(5)?; }
     // node 13: Int to Float
     if ALL { f.charge()?; }
     let f1_f = f.float(Reg(1));
@@ -433,12 +436,11 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(10), Value::Float(r10));
     }
     // node 15: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r11: f64 = rt::float_of(&f.var(2).map_err(|e| rt::at_node(15, e))?);
     if ALL {
         f.set(Reg(11), Value::Float(r11));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 13: MakeVec3
     if ALL { f.charge()?; }
     let r9: Vec3 = Vec3::new(r50 as f32, r10 as f32, r11 as f32);

@@ -96,16 +96,23 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadWind)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -121,13 +128,13 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 1, from node 6.
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(6)?; }
     // node 10: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r11: Vec3 = rt::vec3_of(&f.var(0).map_err(|e| rt::at_node(10, e))?);
     if ALL {
         f.set(Reg(11), Value::Vec3(r11));
     }
-    if !ALL { f.charge_n(5)?; }
     // node 9: Int to Float
     if ALL { f.charge()?; }
     let f1_f = f.float(Reg(1));
@@ -261,14 +268,15 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 3, from node 18.
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 22: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r24: Vec2 = rt::vec2_of(&f.var(1).map_err(|e| rt::at_node(22, e))?);
     if ALL {
         f.set(Reg(24), Value::Vec2(r24));
     }
     // node 23: get "p.float"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r25: f64 = rt::float_of(&f.host_value(2, PinType::Float).map_err(|e| rt::at_node(23, e))?);
     if ALL {
         f.set(Reg(25), Value::Float(r25));

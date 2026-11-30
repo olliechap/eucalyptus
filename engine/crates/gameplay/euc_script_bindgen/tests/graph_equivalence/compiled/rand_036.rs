@@ -63,12 +63,19 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadWind)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -171,14 +178,15 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 1, from node 17.
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 18: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r21: Option<Entity> = rt::entity_of(&f.var(1).map_err(|e| rt::at_node(18, e))?);
     if ALL {
         f.set(Reg(21), Value::Entity(r21));
     }
     // node 19: get "p.bool"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r22: bool = rt::bool_of(&f.host_value(4, PinType::Bool).map_err(|e| rt::at_node(19, e))?);
     if ALL {
         f.set(Reg(22), Value::Bool(r22));

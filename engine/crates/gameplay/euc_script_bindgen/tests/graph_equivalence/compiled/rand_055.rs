@@ -50,13 +50,20 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::twice".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -76,7 +83,7 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 1, from node 6.
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
-    if !ALL { f.charge_n(2)?; }
+    if !ALL { f.charge_n(7)?; }
     // node 9: BreakVec3
     if ALL { f.charge()?; }
     let r5: f64 = f64::from(Vec3::new(-1.0, 0.5, 2.0).x);
@@ -97,7 +104,6 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(9), Value::Int(r9));
     }
-    if !ALL { f.charge_n(5)?; }
     // node 10: Int to Float
     if ALL { f.charge()?; }
     let r13: f64 = rt::widen(r9);

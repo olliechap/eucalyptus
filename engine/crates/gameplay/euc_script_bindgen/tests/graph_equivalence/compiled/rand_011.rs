@@ -76,19 +76,26 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::EmitEvents)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -148,14 +155,15 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 5, from node 11.
 fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 13: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r6: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(13, e))?);
     if ALL {
         f.set(Reg(6), Value::Int(r6));
     }
     // node 14: get "p.int"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r7: i64 = rt::int_of(&f.host_value(3, PinType::Int).map_err(|e| rt::at_node(14, e))?);
     if ALL {
         f.set(Reg(7), Value::Int(r7));
@@ -208,13 +216,13 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(15), Value::Transform(r15));
     }
+    if !ALL { f.charge_n(6)?; }
     // node 23: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r17: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(23, e))?);
     if ALL {
         f.set(Reg(17), Value::Int(r17));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 22: Int to Float
     if ALL { f.charge()?; }
     let r21: f64 = rt::widen(r17);
@@ -233,7 +241,6 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(18), Value::Vec4(r18));
     }
-    if !ALL { f.charge_n(2)?; }
     // node 20: Int to Float
     if ALL { f.charge()?; }
     let r23: f64 = rt::widen(r17);

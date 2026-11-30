@@ -105,25 +105,32 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::ReadWind)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        9 => b9::<ALL>(f),
-        10 => b10::<ALL>(f),
-        11 => b11::<ALL>(f),
-        12 => b12::<ALL>(f),
-        13 => b13::<ALL>(f),
-        14 => b14::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            9 => b9::<ALL>(f)?,
+            10 => b10::<ALL>(f)?,
+            11 => b11::<ALL>(f)?,
+            12 => b12::<ALL>(f)?,
+            13 => b13::<ALL>(f)?,
+            14 => b14::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -232,7 +239,7 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(17), Value::Float(r17));
     }
-    if !ALL { f.charge_n(5)?; }
+    if !ALL { f.charge_n(6)?; }
     // node 16: time
     if ALL { f.charge()?; }
     let r18: f64 = f.game_seconds();
@@ -284,7 +291,7 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(22), Value::Int(r22));
     }
     // node 11: call "probe::weigh", directly
-    f.charge()?;
+    if ALL { f.charge()?; }
     let a0 = r12;
     let a1 = r22;
     let cx = f.direct_call();
@@ -346,7 +353,7 @@ fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
     if ALL {
         f.set(Reg(31), Value::Transform(r31));
     }
-    if !ALL { f.charge_n(7)?; }
+    if !ALL { f.charge_n(8)?; }
     // node 23: Break Transform
     if ALL { f.charge()?; }
     let r28: Vec3 = r31.translation;
@@ -422,7 +429,7 @@ fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(22), Value::Int(r22));
     }
     // node 11: call "probe::weigh", directly
-    f.charge()?;
+    if ALL { f.charge()?; }
     let a0 = r12;
     let a1 = r22;
     let cx = f.direct_call();

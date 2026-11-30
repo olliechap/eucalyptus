@@ -90,31 +90,38 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::EmitEvents)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        9 => b9::<ALL>(f),
-        10 => b10::<ALL>(f),
-        11 => b11::<ALL>(f),
-        12 => b12::<ALL>(f),
-        13 => b13::<ALL>(f),
-        14 => b14::<ALL>(f),
-        15 => b15::<ALL>(f),
-        16 => b16::<ALL>(f),
-        17 => b17::<ALL>(f),
-        18 => b18::<ALL>(f),
-        19 => b19::<ALL>(f),
-        20 => b20::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            9 => b9::<ALL>(f)?,
+            10 => b10::<ALL>(f)?,
+            11 => b11::<ALL>(f)?,
+            12 => b12::<ALL>(f)?,
+            13 => b13::<ALL>(f)?,
+            14 => b14::<ALL>(f)?,
+            15 => b15::<ALL>(f)?,
+            16 => b16::<ALL>(f)?,
+            17 => b17::<ALL>(f)?,
+            18 => b18::<ALL>(f)?,
+            19 => b19::<ALL>(f)?,
+            20 => b20::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -237,14 +244,15 @@ fn b11<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 12, from node 15.
 fn b12<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 16: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r6: Option<Entity> = rt::entity_of(&f.var(2).map_err(|e| rt::at_node(16, e))?);
     if ALL {
         f.set(Reg(6), Value::Entity(r6));
     }
     // node 15: call "fx.note"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.host_call(1, &[Value::Entity(r6), Value::Vec3(Vec3::new(0.5, 1.0, 1.0))], None).map_err(|e| rt::at_node(15, e))?;
     f.end_block(BlockId(12));
     f.charge()?;
@@ -360,13 +368,13 @@ fn b17<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 18, from node 28.
 fn b18<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(4)?; }
     // node 31: variable "v1"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r19: Transform = rt::transform_of(&f.var(1).map_err(|e| rt::at_node(31, e))?);
     if ALL {
         f.set(Reg(19), Value::Transform(r19));
     }
-    if !ALL { f.charge_n(3)?; }
     // node 30: TransformInverse
     if ALL { f.charge()?; }
     let r18: Transform = r19.inverse();

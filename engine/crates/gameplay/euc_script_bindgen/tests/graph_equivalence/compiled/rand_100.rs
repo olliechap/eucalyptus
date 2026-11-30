@@ -83,21 +83,28 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("probe::twice".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        9 => b9::<ALL>(f),
-        10 => b10::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            9 => b9::<ALL>(f)?,
+            10 => b10::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -117,14 +124,15 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 2, from node 6.
 fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 7: variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r3: Vec4 = rt::vec4_of(&f.var(0).map_err(|e| rt::at_node(7, e))?);
     if ALL {
         f.set(Reg(3), Value::Vec4(r3));
     }
     // node 6: set variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.store_var(0, Value::Vec4(r3)).map_err(|e| rt::at_node(6, e))?;
     // node 6: Copy
     f.charge()?;
@@ -137,14 +145,15 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 3, from node 8.
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 9: variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r5: Vec2 = rt::vec2_of(&f.var(2).map_err(|e| rt::at_node(9, e))?);
     if ALL {
         f.set(Reg(5), Value::Vec2(r5));
     }
     // node 8: set variable "v2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.store_var(2, Value::Vec2(r5)).map_err(|e| rt::at_node(8, e))?;
     if !ALL { f.charge_end(2, BlockId(3))?; }
     // node 8: Copy
