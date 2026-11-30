@@ -348,11 +348,7 @@ struct Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
-    fn new(
-        program: &'a GraphProgram,
-        options: &'a RustEmit,
-        live: Option<BTreeSet<u32>>,
-    ) -> Self {
+    fn new(program: &'a GraphProgram, options: &'a RustEmit, live: Option<BTreeSet<u32>>) -> Self {
         let mut written = vec![false; program.registers.len()];
         let mut mark = |reg: Reg| {
             if let Some(w) = written.get_mut(reg.0 as usize) {
@@ -517,7 +513,9 @@ impl<'a> Emitter<'a> {
         }
         for slot in &p.state_layout.nodes {
             let text = match slot.kind {
-                NodeStateKind::Gate { start_open } => format!(".gate({}, {start_open})", slot.node.0),
+                NodeStateKind::Gate { start_open } => {
+                    format!(".gate({}, {start_open})", slot.node.0)
+                }
                 NodeStateKind::DoOnce { start_closed } => {
                     format!(".do_once({}, {start_closed})", slot.node.0)
                 }

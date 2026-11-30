@@ -474,8 +474,12 @@ impl ScriptHost {
         program: &GraphProgram,
     ) -> Result<ScriptModuleId, ScriptError> {
         let id = self.next_module_id();
-        self.graphs
-            .push(GraphModule::new(id, name.to_string(), program.clone(), None));
+        self.graphs.push(GraphModule::new(
+            id,
+            name.to_string(),
+            program.clone(),
+            None,
+        ));
         Ok(id)
     }
 

@@ -258,8 +258,10 @@ euc_script v0.1.0 (/engine/crates/gameplay/euc_script)|default,interpreter
                 "euc_script/interpreter".to_string()
             )]
         );
-        assert!(forbidden_features("euc_script v0.1.0 (/engine/crates/gameplay/euc_script)|\n")
-            .is_empty());
+        assert!(
+            forbidden_features("euc_script v0.1.0 (/engine/crates/gameplay/euc_script)|\n")
+                .is_empty()
+        );
     }
 
     #[test]

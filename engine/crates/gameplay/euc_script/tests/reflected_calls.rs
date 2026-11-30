@@ -1,3 +1,6 @@
+// Most of these tests run graphs on the interpreter, a development feature (SCRIPT-25).
+#![cfg_attr(not(feature = "interpreter"), allow(dead_code, unused_imports))]
+
 //! SCRIPT-18: graph host calls through reflected `#[script_api(call)]` functions, over generic
 //! fixtures.
 

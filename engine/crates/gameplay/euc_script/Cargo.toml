@@ -44,6 +44,15 @@ euc_verify_harness = { workspace = true, default-features = false }
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
 
+# These run graphs on the interpreter only (SCRIPT-25); a build without it skips them.
+[[test]]
+name = "reflected_alloc"
+required-features = ["interpreter"]
+
+[[test]]
+name = "rotation_strict"
+required-features = ["interpreter"]
+
 [lints.rust]
 # README §7.3 allows `unsafe` here at the host boundary: one allow, on `LoadedPlugin::unload`.
 unsafe_code = "deny"

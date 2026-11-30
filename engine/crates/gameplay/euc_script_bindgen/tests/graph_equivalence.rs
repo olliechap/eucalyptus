@@ -545,7 +545,10 @@ fn live_write_back_leaves_locals_out_of_the_state() {
                 faults.extend(report.faults.into_iter().map(|(_, m)| m));
             }
             assert_eq!(host.module_backend(id), Some(GraphBackend::Compiled));
-            states.push((host.graph_state(id).unwrap().clone(), (probe.log.0.len(), faults)));
+            states.push((
+                host.graph_state(id).unwrap().clone(),
+                (probe.log.0.len(), faults),
+            ));
         }
         let (all, live) = (&states[0], &states[1]);
         assert_eq!(all.1, live.1, "{name}: host calls or faults differ");
@@ -553,7 +556,11 @@ fn live_write_back_leaves_locals_out_of_the_state() {
         for (i, (x, y)) in all.0.registers().iter().zip(live.0.registers()).enumerate() {
             let local = locals.iter().any(|r| r.0 as usize == i);
             if !local {
-                assert_eq!(run::bits(x), run::bits(y), "{name}: live register {i} differs");
+                assert_eq!(
+                    run::bits(x),
+                    run::bits(y),
+                    "{name}: live register {i} differs"
+                );
             } else if run::bits(x) != run::bits(y) {
                 differed += 1;
             }
@@ -589,7 +596,10 @@ fn a_graph_loaded_from_its_code_runs_compiled_on_either_setting() {
         tick_all(&mut host, &mut probe, &mut b, n);
         tick_all(&mut reference, &mut rprobe, &mut rb, n);
         assert_eq!(host.module_backend(id), Some(GraphBackend::Compiled));
-        assert_eq!(reference.module_backend(rid), Some(GraphBackend::Interpreter));
+        assert_eq!(
+            reference.module_backend(rid),
+            Some(GraphBackend::Interpreter)
+        );
     }
     for var in &program.state_layout.variables {
         assert_eq!(
@@ -604,7 +614,11 @@ fn a_graph_loaded_from_its_code_runs_compiled_on_either_setting() {
     let mut host = ScriptHost::new();
     let id = host.load_compiled(&code).unwrap();
     let report = host.tick(&mut Probe::default(), &mut empty, &TickEnv::fixed(0, 0.5));
-    let fault = &report.faults.first().expect("a module with no code faults").1;
+    let fault = &report
+        .faults
+        .first()
+        .expect("a module with no code faults")
+        .1;
     assert!(
         fault.contains(&format!("{:#018x}", code.fingerprint()))
             && fault.contains("HostBindings::add_compiled"),

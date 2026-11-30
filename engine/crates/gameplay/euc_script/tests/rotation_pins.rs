@@ -1,3 +1,6 @@
+// Most of these tests run graphs on the interpreter, a development feature (SCRIPT-25).
+#![cfg_attr(not(feature = "interpreter"), allow(dead_code, unused_imports))]
+
 //! SCRIPT-20: the `Vec2`, `Vec4`, `Quat` and `Transform` pins, their literals, the debugger's
 //! values and the core nodes that make, break and combine them, over generic fixtures.
 

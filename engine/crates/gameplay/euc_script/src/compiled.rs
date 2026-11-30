@@ -18,8 +18,8 @@ use euc_asset_db::AssetId;
 use crate::api::ApiVersion;
 use crate::graph::{NodeId, PinType, Value};
 use crate::ir::{
-    BlockId, CapabilitySet, EntryEvent, GraphEntry, GraphProgram, HostCapability, IrBlock,
-    IrTerm, NodeStateKind, NodeStateSlot, Reg, StateLayout, StateVar,
+    BlockId, CapabilitySet, EntryEvent, GraphEntry, GraphProgram, HostCapability, IrBlock, IrTerm,
+    NodeStateKind, NodeStateSlot, Reg, StateLayout, StateVar,
 };
 
 pub use crate::interp::Frame;
