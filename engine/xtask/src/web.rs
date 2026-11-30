@@ -949,12 +949,17 @@ fn smoke_on(
         shot.file_stem().and_then(|s| s.to_str()).unwrap_or("shot")
     ));
     if fixture {
-        check_frames(&console_lines(&page.events)).map_err(|err| {
+        let lines = console_lines(&page.events);
+        check_frames(&lines).map_err(|err| {
             failure(
                 &format!("web smoke failed ({}): {err}", gpu.backend()),
                 &page_errors(&page.events),
             )
         })?;
+        // The lines the checks above judged, so the log shows the evidence.
+        for line in evidence(&lines) {
+            println!("web smoke ({}): {line}", gpu.backend());
+        }
     }
     // Headless Chromium does not composite a WebGPU canvas (a screenshot of one is blank), so
     // the WebGPU run judges its pixels only when the shot is not one flat colour; the frame
@@ -1023,6 +1028,24 @@ fn is_flat(png: &[u8]) -> bool {
 /// Whether the screenshot saved at `shot` shows a drawn frame (not one flat colour).
 fn fixture_drawn(shot: &Path) -> bool {
     fs::read(shot).is_ok_and(|png| !is_flat(&png))
+}
+
+/// The page's lines the smoke judges (backend, loss and recovery, validation counts, frame
+/// counts and the key), in the order the page logged them.
+pub fn evidence(lines: &[String]) -> Vec<&str> {
+    const PREFIXES: &[&str] = &[
+        "euc: gpu backend",
+        "euc: gpu adapter retry",
+        "euc: gpu device recovered",
+        "euc: validation errors",
+        "euc: frames drawn",
+        "euc: the key reached the game",
+    ];
+    lines
+        .iter()
+        .map(|line| line.as_str())
+        .filter(|line| PREFIXES.iter().any(|prefix| line.contains(prefix)))
+        .collect()
 }
 
 /// RHI-34 S1: the fixture's frame counts (`frames drawn` before the loss and after the
@@ -1776,6 +1799,13 @@ mod tests {
             "euc: validation errors 0",
         ]);
         assert!(check_recovery(&good).is_ok());
+        let shown = evidence(&good);
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("euc: gpu device recovered")),
+            "{shown:?}"
+        );
         let err = check_recovery(&good[..1]).unwrap_err();
         assert!(err.contains("recovered"), "{err}");
         let err = check_recovery(&good[..2]).unwrap_err();
