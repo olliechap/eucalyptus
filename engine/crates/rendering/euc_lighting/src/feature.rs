@@ -1269,10 +1269,21 @@ impl LightingHandle {
         }
     }
 
-    /// The screen probes' tile change statistics (LGT-45), read back from the GPU: a uniform
-    /// tile's mean luminance of irradiance, relative variance, frames held still and depth;
-    /// empty before they first ran.
-    pub fn read_screen_probe_tiles(&self, device: &Device) -> Result<Vec<[f32; 4]>, LightingError> {
+    /// EXP
+    pub fn exp_probes(&self, device: &Device) -> Vec<crate::screen_probes::ScreenProbe> {
+        let s = self.lock();
+        s.screen_probes_gpu.as_ref().unwrap().read_probes(device).unwrap()
+    }
+
+    pub fn exp_probe_radiance(&self, device: &Device) -> Vec<u32> {
+        let s = self.lock();
+        let g = s.screen_probes_gpu.as_ref().unwrap();
+        g.read_radiance(device).unwrap()
+    }
+
+    /// The screen probes' tile change statistics (LGT-45, [`crate::screen_probes::tile_update`]),
+    /// read back from the GPU; empty before they first ran.
+    pub fn read_screen_probe_tiles(&self, device: &Device) -> Result<Vec<[f32; 8]>, LightingError> {
         match &self.lock().screen_probes_gpu {
             Some(gpu) => gpu.read_tiles(device),
             None => Ok(Vec::new()),

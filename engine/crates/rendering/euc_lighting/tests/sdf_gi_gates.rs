@@ -581,9 +581,10 @@ fn the_white_furnace_keeps_its_energy() {
 
 // ----- temporal stability -----
 
-/// The lit image's per-pixel relative standard deviation over `frames` frames after `warm`:
-/// the mean over pixels of σ / μ, and the view's mean luminance's frame-to-frame σ / μ.
-fn stability(rig: &mut Rig, warm: u32, frames: u32) -> (f32, f32) {
+/// The lit image's per-pixel steadiness over `frames` frames after `warm`: the means over
+/// pixels of σ / μ and of the relative variance σ² / μ², and the view's mean luminance's
+/// frame-to-frame σ / μ.
+fn stability(rig: &mut Rig, warm: u32, frames: u32) -> (f32, f32, f32) {
     for _ in 0..warm {
         rig.render();
     }
@@ -603,7 +604,7 @@ fn stability(rig: &mut Rig, warm: u32, frames: u32) -> (f32, f32) {
         means.push(m / n as f64);
     }
     let f = f64::from(frames);
-    let mut cv = 0.0f64;
+    let (mut cv, mut rv) = (0.0f64, 0.0f64);
     let mut counted = 0usize;
     for i in 0..n {
         let mu = sum[i] / f;
@@ -612,11 +613,13 @@ fn stability(rig: &mut Rig, warm: u32, frames: u32) -> (f32, f32) {
         }
         let var = (sum2[i] / f - mu * mu).max(0.0);
         cv += var.sqrt() / mu;
+        rv += var / (mu * mu);
         counted += 1;
     }
     let mm = means.iter().sum::<f64>() / f;
     let mv = means.iter().map(|m| (m - mm) * (m - mm)).sum::<f64>() / f;
-    ((cv / counted.max(1) as f64) as f32, (mv.sqrt() / mm) as f32)
+    let c = counted.max(1) as f64;
+    ((cv / c) as f32, (rv / c) as f32, (mv.sqrt() / mm) as f32)
 }
 
 #[test]
@@ -628,11 +631,13 @@ fn the_gi_is_stable_over_300_frames() {
         let Some(mut rig) = gi_rig(&window_room(false), tier(t), 128) else {
             return;
         };
-        let (pixel, view) = stability(&mut rig, 32, 300);
+        let (pixel, rel_var, view) = stability(&mut rig, 32, 300);
         assert!(rig.r.device().take_validation_errors().is_empty());
         eprintln!(
-            "{t:?}: per-pixel σ/μ {:.2}% (mean over pixels), the view's mean σ/μ {:.2}%",
+            "{t:?}: per-pixel σ/μ {:.2}% and σ²/μ² {:.2}% (means over pixels), the view's mean \
+             σ/μ {:.2}%",
             100.0 * pixel,
+            100.0 * rel_var,
             100.0 * view
         );
         // Bounds by POST-03's rule, the measured values times 1.3 (Medium 19.3% and 1.86%,
@@ -646,5 +651,182 @@ fn the_gi_is_stable_over_300_frames() {
         };
         assert!(pixel <= bound, "{t:?}: per-pixel σ/μ {pixel}");
         assert!(view <= 0.025, "{t:?}: the view's σ/μ {view}");
+    }
+}
+
+#[test]
+#[ignore]
+fn exp_stability() {
+    let t = if std::env::var("EXP_TIER").as_deref() == Ok("m") { QualityTier::Medium } else { QualityTier::High };
+    let frames: u32 = std::env::var("EXP_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+    let mut st = tier(t);
+    let hi = tier(QualityTier::High);
+    let knobs = std::env::var("EXP_SET").unwrap_or_default();
+    if knobs.contains("rays") { st.surface_cache_bounce_rays = hi.surface_cache_bounce_rays; st.surface_cache_update_texels = hi.surface_cache_update_texels; }
+    if knobs.contains("ao") { st.ao = hi.ao; }
+    if knobs.contains("rc") { st.radiance_cache_probes = hi.radiance_cache_probes; st.radiance_cache_spacing_m = hi.radiance_cache_spacing_m; st.radiance_cache_update_probes = hi.radiance_cache_update_probes; }
+    if knobs.contains("lod") { st.surface_cache_lod_bias = hi.surface_cache_lod_bias; st.surface_cache_budget_mb = hi.surface_cache_budget_mb; }
+    eprintln!("EXP knobs {knobs}");
+    let Some(mut rig) = gi_rig(&window_room(false), st, 128) else { return; };
+    for _ in 0..32 { rig.render(); }
+    for _ in 0..3 {
+        rig.render();
+        let tiles = rig.lighting.read_screen_probe_tiles(rig.r.device()).unwrap();
+        let mut line = String::new();
+        for t in &tiles { line += &format!("{:.0}/{:.0}%/{:.2} ", t[2], 100.0 * t[1].sqrt(), t[4]); }
+        eprintln!("EXPT {line}");
+    }
+    let n = 128 * 128usize;
+    let (mut s, mut s2) = (vec![0.0f64; n], vec![0.0f64; n]);
+    let (mut d, mut d2) = (vec![0.0f64; n], vec![0.0f64; n]);
+    let mut means = Vec::new();
+    let mut dmeans = Vec::new();
+    for _ in 0..frames {
+        rig.render();
+        let lit = rig.read(LIT_HDR).expect("lit");
+        let dif = rig.lighting.read_screen_probes(rig.r.device()).expect("p");
+        let (mut m, mut dm) = (0.0, 0.0);
+        for i in 0..n {
+            let l = f64::from(lit[i][1]); s[i] += l; s2[i] += l * l; m += l;
+            let g = f64::from(dif[i][1]); d[i] += g; d2[i] += g * g; dm += g;
+        }
+        means.push(m / n as f64); dmeans.push(dm / n as f64);
+    }
+    let f = f64::from(frames);
+    let cv = |s: &[f64], s2: &[f64]| { let (mut c, mut k) = (0.0, 0); for i in 0..n { let mu = s[i] / f; if mu <= 1e-3 { continue; } c += ((s2[i] / f - mu * mu).max(0.0)).sqrt() / mu; k += 1; } c / k as f64 };
+    let vcv = |m: &[f64]| { let mm = m.iter().sum::<f64>() / f; (m.iter().map(|x| (x - mm) * (x - mm)).sum::<f64>() / f).sqrt() / mm };
+    eprintln!("EXP {t:?}: lit pixel {:.2}% view {:.2}% | gather pixel {:.2}% view {:.2}% | mean lit {:.1} gather {:.1}",
+        100.0 * cv(&s, &s2), 100.0 * vcv(&means), 100.0 * cv(&d, &d2), 100.0 * vcv(&dmeans),
+        means.iter().sum::<f64>() / f, dmeans.iter().sum::<f64>() / f);
+}
+
+#[test]
+#[ignore]
+fn exp_golden() {
+    let t = if std::env::var("EXP_TIER").as_deref() == Ok("m") { QualityTier::Medium } else { QualityTier::High };
+    let Some(device) = Device::headless_for_test() else { return; };
+    let reference = reference_image(&device);
+    let mut s = tier(t);
+    if std::env::var("EXP_GTAO").is_ok() { s.screen_probe_gtao = true; eprintln!("ao {:?}", s.ao); }
+    let lit = golden_shot(&window_room(false), s, true).expect("device");
+    let image = to_image(&lit, GOLDEN, GI_EXPOSURE);
+    let result = flip(&reference, &image, DEFAULT_PPD, &[]).expect("flip");
+    let (want, got) = means(&reference, &lit);
+    eprintln!("EXPG {t:?}: FLIP {:.4} mean {got:.1} vs {want:.1}", result.mean);
+    image.save_png(Path::new("/tmp/claude-0/exp_golden.png")).unwrap();
+}
+
+#[test]
+#[ignore]
+fn exp_ref_floor() {
+    let r = Image::load_png(&goldens().join("sdf_gi_reference.png")).unwrap();
+    let e = Image::load_png(&goldens().join("sdf_gi_high.png")).unwrap();
+    let blur = |im: &Image, rad: i32| {
+        let mut o = im.clone();
+        let (w, h) = (im.width as i32, im.height as i32);
+        for y in 0..h { for x in 0..w { for k in 0..3 {
+            let (mut s, mut n) = (0.0f32, 0.0f32);
+            for dy in -rad..=rad { for dx in -rad..=rad {
+                let (xx, yy) = (x + dx, y + dy);
+                if xx < 0 || yy < 0 || xx >= w || yy >= h { continue; }
+                let c = im.rgba[((yy * w + xx) * 4 + k) as usize] as f32 / 255.0;
+                s += if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }; n += 1.0;
+            }}
+            let l = s / n;
+            let c = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+            o.rgba[((y * w + x) * 4 + k) as usize] = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+        }}}
+        o
+    };
+    for rad in [1, 2] {
+        let b = blur(&r, rad);
+        eprintln!("EXPF rad {rad}: ref vs blurred ref {:.4}; engine vs blurred ref {:.4}",
+            flip(&r, &b, DEFAULT_PPD, &[]).unwrap().mean, flip(&b, &e, DEFAULT_PPD, &[]).unwrap().mean);
+    }
+    let fm = flip(&r, &e, DEFAULT_PPD, &[]).unwrap();
+    eprintln!("EXPF engine vs ref {:.4}", fm.mean);
+    for by in 0..16 { let mut line = String::new(); for bx in 0..16 { let mut t = 0.0; for y in 0..8 { for x in 0..8 { t += fm.error[(by * 8 + y) * 128 + bx * 8 + x]; } } line += &format!("{:4.0}", t / 64.0 * 1000.0); } eprintln!("EXPF {line}"); }
+}
+
+#[test]
+#[ignore]
+fn exp_lamp() {
+    let t = if std::env::var("EXP_TIER").as_deref() == Ok("m") { QualityTier::Medium } else { QualityTier::High };
+    let mut rig = gi_rig(&window_room(true), tier(t), 128).expect("device");
+    for _ in 0..24 { rig.render(); }
+    let row = |rig: &Rig, f: i32| {
+        let g = mean_green(&rig.lighting.read_screen_probes(rig.r.device()).unwrap());
+        let sc = rig.lighting.read_surface_cache(rig.r.device()).unwrap();
+        let inside: Vec<f32> = sc.iter().filter(|c| c[3] > 0.0 && c[1] < 400.0).map(|c| c[1]).collect(); let scm = inside.iter().sum::<f32>() / inside.len().max(1) as f32;
+        let lit = rig.read(LIT_HDR).unwrap();
+        let lm = lit.iter().map(|c| c[1]).sum::<f32>() / lit.len() as f32;
+        eprintln!("EXPL frame {f}: gather {g:.2} cards {scm:.3} lit {lm:.2}");
+    };
+    row(&rig, 0);
+    let lamp = LightDesc::point(at(Vec3::new(0.0, 2.5, 0.0)), 20_000.0, 20.0);
+    rig.lighting.set_light(2, lamp);
+    for f in 1..=12 { rig.render(); row(&rig, f); }
+}
+
+#[test]
+#[ignore]
+fn exp_sealed() {
+    let t = if std::env::var("EXP_TIER").as_deref() == Ok("h") { QualityTier::High } else { QualityTier::Medium };
+    let setup = two_rooms(0.4);
+    let mut rig = gi_rig(&setup, tier(t), 128).expect("device");
+    let lit = shoot_lit(&mut rig, 32, 4);
+    let dif = rig.lighting.read_screen_probes(rig.r.device()).unwrap();
+    let ext = exterior_luminance(&setup);
+    for by in 0..16 {
+        let mut line = String::new();
+        for bx in 0..16 {
+            let (mut s, mut g) = (0.0, 0.0);
+            for y in 0..8 { for x in 0..8 { let i = (by * 8 + y) * 128 + bx * 8 + x; s += lit[i][1] / 64.0; g += dif[i][1] / 64.0; } }
+            line += &format!("{:6.3}/{:<6.0}", 100.0 * s / ext, g);
+        }
+        eprintln!("EXPS {line}");
+    }
+    image_of(&lit);
+    fn image_of(lit: &[[f32; 3]]) {
+        to_image(lit, 128, 1.0 / 100.0).save_png(Path::new("/tmp/claude-0/sealed.png")).unwrap();
+    }
+}
+
+#[test]
+#[ignore]
+fn exp_furnace() {
+    let t = if std::env::var("EXP_TIER").as_deref() == Ok("h") { QualityTier::High } else { QualityTier::Medium };
+    let mut rig = gi_rig(&furnace(0.5, 100.0), tier(t), 128).expect("device");
+    for f in 0..64 {
+        rig.render();
+        if f % 8 == 7 {
+            let p = rig.lighting.read_screen_probes(rig.r.device()).unwrap();
+            let served: Vec<f32> = p.iter().filter(|c| c[3] > 0.0).map(|c| c[1] / std::f32::consts::PI).collect();
+            let tiles = rig.lighting.read_screen_probe_tiles(rig.r.device()).unwrap();
+            let ks: Vec<String> = tiles.iter().take(8).map(|t| format!("{:.0}/{:.1}%/{:.2}%/{:.1}", t[2], 100.0 * t[1].sqrt(), 100.0 * t[4], t[0])).collect();
+            eprintln!("EXPU frame {f}: {:.2} tiles {}", served.iter().sum::<f32>() / served.len() as f32, ks.join(","));
+            let rad = rig.lighting.exp_probe_radiance(rig.r.device());
+            let mut hist = [0usize; 12];
+            let mut sum = 0.0f64; let mut n = 0usize;
+            for w in rad.iter().filter(|w| **w != 0) { let c = euc_lighting::radiance_cache::unpack_rgb9e5(*w)[1]; sum += c as f64; n += 1; hist[((c / 25.0) as usize).min(11)] += 1; }
+            let lit = rig.read(LIT_HDR).unwrap();
+            let mut lh = [0usize; 12];
+            for c in &lit { lh[((c[1] / 25.0) as usize).min(11)] += 1; }
+            eprintln!("EXPU lit hist {lh:?}");
+            if f == 63 {
+                let probes = rig.lighting.exp_probes(rig.r.device());
+                let mut shown = 0;
+                for (slot, p) in probes.iter().enumerate() {
+                    if p.flags & 1 == 0 { continue; }
+                    let lows: Vec<(usize, f32)> = (0..64).map(|t| (t, euc_lighting::radiance_cache::unpack_rgb9e5(rad[slot * 64 + t])[1])).filter(|(_, c)| *c < 180.0).collect();
+                    if !lows.is_empty() && shown < 25 {
+                        shown += 1;
+                        let dirs: Vec<String> = lows.iter().map(|(t, c)| { let d = euc_lighting::radiance_cache::octahedral_dir((*t % 8) as u32, (*t / 8) as u32); format!("[{:.1},{:.1},{:.1}]={c:.0}", d[0], d[1], d[2]) }).collect();
+                        eprintln!("EXPU probe {slot} pos {:.2?} n {:.2?} depth {:.2}: {}", p.pos, p.normal, p.depth, dirs.join(" "));
+                    }
+                }
+            }
+            eprintln!("EXPU texels mean {:.2} n {n} hist(25-nit bins) {hist:?}", sum / n as f64);
+        }
     }
 }

@@ -121,13 +121,16 @@ const SP_COS_CULL: f32 = -0.25;
 const SP_TRACE_NEAR: f32 = 0.05;
 const SP_BACKOFF_M: f32 = 0.1;
 const SP_HISTORY_DEPTH: f32 = 0.1;
-const SP_MAX_HISTORY: f32 = 32.0;
+const SP_MAX_HISTORY: f32 = 16.0;
 const SP_CHANGE_SIGMAS: f32 = 3.0;
 const SP_CHANGE_FLOOR: f32 = 0.5;
-const SP_TILE_VAR0: f32 = 0.01;
+const SP_TILE_VAR0: f32 = 0.0004;
 const SP_TILE_VAR_BLEND: f32 = 0.0625;
 const SP_SETTLE: f32 = 4.0;
 const SP_TILE_DEPTH: f32 = 0.5;
+const SP_DRIFT_BLEND: f32 = 0.125;
+const SP_DRIFT_SIGMAS: f32 = 2.0;
+const SP_DRIFT_HISTORY: f32 = 4.0;
 
 // The frames a history may average `k` frames after its tile's last change (`history_cap`).
 fn sp_history_cap(k: f32) -> f32 {
@@ -794,7 +797,8 @@ fn sp_filter(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
             sp_sh[3u * slot + t] = vec4<f32>(0.0);
         }
         if (in_range && t == 0u && slot < uniform) {
-            tiles[slot] = vec4<f32>(0.0);
+            tiles[2u * slot] = vec4<f32>(0.0);
+            tiles[2u * slot + 1u] = vec4<f32>(0.0);
         }
         return;
     }
@@ -875,14 +879,18 @@ fn sp_filter(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
     }
     workgroupBarrier();
     if (t == 0u && slot < uniform) {
-        tiles[slot] = sp_tile_update(p, 0.2126 * wg_tile[0] + 0.7152 * wg_tile[1] + 0.0722 * wg_tile[2]);
+        let x = 0.2126 * wg_tile[0] + 0.7152 * wg_tile[1] + 0.0722 * wg_tile[2];
+        let st = sp_tile_update(p, x);
+        tiles[2u * slot] = st[0];
+        tiles[2u * slot + 1u] = st[1];
     }
 }
 
 // A uniform tile's change test (`tile_update` in the twin): its probe's exact irradiance at its
 // normal, as luminance, against last frame's statistics of the tile its pixel came from.
-fn sp_tile_update(p: SpProbe, x: f32) -> vec4<f32> {
+fn sp_tile_update(p: SpProbe, x: f32) -> array<vec4<f32>, 2> {
     var prev = vec4<f32>(0.0);
+    var drift = 0.0;
     if ((spf.misc.w & 1u) != 0u) {
         let w = spf.size.x;
         let h = spf.size.y;
@@ -892,20 +900,30 @@ fn sp_tile_update(p: SpProbe, x: f32) -> vec4<f32> {
         if (u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0) {
             let qx = min(u32(u * f32(w)), w - 1u) / spf.size.z;
             let qy = min(u32(v * f32(h)), h - 1u) / spf.size.z;
-            prev = prev_tiles[qx + qy * spf.size.w];
+            let q = qx + qy * spf.size.w;
+            prev = prev_tiles[2u * q];
+            drift = prev_tiles[2u * q + 1u].x;
         }
     }
+    let zero = vec4<f32>(0.0);
     if (prev.z < 1.0 || abs(prev.w - p.depth) > SP_TILE_DEPTH * p.depth) {
-        return vec4<f32>(x, SP_TILE_VAR0, 1.0, p.depth);
+        return array<vec4<f32>, 2>(vec4<f32>(x, SP_TILE_VAR0, 1.0, p.depth), zero);
     }
-    let r = abs(x - prev.x) / max(prev.x, 1e-3);
-    let rv = prev.y + (min(r * r, SP_CHANGE_SIGMAS * SP_CHANGE_SIGMAS * prev.y) - prev.y)
+    let sd = (x - prev.x) / max(prev.x, 1e-3);
+    let r = abs(sd);
+    let d = drift + (sd - drift) * SP_DRIFT_BLEND;
+    let e = sd - d;
+    let rv = prev.y + (min(e * e, SP_CHANGE_SIGMAS * SP_CHANGE_SIGMAS * prev.y) - prev.y)
         * SP_TILE_VAR_BLEND;
     if (r > max(SP_CHANGE_SIGMAS * sqrt(prev.y), SP_CHANGE_FLOOR)) {
-        return vec4<f32>(x, rv, 1.0, p.depth);
+        return array<vec4<f32>, 2>(vec4<f32>(x, rv, 1.0, p.depth), zero);
     }
-    let k = min(prev.z + 1.0, SP_MAX_HISTORY + SP_SETTLE);
-    return vec4<f32>(prev.x + (x - prev.x) / sp_history_cap(k), rv, k, p.depth);
+    var k = min(prev.z + 1.0, SP_MAX_HISTORY + SP_SETTLE);
+    if (abs(d) > SP_DRIFT_SIGMAS * sqrt(prev.y * SP_DRIFT_BLEND / (2.0 - SP_DRIFT_BLEND))) {
+        k = min(k, SP_SETTLE + SP_DRIFT_HISTORY);
+    }
+    let mean = prev.x + (x - prev.x) / sp_history_cap(k);
+    return array<vec4<f32>, 2>(vec4<f32>(mean, rv, k, p.depth), vec4<f32>(d, 0.0, 0.0, 0.0));
 }
 "#;
 
@@ -964,6 +982,7 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
     var wsum = 0.0;
     // The longest history the tiles it reads allow (`gather` in the twin).
     var cap = SP_MAX_HISTORY;
+    if ((spf.misc.w & 64u) != 0u) { cap = 1.0; }
     for (var k = 0u; k < 5u; k = k + 1u) {
         var slot = adaptive;
         var bw = 1.0;
@@ -980,7 +999,7 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
         if (k < 4u) {
-            cap = min(cap, sp_history_cap(tiles[slot].z));
+            cap = min(cap, sp_history_cap(tiles[2u * slot].z));
         }
         let e = sp_irradiance(slot, n);
         sum = sum + e * pw;
@@ -1364,7 +1383,7 @@ impl ScreenProbesGpu {
             storage,
         )?;
         let sh = buffer(SCREEN_PROBE_SH, total * 48, storage)?;
-        let tile_bytes = u64::from(layout.uniform()) * 16;
+        let tile_bytes = u64::from(layout.uniform()) * 32;
         let tiles = [
             buffer("lighting.screen_probes.tiles", tile_bytes, storage)?,
             buffer("lighting.screen_probes.tiles", tile_bytes, storage)?,
@@ -1491,6 +1510,8 @@ impl ScreenProbesGpu {
         if hdr_history {
             flags |= 2;
         }
+        if std::env::var("EUC_EXP_NOSCREEN").is_ok() { flags &= !2; }
+        if std::env::var("EUC_EXP_NOHIST").is_ok() { flags |= 64; }
         let mut words: Vec<u32> = vec![
             l.width,
             l.height,
@@ -1675,13 +1696,12 @@ impl ScreenProbesGpu {
             .collect())
     }
 
-    /// Each uniform tile's change statistics as the last frame recorded wrote them: the mean
-    /// luminance of its probe's irradiance, its relative variance, the frames it has held still
-    /// (0 for an empty tile) and its probe's depth.
-    pub fn read_tiles(&self, device: &Device) -> Result<Vec<[f32; 4]>, LightingError> {
+    /// Each uniform tile's change statistics as the last frame recorded wrote them
+    /// ([`crate::screen_probes::tile_update`]'s layout).
+    pub fn read_tiles(&self, device: &Device) -> Result<Vec<[f32; 8]>, LightingError> {
         let n = u64::from(self.layout.uniform());
-        let w = self.words(device, self.tiles[1 - self.parity], n * 16)?;
-        Ok(w.as_chunks::<4>()
+        let w = self.words(device, self.tiles[1 - self.parity], n * 32)?;
+        Ok(w.as_chunks::<8>()
             .0
             .iter()
             .map(|r| r.map(f32::from_bits))

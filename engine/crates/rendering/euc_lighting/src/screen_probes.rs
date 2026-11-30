@@ -36,7 +36,7 @@ pub const SCREEN_TRACE_STEPS: u32 = 64;
 pub const SCREEN_PROBE_NEAR_FIELD_SPACINGS: f32 = 2.0;
 /// Most frames a pixel's history averages, and a tile's change statistics (LGT-45: 8 before,
 /// with the history clamped to its probes' spread).
-pub const SCREEN_PROBE_MAX_HISTORY: f32 = 32.0;
+pub const SCREEN_PROBE_MAX_HISTORY: f32 = 16.0;
 /// A tile's light has changed where its probe's irradiance is off the tile's mean by more than
 /// this many of its standard deviations, relative to the mean...
 pub const SP_CHANGE_SIGMAS: f32 = 3.0;
@@ -48,8 +48,14 @@ pub const SP_SETTLE: f32 = 4.0;
 /// depths are within this share: a probe moves within its tile from frame to frame, so this is
 /// looser than a pixel's [`SP_HISTORY_DEPTH`]; another surface's light fails the change test.
 pub(crate) const SP_TILE_DEPTH: f32 = 0.5;
-/// A new tile's relative variance (a standard deviation of 10%).
-pub(crate) const SP_TILE_VAR0: f32 = 0.01;
+/// The share of a frame's signed deviation a tile's drift takes.
+pub const SP_DRIFT_BLEND: f32 = 0.125;
+/// A drift this many of its standard deviations from zero holds the history short...
+pub const SP_DRIFT_SIGMAS: f32 = 2.0;
+/// ...to this many frames past settling.
+pub const SP_DRIFT_HISTORY: f32 = 4.0;
+/// A new tile's relative variance (a standard deviation of 2%: a noisy tile learns its own within a dozen frames).
+pub(crate) const SP_TILE_VAR0: f32 = 0.0004;
 /// The share of a frame's squared deviation a tile's variance takes.
 pub(crate) const SP_TILE_VAR_BLEND: f32 = 0.0625;
 /// Probe flags.
@@ -169,11 +175,11 @@ impl ScreenProbeLayout {
     }
 
     /// GPU bytes: probe records (48), radiance (256) and SH (48) a slot, two tiles' change
-    /// statistics (16 each) a uniform probe, the pyramid, the output and two histories of
+    /// statistics (32 each) a uniform probe, the pyramid, the output and two histories of
     /// irradiance and depth a pixel.
     pub fn bytes(&self) -> u64 {
         let probes = u64::from(self.total()) * (48 + 4 * SCREEN_PROBE_TEXELS as u64 + 48)
-            + u64::from(self.uniform()) * 32;
+            + u64::from(self.uniform()) * 64;
         let pixels = u64::from(self.width) * u64::from(self.height);
         probes + u64::from(self.hzb_len()) * 4 + pixels * (8 + 2 * 8 + 2 * 4)
     }
@@ -467,28 +473,41 @@ pub fn history_cap(k: f32) -> f32 {
     (k - SP_SETTLE).clamp(1.0, SCREEN_PROBE_MAX_HISTORY)
 }
 
-/// A uniform tile's change statistics `[mean, relative variance, frames since its last change,
-/// depth]` after this frame's value `x` (its probe's exact irradiance at its normal, as
-/// luminance) and the statistics of the tile its probe's pixel was at last frame, if any
-/// (LGT-45; the WGSL's `sp_tile_update`). The variance follows each frame's squared relative
-/// deviation, capped at [`SP_CHANGE_SIGMAS`] of its standard deviations so a change does not
-/// swell it. The tile's light has changed where `x` is off the mean by more than that and by
-/// [`SP_CHANGE_FLOOR`] of the mean: its count starts again from `x`. Otherwise the mean
-/// averages over [`history_cap`] frames.
-pub fn tile_update(prev: Option<[f32; 4]>, x: f32, depth: f32) -> [f32; 4] {
-    let prev = prev.unwrap_or([0.0; 4]);
+/// A uniform tile's change statistics after this frame's value `x` (its probe's exact
+/// irradiance at its normal, as luminance) and the statistics of the tile its probe's pixel was
+/// at last frame, if any (LGT-45; the WGSL's `sp_tile_update`): `[mean, relative variance,
+/// frames since its last change, depth, drift, 0, 0, 0]`.
+///
+/// The variance follows each frame's squared relative deviation from the mean less the drift
+/// (so a steady trend is not read as noise), capped at [`SP_CHANGE_SIGMAS`] of its standard
+/// deviations so a change does not swell it. The tile's
+/// light has changed where `x` is off the mean by more than that and by [`SP_CHANGE_FLOOR`] of
+/// the mean: its count starts again from `x`. Otherwise the mean averages over
+/// [`history_cap`] frames; and where the signed deviations' fast average (the drift) is more
+/// than [`SP_DRIFT_SIGMAS`] of its own standard deviation from zero, the light is moving one
+/// way (a light's later bounces arriving) and the count is held to [`SP_DRIFT_HISTORY`] frames
+/// past settling, so the history follows it rather than lag a bounce at a time.
+pub fn tile_update(prev: Option<[f32; 8]>, x: f32, depth: f32) -> [f32; 8] {
+    let prev = prev.unwrap_or([0.0; 8]);
     if prev[2] < 1.0 || (prev[3] - depth).abs() > SP_TILE_DEPTH * depth {
-        return [x, SP_TILE_VAR0, 1.0, depth];
+        return [x, SP_TILE_VAR0, 1.0, depth, 0.0, 0.0, 0.0, 0.0];
     }
-    let r = (x - prev[0]).abs() / prev[0].max(1e-3);
+    let sd = (x - prev[0]) / prev[0].max(1e-3);
+    let r = sd.abs();
+    let d = prev[4] + (sd - prev[4]) * SP_DRIFT_BLEND;
+    let e = sd - d;
     let var = prev[1]
-        + ((r * r).min(SP_CHANGE_SIGMAS * SP_CHANGE_SIGMAS * prev[1]) - prev[1])
+        + ((e * e).min(SP_CHANGE_SIGMAS * SP_CHANGE_SIGMAS * prev[1]) - prev[1])
             * SP_TILE_VAR_BLEND;
     if r > (SP_CHANGE_SIGMAS * prev[1].sqrt()).max(SP_CHANGE_FLOOR) {
-        return [x, var, 1.0, depth];
+        return [x, var, 1.0, depth, 0.0, 0.0, 0.0, 0.0];
     }
-    let k = (prev[2] + 1.0).min(SCREEN_PROBE_MAX_HISTORY + SP_SETTLE);
-    [prev[0] + (x - prev[0]) / history_cap(k), var, k, depth]
+    let mut k = (prev[2] + 1.0).min(SCREEN_PROBE_MAX_HISTORY + SP_SETTLE);
+    if d.abs() > SP_DRIFT_SIGMAS * (prev[1] * SP_DRIFT_BLEND / (2.0 - SP_DRIFT_BLEND)).sqrt() {
+        k = k.min(SP_SETTLE + SP_DRIFT_HISTORY);
+    }
+    let mean = prev[0] + (x - prev[0]) / history_cap(k);
+    [mean, var, k, depth, d, 0.0, 0.0, 0.0]
 }
 
 /// Irradiance at normal `n` from L1 SH of radiance (`[c0, cx, cy, cz]` a channel), clamped at 0.
@@ -555,7 +574,7 @@ pub struct CpuScreenProbes {
     diffuse: Vec<[f32; 4]>,
     history: Vec<[f32; 4]>,
     prev_depth: Vec<f32>,
-    tiles: Vec<[f32; 4]>,
+    tiles: Vec<[f32; 8]>,
     history_valid: bool,
     stats: ScreenProbeStats,
 }
@@ -657,7 +676,7 @@ impl CpuScreenProbes {
             diffuse: vec![[0.0; 4]; pixels],
             history: vec![[0.0; 4]; pixels],
             prev_depth: vec![0.0; pixels],
-            tiles: vec![[0.0; 4]; layout.uniform() as usize],
+            tiles: vec![[0.0; 8]; layout.uniform() as usize],
             history_valid: false,
             stats: ScreenProbeStats::default(),
         }
@@ -687,7 +706,7 @@ impl CpuScreenProbes {
     }
 
     /// Each uniform tile's change statistics ([`tile_update`]); zeros for an empty tile.
-    pub fn tiles(&self) -> &[[f32; 4]] {
+    pub fn tiles(&self) -> &[[f32; 8]] {
         &self.tiles
     }
 
@@ -737,11 +756,11 @@ impl CpuScreenProbes {
         let filtered: Vec<([[f32; 4]; 3], [f32; 3])> = (0..self.probes.len())
             .map(|slot| self.filter_probe(slot as u32))
             .collect();
-        let tiles: Vec<[f32; 4]> = (0..self.layout.uniform() as usize)
+        let tiles: Vec<[f32; 8]> = (0..self.layout.uniform() as usize)
             .map(|slot| {
                 let p = self.probes[slot];
                 if p.flags & SP_VALID == 0 {
-                    return [0.0; 4];
+                    return [0.0; 8];
                 }
                 let x = luminance(filtered[slot].1);
                 tile_update(self.previous_tile(inputs, p.pixel), x, p.depth)
@@ -820,7 +839,7 @@ impl CpuScreenProbes {
     }
 
     /// Last frame's statistics of the tile pixel `p` was in, with a history.
-    fn previous_tile(&self, inputs: &ScreenInputs<'_>, p: [u32; 2]) -> Option<[f32; 4]> {
+    fn previous_tile(&self, inputs: &ScreenInputs<'_>, p: [u32; 2]) -> Option<[f32; 8]> {
         if !self.history_valid {
             return None;
         }
@@ -1309,6 +1328,56 @@ mod tests {
         let c = allot(&w, 8);
         assert_eq!(c.iter().sum::<u32>(), 8);
         assert!(c[32..40].iter().all(|&n| n == 1));
+    }
+
+    /// A deterministic noise in [-1, 1).
+    fn noise(i: u32) -> f32 {
+        unit(hash(i)) * 2.0 - 1.0
+    }
+
+    #[test]
+    fn a_still_tile_keeps_its_history_and_a_switch_drops_it() {
+        // 10% noise about 100: the count climbs to the longest history.
+        let mut t = tile_update(None, 100.0, 3.0);
+        for i in 0..80 {
+            t = tile_update(Some(t), 100.0 * (1.0 + 0.1 * noise(i)), 3.0);
+        }
+        assert_eq!(history_cap(t[2]), SCREEN_PROBE_MAX_HISTORY, "{t:?}");
+        assert!((t[0] - 100.0).abs() < 5.0, "{t:?}");
+        assert!(t[1].sqrt() < 0.1, "{t:?}");
+        // A light switched on: three times the light starts the count again, and the pixels
+        // keep no history while it settles.
+        t = tile_update(Some(t), 300.0, 3.0);
+        assert_eq!((t[0], t[2]), (300.0, 1.0), "{t:?}");
+        for _ in 0..SP_SETTLE as usize {
+            t = tile_update(Some(t), 300.0, 3.0);
+            assert_eq!(history_cap(t[2]), 1.0, "{t:?}");
+        }
+        // Another surface's statistics (a depth far off) are not taken.
+        let other = tile_update(Some(t), 300.0, 9.0);
+        assert_eq!(other[2], 1.0);
+    }
+
+    #[test]
+    fn a_tile_whose_light_climbs_keeps_a_short_history() {
+        // Settled at 100 with 2% noise, then the light climbs 1% a frame (a light's later
+        // bounces): no frame is a change, but the drift holds the history short.
+        let mut t = tile_update(None, 100.0, 3.0);
+        for i in 0..80 {
+            t = tile_update(Some(t), 100.0 * (1.0 + 0.02 * noise(i)), 3.0);
+        }
+        assert_eq!(history_cap(t[2]), SCREEN_PROBE_MAX_HISTORY);
+        let mut x = 100.0f32;
+        let mut held = false;
+        for i in 0..40 {
+            x *= 1.01;
+            t = tile_update(Some(t), x * (1.0 + 0.02 * noise(1000 + i)), 3.0);
+            assert!(t[2] > 1.0, "a change at {i}: {t:?}");
+            held |= history_cap(t[2]) <= SP_DRIFT_HISTORY;
+        }
+        assert!(held, "{t:?}");
+        // The mean follows the climb within a few frames' worth of it.
+        assert!(t[0] > 0.9 * x, "{} against {x}", t[0]);
     }
 
     #[test]
