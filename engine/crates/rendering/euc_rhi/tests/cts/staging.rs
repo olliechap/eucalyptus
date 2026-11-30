@@ -1,8 +1,9 @@
 //! The upload staging ring through its public API: constants, backings, slice alignment and
 //! size, frames, texture slices, padded copies, stats, the cap and its events, trimming, the
-//! memory report's staging rows, and the published gauges.
+//! memory report's staging rows, and the published gauges. Tests that read the GPU's bytes back
+//! need the `readback` area too (RHI-10c runs the rest on Vulkan).
 
-use euc_rhi::*;
+use crate::target::*;
 
 use crate::util::*;
 
@@ -97,23 +98,26 @@ fn the_ring_frame_advances_at_end_frame() {
     assert_eq!(ring.write(&[0; 4], 8).unwrap().frame(), start + 2);
 }
 
-#[test]
-fn odd_sized_slices_copy_with_a_zeroed_tail() {
-    for backing in [StagingBacking::Mapped, StagingBacking::WriteThrough] {
-        let Some(device) = device_on(backing) else {
-            return;
-        };
-        let target = init(&device, RW, &[0xff; 16]);
-        let slice = device.staging().write(&[1, 2, 3, 4, 5, 6], 8).unwrap();
-        submit(&device, |encoder| {
-            encoder.copy_from_staging(&slice, target, 4)
-        });
-        let back = device.read_buffer(target, 0, 16).unwrap();
-        assert_eq!(
-            back,
-            [255, 255, 255, 255, 1, 2, 3, 4, 5, 6, 0, 0, 255, 255, 255, 255],
-            "{backing:?}"
-        );
+needs! {
+    staging, readback;
+    #[test]
+    fn odd_sized_slices_copy_with_a_zeroed_tail() {
+        for backing in [StagingBacking::Mapped, StagingBacking::WriteThrough] {
+            let Some(device) = device_on(backing) else {
+                return;
+            };
+            let target = init(&device, RW, &[0xff; 16]);
+            let slice = device.staging().write(&[1, 2, 3, 4, 5, 6], 8).unwrap();
+            submit(&device, |encoder| {
+                encoder.copy_from_staging(&slice, target, 4)
+            });
+            let back = device.read_buffer(target, 0, 16).unwrap();
+            assert_eq!(
+                back,
+                [255, 255, 255, 255, 1, 2, 3, 4, 5, 6, 0, 0, 255, 255, 255, 255],
+                "{backing:?}"
+            );
+        }
     }
 }
 
@@ -154,58 +158,64 @@ fn texture_slices_of_the_wrong_length_are_refused() {
         .is_ok());
 }
 
-#[test]
-fn texture_slices_with_padded_rows_land_tightly() {
-    let Some(device) = device() else { return };
-    let texture = device
-        .create_texture(&TextureDesc::d2(
-            "cts.staged",
-            3,
-            2,
-            Format::R8Unorm,
-            TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
-        ))
-        .unwrap();
-    let data = [1, 2, 3, 0xee, 4, 5, 6, 0xee];
-    let slice = device
-        .staging()
-        .write_texture(Format::R8Unorm, [3, 2, 1], &data, Some(4))
-        .unwrap();
-    submit(&device, |encoder| {
-        encoder.copy_staging_to_texture(&slice, texture, &TextureRegion::full(3, 2))
-    });
-    assert_eq!(
-        device.read_texture(texture, 0, 0).unwrap().bytes,
-        [1, 2, 3, 4, 5, 6]
-    );
+needs! {
+    staging, readback;
+    #[test]
+    fn texture_slices_with_padded_rows_land_tightly() {
+        let Some(device) = device() else { return };
+        let texture = device
+            .create_texture(&TextureDesc::d2(
+                "cts.staged",
+                3,
+                2,
+                Format::R8Unorm,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+            ))
+            .unwrap();
+        let data = [1, 2, 3, 0xee, 4, 5, 6, 0xee];
+        let slice = device
+            .staging()
+            .write_texture(Format::R8Unorm, [3, 2, 1], &data, Some(4))
+            .unwrap();
+        submit(&device, |encoder| {
+            encoder.copy_staging_to_texture(&slice, texture, &TextureRegion::full(3, 2))
+        });
+        assert_eq!(
+            device.read_texture(texture, 0, 0).unwrap().bytes,
+            [1, 2, 3, 4, 5, 6]
+        );
+    }
 }
 
-#[test]
-fn mismatched_texture_extents_are_reported() {
-    let Some(device) = device() else { return };
-    let texture = device
-        .create_texture(&TextureDesc::d2(
-            "cts.staged",
-            8,
-            8,
-            Format::Rgba8Unorm,
-            TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
-        ))
-        .unwrap();
-    let slice = device
-        .staging()
-        .write_texture(Format::Rgba8Unorm, [4, 4, 1], &[3; 64], None)
-        .unwrap();
-    let errors = errors_during(&device, || {
-        submit(&device, |encoder| {
-            encoder.copy_staging_to_texture(&slice, texture, &TextureRegion::full(8, 8))
+needs! {
+    staging, readback;
+    #[test]
+    fn mismatched_texture_extents_are_reported() {
+        let Some(device) = device() else { return };
+        let texture = device
+            .create_texture(&TextureDesc::d2(
+                "cts.staged",
+                8,
+                8,
+                Format::Rgba8Unorm,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+            ))
+            .unwrap();
+        let slice = device
+            .staging()
+            .write_texture(Format::Rgba8Unorm, [4, 4, 1], &[3; 64], None)
+            .unwrap();
+        let errors = errors_during(&device, || {
+            submit(&device, |encoder| {
+                encoder.copy_staging_to_texture(&slice, texture, &TextureRegion::full(8, 8))
+            });
         });
-    });
-    assert!(errors >= 1);
-    assert_eq!(
-        device.read_texture(texture, 0, 0).unwrap().bytes,
-        vec![0; 256]
-    );
+        assert!(errors >= 1);
+        assert_eq!(
+            device.read_texture(texture, 0, 0).unwrap().bytes,
+            vec![0; 256]
+        );
+    }
 }
 
 #[test]
@@ -254,34 +264,37 @@ fn the_first_chunk_is_a_growth_event() {
     assert!(device.staging().stats().grows >= 1);
 }
 
-#[test]
-fn uploads_past_the_cap_succeed_and_are_reported() {
-    let Some(device) = device_with(&DeviceDesc {
-        staging: StagingDesc {
-            cap_bytes: STAGING_CHUNK_BYTES,
-            backing: StagingBacking::Auto,
-        },
-        ..DeviceDesc::default()
-    }) else {
-        return;
-    };
-    let size = 3 << 20;
-    let (a, b) = (storage(&device, size), storage(&device, size));
-    let data_a = Rng(1).bytes(size as usize);
-    let data_b = Rng(2).bytes(size as usize);
-    device.write_buffer(a, 0, &data_a).unwrap();
-    device.write_buffer(b, 0, &data_b).unwrap();
-    let stats = device.staging().stats();
-    assert!(stats.over_cap >= 1, "{stats:?}");
-    let events = device.staging().take_events();
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, StagingEvent::OverCap { cap_bytes, .. } if *cap_bytes == STAGING_CHUNK_BYTES)),
-        "{events:?}"
-    );
-    assert!(device.read_buffer(a, 0, size).unwrap() == data_a);
-    assert!(device.read_buffer(b, 0, size).unwrap() == data_b);
+needs! {
+    staging, readback;
+    #[test]
+    fn uploads_past_the_cap_succeed_and_are_reported() {
+        let Some(device) = device_with(&DeviceDesc {
+            staging: StagingDesc {
+                cap_bytes: STAGING_CHUNK_BYTES,
+                backing: StagingBacking::Auto,
+            },
+            ..DeviceDesc::default()
+        }) else {
+            return;
+        };
+        let size = 3 << 20;
+        let (a, b) = (storage(&device, size), storage(&device, size));
+        let data_a = Rng(1).bytes(size as usize);
+        let data_b = Rng(2).bytes(size as usize);
+        device.write_buffer(a, 0, &data_a).unwrap();
+        device.write_buffer(b, 0, &data_b).unwrap();
+        let stats = device.staging().stats();
+        assert!(stats.over_cap >= 1, "{stats:?}");
+        let events = device.staging().take_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StagingEvent::OverCap { cap_bytes, .. } if *cap_bytes == STAGING_CHUNK_BYTES)),
+            "{events:?}"
+        );
+        assert!(device.read_buffer(a, 0, size).unwrap() == data_a);
+        assert!(device.read_buffer(b, 0, size).unwrap() == data_b);
+    }
 }
 
 #[test]
@@ -308,21 +321,24 @@ fn over_cap_chunks_go_once_the_gpu_is_done() {
     );
 }
 
-#[test]
-fn trim_frees_every_free_chunk_and_the_ring_still_works() {
-    let Some(device) = device() else { return };
-    let target = storage(&device, 1 << 20);
-    device.write_buffer(target, 0, &[3; 1 << 20]).unwrap();
-    device.wait_idle().unwrap();
-    device.collect_garbage();
-    let pooled = device.staging().stats().pooled_chunks;
-    assert!(pooled >= 1);
-    assert_eq!(device.staging().trim(), pooled);
-    let stats = device.staging().stats();
-    assert_eq!((stats.pooled_chunks, stats.pooled_bytes), (0, 0));
-    assert!(stats.trims >= 1);
-    device.write_buffer(target, 0, &[4; 1 << 20]).unwrap();
-    assert_eq!(device.read_buffer(target, 0, 16).unwrap(), vec![4; 16]);
+needs! {
+    staging, readback;
+    #[test]
+    fn trim_frees_every_free_chunk_and_the_ring_still_works() {
+        let Some(device) = device() else { return };
+        let target = storage(&device, 1 << 20);
+        device.write_buffer(target, 0, &[3; 1 << 20]).unwrap();
+        device.wait_idle().unwrap();
+        device.collect_garbage();
+        let pooled = device.staging().stats().pooled_chunks;
+        assert!(pooled >= 1);
+        assert_eq!(device.staging().trim(), pooled);
+        let stats = device.staging().stats();
+        assert_eq!((stats.pooled_chunks, stats.pooled_bytes), (0, 0));
+        assert!(stats.trims >= 1);
+        device.write_buffer(target, 0, &[4; 1 << 20]).unwrap();
+        assert_eq!(device.read_buffer(target, 0, 16).unwrap(), vec![4; 16]);
+    }
 }
 
 #[test]
@@ -411,38 +427,41 @@ fn publishing_stats_sets_the_gauges() {
     assert_eq!(first, again, "the gauges follow the stats");
 }
 
-#[test]
-fn a_panicking_fill_uploads_no_stale_bytes() {
-    for backing in [StagingBacking::Mapped, StagingBacking::WriteThrough] {
-        let Some(device) = device_on(backing) else {
-            return;
-        };
-        // A known pattern goes through the ring, then the ring's chunk is retired for reuse.
-        let first = buffer(&device, 256, RW);
-        device
-            .write_buffer_with(first, 0, 256, |bytes| bytes.fill(0xab))
-            .unwrap();
-        submit(&device, |_| {});
-        for frame in 1..=4 {
-            device.end_frame(frame);
-            device.wait_idle().unwrap();
+needs! {
+    staging, readback;
+    #[test]
+    fn a_panicking_fill_uploads_no_stale_bytes() {
+        for backing in [StagingBacking::Mapped, StagingBacking::WriteThrough] {
+            let Some(device) = device_on(backing) else {
+                return;
+            };
+            // A known pattern goes through the ring, then the ring's chunk is retired for reuse.
+            let first = buffer(&device, 256, RW);
+            device
+                .write_buffer_with(first, 0, 256, |bytes| bytes.fill(0xab))
+                .unwrap();
+            submit(&device, |_| {});
+            for frame in 1..=4 {
+                device.end_frame(frame);
+                device.wait_idle().unwrap();
+            }
+            // A second fill to a fresh buffer panics: no copy of the chunk's old bytes is made.
+            let second = buffer(&device, 256, RW);
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                device.write_buffer_with(second, 0, 256, |_| panic!("the fill fails"))
+            }));
+            assert!(panicked.is_err(), "{backing:?}");
+            let slice = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                device.staging().alloc(64, 8, |_| panic!("the fill fails"))
+            }));
+            assert!(slice.is_err(), "{backing:?}");
+            submit(&device, |_| {});
+            let back = device.read_buffer(second, 0, 256).unwrap();
+            assert!(!back.contains(&0xab), "{backing:?}: {back:?}");
+            // The ring still works.
+            device.write_buffer(second, 0, &[1, 2, 3, 4]).unwrap();
+            assert_eq!(&device.read_buffer(second, 0, 4).unwrap(), &[1, 2, 3, 4]);
         }
-        // A second fill to a fresh buffer panics: no copy of the chunk's old bytes is made.
-        let second = buffer(&device, 256, RW);
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            device.write_buffer_with(second, 0, 256, |_| panic!("the fill fails"))
-        }));
-        assert!(panicked.is_err(), "{backing:?}");
-        let slice = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            device.staging().alloc(64, 8, |_| panic!("the fill fails"))
-        }));
-        assert!(slice.is_err(), "{backing:?}");
-        submit(&device, |_| {});
-        let back = device.read_buffer(second, 0, 256).unwrap();
-        assert!(!back.contains(&0xab), "{backing:?}: {back:?}");
-        // The ring still works.
-        device.write_buffer(second, 0, &[1, 2, 3, 4]).unwrap();
-        assert_eq!(&device.read_buffer(second, 0, 4).unwrap(), &[1, 2, 3, 4]);
     }
 }
 

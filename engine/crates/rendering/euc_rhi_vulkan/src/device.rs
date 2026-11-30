@@ -17,6 +17,7 @@ use crate::log::ValidationLog;
 use crate::memory::Allocator;
 use crate::queue::{Fence, PhysQueue, Queue, Timeline};
 use crate::resources::Resources;
+use crate::staging::StagingRing;
 
 /// One memory heap of the adapter as the driver reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +36,12 @@ pub(crate) struct Shared {
     pub memory: Allocator,
     /// Buffers, textures, transient heaps and what waits to be freed (RHI-10b).
     pub resources: Resources,
+    /// The upload staging ring (RHI-10c).
+    pub staging: StagingRing,
+    /// The queue and serial of the newest submit that carried the ring's pending uploads: a
+    /// submit on another queue waits for it until it completes. Read and written under the
+    /// submit lock.
+    pub uploads_at: Mutex<Option<(usize, u64)>>,
     /// The device was made with `VK_EXT_memory_budget`.
     pub memory_budget_ext: bool,
     pub depth24_stencil8: vk::Format,
@@ -63,6 +70,7 @@ impl Drop for Shared {
         // destroying objects of a lost device is allowed (spec "Lost Device").
         unsafe {
             let _ = self.raw.device_wait_idle();
+            self.staging.destroy_all(self);
             self.resources.destroy_all(self);
             self.memory.destroy_all(&self.raw);
             self.pools.destroy_all(&self.raw);
@@ -175,13 +183,17 @@ impl Device {
         info.caps = caps.clone();
         let errors = Arc::new(ValidationLog::default());
         instance.sink().attach(Arc::downgrade(&errors));
+        let max_buffer = caps.max_buffer_size;
+        let cap_bytes = desc.staging.cap_bytes;
         Ok(Device {
-            shared: Arc::new(Shared {
+            shared: Arc::new_cyclic(|weak| Shared {
                 label: desc.label.clone(),
                 raw,
                 physical: adapter.raw,
                 memory: Allocator::new(&memory_props),
                 resources: Resources::default(),
+                staging: StagingRing::new(weak.clone(), cap_bytes, max_buffer),
+                uploads_at: Mutex::new(None),
                 memory_budget_ext: s.memory_budget,
                 depth24_stencil8: s.depth24_stencil8,
                 info,
@@ -280,21 +292,32 @@ impl Device {
         self.collect_garbage();
     }
 
-    /// Blocks until the GPU has finished everything submitted.
+    /// Blocks until the GPU has finished everything submitted, after submitting any pending
+    /// uploads. Ends the staging ring's frame, so in-stream slices from before it are stale.
     pub fn wait_idle(&self) -> Result<(), RhiError> {
         self.alive()?;
+        self.flush_uploads();
+        self.end_staging_frame();
         self.shared.wait_serial(self.submitted_serial(), None)?;
         self.collect_garbage();
         Ok(())
     }
 
-    /// Ends a frame: waits so no more than `max_frames_in_flight` frames are queued, then frees
+    /// Ends the staging ring's frame at the newest serial, inside the submit lock, so no submit
+    /// can slip between the pinned chunks' tag and the frame's advance.
+    fn end_staging_frame(&self) {
+        let submitted = self.shared.timeline.lock_submitted();
+        self.shared.staging.end_frame(*submitted);
+    }
+
+    /// Ends a frame: ends the staging ring's frame, waits so no more than `max_frames_in_flight` frames are queued, then frees
     /// what the GPU has finished with. A lost device does nothing here.
     pub fn end_frame(&self, frame: u64) {
         self.shared.last_frame.fetch_max(frame, Ordering::AcqRel);
         if self.is_lost() {
             return;
         }
+        self.end_staging_frame();
         let serial = self.submitted_serial();
         let limit = self.max_frames_in_flight() as usize;
         let mut wait_for = None;
@@ -383,6 +406,7 @@ impl Device {
     /// Returns how many resources were freed.
     pub fn collect_garbage(&self) -> usize {
         let completed = self.shared.completed();
+        self.shared.staging.retire(&self.shared, completed);
         self.shared.pools.collect(&self.shared.raw, completed);
         self.shared
             .timeline

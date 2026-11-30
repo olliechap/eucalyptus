@@ -89,6 +89,18 @@ impl Timeline {
         }
     }
 
+    /// The submit lock, held by every submit across `vkQueueSubmit2`.
+    pub(crate) fn lock_submitted(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.submitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The newest completed serial seen, without reading the GPU (or taking the submit lock).
+    pub(crate) fn completed_cached(&self) -> u64 {
+        self.completed.load(Ordering::Acquire)
+    }
+
     pub(crate) fn submitted(&self) -> u64 {
         *self
             .submitted
@@ -460,6 +472,26 @@ impl Queue {
         if let Some(lost) = shared.timeline.lost_error() {
             return Err(lost);
         }
+        if euc_rhi::staging_core::inside_fill() {
+            return refuse(
+                ValidationKind::EncoderState,
+                "submit inside a staging fill closure".into(),
+            );
+        }
+        let frame = shared.staging.frame();
+        for list in &lists {
+            if let Some(copied) = list.staging_frame
+                && copied != frame
+            {
+                return refuse(
+                    ValidationKind::EncoderState,
+                    format!(
+                        "command list copies a staging slice from frame {copied}; the ring is at \
+                         frame {frame}"
+                    ),
+                );
+            }
+        }
         if waits
             .iter()
             .chain(signals)
@@ -545,17 +577,50 @@ impl Queue {
             raised.push((fence.key(), *value));
         }
         let serial = *submitted + 1;
-        let wait_infos: Vec<vk::SemaphoreSubmitInfo> = waits
+        // The staging ring's pending uploads ride the first submit on a queue of the graphics
+        // family, recorded first in its batch (RHI-10c); its open chunks close with it.
+        let graphics_family =
+            shared.timeline.queues[shared.plan.for_kind(QueueKind::Graphics)].family;
+        let closing = if queue.family == graphics_family {
+            shared.staging.before_submit()
+        } else {
+            None
+        };
+        let mut uploads = closing
+            .as_ref()
+            .filter(|c| !c.pending.is_empty())
+            .map(|c| crate::copy::record_pending(&self.device, self.kind, &c.pending));
+        if let Some(closing) = &closing {
+            closing.wait_for_fills();
+        }
+        let mut wait_pairs: Vec<(vk::Semaphore, u64)> = waits
             .iter()
-            .map(|(fence, value)| {
+            .map(|(fence, value)| (fence.inner.semaphore, *value))
+            .collect();
+        // A submit on another queue than the one that carried the newest uploads waits for them
+        // while they run, so they land before it as on one queue.
+        let uploads_at = *shared
+            .uploads_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, upload_serial)) = uploads_at
+            && at != index
+            && upload_serial > shared.timeline.completed_cached()
+        {
+            wait_pairs.push((shared.timeline.queues[at].semaphore, upload_serial));
+        }
+        let wait_infos: Vec<vk::SemaphoreSubmitInfo> = wait_pairs
+            .iter()
+            .map(|&(semaphore, value)| {
                 vk::SemaphoreSubmitInfo::default()
-                    .semaphore(fence.inner.semaphore)
-                    .value(*value)
+                    .semaphore(semaphore)
+                    .value(value)
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             })
             .collect();
-        let buffer_infos: Vec<vk::CommandBufferSubmitInfo> = lists
+        let buffer_infos: Vec<vk::CommandBufferSubmitInfo> = uploads
             .iter()
+            .chain(lists.iter())
             .filter_map(CommandList::raw)
             .map(|buffer| vk::CommandBufferSubmitInfo::default().command_buffer(buffer))
             .collect();
@@ -588,17 +653,39 @@ impl Queue {
                     .queue_submit2(*raw_queue, &[submit], vk::Fence::null())
             }
         };
-        match result {
-            Ok(()) => {}
-            Err(vk::Result::ERROR_DEVICE_LOST) => {
+        if let Err(err) = result {
+            // Nothing ran: the closed chunks take the newest serial before this one, and the
+            // pending uploads are dropped (and said so).
+            if closing.is_some() {
+                shared.staging.after_submit(*submitted);
+            }
+            if uploads.is_some() {
+                shared.errors.report(
+                    ValidationKind::Backend,
+                    "pending uploads were dropped with a failed submit",
+                );
+            }
+            if err == vk::Result::ERROR_DEVICE_LOST {
                 drop(submitted);
                 return Err(shared.lose("vkQueueSubmit2"));
             }
-            Err(err) => {
-                return refuse(ValidationKind::Backend, format!("vkQueueSubmit2: {err}"));
-            }
+            return refuse(ValidationKind::Backend, format!("vkQueueSubmit2: {err}"));
         }
         *submitted = serial;
+        if let Some(closing) = &closing {
+            shared.staging.after_submit(serial);
+            self.device.note_buffer_uses(&closing.buffers, serial);
+        }
+        if let Some(list) = &mut uploads {
+            *shared
+                .uploads_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some((index, serial));
+            list.retire(serial);
+        }
+        for list in &lists {
+            self.device.note_buffer_uses(&list.buffer_uses, serial);
+        }
         queue
             .pending
             .lock()

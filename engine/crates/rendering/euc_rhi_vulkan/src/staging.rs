@@ -1,0 +1,1023 @@
+//! The upload staging ring on Vulkan (RHI-10c): `euc_rhi`'s [`StagingCore`] (the chunk model and
+//! RHI-06's serial rule, shared with the `wgpu` ring) over 4 MiB chunks of upload memory that are
+//! mapped once, when their memory is allocated, and never unmapped. So nothing maps or unmaps per
+//! frame: the `wgpu` ring's "map again" step is gone, and a chunk is writable as soon as the
+//! submit that last read it has completed.
+//!
+//! - **Device path.** `write_buffer`, `write_buffer_with`, `write_texture`, `create_buffer_init`
+//!   and `create_texture_with_levels` stage their bytes and add a copy to the ring's pending
+//!   list. The next submit on a queue of the graphics family records the list into a command
+//!   buffer that runs first in its batch, between full memory barriers, so the uploads land
+//!   before anything that submit or a later one runs. A submit on another queue family carries
+//!   none of them (resources are owned by the graphics family until RHI-11 moves ownership);
+//!   [`crate::Device::flush_uploads`] submits them alone.
+//! - **In-stream slices** ([`StagingRing::alloc`], `write`, `write_texture`) are copied where
+//!   [`crate::CommandEncoder::copy_from_staging`] records them, and pin their chunk to the end
+//!   of the frame, as on `wgpu`.
+//! - **Images** are created in `UNDEFINED`; each new texture's move to `GENERAL`, the layout every
+//!   image rests in until RHI-11 tracks layouts, rides the pending list too, so it runs before any
+//!   submit that could use the texture.
+//!
+//! A submit closes every open chunk and tags it with its serial; a chunk holding an in-stream
+//! slice is tagged at the frame's end instead. A chunk goes back to the free list only once its
+//! serial has completed ([`StagingCore::retire`]). The ring never waits for the GPU: when nothing
+//! is free it grows, past the cap (`rhi.staging_ring_mb`) in over-cap chunks destroyed at retire.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use ash::vk;
+use euc_rhi::staging_core::{
+    self, return_scratch, round_up, take_scratch, AllocError, FillGuard, SliceKind, StagingCore,
+    TexelLayout, WriterGuard,
+};
+use euc_rhi::{
+    HeapClass, MemoryLocation, RawHandle, RhiError, RhiValidationError, StagingBacking,
+    StagingEvent, StagingSlice, StagingStats, StagingTextureSlice, ValidationKind,
+};
+
+use crate::device::Shared;
+use crate::memory::{Dedication, MappedPtr, MemAlloc, Owner, Tiling};
+
+fn validation(message: impl Into<String>) -> RhiError {
+    RhiError::Validation(RhiValidationError::new(
+        ValidationKind::EncoderState,
+        message,
+    ))
+}
+
+/// One chunk: a `TRANSFER_SRC` buffer over upload memory, mapped for its whole life.
+pub(crate) struct Chunk {
+    pub buffer: vk::Buffer,
+    alloc: Mutex<Option<MemAlloc>>,
+    base: MappedPtr,
+    size: u64,
+    /// Fills in progress; a submit waits for 0 before the GPU may read the chunk.
+    writers: AtomicU32,
+}
+
+/// A copy, or an image's first layout, the next graphics-family submit records first.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Pending {
+    Buffer {
+        src: vk::Buffer,
+        src_offset: u64,
+        dst: vk::Buffer,
+        dst_offset: u64,
+        size: u64,
+    },
+    Image {
+        src: vk::Buffer,
+        copy: vk::BufferImageCopy,
+        dst: vk::Image,
+    },
+    /// `UNDEFINED` to `GENERAL`, discarding nothing (the image is new).
+    Init {
+        image: vk::Image,
+        range: vk::ImageSubresourceRange,
+    },
+}
+
+struct Inner {
+    core: StagingCore,
+    chunks: Vec<Option<Arc<Chunk>>>,
+    pending: Vec<Pending>,
+    /// Buffers and textures the pending list writes.
+    pending_dsts: HashSet<RawHandle>,
+    /// The buffers among them, for their last-use serial.
+    pending_buffers: Vec<RawHandle>,
+}
+
+/// What a fill writes.
+enum Upload<'a, F> {
+    Bytes(&'a [u8]),
+    With(F),
+    /// Rows of `row` bytes `src_pitch` apart, to rows `dst_pitch` apart.
+    Rows {
+        data: &'a [u8],
+        row: usize,
+        src_pitch: usize,
+        dst_pitch: usize,
+        rows: usize,
+    },
+}
+
+/// What a submit takes from the ring: the closed chunks' fills to wait for and the pending list.
+pub(crate) struct Closing {
+    chunks: Vec<Arc<Chunk>>,
+    pub pending: Vec<Pending>,
+    /// The buffers the pending list writes.
+    pub buffers: Vec<RawHandle>,
+}
+
+impl Closing {
+    /// Waits until no fill writes any closed chunk, so the GPU reads only whole uploads.
+    pub(crate) fn wait_for_fills(&self) {
+        for chunk in &self.chunks {
+            while chunk.writers.load(Ordering::Acquire) != 0 {
+                std::hint::spin_loop();
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+
+/// The device's upload staging. Every method takes `&self` and is thread-safe.
+pub struct StagingRing {
+    device: Weak<Shared>,
+    frame: AtomicU64,
+    direct_writes: AtomicU64,
+    max_buffer: u64,
+    inner: Mutex<Inner>,
+}
+
+impl StagingRing {
+    pub(crate) fn new(device: Weak<Shared>, cap_bytes: u64, max_buffer: u64) -> Self {
+        Self {
+            device,
+            frame: AtomicU64::new(0),
+            direct_writes: AtomicU64::new(0),
+            max_buffer,
+            inner: Mutex::new(Inner {
+                core: StagingCore::new(cap_bytes).with_backing(StagingBacking::Mapped),
+                chunks: Vec::new(),
+                pending: Vec::new(),
+                pending_dsts: HashSet::new(),
+                pending_buffers: Vec::new(),
+            }),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn shared(&self) -> Result<Arc<Shared>, RhiError> {
+        self.device
+            .upgrade()
+            .ok_or_else(|| RhiError::DeviceLost("device dropped".into()))
+    }
+
+    /// Reserves `bytes` aligned to `align` (a power of two up to 4096; raised to 8) and lets
+    /// `fill` write them, exactly `bytes` long. As on `wgpu`: write every byte and do not read
+    /// (upload memory may be write-combined), do not submit from `fill`, and keep it short.
+    pub fn alloc(
+        &self,
+        bytes: u64,
+        align: u64,
+        fill: impl FnOnce(&mut [u8]),
+    ) -> Result<StagingSlice, RhiError> {
+        self.stage(
+            bytes,
+            align,
+            SliceKind::InStream,
+            Upload::With(fill),
+            |_, _, _| {},
+        )
+    }
+
+    /// `alloc` that copies `data`.
+    pub fn write(&self, data: &[u8], align: u64) -> Result<StagingSlice, RhiError> {
+        self.stage::<fn(&mut [u8])>(
+            data.len() as u64,
+            align,
+            SliceKind::InStream,
+            Upload::Bytes(data),
+            |_, _, _| {},
+        )
+    }
+
+    /// Texels for one region of a `format` texture, repacked to a 256-byte row pitch.
+    pub fn write_texture(
+        &self,
+        format: euc_rhi::Format,
+        extent: [u32; 3],
+        data: &[u8],
+        bytes_per_row: Option<u32>,
+    ) -> Result<StagingTextureSlice, RhiError> {
+        let layout = TexelLayout::new(format, extent, data, bytes_per_row)?;
+        let slice = self.stage_texture(&layout, data, |_, _, _| {})?;
+        Ok(layout.slice(slice))
+    }
+
+    /// Always `Mapped`: every Vulkan chunk is written in place.
+    pub fn backing(&self) -> StagingBacking {
+        StagingBacking::Mapped
+    }
+
+    /// Advances at `Device::end_frame` and `Device::wait_idle`.
+    pub fn frame(&self) -> u64 {
+        self.frame.load(Ordering::Acquire)
+    }
+
+    pub fn stats(&self) -> StagingStats {
+        let mut stats = self.lock().core.stats();
+        stats.direct_writes = self.direct_writes.load(Ordering::Relaxed);
+        stats
+    }
+
+    /// Growth, over-cap and trim events since the last call, oldest first (at most 64 kept).
+    pub fn take_events(&self) -> Vec<StagingEvent> {
+        self.lock().core.take_events()
+    }
+
+    /// Destroys every free pooled chunk now; returns how many.
+    pub fn trim(&self) -> u32 {
+        let Ok(shared) = self.shared() else { return 0 };
+        let mut inner = self.lock();
+        let ids = inner.core.trim();
+        Self::destroy_chunks(&shared, &mut inner, &ids);
+        ids.len() as u32
+    }
+
+    pub(crate) fn count_direct_write(&self) {
+        self.direct_writes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // ----- device path -----
+
+    /// Stages `data` (or `fill`'s `size` bytes) for `dst` at `dst_offset`, copied by the pending
+    /// list in the next graphics-family submit. The caller checked the destination.
+    pub(crate) fn upload_buffer<F: FnOnce(&mut [u8])>(
+        &self,
+        dst: vk::Buffer,
+        handle: RawHandle,
+        dst_offset: u64,
+        size: u64,
+        upload: Option<&[u8]>,
+        fill: Option<F>,
+    ) -> Result<(), RhiError> {
+        let upload = match (upload, fill) {
+            (Some(data), _) => Upload::Bytes(data),
+            (None, Some(fill)) => Upload::With(fill),
+            (None, None) => return Ok(()),
+        };
+        let copy = round_up(size, 4);
+        self.stage(size, 4, SliceKind::Device, upload, |inner, src, offset| {
+            inner.pending.push(Pending::Buffer {
+                src,
+                src_offset: offset,
+                dst,
+                dst_offset,
+                size: copy,
+            });
+            if inner.pending_dsts.insert(handle) {
+                inner.pending_buffers.push(handle);
+            }
+        })
+        .map(|_| ())
+    }
+
+    /// Stages texels for `copy` (its buffer offset filled in here) into `dst`, copied by the
+    /// pending list. The caller checked the destination and the region.
+    pub(crate) fn upload_texture(
+        &self,
+        dst: vk::Image,
+        handle: RawHandle,
+        layout: &TexelLayout,
+        data: &[u8],
+        copy: vk::BufferImageCopy,
+    ) -> Result<(), RhiError> {
+        self.stage_texture(layout, data, |inner, src, offset| {
+            inner.pending.push(Pending::Image {
+                src,
+                copy: copy.buffer_offset(offset),
+                dst,
+            });
+            inner.pending_dsts.insert(handle);
+        })
+        .map(|_| ())
+    }
+
+    /// Queues a new image's move from `UNDEFINED` to `GENERAL` ahead of its first use.
+    pub(crate) fn init_image(
+        &self,
+        handle: RawHandle,
+        image: vk::Image,
+        range: vk::ImageSubresourceRange,
+    ) {
+        let mut inner = self.lock();
+        inner.pending.push(Pending::Init { image, range });
+        inner.pending_dsts.insert(handle);
+    }
+
+    fn stage_texture(
+        &self,
+        layout: &TexelLayout,
+        data: &[u8],
+        record: impl FnOnce(&mut Inner, vk::Buffer, u64),
+    ) -> Result<StagingSlice, RhiError> {
+        self.stage::<fn(&mut [u8])>(
+            layout.size,
+            euc_rhi::STAGING_TEXTURE_ALIGN,
+            SliceKind::Texture,
+            Upload::Rows {
+                data,
+                row: layout.row as usize,
+                src_pitch: layout.src_pitch as usize,
+                dst_pitch: layout.pitch as usize,
+                rows: layout.rows as usize * layout.depth as usize,
+            },
+            record,
+        )
+    }
+
+    /// Places a slice, lets `record` add its copy under the ring lock, then writes the bytes
+    /// outside it. A fill runs into scratch before anything is placed or recorded (RHI-28), so a
+    /// fill that panics records no copy and no upload carries bytes it did not write.
+    fn stage<F: FnOnce(&mut [u8])>(
+        &self,
+        bytes: u64,
+        align: u64,
+        kind: SliceKind,
+        upload: Upload<'_, F>,
+        record: impl FnOnce(&mut Inner, vk::Buffer, u64),
+    ) -> Result<StagingSlice, RhiError> {
+        let max = self.max_buffer;
+        let len = usize::try_from(bytes)
+            .ok()
+            .filter(|_| bytes <= max)
+            .ok_or_else(|| {
+                validation(format!(
+                    "a staging slice of {bytes} bytes is over the {max}-byte buffer limit"
+                ))
+            })?;
+        let (scratch, upload) = match upload {
+            Upload::With(fill) => {
+                let mut scratch = take_scratch(len);
+                let _guard = FillGuard::enter();
+                fill(&mut scratch[..len]);
+                (Some(scratch), None)
+            }
+            other => (None, Some(other)),
+        };
+        let upload = match (&scratch, upload) {
+            (_, Some(upload)) => upload,
+            (Some(scratch), None) => Upload::Bytes(&scratch[..len]),
+            (None, None) => unreachable!("a fill leaves its bytes in the scratch"),
+        };
+        let shared = self.shared()?;
+        let (slice, chunk) = {
+            let mut inner = self.lock();
+            if inner.core.would_grow(bytes, align, kind) {
+                // The GPU may have finished more since the last retire: look before growing. The
+                // completed serial is read without the ring lock (a submit takes the two locks
+                // the other way round).
+                drop(inner);
+                let completed = shared.completed();
+                inner = self.lock();
+                if completed > inner.core.retired_at() {
+                    Self::retire_locked(&shared, &mut inner, completed);
+                }
+            }
+            let placement = inner
+                .core
+                .alloc(bytes, align, kind)
+                .map_err(AllocError::into_rhi)?;
+            if let Some((_, size)) = placement.created {
+                match create_chunk(&shared, size) {
+                    Ok(chunk) => {
+                        let at = placement.chunk as usize;
+                        if inner.chunks.len() <= at {
+                            inner.chunks.resize(at + 1, None);
+                        }
+                        inner.chunks[at] = Some(Arc::new(chunk));
+                    }
+                    Err(err) => {
+                        inner.core.abort_created(placement.chunk);
+                        return Err(err);
+                    }
+                }
+            }
+            let Some(chunk) = inner.chunks[placement.chunk as usize].clone() else {
+                return Err(RhiError::Device("staging chunk missing".into()));
+            };
+            record(&mut inner, chunk.buffer, placement.offset);
+            chunk.writers.fetch_add(1, Ordering::AcqRel);
+            let slice = staging_core::slice(
+                placement.chunk,
+                placement.generation,
+                placement.offset,
+                bytes,
+                inner.core.frame(),
+            );
+            (slice, chunk)
+        };
+        let _writer = WriterGuard(&chunk.writers);
+        let offset = slice.offset();
+        let padded = round_up(bytes, 4);
+        debug_assert!(offset + padded <= chunk.size);
+        // SAFETY: the chunk's memory is mapped for the chunk's life (memory.rs maps host-visible
+        // memory once, and `vkFreeMemory` runs only when the chunk is destroyed: at retire, once
+        // its serial completed and with no writer, or at trim, when it is free). The range
+        // `offset..offset + padded` lies inside the chunk (the core placed it there) and belongs
+        // to this slice alone until the chunk is retired, and the GPU does not read it before
+        // the submit that closes the chunk, which waits for this writer to finish. Upload memory
+        // is host-coherent (memory.rs picks only coherent types for it), so no flush is needed.
+        let dst = unsafe {
+            std::slice::from_raw_parts_mut(
+                chunk.base.as_ptr().add(offset as usize),
+                padded as usize,
+            )
+        };
+        write_upload(dst, upload, bytes as usize);
+        if let Some(scratch) = scratch {
+            return_scratch(scratch);
+        }
+        Ok(slice)
+    }
+
+    /// The chunk buffer behind a slice, while the slice is valid.
+    pub(crate) fn slice_buffer(&self, slice: &StagingSlice) -> Option<vk::Buffer> {
+        let (chunk, generation) = staging_core::slice_chunk(slice);
+        let inner = self.lock();
+        if !inner.core.valid(chunk, generation) {
+            return None;
+        }
+        inner.chunks.get(chunk as usize)?.as_ref().map(|c| c.buffer)
+    }
+
+    /// True when the pending list writes `handle`.
+    pub(crate) fn is_pending_dst(&self, handle: RawHandle) -> bool {
+        self.lock().pending_dsts.contains(&handle)
+    }
+
+    /// True when device-path uploads wait for a submit.
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.lock().pending.is_empty()
+    }
+
+    // ----- the timeline's hooks (inside the submit lock) -----
+
+    /// Before a graphics-family submit: closes every open chunk and takes the pending list.
+    /// `None` when there is nothing to close or copy.
+    pub(crate) fn before_submit(&self) -> Option<Closing> {
+        let mut inner = self.lock();
+        if !inner.core.has_open() && inner.pending.is_empty() {
+            return None;
+        }
+        let ids = inner.core.begin_submit();
+        let chunks = ids
+            .iter()
+            .filter_map(|&id| inner.chunks[id as usize].clone())
+            .collect();
+        inner.pending_dsts.clear();
+        Some(Closing {
+            chunks,
+            pending: std::mem::take(&mut inner.pending),
+            buffers: std::mem::take(&mut inner.pending_buffers),
+        })
+    }
+
+    /// After the submit (or after a refused one, with the newest serial before it): tags the
+    /// closed chunks with `serial`. Chunks stay mapped, so they are writable again as soon as
+    /// the serial completes.
+    pub(crate) fn after_submit(&self, serial: u64) {
+        let mut inner = self.lock();
+        for id in inner.core.end_submit(serial) {
+            inner.core.mapped(id, true);
+        }
+    }
+
+    /// At the frame's end (inside the submit lock): pinned chunks take `submitted`, one idle
+    /// chunk may be trimmed, and the frame advances.
+    pub(crate) fn end_frame(&self, submitted: u64) {
+        let Ok(shared) = self.shared() else { return };
+        let mut inner = self.lock();
+        let end = inner.core.end_frame(submitted);
+        for id in end.map {
+            inner.core.mapped(id, true);
+        }
+        if let Some(id) = end.trimmed {
+            Self::destroy_chunks(&shared, &mut inner, &[id]);
+        }
+        self.frame.store(inner.core.frame(), Ordering::Release);
+    }
+
+    /// Returns chunks the GPU has finished with (`completed`) to the free list.
+    pub(crate) fn retire(&self, shared: &Shared, completed: u64) {
+        let mut inner = self.lock();
+        Self::retire_locked(shared, &mut inner, completed);
+    }
+
+    fn retire_locked(shared: &Shared, inner: &mut Inner, completed: u64) {
+        let destroyed = inner.core.retire(completed);
+        Self::destroy_chunks(shared, inner, &destroyed);
+    }
+
+    fn destroy_chunks(shared: &Shared, inner: &mut Inner, ids: &[u32]) {
+        for &id in ids {
+            if let Some(chunk) = inner.chunks.get_mut(id as usize).and_then(Option::take) {
+                // SAFETY: the core destroys a chunk only once the serial of the last submit that
+                // read it has completed, or when no submit ever read it (free, or just made), so
+                // nothing pending uses the buffer or its memory.
+                unsafe { destroy_chunk(shared, &chunk) };
+            }
+        }
+    }
+
+    /// Destroys every chunk, at the device's teardown.
+    ///
+    /// # Safety
+    /// The device is idle or lost, and nothing records or submits any more.
+    pub(crate) unsafe fn destroy_all(&self, shared: &Shared) {
+        let mut inner = self.lock();
+        inner.pending.clear();
+        inner.pending_dsts.clear();
+        inner.pending_buffers.clear();
+        for chunk in inner.chunks.drain(..).flatten() {
+            // SAFETY: the caller's contract.
+            unsafe { destroy_chunk(shared, &chunk) };
+        }
+    }
+
+    /// Chunks alive and whether each is mapped, for the tests.
+    #[cfg(test)]
+    pub(crate) fn chunk_mappings(&self) -> Vec<(vk::Buffer, bool)> {
+        self.lock()
+            .chunks
+            .iter()
+            .flatten()
+            .map(|c| {
+                let mapped = c
+                    .alloc
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .and_then(|a| a.mapped)
+                    == Some(c.base);
+                (c.buffer, mapped)
+            })
+            .collect()
+    }
+}
+
+/// Writes `upload` into `dst` (`bytes` long, then zeroes to `dst`'s padded end).
+fn write_upload<F: FnOnce(&mut [u8])>(dst: &mut [u8], upload: Upload<'_, F>, bytes: usize) {
+    match upload {
+        Upload::Bytes(data) => dst[..data.len()].copy_from_slice(data),
+        Upload::With(_) => unreachable!("`stage` runs fills before it writes"),
+        Upload::Rows {
+            data,
+            row,
+            src_pitch,
+            dst_pitch,
+            rows,
+        } => {
+            for r in 0..rows {
+                let src = r * src_pitch;
+                let at = r * dst_pitch;
+                dst[at..at + row].copy_from_slice(&data[src..src + row]);
+                dst[at + row..at + dst_pitch].fill(0);
+            }
+            let end = rows * dst_pitch;
+            if bytes > end {
+                dst[end..bytes].fill(0);
+            }
+        }
+    }
+    dst[bytes..].fill(0);
+}
+
+/// A chunk of `size` bytes: a transfer-source buffer in upload memory, mapped.
+fn create_chunk(shared: &Shared, size: u64) -> Result<Chunk, RhiError> {
+    let info = vk::BufferCreateInfo::default()
+        .size(size)
+        .usage(vk::BufferUsageFlags::TRANSFER_SRC)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE);
+    // SAFETY: the size is above 0 (a chunk is at least 64 KiB) and the usage is not empty.
+    let buffer = unsafe { shared.raw.create_buffer(&info, None) }
+        .map_err(|err| RhiError::Device(format!("vkCreateBuffer: {err}")))?;
+    // SAFETY: `buffer` is a live buffer of this device.
+    let req = unsafe { shared.raw.get_buffer_memory_requirements(buffer) };
+    let alloc = shared
+        .memory
+        .allocate(
+            &shared.raw,
+            &req,
+            MemoryLocation::Upload,
+            Tiling::Linear,
+            Dedication::Shared,
+            Owner::Buffer(buffer),
+        )
+        .and_then(|alloc| match alloc.mapped {
+            Some(base) => Ok((alloc, base)),
+            None => {
+                // SAFETY: nothing was bound to the memory.
+                unsafe { shared.memory.free(&shared.raw, alloc) };
+                Err(RhiError::OutOfMemory {
+                    heap: HeapClass::Upload,
+                    bytes: size,
+                })
+            }
+        });
+    let (alloc, base) = match alloc {
+        Ok(made) => made,
+        Err(err) => {
+            // SAFETY: the buffer was never bound or used.
+            unsafe { shared.raw.destroy_buffer(buffer, None) };
+            return Err(err);
+        }
+    };
+    // SAFETY: the buffer has no memory yet; the allocator returned a range of a type its
+    // requirements allow, at its required alignment and inside the memory
+    // (VUID-vkBindBufferMemory-memoryOffset-01036, -size-01037, -memory-01035).
+    if let Err(err) = unsafe {
+        shared
+            .raw
+            .bind_buffer_memory(buffer, alloc.memory, alloc.offset)
+    } {
+        // SAFETY: the buffer was never used; nothing is bound to the memory.
+        unsafe {
+            shared.raw.destroy_buffer(buffer, None);
+            shared.memory.free(&shared.raw, alloc);
+        }
+        return Err(RhiError::Device(format!("vkBindBufferMemory: {err}")));
+    }
+    Ok(Chunk {
+        buffer,
+        alloc: Mutex::new(Some(alloc)),
+        base,
+        size,
+        writers: AtomicU32::new(0),
+    })
+}
+
+/// # Safety
+/// No submit that has not completed reads the chunk.
+unsafe fn destroy_chunk(shared: &Shared, chunk: &Chunk) {
+    // SAFETY: the caller's contract (VUID-vkDestroyBuffer-buffer-00922).
+    unsafe { shared.raw.destroy_buffer(chunk.buffer, None) };
+    if let Some(alloc) = chunk
+        .alloc
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        // SAFETY: its only resource was just destroyed, after its last use completed.
+        unsafe { shared.memory.free(&shared.raw, alloc) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use euc_rhi::{
+        BufferDesc, BufferTextureLayout, BufferUsage, DeviceDesc, Format, InstanceDesc,
+        MemoryLocation, QueueKind, TextureDesc, TextureDimension, TextureRegion, TextureUsage,
+    };
+
+    use crate::{Device, Instance};
+
+    fn device() -> Option<Device> {
+        let instance = Instance::new(&InstanceDesc {
+            api_validation: true,
+            ..InstanceDesc::default()
+        })
+        .ok()?;
+        let best = instance.best_adapter()?;
+        instance.create_device(best, &DeviceDesc::default()).ok()
+    }
+
+    const RW: BufferUsage = BufferUsage::STORAGE
+        .union(BufferUsage::COPY_SRC)
+        .union(BufferUsage::COPY_DST);
+
+    fn no_errors(device: &Device) {
+        let errors = device.take_validation_errors();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn chunks_stay_mapped_for_their_life() {
+        let Some(device) = device() else { return };
+        let target = device
+            .create_buffer(&BufferDesc::new("unit", 1 << 20, RW))
+            .unwrap();
+        let mut warm = None;
+        for frame in 0..40u64 {
+            for k in 0..4u64 {
+                device
+                    .write_buffer(target, k * 4096, &[frame as u8; 4096])
+                    .unwrap();
+            }
+            device.staging().write(&[1; 300], 8).unwrap();
+            device.submit_with("unit", |_| {});
+            device.end_frame(frame);
+            device.wait_idle().unwrap();
+            if frame == 3 {
+                warm = Some((
+                    device.shared.memory.map_count(),
+                    device.staging().chunk_mappings(),
+                ));
+            }
+        }
+        let (maps, chunks) = warm.unwrap();
+        assert!(!chunks.is_empty());
+        assert!(chunks.iter().all(|(_, mapped)| *mapped), "{chunks:?}");
+        // The same chunks, still mapped at the same address, and no map call since: chunks are
+        // reused without being mapped or unmapped again.
+        assert_eq!(device.staging().chunk_mappings(), chunks);
+        assert_eq!(device.shared.memory.map_count(), maps);
+        assert_eq!(device.staging().stats().lost, 0);
+        no_errors(&device);
+    }
+
+    #[test]
+    fn rebar_writes_land_in_place() {
+        let Some(device) = device() else { return };
+        let desc = BufferDesc::new("unit.rebar", 256, BufferUsage::UNIFORM)
+            .with_memory(MemoryLocation::DeviceUpload);
+        let buffer = device.create_buffer(&desc).unwrap();
+        if device.buffer_info(buffer).unwrap().direct.is_none() {
+            // No ReBAR (or unified memory): every write goes through staging. A CPU adapter's
+            // memory is all host-visible, so the test always runs on lavapipe.
+            assert_ne!(device.info().device_type, euc_rhi::DeviceType::Cpu);
+            return;
+        }
+        let before = device.staging().stats();
+        device.write_buffer(buffer, 16, &[7, 8, 9]).unwrap();
+        let after = device.staging().stats();
+        assert_eq!(after.direct_writes, before.direct_writes + 1);
+        assert_eq!(after.total_slices, before.total_slices, "no staging slice");
+        assert!(
+            !device.staging().has_pending(),
+            "no copy waits for a submit"
+        );
+        // In place before any submit, padded with zeros to 4 bytes.
+        assert_eq!(
+            device.read_mapped(buffer, 12, 8).unwrap(),
+            [0, 0, 0, 0, 7, 8, 9, 0]
+        );
+        device
+            .write_buffer_with(buffer, 64, 8, |bytes| bytes.fill(5))
+            .unwrap();
+        assert_eq!(
+            device.staging().stats().direct_writes,
+            before.direct_writes + 2
+        );
+        assert_eq!(device.read_mapped(buffer, 64, 8).unwrap(), [5; 8]);
+        no_errors(&device);
+    }
+
+    #[test]
+    fn a_write_to_a_range_in_flight_goes_through_staging() {
+        let Some(device) = device() else { return };
+        let desc = BufferDesc::new("unit.rebar", 256, RW).with_memory(MemoryLocation::DeviceUpload);
+        let buffer = device.create_buffer(&desc).unwrap();
+        if device.buffer_info(buffer).unwrap().direct.is_none() {
+            return;
+        }
+        // A submit that has not completed uses the buffer (pretended: lavapipe finishes too fast
+        // to catch one in flight).
+        device.mark_in_flight(buffer, u64::MAX / 2);
+        let before = device.staging().stats();
+        device.write_buffer(buffer, 0, &[1; 16]).unwrap();
+        let after = device.staging().stats();
+        assert_eq!(after.direct_writes, before.direct_writes, "not in place");
+        assert_eq!(after.total_slices, before.total_slices + 1, "staged");
+        assert_eq!(
+            device.read_mapped(buffer, 0, 16).unwrap(),
+            [0; 16],
+            "not yet"
+        );
+        device.flush_uploads();
+        device.wait_idle().unwrap();
+        assert_eq!(device.read_mapped(buffer, 0, 16).unwrap(), [1; 16]);
+        no_errors(&device);
+    }
+
+    #[test]
+    fn a_write_after_a_staged_one_waits_for_it() {
+        let Some(device) = device() else { return };
+        let desc = BufferDesc::new("unit.rebar", 64, RW).with_memory(MemoryLocation::DeviceUpload);
+        let buffer = device.create_buffer(&desc).unwrap();
+        if device.buffer_info(buffer).unwrap().direct.is_none() {
+            return;
+        }
+        device.mark_in_flight(buffer, u64::MAX / 2);
+        device.write_buffer(buffer, 0, &[1; 16]).unwrap();
+        // The buffer is no longer in flight, but a staged write into it waits for a submit: the
+        // next write must land after it, so it is staged too.
+        device.shared.resources.clear_last_use_for_test(buffer);
+        let direct = device.staging().stats().direct_writes;
+        device.write_buffer(buffer, 0, &[2; 16]).unwrap();
+        assert_eq!(device.staging().stats().direct_writes, direct);
+        device.wait_idle().unwrap();
+        assert_eq!(device.read_mapped(buffer, 0, 16).unwrap(), [2; 16]);
+        no_errors(&device);
+    }
+
+    #[test]
+    fn copies_land_where_they_are_recorded() {
+        let Some(device) = device() else { return };
+        let a = device
+            .create_buffer_init(&BufferDesc::new("unit.a", 64, RW), &[0x11; 64])
+            .unwrap();
+        let b = device
+            .create_buffer(&BufferDesc::new("unit.b", 64, RW))
+            .unwrap();
+        if device.read_mapped(b, 0, 4).is_none() {
+            return;
+        }
+        let slice = device.staging().write(&[9, 9, 9, 9, 9, 9], 8).unwrap();
+        device.submit_with("unit", |encoder| {
+            encoder.copy_buffer(a, 0, b, 0, 64);
+            encoder.clear_buffer(b, 8, Some(8));
+            encoder.update_buffer(b, 32, &[1, 2, 3, 4]);
+            encoder.copy_from_staging(&slice, b, 40);
+            // Ordered after the writes above: the copy reads what they left.
+            encoder.copy_buffer(b, 32, a, 0, 16);
+        });
+        device.wait_idle().unwrap();
+        let mut want = vec![0x11u8; 64];
+        want[8..16].fill(0);
+        want[32..36].copy_from_slice(&[1, 2, 3, 4]);
+        want[40..48].copy_from_slice(&[9, 9, 9, 9, 9, 9, 0, 0]);
+        assert_eq!(device.read_mapped(b, 0, 64).unwrap(), want);
+        assert_eq!(device.read_mapped(a, 0, 16).unwrap(), want[32..48]);
+        no_errors(&device);
+    }
+
+    #[test]
+    fn uploads_land_before_the_next_submit() {
+        let Some(device) = device() else { return };
+        let buffer = device
+            .create_buffer(&BufferDesc::new("unit", 4096, RW))
+            .unwrap();
+        if device.read_mapped(buffer, 0, 4).is_none() {
+            return;
+        }
+        assert_eq!(device.flush_uploads(), 0, "nothing pending");
+        device.write_buffer(buffer, 0, &[3; 4096]).unwrap();
+        let other = device
+            .create_buffer(&BufferDesc::new("unit.other", 4096, RW))
+            .unwrap();
+        // The pending copy runs first in this submit, so the list's copy reads the new bytes.
+        device.submit_with("unit", |encoder| {
+            encoder.copy_buffer(buffer, 0, other, 0, 4096);
+        });
+        device.wait_idle().unwrap();
+        assert_eq!(device.read_mapped(other, 0, 4096).unwrap(), vec![3; 4096]);
+        device.write_buffer(buffer, 4, &[4; 4]).unwrap();
+        assert!(device.flush_uploads() > 0);
+        device.wait_idle().unwrap();
+        assert_eq!(
+            device.read_mapped(buffer, 0, 12).unwrap(),
+            [3, 3, 3, 3, 4, 4, 4, 4, 3, 3, 3, 3]
+        );
+        no_errors(&device);
+    }
+
+    #[test]
+    fn texture_uploads_and_copies_pass_the_validation_layer() {
+        let Some(device) = device() else { return };
+        let usage = TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC;
+        let rgba = device
+            .create_texture(&TextureDesc::d2(
+                "unit.rgba",
+                17,
+                9,
+                Format::Rgba8Unorm,
+                usage,
+            ))
+            .unwrap();
+        device
+            .write_texture(rgba, &TextureRegion::full(17, 9), &[1; 17 * 9 * 4], None)
+            .unwrap();
+        let r8 = device
+            .create_texture(
+                &TextureDesc::d2("unit.r8", 300, 3, Format::R8Unorm, usage).with_mips(3),
+            )
+            .unwrap();
+        for mip in 0..3u32 {
+            let (w, h) = ((300 >> mip).max(1), (3 >> mip).max(1));
+            let region = TextureRegion {
+                mip,
+                ..TextureRegion::full(w, h)
+            };
+            device
+                .write_texture(r8, &region, &vec![2; (w * h) as usize], None)
+                .unwrap();
+        }
+        let mips = TextureDesc::d2(
+            "unit.levels",
+            8,
+            8,
+            Format::Rgba32Float,
+            TextureUsage::SAMPLED,
+        )
+        .with_mips(4);
+        let levels: Vec<Vec<u8>> = (0..4)
+            .map(|m| vec![3u8; ((8 >> m) * (8 >> m) * 16) as usize])
+            .collect();
+        let refs: Vec<&[u8]> = levels.iter().map(Vec::as_slice).collect();
+        device.create_texture_with_levels(&mips, &refs).unwrap();
+        let cube = TextureDesc {
+            dimension: TextureDimension::Cube,
+            ..TextureDesc::d2("unit.cube", 4, 4, Format::Rgba8Unorm, usage)
+        };
+        device
+            .create_texture_with_levels(&cube, &[&[4; 4 * 4 * 4 * 6]])
+            .unwrap();
+        let volume = TextureDesc {
+            dimension: TextureDimension::D3,
+            extent: [4, 4, 3],
+            ..TextureDesc::d2("unit.3d", 4, 4, Format::R32Float, usage)
+        };
+        device
+            .create_texture_with_levels(&volume, &[&[5; 4 * 4 * 3 * 4]])
+            .unwrap();
+        let depth = device
+            .create_texture(&TextureDesc::d2(
+                "unit.depth",
+                8,
+                8,
+                Format::Depth16Unorm,
+                TextureUsage::DEPTH_STENCIL | TextureUsage::COPY_DST,
+            ))
+            .unwrap();
+        device
+            .write_texture(depth, &TextureRegion::full(8, 8), &[6; 8 * 8 * 2], None)
+            .unwrap();
+        if device.caps().texture_compression_bc {
+            let bc = TextureDesc::d2("unit.bc", 8, 8, Format::Bc1RgbaUnorm, TextureUsage::SAMPLED)
+                .with_mips(4);
+            // 2x2 and 1x1 mips are one block each, copied clamped to the mip's edge.
+            device
+                .create_texture_with_levels(&bc, &[&[0; 32], &[0; 8], &[0; 8], &[0; 8]])
+                .unwrap();
+        }
+        // In-stream copies: a texture slice and rows from a buffer.
+        let slice = device
+            .staging()
+            .write_texture(Format::Rgba8Unorm, [5, 3, 1], &[7; 5 * 3 * 4], None)
+            .unwrap();
+        let rows = device
+            .create_buffer_init(&BufferDesc::new("unit.rows", 256 * 4, RW), &[8; 256 * 4])
+            .unwrap();
+        device.submit_with("unit", |encoder| {
+            let region = TextureRegion {
+                origin: [2, 1, 0],
+                ..TextureRegion::full(5, 3)
+            };
+            encoder.copy_staging_to_texture(&slice, rgba, &region);
+            encoder.copy_buffer_to_texture(
+                rows,
+                &BufferTextureLayout {
+                    offset: 0,
+                    bytes_per_row: 256,
+                    rows_per_image: 4,
+                },
+                rgba,
+                &TextureRegion::full(4, 4),
+            );
+        });
+        device.wait_idle().unwrap();
+        no_errors(&device);
+        let _ = device.queue(QueueKind::Graphics);
+    }
+
+    #[test]
+    fn bad_copies_are_logged_and_skipped() {
+        let Some(device) = device() else { return };
+        let a = device
+            .create_buffer(&BufferDesc::new("unit.a", 64, RW))
+            .unwrap();
+        let texture = device
+            .create_texture(&TextureDesc::d2(
+                "unit.t",
+                4,
+                4,
+                Format::Rgba8Unorm,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            ))
+            .unwrap();
+        let before = device.validation_error_count();
+        device.submit_with("unit", |encoder| {
+            encoder.copy_buffer(a, 0, a, 0, 16);
+            encoder.copy_buffer(a, 60, a, 0, 8);
+            encoder.clear_buffer(a, 2, Some(4));
+            encoder.update_buffer(a, 0, &[1, 2, 3]);
+            encoder.copy_buffer_to_texture(
+                a,
+                &BufferTextureLayout {
+                    offset: 0,
+                    bytes_per_row: 16,
+                    rows_per_image: 4,
+                },
+                texture,
+                &TextureRegion::full(4, 4),
+            );
+        });
+        device.wait_idle().unwrap();
+        assert_eq!(device.validation_error_count() - before, 5);
+        let errors = device.take_validation_errors();
+        assert!(
+            errors
+                .iter()
+                .all(|e| e.kind == euc_rhi::ValidationKind::EncoderState),
+            "only the engine's checks, none from the layer: {errors:?}"
+        );
+    }
+}

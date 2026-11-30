@@ -297,8 +297,6 @@ pub fn publish_staging(metrics: &euc_diagnostics::Metrics, stats: &StagingStats)
     }
 }
 
-/// `value` rounded up to a multiple of `to`, saturating at `u64::MAX` (RHI-28): a size near
-/// the top can then only fail as too large, never wrap to a small one.
 // ---------- The wgpu glue ----------
 
 const MAP_PENDING: u8 = 0;

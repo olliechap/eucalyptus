@@ -44,6 +44,8 @@ pub fn slice_chunk(slice: &StagingSlice) -> (u32, u32) {
     slice.parts()
 }
 
+/// `value` rounded up to a multiple of `to`, saturating at `u64::MAX` (RHI-28): a size near
+/// the top can then only fail as too large, never wrap to a small one.
 pub fn round_up(value: u64, to: u64) -> u64 {
     value.checked_next_multiple_of(to).unwrap_or(u64::MAX)
 }
