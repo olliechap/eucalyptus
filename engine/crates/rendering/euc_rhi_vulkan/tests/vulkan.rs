@@ -1,13 +1,16 @@
 //! What the Vulkan backend promises beyond the shared suite (RHI-10a): adapters and caps against
 //! what `wgpu` reports for the same adapters, memory heaps, the queue plan, fences ordering work
-//! across real queues, command pool recycling, foreign handles, and device loss. On lavapipe
+//! across real queues, command pool recycling, foreign handles, and device loss; and memory
+//! (RHI-10b): dedicated render targets, blocks, placed resources sharing a heap, every format,
+//! and the driver's budget. On lavapipe
 //! here; each test returns early without a Vulkan 1.3 adapter unless `EUC_REQUIRE_GPU=1`.
 
 use std::time::Duration;
 
 use euc_rhi::{
-    gpu_required, BackendKind, BackendPreference, DeviceDesc, DeviceType, InstanceDesc, QueueKind,
-    RhiError, ValidationKind, REQUIRE_GPU_VAR,
+    gpu_required, BackendKind, BackendPreference, BufferDesc, BufferUsage, DeviceDesc, DeviceType,
+    Format, HeapClass, InstanceDesc, QueueKind, RhiError, TextureDesc, TextureUsage,
+    ValidationKind, REQUIRE_GPU_VAR,
 };
 use euc_rhi_vulkan::{Device, Instance};
 
@@ -371,4 +374,233 @@ fn a_lost_device_refuses_everything_and_never_panics() {
     device.poll();
     device.end_frame(7);
     assert_eq!(device.completed_serial(), completed);
+}
+
+const MIB: u64 = 1 << 20;
+
+#[test]
+fn dedicated_for_large_render_targets() {
+    let Some(device) = device() else { return };
+    // 2048 x 2048 RGBA16F is 32 MiB: the module spec's threshold for a render target.
+    let big = device
+        .create_texture(&TextureDesc::d2(
+            "big.target",
+            2048,
+            2048,
+            Format::Rgba16Float,
+            TextureUsage::COLOR_TARGET | TextureUsage::SAMPLED,
+        ))
+        .unwrap();
+    assert_eq!(device.texture_is_dedicated(big), Some(true));
+    let small = device
+        .create_texture(&TextureDesc::d2(
+            "small.target",
+            256,
+            256,
+            Format::Rgba8Unorm,
+            TextureUsage::COLOR_TARGET | TextureUsage::SAMPLED,
+        ))
+        .unwrap();
+    assert_eq!(device.texture_is_dedicated(small), Some(false));
+    // A sampled texture as large stays in a block when the driver does not ask otherwise.
+    let sampled = device
+        .create_texture(&TextureDesc::d2(
+            "big.sampled",
+            2048,
+            2048,
+            Format::Rgba16Float,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))
+        .unwrap();
+    let stats = device.memory_stats();
+    assert!(
+        stats.dedicated >= 1 && stats.dedicated_bytes >= 32 * MIB,
+        "{stats:?}"
+    );
+    device.destroy_texture(big);
+    device.destroy_texture(sampled);
+    device.wait_idle().unwrap();
+    assert_eq!(
+        device.memory_stats().dedicated,
+        stats.dedicated - 1,
+        "the large target's own memory is freed with it"
+    );
+    no_errors(&device);
+}
+
+#[test]
+fn small_resources_share_blocks_and_one_empty_block_is_kept() {
+    let Some(device) = device() else { return };
+    let base = device.memory_stats();
+    let buffers: Vec<_> = (0..200)
+        .map(|i| {
+            device
+                .create_buffer(&BufferDesc::new(
+                    "small",
+                    1024 + i * 16,
+                    BufferUsage::STORAGE,
+                ))
+                .unwrap()
+        })
+        .collect();
+    let full = device.memory_stats();
+    assert_eq!(
+        full.blocks,
+        base.blocks + 1,
+        "200 small buffers fit one block: {full:?}"
+    );
+    assert_eq!(full.dedicated, base.dedicated);
+    assert!(full.block_used_bytes >= 200 * 1024);
+    for buffer in buffers {
+        device.destroy_buffer(buffer);
+    }
+    device.wait_idle().unwrap();
+    let empty = device.memory_stats();
+    assert_eq!(
+        empty.blocks, full.blocks,
+        "the type's one empty block is kept"
+    );
+    assert_eq!(empty.block_used_bytes, base.block_used_bytes);
+    no_errors(&device);
+}
+
+#[test]
+fn placed_textures_share_their_heaps_memory() {
+    let Some(device) = device() else { return };
+    let heap = device.create_transient_heap(8 * MIB).unwrap();
+    let base = device.memory_stats();
+    let desc = TextureDesc::d2(
+        "placed.target",
+        512,
+        512,
+        Format::Rgba8Unorm,
+        TextureUsage::COLOR_TARGET | TextureUsage::SAMPLED,
+    );
+    let placement = device.texture_placement(&desc).unwrap();
+    assert!(placement.size >= 512 * 512 * 4);
+    let a = device.place_texture(heap, 0, &desc).unwrap();
+    let b = device.place_texture(heap, 0, &desc).unwrap();
+    let c = device
+        .place_buffer(
+            heap,
+            4 * MIB,
+            &BufferDesc::new("placed.buffer", MIB, BufferUsage::STORAGE),
+        )
+        .unwrap();
+    assert_eq!(device.memory_stats(), base, "placing allocates nothing");
+    assert_eq!(device.texture_is_dedicated(a), None, "placed, not owned");
+    device.destroy_texture(a);
+    device.destroy_texture(b);
+    device.destroy_buffer(c);
+    device.destroy_transient_heap(heap);
+    device.wait_idle().unwrap();
+    assert_eq!(
+        device.memory_stats().dedicated,
+        base.dedicated - 1,
+        "the heap's memory is freed"
+    );
+    no_errors(&device);
+}
+
+#[test]
+fn placed_buffers_must_be_device_local() {
+    let Some(device) = device() else { return };
+    let heap = device.create_transient_heap(MIB).unwrap();
+    let desc = BufferDesc::new("placed.upload", 256, BufferUsage::UNIFORM)
+        .with_memory(euc_rhi::MemoryLocation::Upload);
+    assert!(matches!(
+        device.place_buffer(heap, 0, &desc),
+        Err(RhiError::Validation(e)) if e.kind == ValidationKind::Unsupported
+    ));
+}
+
+#[test]
+fn every_format_makes_a_texture_or_says_it_cannot() {
+    let Some(device) = device() else { return };
+    for format in [
+        Format::R8Unorm,
+        Format::Rg8Unorm,
+        Format::Rgba8Unorm,
+        Format::Rgba8UnormSrgb,
+        Format::Bgra8Unorm,
+        Format::Bgra8UnormSrgb,
+        Format::R16Uint,
+        Format::R16Float,
+        Format::Rg16Float,
+        Format::Rgba16Float,
+        Format::R32Uint,
+        Format::Rg32Uint,
+        Format::Rgba32Uint,
+        Format::R32Float,
+        Format::Rg32Float,
+        Format::Rgba32Float,
+        Format::Rgb10a2Unorm,
+        Format::Rg11b10Ufloat,
+        Format::Depth16Unorm,
+        Format::Depth32Float,
+        Format::Depth24PlusStencil8,
+        Format::Bc1RgbaUnorm,
+        Format::Bc7RgbaUnormSrgb,
+    ] {
+        let usage = if format.is_depth() {
+            TextureUsage::DEPTH_STENCIL | TextureUsage::SAMPLED
+        } else {
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST
+        };
+        match device.create_texture(&TextureDesc::d2("format", 16, 16, format, usage)) {
+            Ok(texture) => device.destroy_texture(texture),
+            Err(RhiError::Unsupported(_)) if format.is_compressed() => {}
+            Err(err) => panic!("{format:?}: {err}"),
+        }
+    }
+    let cube = TextureDesc {
+        dimension: euc_rhi::TextureDimension::Cube,
+        array_layers: 6,
+        ..TextureDesc::d2("cube", 16, 16, Format::Rgba8Unorm, TextureUsage::SAMPLED)
+    };
+    device.create_texture(&cube).unwrap();
+    let volume = TextureDesc {
+        dimension: euc_rhi::TextureDimension::D3,
+        extent: [8, 8, 8],
+        ..TextureDesc::d2("volume", 8, 8, Format::R16Float, TextureUsage::SAMPLED)
+    };
+    device.create_texture(&volume).unwrap();
+    // Storage on a format the adapter cannot store to is refused, not made.
+    let refused = device.create_texture(&TextureDesc::d2(
+        "srgb.storage",
+        16,
+        16,
+        Format::Rgba8UnormSrgb,
+        TextureUsage::STORAGE,
+    ));
+    assert!(refused.is_err());
+    no_errors(&device);
+}
+
+#[test]
+fn the_budget_is_non_zero_and_moves_with_allocations() {
+    let Some(device) = device() else { return };
+    let before = device.memory_budget();
+    let local = |budget: &[euc_rhi::RhiMemoryBudget]| {
+        *budget
+            .iter()
+            .find(|b| b.class == HeapClass::DeviceLocal)
+            .unwrap()
+    };
+    assert!(local(&before).budget > 0, "{before:?}");
+    // Over half a 256 MiB block, so a dedicated allocation, given back when it is freed (an
+    // emptied block would be kept for the next allocation).
+    let big = device
+        .create_buffer(&BufferDesc::new("budget", 160 * MIB, BufferUsage::STORAGE))
+        .unwrap();
+    let after = local(&device.memory_budget());
+    assert!(
+        after.used >= local(&before).used + 160 * MIB,
+        "{:?} then {after:?}",
+        local(&before)
+    );
+    device.destroy_buffer(big);
+    device.wait_idle().unwrap();
+    assert!(local(&device.memory_budget()).used < after.used);
+    no_errors(&device);
 }

@@ -17,8 +17,8 @@
 //! - **Dedicated.** A render target of 32 MiB or more, anything over half a block, and whatever
 //!   the driver prefers or requires dedicated (`VkMemoryDedicatedRequirements`) gets an
 //!   allocation of its own.
-//! - **Budgets.** With `VK_EXT_memory_budget` the driver's budget and usage per heap; without
-//!   it, the heap's size and this device's own allocations.
+//! - **Budgets.** With `VK_EXT_memory_budget` the driver's budget per heap, without it the
+//!   heap's size; against it, the bytes this device holds there from the driver.
 //!
 //! Freeing is the caller's to defer: [`crate::resources`] frees a destroyed resource's memory
 //! only once its serial has completed (invariant 2).
@@ -535,11 +535,15 @@ impl Allocator {
             let type_index = *self.candidates(!0, location).first()?;
             let heap = self.heap_of(type_index);
             let ours = self.heap_bytes[heap].load(Ordering::Relaxed);
-            let (budget, used) = if extension {
-                (driver.heap_budget[heap], driver.heap_usage[heap].max(ours))
+            // The driver's usage is the process's, and some drivers (lavapipe) report the
+            // system's there and never move it; `used` is this device's own, which a driver
+            // cannot get wrong, against the driver's budget.
+            let budget = if extension {
+                driver.heap_budget[heap]
             } else {
-                (self.heaps[heap].size, ours)
+                self.heaps[heap].size
             };
+            let used = ours;
             let (mut free, mut largest) = (0u64, 0u64);
             for (index, list) in lists.iter().enumerate() {
                 if self.heap_of((index / 2) as u32) != heap {

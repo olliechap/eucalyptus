@@ -171,7 +171,9 @@ pub struct RhiMemoryBudget {
     /// What the driver says this process may use (its heap's size where it says nothing), in
     /// bytes; 0 when unknown.
     pub budget: u64,
-    /// What this process uses there now, in bytes.
+    /// What this device holds there now, in bytes: on a native backend the memory it took
+    /// from the driver (blocks, dedicated allocations, transient heaps), on `wgpu` the sizes in
+    /// its own tables.
     pub used: u64,
     /// How scattered the free bytes of the backend's own memory blocks are: 0 when free memory
     /// is one range (or the backend does not sub-allocate), towards 1 as it splinters.

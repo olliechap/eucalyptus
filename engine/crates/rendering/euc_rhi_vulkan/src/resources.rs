@@ -920,9 +920,10 @@ impl Device {
         }
     }
 
-    /// What each class of memory may hold and holds now: the driver's budget and usage where
-    /// it offers `VK_EXT_memory_budget`, the heap's size and this device's allocations
-    /// otherwise, and how scattered the free bytes of the backend's blocks are.
+    /// What each class of memory may hold and holds now: the driver's budget where it offers
+    /// `VK_EXT_memory_budget` (the heap's size otherwise), the bytes this device holds from
+    /// the driver there (blocks, dedicated allocations and transient heaps), and how scattered
+    /// the free bytes of its blocks are.
     pub fn memory_budget(&self) -> Vec<RhiMemoryBudget> {
         self.shared.memory.budget(
             &self.shared.instance.raw,
