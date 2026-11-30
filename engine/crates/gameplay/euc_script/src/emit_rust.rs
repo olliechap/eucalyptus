@@ -132,7 +132,7 @@ impl RustEmit {
     /// register, every variable and node slot, and every host call, event, fault and op count
     /// is the same on both back ends after every tick.
     pub fn local_registers(&self, program: &GraphProgram) -> Vec<Reg> {
-        let usage = Emitter::new(program, self, None).usage();
+        let (_, usage) = analyse(program, self);
         usage
             .bound
             .difference(&usage.read)
@@ -262,8 +262,14 @@ impl GraphCompiler {
     /// code in place of the interpreter, with the same results (SCRIPT-06). The same program and
     /// options give the same text.
     pub fn emit_rust(program: &GraphProgram, options: &RustEmit) -> String {
-        let usage = Emitter::new(program, options, None).usage();
-        Emitter::new(program, options, Some(usage.read)).run()
+        let (seeds, usage) = analyse(program, options);
+        let plan = Plan {
+            seeds,
+            live: Some(usage.read),
+            hoisted: usage.hoist,
+            looping: usage.continues,
+        };
+        Emitter::new(program, options, plan).run()
     }
 }
 
@@ -331,12 +337,171 @@ fn variant(ty: PinType) -> &'static str {
     }
 }
 
-/// What a first pass over the program found: the registers some block reads through the frame,
-/// and the registers some op computes into a local.
+/// What a pass over the program found: the registers some block reads through the frame, the
+/// registers some op computes into a local, each block's locals for the analysis across blocks,
+/// and the registers some block reads from a local it did not bind, which `run` declares once.
 #[derive(Default)]
 struct Usage {
     read: BTreeSet<u32>,
     bound: BTreeSet<u32>,
+    /// Per block: the registers it leaves in a local it bound (SCRIPT-28).
+    binds: Vec<BTreeSet<u32>>,
+    /// Per block: the registers it writes through the frame and does not bind again after.
+    kills: Vec<BTreeSet<u32>>,
+    hoist: BTreeSet<u32>,
+    /// Whether some arm's last terminator continues at another block.
+    continues: bool,
+}
+
+/// What a pass emits with: each block's registers held in a local on every way into it, the
+/// registers written back under `Live` (`None`: the usage pass, which finds them), and the
+/// registers `run` declares once.
+#[derive(Default)]
+struct Plan {
+    seeds: Vec<BTreeSet<u32>>,
+    live: Option<BTreeSet<u32>>,
+    hoisted: BTreeSet<u32>,
+    /// `run` loops over its arms; with no arm that continues it is a plain match.
+    looping: bool,
+}
+
+/// The blocks of a program as paths (SCRIPT-28): which blocks a run of `run` can start at, the
+/// ways into each block within a run, and the block each one is emitted inline after.
+struct Paths {
+    starts: Vec<bool>,
+    preds: Vec<Vec<usize>>,
+    /// The one block that reaches this one, by a goto, when nothing else does and it is not a
+    /// start: it is emitted inline after that block.
+    inline_after: Vec<Option<usize>>,
+}
+
+impl Paths {
+    fn of(program: &GraphProgram) -> Self {
+        let n = program.blocks.len();
+        let mut starts = vec![false; n];
+        let mut start = |target: Option<BlockId>| {
+            if let Some(s) = target.and_then(|b| starts.get_mut(b.0 as usize)) {
+                *s = true;
+            }
+        };
+        for entry in &program.entries {
+            start(entry.block);
+        }
+        for block in &program.blocks {
+            match &block.term {
+                // The host runs every target of a sequence, and a delay's continuation on a
+                // later tick, as a run of its own.
+                IrTerm::Sequence(targets) => targets.iter().copied().for_each(&mut start),
+                IrTerm::Delay { completed, .. } => start(*completed),
+                _ => {}
+            }
+        }
+        let mut preds = vec![Vec::new(); n];
+        for (index, block) in program.blocks.iter().enumerate() {
+            for next in successors(&block.term).into_iter().flatten() {
+                if let Some(p) = preds.get_mut(next.0 as usize) {
+                    p.push(index);
+                }
+            }
+        }
+        let inline_after = (0..n)
+            .map(|b| match preds[b].as_slice() {
+                [only] if !starts[b] && *only != b => match program.blocks[*only].term {
+                    IrTerm::Goto(Some(next)) if next.0 as usize == b => Some(*only),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        Self {
+            starts,
+            preds,
+            inline_after,
+        }
+    }
+
+    /// Each block's registers that every way into it, within a run, holds in a local: none at a
+    /// start or an unreachable block; else what every block before it leaves (`binds`, plus what
+    /// came in less `kills`), to a fixed point.
+    fn seeds(&self, binds: &[BTreeSet<u32>], kills: &[BTreeSet<u32>]) -> Vec<BTreeSet<u32>> {
+        let n = self.starts.len();
+        let all: BTreeSet<u32> = binds.iter().flatten().copied().collect();
+        // Blocks a start reaches; any other never runs, and has no seeds.
+        let mut reached = self.starts.clone();
+        loop {
+            let mut changed = false;
+            for b in 0..n {
+                if !reached[b] && self.preds[b].iter().any(|p| reached[*p]) {
+                    reached[b] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let open = |b: usize| reached[b] && !self.starts[b];
+        let mut seeds: Vec<BTreeSet<u32>> = (0..n)
+            .map(|b| {
+                if open(b) {
+                    all.clone()
+                } else {
+                    BTreeSet::new()
+                }
+            })
+            .collect();
+        loop {
+            let mut changed = false;
+            for b in (0..n).filter(|b| open(*b)) {
+                let mut seed: Option<BTreeSet<u32>> = None;
+                for p in self.preds[b].iter().filter(|p| reached[**p]) {
+                    let out: BTreeSet<u32> = seeds[*p]
+                        .difference(&kills[*p])
+                        .chain(&binds[*p])
+                        .copied()
+                        .collect();
+                    seed = Some(match seed {
+                        None => out,
+                        Some(seed) => seed.intersection(&out).copied().collect(),
+                    });
+                }
+                let seed = seed.unwrap_or_default();
+                if seed != seeds[b] {
+                    seeds[b] = seed;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return seeds;
+            }
+        }
+    }
+}
+
+/// The blocks a terminator continues at within the same run.
+fn successors(term: &IrTerm) -> [Option<BlockId>; 2] {
+    match term {
+        IrTerm::Goto(next) => [*next, None],
+        IrTerm::Branch {
+            on_true, on_false, ..
+        } => [*on_true, *on_false],
+        IrTerm::Sequence(_) => [None, None],
+        IrTerm::Gate { exit, .. } => [*exit, None],
+        IrTerm::DoOnce { completed, .. } | IrTerm::Delay { completed, .. } => [*completed, None],
+    }
+}
+
+/// The analysis across blocks (SCRIPT-28): a pass with no seeds gives each block's `binds` and
+/// `kills` (a seeded pass binds no fewer locals, so the seeds are sound), the seeds follow, and a
+/// seeded usage pass finds the reads through the frame and the registers `run` declares.
+fn analyse(program: &GraphProgram, options: &RustEmit) -> (Vec<BTreeSet<u32>>, Usage) {
+    let first = Emitter::new(program, options, Plan::default()).usage();
+    let seeds = Paths::of(program).seeds(&first.binds, &first.kills);
+    let plan = Plan {
+        seeds: seeds.clone(),
+        ..Plan::default()
+    };
+    (seeds, Emitter::new(program, options, plan).usage())
 }
 
 struct Emitter<'a> {
@@ -349,6 +514,19 @@ struct Emitter<'a> {
     /// The registers some block reads through the frame, which every result is written back
     /// to; `None` on the first pass, which finds them.
     live: Option<BTreeSet<u32>>,
+    paths: Paths,
+    /// Per block, the registers held in a local on every way into it (SCRIPT-28).
+    seeds: Vec<BTreeSet<u32>>,
+    /// Registers `run` declares once and every block assigns.
+    hoisted: BTreeSet<u32>,
+    /// The current arm's seeds it has not bound since.
+    seeded: BTreeSet<u32>,
+    /// The current block's `binds` and `kills`.
+    binds: BTreeSet<u32>,
+    kills: BTreeSet<u32>,
+    /// Indent added to every line.
+    base: usize,
+    looping: bool,
     /// What this pass found.
     usage: RefCell<Usage>,
     /// Registers whose value always has their start value's type, whatever writes them, so a
@@ -367,7 +545,7 @@ struct Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
-    fn new(program: &'a GraphProgram, options: &'a RustEmit, live: Option<BTreeSet<u32>>) -> Self {
+    fn new(program: &'a GraphProgram, options: &'a RustEmit, plan: Plan) -> Self {
         let mut written = vec![false; program.registers.len()];
         let mut mark = |reg: Reg| {
             if let Some(w) = written.get_mut(reg.0 as usize) {
@@ -387,7 +565,15 @@ impl<'a> Emitter<'a> {
             options,
             constant: written.iter().map(|w| !w).collect(),
             locals: BTreeSet::new(),
-            live,
+            live: plan.live,
+            paths: Paths::of(program),
+            seeds: plan.seeds,
+            hoisted: plan.hoisted,
+            seeded: BTreeSet::new(),
+            binds: BTreeSet::new(),
+            kills: BTreeSet::new(),
+            base: 0,
+            looping: plan.looping,
             usage: RefCell::new(Usage::default()),
             stable: stable_registers(program),
             reads: RefCell::new(BTreeMap::new()),
@@ -405,11 +591,13 @@ impl<'a> Emitter<'a> {
 
     fn line(&mut self, indent: usize, text: &str) {
         for pre in std::mem::take(&mut *self.pre.borrow_mut()) {
-            self.out.push_str("    ");
+            for _ in 0..=self.base {
+                self.out.push_str("    ");
+            }
             self.out.push_str(&pre);
             self.out.push('\n');
         }
-        for _ in 0..indent {
+        for _ in 0..indent + self.base {
             self.out.push_str("    ");
         }
         self.out.push_str(text);
@@ -492,27 +680,75 @@ impl<'a> Emitter<'a> {
                 0,
                 "fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {",
             );
-            // The path's blocks run here, one after another, rather than each returning to the
-            // host's loop (SCRIPT-27).
-            self.line(1, "let mut block = block;");
-            self.line(1, "loop {");
-            self.line(2, "let next = match block.0 {");
-            for index in 0..p.blocks.len() {
-                self.line(3, &format!("{index} => b{index}::<ALL>(f)?,"));
+            // One function for every block (SCRIPT-28): an arm per block a run starts at or
+            // more than one way leads into, the blocks only it leads into inline after it, and
+            // the registers an arm reads from a local it did not bind declared here.
+            for r in self.hoisted.clone() {
+                let ty = self.ty(Reg(r));
+                let start = literal_for(Want::of(ty), p.registers[r as usize]);
+                self.line(1, &format!("let mut r{r}: {} = {start};", rust_type(ty)));
             }
-            self.line(3, "_ => return Err(rt::missing_block(block)),");
-            self.line(2, "};");
-            self.line(2, "match next {");
-            self.line(3, "Some(next) => block = next,");
-            self.line(3, "None => return Ok(None),");
-            self.line(2, "}");
-            self.line(1, "}");
+            // With no arm that continues at another block, every arm returns.
+            let arms = if self.looping {
+                self.line(1, "let mut block = block;");
+                self.line(1, "loop {");
+                self.line(2, "block = match block.0 {");
+                3
+            } else {
+                self.line(1, "match block.0 {");
+                2
+            };
+            let mut emitted = vec![false; p.blocks.len()];
+            for root in 0..p.blocks.len() {
+                if self.paths.inline_after[root].is_none() {
+                    self.arm(root, arms, &mut emitted);
+                }
+            }
+            // Blocks inline after each other in a cycle no start reaches.
+            for root in 0..p.blocks.len() {
+                if !emitted[root] {
+                    self.arm(root, arms, &mut emitted);
+                }
+            }
+            if self.looping {
+                self.line(3, "_ => return Err(rt::missing_block(block)),");
+                self.line(2, "};");
+                self.line(1, "}");
+            } else {
+                self.line(2, "_ => Err(rt::missing_block(block)),");
+                self.line(1, "}");
+            }
             self.line(0, "}");
         }
-        for (index, block) in p.blocks.iter().enumerate() {
-            self.line(0, "");
-            self.block(BlockId(index as u32), block);
+    }
+
+    /// One arm of `run`: block `root` and the blocks inline after it, then the last one's
+    /// terminator, which gives the next block or returns.
+    fn arm(&mut self, root: usize, indent: usize, emitted: &mut [bool]) {
+        let p = self.program;
+        self.line(indent, &format!("{root} => {{"));
+        self.base = indent;
+        self.locals = self.seeds.get(root).cloned().unwrap_or_default();
+        self.seeded = self.locals.clone();
+        self.reads.borrow_mut().clear();
+        let mut at = root;
+        loop {
+            emitted[at] = true;
+            let block = &p.blocks[at];
+            self.block(BlockId(at as u32), block);
+            if let IrTerm::Goto(Some(next)) = block.term {
+                let next = next.0 as usize;
+                if self.paths.inline_after.get(next) == Some(&Some(at)) && !emitted[next] {
+                    at = next;
+                    continue;
+                }
+            }
+            let term = self.term(&block.term);
+            self.line(1, &term);
+            break;
         }
+        self.base = 0;
+        self.line(indent, "}");
     }
 
     /// `fn layout() -> GraphLayout`: the state layout and names the host runs the code with when
@@ -639,15 +875,11 @@ impl<'a> Emitter<'a> {
     /// through a group runs out on the same op as the interpreter's, since the quiet ops it
     /// would have run first change nothing anyone sees, and `charge_n` counts them.
     fn block(&mut self, id: BlockId, block: &IrBlock) {
-        self.locals.clear();
-        self.reads.borrow_mut().clear();
+        self.binds.clear();
+        self.kills.clear();
         self.line(
-            0,
-            &format!("/// Block {}, from node {}.", id.0, block.node.0),
-        );
-        self.line(
-            0,
-            &format!("fn b{}<const ALL: bool>(f: &mut F<'_>) -> Step {{", id.0),
+            1,
+            &format!("// Block {}, from node {}.", id.0, block.node.0),
         );
         let mut ops = Vec::new();
         for (index, op) in block.ops.iter().enumerate() {
@@ -672,7 +904,9 @@ impl<'a> Emitter<'a> {
                 let text = std::mem::take(&mut text);
                 if group == 1 {
                     // One op charges alike either way.
-                    let text = text.replacen(Self::ALL_CHARGE, "    f.charge()?;\n", 1);
+                    let pad = "    ".repeat(self.base + 1);
+                    let all = format!("{pad}if ALL {{ f.charge()?; }}\n");
+                    let text = text.replacen(&all, &format!("{pad}f.charge()?;\n"), 1);
                     self.out.push_str(&text);
                 } else {
                     self.line(1, &format!("if !ALL {{ f.charge_n({group})?; }}"));
@@ -698,13 +932,15 @@ impl<'a> Emitter<'a> {
             self.line(1, &format!("f.end_block(BlockId({}));", id.0));
             self.line(1, "if ALL { f.charge()?; }");
         }
-        let term = self.term(&block.term);
-        self.line(1, &term);
-        self.line(0, "}");
+        let index = id.0 as usize;
+        let usage = self.usage.get_mut();
+        if usage.binds.len() <= index {
+            usage.binds.resize(index + 1, BTreeSet::new());
+            usage.kills.resize(index + 1, BTreeSet::new());
+        }
+        usage.binds[index] = std::mem::take(&mut self.binds);
+        usage.kills[index] = std::mem::take(&mut self.kills);
     }
-
-    /// An op's charge under `run::<true>`, as [`Self::charge`] writes it.
-    const ALL_CHARGE: &str = "    if ALL { f.charge()?; }\n";
 
     /// An op's charge under `run::<true>`; `block` adds `run::<false>`'s group charges.
     fn charge(&mut self) {
@@ -726,24 +962,42 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// Where a run goes after a block: `BlockId(n)` for `run`'s loop, or a return.
+    fn target(&mut self, target: Option<BlockId>) -> String {
+        match target {
+            Some(b) => {
+                self.usage.get_mut().continues = true;
+                format!("BlockId({})", b.0)
+            }
+            None => "return Ok(None)".to_string(),
+        }
+    }
+
+    /// A terminator as the value of `run`'s match: the next block, or a return.
     fn term(&mut self, term: &IrTerm) -> String {
+        let next = |call: String| {
+            format!("match {call}? {{ Some(next) => next, None => return Ok(None) }}")
+        };
+        if matches!(
+            term,
+            IrTerm::Gate { .. } | IrTerm::DoOnce { .. } | IrTerm::Delay { .. }
+        ) {
+            self.usage.get_mut().continues = true;
+        }
         match term {
-            IrTerm::Goto(next) => format!("Ok({})", Self::block_ref(*next)),
+            IrTerm::Goto(next) => self.target(*next),
             IrTerm::Branch {
                 cond,
                 on_true,
                 on_false,
             } => {
                 let cond = self.operand(*cond, Want::Bool);
-                format!(
-                    "Ok(if {cond} {{ {} }} else {{ {} }})",
-                    Self::block_ref(*on_true),
-                    Self::block_ref(*on_false)
-                )
+                let (yes, no) = (self.target(*on_true), self.target(*on_false));
+                format!("if {cond} {{ {yes} }} else {{ {no} }}")
             }
             IrTerm::Sequence(targets) => {
                 let list: Vec<String> = targets.iter().map(|t| Self::block_ref(*t)).collect();
-                format!("Ok(f.sequence(&[{}]))", list.join(", "))
+                format!("return Ok(f.sequence(&[{}]))", list.join(", "))
             }
             IrTerm::Gate { slot, action, exit } => {
                 let action = match action {
@@ -752,26 +1006,29 @@ impl<'a> Emitter<'a> {
                     GateAction::Close => "Close",
                     GateAction::Toggle => "Toggle",
                 };
-                format!(
+                next(format!(
                     "f.gate({slot}, GateAction::{action}, {})",
                     Self::block_ref(*exit)
-                )
+                ))
             }
             IrTerm::DoOnce {
                 slot,
                 reset,
                 completed,
-            } => format!(
+            } => next(format!(
                 "f.do_once({slot}, {reset}, {})",
                 Self::block_ref(*completed)
-            ),
+            )),
             IrTerm::Delay {
                 slot,
                 ticks,
                 completed,
             } => {
                 let ticks = self.operand(*ticks, Want::Int);
-                format!("f.delay({slot}, {ticks}, {})", Self::block_ref(*completed))
+                next(format!(
+                    "f.delay({slot}, {ticks}, {})",
+                    Self::block_ref(*completed)
+                ))
             }
         }
     }
@@ -784,6 +1041,10 @@ impl<'a> Emitter<'a> {
             return literal_for(want, value);
         }
         if self.locals.contains(&reg.0) {
+            if self.seeded.contains(&reg.0) {
+                // Bound before this arm: `run` declares it (SCRIPT-28).
+                self.usage.borrow_mut().hoist.insert(reg.0);
+            }
             let name = format!("r{}", reg.0);
             let ty = self.ty(reg);
             return match (want, ty) {
@@ -854,7 +1115,12 @@ impl<'a> Emitter<'a> {
     fn bind(&mut self, dst: Reg, expr: &str) {
         let ty = self.ty(dst);
         let name = format!("r{}", dst.0);
-        self.line(1, &format!("let {name}: {} = {expr};", rust_type(ty)));
+        if self.hoisted.contains(&dst.0) {
+            // Declared by `run`, so blocks after this one in the run read it (SCRIPT-28).
+            self.line(1, &format!("{name} = {expr};"));
+        } else {
+            self.line(1, &format!("let {name}: {} = {expr};", rust_type(ty)));
+        }
         let set = format!("f.set(Reg({}), Value::{}({name}));", dst.0, variant(ty));
         let live = self.live.as_ref().is_none_or(|live| live.contains(&dst.0));
         if live {
@@ -867,12 +1133,18 @@ impl<'a> Emitter<'a> {
         }
         self.usage.borrow_mut().bound.insert(dst.0);
         self.locals.insert(dst.0);
+        self.seeded.remove(&dst.0);
+        self.binds.insert(dst.0);
+        self.kills.remove(&dst.0);
     }
 
     /// A register written through the frame: the block no longer holds a local for it, nor an
     /// earlier read of it.
     fn forget(&mut self, reg: Reg) {
         self.locals.remove(&reg.0);
+        self.seeded.remove(&reg.0);
+        self.binds.remove(&reg.0);
+        self.kills.insert(reg.0);
         self.reads.borrow_mut().retain(|(r, _), _| *r != reg.0);
         self.effect = true;
     }

@@ -1,7 +1,7 @@
 //! Graph `rand_149` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x46acd0117b765d83`, back end version 3.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x46acd0117b765d83`, back end version 4.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_149`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_149", FINGERPRINT, 3, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_149", FINGERPRINT, 4, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x46acd0117b765d83;
@@ -54,91 +54,77 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     let mut block = block;
     loop {
-        let next = match block.0 {
-            0 => b0::<ALL>(f)?,
-            1 => b1::<ALL>(f)?,
-            2 => b2::<ALL>(f)?,
-            3 => b3::<ALL>(f)?,
-            4 => b4::<ALL>(f)?,
+        block = match block.0 {
+            0 => {
+                // Block 0, from node 5.
+                // node 6: get "p.int"
+                f.charge()?;
+                let r5: i64 = rt::int_of(&f.host_value(1, PinType::Int).map_err(|e| rt::at_node(6, e))?);
+                if ALL {
+                    f.set(Reg(5), Value::Int(r5));
+                }
+                // node 9: get "p.transform"
+                f.charge()?;
+                let r10: Transform = rt::transform_of(&f.host_value(2, PinType::Transform).map_err(|e| rt::at_node(9, e))?);
+                if ALL {
+                    f.set(Reg(10), Value::Transform(r10));
+                }
+                if !ALL { f.charge_n(3)?; }
+                // node 8: Break Transform
+                if ALL { f.charge()?; }
+                let r7: Vec3 = r10.translation;
+                if ALL {
+                    f.set(Reg(7), Value::Vec3(r7));
+                }
+                let r8: Quat = r10.rotation;
+                if ALL {
+                    f.set(Reg(8), Value::Quat(r8));
+                }
+                let r9: Vec3 = r10.scale;
+                if ALL {
+                    f.set(Reg(9), Value::Vec3(r9));
+                }
+                // node 7: Vec3Dot
+                if ALL { f.charge()?; }
+                let r6: f64 = f64::from(r7.dot(r7));
+                if ALL {
+                    f.set(Reg(6), Value::Float(r6));
+                }
+                // node 5: call "fx.mix"
+                if ALL { f.charge()?; }
+                let r4: f64 = rt::float_of(&f.host_call_value(0, &[Value::Int(r5), Value::Float(r6)], PinType::Float).map_err(|e| rt::at_node(5, e))?);
+                if ALL {
+                    f.set(Reg(4), Value::Float(r4));
+                }
+                f.end_block(BlockId(0));
+                f.charge()?;
+                return Ok(None)
+            }
+            1 => {
+                // Block 1, from node 10.
+                f.end_block(BlockId(1));
+                f.charge()?;
+                match f.gate(0, GateAction::Enter, None)? { Some(next) => next, None => return Ok(None) }
+            }
+            2 => {
+                // Block 2, from node 10.
+                f.end_block(BlockId(2));
+                f.charge()?;
+                match f.gate(0, GateAction::Open, None)? { Some(next) => next, None => return Ok(None) }
+            }
+            3 => {
+                // Block 3, from node 10.
+                f.end_block(BlockId(3));
+                f.charge()?;
+                match f.gate(0, GateAction::Close, None)? { Some(next) => next, None => return Ok(None) }
+            }
+            4 => {
+                // Block 4, from node 10.
+                f.end_block(BlockId(4));
+                f.charge()?;
+                match f.gate(0, GateAction::Toggle, None)? { Some(next) => next, None => return Ok(None) }
+            }
             _ => return Err(rt::missing_block(block)),
         };
-        match next {
-            Some(next) => block = next,
-            None => return Ok(None),
-        }
     }
-}
-
-/// Block 0, from node 5.
-fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 6: get "p.int"
-    f.charge()?;
-    let r5: i64 = rt::int_of(&f.host_value(1, PinType::Int).map_err(|e| rt::at_node(6, e))?);
-    if ALL {
-        f.set(Reg(5), Value::Int(r5));
-    }
-    // node 9: get "p.transform"
-    f.charge()?;
-    let r10: Transform = rt::transform_of(&f.host_value(2, PinType::Transform).map_err(|e| rt::at_node(9, e))?);
-    if ALL {
-        f.set(Reg(10), Value::Transform(r10));
-    }
-    if !ALL { f.charge_n(3)?; }
-    // node 8: Break Transform
-    if ALL { f.charge()?; }
-    let r7: Vec3 = r10.translation;
-    if ALL {
-        f.set(Reg(7), Value::Vec3(r7));
-    }
-    let r8: Quat = r10.rotation;
-    if ALL {
-        f.set(Reg(8), Value::Quat(r8));
-    }
-    let r9: Vec3 = r10.scale;
-    if ALL {
-        f.set(Reg(9), Value::Vec3(r9));
-    }
-    // node 7: Vec3Dot
-    if ALL { f.charge()?; }
-    let r6: f64 = f64::from(r7.dot(r7));
-    if ALL {
-        f.set(Reg(6), Value::Float(r6));
-    }
-    // node 5: call "fx.mix"
-    if ALL { f.charge()?; }
-    let r4: f64 = rt::float_of(&f.host_call_value(0, &[Value::Int(r5), Value::Float(r6)], PinType::Float).map_err(|e| rt::at_node(5, e))?);
-    if ALL {
-        f.set(Reg(4), Value::Float(r4));
-    }
-    f.end_block(BlockId(0));
-    f.charge()?;
-    Ok(None)
-}
-
-/// Block 1, from node 10.
-fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(1));
-    f.charge()?;
-    f.gate(0, GateAction::Enter, None)
-}
-
-/// Block 2, from node 10.
-fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(2));
-    f.charge()?;
-    f.gate(0, GateAction::Open, None)
-}
-
-/// Block 3, from node 10.
-fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(3));
-    f.charge()?;
-    f.gate(0, GateAction::Close, None)
-}
-
-/// Block 4, from node 10.
-fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(4));
-    f.charge()?;
-    f.gate(0, GateAction::Toggle, None)
 }
