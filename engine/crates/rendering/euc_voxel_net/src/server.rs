@@ -145,6 +145,12 @@ pub struct VoxelNetServer {
     regions: usize,
     /// One bit a region (every field's, by `offset`) for each client.
     synced: BTreeMap<ConnectionId, Vec<u64>>,
+    /// Every region with a `NetEntity`, as (net, its index among every field's), sorted by net:
+    /// the sync pass merge-walks it against [`ReplicationServer::multicast_reached`] (VOX-12).
+    /// Rebuilt only when a region gains its net.
+    by_net: Vec<(NetEntity, u32)>,
+    /// One bit a region, by `offset`: [`RegionNet::edited`], for the sync pass.
+    edited: Vec<u64>,
     buckets: BTreeMap<ConnectionId, PixelBucket>,
     conn_backlog: BTreeMap<ConnectionId, u64>,
     last_logged: BTreeMap<ConnectionId, u64>,
@@ -323,6 +329,7 @@ impl VoxelNetServer {
         for bits in server.synced.values_mut() {
             bits.resize(words, 0);
         }
+        server.edited.resize(words, 0);
         let descriptor_value = server.descriptor(field.id, &net);
         server.fields.insert(field.id, net);
         let _ = world.insert(descriptor, descriptor_value);
@@ -776,17 +783,26 @@ pub fn flush_voxel_server(core: &mut ReplicationServer, world: &mut World, tick:
 
 impl VoxelNetServer {
     fn flush(&mut self, core: &mut ReplicationServer, tick: u64) {
+        let mut gained = false;
         for f in self.fields.values_mut() {
             for r in f.regions.iter_mut().filter(|r| r.net.is_none()) {
                 r.net = core.net_entity(r.entity);
+                gained |= r.net.is_some();
             }
+        }
+        if gained {
+            self.index_nets();
         }
         self.prune(core);
         self.sync_pass(core);
         self.send_batches(core, tick);
         for (&id, f) in self.fields.iter_mut() {
-            for r in f.regions.iter_mut().filter(|r| r.seq > 0 && !r.edited) {
+            for (i, r) in f.regions.iter_mut().enumerate() {
+                if r.seq == 0 || r.edited {
+                    continue;
+                }
                 r.edited = true;
+                set_bit(&mut self.edited, f.offset + i, true);
                 self.writes.push((r.entity, r.component(id)));
             }
         }
@@ -810,22 +826,43 @@ impl VoxelNetServer {
         self.stats.rejected.retain(|(c, _), _| is_client(c));
     }
 
-    /// Stage 3.1, keyed on what multicast reaches (V4). Allocates nothing but a new client's
+    /// Rebuilds [`Self::by_net`] from every region's net.
+    fn index_nets(&mut self) {
+        self.by_net.clear();
+        for f in self.fields.values() {
+            for (i, r) in f.regions.iter().enumerate() {
+                if let Some(net) = r.net {
+                    self.by_net.push((net, (f.offset + i) as u32));
+                }
+            }
+        }
+        self.by_net.sort_unstable();
+    }
+
+    /// Stage 3.1, keyed on what multicast reaches (V4): for each client, one merge-walk of the
+    /// regions sorted by net against [`ReplicationServer::multicast_reached`], which is sorted
+    /// too and holds other entities besides regions (VOX-12). A region with no net yet is never
+    /// reached, so it was never synced and is left alone. Allocates nothing but a new client's
     /// set.
     fn sync_pass(&mut self, core: &ReplicationServer) {
         let words = self.regions.div_ceil(64);
         for conn in core.clients() {
+            let Some(mut reached) = core.multicast_reached(conn) else {
+                continue;
+            };
             let bits = self.synced.entry(conn).or_insert_with(|| vec![0; words]);
-            for f in self.fields.values() {
-                for (i, r) in f.regions.iter().enumerate() {
-                    let g = f.offset + i;
-                    let reached = r.net.is_some_and(|n| core.multicast_reaches(conn, n));
-                    let synced = bit(bits, g);
-                    if reached && !synced && !r.edited {
-                        set_bit(bits, g, true);
-                    } else if !reached && synced {
-                        set_bit(bits, g, false);
-                    }
+            let mut next = reached.next();
+            for &(net, g) in &self.by_net {
+                while next.is_some_and(|n| n < net) {
+                    next = reached.next();
+                }
+                let g = g as usize;
+                let is_reached = next == Some(net);
+                let synced = bit(bits, g);
+                if is_reached && !synced && !bit(&self.edited, g) {
+                    set_bit(bits, g, true);
+                } else if !is_reached && synced {
+                    set_bit(bits, g, false);
                 }
             }
         }
