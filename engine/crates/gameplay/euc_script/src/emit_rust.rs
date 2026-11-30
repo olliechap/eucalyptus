@@ -1,26 +1,36 @@
 //! The Rust back end for graphs (SCRIPT-06): [`GraphCompiler::emit_rust`] writes a
 //! [`GraphProgram`] as a Rust module that runs on [`crate::compiled`]'s runtime.
 //!
-//! The module has one function per block, and `run` runs a path's blocks in turn. Each op has a
-//! `// node <id>` comment naming the graph node it came from, reads its operands (a constant
-//! register as a literal with the same bits, a register the block computed as a typed local,
-//! any other through the frame, once per block and accessor), and computes with the same
-//! [`rt`](crate::compiled::rt) rules the interpreter uses. A block ends as the interpreter's
-//! does: the breakpoint check, then the terminator.
+//! The module's `run` function runs a path (SCRIPT-28): a loop over a match with an arm per
+//! block a run can start at or more than one way leads into; a block that only a goto from one
+//! other block leads into is written inline after it. Each op has a `// node <id>` comment naming
+//! the graph node it came from, reads its operands (a constant register as a literal with the
+//! same bits, a register computed earlier in the run as a typed local, any other through the
+//! frame, once per arm and accessor), and computes with the same [`rt`](crate::compiled::rt)
+//! rules the interpreter uses. A block ends as the interpreter's does: the breakpoint check,
+//! then the terminator, whose next block is the match's value.
+//!
+//! **Registers across blocks (SCRIPT-28).** A forward pass over the ways one block leads into
+//! another within a run (a start block begins with none) finds the registers every way into a
+//! block holds in a local; that block reads them from the local, and a register read from a
+//! local an arm did not bind is declared once at the top of `run`. A sequence runs on at its
+//! first target, so a loop through one stays in the run.
 //!
 //! **Charges (SCRIPT-27).** `run::<true>` charges the op budget before every op and terminator,
 //! as the interpreter does. `run::<false>` charges once per group: a run of quiet ops (no fault,
-//! no effect another block, a later tick or the host sees) and the op or terminator after them.
-//! A budget that runs out inside a group runs out on the interpreter's op, with its op count
-//! (`Frame::charge_n`, `Frame::charge_end`). Variable and host reads bind typed locals for
+//! no effect another block, a later tick or the host sees) and the op or terminator after them;
+//! a goto to a block written inline after it is quiet, so a group runs on into that block.
+//! A budget that runs out inside a group runs out on the interpreter's op, with its op count and
+//! the breakpoint checks of the blocks it finished (`Frame::charge_n`, `charge_end`,
+//! `charge_over`). Variable and host reads bind typed locals for
 //! registers that always hold their own type.
 //!
 //! **Write-back (SCRIPT-25).** A result is written back to its register only when some block
-//! reads that register through the frame: another block computed it, or the block reads it
-//! before computing it (a value from an earlier run). Every other result stays a Rust local. A
-//! first pass walks the program exactly as emission does and records each read through the
-//! frame, so the decision is the emitted code's own and the same for the same program. Block
-//! functions take `const ALL: bool`: `run::<true>` writes every result back as the interpreter
+//! reads that register through the frame: a block it does not reach in a local reads it, or a
+//! block reads it before computing it (a value from an earlier run). Every other result stays a
+//! Rust local. A usage pass walks the program exactly as emission does and records each read
+//! through the frame, so the decision is the emitted code's own and the same for the same
+//! program. `run` takes `const ALL: bool`: `run::<true>` writes every result back as the interpreter
 //! does ([`WriteBack::All`](crate::compiled::WriteBack), the debug switch), `run::<false>` only
 //! the live ones. Either way every value another block or a later tick sees is in the state, so
 //! back ends still switch between ticks. The module also carries its layout (`layout`): what
