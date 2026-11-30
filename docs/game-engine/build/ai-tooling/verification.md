@@ -2847,6 +2847,28 @@ logged colours match the screenshot.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-34.
 
+### VER-41 No platform transcendentals in shared simulation code
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POP-12 | todo |
+
+**Goal.** Filed by POP-12. Strict mode only makes a run the same on every platform if
+simulation code calls `euc_math::det` for its transcendentals, and today only `euc_gameplay`
+(GAME-48) and `euc_population` (POP-12) check that, each with its own source scan. A workspace
+check stops the class of bug in every shared crate: either clippy `disallowed_methods` entries
+for `f32`/`f64` `sin`, `cos`, `tan`, `sin_cos`, `asin`, `acos`, `atan`, `atan2`, `exp`, `ln`,
+`log*`, `powf`, `powi`, `hypot` and the hyperbolics, denied in shared crates (their
+`Cargo.toml` already denies `disallowed_methods`), with a local `#[allow]` and a reason where a
+call is off the tick; or an `xtask` scan with the same list and an allow-list file. First list
+every current call in shared crates and decide which are on the tick. The two per-crate scans
+then go.
+
+**Tests.** The check fails on a fixture crate that calls `f32::cos` in a shared crate and passes
+with `det::cos`; `xtask ci` runs it.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md), POP-12, GAME-48.
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,
