@@ -4423,6 +4423,18 @@ Still open:
 - Person check: the change on real GPU hardware, and whether per-model overrides are the wanted
   default.
 
+### REND-46 A view no longer drawn frees its per-view state
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | ENV-29 | todo |
+
+**Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, ENV-29). ENV-29's lavapipe test (`fog_off_and_an_undrawn_view_free_their_fog`, `euc_env_render` tests/fog.rs) draws two views and then one. The second view's fog is freed, but 5 textures and 2 buffers of the renderer's and the other features' own per-view state stay live for the rest of the run. That state is keyed by the view id: its view uniform, targets and histories. A game that makes a view per split-screen player, capture or portal, and stops drawing it, keeps those resources forever. Find each holder, and free its entry for a view id absent from the frame's views, as ENV-29 does for the fog. Consider a grace of a few frames for a view drawn round-robin, so its history survives.
+
+**Tests.** Draw two views, then one, several times on lavapipe. The device's live textures and buffers return to the one-view counts. With a grace, a view drawn every other frame keeps its history.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), ENV-29.
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.
