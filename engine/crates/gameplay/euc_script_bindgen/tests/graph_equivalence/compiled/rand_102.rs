@@ -1,7 +1,7 @@
 //! Graph `rand_102` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x1ce77eeb8006675f`, back end version 3.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x1ce77eeb8006675f`, back end version 4.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_102`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_102", FINGERPRINT, 3, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_102", FINGERPRINT, 4, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x1ce77eeb8006675f;
@@ -52,94 +52,78 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     let mut block = block;
     loop {
-        let next = match block.0 {
-            0 => b0::<ALL>(f)?,
-            1 => b1::<ALL>(f)?,
-            2 => b2::<ALL>(f)?,
-            3 => b3::<ALL>(f)?,
-            4 => b4::<ALL>(f)?,
+        block = match block.0 {
+            0 => {
+                // Block 0, from node 3.
+                // node 5: get "p.quat"
+                f.charge()?;
+                let r3: Quat = rt::quat_of(&f.host_value(1, PinType::Quat).map_err(|e| rt::at_node(5, e))?);
+                if ALL {
+                    f.set(Reg(3), Value::Quat(r3));
+                }
+                // node 8: get "p.transform"
+                f.charge()?;
+                let r8: Transform = rt::transform_of(&f.host_value(2, PinType::Transform).map_err(|e| rt::at_node(8, e))?);
+                if ALL {
+                    f.set(Reg(8), Value::Transform(r8));
+                }
+                if !ALL { f.charge_n(4)?; }
+                // node 7: Break Transform
+                if ALL { f.charge()?; }
+                let r5: Vec3 = r8.translation;
+                if ALL {
+                    f.set(Reg(5), Value::Vec3(r5));
+                }
+                let r6: Quat = r8.rotation;
+                if ALL {
+                    f.set(Reg(6), Value::Quat(r6));
+                }
+                let r7: Vec3 = r8.scale;
+                if ALL {
+                    f.set(Reg(7), Value::Vec3(r7));
+                }
+                // node 6: QuatToEuler
+                if ALL { f.charge()?; }
+                let r4: Vec3 = rt::quat_to_euler(r6);
+                if ALL {
+                    f.set(Reg(4), Value::Vec3(r4));
+                }
+                // node 4: QuatRotate
+                if ALL { f.charge()?; }
+                let r2: Vec3 = r3.rotate(r4);
+                if ALL {
+                    f.set(Reg(2), Value::Vec3(r2));
+                }
+                // node 3: set "p.vec3"
+                if ALL { f.charge()?; }
+                f.host_set(0, Value::Vec3(r2)).map_err(|e| rt::at_node(3, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(0)), (1, BlockId(4))])?; }
+                f.end_block(BlockId(0));
+                if ALL { f.charge()?; }
+                // Block 4, from node 9.
+                f.end_block(BlockId(4));
+                if ALL { f.charge()?; }
+                match f.gate(0, GateAction::Toggle, None)? { Some(next) => next, None => return Ok(None) }
+            }
+            1 => {
+                // Block 1, from node 9.
+                f.end_block(BlockId(1));
+                f.charge()?;
+                match f.gate(0, GateAction::Enter, None)? { Some(next) => next, None => return Ok(None) }
+            }
+            2 => {
+                // Block 2, from node 9.
+                f.end_block(BlockId(2));
+                f.charge()?;
+                match f.gate(0, GateAction::Open, None)? { Some(next) => next, None => return Ok(None) }
+            }
+            3 => {
+                // Block 3, from node 9.
+                f.end_block(BlockId(3));
+                f.charge()?;
+                match f.gate(0, GateAction::Close, None)? { Some(next) => next, None => return Ok(None) }
+            }
             _ => return Err(rt::missing_block(block)),
         };
-        match next {
-            Some(next) => block = next,
-            None => return Ok(None),
-        }
     }
-}
-
-/// Block 0, from node 3.
-fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 5: get "p.quat"
-    f.charge()?;
-    let r3: Quat = rt::quat_of(&f.host_value(1, PinType::Quat).map_err(|e| rt::at_node(5, e))?);
-    if ALL {
-        f.set(Reg(3), Value::Quat(r3));
-    }
-    // node 8: get "p.transform"
-    f.charge()?;
-    let r8: Transform = rt::transform_of(&f.host_value(2, PinType::Transform).map_err(|e| rt::at_node(8, e))?);
-    if ALL {
-        f.set(Reg(8), Value::Transform(r8));
-    }
-    if !ALL { f.charge_n(4)?; }
-    // node 7: Break Transform
-    if ALL { f.charge()?; }
-    let r5: Vec3 = r8.translation;
-    if ALL {
-        f.set(Reg(5), Value::Vec3(r5));
-    }
-    let r6: Quat = r8.rotation;
-    if ALL {
-        f.set(Reg(6), Value::Quat(r6));
-    }
-    let r7: Vec3 = r8.scale;
-    if ALL {
-        f.set(Reg(7), Value::Vec3(r7));
-    }
-    // node 6: QuatToEuler
-    if ALL { f.charge()?; }
-    let r4: Vec3 = rt::quat_to_euler(r6);
-    if ALL {
-        f.set(Reg(4), Value::Vec3(r4));
-    }
-    // node 4: QuatRotate
-    if ALL { f.charge()?; }
-    let r2: Vec3 = r3.rotate(r4);
-    if ALL {
-        f.set(Reg(2), Value::Vec3(r2));
-    }
-    // node 3: set "p.vec3"
-    if ALL { f.charge()?; }
-    f.host_set(0, Value::Vec3(r2)).map_err(|e| rt::at_node(3, e))?;
-    f.end_block(BlockId(0));
-    f.charge()?;
-    Ok(Some(BlockId(4)))
-}
-
-/// Block 1, from node 9.
-fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(1));
-    f.charge()?;
-    f.gate(0, GateAction::Enter, None)
-}
-
-/// Block 2, from node 9.
-fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(2));
-    f.charge()?;
-    f.gate(0, GateAction::Open, None)
-}
-
-/// Block 3, from node 9.
-fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(3));
-    f.charge()?;
-    f.gate(0, GateAction::Close, None)
-}
-
-/// Block 4, from node 9.
-fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(4));
-    f.charge()?;
-    f.gate(0, GateAction::Toggle, None)
 }

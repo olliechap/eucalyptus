@@ -553,6 +553,61 @@ fn custom_events_raised_by_graphs_run_the_same_tick() {
     assert_eq!(game.log, vec![7, 7]);
 }
 
+/// A graph that logs `value` when `event` (`event.custom` or a trigger event, with `trigger`
+/// for a named one) runs.
+#[cfg(feature = "interpreter")]
+fn logs_on(g: &mut ScriptGraph, kind: &str, name: Option<&str>, value: i64) {
+    let event = match (kind, name) {
+        ("event.custom", Some(name)) => g.add_with(kind, &[("name", text(name))]),
+        (kind, Some(name)) => g.add_with(kind, &[("trigger", text(name))]),
+        (kind, None) => g.add(kind),
+    };
+    let log = g.add_with("host.call", &[("item", text("log"))]);
+    g.set_default(log, "value", Literal::Int(value));
+    g.connect(event, "then", log, "in");
+}
+
+/// SCRIPT-28: events go to modules in load order and to each module's entries in entry order,
+/// by index; a name raised before the graph that takes it is loaded still reaches it; an event
+/// no graph takes runs nothing and is still counted.
+#[cfg(feature = "interpreter")]
+#[test]
+fn events_dispatch_by_index_in_load_and_entry_order() {
+    let mut b = bindings();
+    let mut first = ScriptGraph::new(API);
+    logs_on(&mut first, "event.trigger_enter", None, 1);
+    logs_on(&mut first, "event.trigger_enter", Some("door"), 2);
+    logs_on(&mut first, "event.trigger_enter", None, 3);
+    logs_on(&mut first, "event.custom", Some("late"), 4);
+    let tick = first.add("event.tick");
+    let emit = first.add_with("event.emit", &[("name", text("ping"))]);
+    first.connect(tick, "then", emit, "in");
+    let mut second = ScriptGraph::new(API);
+    logs_on(&mut second, "event.custom", Some("ping"), 10);
+    logs_on(&mut second, "event.custom", Some("late"), 11);
+    let compile = |g: &ScriptGraph| GraphCompiler::compile(g, b.api()).unwrap();
+    let (first, second) = (compile(&first), compile(&second));
+    let mut host = ScriptHost::new();
+    let mut game = Game::default();
+    // Raised before any graph names it.
+    host.raise_custom("late");
+    host.raise_custom("nobody");
+    host.load_graph(&first).unwrap();
+    host.load_graph(&second).unwrap();
+    let reports = run_ticks(&mut host, &mut game, &mut b, 0, 1);
+    // late (4 then 11, load order), nobody, then the tick's ping (10).
+    assert_eq!(game.log, vec![4, 11, 10]);
+    assert_eq!(reports[0].events_dispatched, 3);
+    game.log.clear();
+    host.trigger_enter("door", None);
+    host.trigger_enter("window", None);
+    host.trigger_exit("door", None);
+    let reports = run_ticks(&mut host, &mut game, &mut b, 1, 1);
+    // door: the any-trigger entries and the named one in entry order; window: any only.
+    assert_eq!(game.log, vec![1, 2, 3, 1, 3, 10]);
+    assert_eq!(reports[0].events_dispatched, 4);
+}
+
 #[test]
 fn graph_asset_round_trips_through_ron() {
     let graph = gate_graph();

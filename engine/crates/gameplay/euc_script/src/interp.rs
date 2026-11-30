@@ -8,10 +8,11 @@ use euc_weather::WindField;
 
 use crate::api::{Binding, HostBindings};
 use crate::compiled::rt;
+use crate::events::Queued;
 use crate::graph::{NodeId, PinType, Value};
 #[cfg(feature = "interpreter")]
 use crate::ir::{BinaryOp, Compound, IrLoc, IrOp, TernaryOp, UnaryOp};
-use crate::ir::{BlockId, EntryEvent, GateAction, GraphProgram, IrTerm, NodeStateKind, Reg};
+use crate::ir::{BlockId, GateAction, GraphProgram, IrTerm, NodeStateKind, Reg};
 
 /// What the host passes to one fixed tick.
 #[derive(Clone, Copy, Debug)]
@@ -55,32 +56,6 @@ pub enum ScriptEvent {
         other: Option<Entity>,
     },
     Custom(String),
-}
-
-impl ScriptEvent {
-    pub(crate) fn matches(&self, entry: &EntryEvent) -> bool {
-        match (self, entry) {
-            (
-                ScriptEvent::TriggerEnter { trigger, .. },
-                EntryEvent::TriggerEnter { trigger: want },
-            )
-            | (
-                ScriptEvent::TriggerExit { trigger, .. },
-                EntryEvent::TriggerExit { trigger: want },
-            ) => want.as_deref().is_none_or(|w| w == trigger),
-            (ScriptEvent::Custom(name), EntryEvent::Custom { name: want }) => name == want,
-            _ => false,
-        }
-    }
-
-    pub(crate) fn other(&self) -> Option<Entity> {
-        match self {
-            ScriptEvent::TriggerEnter { other, .. } | ScriptEvent::TriggerExit { other, .. } => {
-                *other
-            }
-            ScriptEvent::Custom(_) => None,
-        }
-    }
 }
 
 /// Runtime state of one stateful node.
@@ -238,7 +213,9 @@ pub struct Frame<'r, C> {
     pub(crate) bindings: &'r mut HostBindings<C>,
     pub(crate) ctx: &'r mut C,
     pub(crate) env: &'r TickEnv<'r>,
-    pub(crate) queue: &'r mut VecDeque<ScriptEvent>,
+    pub(crate) queue: &'r mut VecDeque<Queued>,
+    /// The host's name id of each of the program's event names (SCRIPT-28).
+    pub(crate) emits: &'r [u32],
     pub(crate) budget: &'r mut u64,
     pub(crate) counters: &'r mut Counters,
     /// Blocks with a breakpoint, by block index; empty when none is set.
@@ -372,6 +349,30 @@ impl<C> Frame<'_, C> {
         }
         *self.budget -= n;
         Ok(())
+    }
+
+    /// [`Self::charge_n`] for a run that goes over the ends of blocks into a block emitted after
+    /// them (SCRIPT-28). `ends` gives, for each block whose ops end inside the run, how many of
+    /// the run's charges come before its terminator's: when the budget is short, the interpreter
+    /// would have checked the breakpoint of every block whose ops it finished, so this checks
+    /// those first.
+    #[inline]
+    pub fn charge_over(&mut self, n: u64, ends: &[(u64, BlockId)]) -> Result<(), String> {
+        if *self.budget < n {
+            self.short_over(ends);
+            return Err(self.overrun());
+        }
+        *self.budget -= n;
+        Ok(())
+    }
+
+    #[cold]
+    fn short_over(&mut self, ends: &[(u64, BlockId)]) {
+        for (before, block) in ends {
+            if *self.budget >= *before {
+                self.end_block(*block);
+            }
+        }
     }
 
     /// Runs the budget out: the ops that were left count as run, and the budget faults.
@@ -523,6 +524,16 @@ impl<C> Frame<'_, C> {
         self.env.game_seconds
     }
 
+    /// Graph variable `var` read in place with one of [`rt`](crate::compiled::rt)'s value
+    /// readers (SCRIPT-28): [`Self::var`] without copying the value.
+    #[inline]
+    pub fn var_as<T>(&self, var: u32, of: fn(&Value) -> T) -> Result<T, String> {
+        match self.state.variables.get(var as usize) {
+            Some(value) => Ok(of(value)),
+            None => Err("variable is missing".to_string()),
+        }
+    }
+
     /// The fixed tick number.
     pub fn tick(&self) -> i64 {
         self.env.tick as i64
@@ -530,12 +541,11 @@ impl<C> Frame<'_, C> {
 
     /// Raises the custom event at index `event` of [`GraphProgram::event_names`].
     pub fn emit(&mut self, event: u32) -> Result<(), String> {
-        let name = self
-            .program
-            .event_names
+        let id = self
+            .emits
             .get(event as usize)
             .ok_or("event name is missing")?;
-        self.queue.push_back(ScriptEvent::Custom(name.clone()));
+        self.queue.push_back(Queued::custom(*id));
         Ok(())
     }
 
@@ -571,6 +581,17 @@ impl<C> Frame<'_, C> {
             self.scratch.stack.push(*target);
         }
         None
+    }
+
+    /// [`Self::sequence`] for code that runs on at the first target (SCRIPT-28): queues the
+    /// others and gives the first, so the targets run in the same order.
+    #[inline]
+    pub fn sequence_first(&mut self, targets: &[Option<BlockId>]) -> Option<BlockId> {
+        let (first, rest) = targets.split_first()?;
+        for target in rest.iter().rev() {
+            self.scratch.stack.push(*target);
+        }
+        *first
     }
 
     /// `flow.gate`, entered on `action`'s pin.
@@ -1020,6 +1041,7 @@ mod charge_tests {
             ctx: &mut (),
             env: &env,
             queue: &mut queue,
+            emits: &[],
             budget: &mut left,
             counters: &mut counters,
             breaks: &breaks,
@@ -1054,6 +1076,23 @@ mod charge_tests {
         assert!(result.is_err() && hit.is_none());
         // Enough: the charge records nothing; the block's own `end_block` does.
         let (left, result, hit) = on_frame(4, true, |f| f.charge_end(4, BlockId(0)));
+        assert_eq!((left, result), (0, Ok(())));
+        assert!(hit.is_none());
+    }
+
+    #[test]
+    fn charge_over_hits_the_breakpoints_of_blocks_a_short_budget_finishes() {
+        // Block 0's ops are the run's first 2 charges, its terminator the third, and 3 more
+        // charges follow in the next block. With 2 or more left, block 0's ops all ran.
+        let ends = [(2, BlockId(0))];
+        let (left, result, hit) = on_frame(4, true, |f| f.charge_over(6, &ends));
+        assert_eq!((left, result), (0, Err(OVERRUN.to_string())));
+        assert_eq!(hit.expect("the breakpoint hits").node, NodeId(5));
+        let (_, result, hit) = on_frame(2, true, |f| f.charge_over(6, &ends));
+        assert!(result.is_err() && hit.is_some());
+        let (_, result, hit) = on_frame(1, true, |f| f.charge_over(6, &ends));
+        assert!(result.is_err() && hit.is_none());
+        let (left, result, hit) = on_frame(6, true, |f| f.charge_over(6, &ends));
         assert_eq!((left, result), (0, Ok(())));
         assert!(hit.is_none());
     }

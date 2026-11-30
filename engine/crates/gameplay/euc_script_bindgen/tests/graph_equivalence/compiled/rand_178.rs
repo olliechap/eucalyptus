@@ -1,7 +1,7 @@
 //! Graph `rand_178` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x3fe3f41a9c868ab6`, back end version 3.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x3fe3f41a9c868ab6`, back end version 4.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_178`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_178", FINGERPRINT, 3, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_178", FINGERPRINT, 4, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x3fe3f41a9c868ab6;
@@ -41,42 +41,32 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     let mut block = block;
     loop {
-        let next = match block.0 {
-            0 => b0::<ALL>(f)?,
-            1 => b1::<ALL>(f)?,
-            2 => b2::<ALL>(f)?,
+        block = match block.0 {
+            0 => {
+                // Block 0, from node 3.
+                f.end_block(BlockId(0));
+                f.charge()?;
+                let f1_i = f.int(Reg(1));
+                match f.delay(0, f1_i, Some(BlockId(1)))? { Some(next) => next, None => return Ok(None) }
+            }
+            1 => {
+                // Block 1, from node 4.
+                f.end_block(BlockId(1));
+                f.charge()?;
+                let f1_i = f.int(Reg(1));
+                match f.delay(1, f1_i, Some(BlockId(2)))? { Some(next) => next, None => return Ok(None) }
+            }
+            2 => {
+                // Block 2, from node 5.
+                // node 5: call "probe::poke", directly
+                f.charge()?;
+                let cx = f.direct_call();
+                crate::probe::api::poke(rt::lend_mut(cx));
+                f.end_block(BlockId(2));
+                f.charge()?;
+                return Ok(None)
+            }
             _ => return Err(rt::missing_block(block)),
         };
-        match next {
-            Some(next) => block = next,
-            None => return Ok(None),
-        }
     }
-}
-
-/// Block 0, from node 3.
-fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(0));
-    f.charge()?;
-    let f1_i = f.int(Reg(1));
-    f.delay(0, f1_i, Some(BlockId(1)))
-}
-
-/// Block 1, from node 4.
-fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
-    f.end_block(BlockId(1));
-    f.charge()?;
-    let f1_i = f.int(Reg(1));
-    f.delay(1, f1_i, Some(BlockId(2)))
-}
-
-/// Block 2, from node 5.
-fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
-    // node 5: call "probe::poke", directly
-    f.charge()?;
-    let cx = f.direct_call();
-    crate::probe::api::poke(rt::lend_mut(cx));
-    f.end_block(BlockId(2));
-    f.charge()?;
-    Ok(None)
 }
