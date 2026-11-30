@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [rendering/rhi.md](../../modules/rendering/rhi.md) |
-| Crates | `euc_rhi` (L2, over `wgpu`); `euc_rhi_vulkan` (L2, over `ash`: instance, device, queues and fences, RHI-10a); `euc_rhi_d3d12`, `euc_rhi_metal` are specified, not built |
+| Crates | `euc_rhi` (L2, over `wgpu`); `euc_rhi_vulkan` (L2, over `ash`: instance, device, queues and fences, RHI-10a; memory, RHI-10b); `euc_rhi_d3d12`, `euc_rhi_metal` are specified, not built |
 | Level now | v1 on `wgpu` |
 | Next level | v1 complete (M1), low-latency present and PSO cache for the 3D slice (P3a), native backends (P4 to P5) |
 | Checked against | `main` at `7ae8947` |
@@ -43,8 +43,12 @@
   copy queues on the adapter's families, one timeline of serials, timeline fences and pooled
   command lists; the CTS's instance, device and queue files run on it through a `target` module.
   Nothing uses it yet.
-- **Missing:** the Vulkan backend's memory, staging, readback and passes (RHI-10b on), D3D12 and
-  Metal, issued split barriers and aliasing, bindless heap, separate compute
+- Vulkan memory (RHI-10b, review): TLSF blocks per memory type, dedicated render targets,
+  buffers and textures with deferred destruction, transient heaps and placed resources, the
+  aliasing check (shared with `wgpu`, where a placed resource is a dedicated one) and budgets per
+  heap class; the CTS's memory files and a shared `memory.rs` run on it (66 tests on lavapipe).
+- **Missing:** the Vulkan backend's staging, readback and passes (RHI-10c on), D3D12 and
+  Metal, issued split barriers, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
   Settings: 11 keys, 4 live.
 
@@ -755,7 +759,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | RHI-10a | todo |
+| P4 | L | RHI-10a | review |
 
 **Goal.** Buffers and textures on the Vulkan backend, in memory the backend carves itself: a TLSF
 sub-allocator over 256 MiB blocks per memory type, dedicated allocations for render targets of
@@ -829,6 +833,98 @@ with allocations on lavapipe. Validation layer clean.
 **Review.** The allocator (a person reviews it: module spec, "Human review required"); every
 `unsafe` block; that freed memory is never reused before its serial completes.
 
+**Built (review).** As above, with the changes the choices below name. `euc_rhi_vulkan` gains
+`src/tlsf.rs`, `src/memory.rs`, `src/resources.rs` and `src/pool.rs`, and
+`CommandEncoder::barriers`; `euc_rhi` gains `src/placed.rs` (`TransientHeap`, `Placed`,
+`Placement`, `AliasEvent`, `AliasTracker`, `RhiMemoryBudget`, `check_placement`,
+`PLACEMENT_ALIGNMENT`), the same placed-resource calls on its `wgpu` device, a public
+`from_raw` on every handle type, and `ValidationKind::Aliasing` (code 10). On lavapipe with the
+Khronos layer on and clean: the Vulkan CTS target runs 66 tests (44 before), `tests/vulkan.rs` 21
+(15 before), the unit tests 22; `euc_rhi`'s CTS 461 (451 before) and its unit tests 85.
+Provisional on: RHI-10a (review).
+Choices:
+- **One set of handle types.** The Vulkan backend hands out `euc_rhi`'s `Buffer`, `Texture` and
+  `TransientHeap` (made with the new `from_raw`) from its own generational pools, so a handle
+  means the same on either backend and the forwarding RHI-10a left open needs no translation
+  table. A made-up handle fails lookup like a stale one.
+- **The aliasing check lives in `euc_rhi` and both backends run it.** `AliasTracker` holds each
+  placed resource's heap range; encoders note uses (barriers naming the resource, render pass
+  attachments, copies, clears, `update_buffer`, reads) and `Barrier::Aliasing` while the device
+  has placed resources and `rhi.validate` is on, and each submit checks its lists' notes in
+  order: two overlapping resources used with no aliasing barrier making the later one active is
+  one `Aliasing` error, and the submit still runs. Separate submits start with nothing live.
+  Bind-group uses are not noted yet (a bind group's buffers and views would need resolving per
+  set): the render graph records a barrier before every transient's use, which is noted.
+- **`Barrier::Aliasing` takes `Placed`** (a buffer or a texture), not only textures, since the
+  render graph places transient buffers too; the renderer's one constructor and the CTS's one
+  use changed with it.
+- **`wgpu` places nothing.** A placed resource there is a dedicated one, checked against the
+  heap's bounds at `PLACEMENT_ALIGNMENT` (64 KiB, D3D12's default) and by the same aliasing rule,
+  so a renderer that passes on `wgpu` passes where memory is shared. `buffer_placement` and
+  `texture_placement` give the size and alignment to plan offsets with: the driver's
+  (`vkGetDevice*MemoryRequirements`, no object made) on Vulkan.
+- **TLSF in 256-byte units** with 32 second-level lists per power of two, alignment by padding
+  (the cut front goes back as a free block), and the free block's neighbours merged on free.
+  Blocks are kept apart for buffers and for optimally tiled images, so `bufferImageGranularity`
+  never applies inside a block.
+- **Blocks grow.** A heap of 1 GiB or more takes 256 MiB blocks (the module spec), a smaller one
+  an eighth of itself; a type's first block is an eighth of that and each new one doubles, so a
+  small game (or a test device) does not reserve 256 MiB at once. One empty block per type is
+  kept for the next allocation, the rest are given back.
+- **Dedicated memory** for render targets (colour or depth) of 32 MiB and up, anything over half
+  a block, and wherever `VkMemoryDedicatedRequirements` prefers or requires it; a transient heap
+  is one dedicated allocation of device-local memory.
+- **Memory types by location**, each a list of preferences tried in order, the next taken on
+  out-of-memory: device-local not host-visible; upload host-visible coherent not device-local
+  (so the 256 MiB BAR window stays free); readback host-visible cached; `DeviceUpload`
+  device-local host-visible in a heap over 256 MiB (ReBAR or unified memory), **else plain
+  device-local memory** written through staging (the WP said "else upload"; device-local keeps
+  `euc_rhi`'s meaning, "same as `DeviceLocal`" where the CPU cannot write it, and keeps GPU reads
+  off the PCIe bus). Placed buffers must be device-local.
+- **Budgets.** `memory_budget` gives one entry per heap class, over the heap of the type that
+  class prefers (on unified memory, the same heap three times): `budget` is the driver's
+  (`VK_EXT_memory_budget`, enabled when offered) or the heap's size, `used` the memory this
+  device took from the driver there, and `fragmentation` 1 minus the largest free range over the
+  free bytes of that heap's blocks. `used` is not the driver's usage: lavapipe reports the
+  system's there and never moves it. On `wgpu` the device-local budget is the adapter's
+  dedicated memory, the host classes' 0 (unknown), and `used` the sizes in its tables.
+- **Destruction** retires the handle at once and frees the Vulkan object and its memory in
+  `collect_garbage` (from `poll`, `end_frame`, `wait_idle`) once the serial current at the
+  destroy has completed; a heap with resources still placed in it is not destroyed (logged as
+  `Aliasing`). `memory_report` counts as `euc_rhi` does (a buffer's size, a texture's
+  `size_bytes`); `memory_stats` gives the blocks and dedicated allocations.
+- **`CommandEncoder::barriers` on Vulkan** checks handles, notes placed resources and records one
+  full memory barrier per call (every stage's writes visible to every later stage) until RHI-11
+  issues the render graph's barriers precisely; image layouts are not tracked yet.
+- **Textures are checked against the adapter** (`vkGetPhysicalDeviceImageFormatProperties`) for
+  format, usage, flags, samples, layers and mips, so an unsupported combination is a
+  `Validation(Unsupported)` error, not a driver error; `Depth24PlusStencil8` is D24S8 where the
+  adapter can render to it, D32S8 otherwise.
+- **The CTS's buffer, texture and lifetime files run on Vulkan**, with each test needing another
+  area wrapped in `needs!` (the areas a test needs were read from the calls it makes, its
+  helpers' included) and the `GpuResources` tests in `wgpu_only!`; the Vulkan target keeps the
+  items that need only `memory`. A new area file, `memory.rs`, holds the placed-resource and
+  budget tests both backends run.
+Still open:
+- GPU memory pressure: the budget is published but nothing raises `MemoryPressure` from it yet;
+  that needs `MemTag::Gpu*` tags in `euc_memory` beside `GpuStaging` (the memory spec's owner
+  decides them) and a frame hook once a native device runs frames.
+- Bind-group uses in the aliasing check (above).
+- Debug names on Vulkan buffers, images and memory (RHI-10a's open item).
+- Defragmentation: blocks are not compacted; a long session's worst case is bounded by TLSF's
+  classes and the one-empty-block rule, not by moving resources.
+- Person check: the TLSF allocator (module spec, "Human review required"): `src/tlsf.rs` and its
+  property and churn tests (10,000 allocations at about 70% full: the fragmentation metric peaks
+  near 0.70 and a 16 MiB range is always free).
+- Person check: every new `unsafe` block in `euc_rhi_vulkan` (`memory.rs`, `resources.rs`,
+  `command.rs`, `caps.rs`), each with its `SAFETY` comment; the crate's allowance is unchanged.
+- Person check: that freed memory is never reused before its serial completes
+  (`destroyed_memory_is_reused_only_after_its_serial_completes`, `a_collect_frees_only_serials_that_completed`).
+- Person check: `Barrier::Aliasing` now takes `Placed`, a public API change (`euc_renderer`'s
+  graph adapted); and `ValidationKind::Aliasing` is a new stable code (10).
+- Person check: the memory types, block sizes and dedicated rules on a discrete GPU with a BAR
+  window and with ReBAR (lavapipe has one host-visible device-local type).
+
 ### RHI-10c Vulkan staging, ReBAR uploads and copies
 
 | Milestone | Size | Depends on | Status |
@@ -885,6 +981,16 @@ need no readback, on Vulkan; `chunks_stay_mapped_for_their_life`; `rebar_writes_
 **Review.** The ring's serial rule matches RHI-06's; no chunk is reused before its serial
 completes; every `unsafe` block.
 
+**From RHI-10b.** Memory blocks are not mapped: the ring's chunks need host-visible blocks mapped
+once (`vkMapMemory` of the whole block, kept with the block) or chunks as dedicated allocations
+of upload memory; `memory.rs` frees host-visible blocks with `vkFreeMemory`, which unmaps
+implicitly. Images are created in `UNDEFINED` and no layout is tracked: `copy_buffer_to_texture`
+needs a transition to `TRANSFER_DST_OPTIMAL` (and back to what readers expect) until RHI-11
+tracks layouts. `CommandEncoder::barriers` records one full memory barrier; copies recorded
+here should note their placed resources for the aliasing check, as `euc_rhi`'s do. A
+`DeviceUpload` buffer is in ReBAR memory only where a device-local host-visible heap is over
+256 MiB; elsewhere it is plain device-local memory and every write goes through staging.
+
 ### RHI-10d Vulkan readback and the buffer and texture suite
 
 | Milestone | Size | Depends on | Status |
@@ -923,6 +1029,12 @@ adapter has such a type). Validation layer clean.
 **Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi`; `cargo run -p xtask -- ci`.
 
 **Review.** A read never sees bytes from before its copy completed; every `unsafe` block.
+
+**From RHI-10b.** Readback memory prefers a host-visible cached coherent type, then cached, then
+coherent; where the type chosen is not coherent, reads need `vkInvalidateMappedMemoryRanges`
+over ranges aligned to `nonCoherentAtomSize` (sub-allocations are 256-byte aligned, which most
+drivers' atom divides). The CTS's buffer, texture and lifetime files already run on Vulkan for
+their memory-only tests; this slice turns on the `staging` and `readback` arms of the target.
 
 ### RHI-11 Vulkan backend: barriers and async compute
 
