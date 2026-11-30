@@ -42,6 +42,9 @@
 - VER-37 (review): `xtask mutants`, an in-repo `syn` mutator over the code a day's changes
   touched; `FindingKind::Test` and a task for a crate whose tests let more than 20% of mutants
   survive; the nightly `gate.mutation`.
+- VER-39 (review): `euc_verify_harness`'s tests kill every mutant over the whole crate but those
+  on lines marked equivalent; equivalent markers, `--file` and `--skip` in `xtask mutants`, and
+  its timed-out suites killed whole.
 - **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), a signed hidden-variant policy and store (VER-38 built the mechanism),
   a command to lift a quarantine. Settings: 50 keys, 33 live.
 
@@ -1258,6 +1261,182 @@ Still open:
   rule in `xtask fuzz` that drops the size from an abort after one, is a small follow-up.
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
+
+### VER-39 The verification harness's tests kill their mutants
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VER-37, VER-38 | review |
+
+**Goal.** `euc_verify_harness` holds the tools that check everyone else's code: the fuzzer, the
+bench guard, `scratch_dir`, `#[euc_test]`'s runner and the hidden-variant guard. VER-37's first
+measured run let 12 of its 22 sampled mutants survive: a mixing function could lose its shifts,
+the watchdog could stop waking, a failed run could report success, and no test would notice.
+Weak tests there are the worst place to have them, because a broken checker passes everything
+it checks. Every mutant `xtask mutants` makes in the harness, over the whole crate and not a
+sample, is killed by a test or written down as equivalent with its reason, and the survival rate
+ends well under `verify.mutation_survival_max` (0.20). The runner's half of the hidden-variant
+guard (`euc_verify::hidden`) gets the same treatment, since a weak scrubber leaks variants.
+
+**Read first.** Module spec: "Anti-gaming" (mutation testing, hidden variants), invariant 5.
+This build spec: VER-07 (the fuzzer), VER-35 (`scratch_dir`), VER-37 (`xtask mutants`: the
+operators, the copy, the report, its Still open list) and VER-38 (the store, `Guard` and
+`euc_verify::hidden`), each with its Built paragraph. `xtask/src/mutants.rs`;
+`euc_verify_harness/src/{lib,bench,fixtures,fuzz,hidden,scratch}.rs` and its `tests/`;
+`euc_verify/src/hidden.rs` and `tests/hidden_gate.rs`.
+
+**Change.**
+- `euc_verify_harness`: new or stronger tests, in its `tests/` and its modules' unit tests, one
+  or more per surviving mutant. Production code changes only where a survivor shows a real bug,
+  each with a regression test and named in the Built paragraph.
+- `euc_verify`: the same for `src/hidden.rs`, in `tests/hidden_gate.rs` or unit tests.
+- `xtask mutants`: a line marked `// mutants: equivalent <reason>` (on the line, or alone on the
+  line above) makes no mutants; the run prints how many it skipped and where, so a marker is
+  seen in every report. A marker with no reason is not honoured. This is VER-37's Still open
+  per-line allow list. `--file F` keeps only mutants in matching files and `--skip N` resumes a
+  run cut off after its Nth mutant; both make a whole-crate run practical in pieces. The files a
+  suite mutates are touched before its baseline, and a timed-out suite's whole process group is
+  killed (see Built: two bugs the reproduction found).
+- Not changed: networking, online, packaging, kernel, ECS, physics, MCP and web crates; the
+  mutator's operators and sampling; `verify.mutation_survival_max`.
+
+**API.** No public API changes in the harness or `euc_verify`. In `xtask/src/mutants.rs`:
+
+```rust
+pub const EQUIVALENT_MARK: &str = "mutants: equivalent";
+/// Line -> reason for each line a marker covers (its own line, or the next when it stands
+/// alone), and the lines of markers with no reason, which are not honoured.
+pub fn equivalent_lines(source: &str) -> (BTreeMap<u32, String>, Vec<u32>);
+pub type FoundMutants = (BTreeMap<String, Vec<Mutant>>, Vec<(String, String)>); // + notes by crate
+pub fn find_mutants(repo: &Path, changed: &ChangedLines) -> Result<FoundMutants, String>;
+pub fn touch_sources(repo: &Path, mutants: &[Mutant]) -> Result<(), String>;
+pub fn kill_group(leader: u32);   // `kill -KILL -- -<pgid>`
+pub struct MutantsArgs { /* … */ pub files: Vec<String>, pub skip: usize }  // --file, --skip
+```
+
+**Steps.**
+1. Reproduce. `cargo run --release -p xtask -- mutants --base <the commit before the harness was
+   added> --crate euc_verify_harness --max <above the total>` puts every line of the harness in
+   scope and runs every mutant. Record the survivors (file, line, operator) and the rate.
+2. For each survivor, add or strengthen a test that fails on it: exact outputs over "is it
+   non-empty", the boundary on each side of a comparison, error paths, the effect of each
+   deleted statement. Where none can, because the mutant cannot change behaviour, mark the line
+   with its reason.
+3. The same for `euc_verify::hidden` (`--crate euc_verify`, its file only).
+4. Rerun both, record the before and after rates here.
+
+**Tests.** New tests named for the behaviour they pin, in the files listed under Change; `xtask`
+`mutants::tests::equivalent_markers_skip_their_line` (a marker on the line and above it skips
+that line's mutants and no other, and a marker without a reason skips nothing).
+
+**Settings.** None.
+
+**Done when.** From `engine/`: `cargo test -p euc_verify_harness`, `cargo test -p euc_verify`,
+`cargo test -p xtask mutants`, the harness run of step 1 and the `euc_verify` run of step 3 with
+no survivor that is not marked equivalent, `cargo run -p xtask -- check-plan`, `check-settings`,
+`check-deps`, `check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** A reviewer checks that each new test fails on its mutant for the reason it names,
+not by accident (a timeout or a panic elsewhere); that each equivalent marker's reason holds;
+that no production behaviour changed except the bugs named; and that the marker cannot hide a
+mutant silently (the run prints every skip).
+
+**Spec.** Module spec "Anti-gaming" (mutation testing), "Testing and acceptance criteria"
+(Anti-gaming row).
+
+**Built (review).**
+- **Provisional on:** VER-37 (review), whose mutator this extends and measures with, and VER-38
+  (review), whose guard and store it tests; through them VER-07 and VER-35 (review).
+- **Reproduced over the whole crate.** `--base eb32f366^` (the commit before the harness was
+  first added, as `mer_verify_harness`; a later base sees the rename as changed lines only) and
+  `--max` above the workspace total, since sampling happens before `--crate` filters, put every
+  line of the harness in scope: 514 mutants then. **Before** (the old tests; the first 242
+  mutants, `bench.rs`, `fixtures.rs` and `fuzz.rs` up to the watchdog, ran before a container
+  restart cut the run): 96 of 231 tested survived, **42%** (`bench.rs` 26 of 74, `fixtures.rs`
+  13 of 22, `fuzz.rs` 57 of 135). VER-37's sample had found 12 of 22. The rest of the crate was
+  first measured part way through the work: 22 of 174 in `hidden.rs`, `lib.rs` and
+  `scratch.rs`. **After** (the whole crate, 518 mutants with the new private helpers, 9 more on
+  lines marked equivalent): 481 killed (10 by timeout), 36 unviable, 1 survivor, the hidden
+  run's guard feed, then marked equivalent: **0 of 482 unmarked, survival 0.002 before that
+  last marker**, against `verify.mutation_survival_max` 0.20. The after run took 36 min on four
+  cores once the orphan bug below was fixed (about 3 s a mutant; 20 to 30 s with the orphans).
+- **What the survivors were.** Untested outputs (`Display`/`Debug` of failures, reports, leaks,
+  stores and guards; the bench log lines; the median the bench prints), the fuzzer's stream
+  (splitmix64's shifts and xors, the name hash, `case_rng`, every mutation operator and
+  `interesting` value: now pinned against reference splitmix64 and FNV-1a values and a golden
+  digest of 6,500 mutated inputs), every path that reads the environment (`Config::from_env`,
+  `Fuzzer::run`, `Setup::from_env`, `EUC_VERIFY_PERF_SAMPLES`, both bench logs, the test log,
+  `EUC_VERIFY_KEEP_SCRATCH`), the watchdog (start, end, stop, the hang line of a public and a
+  hidden input), the panic hook's hand-off to the previous hook, the calibration loop's work,
+  the fixture world's ranges and drift, `TargetRun.failed` on replays and hidden failures, the
+  hidden variant's fixup, the decimal-stream edges, the canonical store folder as a secret, and
+  a file address with a query but no user.
+- **How the environment is tested.** The crate forbids `unsafe`, so a test cannot set a variable
+  in its own process (`set_var` is unsafe on edition 2024, and other test threads read the
+  environment). `tests/environment.rs` reruns its own binary with the variables set and one
+  child test selected (`--exact`); a child test returns at once unless the child marker is set,
+  so plain `cargo test` passes over it. The watchdog's hang path, which ends the process, is
+  tested the same way.
+- **Refactors, no behaviour change.** To test outputs the env-reading wrappers do not expose,
+  `bench` gained private `samples_from`, `median`, `sample_line`, `append_line`, `record_in`,
+  `record_counted_in`, `calibration_work` and `model_of`; each public function does what it
+  did. No production behaviour of the harness changed.
+- **Two real bugs, in `xtask mutants` (VER-37's runner).** First, a timed-out mutant's tests
+  were never killed: the runner ran `kill -KILL -<pgid>`, which util-linux's `kill` (the one in
+  these containers) reads as two signal names, exits 0 and kills nothing; only cargo died, and
+  its test processes ran on, spinning, for the rest of the run. Load climbed to 18 on four
+  cores, an infinite-allocation mutant's orphan was killed by the kernel for memory, and the
+  orphans may account for some of the container restarts. `kill_group` now passes `--` before
+  the group; `a_timed_out_suite_leaves_no_process_behind` fails without it. Second, a run cut off mid-mutant (here by a container restart)
+  leaves a build of the mutant in `target/mutants/target`. The next run's fresh copy keeps the
+  checkout's modified times, older than that build, so cargo took it as up to date and the next
+  baseline tested the mutant (it hung). `touch_sources` now stamps the files a suite mutates
+  before its baseline; `the_files_to_mutate_are_touched_before_the_baseline`.
+- **Equivalent markers** (VER-37's Still open allow list). `// mutants: equivalent <reason>`,
+  at the end of a line or alone on the line above, makes no mutants on that line; the run prints
+  every line it skipped and why, and a marker without a reason is reported and ignored. Only the
+  line's first `//` outside a string counts, so doc comments and strings mark nothing. Eight
+  lines in the harness carry one (9 mutants), and one in `euc_verify`:
+  - `fuzz.rs` panic hook, `unwrap_or(false)`: taken only while the thread's locals are torn down.
+  - `fuzz.rs` `Watchdog::begin`, `notify_one`: the watchdog never sleeps past the hang time.
+  - `fuzz.rs` `watch`, `drop(state)` before a hang exits: the process exits next.
+  - `fuzz.rs` `watch`, `hang - spent`: a begin wakes it with nothing spent; only a spurious wake
+    could tell `+` apart.
+  - `fuzz.rs` `run_with`, `drop(watchdog)`: dropped at the function's end anyway.
+  - `fuzz.rs` `run_hidden`, `hidden.add(&variant)`: defence in depth. No failure text holds a
+    variant's bytes today, so dropping the feed changes nothing visible; `Hidden::add` and the
+    withholding it feeds are tested directly
+    (`a_hidden_failure_that_would_show_a_fetched_variant_is_withheld`).
+  - `hidden.rs` `Guard::new`: is `Self::default()`.
+  - `euc_verify/src/hidden.rs` `GateHidden::off`: is `Self::default()` (outside the harness).
+  - `scratch.rs` `ScratchDir::keep`, `self.keep = true` (2): the path is moved out first, so the
+    drop has nothing to remove.
+- **`--file` and `--skip`.** `--file F` keeps mutants in matching files (the `euc_verify` run
+  covers `hidden.rs` alone, at about 95 s a mutant); `--skip N` resumes a run cut off after
+  `mutant N/...`. The rerun line carries `--file`.
+- **`euc_verify::hidden`.** `--crate euc_verify --file euc_verify/src/hidden.rs`, 29 mutants
+  (about 25 s each; the crate's tests take 93 s unmutated). Its tests were strengthened before
+  the first run (each gate kind's family, the guard holding only the gate's families and their
+  count in the line, the scrub's scope over `<gate>.*` and folders, the notice's exact text,
+  the withheld finding, a pack whose crate name leaks), which then let 2 of 27 survive: the
+  byte budget's sum (now `a_gate_whose_variants_pass_the_byte_budget_fails`, with sparse files of
+  zeros at the size limit, which make no guard windows; it adds about 15 s in debug) and
+  `GateHidden::off` (is `Self::default()`, marked). No run measured VER-38's tests alone here.
+- **Tests added:** unit tests in `bench` (8), `fixtures` (1), `fuzz` (8), `hidden` (4) and
+  `lib` (5), with stronger existing ones; new `tests/environment.rs` (9 parent tests and their
+  children) and `tests/panic_hook.rs`; one more each in `tests/fuzzer.rs` and `tests/hidden.rs`
+  and stronger assertions in both; 5 more in `euc_verify/tests/hidden_gate.rs`; `xtask`
+  `equivalent_markers_skip_their_line`, `the_files_to_mutate_are_touched_before_the_baseline`
+  and `a_timed_out_suite_leaves_no_process_behind`.
+- **Still open:**
+  - The golden digests in `fuzz::tests::the_mutator_is_pinned` make any change to the mutator a
+    deliberate one: a change there changes every reproducer's input, and the test says so.
+  - Equivalent markers are trusted text; a reviewer reads each reason. Person check: the marker
+    as the allow-list mechanism, and the nine reasons above.
+  - The container restarted four times during the runs (resources were normal each time: a
+    5-second memory, process and disk log showed nothing), so the runs were split with `--file`
+    and `--skip`; the whole-crate figure is the sum of those pieces.
+  - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 ### VER-08 Visual classifier checks
 

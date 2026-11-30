@@ -16,6 +16,8 @@ use euc_rhi::{
 use crate::gpu::layout;
 use crate::lights::GpuLight;
 use crate::mesh_sdf::{MESH_SDF_BRICK_SAMPLES, MESH_SDF_EMPTY};
+use crate::radiance_cache::RadiancePlan;
+use crate::sdf_clipmap::{CLIPMAP_CELL_VOXELS, CLIPMAP_LEVELS};
 use crate::surface_cache::{
     CacheLighting, FrameInputs, FramePlan, SurfaceCache, BOUNCE_DIRECTIONS, SURFACE_CACHE_TRACE_M,
 };
@@ -41,19 +43,34 @@ pub const SURFACE_CACHE_SDF: &str = "lighting.surface_cache.sdf";
 /// Words a field record takes in [`SURFACE_CACHE_SDF`].
 const FIELD_WORDS: usize = 16;
 /// `vec4<u32>`s an instance takes in [`SURFACE_CACHE_SCENE`].
-const INSTANCE_VEC4S: usize = 5;
+const INSTANCE_VEC4S: usize = 7;
 /// `vec4<u32>`s a card takes.
 const CARD_VEC4S: usize = 3;
-/// Bytes of the frame uniform: six `vec4`s and the directions.
-const FRAME_BYTES: u64 = 16 * (6 + BOUNCE_DIRECTIONS as u64);
+/// Bytes of the frame uniform: six `vec4`s, the directions, then the clipmap's and the radiance
+/// cache's parameters (a `vec4` and four arrays of four).
+const FRAME_BYTES: u64 = 16 * (6 + BOUNCE_DIRECTIONS as u64 + 1 + 16);
+/// The global distance-field clipmap's voxels (`array<u32>`, four voxels a word, LGT-39).
+pub const GI_SDF_CLIPMAP: &str = "lighting.gi.sdf_clipmap";
+/// Its cell table and instance lists (`array<u32>`).
+pub const GI_SDF_CLIPMAP_LISTS: &str = "lighting.gi.sdf_clipmap_lists";
 /// Workgroups along x before the dispatch wraps to y.
 const DISPATCH_X: u32 = 32_768;
 
 /// The trace and the card read, for any pass that binds the cache's `frame`, `scene`, `sdf`,
-/// `albedo_tex`, `normal_depth_tex` and `radiance_tex` (the radiance cache, LGT-39).
+/// `gsdf`, `gsdf_cells`, `probes`, `albedo_tex`, `normal_depth_tex` and `radiance_tex` (the
+/// radiance cache, LGT-39, and the screen probes, LGT-40).
 ///
-/// `scene`: instance `i` at `5 i`: three rotation columns with scale, inverse scale and voxel
-/// in `.w`, the camera-relative position, then `(field, first card, cards, 0)`; card `c` at
+/// `sdf_trace` sphere-traces the global distance-field clipmap (`gsdf`: per level and toroidal
+/// cell, 512 voxels of a lower bound in 32nds of the level's voxel, four a word) and, where the
+/// bound is under a voxel, the exact fields of the instances its cell lists (`gsdf_cells`:
+/// `offset | count << 24` per level and window cell, then the lists); a ray that leaves the
+/// clipmap returns `SC_ESCAPED`. `rc_sample` reads the radiance cache's probes (`probes`: a
+/// state word a probe, then 64 RGB9E5 texels a probe).
+///
+/// `scene`: instance `i` at `7 i`: three rotation columns with scale, inverse scale and voxel
+/// in `.w`, the camera-relative position, `(field, first card, cards, 0)`, then the
+/// camera-relative bounds of its mesh grown by a voxel (min, max), which its field is never
+/// nearer than; card `c` at
 /// `frame.counts.z + 3 c`: its box's min and max (mesh space), then `(x | y << 16, w | h << 16,
 /// axis | lit << 8, instance)`. `sdf`: field `f`'s 16 words at `16 f` (lattice min, voxel,
 /// lattice max, band in voxels, bricks, index offset, brick offset, two-sided), its brick index
@@ -63,7 +80,8 @@ const SC_PI: f32 = 3.14159265;
 const SC_NONE: u32 = 0xffffffffu;
 const SC_EMPTY: u32 = 0x80000000u;
 const SC_INSIDE: u32 = 0x40000000u;
-const SC_STEPS: u32 = 64u;
+const SC_ESCAPED: u32 = 0xfffffffeu;
+const SC_CLIP_STEPS: u32 = 256u;
 
 struct ScFrame {
     // Direction to the sun, w 1 when it shines.
@@ -77,6 +95,16 @@ struct ScFrame {
     // Frame, atlas width, atlas height, tiles.
     misc: vec4<u32>,
     dirs: array<vec4<f32>, 64>,
+    // Clipmap voxels a side, probes a side, radiance cache on, probes traced this frame.
+    gi: vec4<u32>,
+    // Per clipmap level: the window's lowest corner (camera-relative) and the voxel in w; the
+    // window's lowest world cell modulo the cells a side.
+    clip_min: array<vec4<f32>, 4>,
+    clip_wrap: array<vec4<u32>, 4>,
+    // Per probe level: the window's lowest corner and the spacing in w; its lowest world probe
+    // modulo the probes a side.
+    rc_min: array<vec4<f32>, 4>,
+    rc_wrap: array<vec4<u32>, 4>,
 };
 
 struct ScInstance {
@@ -116,11 +144,11 @@ fn sc_v3(v: vec4<u32>) -> vec3<f32> {
 }
 
 fn sc_instance(i: u32) -> ScInstance {
-    let a = scene[i * 5u];
-    let b = scene[i * 5u + 1u];
-    let c = scene[i * 5u + 2u];
-    let d = scene[i * 5u + 3u];
-    let e = scene[i * 5u + 4u];
+    let a = scene[i * 7u];
+    let b = scene[i * 7u + 1u];
+    let c = scene[i * 7u + 2u];
+    let d = scene[i * 7u + 3u];
+    let e = scene[i * 7u + 4u];
     return ScInstance(sc_v3(a), sc_v3(b), sc_v3(c), sc_f(a.w), sc_f(b.w), sc_f(c.w), sc_v3(d),
         e.x, e.y, e.z);
 }
@@ -225,55 +253,247 @@ fn sc_field_sample(f: u32, p: vec3<f32>) -> f32 {
     return acc;
 }
 
-fn sc_safe(v: f32) -> f32 {
-    if (abs(v) < 1e-8) {
-        return select(1e-8, -1e-8, v < 0.0);
-    }
-    return v;
+fn sc_is_hit(h: ScHit) -> bool {
+    return h.instance < SC_ESCAPED;
 }
 
-// The nearest hit of o + t d for t in (0, tmax) through every instance's field.
-fn sdf_trace(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> ScHit {
-    var best = tmax;
-    var hit = ScHit(tmax, SC_NONE);
-    for (var i = 0u; i < frame.counts.y; i = i + 1u) {
-        let inst = sc_instance(i);
-        let f = inst.field;
-        let om = sc_to_mesh(inst, o);
-        let dm = sc_to_mesh_dir(inst, d);
-        var lo = sc_field_lo(f);
-        var hi = sc_field_hi(f);
-        var omv = om;
-        var dmv = dm;
-        var t0 = 0.0;
-        var t1 = best * inst.inv_scale;
-        for (var k = 0u; k < 3u; k = k + 1u) {
-            let inv = 1.0 / sc_safe(dmv[k]);
-            let a = (lo[k] - omv[k]) * inv;
-            let b = (hi[k] - omv[k]) * inv;
-            t0 = max(t0, min(a, b));
-            t1 = min(t1, max(a, b));
-        }
-        if (t0 > t1) {
-            continue;
-        }
-        let eps = 0.25 * sc_field_voxel(f);
-        var t = t0;
-        for (var s = 0u; s < SC_STEPS; s = s + 1u) {
-            let p = om + dm * t;
-            let dist = sc_field_sample(f, p);
-            if (dist < eps) {
-                best = t * inst.scale;
-                hit = ScHit(best, i);
-                break;
-            }
-            t = t + max(dist, eps);
-            if (t > t1) {
-                break;
-            }
+struct ScVoxel {
+    level: u32,
+    iv: vec3<u32>,
+    found: bool,
+    // The level's voxel and storage wrap, read with constant indices.
+    voxel: f32,
+    wrap: vec3<u32>,
+};
+
+// Level lv's voxel at p (xyz), and w 1 where its window holds p.
+fn sc_level_voxel(lv: vec4<f32>, p: vec3<f32>) -> vec4<u32> {
+    let u = (p - lv.xyz) / lv.w;
+    let n = frame.gi.x;
+    let inside = all(u >= vec3<f32>(0.0)) && all(u < vec3<f32>(f32(n)));
+    return vec4<u32>(min(vec3<u32>(u), vec3<u32>(n - 1u)), select(0u, 1u, inside));
+}
+
+// The finest clipmap level whose window holds p, and the voxel there.
+fn sc_locate(p: vec3<f32>) -> ScVoxel {
+    let v0 = sc_level_voxel(frame.clip_min[0], p);
+    if (v0.w == 1u) {
+        return ScVoxel(0u, v0.xyz, true, frame.clip_min[0].w, frame.clip_wrap[0].xyz);
+    }
+    let v1 = sc_level_voxel(frame.clip_min[1], p);
+    if (v1.w == 1u) {
+        return ScVoxel(1u, v1.xyz, true, frame.clip_min[1].w, frame.clip_wrap[1].xyz);
+    }
+    let v2 = sc_level_voxel(frame.clip_min[2], p);
+    if (v2.w == 1u) {
+        return ScVoxel(2u, v2.xyz, true, frame.clip_min[2].w, frame.clip_wrap[2].xyz);
+    }
+    let v3 = sc_level_voxel(frame.clip_min[3], p);
+    return ScVoxel(3u, v3.xyz, v3.w == 1u, frame.clip_min[3].w, frame.clip_wrap[3].xyz);
+}
+
+// The clipmap's lower bound at a voxel, metres.
+fn sc_clip_bound(l: u32, iv: vec3<u32>, wrap: vec3<u32>, voxel: f32) -> f32 {
+    let c = frame.gi.x / 8u;
+    let cell = iv / 8u;
+    // (cell + wrap) mod c, both under c: no integer division.
+    let sum = cell + wrap;
+    let s = select(sum, sum - vec3<u32>(c), sum >= vec3<u32>(c));
+    let slot = l * c * c * c + s.x + c * (s.y + c * s.z);
+    let w = iv % 8u;
+    let at = slot * 512u + w.x + 8u * (w.y + 8u * w.z);
+    let q = (gsdf[at / 4u] >> (8u * (at % 4u))) & 0xffu;
+    return f32(q) * (1.0 / 32.0) * voxel;
+}
+
+// The largest of c and the bounds at p of the levels coarser than l that hold it.
+fn sc_coarser_bound(p: vec3<f32>, l: u32, c: f32) -> f32 {
+    var best = c;
+    if (l < 1u) {
+        let v = sc_level_voxel(frame.clip_min[1], p);
+        if (v.w == 1u) {
+            best = max(best, sc_clip_bound(1u, v.xyz, frame.clip_wrap[1].xyz, frame.clip_min[1].w));
         }
     }
-    return hit;
+    if (l < 2u) {
+        let v = sc_level_voxel(frame.clip_min[2], p);
+        if (v.w == 1u) {
+            best = max(best, sc_clip_bound(2u, v.xyz, frame.clip_wrap[2].xyz, frame.clip_min[2].w));
+        }
+    }
+    if (l < 3u) {
+        let v = sc_level_voxel(frame.clip_min[3], p);
+        if (v.w == 1u) {
+            best = max(best, sc_clip_bound(3u, v.xyz, frame.clip_wrap[3].xyz, frame.clip_min[3].w));
+        }
+    }
+    return best;
+}
+
+// The window cell's instance list: (offset, count) into gsdf_cells.
+fn sc_clip_list(l: u32, iv: vec3<u32>) -> vec2<u32> {
+    let c = frame.gi.x / 8u;
+    let cell = iv / 8u;
+    let e = gsdf_cells[l * c * c * c + cell.x + c * (cell.y + c * cell.z)];
+    return vec2<u32>(e & 0xffffffu, e >> 24u);
+}
+
+// The squared distance from p to instance i's bounds.
+fn sc_instance_near2(i: u32, p: vec3<f32>) -> f32 {
+    let lo = sc_v3(scene[i * 7u + 5u]);
+    let hi = sc_v3(scene[i * 7u + 6u]);
+    let e = max(max(lo - p, p - hi), vec3<f32>(0.0));
+    return e.x * e.x + e.y * e.y + e.z * e.z;
+}
+
+// Instance i's field distance at camera-relative p, metres, and its hit threshold.
+fn sc_instance_distance(i: u32, p: vec3<f32>) -> vec2<f32> {
+    let inst = sc_instance(i);
+    return vec2<f32>(sc_field_sample(inst.field, sc_to_mesh(inst, p)) * inst.scale,
+        0.25 * inst.voxel);
+}
+
+// The first hit of o + t d for t in [0, tmax] through the clipmap: SC_NONE past tmax or out of
+// steps, SC_ESCAPED where the ray leaves the clipmap first.
+fn sdf_trace(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> ScHit {
+    var t = 0.0;
+    for (var s = 0u; s < SC_CLIP_STEPS; s = s + 1u) {
+        if (t > tmax) {
+            return ScHit(t, SC_NONE);
+        }
+        let p = o + d * t;
+        let v = sc_locate(p);
+        if (!v.found) {
+            return ScHit(t, SC_ESCAPED);
+        }
+        let voxel = v.voxel;
+        let c = sc_clip_bound(v.level, v.iv, v.wrap, voxel);
+        if (c >= voxel) {
+            // Every level holding p bounds the distance from below: the coarser ones reach
+            // farther in open space.
+            t = t + sc_coarser_bound(p, v.level, c);
+            continue;
+        }
+        let list = sc_clip_list(v.level, v.iv);
+        var best = 2.0 * voxel;
+        var eps = best;
+        for (var e = 0u; e < list.y; e = e + 1u) {
+            let i = gsdf_cells[list.x + e];
+            if (sc_instance_near2(i, p) >= best * best) {
+                continue;
+            }
+            let de = sc_instance_distance(i, p);
+            if (de.x < de.y) {
+                return ScHit(t, i);
+            }
+            if (de.x < best) {
+                best = de.x;
+                eps = de.y;
+            }
+        }
+        t = t + max(best, eps);
+    }
+    return ScHit(t, SC_NONE);
+}
+
+// Whether camera-relative p is inside an instance the clipmap lists there.
+fn sc_inside(p: vec3<f32>) -> bool {
+    let v = sc_locate(p);
+    if (!v.found) {
+        return false;
+    }
+    let list = sc_clip_list(v.level, v.iv);
+    for (var e = 0u; e < list.y; e = e + 1u) {
+        if (sc_instance_distance(gsdf_cells[list.x + e], p).x < 0.0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn rc_exp2(e: i32) -> f32 {
+    return bitcast<f32>(u32(e + 127) << 23u);
+}
+
+fn rc_unpack(v: u32) -> vec3<f32> {
+    let s = rc_exp2(i32(v >> 27u) - 24);
+    return vec3<f32>(f32(v & 511u) * s, f32((v >> 9u) & 511u) * s, f32((v >> 18u) & 511u) * s);
+}
+
+fn rc_sgn(v: f32) -> f32 {
+    return select(1.0, -1.0, v < 0.0);
+}
+
+// The octahedral texel (x + 8 y, y up) holding direction d.
+fn rc_texel(d: vec3<f32>) -> u32 {
+    let s = abs(d.x) + abs(d.y) + abs(d.z);
+    var o = vec2<f32>(d.x / s, d.z / s);
+    if (d.y < 0.0) {
+        o = vec2<f32>((1.0 - abs(o.y)) * rc_sgn(o.x), (1.0 - abs(o.x)) * rc_sgn(o.y));
+    }
+    let i = min(u32((o.x * 0.5 + 0.5) * 8.0), 7u);
+    let j = min(u32((o.y * 0.5 + 0.5) * 8.0), 7u);
+    return i + 8u * j;
+}
+
+// Radiance arriving at camera-relative p from d out of the radiance cache: trilinear over the
+// traced probes outside geometry of the finest level whose window holds the eight around p
+// (else the coarsest, clamped); w is 1 where any was read, else 0.
+fn rc_sample(p: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
+    let n = frame.gi.y;
+    let nf = f32(n);
+    var pp = p;
+    var level = 3u;
+    for (var l = 0u; l < 4u; l = l + 1u) {
+        var lv = frame.rc_min[l];
+        if (lv.w <= 0.0) {
+            return vec4<f32>(0.0);
+        }
+        var fits = true;
+        for (var k = 0u; k < 3u; k = k + 1u) {
+            let u = (pp[k] - lv[k]) / lv.w - 0.5;
+            if (!(u >= 0.0 && u < nf - 1.0)) {
+                fits = false;
+            }
+        }
+        if (fits) {
+            level = l;
+            break;
+        }
+    }
+    var lv = frame.rc_min[level];
+    let wrap = frame.rc_wrap[level].xyz;
+    var base = vec3<u32>(0u);
+    var frac = vec3<f32>(0.0);
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        let u = clamp((pp[k] - lv[k]) / lv.w - 0.5, 0.0, nf - 1.0);
+        let b = min(u32(floor(u)), n - 2u);
+        base[k] = b;
+        frac[k] = clamp(u - f32(b), 0.0, 1.0);
+    }
+    let texel = rc_texel(d);
+    let total = 4u * n * n * n;
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+        let o = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, corner >> 2u);
+        var w = 1.0;
+        w = w * select(1.0 - frac.x, frac.x, o.x == 1u);
+        w = w * select(1.0 - frac.y, frac.y, o.y == 1u);
+        w = w * select(1.0 - frac.z, frac.z, o.z == 1u);
+        let s = (base + o + wrap) % vec3<u32>(n);
+        let slot = level * n * n * n + s.x + n * (s.y + n * s.z);
+        if (probes[slot] != 1u || w <= 0.0) {
+            continue;
+        }
+        let c = rc_unpack(probes[total + slot * 64u + texel]);
+        sum = vec3<f32>(sum.x + c.x * w, sum.y + c.y * w, sum.z + c.z * w);
+        weight = weight + w;
+    }
+    if (weight > 1e-4) {
+        return vec4<f32>(sum * (1.0 / weight), 1.0);
+    }
+    return vec4<f32>(0.0);
 }
 
 fn sc_field_normal(f: u32, p: vec3<f32>) -> vec3<f32> {
@@ -375,6 +595,9 @@ struct ScLight {
 @group(0) @binding(6) var normal_depth_tex: texture_2d<f32>;
 @group(0) @binding(7) var radiance_tex: texture_2d<f32>;
 @group(0) @binding(8) var<storage, read_write> lighting: array<vec4<f32>>;
+@group(0) @binding(9) var<storage, read> gsdf: array<u32>;
+@group(0) @binding(10) var<storage, read> gsdf_cells: array<u32>;
+@group(0) @binding(11) var<storage, read> probes: array<u32>;
 
 fn sc_card_point(card: ScCard, i: u32, j: u32, depth: f32) -> vec3<f32> {
     let k = card.axis / 2u;
@@ -431,7 +654,7 @@ fn surface_cache_light(@builtin(workgroup_id) wg: vec3<u32>,
     var direct = vec3<f32>(0.0);
     if (frame.to_sun.w > 0.5) {
         let ndl = sc_dot(n, frame.to_sun.xyz);
-        if (ndl > 0.0 && sdf_trace(o, frame.to_sun.xyz, TRACE_M).instance == SC_NONE) {
+        if (ndl > 0.0 && !sc_is_hit(sdf_trace(o, frame.to_sun.xyz, TRACE_M))) {
             direct = direct + frame.sun.xyz * ndl;
         }
     }
@@ -459,7 +682,7 @@ fn surface_cache_light(@builtin(workgroup_id) wg: vec3<u32>,
         if (attenuation <= 0.0) {
             continue;
         }
-        if (sdf_trace(o, l, max(dist - bias, 0.0)).instance != SC_NONE) {
+        if (sc_is_hit(sdf_trace(o, l, max(dist - bias, 0.0)))) {
             continue;
         }
         direct = direct + light.color.xyz * (attenuation * ndl);
@@ -483,8 +706,14 @@ fn surface_cache_light(@builtin(workgroup_id) wg: vec3<u32>,
         if (d.y >= 0.0) {
             radiance = frame.sky_up.xyz;
         }
-        if (hit.instance != SC_NONE) {
+        if (sc_is_hit(hit)) {
             radiance = card_radiance(o, d, hit);
+        } else if (hit.instance == SC_ESCAPED && frame.gi.z == 1u) {
+            // Beyond the clipmap: the radiance cache where it has probes, else the sky.
+            let far = rc_sample(o + d * hit.t, d);
+            if (far.w > 0.0) {
+                radiance = far.xyz;
+            }
         }
         sum = sum + radiance;
     }
@@ -570,12 +799,12 @@ type Pipeline = (PipelineHandle, BindGroupLayout);
 
 /// A growable GPU buffer.
 #[derive(Default)]
-struct Grown {
+pub(crate) struct Grown {
     buffer: Option<(Buffer, u64)>,
 }
 
 impl Grown {
-    fn ensure(
+    pub(crate) fn ensure(
         &mut self,
         device: &Device,
         label: &str,
@@ -595,11 +824,11 @@ impl Grown {
         Ok(b)
     }
 
-    fn get(&self) -> Option<Buffer> {
+    pub(crate) fn get(&self) -> Option<Buffer> {
         self.buffer.map(|(b, _)| b)
     }
 
-    fn destroy(&mut self, device: &Device) {
+    pub(crate) fn destroy(&mut self, device: &Device) {
         if let Some((b, _)) = self.buffer.take() {
             device.destroy_buffer(b);
         }
@@ -647,7 +876,7 @@ impl SurfaceCacheDispatch {
         );
     }
 
-    fn record(
+    pub(crate) fn record(
         encoder: &mut CommandEncoder,
         label: &str,
         (pipeline, group): (PipelineHandle, BindGroupLayout),
@@ -655,6 +884,9 @@ impl SurfaceCacheDispatch {
         groups: [u32; 2],
         timestamps: Option<PassTimestamps>,
     ) {
+        if groups[0] == 0 {
+            return;
+        }
         encoder.begin_compute_pass(&ComputePassDesc {
             label: label.to_string(),
             timestamps,
@@ -684,6 +916,14 @@ pub struct SurfaceCacheGpu {
     tiles: Grown,
     /// The cache's mesh generation the field buffer holds.
     sdf_generation: Option<u64>,
+    /// The clipmap's voxels ([`GI_SDF_CLIPMAP`]), whole once uploaded.
+    gsdf: Option<(Buffer, u64)>,
+    gsdf_whole: bool,
+    /// Its cell table and lists ([`GI_SDF_CLIPMAP_LISTS`]), and the generation they hold.
+    gsdf_cells: Grown,
+    gsdf_cells_generation: Option<u64>,
+    /// Bound for the probes when no radiance cache runs.
+    no_probes: Buffer,
     light: (PipelineHandle, BindGroupLayout),
     combine: (PipelineHandle, BindGroupLayout),
 }
@@ -727,6 +967,11 @@ impl SurfaceCacheGpu {
             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
         ))?;
         let (light, combine) = pipelines(device, shaders)?;
+        let no_probes = device.create_buffer(&BufferDesc::new(
+            "lighting.surface_cache.no_probes",
+            16,
+            BufferUsage::STORAGE,
+        ))?;
         Ok(Self {
             size,
             albedo,
@@ -740,9 +985,86 @@ impl SurfaceCacheGpu {
             sdf: Grown::default(),
             tiles: Grown::default(),
             sdf_generation: None,
+            gsdf: None,
+            gsdf_whole: false,
+            gsdf_cells: Grown::default(),
+            gsdf_cells_generation: None,
+            no_probes,
             light,
             combine,
         })
+    }
+
+    /// The frame uniform (the clipmap's and radiance cache's parameters included).
+    pub(crate) fn frame_buffer(&self) -> Buffer {
+        self.frame
+    }
+
+    pub(crate) fn albedo_texture(&self) -> Texture {
+        self.albedo
+    }
+
+    pub(crate) fn normal_depth_texture(&self) -> Texture {
+        self.normal_depth
+    }
+
+    /// The clipmap's voxels and lists, once a frame was prepared.
+    pub fn clipmap_buffers(&self) -> Option<(Buffer, Buffer)> {
+        Some((self.gsdf?.0, self.gsdf_cells.get()?))
+    }
+
+    /// Uploads the clipmap's cells composed by `plan`, or all of it into a new buffer.
+    fn upload_clipmap(
+        &mut self,
+        device: &Device,
+        cache: &SurfaceCache,
+        plan: &FramePlan,
+    ) -> Result<(), LightingError> {
+        let clip = cache.clipmap();
+        let bytes = clip.voxels().len() as u64;
+        if self.gsdf.is_none_or(|(_, size)| size != bytes) {
+            if let Some((b, _)) = self.gsdf.take() {
+                device.destroy_buffer(b);
+            }
+            let b = device.create_buffer(&BufferDesc::new(
+                GI_SDF_CLIPMAP,
+                bytes,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))?;
+            self.gsdf = Some((b, bytes));
+            self.gsdf_whole = false;
+        }
+        let (buffer, _) = self.gsdf.expect("made above");
+        if !self.gsdf_whole {
+            device.write_buffer(buffer, 0, clip.voxels())?;
+            self.gsdf_whole = true;
+        } else {
+            // Runs of consecutive slots, one write each.
+            let mut i = 0;
+            let d = &plan.clip_dirty;
+            while i < d.len() {
+                let mut j = i + 1;
+                while j < d.len() && d[j] == d[j - 1] + 1 {
+                    j += 1;
+                }
+                let from = d[i] as usize * CLIPMAP_CELL_VOXELS;
+                let to = (d[j - 1] as usize + 1) * CLIPMAP_CELL_VOXELS;
+                device.write_buffer(buffer, from as u64, &clip.voxels()[from..to])?;
+                i = j;
+            }
+        }
+        if self.gsdf_cells_generation != Some(clip.lists_generation()) {
+            let words = clip.lists();
+            let b = self.gsdf_cells.ensure(
+                device,
+                GI_SDF_CLIPMAP_LISTS,
+                words.len() as u64 * 4,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            )?;
+            device.write_buffer(b, 0, &u32_bytes(words))?;
+            self.gsdf_cells_generation = Some(clip.lists_generation());
+        }
+        Ok(())
     }
 
     pub fn size(&self) -> [u32; 2] {
@@ -772,6 +1094,7 @@ impl SurfaceCacheGpu {
         cache: &SurfaceCache,
         plan: &FramePlan,
         lighting: &CacheLighting,
+        radiance: Option<(&RadiancePlan, Buffer, u32)>,
     ) -> Result<Option<SurfaceCacheDispatch>, LightingError> {
         if cache.atlas_size() != self.size {
             return Err(LightingError::BadMeshCards(format!(
@@ -816,7 +1139,8 @@ impl SurfaceCacheGpu {
             device.write_texture(self.normal_depth, &region, &normal_depth, None)?;
             device.write_texture(self.emissive, &region, &emissive, None)?;
         }
-        if plan.tiles.is_empty() {
+        self.upload_clipmap(device, cache, plan)?;
+        if plan.tiles.is_empty() && radiance.is_none() {
             return Ok(None);
         }
         // Fields, when the set of meshes changed.
@@ -851,6 +1175,8 @@ impl SurfaceCacheGpu {
                 0,
             ]);
             scene.push([inst.field, inst.card_first, inst.card_count, 0]);
+            scene.push([f(inst.lo[0]), f(inst.lo[1]), f(inst.lo[2]), 0]);
+            scene.push([f(inst.hi[0]), f(inst.hi[1]), f(inst.hi[2]), 0]);
         }
         let cards_at = scene.len() as u32;
         for card in cache.cards() {
@@ -905,7 +1231,9 @@ impl SurfaceCacheGpu {
             u64::from(tiles) * 16,
             BufferUsage::STORAGE | BufferUsage::COPY_DST,
         )?;
-        device.write_buffer(tile_buffer, 0, &u32_bytes(plan.tiles.as_flattened()))?;
+        if tiles > 0 {
+            device.write_buffer(tile_buffer, 0, &u32_bytes(plan.tiles.as_flattened()))?;
+        }
         let mut record: Vec<u8> = Vec::with_capacity(FRAME_BYTES as usize);
         let v4 = |out: &mut Vec<u8>, v: [f32; 3], w: f32| {
             for x in [v[0], v[1], v[2], w] {
@@ -936,8 +1264,39 @@ impl SurfaceCacheGpu {
                 record.extend(x.to_le_bytes());
             }
         }
+        // The clipmap and the radiance cache (LGT-39).
+        let clip = cache.clipmap();
+        let levels = clip.levels(plan.origin);
+        let (probes_per_side, rc_on, rc_count) = match radiance {
+            Some((rp, _, n)) => (n, 1, rp.probes.len() as u32),
+            None => (0, 0, 0),
+        };
+        for v in [clip.settings().resolution, probes_per_side, rc_on, rc_count] {
+            record.extend(v.to_le_bytes());
+        }
+        for l in &levels {
+            v4(&mut record, l.min, l.voxel);
+        }
+        for l in &levels {
+            for v in [l.wrap[0], l.wrap[1], l.wrap[2], 0] {
+                record.extend(v.to_le_bytes());
+            }
+        }
+        let probe_levels = radiance.map(|(rp, _, _)| rp.levels).unwrap_or_default();
+        for l in &probe_levels {
+            v4(&mut record, l.min, l.spacing);
+        }
+        for l in &probe_levels {
+            for v in [l.wrap[0], l.wrap[1], l.wrap[2], 0] {
+                record.extend(v.to_le_bytes());
+            }
+        }
+        debug_assert_eq!(record.len() as u64, FRAME_BYTES);
+        debug_assert_eq!(levels.len(), CLIPMAP_LEVELS);
         device.write_buffer(self.frame, 0, &record)?;
         let sdf = self.sdf.get().expect("written above");
+        let (gsdf, gsdf_cells) = self.clipmap_buffers().expect("uploaded above");
+        let probes = radiance.map_or(self.no_probes, |(_, b, _)| b);
         let groups = [tiles.min(DISPATCH_X), tiles.div_ceil(DISPATCH_X)];
         Ok(Some(SurfaceCacheDispatch {
             light: self.light,
@@ -952,6 +1311,9 @@ impl SurfaceCacheGpu {
                 BindingResource::Texture(self.normal_depth),
                 BindingResource::Texture(self.radiance),
                 BindingResource::buffer(self.lighting),
+                BindingResource::buffer(gsdf),
+                BindingResource::buffer(gsdf_cells),
+                BindingResource::buffer(probes),
             ],
             combine_bindings: vec![
                 BindingResource::buffer(self.frame),
@@ -988,7 +1350,7 @@ impl SurfaceCacheGpu {
         lighting: &CacheLighting,
         timer: Option<&GpuTimer>,
     ) -> Result<(), LightingError> {
-        if let Some(dispatch) = self.prepare(device, cache, plan, lighting)? {
+        if let Some(dispatch) = self.prepare(device, cache, plan, lighting, None)? {
             if let Some(t) = timer {
                 t.begin_frame();
             }
@@ -1048,18 +1410,23 @@ impl SurfaceCacheGpu {
         }
         device.destroy_buffer(self.lighting);
         device.destroy_buffer(self.frame);
+        device.destroy_buffer(self.no_probes);
+        if let Some((b, _)) = self.gsdf.take() {
+            device.destroy_buffer(b);
+        }
         for g in [
             &mut self.lights,
             &mut self.scene,
             &mut self.sdf,
             &mut self.tiles,
+            &mut self.gsdf_cells,
         ] {
             g.destroy(device);
         }
     }
 }
 
-fn u32_bytes(words: &[u32]) -> Vec<u8> {
+pub(crate) fn u32_bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
@@ -1134,6 +1501,9 @@ fn pipelines(
             (c, texture),
             (c, texture),
             (c, BindingType::STORAGE_RW),
+            (c, BindingType::STORAGE_READ),
+            (c, BindingType::STORAGE_READ),
+            (c, BindingType::STORAGE_READ),
         ],
     )?;
     // Module-scope declarations are order-free in WGSL: the trace reads the light pass's

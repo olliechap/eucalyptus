@@ -44,8 +44,14 @@
   encode as `MVCE` (`encode_chunk_edits`, `decode_chunk_edits`, a region-bounded decoder for
   bytes from the network), a catch-up loads with `load_region_edits`, and `region_base_hash`
   is a region's fixed FNV-1a-64 base hash; the edit types derive `Reflect` (VOX-08b, review).
+  `euc_voxel_net` (L4, shared) replicates edits: a client's request is validated, applied and
+  sent as ordered per-region batches to every client a region reaches, paced by bytes; the
+  server and the follow are behind the non-default `unfinished-sync` feature, since edits
+  replicate but there is no catch-up or resync until VOX-08e, so it is not for sessions with
+  late joiners (VOX-08d, review).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades,
-  replicated edits (VOX-08d, then catch-up and resync in VOX-08e), the agent surface (VOX-10).
+  catch-up and resync for replicated edits (VOX-08e), the sync pass's cost (VOX-12), the agent
+  surface (VOX-10).
 
 v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08e under P4m.
 
@@ -1332,7 +1338,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VOX-08b, VOX-08c, REPL-05, REPL-06, REPL-10 | todo |
+| P4m | M | VOX-08b, VOX-08c, REPL-05, REPL-06, REPL-10 | review |
 
 **Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1). Its expansion
 (`plans/p4m-b16-vox08d-expansion.md`) was past M, so the delegated review
@@ -1494,11 +1500,67 @@ replication spec (events, relevance, RPCs); `reviews/p4m-b16-vox08-plan-ruling.m
 P1 and P2; `reviews/p4m-b16d-vox08d-plan-ruling.md` R1 to R7, R9 and R10;
 `plans/p4m-b16-vox08d-expansion.md` sections 2 and 3.
 
+**Built (review).** `euc_voxel_net` in `engine/crates/rendering/euc_voxel_net`, L4, `side =
+"shared"`, `"euc_voxel_net": 4` in `engine/layers.ron` with no peer edge, and a `LEAN` row in
+`engine/xtask/src/server.rs` (no `euc_voxel`, renderer, RHI, materials or wgpu). Edits replicate;
+no catch-up or resync until VOX-08e; not for sessions with late joiners.
+- **The gate (R2).** The server and the follow (`add_voxel_server`, `add_voxel_follow` and what
+  they use) are built only under `unfinished-sync`, off by default. The crate's dev-dependency on
+  itself with the feature turns it on for its own tests, so the workspace clippy
+  (`--all-targets`) and `cargo test` build, lint and test the gated code with no change to
+  `engine/ci/pre-merge.ron`. `xtask check-server` gained `check_unfinished` (the `UNFINISHED`
+  table, with two unit tests): no workspace crate's normal build with its default features turns
+  the feature on. Without the feature the validator refuses every request as
+  `"voxel: unknown field"`, since no server exists.
+- **Wire (R5).** All four RPCs and both components in `wire::v1`, every field documented with
+  how VOX-08e uses it. The derive has no arrays, so region coordinates and rects are flat fields
+  (`region_x`, `region_y`, `rect_x` to `rect_h`), not `[u16; 2]` and `[u32; 4]`. Hashes are `i64`
+  bit patterns. Hello hashes: a registry with only `register_voxel_replication` (40 m regions)
+  has `schema_hash` 0xa4f8_275e_42db_e260 and `class_table_hash` 0xc27f_e621_4cc8_e9b8, pinned
+  by `the_voxel_types_pin_the_schema_hash` beside `EDITS_VERSION == 2` and
+  `CHUNK_EDITS_VERSION == 1`; an empty registry's are 0x35b7_7be6_0a4b_e5ac and
+  0x2d68_33f1_e1b0_3e66. Replication's `GOLDEN_SCHEMA_HASH`, `GOLDEN_CLASS_TABLE_HASH` and
+  `euc_gameplay_net`'s pins are unchanged. A client without the voxel registry, or with another
+  region radius, is refused at `Hello`.
+- **Replication.** Two read-only accessors, `ReplicationServer::multicast_reaches` (built on
+  `sendable`, what multicast delivery uses) and `queued_rpcs`, in the replication spec's API
+  block; no behaviour changed. Their tests are `multicast_reaches_is_what_multicast_uses` in
+  `tests/relevancy.rs` (its spatial and fault helpers are there, not in `tests/rpc.rs`) and
+  `queued_rpcs_counts_the_queue` in `tests/rpc.rs`.
+- **Settings.** `voxel.net_max_edits_per_request`, `voxel.net_max_edit_area`,
+  `voxel.net_pixels_per_s` and `voxel.net_edits_kbps`, all live (`VoxelNetParams::apply_setting`
+  reads each), with the `NoMoreThan` rule against `repl.budget_kbps_avg`; the runtime clamp to
+  half of it warns once.
+- **Choices made here.** `request_edits` takes `&mut World` (the client's pixel bucket lives in
+  the follow's resource). A client's bucket refills by the server ticks it has heard, which
+  advance with snapshots and events, so a session with no snapshot traffic at all holds it; the
+  tests' sessions carry one moving pawn, as a game has. A client that sees a region spawn as
+  unedited and its first batch in one receive (latency bunching) still follows it: an `Unsynced`
+  region at its base takes seq 1, since the base and seq 1 are the server's state at 1.
+  One disagreement follows (`reviews/p4m-b16d-pr864-review.md` C4): a region whose spawn goes in
+  the same send as its first batch is not reached at that send's sync pass, so the server never
+  syncs it (from the next pass `edited` keeps it unsynced), while the client, having applied seq
+  1, is `Synced { 1 }`. The client follows every later batch, since multicast reaches it, but its
+  own requests there are refused as `"voxel: region not relevant"` (`Invalid`, at `Info`) for as
+  long as the region stays in view. Safe behind the gate; VOX-08e's catch-up syncs it, and its
+  test is `a_region_spawned_with_its_first_batch_takes_edits_after_its_catch_up`.
+  `VoxelNetError` gained `Refused` (a client-side check's stable reason) and `Registry`.
+- **Measured.** The sync pass (the whole idle flush) at 64 clients × 1,024 regions: 0.75 ms a
+  send optimised, in a cloud container, over R9's 0.25 ms, so VOX-12 is filed. Each peer's voxel
+  bytes over 10 s at 4 KB/s: 41,140 (the bound is 40,960 plus one group), 23.4 bytes a slice.
+- **Follow-ups filed.** REPL-41 (voxel region state in replay keyframes, V18) and VOX-12 (the
+  sync pass's cost, R9).
+
+Not verified here: the full `cargo run -p xtask -- ci` (run by the coordinator), Miri, the
+determinism double run, cargo-deny, `check-server` with the feature on (the tests build it on;
+no non-test build may), and instrumented `cargo fuzz` runs (the `client_rpc` target built and
+ran its seeds and 40 s of uninstrumented inputs). Person checks P1 and P2 stand.
+
 ### VOX-08e Voxel catch-up and resync
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VOX-08d | todo |
+| P4m | M | VOX-08d, VOX-12 | todo |
 
 **Goal.** Split from VOX-08d (`reviews/p4m-b16d-vox08d-plan-ruling.md`). A client that joins late,
 re-enters a region, or misses a batch gets the region's chunk edits as an absolute catch-up, and
@@ -1542,6 +1604,8 @@ and adds no layer row.
 - R1's two cases: `a_join_spawn_edited_in_flight_converges` and
   `a_held_despawn_reentry_converges`;
 - R8: `a_page_at_or_below_the_seq_is_dropped_without_a_resync`;
+- the same-send case of VOX-08d's seq-1 choice (`reviews/p4m-b16d-pr864-review.md` C4):
+  `a_region_spawned_with_its_first_batch_takes_edits_after_its_catch_up`;
 - two clients converging over a bad link;
 - honest clients never refused over the bad-link seeds;
 - a late joiner;
@@ -1570,6 +1634,32 @@ written by `tests/fuzz_seeds.rs` (deferred from VOX-08b).
 `reviews/p4m-b16-vox08-plan-ruling.md` V3, V9, V12, V13 and V15;
 `reviews/p4m-b16d-vox08d-plan-ruling.md` R1, R2 and R8; `plans/p4m-b16-vox08d-expansion.md`
 section 4.
+
+### VOX-12 The voxel sync pass's cost
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | VOX-08d | todo |
+
+**Goal.** Filed by VOX-08d under `reviews/p4m-b16d-vox08d-plan-ruling.md` R9. The server's sync
+pass, the first step of `flush_voxel_server`, asks `ReplicationServer::multicast_reaches` once
+for every client and every region on every send. At 64 clients × 1,024 regions the idle flush
+measured 0.75 ms a send optimised in a cloud container, against the 0.25 ms R9 sets.
+
+**Scope.** Bring the idle flush under 0.25 ms a send at 64 clients × 1,024 regions on the
+reference machine, allocating nothing, with the same synced sets after every send: for example
+asking replication only about regions whose reach can have changed since the last send, or one
+lookup a client instead of one a pair. Any new replication accessor is read-only and goes into
+the replication spec's API block.
+
+**Done when.** `the_sync_pass_cost_at_64_clients_and_1024_regions` reports under 0.25 ms on the
+reference machine and its figure is in the module spec's CPU row; `cargo test -p euc_voxel_net`
+and `cargo run -p xtask -- ci` pass.
+
+**Review.** Networking code gets a person's review.
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md) (Performance budgets, Integration points:
+replication).
 
 ### VOX-10 Voxel agent surface
 

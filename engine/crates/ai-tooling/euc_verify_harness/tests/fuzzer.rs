@@ -63,6 +63,10 @@ fn the_seeds_run_first_unchanged() {
         }))
         .run_with(&smoke(3));
     assert_eq!(report.runs[0].cases, 10);
+    assert!(
+        !report.runs[0].failed,
+        "a target whose inputs pass has not failed"
+    );
     assert_eq!(SEEN.load(Ordering::SeqCst), 10);
 }
 
@@ -83,7 +87,17 @@ fn a_panicking_target_fails_with_a_reproducer_that_replays() {
     assert!(matches!(&failure.kind, FailureKind::Panic(m) if m.contains("first byte 0xFF")));
     let case = failure.case.expect("a numbered case");
     assert!(case >= 2, "the seeds pass");
+    assert!(report.runs[0].failed);
+    assert_eq!(
+        report.runs[0].cases,
+        case + 1,
+        "the run stops at its failure"
+    );
     let file = failure.reproducer.clone().expect("a reproducer");
+    assert_eq!(
+        file.file_name().unwrap().to_str().unwrap(),
+        format!("seed-{:x}-case-{case}.bin", failure.seed)
+    );
     let bytes = std::fs::read(&file).unwrap();
     assert_eq!(bytes[0], 0xFF);
     // The same seed and case make the same input.
@@ -105,6 +119,10 @@ fn a_panicking_target_fails_with_a_reproducer_that_replays() {
         .target(Target::new("fragile", seeds(), fragile))
         .run_with(&replay);
     assert_eq!(again.runs[0].cases, 1);
+    assert!(
+        again.runs[0].failed,
+        "a failed replay marks its target failed"
+    );
     assert_eq!(again.failures.len(), 1);
     assert_eq!(again.failures[0].case, None);
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
@@ -202,7 +220,46 @@ fn a_round_trip_that_writes_different_bytes_fails() {
     let caught = std::panic::catch_unwind(|| round_trip(&[2, 7, 7], decode, growing));
     let message = caught.unwrap_err();
     let text = message.downcast_ref::<String>().unwrap();
-    assert!(text.contains("round trip"), "{text}");
+    // [2, 7, 7] decodes to [7, 7]; written as [3, 7, 7, 0], which decodes to [7, 7, 0] and is
+    // written as [4, 7, 7, 0, 0]: the first byte differs.
+    assert_eq!(
+        text,
+        "round trip: writing a decoded value twice gave different bytes (4 then 5 bytes, first \
+         difference at byte 0)"
+    );
+    // A writer whose second write differs later: the first difference is where it is.
+    // [7, 7] is written [2, 9, 9], which decodes to [9, 9] and is written [2, 9, 11].
+    let tagged = |v: &Vec<u8>| vec![2, 9, v.len() as u8 + v[0]];
+    let caught = std::panic::catch_unwind(|| round_trip(&[2, 7, 7], decode, tagged));
+    let text = caught
+        .unwrap_err()
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap();
+    assert!(
+        text.ends_with("(3 then 3 bytes, first difference at byte 2)"),
+        "{text}"
+    );
+    // A writer whose bytes do not decode.
+    let broken = |_: &Vec<u8>| vec![9];
+    let caught = std::panic::catch_unwind(|| round_trip(&[1, 7], decode, broken));
+    let text = caught
+        .unwrap_err()
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        text,
+        "round trip: the 1 bytes written from a decoded value do not decode: \"short\""
+    );
+}
+
+#[test]
+fn a_target_keeps_its_name_and_length_limit() {
+    let target = Target::new("short", seeds(), |_| {}).max_len(5);
+    assert_eq!(target.name(), "short");
+    assert!((2..500).all(|case| target.input(3, case).len() <= 5));
+    assert!((2..500).any(|case| target.input(3, case).len() == 5));
 }
 
 #[test]
@@ -235,4 +292,5 @@ fn a_time_budget_runs_until_it_is_spent() {
         .target(Target::new("timed", seeds(), |_| {}))
         .run_with(&config);
     assert!(report.runs[0].cases > 2, "{report}");
+    assert!((1000..5000).contains(&report.runs[0].millis), "{report}");
 }

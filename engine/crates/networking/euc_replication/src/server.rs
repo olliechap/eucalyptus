@@ -1107,6 +1107,25 @@ impl ReplicationServer {
             .is_some_and(|c| c.rel.is_relevant(net))
     }
 
+    /// Whether a `Multicast` RPC about `net` queued now would reach `connection` at the next
+    /// send, judged as of the last send: whether `connection` has `net` spawned and `net` is
+    /// relevant to it (grace included), the predicate `multicast` delivery uses. Unlike
+    /// [`Self::is_relevant`] it needs the entity spawned there, so it is false while a `Spawn`
+    /// is held back (REPL-10's join budget) and while a held-back `Despawn` keeps an entity that
+    /// is no longer relevant. Read-only (VOX-08d).
+    pub fn multicast_reaches(&self, connection: ConnectionId, net: NetEntity) -> bool {
+        self.clients
+            .get(&connection)
+            .is_some_and(|c| multicast_relevant(c, net))
+    }
+
+    /// The RPCs waiting in `connection`'s queue for the next send: its `ToClient` RPCs and the
+    /// reliable multicast copies that backpressure held back, at most [`MAX_QUEUED_RPCS`].
+    /// `None` for a connection that is not a client. Read-only (VOX-08d).
+    pub fn queued_rpcs(&self, connection: ConnectionId) -> Option<usize> {
+        self.clients.get(&connection).map(|c| c.rpc_out.len())
+    }
+
     /// Whether `net` is dormant: unchanged for its class's `dormancy_after_s`, and nothing about
     /// it waits to go to any client (newer state than a client's covered state, or a pending
     /// spawn). REPL-07 leaves dormant entities out of priority.

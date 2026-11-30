@@ -1974,3 +1974,56 @@ fn a_re_entry_while_events_is_held_converges() {
     let x = s.clients[0].world.get::<Position>(p).unwrap().x;
     assert!((x - 12.5).abs() < 0.01, "the client is at {x}");
 }
+
+/// VOX-08d (the VOX-08 ruling's V4): `multicast_reaches` read between two sends is exactly
+/// whether a multicast queued for the send before it was delivered, across a `Spawn` and a
+/// `Despawn` that are held back. While the spawn is held the entity is relevant but not reached;
+/// while the despawn is held the client still holds it, but it is neither relevant nor reached.
+#[test]
+fn multicast_reaches_is_what_multicast_uses() {
+    use common::rpcs::{rpc_builder, Wave};
+    let mut b = rpc_builder();
+    b.register::<Orders>().unwrap();
+    let mut s = Session::configured_with(1, |_| None, &config(0.0), &b);
+    s.server.core.set_relevancy_mode(RelevancyMode::Spatial);
+    s.connect_all();
+    look(&mut s, 0, at(0.0, 0.0));
+    let conn = s.server_conn(0).unwrap();
+    let waves = |s: &Session| {
+        s.clients[0]
+            .world
+            .resource::<euc_replication::RpcInbox<Wave>>()
+            .map_or(0, |i| i.received().len())
+    };
+    faults::inject(conn, FaultKind::Spawn, SendFault::Blocked, 4);
+    let e = thing(&mut s, "pawn", Some(at(5.0, 0.0)));
+    s.step();
+    let net = s.server.core.net_entity(e).unwrap();
+    let (mut held_spawn, mut held_despawn, mut delivered) = (0, 0, 0);
+    for k in 0..40u8 {
+        if k == 12 {
+            faults::inject(conn, FaultKind::Despawn, SendFault::Blocked, 1_000);
+            place(&mut s, e, at(1_000.0, 0.0));
+        }
+        if k == 24 {
+            faults::clear();
+        }
+        if k == 30 {
+            place(&mut s, e, at(5.0, 0.0));
+        }
+        s.server.core.multicast(net, Wave { id: k }).unwrap();
+        s.step();
+        let reaches = s.server.core.multicast_reaches(conn, net);
+        assert_eq!(waves(&s) == 1, reaches, "tick {k}");
+        let relevant = s.server.core.is_relevant(conn, net);
+        held_spawn += usize::from(relevant && !holds(&s, 0, e));
+        held_despawn += usize::from(!relevant && holds(&s, 0, e));
+        delivered += usize::from(reaches);
+        assert!(!reaches || (relevant && holds(&s, 0, e)), "tick {k}");
+    }
+    assert!(held_spawn > 0, "a spawn was held back");
+    assert!(held_despawn > 0, "a despawn was held back");
+    assert!(delivered > 0 && delivered < 40);
+    assert!(holds(&s, 0, e) && s.server.core.multicast_reaches(conn, net));
+    assert!(!s.server.core.multicast_reaches(ConnectionId(u32::MAX), net));
+}
