@@ -1,12 +1,19 @@
 //! The Rust back end for graphs (SCRIPT-06): [`GraphCompiler::emit_rust`] writes a
 //! [`GraphProgram`] as a Rust module that runs on [`crate::compiled`]'s runtime.
 //!
-//! The module has one function per block. Each op is preceded by the op budget's charge and a
+//! The module has one function per block, and `run` runs a path's blocks in turn. Each op has a
 //! `// node <id>` comment naming the graph node it came from, reads its operands (a constant
 //! register as a literal with the same bits, a register the block computed as a typed local,
-//! any other through the frame), and computes with the same [`rt`](crate::compiled::rt) rules the
-//! interpreter uses. A block ends as the interpreter's does: the breakpoint check, the
-//! terminator's charge, then the terminator.
+//! any other through the frame, once per block and accessor), and computes with the same
+//! [`rt`](crate::compiled::rt) rules the interpreter uses. A block ends as the interpreter's
+//! does: the breakpoint check, then the terminator.
+//!
+//! **Charges (SCRIPT-27).** `run::<true>` charges the op budget before every op and terminator,
+//! as the interpreter does. `run::<false>` charges once per group: a run of quiet ops (no fault,
+//! no effect another block, a later tick or the host sees) and the op or terminator after them.
+//! A budget that runs out inside a group runs out on the interpreter's op, with its op count
+//! (`Frame::charge_n`, `Frame::charge_end`). Variable and host reads bind typed locals for
+//! registers that always hold their own type.
 //!
 //! **Write-back (SCRIPT-25).** A result is written back to its register only when some block
 //! reads that register through the frame: another block computed it, or the block reads it
