@@ -755,7 +755,10 @@ fn state_that_does_not_hold_together_is_refused() {
             with(at(57), &u64::MAX.to_le_bytes()),
         ),
         ("frame 0 with positions", with(at(65), &0u64.to_le_bytes())),
-        ("a frame past the bound", with(at(65), &(1u64 << 41).to_le_bytes())),
+        (
+            "a frame past the bound",
+            with(at(65), &(1u64 << 41).to_le_bytes()),
+        ),
     ];
     for (what, b) in cases {
         assert!(

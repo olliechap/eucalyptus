@@ -190,7 +190,7 @@ impl<'a> Reader<'a> {
             .map(|i| (bytes[i / 8] >> (i % 8)) & 1 == 1)
             .collect();
         // Bits past the end are zero, so the bytes are the one encoding of the set.
-        if len % 8 != 0 && bytes.last().is_some_and(|b| b >> (len % 8) != 0) {
+        if !len.is_multiple_of(8) && bytes.last().is_some_and(|b| b >> (len % 8) != 0) {
             return Err(self.bad("bits set past the end of a set"));
         }
         Ok(bits)
