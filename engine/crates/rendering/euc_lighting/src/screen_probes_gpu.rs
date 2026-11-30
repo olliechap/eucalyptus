@@ -125,6 +125,7 @@ const SP_BENT_RADIUS_M: f32 = 0.5;
 const SP_MAX_HISTORY: f32 = 8.0;
 const SP_MAX_RAYS: u32 = 256u;
 const SP_STEPS: u32 = 64u;
+const SP_SH_FIT_MAX: f32 = 4.0;
 
 struct SpProbe {
     pos: vec3<f32>,
@@ -730,6 +731,7 @@ const FILTER_WGSL: &str = r#"
 @group(0) @binding(3) var<storage, read_write> sp_sh: array<vec4<f32>>;
 
 var<workgroup> wg_flags: u32;
+var<workgroup> wg_exact: array<vec3<f32>, 64>;
 var<workgroup> wg_contrib: array<vec4<f32>, 192>;
 
 fn sp_exp2(e: i32) -> f32 {
@@ -830,12 +832,22 @@ fn sp_filter(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
         wg_contrib[3u * t + ch] = vec4<f32>(v * 0.282095, v * 0.488603 * d.x, v * 0.488603 * d.y,
             v * 0.488603 * d.z);
     }
+    wg_exact[t] = l * (sa * max(sp_dot(d, p.normal), 0.0));
     workgroupBarrier();
     if (t < 3u) {
         var acc = vec4<f32>(0.0);
+        var ex = 0.0;
         for (var u = 0u; u < 64u; u = u + 1u) {
             let c = wg_contrib[3u * u + t];
             acc = vec4<f32>(acc.x + c.x, acc.y + c.y, acc.z + c.z, acc.w + c.w);
+            ex = ex + wg_exact[u][t];
+        }
+        // Fitted to the exact irradiance at the probe's normal (`project_sh_at` in the twin).
+        let a0 = 3.14159265 * 0.282095;
+        let a1 = 2.0 * 3.14159265 / 3.0 * 0.488603;
+        let el1 = a0 * acc.x + a1 * (acc.y * p.normal.x + acc.z * p.normal.y + acc.w * p.normal.z);
+        if (el1 > 1e-4) {
+            acc = acc * clamp(ex / el1, 0.0, SP_SH_FIT_MAX);
         }
         sp_sh[3u * slot + t] = acc;
     }

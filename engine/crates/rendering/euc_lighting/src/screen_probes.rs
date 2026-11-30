@@ -397,6 +397,39 @@ pub fn project_sh(radiance: &[[f32; 3]; SCREEN_PROBE_TEXELS]) -> [[f32; 4]; 3] {
     sh
 }
 
+/// Most a probe's L1 SH is scaled by to give its exact irradiance at its own normal.
+pub const SP_SH_FIT_MAX: f32 = 4.0;
+
+/// [`project_sh`], scaled per channel so that [`sh_irradiance`] at `n` (the probe's normal) is
+/// the texels' exact cosine-weighted irradiance there (LGT-44): L1 alone reads a bright source
+/// facing the probe up to a quarter dark (a sunlit patch seen from the ceiling) and one at
+/// its horizon bright; the fit keeps L1's variation about the normal for the gather's bent
+/// normals and planes, and its exact value on the probe's own plane. A channel whose L1
+/// irradiance is under 1e-4 is kept as projected; the scale is at most [`SP_SH_FIT_MAX`].
+pub fn project_sh_at(radiance: &[[f32; 3]; SCREEN_PROBE_TEXELS], n: [f32; 3]) -> [[f32; 4]; 3] {
+    let mut sh = project_sh(radiance);
+    let scale_sa = solid_angle_scale();
+    let mut exact = [0.0f32; 3];
+    for (t, l) in radiance.iter().enumerate() {
+        let t = t as u32;
+        let d = octahedral_dir(t % PROBE_SIDE, t / PROBE_SIDE);
+        let w = texel_solid_angle(t) * scale_sa * dot(d, n).max(0.0);
+        exact = add(exact, scale(*l, w));
+    }
+    let a0 = std::f32::consts::PI * SH_Y0;
+    let a1 = 2.0 * std::f32::consts::PI / 3.0 * SH_Y1;
+    for (c, coeffs) in sh.iter_mut().enumerate() {
+        let l1 = a0 * coeffs[0] + a1 * (coeffs[1] * n[0] + coeffs[2] * n[1] + coeffs[3] * n[2]);
+        if l1 > 1e-4 {
+            let k = (exact[c] / l1).clamp(0.0, SP_SH_FIT_MAX);
+            for v in coeffs.iter_mut() {
+                *v *= k;
+            }
+        }
+    }
+    sh
+}
+
 /// Irradiance at normal `n` from L1 SH of radiance (`[c0, cx, cy, cz]` a channel), clamped at 0.
 pub fn sh_irradiance(sh: &[[f32; 4]; 3], n: [f32; 3]) -> [f32; 3] {
     let a0 = std::f32::consts::PI * SH_Y0;
@@ -968,7 +1001,8 @@ impl CpuScreenProbes {
         total
     }
 
-    /// A slot's texels averaged with its neighbours' by plane agreement, as L1 SH.
+    /// A slot's texels averaged with its neighbours' by plane agreement, as L1 SH fitted to their
+/// exact irradiance at the probe's normal ([`project_sh_at`]).
     fn filter_probe(&self, slot: u32) -> [[f32; 4]; 3] {
         let probe = self.probes[slot as usize];
         if probe.flags & SP_VALID == 0 {
@@ -986,7 +1020,7 @@ impl CpuScreenProbes {
             }
             *out = scale(sum, 1.0 / wsum);
         }
-        project_sh(&filtered)
+        project_sh_at(&filtered, probe.normal)
     }
 
     /// A slot's filter neighbours and weights, itself first (weight 1): a uniform probe's eight
