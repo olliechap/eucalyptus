@@ -13,6 +13,9 @@ use euc_rhi::{
     StorageAccess, Texture, TextureDesc, TextureRegion, TextureUsage, ViewDimension,
 };
 
+use crate::card_capture_gpu::{
+    CaptureSources, CardCaptureDispatch, CardCaptureGpu, CardCaptureStats,
+};
 use crate::gpu::layout;
 use crate::lights::GpuLight;
 use crate::mesh_sdf::{MESH_SDF_BRICK_SAMPLES, MESH_SDF_EMPTY};
@@ -23,6 +26,16 @@ use crate::surface_cache::{
 };
 use crate::timing::GpuTimer;
 use crate::LightingError;
+
+/// The card attributes of the whole atlas, row-major (LGT-43): albedo (`Rgba8Unorm`, alpha 255
+/// on valid texels), normal (mesh space) and depth, and emissive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardAttributes {
+    pub size: [u32; 2],
+    pub albedo: Vec<[u8; 4]>,
+    pub normal_depth: Vec<[f32; 4]>,
+    pub emissive: Vec<[f32; 4]>,
+}
 
 /// Direct and indirect irradiance per atlas texel, row-major.
 pub type Irradiance = (Vec<[f32; 4]>, Vec<[f32; 4]>);
@@ -962,6 +975,8 @@ pub struct SurfaceCacheGpu {
     no_probes: Buffer,
     light: (PipelineHandle, BindGroupLayout),
     combine: (PipelineHandle, BindGroupLayout),
+    /// Card capture through the material graph (LGT-43).
+    capture: CardCaptureGpu,
 }
 
 impl SurfaceCacheGpu {
@@ -976,16 +991,22 @@ impl SurfaceCacheGpu {
             device.create_texture(&TextureDesc::d2(label, size[0], size[1], format, usage))
         };
         let sampled = TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC;
-        let albedo = texture("lighting.surface_cache.albedo", Format::Rgba8Unorm, sampled)?;
+        // The attributes are also written by the GPU card capture (LGT-43).
+        let attributes = sampled | TextureUsage::STORAGE;
+        let albedo = texture(
+            "lighting.surface_cache.albedo",
+            Format::Rgba8Unorm,
+            attributes,
+        )?;
         let normal_depth = texture(
             "lighting.surface_cache.normal_depth",
             Format::Rgba16Float,
-            sampled,
+            attributes,
         )?;
         let emissive = texture(
             "lighting.surface_cache.emissive",
             Format::Rgba16Float,
-            sampled,
+            attributes,
         )?;
         let radiance = texture(
             SURFACE_CACHE_RADIANCE,
@@ -1003,6 +1024,7 @@ impl SurfaceCacheGpu {
             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
         ))?;
         let (light, combine) = pipelines(device, shaders)?;
+        let capture = CardCaptureGpu::new(device, shaders)?;
         let no_probes = device.create_buffer(&BufferDesc::new(
             "lighting.surface_cache.no_probes",
             16,
@@ -1028,6 +1050,7 @@ impl SurfaceCacheGpu {
             no_probes,
             light,
             combine,
+            capture,
         })
     }
 
@@ -1122,8 +1145,15 @@ impl SurfaceCacheGpu {
         self.sdf.get()
     }
 
-    /// Uploads the plan's new cards and the frame's scene; the dispatches to record, or `None`
-    /// when the plan relights nothing.
+    /// The card capture's counts (LGT-43).
+    pub fn capture_stats(&self) -> CardCaptureStats {
+        self.capture.stats()
+    }
+
+    /// Plans the frame's card captures (LGT-43), then uploads the CPU captures of the plan's
+    /// new cards that are not captured on the GPU this frame, and the frame's scene. The GPU
+    /// captures to record before the light pass, and the light and combine dispatches, or
+    /// `None` when the plan relights nothing.
     pub(crate) fn prepare(
         &mut self,
         device: &Device,
@@ -1131,6 +1161,28 @@ impl SurfaceCacheGpu {
         plan: &FramePlan,
         lighting: &CacheLighting,
         radiance: Option<(&RadiancePlan, Buffer, u32)>,
+        sources: Option<&CaptureSources<'_>>,
+    ) -> Result<(Option<CardCaptureDispatch>, Option<SurfaceCacheDispatch>), LightingError> {
+        let (uploads, capture) = self.capture.plan(
+            device,
+            cache,
+            plan,
+            sources,
+            [self.albedo, self.normal_depth, self.emissive],
+        )?;
+        let dispatch = self.prepare_cache(device, cache, plan, lighting, radiance, &uploads)?;
+        Ok((capture, dispatch))
+    }
+
+    /// Uploads the CPU captures of cards `uploads` and the frame's scene.
+    fn prepare_cache(
+        &mut self,
+        device: &Device,
+        cache: &SurfaceCache,
+        plan: &FramePlan,
+        lighting: &CacheLighting,
+        radiance: Option<(&RadiancePlan, Buffer, u32)>,
+        uploads: &[usize],
     ) -> Result<Option<SurfaceCacheDispatch>, LightingError> {
         if cache.atlas_size() != self.size {
             return Err(LightingError::BadMeshCards(format!(
@@ -1140,7 +1192,7 @@ impl SurfaceCacheGpu {
             )));
         }
         // Card attributes.
-        for &i in &plan.uploads {
+        for &i in uploads {
             let card = cache.cards()[i];
             let capture = cache.card_attributes(i);
             let region = TextureRegion {
@@ -1376,6 +1428,33 @@ impl SurfaceCacheGpu {
         self.update_timed(device, cache, plan, lighting, None)
     }
 
+    /// [`Self::update`] with the scene's card-capture sources (LGT-43): cards whose meshes
+    /// have a GPU source are captured through their materials first.
+    pub fn update_with_captures(
+        &mut self,
+        device: &Device,
+        cache: &SurfaceCache,
+        plan: &FramePlan,
+        lighting: &CacheLighting,
+        sources: &CaptureSources<'_>,
+    ) -> Result<(), LightingError> {
+        let (capture, dispatch) =
+            self.prepare(device, cache, plan, lighting, None, Some(sources))?;
+        if capture.is_none() && dispatch.is_none() {
+            return Ok(());
+        }
+        device.submit_with("lighting.surface_cache", |encoder| {
+            if let Some(capture) = &capture {
+                capture.record(encoder, None);
+            }
+            if let Some(dispatch) = &dispatch {
+                dispatch.record_light(encoder, None);
+                dispatch.record_combine(encoder, None);
+            }
+        });
+        Ok(())
+    }
+
     /// [`Self::update`], with each pass timed by `timer` when given (read it with
     /// [`GpuTimer::read`] after).
     pub fn update_timed(
@@ -1386,7 +1465,7 @@ impl SurfaceCacheGpu {
         lighting: &CacheLighting,
         timer: Option<&GpuTimer>,
     ) -> Result<(), LightingError> {
-        if let Some(dispatch) = self.prepare(device, cache, plan, lighting, None)? {
+        if let (_, Some(dispatch)) = self.prepare(device, cache, plan, lighting, None, None)? {
             if let Some(t) = timer {
                 t.begin_frame();
             }
@@ -1405,6 +1484,30 @@ impl SurfaceCacheGpu {
             });
         }
         Ok(())
+    }
+
+    /// The card attributes the atlas holds, row-major (tests and tools).
+    pub fn read_attributes(&self, device: &Device) -> Result<CardAttributes, LightingError> {
+        let halves = |t: Texture| -> Result<Vec<[f32; 4]>, LightingError> {
+            let data = device.read_texture(t, 0, 0)?;
+            Ok(data
+                .bytes
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| {
+                    let h = |i: usize| f16_to_f32(u16::from_le_bytes([c[i], c[i + 1]]));
+                    [h(0), h(2), h(4), h(6)]
+                })
+                .collect())
+        };
+        let albedo = device.read_texture(self.albedo, 0, 0)?;
+        Ok(CardAttributes {
+            size: self.size,
+            albedo: albedo.bytes.as_chunks::<4>().0.to_vec(),
+            normal_depth: halves(self.normal_depth)?,
+            emissive: halves(self.emissive)?,
+        })
     }
 
     /// The radiance atlas, row-major.
@@ -1460,7 +1563,11 @@ impl SurfaceCacheGpu {
         .iter()
         .map(|g| g.bytes())
         .sum();
-        textures + buffers + grown + self.gsdf.map_or(0, |(_, size)| size)
+        textures
+            + buffers
+            + grown
+            + self.gsdf.map_or(0, |(_, size)| size)
+            + self.capture.gpu_bytes()
     }
 
     pub fn destroy(mut self, device: &Device) {
@@ -1482,6 +1589,7 @@ impl SurfaceCacheGpu {
         ] {
             g.destroy(device);
         }
+        self.capture.destroy(device);
     }
 }
 

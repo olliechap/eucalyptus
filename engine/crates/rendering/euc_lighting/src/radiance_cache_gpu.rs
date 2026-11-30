@@ -283,12 +283,13 @@ impl RadianceCacheGpu {
         timer: Option<&GpuTimer>,
     ) -> Result<(), LightingError> {
         self.begin_frame(device, plan)?;
-        let sc = surface.prepare(
+        let (_, sc) = surface.prepare(
             device,
             cache,
             surface_plan,
             lighting,
             Some(self.binding(plan)),
+            None,
         )?;
         let rc = self.prepare(device, surface, plan)?;
         if let Some(t) = timer {

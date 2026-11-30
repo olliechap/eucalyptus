@@ -404,6 +404,22 @@
             spec: "Global illumination",
         ),
         (
+            // LGT-43: cards captured through their materials' graphs on the GPU.
+            key: "r.gi.surface_cache_captures",
+            name: "Surface cache captures",
+            help: "GI surface cards captured through their materials each frame, when they come into the cache or their materials change. More catches up faster after a camera cut or a material edit; fewer spreads the cost.",
+            section: "Global illumination",
+            kind: Int(min: 1, max: 1024),
+            default: 64,
+            tiers: (low: 16, medium: 16, high: 64, ultra: 64),
+            unit: "cards",
+            scope: Game,
+            cost: [Gpu],
+            phase: 4,
+            live: true,
+            spec: "Global illumination",
+        ),
+        (
             key: "r.gi.surface_cache_lod_distance_m",
             name: "Surface cache detail distance",
             help: "Distance at which GI surface cards drop to half resolution, and again at each doubling of it.",
