@@ -300,7 +300,7 @@ fn feedback_reads_back_without_waiting() {
     assert!(!asked.is_empty());
     assert!(asked
         .iter()
-        .all(|(k, _)| k.vt == id && header.layout.contains(*k)));
+        .all(|(k, _)| k.vt == id && euc_renderer_vt::layout_contains(&header.layout, *k)));
     // Rows nearer the camera (the bottom of the image) ask for finer mips than far rows.
     let mip_of_row = |row: usize| -> Option<f32> {
         let mips: Vec<f32> = (0..16)

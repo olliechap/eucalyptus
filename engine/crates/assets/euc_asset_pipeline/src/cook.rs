@@ -49,6 +49,10 @@ use crate::settings::{ColorImages, CookExecution, PipelineSettings};
 use crate::texture::{
     cook_texture_with, Compression, TextureCookOptions, TEXTURE_PROCESSOR_VERSION,
 };
+use crate::vt_cook::{
+    cook_virtual, virtual_address, virtual_texture_id, VirtualRequest, VtCookSettings,
+    VIRTUAL_TEXTURE_SUB_PATH, VT_COOK_VERSION,
+};
 use crate::Bc7Quality;
 use crate::{
     decode_data_texture, decode_ktx2, decode_pixel_texture, decode_texture, decode_wav,
@@ -522,6 +526,8 @@ pub struct Cooker {
     /// The `physics.cook_*` settings the collider steps read.
     #[cfg(mesh)]
     colliders: ColliderCookSettings,
+    /// The renderer's `r.vt.page_size`, which virtual textures cook at (APIPE-43).
+    vt: VtCookSettings,
     /// Steps that write sources before each cook reads them (PROC-22).
     generators: Vec<Box<dyn SourceGenerator>>,
     /// Steps that make sub-assets from each cooked mesh (LGT-30).
@@ -549,6 +555,10 @@ struct Ctx {
     color_images: ColorImages,
     /// `cook.bc7_quality`, from the pipeline settings (APIPE-14).
     bc7_quality: Bc7Quality,
+    /// `cook.vt_fallback_px`, from the pipeline settings (APIPE-43).
+    vt_fallback_px: u32,
+    /// The renderer's page size virtual textures cook at (APIPE-43).
+    vt: VtCookSettings,
     /// The cook's pool, for the blocks of one texture (APIPE-14).
     jobs: Arc<JobSystem>,
     /// The mesh processors, in the order added, and the runner their steps run on (LGT-30).
@@ -669,6 +679,7 @@ impl Cooker {
         let mut cooker = Self::with_settings(project_root, content_root, settings)?;
         cooker.zstd_level = io.zstd_level;
         cooker.opus = OpusCookSettings::load(project_root)?;
+        cooker.vt = VtCookSettings::load(project_root)?;
         #[cfg(mesh)]
         {
             cooker.colliders = ColliderCookSettings::load(project_root)?;
@@ -718,6 +729,7 @@ impl Cooker {
             opus: OpusCookSettings::default(),
             #[cfg(mesh)]
             colliders: ColliderCookSettings::default(),
+            vt: VtCookSettings::default(),
             generators: Vec::new(),
             mesh_processors: Vec::new(),
         })
@@ -762,6 +774,12 @@ impl Cooker {
     #[cfg(mesh)]
     pub fn set_collider_settings(&mut self, colliders: ColliderCookSettings) {
         self.colliders = colliders;
+    }
+
+    /// Sets the page size virtual textures cook at, which `new` reads from the project's
+    /// `config/renderer.ron` (`r.vt.page_size`, APIPE-43).
+    pub fn set_vt_settings(&mut self, vt: VtCookSettings) {
+        self.vt = vt;
     }
 
     #[cfg(mesh)]
@@ -1023,6 +1041,8 @@ impl Cooker {
             colliders: self.colliders,
             color_images: self.settings.color_images,
             bc7_quality: self.settings.bc7_quality,
+            vt_fallback_px: self.settings.vt_fallback_px,
+            vt: self.vt,
             jobs: Arc::clone(&self.jobs),
             mesh_processors: self.mesh_processors.clone(),
             runner: Arc::new(self.step_runner()),
@@ -1541,6 +1561,25 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
     {
         key = key.input("bc7-quality", ctx.bc7_quality.as_str().as_bytes());
     }
+    // A virtual texture keys on everything its pages and fallback are cooked with; no other
+    // source adds this input, so every other key stays as it was (APIPE-43). A malformed
+    // setting adds nothing here and fails the cook.
+    if job.type_id == types::TEXTURE
+        && !is_ktx2(&job.bytes)
+        && let Ok(Some(address)) = virtual_address(Some(&job.importer))
+    {
+        key = key.input(
+            "virtual-texture",
+            format!(
+                "{VT_COOK_VERSION}.{}.{}.{}.{address:?}.{}",
+                crate::vt::VT_VERSION,
+                ctx.vt.page_texels,
+                ctx.vt_fallback_px,
+                ctx.bc7_quality.as_str()
+            )
+            .as_bytes(),
+        );
+    }
     key.finish()
 }
 
@@ -1608,6 +1647,8 @@ impl Ctx {
             colliders: ctx.colliders,
             color_images: ctx.color_images,
             bc7_quality: ctx.bc7_quality,
+            vt_fallback_px: ctx.vt_fallback_px,
+            vt: ctx.vt,
             jobs: Arc::clone(&ctx.jobs),
             mesh_processors: ctx.mesh_processors.clone(),
             runner: Arc::clone(&ctx.runner),
@@ -1728,6 +1769,13 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
         }
         types::TEXTURE if is_ktx2(&job.bytes) => {
             check_texture_usage(Some(&job.importer))?;
+            if virtual_address(Some(&job.importer))?.is_some() {
+                return Err(AssetError::Texture(format!(
+                    "{}: a KTX2's levels are already made, so it cannot be virtual; mark its \
+                     source image virtual instead",
+                    job.path
+                )));
+            }
             // Refused with the same error a folder read gives. The project's colour default
             // does not reach a KTX2: its levels are already made.
             match texture_usage(&job.path, Some(&job.importer)) {
@@ -1770,6 +1818,15 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                     job.path
                 ));
             }
+            let address = virtual_address(Some(&job.importer))?;
+            // Refused before the image is decoded, on every target.
+            if address.is_some() && matches!(usage, TextureUsage::Data | TextureUsage::Pixel) {
+                return Err(AssetError::Texture(format!(
+                    "{}: a {} image keeps its exact texels and cannot be virtual",
+                    job.path,
+                    usage.as_str()
+                )));
+            }
             let mut texture = match usage {
                 TextureUsage::Data => decode_data_texture(&job.bytes)?,
                 TextureUsage::Pixel => decode_pixel_texture(&job.bytes)?,
@@ -1783,8 +1840,27 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             metrics.push((metrics::WIDTH.into(), f64::from(texture.width)));
             metrics.push((metrics::HEIGHT.into(), f64::from(texture.height)));
             if ctx.target.textures {
+                // A virtual texture's main artifact is a small ordinary texture for previews
+                // and anything that does not sample virtually; its pages are a sub-asset that
+                // the renderer streams by byte range (APIPE-43).
+                let virtual_cook = match address {
+                    Some(address) => Some(cook_virtual(
+                        &texture,
+                        &VirtualRequest {
+                            usage,
+                            compression: ctx.target.compression,
+                            address,
+                            page_texels: ctx.vt.page_texels,
+                            bc7_quality: ctx.bc7_quality,
+                            fallback_px: ctx.vt_fallback_px,
+                        },
+                        &ctx.jobs,
+                    )?),
+                    None => None,
+                };
+                let main = virtual_cook.as_ref().map_or(&texture, |v| &v.fallback);
                 let cooked = cook_texture_with(
-                    &texture,
+                    main,
                     usage,
                     ctx.target.compression,
                     ctx.target.mips,
@@ -1796,6 +1872,15 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                     &texture.name,
                     cooked.encode(),
                 ));
+                if let Some(virtual_cook) = virtual_cook {
+                    outputs.push(Output {
+                        id: virtual_texture_id(job.id),
+                        type_id: types::VIRTUAL_TEXTURE,
+                        name: texture.name.clone(),
+                        sub_path: Some(VIRTUAL_TEXTURE_SUB_PATH.to_string()),
+                        bytes: virtual_cook.pages,
+                    });
+                }
             }
         }
         types::AUDIO => {

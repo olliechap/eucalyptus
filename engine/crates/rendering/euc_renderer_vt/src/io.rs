@@ -69,7 +69,7 @@ impl VtOpen {
         if let Some(header) = &self.header {
             let bytes = finished(header)?;
             self.header = None;
-            let len = match bytes.and_then(|b| VtIndex::prefix_len(&b)) {
+            let len = match bytes.and_then(|b| Ok(VtIndex::prefix_len(&b)?)) {
                 Ok(len) => len,
                 Err(e) => return Some(Err(e)),
             };
@@ -78,7 +78,7 @@ impl VtOpen {
         let index = self.index.as_ref()?;
         let bytes = finished(index)?;
         self.index = None;
-        Some(bytes.and_then(|b| VtIndex::decode(&b)))
+        Some(bytes.and_then(|b| Ok(VtIndex::decode(&b)?)))
     }
 }
 

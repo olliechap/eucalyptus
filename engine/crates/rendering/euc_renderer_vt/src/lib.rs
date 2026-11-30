@@ -61,11 +61,12 @@ pub use feature::{
 pub use feedback::{
     analyse_feedback, feedback_jitter, pack_feedback, resolve_feedback_phase, unpack_feedback,
 };
-pub use format::{decode_page, VtAddress, VtHeader, VtIndex, VtPageFormat};
+pub use format::{decode_page, VtAddress, VtFormatError, VtHeader, VtIndex, VtPageFormat};
 pub use gpu::{atlas_format, atlas_page_format, FeedbackTarget, VtGpu, FEEDBACK_IN_FLIGHT};
 pub use io::{IoPageSource, VtOpen, VT_IO_TAG};
 pub use layout::{
-    PageKey, VirtualTextureId, VtLayout, VT_BORDER, VT_MAX_MIPS, VT_MAX_PAGES_PER_SIDE,
+    layout_contains, PageKey, VirtualTextureId, VtLayout, VT_BORDER, VT_MAX_MIPS,
+    VT_MAX_PAGES_PER_SIDE,
 };
 pub use material::{TestPlane, VtTestMaterial};
 pub use prefetch::{PrefetchId, PrefetchStatus, VtPrefetch, VtRegion};
@@ -92,4 +93,14 @@ pub enum VtError {
     Io(String),
     #[error("virtual texture GPU: {0}")]
     Gpu(String),
+}
+
+/// The layout and format errors of `euc_asset_format::vt` keep their variant and message.
+impl From<VtFormatError> for VtError {
+    fn from(e: VtFormatError) -> Self {
+        match e {
+            VtFormatError::Layout(why) => VtError::Layout(why),
+            VtFormatError::Format(why) => VtError::Format(why),
+        }
+    }
 }

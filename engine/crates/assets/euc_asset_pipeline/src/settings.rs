@@ -88,6 +88,9 @@ pub struct PipelineSettings {
     pub color_images: ColorImages,
     /// `cook.bc7_quality`: how hard the BC7 encoder searches (APIPE-14).
     pub bc7_quality: Bc7Quality,
+    /// `cook.vt_fallback_px`: the larger side, at most, of the ordinary texture a virtual
+    /// texture cooks beside its pages (APIPE-43).
+    pub vt_fallback_px: u32,
     /// `ddc.shared_url`: the team's shared cache: a folder every machine can reach (a path or
     /// `file:///path`), an S3-compatible bucket (`s3://bucket/prefix`) or an HTTP cache
     /// (`https://host/path`). Empty uses the local cache only.
@@ -121,6 +124,7 @@ impl Default for PipelineSettings {
             ddc_local_max_gb: 200,
             color_images: ColorImages::Filtered,
             bc7_quality: Bc7Quality::Balanced,
+            vt_fallback_px: 256,
             ddc_shared_url: String::new(),
             ddc_shared_write: false,
             ddc_shared_timeout_ms: 5000,
@@ -177,6 +181,9 @@ impl PipelineSettings {
             _ => None,
         }) {
             out.bc7_quality = quality;
+        }
+        if let Some(v) = int("cook.vt_fallback_px") {
+            out.vt_fallback_px = v.clamp(16, 4096) as u32;
         }
         if let Some(SettingValue::Text(url)) = values.get("ddc.shared_url") {
             out.ddc_shared_url = url.trim().to_string();
