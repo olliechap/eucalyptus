@@ -49,8 +49,8 @@ use crate::layout::VirtualTextureId;
 use crate::prefetch::{PrefetchId, PrefetchStatus, VtPrefetch, VtRegion};
 use crate::shader::{VtFeedbackHeader, VT_FEEDBACK_WGSL, VT_RESIDENCY_WGSL, VT_WGSL};
 use crate::system::{
-    PageArrival, PageSource, VirtualTextureSystem, VtSettings, VtStats, ATLAS_SIZE, FEEDBACK_SCALE,
-    MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME, PAGE_SIZE, PREFETCH_HOLD_FRAMES,
+    PageArrival, PageSource, VirtualTextureSystem, VtSettings, VtStats, ANISOTROPY, ATLAS_SIZE,
+    FEEDBACK_SCALE, MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME, PAGE_SIZE, PREFETCH_HOLD_FRAMES,
     PREFETCH_MAX_IN_FLIGHT, PRESSURE_CRITICAL_PCT, PRESSURE_HARD_PCT, PRESSURE_RECOVER_FRAMES,
     PRESSURE_SOFT_PCT, TEXTURE_BUDGET_PCT,
 };
@@ -676,6 +676,11 @@ impl VirtualTextureFeature {
             drop(table);
             self.gpu = Some(gpu);
         }
+        if let Some(gpu) = &mut self.gpu
+            && gpu.anisotropy() != self.settings.anisotropy.max(1)
+        {
+            gpu.set_anisotropy(device, self.settings.anisotropy)?;
+        }
         let landed = self.collect(device);
         let state = self.state.clone();
         let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
@@ -944,17 +949,24 @@ impl RenderFeature for VirtualTextureFeature {
             PRESSURE_HARD_PCT,
             PRESSURE_CRITICAL_PCT,
             PRESSURE_RECOVER_FRAMES,
+            ANISOTROPY,
         ]
     }
 
-    /// `r.vt.feedback_scale` applies from the next frame. The atlas and page sizes and the
-    /// per-frame caps are read when the feature is made ([`VtSettings::from_lookup`]).
+    /// `r.vt.feedback_scale` and `r.vt.anisotropy` apply from the next frame. The atlas and
+    /// page sizes and the per-frame caps are read when the feature is made
+    /// ([`VtSettings::from_lookup`]).
     fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
-        if key != FEEDBACK_SCALE {
+        if key != FEEDBACK_SCALE && key != ANISOTROPY {
             return false;
         }
-        let lookup = |k: &str| (k == FEEDBACK_SCALE).then(|| value.clone());
-        self.settings.feedback_scale = VtSettings::from_lookup(&lookup).feedback_scale;
+        let lookup = |k: &str| (k == key).then(|| value.clone());
+        let read = VtSettings::from_lookup(&lookup);
+        if key == FEEDBACK_SCALE {
+            self.settings.feedback_scale = read.feedback_scale;
+        } else {
+            self.settings.anisotropy = read.anisotropy;
+        }
         true
     }
 

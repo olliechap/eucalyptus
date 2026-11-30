@@ -193,6 +193,96 @@ pub fn lod_from_derivatives(layout: &VtLayout, ddx: [f32; 2], ddy: [f32; 2], bia
     0.5 * rho2.max(1e-12).log2() + bias
 }
 
+/// A pixel's footprint on a texture (REND-41): the twin of `VtFootprint` and `vt_footprint`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Footprint {
+    /// The major axis in texture coordinates: the derivative the taps are spread along.
+    pub axis: [f32; 2],
+    /// The level of detail, from the minor axis.
+    pub lod: f32,
+    /// Taps along the axis, 1 to the anisotropy.
+    pub taps: u32,
+}
+
+/// The footprint of a pixel whose texture coordinate changes by `ddx` and `ddy` to its
+/// neighbours, under `anisotropy` (`r.vt.anisotropy`): the twin of `vt_footprint`.
+///
+/// The major axis is the longer derivative in texels; the width across it is the
+/// parallelogram's area over its length. Their ratio, clamped to `1..=anisotropy`, lowers the
+/// level from [`lod_from_derivatives`] by its log and sets the taps (one a texel of that level,
+/// with a sixteenth of slack). At anisotropy 1 it is one tap at [`lod_from_derivatives`].
+pub fn footprint(
+    layout: &VtLayout,
+    ddx: [f32; 2],
+    ddy: [f32; 2],
+    bias: f32,
+    anisotropy: u32,
+) -> Footprint {
+    let (w, h) = (layout.width as f32, layout.height as f32);
+    let a = [ddx[0] * w, ddx[1] * h];
+    let b = [ddy[0] * w, ddy[1] * h];
+    let la = a[0] * a[0] + a[1] * a[1];
+    let lb = b[0] * b[0] + b[1] * b[1];
+    let major2 = la.max(lb);
+    let area = (a[0] * b[1] - a[1] * b[0]).abs();
+    let n = anisotropy.max(1) as f32;
+    let ratio = (major2 / area.max(1e-30)).clamp(1.0, n);
+    Footprint {
+        axis: if la >= lb { ddx } else { ddy },
+        lod: lod_from_derivatives(layout, ddx, ddy, bias) - ratio.log2(),
+        taps: (ratio - 0.0625).ceil().clamp(1.0, n) as u32,
+    }
+}
+
+/// The average of a footprint's trilinear taps at `uv`: the twin of `vt_sample_footprint`.
+/// Each tap goes through the page table for its own uv.
+pub fn sample_footprint(
+    system: &VirtualTextureSystem,
+    atlas: &CpuAtlas,
+    id: VirtualTextureId,
+    uv: [f32; 2],
+    f: &Footprint,
+) -> [f32; 4] {
+    if f.taps <= 1 {
+        return sample_lod(system, atlas, id, uv, f.lod);
+    }
+    let mut sum = [0.0f32; 4];
+    for_each_tap(uv, f, |tap| {
+        let s = sample_lod(system, atlas, id, tap, f.lod);
+        for c in 0..4 {
+            sum[c] += s[c];
+        }
+    });
+    let n = f.taps as f32;
+    sum.map(|v| v / n)
+}
+
+/// Calls `tap` with the uv of each of a footprint's taps, in order.
+pub fn for_each_tap(uv: [f32; 2], f: &Footprint, mut tap: impl FnMut([f32; 2])) {
+    let n = f.taps.max(1) as f32;
+    for i in 0..f.taps.max(1) {
+        let t = (i as f32 + 0.5) / n - 0.5;
+        tap([uv[0] + f.axis[0] * t, uv[1] + f.axis[1] * t]);
+    }
+}
+
+/// An anisotropic sample at derivatives `ddx` and `ddy`: the twin of `vt_sample`.
+pub fn sample_grad(
+    system: &VirtualTextureSystem,
+    atlas: &CpuAtlas,
+    id: VirtualTextureId,
+    uv: [f32; 2],
+    ddx: [f32; 2],
+    ddy: [f32; 2],
+    anisotropy: u32,
+) -> [f32; 4] {
+    let Some(layout) = system.layout(id) else {
+        return [0.0; 4];
+    };
+    let f = footprint(&layout, ddx, ddy, 0.0, anisotropy);
+    sample_footprint(system, atlas, id, uv, &f)
+}
+
 /// What the `vt_residency` debug view shows for a pixel (REND-45): how many mips coarser than
 /// it asks for a sample reads. The class numbers are the shader's, and index
 /// `euc_renderer::VT_RESIDENCY_LEGEND`.
@@ -267,6 +357,95 @@ mod tests {
     /// A 1024² texture of 128-texel pages: mips 0 to 3 (8, 4, 2 and 1 pages a side).
     fn table() -> PageTable {
         PageTable::new(VtLayout::new(1024, 1024, 128, 4).unwrap())
+    }
+
+    fn layout() -> VtLayout {
+        VtLayout::new(1024, 1024, 128, 4).unwrap()
+    }
+
+    #[test]
+    fn footprint_of_a_round_pixel_is_trilinear() {
+        let l = layout();
+        for (ddx, ddy) in [
+            ([1.0 / 1024.0, 0.0], [0.0, 1.0 / 1024.0]),
+            ([4.0 / 1024.0, 0.0], [0.0, 4.0 / 1024.0]),
+            ([3.0 / 1024.0, 3.0 / 1024.0], [-3.0 / 1024.0, 3.0 / 1024.0]),
+        ] {
+            for n in [1, 8, 16] {
+                let f = footprint(&l, ddx, ddy, 0.0, n);
+                assert_eq!(f.taps, 1, "{ddx:?} {ddy:?} {n}");
+                assert_eq!(f.lod, lod_from_derivatives(&l, ddx, ddy, 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn footprint_of_a_grazing_pixel() {
+        let l = layout();
+        // One texel across, eight along v: 8:1.
+        let (ddx, ddy) = ([1.0 / 1024.0, 0.0], [0.0, 8.0 / 1024.0]);
+        let f = footprint(&l, ddx, ddy, 0.0, 16);
+        assert_eq!(f.taps, 8);
+        assert_eq!(f.axis, ddy);
+        assert!(f.lod.abs() < 1e-6, "the minor axis is one texel: {}", f.lod);
+        // Capped at 4: the level rises by log2(8/4) = 1 and four taps cover the axis.
+        let f = footprint(&l, ddx, ddy, 0.0, 4);
+        assert_eq!(f.taps, 4);
+        assert!((f.lod - 1.0).abs() < 1e-6);
+        // Anisotropy 1 is the major axis's level: 3.
+        let f = footprint(&l, ddx, ddy, 0.0, 1);
+        assert_eq!(f.taps, 1);
+        assert_eq!(f.lod, lod_from_derivatives(&l, ddx, ddy, 0.0));
+        assert!((f.lod - 3.0).abs() < 1e-6);
+        // A ratio a hair over an integer does not take another tap; a ratio past the slack does.
+        let f = footprint(&l, [1.0 / 1024.0, 0.0], [0.0, 3.03 / 1024.0], 0.0, 16);
+        assert_eq!(f.taps, 3);
+        let f = footprint(&l, [1.0 / 1024.0, 0.0], [0.0, 3.2 / 1024.0], 0.0, 16);
+        assert_eq!(f.taps, 4);
+        // The axis is whichever derivative is longer.
+        let f = footprint(&l, [6.0 / 1024.0, 0.0], [0.0, 2.0 / 1024.0], 0.0, 16);
+        assert_eq!((f.taps, f.axis), (3, [6.0 / 1024.0, 0.0]));
+        // A degenerate footprint (a line) takes the cap.
+        let f = footprint(&l, [4.0 / 1024.0, 0.0], [8.0 / 1024.0, 0.0], 0.0, 8);
+        assert_eq!(f.taps, 8);
+        assert!((f.lod - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_sheared_footprint_uses_its_width() {
+        let l = layout();
+        // Both derivatives are 8 texels long but nearly parallel: the parallelogram is a thin
+        // sliver 8 long and 1 wide, which the shorter derivative alone would call round.
+        let a = [8.0f32, 0.0];
+        let b = [(64.0f32 - 1.0).sqrt(), 1.0];
+        let f = footprint(
+            &l,
+            [a[0] / 1024.0, a[1] / 1024.0],
+            [b[0] / 1024.0, b[1] / 1024.0],
+            0.0,
+            16,
+        );
+        assert_eq!(f.taps, 8);
+        assert!(f.lod.abs() < 1e-3, "{}", f.lod);
+    }
+
+    #[test]
+    fn taps_are_spread_evenly_across_the_axis() {
+        let f = Footprint {
+            axis: [0.0, 0.4],
+            lod: 0.0,
+            taps: 4,
+        };
+        let mut got = Vec::new();
+        for_each_tap([0.5, 0.5], &f, |uv| got.push(uv));
+        let want = [0.35, 0.45, 0.55, 0.65];
+        assert_eq!(got.len(), 4);
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                (g[0] - 0.5).abs() < 1e-6 && (g[1] - w).abs() < 1e-6,
+                "{got:?}"
+            );
+        }
     }
 
     #[test]
