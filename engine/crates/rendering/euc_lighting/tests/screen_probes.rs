@@ -807,7 +807,7 @@ fn the_gpu_matches_the_twin() {
             )
             .expect("caches");
         let tex = textures(&device, w, h, &g, hdr.as_deref());
-        gpu.update(&device, &sv, &tex, &sc_gpu, &rc_gpu)
+        gpu.update(&device, &sv, &tex, &sc_gpu, &rc_gpu, None)
             .expect("probes");
         free(&device, tex);
         prev = Some((view, sv, g));
@@ -1020,6 +1020,7 @@ fn measure_screen_probes() {
     let mut rc_gpu = RadianceCacheGpu::new(&device, r.shaders(), &rig.rc).expect("gpu");
     let mut gpu = ScreenProbesGpu::new(&device, r.shaders(), settings(16, 64), w, h).expect("gpu");
     let view = camera(at(0.5, 2.0, 2.5), at(0.0, 0.5, -1.0), w, h);
+    let mut times = Vec::new();
     for f in 1..=4u64 {
         let sv = ScreenView::new(&view, f).unwrap();
         let g = cast(&rig.boxes, &view, &sv, Some((&view, &sv)));
@@ -1037,17 +1038,26 @@ fn measure_screen_probes() {
             )
             .expect("caches");
         let tex = textures(&device, w, h, &g, Some(&hdr));
-        let _ = &timer;
-        let start = std::time::Instant::now();
-        gpu.update(&device, &sv, &tex, &sc_gpu, &rc_gpu)
-            .expect("probes");
-        let _ = gpu.read_diffuse(&device).unwrap();
-        eprintln!(
-            "screen probes {w}×{h} at 16 px, 64 rays: {:.2} ms (wall, with readback)",
-            start.elapsed().as_secs_f64() * 1e3
-        );
+        gpu.update(
+            &device,
+            &sv,
+            &tex,
+            &sc_gpu,
+            &rc_gpu,
+            (f > 1).then_some(&timer),
+        )
+        .expect("probes");
+        if f > 1 {
+            times.push(timer.read(&device));
+        }
         free(&device, tex);
     }
+    eprintln!(
+        "screen probes {w}×{h} at 16 px, 64 rays, on {} (timestamps {}): {:?} (GPU ms a pass)",
+        device.info().name,
+        timer.enabled(),
+        times
+    );
     gpu.destroy(&device);
     sc_gpu.destroy(&device);
     rc_gpu.destroy(&device);

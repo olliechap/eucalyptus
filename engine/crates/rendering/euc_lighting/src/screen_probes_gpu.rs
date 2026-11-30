@@ -1299,7 +1299,8 @@ impl ScreenProbesGpu {
     }
 
     /// Runs a frame of the probes on its own submission, after the caches' update of the same
-    /// frame (tests and tools; the feature adds the same dispatches to its graph).
+    /// frame (tests and tools; the feature adds the same dispatches to its graph). Each pass is
+    /// timed by `timer` when given.
     pub fn update(
         &mut self,
         device: &Device,
@@ -1307,6 +1308,7 @@ impl ScreenProbesGpu {
         inputs: &ScreenTextures,
         surface: &SurfaceCacheGpu,
         radiance: &RadianceCacheGpu,
+        timer: Option<&GpuTimer>,
     ) -> Result<(), LightingError> {
         let Some(dispatch) = self.prepare(
             device,
@@ -1318,8 +1320,14 @@ impl ScreenProbesGpu {
         else {
             return Ok(());
         };
+        if let Some(t) = timer {
+            t.begin_frame();
+        }
         device.submit_with("lighting.screen_probes", |encoder| {
-            dispatch.record(encoder, inputs, None);
+            dispatch.record(encoder, inputs, timer);
+            if let Some(t) = timer {
+                t.resolve(encoder);
+            }
         });
         Ok(())
     }
