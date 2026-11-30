@@ -5,6 +5,13 @@
 //! cells are a texture in its content package (IO-16), which `xtask web --smoke` writes and serves
 //! beside the page, so the frame also shows the package was fetched, mounted and read. It asks
 //! for mouse look at start, so the smoke can see a click lock the pointer.
+//!
+//! In a browser it also loses its GPU device once, a few frames after it starts, so the smoke
+//! sees the page recover (RHI-34). It logs `euc: frames drawn <n>` and `euc: validation errors
+//! <n>` before the loss and again a few frames after the recovery, and `euc: the key reached
+//! the game (frame <n>)` from the frame that draws the marker's new state. The smoke requires
+//! no validation errors and the frame count rising from line to line, which shows frames are
+//! drawn on both sides of the loss where it cannot read a WebGPU canvas's pixels.
 
 use std::process::ExitCode;
 
@@ -26,9 +33,18 @@ const MARKER_PRESSED: u32 = 5;
 
 const PRESSED: InputAction = InputAction::button("web_smoke.pressed");
 
+/// The drawn frame after which a page loses its device, and the frames after the recovery at
+/// which it logs its validation errors again.
+const LOSE_AFTER: u32 = 3;
+const CHECK_AFTER_RECOVERY: u32 = 5;
+
 struct Fixture {
     texture: CanvasTexture,
     pressed: bool,
+    /// Frames drawn since start, and since the recovery once there was one.
+    drawn: u32,
+    lost: bool,
+    recovered_at: Option<u32>,
 }
 
 impl Fixture {
@@ -62,6 +78,9 @@ impl Fixture {
         Ok(Self {
             texture,
             pressed: false,
+            drawn: 0,
+            lost: false,
+            recovered_at: None,
         })
     }
 
@@ -101,13 +120,55 @@ impl Game for Fixture {
     fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
         client.begin_frame();
         client.input.sample(false);
-        if client.input.map().pressed(PLAYER, PRESSED.id) {
+        let pressed_now = client.input.map().pressed(PLAYER, PRESSED.id) && !self.pressed;
+        if pressed_now {
             self.pressed = true;
+        }
+        // The canvas's textures come back by themselves after a recovery; the fixture only
+        // marks when it happened.
+        if client.take_device_lost().is_some() {
+            self.recovered_at = Some(self.drawn);
         }
         let canvas = client.features.canvas()?.clone();
         canvas.submit(self.frame_now());
         client.render_2d(None)?;
+        self.drawn += 1;
+        if pressed_now {
+            // This frame drew the marker's new state (RHI-34).
+            euc_client::console_line(&format!(
+                "euc: the key reached the game (frame {})",
+                self.drawn
+            ));
+        }
+        if cfg!(target_arch = "wasm32") && !self.lost && self.drawn == LOSE_AFTER {
+            log_frames(client, self.drawn);
+            self.lost = true;
+            client
+                .renderer
+                .device()
+                .simulate_loss("the web smoke's drill (RHI-34)");
+        }
+        if self
+            .recovered_at
+            .is_some_and(|at| self.drawn == at + CHECK_AFTER_RECOVERY)
+        {
+            log_frames(client, self.drawn);
+        }
         Ok(true)
+    }
+}
+
+/// Logs the frames drawn, the device's validation-error count, then each error, for the smoke
+/// (RHI-34).
+fn log_frames(client: &Client, drawn: u32) {
+    euc_client::console_line(&format!("euc: frames drawn {drawn}"));
+    let device = client.renderer.device();
+    euc_client::console_line(&format!(
+        "euc: validation errors {}",
+        device.validation_error_count()
+    ));
+    for error in device.take_validation_errors() {
+        euc_client::console_line(&format!("euc: validation error: {error:?}"));
     }
 }
 

@@ -51,6 +51,10 @@ pub enum BackendPreference {
     Dx12,
     Metal,
     Gl,
+    /// A browser's WebGPU only, with no fall back to WebGL2: what a page recovering a lost
+    /// WebGPU device asks for, since its canvas cannot give a `webgl2` context any more
+    /// (RHI-34). Natively it finds no adapter.
+    BrowserWebGpu,
 }
 
 impl BackendPreference {
@@ -69,6 +73,7 @@ impl BackendPreference {
             BackendPreference::Dx12 => wgpu::Backends::DX12,
             BackendPreference::Metal => wgpu::Backends::METAL,
             BackendPreference::Gl => wgpu::Backends::GL,
+            BackendPreference::BrowserWebGpu => wgpu::Backends::BROWSER_WEBGPU,
         }
     }
 
@@ -83,6 +88,7 @@ impl BackendPreference {
             BackendPreference::Dx12 => wgpu::Backends::DX12,
             BackendPreference::Metal => wgpu::Backends::METAL,
             BackendPreference::Gl => wgpu::Backends::GL,
+            BackendPreference::BrowserWebGpu => wgpu::Backends::BROWSER_WEBGPU,
         }
     }
 }
@@ -161,8 +167,12 @@ impl Instance {
         let backends = desc.backend.browser_backends();
         // Drops WebGPU when `navigator.gpu` is missing or gives no adapter, as Chrome does on
         // Linux without a supported driver.
-        let raw =
-            wgpu::util::new_instance_with_webgpu_detection(raw_instance_desc(desc, backends)).await;
+        // `BrowserWebGpu` asks for WebGPU alone, without the detection that would drop it.
+        let raw = if desc.backend == BackendPreference::BrowserWebGpu {
+            wgpu::Instance::new(raw_instance_desc(desc, backends))
+        } else {
+            wgpu::util::new_instance_with_webgpu_detection(raw_instance_desc(desc, backends)).await
+        };
         // WebGPU lists the adapter `navigator.gpu.requestAdapter()` gives; WebGL2 lists none
         // before a surface exists.
         let adapters = raw.enumerate_adapters(backends).await;
@@ -1027,6 +1037,7 @@ impl Device {
             &device.limits(),
             &adapter.get_downlevel_capabilities(),
             queue.get_timestamp_period(),
+            adapter.get_info().backend,
         );
         info.caps = caps.clone();
         // On a page nothing waits; on WebGPU there, creation pushes no error scope (RHI-34).

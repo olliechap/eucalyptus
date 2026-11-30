@@ -41,6 +41,27 @@ use crate::tree::{ScreenLayer, UiTree};
 
 const SHADER: &str = include_str!("ui.wgsl");
 
+/// The scene-depth tap in [`SHADER`]'s `hidden()`, and what the shader has instead on a device
+/// without [`euc_rhi::DeviceCaps::shader_depth_loads`] (WebGL2, whose shaders cannot read a
+/// depth texture's texels, so the pipeline failed to compile there): world-anchored UI is then
+/// never hidden by the scene, and a GL device draws no 3D scene to hide it (RHI-34). The bind
+/// group layout is the same either way, since UI materials share it.
+const DEPTH_TAP: &str = "    let dims = vec2<f32>(textureDimensions(scene_depth));
+    let at = clamp(o.xy / globals.size * dims, vec2<f32>(0.0), dims - vec2<f32>(1.0));
+    let scene = textureLoad(scene_depth, vec2<i32>(at), 0);";
+const NO_DEPTH_TAP: &str =
+    "    // No depth texel reads on this device: nothing hides world-anchored UI.
+    let scene = 0.0;";
+
+/// The UI shader for a device that can (`depth_loads`) or cannot read depth texels.
+fn shader_for(depth_loads: bool) -> std::borrow::Cow<'static, str> {
+    if depth_loads {
+        SHADER.into()
+    } else {
+        SHADER.replace(DEPTH_TAP, NO_DEPTH_TAP).into()
+    }
+}
+
 /// Bytes per instance: seven `vec4<f32>`.
 pub const INSTANCE_BYTES: u64 = 112;
 
@@ -496,25 +517,12 @@ pub struct UiRenderer {
 impl UiRenderer {
     /// A renderer for targets of `format`.
     pub fn new(device: &Device, format: Format) -> Result<Self, UiRenderError> {
-        let [globals_desc, textures_desc, depth_desc] = layout_descs();
-        let globals_layout = device.create_bind_group_layout(&globals_desc)?;
-        let textures_layout = device.create_bind_group_layout(&textures_desc)?;
-        let depth_layout = device.create_bind_group_layout(&depth_desc)?;
-        let library = ShaderLibrary::new();
-        let mut desc = GraphicsPipelineDesc::new("euc_ui.quads", library.stage(SHADER, "vs"));
-        desc.fragment = Some(library.stage(SHADER, "fs"));
-        desc.vertex_buffers = vec![instance_layout()];
-        desc.color_targets = vec![ColorTarget::blended(format, BlendMode::Alpha)];
-        desc.layouts = vec![globals_layout, textures_layout, depth_layout];
-        let cache = device.pipeline_cache();
-        let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), &library);
-        if cache.status(pipeline) != PipelineStatus::Ready {
-            return Err(UiRenderError::Rhi(RhiError::Pipeline(
-                cache
-                    .error(pipeline)
-                    .unwrap_or_else(|| "UI pipeline failed".into()),
-            )));
-        }
+        let Quads {
+            pipeline,
+            globals_layout,
+            textures_layout,
+            depth_layout,
+        } = quads_pipeline(device, format, device.caps().shader_depth_loads)?;
         let blank = |label: &str, format: Format, texel: &[u8]| -> Result<Texture, RhiError> {
             let texture = device.create_texture(&TextureDesc::d2(
                 label,
@@ -1515,5 +1523,79 @@ fn linear(c: f32) -> f32 {
         c / 12.92
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The quads pipeline for targets of `format`, and its three bind group layouts.
+struct Quads {
+    pipeline: PipelineHandle,
+    globals_layout: BindGroupLayout,
+    textures_layout: BindGroupLayout,
+    depth_layout: BindGroupLayout,
+}
+
+/// Builds [`Quads`], with the scene-depth tap when the device has `depth_loads`.
+fn quads_pipeline(
+    device: &Device,
+    format: Format,
+    depth_loads: bool,
+) -> Result<Quads, UiRenderError> {
+    let [globals_desc, textures_desc, depth_desc] = layout_descs();
+    let globals_layout = device.create_bind_group_layout(&globals_desc)?;
+    let textures_layout = device.create_bind_group_layout(&textures_desc)?;
+    let depth_layout = device.create_bind_group_layout(&depth_desc)?;
+    let library = ShaderLibrary::new();
+    let shader = shader_for(depth_loads);
+    let mut desc = GraphicsPipelineDesc::new("euc_ui.quads", library.stage(&shader, "vs"));
+    desc.fragment = Some(library.stage(&shader, "fs"));
+    desc.vertex_buffers = vec![instance_layout()];
+    desc.color_targets = vec![ColorTarget::blended(format, BlendMode::Alpha)];
+    desc.layouts = vec![globals_layout, textures_layout, depth_layout];
+    let cache = device.pipeline_cache();
+    let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), &library);
+    // On a WebGPU page a new pipeline is `Pending` until a later poll reads its error scopes
+    // (RHI-34); only `Failed` is an error here.
+    if cache.status(pipeline) == PipelineStatus::Failed {
+        return Err(UiRenderError::Rhi(RhiError::Pipeline(
+            cache
+                .error(pipeline)
+                .unwrap_or_else(|| "UI pipeline failed".into()),
+        )));
+    }
+    Ok(Quads {
+        pipeline,
+        globals_layout,
+        textures_layout,
+        depth_layout,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RHI-34: without shader depth loads (WebGL2) the UI shader reads no depth texel, which
+    /// WebGL2 cannot compile; with them it is the shader as written.
+    #[test]
+    fn a_device_without_depth_loads_reads_no_scene_depth() {
+        assert!(SHADER.contains(DEPTH_TAP), "ui.wgsl's depth tap changed");
+        let gl = shader_for(false);
+        assert!(!gl.contains("textureLoad(scene_depth"));
+        assert!(gl.contains(NO_DEPTH_TAP));
+        assert_eq!(shader_for(true), SHADER);
+    }
+
+    /// RHI-34 B3: the shader without depth loads builds `euc_ui.quads` with the same layouts,
+    /// ready, on the software driver.
+    #[test]
+    fn the_quads_pipeline_without_depth_loads_is_ready() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        let pipeline = quads_pipeline(&device, Format::Rgba8UnormSrgb, false).unwrap();
+        assert_eq!(
+            device.pipeline_cache().status(pipeline.pipeline),
+            PipelineStatus::Ready
+        );
     }
 }

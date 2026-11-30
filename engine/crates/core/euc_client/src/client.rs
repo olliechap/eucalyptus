@@ -254,6 +254,20 @@ struct WindowParts {
     swapchain: Swapchain,
 }
 
+/// What a page's recovery task fills: the new device and the surface it draws to, or why none
+/// was made (RHI-34).
+#[cfg(target_arch = "wasm32")]
+type RecoverySlot = Arc<std::sync::Mutex<Option<Result<(Device, euc_rhi::Surface), String>>>>;
+
+/// A page's recovery from a lost device while its new device is on its way (RHI-34): the
+/// window, out of the client so nothing draws to it, the loss, and the task's slot.
+#[cfg(target_arch = "wasm32")]
+struct PageRecovery {
+    window: Arc<Window>,
+    lost: DeviceLost,
+    slot: RecoverySlot,
+}
+
 /// A client's window and the player's settings, before its GPU device: [`Client::open`]'s first
 /// half, which a page finishes once its device has arrived (RHI-33).
 pub(crate) struct OpenWindow {
@@ -371,6 +385,9 @@ pub struct Client {
     /// Where a lost device's crash report goes: `euc_diagnostics::crash_dir` of it.
     crash_base: Option<PathBuf>,
     device_lost: Option<DeviceLost>,
+    /// A page's recovery while its new device is on its way (RHI-34).
+    #[cfg(target_arch = "wasm32")]
+    page_recovery: Option<PageRecovery>,
     /// This launch's PSO warm-up, and the bar drawn over each frame while a later launch's boot
     /// walk runs (PKG-19).
     #[cfg(feature = "world")]
@@ -454,6 +471,7 @@ impl Client {
     /// it, the first launch's quality pick, the swapchain, the package's PSO warm-up (drawing
     /// its progress on the swapchain on a first launch, PKG-19), the renderer and its features,
     /// input, the game's content and sound.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(event_loop: &ActiveEventLoop, desc: ClientDesc) -> Result<Self, String> {
         let open = Self::open_window(event_loop, desc)?;
         let (device, surface) =
@@ -659,6 +677,8 @@ impl Client {
             canvas: desc.canvas,
             crash_base,
             device_lost: None,
+            #[cfg(target_arch = "wasm32")]
+            page_recovery: None,
             #[cfg(feature = "world")]
             warmup: None,
             #[cfg(feature = "world")]
@@ -1329,13 +1349,29 @@ impl Client {
     /// the GPU) and builds a new device, renderer and features, and the swapchain for the window;
     /// [`Client::take_device_lost`] then says so, and the game reloads what it uploaded. It
     /// returns an error, for the game to exit, only when no new device can be made.
+    ///
+    /// On a page the new device arrives asynchronously (RHI-34): until it does, nothing is
+    /// drawn and [`Client::recovering`] is true.
     pub fn render(&mut self, camera: &Camera, capture: Option<&Path>) -> Result<(), String> {
+        if self.recovering() {
+            return Ok(());
+        }
         let drawn = self.draw(camera, capture);
         if self.renderer.device().is_lost() {
             self.recover_device()?;
             return Ok(());
         }
         drawn
+    }
+
+    /// Whether a page is waiting for the device that replaces a lost one (RHI-34): the runner
+    /// then neither steps the game nor draws. Always false off the web, where recovery is
+    /// synchronous.
+    pub fn recovering(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return self.page_recovery.is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        false
     }
 
     fn draw(&mut self, camera: &Camera, capture: Option<&Path>) -> Result<(), String> {
@@ -1417,11 +1453,11 @@ impl Client {
 
     /// Writes the lost device's report and replaces the device, renderer, features, swapchain
     /// and low-latency provider. The window keeps its size and settings.
-    fn recover_device(&mut self) -> Result<(), String> {
-        let old = self.renderer.device().clone();
-        let Some(info) = old.lost_info() else {
-            return Ok(());
-        };
+    /// The first half of a recovery: the loss's summary and crash report, or `None` when the
+    /// device is not lost.
+    fn begin_recovery(&mut self) -> Option<DeviceLost> {
+        let old = self.renderer.device();
+        let info = old.lost_info()?;
         report!("{}: {}", self.program, info.summary(old.label()));
         let report = match &self.crash_base {
             Some(base) => match old.write_lost_report(&euc_diagnostics::crash_dir(base)) {
@@ -1432,6 +1468,17 @@ impl Client {
                 }
             },
             None => None,
+        };
+        Some(DeviceLost { info, report })
+    }
+
+    /// Recovers from a lost device off the web: [`Client::begin_recovery`], a new device made
+    /// with a blocking wait, then [`Client::finish_recovery`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn recover_device(&mut self) -> Result<(), String> {
+        let old = self.renderer.device().clone();
+        let Some(lost) = self.begin_recovery() else {
+            return Ok(());
         };
         let settings = &self.settings;
         let lookup = |k: &str| settings.value(k);
@@ -1454,6 +1501,105 @@ impl Client {
             }
         };
         drop(old);
+        self.finish_recovery(device, output_format, lost)
+    }
+
+    /// Recovers from a lost device on a page (RHI-34): [`Client::begin_recovery`], then a
+    /// task awaits a new device for the same canvas on the lost device's backend (a canvas
+    /// that gave a `webgpu` context cannot give a `webgl2` one), and
+    /// [`Client::poll_recovery`] finishes once it lands. A second loss before then starts no
+    /// second task: nothing draws meanwhile.
+    #[cfg(target_arch = "wasm32")]
+    fn recover_device(&mut self) -> Result<(), String> {
+        if self.page_recovery.is_some() {
+            return Ok(());
+        }
+        let backend = self.renderer.device().info().backend;
+        let Some(lost) = self.begin_recovery() else {
+            return Ok(());
+        };
+        let Some(WindowParts { window, swapchain }) = self.window.take() else {
+            return Err("GPU device lost on a page with no canvas".into());
+        };
+        // The old surface goes before the new one is made from the same canvas.
+        drop(swapchain);
+        let slot = RecoverySlot::default();
+        let landed = Arc::clone(&slot);
+        let task_window = Arc::clone(&window);
+        let desc = device_desc(&self.program, Some(&|k| self.settings.value(k)));
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut tries = 0;
+            let device = loop {
+                let made = page_device(&task_window, desc.clone(), page_backend_for(backend))
+                    .await
+                    .and_then(|(device, surface)| {
+                        let got = device.info().backend;
+                        if got == backend {
+                            Ok((device, surface))
+                        } else {
+                            Err(format!(
+                                "GPU device lost on {} and recreated only on {}",
+                                backend.name(),
+                                got.name()
+                            ))
+                        }
+                    });
+                tries += 1;
+                if made.is_ok() || tries >= RECOVERY_TRIES {
+                    break made;
+                }
+                // The page's timer, awaited in this task: nothing blocks the page.
+                crate::web::sleep_ms(RECOVERY_RETRY_MS).await;
+                crate::web::info(&format!("euc: gpu adapter retry {tries}"));
+            };
+            if let Ok(mut slot) = landed.lock() {
+                *slot = Some(device);
+            }
+            // Wakes the page's loop, which waits for an event.
+            task_window.request_redraw();
+        });
+        self.page_recovery = Some(PageRecovery { window, lost, slot });
+        Ok(())
+    }
+
+    /// On a page, finishes a recovery once its task has made the new device (RHI-34): the
+    /// swapchain, renderer and features on it, and [`Client::take_device_lost`] then says so.
+    /// `Err` when no new device could be made; nothing happens while the task is pending.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn poll_recovery(&mut self) -> Result<(), String> {
+        let Some(landed) = self
+            .page_recovery
+            .as_ref()
+            .and_then(|recovery| recovery.slot.lock().ok()?.take())
+        else {
+            return Ok(());
+        };
+        let Some(PageRecovery { window, lost, .. }) = self.page_recovery.take() else {
+            return Ok(());
+        };
+        let (device, surface) =
+            landed.map_err(|e| format!("GPU device lost and not recreated: {e}"))?;
+        let settings = &self.settings;
+        let lookup = |k: &str| settings.value(k);
+        let swapchain = window_swapchain(&device, surface, &window, &lookup)?;
+        let format = swapchain.format();
+        self.window = Some(WindowParts { window, swapchain });
+        self.finish_recovery(device, format, lost)?;
+        crate::web::info("euc: gpu device recovered");
+        // The time away is not one step of play.
+        self.restart_clock();
+        Ok(())
+    }
+
+    /// The second half of a recovery, once the new device exists: the renderer and features on
+    /// it, the canvas's textures uploaded again, and the loss kept for
+    /// [`Client::take_device_lost`].
+    fn finish_recovery(
+        &mut self,
+        device: Device,
+        output_format: euc_rhi::Format,
+        lost: DeviceLost,
+    ) -> Result<(), String> {
         let mut renderer = Renderer::new(
             &device,
             RendererDesc {
@@ -1485,7 +1631,7 @@ impl Client {
         self.low_latency = low_latency;
         self.quality = None;
         self.apply_settings();
-        self.device_lost = Some(DeviceLost { info, report });
+        self.device_lost = Some(lost);
         Ok(())
     }
 
@@ -1593,7 +1739,9 @@ impl Client {
     }
 }
 
-/// A device for `window` on the adapter that can draw to it, with the surface it draws to.
+/// A device for `window` on the adapter that can draw to it, with the surface it draws to. It
+/// waits for the device, which a page cannot do, so it is native only (RHI-34).
+#[cfg(not(target_arch = "wasm32"))]
 fn window_device(
     program: &str,
     window: &Arc<Window>,
@@ -1612,12 +1760,31 @@ fn window_device(
     Ok((device, surface))
 }
 
-/// The graphics API a page asks for. WebGL2 until RHI-34: every resource creation pops its error
-/// scopes with a blocking wait, which never returns on WebGPU, so a page that took WebGPU would
-/// hang at its first buffer. RHI-34 makes it `Auto`: WebGPU when `navigator.gpu` gives an
-/// adapter, WebGL2 otherwise.
+/// The graphics API a page asks for: WebGPU when `navigator.gpu` gives an adapter, WebGL2
+/// otherwise. Since RHI-34 nothing in the RHI waits on a page, so WebGPU can be asked for.
 #[cfg(target_arch = "wasm32")]
-const PAGE_BACKEND: euc_rhi::BackendPreference = euc_rhi::BackendPreference::Gl;
+const PAGE_BACKEND: euc_rhi::BackendPreference = euc_rhi::BackendPreference::Auto;
+
+/// How many times a page asks for a new device after a loss, and how long it waits between
+/// (about 2 s in all). Chrome gives no WebGPU adapter for a moment after a device is destroyed:
+/// `requestAdapter()` resolves to null and logs "A valid external Instance reference no longer
+/// exists", and a later request succeeds (RHI-34). Constants, not settings.
+#[cfg(target_arch = "wasm32")]
+const RECOVERY_TRIES: u32 = 20;
+#[cfg(target_arch = "wasm32")]
+const RECOVERY_RETRY_MS: i32 = 100;
+
+/// What a page asks for to recover a device lost on `backend`: the same API, never the other
+/// one, since a canvas that gave a `webgpu` context cannot give a `webgl2` one (RHI-34 C7).
+/// WebGPU is asked for alone, without the detection that would drop it while Chrome has no
+/// adapter to give.
+#[cfg(target_arch = "wasm32")]
+fn page_backend_for(backend: euc_rhi::BackendKind) -> euc_rhi::BackendPreference {
+    match backend {
+        euc_rhi::BackendKind::Gl => euc_rhi::BackendPreference::Gl,
+        _ => euc_rhi::BackendPreference::BrowserWebGpu,
+    }
+}
 
 /// [`window_device`] on a page: awaits the instance, the adapter and the device, which a
 /// browser's WebGPU gives only once its task queue runs (RHI-33).
@@ -1627,8 +1794,18 @@ async fn window_device_async(
     window: &Arc<Window>,
     lookup: SettingLookup<'_>,
 ) -> Result<(Device, euc_rhi::Surface), String> {
+    page_device(window, device_desc(program, Some(lookup)), PAGE_BACKEND).await
+}
+
+/// A device on `backend` for the page's canvas, awaited, with the surface it draws to.
+#[cfg(target_arch = "wasm32")]
+async fn page_device(
+    window: &Arc<Window>,
+    device: DeviceDesc,
+    backend: euc_rhi::BackendPreference,
+) -> Result<(Device, euc_rhi::Surface), String> {
     let desc = InstanceDesc {
-        backend: PAGE_BACKEND,
+        backend,
         ..InstanceDesc::default()
     };
     let mut instance = Instance::new_async(&desc)
@@ -1642,7 +1819,7 @@ async fn window_device_async(
         .await
         .ok_or("no GPU adapter can draw to the page's canvas")?;
     let device = instance
-        .create_device_async(adapter, &device_desc(program, Some(lookup)))
+        .create_device_async(adapter, &device)
         .await
         .map_err(|e| e.to_string())?;
     Ok((device, surface))
