@@ -5,7 +5,8 @@
 //! HDR), then the global distance-field clipmap over a short near field (a hit reads the surface
 //! cache's cards, LGT-09), then the radiance cache at its end (LGT-39). Probes are filtered with
 //! their neighbours and projected to L1 SH; a full-resolution gather reads the nearest probes
-//! with plane weights at a screen-space bent normal and blends with a reprojected history.
+//! with plane weights at the pixel's normal and blends with a reprojected history as long as
+//! each tile's change test allows (LGT-45).
 //!
 //! [`CpuScreenProbes`] is the twin of `ScreenProbesGpu`: the same steps in the same order with
 //! the same arithmetic, so tests compare the two. Nothing here allocates or iterates in an order
@@ -33,8 +34,24 @@ pub const SCREEN_HZB_LEVELS: usize = 6;
 pub const SCREEN_TRACE_STEPS: u32 = 64;
 /// Rays read the radiance cache past this many of its finest spacings.
 pub const SCREEN_PROBE_NEAR_FIELD_SPACINGS: f32 = 2.0;
-/// Most frames a pixel's history averages.
-pub const SCREEN_PROBE_MAX_HISTORY: f32 = 8.0;
+/// Most frames a pixel's history averages, and a tile's change statistics (LGT-45: 8 before,
+/// with the history clamped to its probes' spread).
+pub const SCREEN_PROBE_MAX_HISTORY: f32 = 32.0;
+/// A tile's light has changed where its probe's irradiance is off the tile's mean by more than
+/// this many of its standard deviations, relative to the mean...
+pub const SP_CHANGE_SIGMAS: f32 = 3.0;
+/// ...and by more than this share of the mean.
+pub const SP_CHANGE_FLOOR: f32 = 0.5;
+/// Frames after a tile's change during which the pixels it serves keep no history.
+pub const SP_SETTLE: f32 = 4.0;
+/// A tile takes the statistics of the tile its probe's pixel came from where their probes'
+/// depths are within this share: a probe moves within its tile from frame to frame, so this is
+/// looser than a pixel's [`SP_HISTORY_DEPTH`]; another surface's light fails the change test.
+pub(crate) const SP_TILE_DEPTH: f32 = 0.5;
+/// A new tile's relative variance (a standard deviation of 10%).
+pub(crate) const SP_TILE_VAR0: f32 = 0.01;
+/// The share of a frame's squared deviation a tile's variance takes.
+pub(crate) const SP_TILE_VAR_BLEND: f32 = 0.0625;
 /// Probe flags.
 pub const SP_VALID: u32 = 1;
 pub const SP_ADAPTIVE: u32 = 2;
@@ -62,8 +79,6 @@ pub(crate) const SP_HISTORY_DEPTH: f32 = 0.1;
 /// at least this share of its trilinear weight; elsewhere (beside a wall, where the probes
 /// beyond it fail the visibility test) the ray traces on to the cards (LGT-44).
 pub(crate) const SP_RC_TRUST: f32 = 0.5;
-/// The bent normal's search radius, metres.
-pub(crate) const SP_BENT_RADIUS_M: f32 = 0.5;
 
 /// What the screen probes read from settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,10 +168,12 @@ impl ScreenProbeLayout {
         offset + size[0] * size[1]
     }
 
-    /// GPU bytes: probe records (48), radiance (256) and SH (48) a slot, the pyramid, the
-    /// output and two histories of irradiance and depth a pixel.
+    /// GPU bytes: probe records (48), radiance (256) and SH (48) a slot, two tiles' change
+    /// statistics (16 each) a uniform probe, the pyramid, the output and two histories of
+    /// irradiance and depth a pixel.
     pub fn bytes(&self) -> u64 {
-        let probes = u64::from(self.total()) * (48 + 4 * SCREEN_PROBE_TEXELS as u64 + 48);
+        let probes = u64::from(self.total()) * (48 + 4 * SCREEN_PROBE_TEXELS as u64 + 48)
+            + u64::from(self.uniform()) * 32;
         let pixels = u64::from(self.width) * u64::from(self.height);
         probes + u64::from(self.hzb_len()) * 4 + pixels * (8 + 2 * 8 + 2 * 4)
     }
@@ -408,10 +425,18 @@ pub const SP_SH_FIT_MAX: f32 = 4.0;
 /// [`project_sh`], scaled per channel so that [`sh_irradiance`] at `n` (the probe's normal) is
 /// the texels' exact cosine-weighted irradiance there (LGT-44): L1 alone reads a bright source
 /// facing the probe up to a quarter dark (a sunlit patch seen from the ceiling) and one at
-/// its horizon bright; the fit keeps L1's variation about the normal for the gather's bent
-/// normals and planes, and its exact value on the probe's own plane. A channel whose L1
+/// its horizon bright; the fit keeps L1's variation about the normal for the gather's
+/// neighbouring planes, and its exact value on the probe's own plane. A channel whose L1
 /// irradiance is under 1e-4 is kept as projected; the scale is at most [`SP_SH_FIT_MAX`].
 pub fn project_sh_at(radiance: &[[f32; 3]; SCREEN_PROBE_TEXELS], n: [f32; 3]) -> [[f32; 4]; 3] {
+    project_sh_exact(radiance, n).0
+}
+
+/// [`project_sh_at`] and the exact irradiance at `n` it is fitted to.
+fn project_sh_exact(
+    radiance: &[[f32; 3]; SCREEN_PROBE_TEXELS],
+    n: [f32; 3],
+) -> ([[f32; 4]; 3], [f32; 3]) {
     let mut sh = project_sh(radiance);
     let scale_sa = solid_angle_scale();
     let mut exact = [0.0f32; 3];
@@ -432,7 +457,38 @@ pub fn project_sh_at(radiance: &[[f32; 3]; SCREEN_PROBE_TEXELS], n: [f32; 3]) ->
             }
         }
     }
-    sh
+    (sh, exact)
+}
+
+/// The frames a pixel's history, or a tile's mean, may average `k` frames after the tile's
+/// last change: one (none of the past) for [`SP_SETTLE`] frames while a change's later bounces
+/// arrive, then one more a frame up to [`SCREEN_PROBE_MAX_HISTORY`].
+pub fn history_cap(k: f32) -> f32 {
+    (k - SP_SETTLE).clamp(1.0, SCREEN_PROBE_MAX_HISTORY)
+}
+
+/// A uniform tile's change statistics `[mean, relative variance, frames since its last change,
+/// depth]` after this frame's value `x` (its probe's exact irradiance at its normal, as
+/// luminance) and the statistics of the tile its probe's pixel was at last frame, if any
+/// (LGT-45; the WGSL's `sp_tile_update`). The variance follows each frame's squared relative
+/// deviation, capped at [`SP_CHANGE_SIGMAS`] of its standard deviations so a change does not
+/// swell it. The tile's light has changed where `x` is off the mean by more than that and by
+/// [`SP_CHANGE_FLOOR`] of the mean: its count starts again from `x`. Otherwise the mean
+/// averages over [`history_cap`] frames.
+pub fn tile_update(prev: Option<[f32; 4]>, x: f32, depth: f32) -> [f32; 4] {
+    let prev = prev.unwrap_or([0.0; 4]);
+    if prev[2] < 1.0 || (prev[3] - depth).abs() > SP_TILE_DEPTH * depth {
+        return [x, SP_TILE_VAR0, 1.0, depth];
+    }
+    let r = (x - prev[0]).abs() / prev[0].max(1e-3);
+    let var = prev[1]
+        + ((r * r).min(SP_CHANGE_SIGMAS * SP_CHANGE_SIGMAS * prev[1]) - prev[1])
+            * SP_TILE_VAR_BLEND;
+    if r > (SP_CHANGE_SIGMAS * prev[1].sqrt()).max(SP_CHANGE_FLOOR) {
+        return [x, var, 1.0, depth];
+    }
+    let k = (prev[2] + 1.0).min(SCREEN_PROBE_MAX_HISTORY + SP_SETTLE);
+    [prev[0] + (x - prev[0]) / history_cap(k), var, k, depth]
 }
 
 /// Irradiance at normal `n` from L1 SH of radiance (`[c0, cx, cy, cz]` a channel), clamped at 0.
@@ -499,6 +555,7 @@ pub struct CpuScreenProbes {
     diffuse: Vec<[f32; 4]>,
     history: Vec<[f32; 4]>,
     prev_depth: Vec<f32>,
+    tiles: Vec<[f32; 4]>,
     history_valid: bool,
     stats: ScreenProbeStats,
 }
@@ -600,6 +657,7 @@ impl CpuScreenProbes {
             diffuse: vec![[0.0; 4]; pixels],
             history: vec![[0.0; 4]; pixels],
             prev_depth: vec![0.0; pixels],
+            tiles: vec![[0.0; 4]; layout.uniform() as usize],
             history_valid: false,
             stats: ScreenProbeStats::default(),
         }
@@ -626,6 +684,11 @@ impl CpuScreenProbes {
     /// L1 SH of the filtered radiance a slot.
     pub fn sh(&self) -> &[[[f32; 4]; 3]] {
         &self.sh
+    }
+
+    /// Each uniform tile's change statistics ([`tile_update`]); zeros for an empty tile.
+    pub fn tiles(&self) -> &[[f32; 4]] {
+        &self.tiles
     }
 
     /// The gather: irradiance and validity a pixel, as the GPU's Rgba16Float stores them.
@@ -671,10 +734,21 @@ impl CpuScreenProbes {
         for slot in 0..self.probes.len() {
             rays += u64::from(self.trace_probe(view, inputs, &world, slot as u32));
         }
-        let filtered: Vec<[[f32; 4]; 3]> = (0..self.probes.len())
+        let filtered: Vec<([[f32; 4]; 3], [f32; 3])> = (0..self.probes.len())
             .map(|slot| self.filter_probe(slot as u32))
             .collect();
-        self.sh = filtered;
+        let tiles: Vec<[f32; 4]> = (0..self.layout.uniform() as usize)
+            .map(|slot| {
+                let p = self.probes[slot];
+                if p.flags & SP_VALID == 0 {
+                    return [0.0; 4];
+                }
+                let x = luminance(filtered[slot].1);
+                tile_update(self.previous_tile(inputs, p.pixel), x, p.depth)
+            })
+            .collect();
+        self.tiles = tiles;
+        self.sh = filtered.into_iter().map(|(sh, _)| sh).collect();
         self.gather(view, inputs);
         let (mut uniform, mut adaptive, mut disoccluded) = (0, 0, 0);
         for p in &self.probes {
@@ -743,6 +817,24 @@ impl CpuScreenProbes {
         let pv = view.view_pos([p[0] as f32 + 0.5, p[1] as f32 + 0.5], d);
         let n = oct_decode_normal(inputs.normal[(p[1] * self.layout.width + p[0]) as usize]);
         (view.to_world(pv), n, d)
+    }
+
+    /// Last frame's statistics of the tile pixel `p` was in, with a history.
+    fn previous_tile(&self, inputs: &ScreenInputs<'_>, p: [u32; 2]) -> Option<[f32; 4]> {
+        if !self.history_valid {
+            return None;
+        }
+        let (w, h) = (self.layout.width, self.layout.height);
+        let m = inputs.motion[(p[1] * w + p[0]) as usize];
+        let u = (p[0] as f32 + 0.5) / w as f32 - m[0];
+        let v = (p[1] as f32 + 0.5) / h as f32 - m[1];
+        if !((0.0..1.0).contains(&u) && (0.0..1.0).contains(&v)) {
+            return None;
+        }
+        let s = self.layout.spacing;
+        let qx = ((u * w as f32) as u32).min(w - 1) / s;
+        let qy = ((v * h as f32) as u32).min(h - 1) / s;
+        Some(self.tiles[(qx + qy * self.layout.tiles[0]) as usize])
     }
 
     /// The pixel of last frame a pixel's history is at, if its depth agrees.
@@ -1015,11 +1107,11 @@ impl CpuScreenProbes {
     }
 
     /// A slot's texels averaged with its neighbours' by plane agreement, as L1 SH fitted to their
-    /// exact irradiance at the probe's normal ([`project_sh_at`]).
-    fn filter_probe(&self, slot: u32) -> [[f32; 4]; 3] {
+    /// exact irradiance at the probe's normal ([`project_sh_at`]), and that irradiance.
+    fn filter_probe(&self, slot: u32) -> ([[f32; 4]; 3], [f32; 3]) {
         let probe = self.probes[slot as usize];
         if probe.flags & SP_VALID == 0 {
-            return [[0.0; 4]; 3];
+            return ([[0.0; 4]; 3], [0.0; 3]);
         }
         let neighbours = self.neighbours(slot);
         let mut filtered = [[0.0f32; 3]; SCREEN_PROBE_TEXELS];
@@ -1033,7 +1125,7 @@ impl CpuScreenProbes {
             }
             *out = scale(sum, 1.0 / wsum);
         }
-        project_sh_at(&filtered, probe.normal)
+        project_sh_exact(&filtered, probe.normal)
     }
 
     /// A slot's filter neighbours and weights, itself first (weight 1): a uniform probe's eight
@@ -1075,63 +1167,6 @@ impl CpuScreenProbes {
         out
     }
 
-    /// A pixel's bent normal, from four screen directions: the normal tilted away from the
-    /// nearest rise of the depth buffer within [`SP_BENT_RADIUS_M`] in each. The gather reads the
-    /// probes' SH there; it no longer darkens them by the rise's visibility (LGT-44): the probes'
-    /// own rays already see those occluders, lit, and a white furnace lost 5% to 8% to it.
-    fn bent_normal(
-        &self,
-        view: &ScreenView,
-        inputs: &ScreenInputs<'_>,
-        px: [u32; 2],
-        pos: [f32; 3],
-        n: [f32; 3],
-        depth: f32,
-    ) -> [f32; 3] {
-        let (w, h) = (self.layout.width, self.layout.height);
-        let r_px = (SP_BENT_RADIUS_M * view.proj[0] * w as f32 * 0.5 / depth).clamp(2.0, 32.0);
-        let mut tilt = [0.0f32; 3];
-        const C: f32 = std::f32::consts::FRAC_1_SQRT_2;
-        for dir in [[C, C], [-C, C], [-C, -C], [C, -C]] {
-            let mut best = 0.0f32;
-            let mut best_v = [0.0f32; 3];
-            for i in 1..=4u32 {
-                let f = r_px * i as f32 * 0.25;
-                let q = [
-                    px[0] as f32 + 0.5 + dir[0] * f,
-                    px[1] as f32 + 0.5 + dir[1] * f,
-                ];
-                if !(q[0] >= 0.0 && q[0] < w as f32 && q[1] >= 0.0 && q[1] < h as f32) {
-                    continue;
-                }
-                let qi = [q[0] as u32, q[1] as u32];
-                let qd = self.pixel_depth(inputs, qi);
-                if qd <= 0.0 {
-                    continue;
-                }
-                let qp = view.to_world(view.view_pos([qi[0] as f32 + 0.5, qi[1] as f32 + 0.5], qd));
-                let v = sub(qp, pos);
-                let l = length(v);
-                if !(1e-4..=SP_BENT_RADIUS_M).contains(&l) {
-                    continue;
-                }
-                let s = dot(v, n) / l;
-                if s > best {
-                    best = s;
-                    best_v = scale(v, 1.0 / l);
-                }
-            }
-            if best > 0.0 {
-                let t = sub(best_v, scale(n, dot(best_v, n)));
-                let tl = length(t);
-                if tl > 1e-4 {
-                    tilt = add(tilt, scale(t, best / tl));
-                }
-            }
-        }
-        normalize(sub(n, scale(tilt, 0.5)))
-    }
-
     /// The full-resolution gather and the history.
     fn gather(&mut self, view: &ScreenView, inputs: &ScreenInputs<'_>) {
         let l = self.layout;
@@ -1148,11 +1183,10 @@ impl CpuScreenProbes {
                     continue;
                 }
                 let (pos, n, depth) = self.surface_at(view, inputs, [x, y]);
-                let bent = self.bent_normal(view, inputs, [x, y], pos, n, depth);
                 let mut sum = [0.0f32; 3];
                 let mut wsum = 0.0f32;
-                let mut lo = [f32::MAX; 3];
-                let mut hi = [0.0f32; 3];
+                // The longest history the tiles it reads allow.
+                let mut cap = SCREEN_PROBE_MAX_HISTORY;
                 let adaptive = l.uniform() + x / half_px + (y / half_px) * 2 * l.tiles[0];
                 let corners = gather_corners(&l, [x, y]);
                 let candidates = [
@@ -1171,11 +1205,10 @@ impl CpuScreenProbes {
                     if pw <= 0.0 {
                         continue;
                     }
-                    let e = sh_irradiance(&self.sh[slot as usize], bent);
-                    for k in 0..3 {
-                        lo[k] = lo[k].min(e[k]);
-                        hi[k] = hi[k].max(e[k]);
+                    if slot < l.uniform() {
+                        cap = cap.min(history_cap(self.tiles[slot as usize][2]));
                     }
+                    let e = sh_irradiance(&self.sh[slot as usize], n);
                     sum = add(sum, scale(e, pw));
                     wsum += pw;
                 }
@@ -1195,7 +1228,7 @@ impl CpuScreenProbes {
                         if p.flags & SP_VALID == 0 || bw <= 0.0 {
                             continue;
                         }
-                        let e = sh_irradiance(&self.sh[slot as usize], bent);
+                        let e = sh_irradiance(&self.sh[slot as usize], n);
                         sum = add(sum, scale(e, bw));
                         bsum += bw;
                     }
@@ -1208,12 +1241,9 @@ impl CpuScreenProbes {
                 let (out, count) = match self.reprojected(inputs, [x, y], depth) {
                     Some(j) if wsum > 1e-3 => {
                         let hist = self.history[j];
-                        let count = (hist[3] + 1.0).min(SCREEN_PROBE_MAX_HISTORY);
+                        let count = (hist[3] + 1.0).min(cap).max(1.0);
                         let a = 1.0 / count;
-                        let c: [f32; 3] = std::array::from_fn(|k| {
-                            let hk = hist[k].clamp(lo[k], hi[k]);
-                            hk + (e[k] - hk) * a
-                        });
+                        let c: [f32; 3] = std::array::from_fn(|k| hist[k] + (e[k] - hist[k]) * a);
                         (c, count)
                     }
                     _ => (e, 1.0),

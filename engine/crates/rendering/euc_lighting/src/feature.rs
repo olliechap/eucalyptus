@@ -1269,6 +1269,16 @@ impl LightingHandle {
         }
     }
 
+    /// The screen probes' tile change statistics (LGT-45), read back from the GPU: a uniform
+    /// tile's mean luminance of irradiance, relative variance, frames held still and depth;
+    /// empty before they first ran.
+    pub fn read_screen_probe_tiles(&self, device: &Device) -> Result<Vec<[f32; 4]>, LightingError> {
+        match &self.lock().screen_probes_gpu {
+            Some(gpu) => gpu.read_tiles(device),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Frames the screen probes ran without a history: the first, and each after a camera
     /// cut (the renderer's `reset_history`, a resize, a frame they skipped; LGT-41).
     pub fn screen_probe_history_resets(&self) -> u64 {
