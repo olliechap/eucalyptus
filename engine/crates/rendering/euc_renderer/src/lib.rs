@@ -111,7 +111,7 @@ pub use scene::{
     MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED,
     SCENE_STORAGE_BUFFERS,
 };
-pub use scene_readback::GpuInstance;
+pub use scene_readback::{GpuInstance, PendingInstances};
 pub use settings::RendererSettings;
 pub use shading_model::{ShadingModelDesc, ShadingModelResource, ShadingModelTable};
 pub use static_instance::{

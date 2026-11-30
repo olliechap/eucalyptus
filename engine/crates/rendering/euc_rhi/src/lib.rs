@@ -90,9 +90,9 @@ pub use command::{
     MAX_MARK_PIPELINES, MAX_PUSH_CONSTANT_BYTES,
 };
 pub use device::{
-    gpu_required, BackendPreference, Buffer, Device, DeviceDesc, Instance, InstanceDesc, Readback,
-    RhiMemoryReport, Sampler, Texture, TextureData, TextureReadback, TimestampReadback,
-    REQUIRE_GPU_VAR,
+    gpu_required, web_profile_requested, BackendPreference, Buffer, Device, DeviceDesc, Instance,
+    InstanceDesc, Readback, RhiMemoryReport, Sampler, Texture, TextureData, TextureReadback,
+    TimestampReadback, REQUIRE_GPU_VAR, WEB_PROFILE_VAR,
 };
 pub use handle::RawHandle;
 pub use latency::{

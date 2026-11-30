@@ -250,7 +250,7 @@ fn bc6h_captures_match_the_cpu_twin() {
     let with_bc = check_twin(rig, &setup, capture.clone(), roughness, true, WORST);
     let plain = Device::for_test(Device::headless_with(&DeviceDesc {
         compressed_textures: false,
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     }))
     .expect("a device without BC");
     assert!(!plain.caps().texture_compression_bc);

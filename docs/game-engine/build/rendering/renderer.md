@@ -4435,6 +4435,62 @@ Still open:
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), ENV-29.
 
+### REND-47 3D pipelines settle on a page
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | RHI-35 | todo |
+
+**Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`, its addendum; ruling `reviews/p4w-rhi35-plan-ruling.md`
+Q6 to Q9). On a WebGPU page every pipeline is `Pending` until a later poll (RHI-34), but the 3D
+path makes its pipelines through `deferred::ready_pipeline` and its copies, which treat anything
+but `Ready` as an error: 92 call sites outside tests in 13 crates, so `Renderer::new` fails at its
+first pipeline there. A native run, and so the WebGPU profile, cannot see it.
+- The renderer's fixed pipelines (those `Renderer::new` and each feature's `add` make) may be
+  `Pending`; creation fails only on `Failed`. `Renderer::ready()` says whether all have settled,
+  and the client neither draws nor presents a 3D frame until it is ready (a page keeps its loading
+  line). Natively they settle at once and nothing changes.
+- After that, a feature whose pipelines are still `Pending` (added in play, hot-reloaded, or on a
+  recovered device) is left out of that frame's graph whole, never pass by pass, and the frame
+  report counts it (`pending_features`, beside the PSO `fallback_draws`). Material pipelines keep
+  their per-domain fallbacks.
+- `Failed` stays an error wherever it is today. `ready_pipeline` and its copies become one helper
+  that returns the handle on `Ready` or `Pending`; readiness is collected per feature.
+
+**Tests.** On a device under `Device::simulate_page`, a `Renderer` with its pipelines `Pending`
+reports `ready()` false and presents nothing; after a poll it is ready and its first frame matches
+the native image; a feature added later is left out whole until it settles, and is counted.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md), [rhi.md](../../modules/rendering/rhi.md) (RHI-34).
+
+### REND-48 The scene group within WebGPU's storage budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | RHI-35, REND-47 | todo |
+
+**Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling `reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). WebGPU
+guarantees 8 storage buffers per shader stage. The scene group's seven (`SCENE_STORAGE_BUFFERS`)
+are visible to every stage, so every pass that binds it starts at 7, and 87 pipelines go over 8
+(the audit's pass 4). The target is 8 for every pass a lit 3D frame needs; a variant over 8 is
+allowed only as a fast path chosen from `Caps` whose ≤8 fallback gives the same image within the
+module's tolerance and is what the profile run tests. There is no separate web 3D path.
+- The scene group uses at most 3 storage buffers in any one stage, leaving 5 for a pass's own:
+  each binding visible only to the stages that read it, and packing where needed. The budget is
+  recorded in the renderer spec beside `SCENE_STORAGE_BUFFERS` and asserted in a test.
+- One PR changes every place that declares or counts the scene group (materials' generator,
+  geometry, characters) at once.
+- The renderer's own passes over 8 are in this WP: the translucent forward passes (fragment 11),
+  `vis_raster` (11), `vis_resolve` (12) and `vis_classify` (compute 11).
+- It must not regress the native path: the renderer's budgets and benches in `xtask ci` hold.
+- It recounts every pipeline the audit listed and records the counts, which size GEOM-28, MAT-24
+  and CHAR-24. Its entries leave VER-42's allow-list.
+
+**Tests.** The renderer's GPU tests pass under `EUC_RHI_WEB_PROFILE=1`; the budget test; VER-42's
+ratchet shows the renderer's entries gone.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

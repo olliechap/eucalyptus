@@ -2096,7 +2096,7 @@ mod tests {
         let path = dir.join("pipelines.mpso");
         let desc = crate::DeviceDesc {
             pso_cache: Some(path.clone()),
-            ..crate::DeviceDesc::default()
+            ..crate::DeviceDesc::for_test()
         };
         // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
         let open = || crate::Device::for_test(crate::Device::headless_with(&desc));

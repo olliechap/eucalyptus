@@ -15,7 +15,7 @@ fn device_on(backing: StagingBacking, frames: u8) -> Option<Device> {
             backing,
             ..StagingDesc::default()
         },
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     };
     let device = Device::for_test(Device::headless_with(&desc))?;
     assert_eq!(device.staging().backing(), backing);

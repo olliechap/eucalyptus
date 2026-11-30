@@ -44,7 +44,7 @@ fn device_on(backing: StagingBacking) -> Option<Device> {
             backing,
             ..StagingDesc::default()
         },
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     };
     Device::for_test(Device::headless_with(&desc))
 }

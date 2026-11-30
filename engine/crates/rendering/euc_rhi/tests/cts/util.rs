@@ -36,7 +36,7 @@ pub fn until_landed<T>(device: &Device, what: &str, mut try_take: impl FnMut() -
 
 /// A headless device, or `None` when the machine has no adapter (the test then passes).
 pub fn device() -> Option<Device> {
-    device_with(&DeviceDesc::default())
+    device_with(&DeviceDesc::for_test())
 }
 
 /// A headless device from `desc`, or `None` without an adapter.
@@ -51,7 +51,7 @@ pub fn device_on(backing: StagingBacking) -> Option<Device> {
             backing,
             ..StagingDesc::default()
         },
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     })
 }
 

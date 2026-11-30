@@ -767,3 +767,29 @@ fn released_parts_give_their_pool_space_back() {
     }
     assert_eq!(meshes.usage(), before);
 }
+
+/// The capture a page starts without waiting (RHI-35) lands the same image as the blocking one.
+#[test]
+fn a_started_capture_lands_the_same_image() {
+    let Some(mut r) = renderer() else { return };
+    add_cube(&mut r, MaterialParams::default(), WorldPos::ORIGIN);
+    let views = [camera(at(1.6, 0.8, 1.6), WorldPos::ORIGIN)];
+    let blocking = capture(&mut r, &views);
+    let mut read = r.start_capture(views[0].id).expect("start");
+    let device = r.device().clone();
+    let mut landed = None;
+    for _ in 0..100 {
+        device.poll();
+        if let Some(result) = read.try_take() {
+            landed = Some(result.expect("capture"));
+            break;
+        }
+        device.wait_idle().unwrap();
+    }
+    let landed = landed.expect("the capture never landed");
+    assert_eq!(landed.to_rgba8().expect("rgba8"), blocking);
+    assert!(
+        r.start_capture(ViewId(9)).is_err(),
+        "a view without output is refused"
+    );
+}

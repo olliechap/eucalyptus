@@ -136,7 +136,7 @@ fn launch(cache: &Path) -> Option<Device> {
     // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
     Device::for_test(Device::headless_with(&DeviceDesc {
         pso_cache: Some(cache.to_path_buf()),
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     }))
 }
 

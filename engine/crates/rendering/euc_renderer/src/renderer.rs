@@ -1066,12 +1066,24 @@ impl Renderer {
         self.outputs.get(&view).copied()
     }
 
-    /// Reads the last frame's output for `view` back to the CPU (waits for the GPU).
+    /// Reads the last frame's output for `view` back to the CPU (waits for the GPU). A page
+    /// refuses the wait with `WouldBlock`; it uses [`Self::start_capture`].
     pub fn capture(&self, view: ViewId) -> Result<TextureData, RenderError> {
-        let texture = self
-            .output(view)
-            .ok_or_else(|| RenderError::UnknownHandle(format!("no output for view {}", view.0)))?;
+        let texture = self.output_or_err(view)?;
         Ok(self.device.read_texture(texture, 0, 0)?)
+    }
+
+    /// Starts reading the last frame's output for `view` back without waiting (RHI-35): the
+    /// copy rides in a submit of its own, and the readback lands on a later poll
+    /// ([`euc_rhi::TextureReadback::try_take`]). It is what a page uses.
+    pub fn start_capture(&self, view: ViewId) -> Result<euc_rhi::TextureReadback, RenderError> {
+        let texture = self.output_or_err(view)?;
+        Ok(self.device.read_texture_async(texture, 0, 0)?)
+    }
+
+    fn output_or_err(&self, view: ViewId) -> Result<Texture, RenderError> {
+        self.output(view)
+            .ok_or_else(|| RenderError::UnknownHandle(format!("no output for view {}", view.0)))
     }
 
     /// Renders one frame of `views` at time 0 and reads `capture`'s output back.
