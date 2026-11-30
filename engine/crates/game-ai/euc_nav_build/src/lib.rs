@@ -424,7 +424,7 @@ pub(crate) fn voxelise(
         inner: s.inner,
     };
     let (gx1, gz1) = (spec.min.x + w as f32 * s.cs, spec.min.z + w as f32 * s.cs);
-    let cos_slope = profile.max_slope_rad.cos();
+    let cos_slope = euc_math::det::cos(profile.max_slope_rad);
     let mut columns: Vec<Vec<raster::Span>> = vec![Vec::new(); (w * w) as usize];
     let mut any = false;
     for (tri, area) in &prep.tris {

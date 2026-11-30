@@ -2264,8 +2264,10 @@ fn to_rhi(barrier: &GraphBarrier, resolved: &ResolvedResources) -> Option<Barrie
             queue_transfer: None,
         },
         GraphBarrier::Aliasing { before, after } => Barrier::Aliasing {
-            before: before.and_then(|b| resolved.textures.get(&b).copied()),
-            after: *resolved.textures.get(&after)?,
+            before: before
+                .and_then(|b| resolved.textures.get(&b).copied())
+                .map(euc_rhi::Placed::Texture),
+            after: euc_rhi::Placed::Texture(*resolved.textures.get(&after)?),
         },
     })
 }

@@ -107,8 +107,8 @@ impl ResponseCurve {
     pub fn eval(&self, x: f32) -> f32 {
         let y = match self {
             Self::Linear { m, b } => m * x + b,
-            Self::Logistic { k, x0 } => 1.0 / (1.0 + (-k * (x - x0)).exp()),
-            Self::Exponential { k } => x.clamp(0.0, 1.0).powf(k.max(0.0)),
+            Self::Logistic { k, x0 } => 1.0 / (1.0 + euc_math::det::exp(-k * (x - x0))),
+            Self::Exponential { k } => euc_math::det::pow(x.clamp(0.0, 1.0), k.max(0.0)),
             Self::Piecewise(points) => piecewise(points, x),
         };
         if y.is_finite() {

@@ -47,7 +47,7 @@ pub(crate) fn gradient_band_weights(
     } else {
         let d = |i: usize| {
             let q = points(i);
-            (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)
+            (q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1])
         };
         let near = (0..n).min_by(|a, b| d(*a).total_cmp(&d(*b))).unwrap_or(0);
         out[near] = 1.0;
@@ -206,7 +206,7 @@ impl LookAt {
         }
         let facing = g.rotation.rotate(forward).normalize_or_zero();
         let full = qfrom_to(facing, to);
-        let angle = 2.0 * full.w.abs().min(1.0).acos();
+        let angle = 2.0 * euc_math::det::acos(full.w.abs().min(1.0));
         let limit = self.max_angle.max(0.0);
         let clamped = angle > limit;
         let mut turn = if clamped {

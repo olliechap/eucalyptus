@@ -133,7 +133,7 @@ pub fn plan_queues(families: &[QueueFamily]) -> Option<QueuePlan> {
 }
 
 /// The optional features an adapter has that the device turns on.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Supported {
     pub bc: bool,
     pub fill_mode_non_solid: bool,
@@ -147,6 +147,10 @@ pub(crate) struct Supported {
     pub sampled_update_after_bind: bool,
     pub host_query_reset: bool,
     pub maintenance4: bool,
+    /// `VK_EXT_memory_budget`: the driver's budget and usage per heap (RHI-10b).
+    pub memory_budget: bool,
+    /// The depth-stencil format `Format::Depth24PlusStencil8` maps to (RHI-10b).
+    pub depth24_stencil8: vk::Format,
 }
 
 impl Supported {
@@ -171,6 +175,34 @@ impl Adapter {
         let mut caps = self.info.caps.clone();
         caps.texture_compression_bc &= compressed_textures;
         caps
+    }
+}
+
+/// Whether the physical device offers a device extension.
+fn has_extension(instance: &ash::Instance, raw: vk::PhysicalDevice, name: &CStr) -> bool {
+    // SAFETY: `raw` is a physical device of this live instance (the call's only rule).
+    let Ok(extensions) = (unsafe { instance.enumerate_device_extension_properties(raw) }) else {
+        return false;
+    };
+    extensions
+        .iter()
+        .any(|e| e.extension_name_as_c_str().is_ok_and(|n| n == name))
+}
+
+/// D24S8 where the adapter can use it as a depth target, else D32S8 (one of the two always
+/// can: Vulkan requires it).
+fn depth24_stencil8(instance: &ash::Instance, raw: vk::PhysicalDevice) -> vk::Format {
+    // SAFETY: `raw` is a physical device of this instance and the format a core one.
+    let props = unsafe {
+        instance.get_physical_device_format_properties(raw, vk::Format::D24_UNORM_S8_UINT)
+    };
+    if props
+        .optimal_tiling_features
+        .contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT)
+    {
+        vk::Format::D24_UNORM_S8_UINT
+    } else {
+        vk::Format::D32_SFLOAT_S8_UINT
     }
 }
 
@@ -266,6 +298,8 @@ pub(crate) fn query(
             == vk::TRUE,
         host_query_reset: f12.host_query_reset == vk::TRUE,
         maintenance4: f13.maintenance4 == vk::TRUE,
+        memory_budget: has_extension(instance, raw, ash::ext::memory_budget::NAME),
+        depth24_stencil8: depth24_stencil8(instance, raw),
     };
     let limits = &props.limits;
     let graphics_family = plan.queues[plan.graphics].family as usize;

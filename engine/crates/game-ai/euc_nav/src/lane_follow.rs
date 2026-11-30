@@ -231,14 +231,15 @@ impl LaneFollower {
         let target = route.point_at(along + look);
         let decel = f64::from(settings.stop_decel_mps2);
         let max_limit = pts.iter().map(|p| p.speed_limit_mps).fold(0.0f32, f32::max);
-        let horizon = f64::from(max_limit).powi(2) / (2.0 * decel) + look;
+        let horizon = f64::from(max_limit) * f64::from(max_limit) / (2.0 * decel) + look;
         let mut speed = pts[seg].speed_limit_mps.min(pts[seg + 1].speed_limit_mps);
         for p in &pts[seg + 1..] {
             let ahead = p.along_m - along;
             if ahead > horizon {
                 break;
             }
-            let reach = (f64::from(p.advised_mps).powi(2) + 2.0 * decel * ahead.max(0.0)).sqrt();
+            let advised = f64::from(p.advised_mps);
+            let reach = (advised * advised + 2.0 * decel * ahead.max(0.0)).sqrt();
             speed = speed.min(reach as f32);
         }
         let arrived = remaining <= ARRIVE_M;

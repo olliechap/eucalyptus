@@ -266,7 +266,7 @@ impl TileCache {
             budget
                 .focus
                 .iter()
-                .map(|f| (f.x - c.x).powi(2) + (f.z - c.z).powi(2))
+                .map(|f| (f.x - c.x) * (f.x - c.x) + (f.z - c.z) * (f.z - c.z))
                 .fold(f32::INFINITY, f32::min)
         };
         let mut todo: Vec<(i32, i32)> = self.dirty.iter().copied().collect();

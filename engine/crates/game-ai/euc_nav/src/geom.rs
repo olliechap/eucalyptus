@@ -13,7 +13,10 @@ pub(crate) fn side(a: Vec3, b: Vec3, p: Vec3) -> f32 {
 }
 
 pub(crate) fn dist_xz(a: Vec3, b: Vec3) -> f32 {
-    ((a.x - b.x).powi(2) + (a.z - b.z).powi(2)).sqrt()
+    {
+        let (dx, dz) = (a.x - b.x, a.z - b.z);
+        (dx * dx + dz * dz).sqrt()
+    }
 }
 
 /// The closest point of segment `a..b` to `p` on the ground plane, and its parameter.

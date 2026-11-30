@@ -403,6 +403,9 @@ struct Resources {
     views: Pool<ViewEntry>,
     bind_groups: Pool<wgpu::BindGroup>,
     timestamps: Pool<TimestampEntry>,
+    /// Transient heaps by size (RHI-10b): on `wgpu` only their bounds, since what is placed in
+    /// them is a dedicated resource.
+    heaps: Pool<u64>,
     /// Textures and buffers this device has created, external textures excepted.
     textures_created: u64,
     buffers_created: u64,
@@ -416,6 +419,7 @@ enum Retired {
     View(RawHandle),
     BindGroup(RawHandle),
     Timestamps(RawHandle),
+    Heap(RawHandle),
 }
 
 /// Layouts by handle; identical descriptions share one handle.
@@ -1568,6 +1572,7 @@ impl Device {
     /// every build and whatever `rhi.validate` says.
     pub fn destroy_buffer(&self, buffer: Buffer) {
         if self.resources_mut().buffers.retire(buffer.raw()) {
+            self.unplace(buffer.into());
             self.retire(Retired::Buffer(buffer.raw()));
         } else {
             self.report(
@@ -1808,6 +1813,7 @@ impl Device {
     /// every build and whatever `rhi.validate` says.
     pub fn destroy_texture(&self, texture: Texture) {
         if self.resources_mut().textures.retire(texture.raw()) {
+            self.unplace(texture.into());
             self.retire(Retired::Texture(texture.raw()));
         } else {
             self.report(
@@ -2759,6 +2765,9 @@ impl Device {
                 Retired::Timestamps(h) => {
                     resources.timestamps.free(h);
                 }
+                Retired::Heap(h) => {
+                    resources.heaps.free(h);
+                }
             }
         }
         ready.len() + pipelines
@@ -2846,6 +2855,203 @@ impl Device {
             self.report(ValidationKind::Backend, format!("frame pacing wait: {err}"));
         }
         self.collect_garbage();
+    }
+
+    // ---------- Placed resources and budgets (RHI-10b) ----------
+
+    /// A transient heap of at least `bytes`, rounded up to [`crate::PLACEMENT_ALIGNMENT`], for
+    /// placed resources that share memory. On `wgpu` it holds no memory itself: each placed
+    /// resource is a dedicated one, checked against the heap's bounds and the aliasing rule as
+    /// a native backend checks it.
+    pub fn create_transient_heap(&self, bytes: u64) -> Result<crate::TransientHeap, RhiError> {
+        self.alive()?;
+        let size = bytes
+            .checked_next_multiple_of(crate::PLACEMENT_ALIGNMENT)
+            .filter(|size| *size > 0)
+            .ok_or_else(|| {
+                crate::placed::aliasing_error(format!(
+                    "a transient heap of {bytes} bytes cannot be made"
+                ))
+            })?;
+        let handle = self.resources_mut().heaps.insert(size);
+        Ok(crate::TransientHeap(handle))
+    }
+
+    /// Destroys a heap once the GPU has finished the work submitted so far. Every resource
+    /// placed in it must be destroyed first: otherwise this logs `Aliasing` and keeps the heap.
+    pub fn destroy_transient_heap(&self, heap: crate::TransientHeap) {
+        let placed = self.placed().placed_in(heap);
+        if placed > 0 {
+            self.report(
+                ValidationKind::Aliasing,
+                format!("destroy_transient_heap on {heap:?} with {placed} resources placed in it; destroy them first"),
+            );
+            return;
+        }
+        if self.resources_mut().heaps.retire(heap.raw()) {
+            self.retire(Retired::Heap(heap.raw()));
+        } else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_transient_heap on stale handle {heap:?}"),
+            );
+        }
+    }
+
+    /// The size of a live transient heap.
+    pub fn transient_heap_size(&self, heap: crate::TransientHeap) -> Option<u64> {
+        self.resources().heaps.get(heap.raw()).copied()
+    }
+
+    /// What a buffer of `desc` takes in a transient heap: its size rounded up to
+    /// [`crate::PLACEMENT_ALIGNMENT`], at that alignment.
+    pub fn buffer_placement(&self, desc: &BufferDesc) -> Result<crate::Placement, RhiError> {
+        let size = desc.size.max(4).div_ceil(4) * 4;
+        crate::placed::placement_of(size)
+    }
+
+    /// What a texture of `desc` takes in a transient heap: [`TextureDesc::size_bytes`] rounded
+    /// up to [`crate::PLACEMENT_ALIGNMENT`], at that alignment.
+    pub fn texture_placement(&self, desc: &TextureDesc) -> Result<crate::Placement, RhiError> {
+        crate::placed::placement_of(desc.size_bytes())
+    }
+
+    /// A buffer placed at `offset` in `heap` (aligned and inside the heap, as
+    /// [`Device::buffer_placement`] says). On `wgpu` it is a dedicated buffer.
+    pub fn place_buffer(
+        &self,
+        heap: crate::TransientHeap,
+        offset: u64,
+        desc: &BufferDesc,
+    ) -> Result<Buffer, RhiError> {
+        self.alive()?;
+        let placement = self.buffer_placement(desc)?;
+        self.check_placement(heap, offset, placement, &desc.label)?;
+        let buffer = self.create_buffer(desc)?;
+        self.record_placement(buffer.into(), heap, offset, placement.size);
+        Ok(buffer)
+    }
+
+    /// A texture placed at `offset` in `heap`; on `wgpu` a dedicated texture.
+    pub fn place_texture(
+        &self,
+        heap: crate::TransientHeap,
+        offset: u64,
+        desc: &TextureDesc,
+    ) -> Result<Texture, RhiError> {
+        self.alive()?;
+        let placement = self.texture_placement(desc)?;
+        self.check_placement(heap, offset, placement, &desc.label)?;
+        let texture = self.create_texture(desc)?;
+        self.record_placement(texture.into(), heap, offset, placement.size);
+        Ok(texture)
+    }
+
+    /// Whether the resource was placed in a transient heap and is alive.
+    pub fn is_placed(&self, resource: crate::Placed) -> bool {
+        self.placed().is_placed(resource)
+    }
+
+    /// What each class of GPU memory may hold and holds. `wgpu` reports no driver budget: the
+    /// device-local budget is the adapter's dedicated memory (0 when it has none of its own or
+    /// does not say), the host classes' budgets are 0 (unknown), and `used` is what this
+    /// device's own tables hold.
+    pub fn memory_budget(&self) -> Vec<crate::RhiMemoryBudget> {
+        let (mut device_local, mut upload, mut readback) = (0u64, 0u64, 0u64);
+        {
+            let resources = self.resources();
+            for entry in resources.buffers.iter() {
+                match entry.desc.memory {
+                    MemoryLocation::Upload => upload += entry.desc.size,
+                    MemoryLocation::Readback => readback += entry.desc.size,
+                    MemoryLocation::DeviceLocal | MemoryLocation::DeviceUpload => {
+                        device_local += entry.desc.size;
+                    }
+                }
+            }
+            device_local += resources
+                .textures
+                .iter()
+                .filter(|e| !e.external)
+                .map(|e| e.desc.size_bytes())
+                .sum::<u64>();
+        }
+        let staging = self.staging().stats();
+        let rings = self.readback_stats();
+        let budget = |class, budget, used| crate::RhiMemoryBudget {
+            class,
+            budget,
+            used,
+            fragmentation: 0.0,
+        };
+        vec![
+            budget(
+                crate::HeapClass::DeviceLocal,
+                self.shared.info.dedicated_memory_bytes,
+                device_local,
+            ),
+            budget(
+                crate::HeapClass::Upload,
+                0,
+                upload + staging.pooled_bytes + staging.dedicated_bytes,
+            ),
+            budget(
+                crate::HeapClass::Readback,
+                0,
+                readback + rings.pooled_bytes + rings.dedicated_bytes,
+            ),
+        ]
+    }
+
+    /// Whether any placed resource is alive, so encoders note uses for the aliasing check.
+    pub(crate) fn has_placed(&self) -> bool {
+        self.shared.timeline.placed_count.load(Ordering::Relaxed) > 0
+    }
+
+    fn placed(&self) -> std::sync::MutexGuard<'_, crate::AliasTracker> {
+        self.shared
+            .timeline
+            .placed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn check_placement(
+        &self,
+        heap: crate::TransientHeap,
+        offset: u64,
+        placement: crate::Placement,
+        label: &str,
+    ) -> Result<(), RhiError> {
+        let heap_size = self
+            .transient_heap_size(heap)
+            .ok_or(RhiError::InvalidHandle(heap.raw()))?;
+        crate::check_placement(heap_size, offset, placement, label)
+    }
+
+    fn record_placement(
+        &self,
+        resource: crate::Placed,
+        heap: crate::TransientHeap,
+        offset: u64,
+        size: u64,
+    ) {
+        let mut placed = self.placed();
+        placed.place(resource, heap, offset, size);
+        self.shared
+            .timeline
+            .placed_count
+            .store(placed.len(), Ordering::Relaxed);
+    }
+
+    fn unplace(&self, resource: crate::Placed) {
+        let mut placed = self.placed();
+        if placed.remove(resource).is_some() {
+            self.shared
+                .timeline
+                .placed_count
+                .store(placed.len(), Ordering::Relaxed);
+        }
     }
 
     pub fn memory_report(&self) -> RhiMemoryReport {

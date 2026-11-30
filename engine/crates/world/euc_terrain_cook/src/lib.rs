@@ -549,7 +549,8 @@ fn fine_coords(tile: &SourceTile, i: usize, j: usize) -> (i64, i64) {
 }
 
 fn step_m(scale_log2: i8) -> f64 {
-    2f64.powi(i32::from(scale_log2))
+    // 2^n built from its exponent bits: exact for every i8, with no platform `powi`.
+    f64::from_bits(((i64::from(scale_log2) + 1023) as u64) << 52)
 }
 
 /// Steps of range a tile with this scale may use. A shared sample is rounded to a step as

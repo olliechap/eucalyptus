@@ -435,7 +435,8 @@ pub(crate) fn carve(grid: &mut Compact, obstacle: &Obstacle, radius: f32, height
                 radius: r,
                 height: h,
             } => {
-                let d = ((x - center.x).powi(2) + (z - center.z).powi(2)).sqrt();
+                let (dx, dz) = (x - center.x, z - center.z);
+                let d = (dx * dx + dz * dz).sqrt();
                 d <= r + radius && y + height >= center.y && y <= center.y + h
             }
             Obstacle::Box { min, max } => {
