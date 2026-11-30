@@ -897,7 +897,8 @@ Choices:
   full memory barrier per call (every stage's writes visible to every later stage) until RHI-11
   issues the render graph's barriers precisely; image layouts are not tracked yet.
 - **Textures are checked against the adapter** (`vkGetPhysicalDeviceImageFormatProperties`) for
-  format, usage, flags, samples, layers and mips, so an unsupported combination is a
+  format, usage, flags, samples, layers, mips and extent, with Vulkan's cube (square) and
+  multisample (2D, one mip) rules, so an unsupported combination is a
   `Validation(Unsupported)` error, not a driver error; `Depth24PlusStencil8` is D24S8 where the
   adapter can render to it, D32S8 otherwise.
 - **The CTS's buffer, texture and lifetime files run on Vulkan**, with each test needing another
