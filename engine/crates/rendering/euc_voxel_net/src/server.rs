@@ -23,9 +23,10 @@ use crate::{
     VoxelEditBatch, VoxelEditRequest, VoxelNetDesc, VoxelNetError, VoxelNetField, VoxelNetFields,
     VoxelNetParams, VoxelNetStats, VoxelRegionPage, VoxelResync, CATCHUP_QUEUE_WATERMARK,
     CATCHUP_SLOW_FACTOR, CATCHUP_STALL_SECONDS, EDITS_HEADER_BYTES, FIELD_CLASS,
-    MAX_CATCHUP_BYTES_HELD, MAX_CATCHUP_STARTS_PER_FLUSH, MAX_EDITS_PER_REQUEST, MAX_EDIT_BYTES,
-    MAX_PAGE_BYTES, MAX_PENDING_EDIT_BYTES, MAX_PENDING_EDIT_BYTES_PER_CONNECTION,
-    MAX_TICK_BATCHES, REGION_CLASS, SERVER_PIXEL_BURST_SECONDS,
+    MAX_ASSEMBLY_BUFFER_BYTES, MAX_CATCHUP_BYTES_HELD, MAX_CATCHUP_STARTS_PER_FLUSH,
+    MAX_EDITS_PER_REQUEST, MAX_EDIT_BYTES, MAX_PAGE_BYTES, MAX_PENDING_EDIT_BYTES,
+    MAX_PENDING_EDIT_BYTES_PER_CONNECTION, MAX_TICK_BATCHES, REGION_CLASS,
+    SERVER_PIXEL_BURST_SECONDS,
 };
 
 /// The server's `Tick` system that drains requests and resyncs.
@@ -163,6 +164,29 @@ struct Projected {
     closes: u64,
 }
 
+/// Whether each connection, asked in ascending order, is one of the clients it walks, which
+/// come in ascending order too: one merge-walk of the two (VOX-13). Asking the same connection
+/// twice in a row gives the same answer.
+struct ClientWalk<I: Iterator<Item = ConnectionId>>(std::iter::Peekable<I>);
+
+/// Whether every key, in ascending order, is a client: one merge-walk (VOX-13).
+fn all_clients(core: &ReplicationServer, mut keys: impl Iterator<Item = ConnectionId>) -> bool {
+    let mut w = ClientWalk(core.clients().peekable());
+    keys.all(|c| w.has(c))
+}
+
+impl<I: Iterator<Item = ConnectionId>> ClientWalk<I> {
+    fn has(&mut self, c: ConnectionId) -> bool {
+        while let Some(&x) = self.0.peek() {
+            if x >= c {
+                return x == c;
+            }
+            self.0.next();
+        }
+        false
+    }
+}
+
 /// The server's voxel state, a world resource: every field's regions
 /// and their open, closed and waiting batches, the regions synced for each client, the
 /// senders' pixel buckets and backlog shares, the byte pacing and the stats. The validator reads
@@ -194,6 +218,10 @@ pub struct VoxelNetServer {
     /// The regions a batch was multicast for in the last flush (G3).
     multicast_last: Vec<u32>,
     warned_catchup_clamp: bool,
+    /// The largest region's `ChunkRegion::max_encoded_len` over every field: the longest
+    /// catch-up, for [`Self::check_rate`]'s buffer warning (VOX-14).
+    max_region_bytes: u64,
+    warned_buffer: bool,
     buckets: BTreeMap<ConnectionId, PixelBucket>,
     conn_backlog: BTreeMap<ConnectionId, u64>,
     last_logged: BTreeMap<ConnectionId, u64>,
@@ -327,9 +355,13 @@ impl VoxelNetServer {
             },
         );
         let mut regions = Vec::with_capacity(e.geom.region_count());
+        let mut max_region_bytes = 0;
         for i in 0..e.geom.region_count() {
             let coord = e.geom.coord(i);
             let rect = e.geom.rect(coord[0], coord[1]);
+            if let Ok(r) = e.chunks.region(rect) {
+                max_region_bytes = max_region_bytes.max(r.max_encoded_len() as u64);
+            }
             let entity = world.spawn();
             let _ = world.insert(
                 entity,
@@ -368,6 +400,8 @@ impl VoxelNetServer {
             offset: server.regions,
         };
         server.regions += net.regions.len();
+        server.max_region_bytes = server.max_region_bytes.max(max_region_bytes);
+        server.check_rate();
         let words = server.regions.div_ceil(64);
         for bits in server.synced.values_mut() {
             bits.resize(words, 0);
@@ -460,6 +494,33 @@ impl VoxelNetServer {
                 self.edits_kbps()
             );
         }
+        if !self.warned_buffer && !self.buffer_covers_rates() {
+            self.warned_buffer = true;
+            self.stats.catchup_buffer_warnings += 1;
+            tracing::warn!(
+                edits_kbps = self.edits_kbps(),
+                catchup_kbps = self.catchup_kbps(),
+                region_bytes = self.max_region_bytes,
+                "voxel.net_edits_kbps is too high against voxel.net_catchup_kbps for a client's \
+                 catch-up buffer ({} bytes): a region this large may resync again and again \
+                 under a steady edit stream",
+                MAX_ASSEMBLY_BUFFER_BYTES
+            );
+        }
+    }
+
+    /// Whether a client's [`MAX_ASSEMBLY_BUFFER_BYTES`] holds the batches that can arrive during
+    /// the longest catch-up at the clamped rates (VOX-14): a catch-up of `B` message bytes at
+    /// `c` overlaps at most `B × e / c` of batches at `e`, plus one tick group
+    /// ([`MAX_TICK_BATCHES`] batches of [`MAX_EDIT_BYTES`]).
+    fn buffer_covers_rates(&self) -> bool {
+        let b = self.max_region_bytes;
+        let pages = b.div_ceil(MAX_PAGE_BYTES as u64);
+        let catchup = b + pages * page_message_bytes(0);
+        let group = u64::from(MAX_TICK_BATCHES) * batch_message_bytes(MAX_EDIT_BYTES);
+        let overlap =
+            (catchup * u64::from(self.edits_kbps())).div_ceil(u64::from(self.catchup_kbps()));
+        overlap + group <= MAX_ASSEMBLY_BUFFER_BYTES
     }
 
     /// The server's tick rate, which the pixel buckets refill by.
@@ -974,34 +1035,43 @@ impl VoxelNetServer {
     }
 
     /// The rows of connections that are no longer clients.
+    /// Drops the rows of connections that are no longer clients. Every map is keyed in ascending
+    /// `ConnectionId` order, as [`ReplicationServer::clients`] yields them, so each is one
+    /// merge-walk against the clients, allocating nothing (VOX-13).
     fn prune(&mut self, core: &ReplicationServer) {
-        let is_client = |c: &ConnectionId| core.clients().any(|x| x == *c);
-        if self.synced.keys().all(is_client)
-            && self.catchups.keys().all(is_client)
-            && self.buckets.keys().all(is_client)
-            && self.conn_backlog.keys().all(is_client)
-            && self.last_logged.keys().all(is_client)
-            && self.stats.rejected.keys().all(|(c, _)| is_client(c))
+        let walk = || ClientWalk(core.clients().peekable());
+        if all_clients(core, self.synced.keys().copied())
+            && all_clients(core, self.catchups.keys().copied())
+            && all_clients(core, self.buckets.keys().copied())
+            && all_clients(core, self.conn_backlog.keys().copied())
+            && all_clients(core, self.last_logged.keys().copied())
+            && all_clients(core, self.stats.rejected.keys().map(|(c, _)| *c))
         {
             return;
         }
-        self.synced.retain(|c, _| is_client(c));
+        let mut w = walk();
+        self.synced.retain(|c, _| w.has(*c));
         let mut freed = 0;
+        let mut w = walk();
         self.catchups.retain(|c, row| {
-            let keep = is_client(c);
+            let keep = w.has(*c);
             if !keep && let Some(a) = &row.active {
                 freed += a.charged;
             }
             keep
         });
         self.held -= freed;
-        if self.turn.is_some_and(|t| !is_client(&t)) {
+        if self.turn.is_some_and(|t| !core.clients().any(|x| x == t)) {
             self.turn = None;
         }
-        self.buckets.retain(|c, _| is_client(c));
-        self.conn_backlog.retain(|c, _| is_client(c));
-        self.last_logged.retain(|c, _| is_client(c));
-        self.stats.rejected.retain(|(c, _), _| is_client(c));
+        let mut w = walk();
+        self.buckets.retain(|c, _| w.has(*c));
+        let mut w = walk();
+        self.conn_backlog.retain(|c, _| w.has(*c));
+        let mut w = walk();
+        self.last_logged.retain(|c, _| w.has(*c));
+        let mut w = walk();
+        self.stats.rejected.retain(|(c, _), _| w.has(*c));
     }
 
     /// Rebuilds [`Self::by_net`] from every region's net.

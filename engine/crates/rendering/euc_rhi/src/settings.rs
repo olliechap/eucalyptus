@@ -138,8 +138,17 @@ impl RhiSettings {
     }
 
     /// Whether the low-latency provider paces frames: `rhi.low_latency` on or boost, or automatic
-    /// in a competitive mode.
+    /// in a competitive mode. Never in a browser build, where the page's animation frames pace
+    /// the loop and the thread cannot sleep (RHI-34).
     pub fn low_latency_on(&self) -> bool {
+        self.low_latency_on_for(cfg!(target_arch = "wasm32"))
+    }
+
+    /// [`Self::low_latency_on`] for a browser build (`browser`) or a native one.
+    pub fn low_latency_on_for(&self, browser: bool) -> bool {
+        if browser {
+            return false;
+        }
         match self.low_latency {
             LowLatencyMode::Auto => self.competitive,
             LowLatencyMode::Off => false,
@@ -208,6 +217,22 @@ mod tests {
             !on("nonsense", false),
             "a bad value keeps the automatic default"
         );
+    }
+
+    /// RHI-34: a browser build never paces with the fallback provider, whatever the setting.
+    #[test]
+    fn low_latency_is_off_in_a_browser() {
+        for mode in ["auto", "on", "boost"] {
+            let mode = SettingValue::Text(mode.into());
+            let lookup = move |key: &str| match key {
+                LOW_LATENCY => Some(mode.clone()),
+                COMPETITIVE => Some(SettingValue::Bool(true)),
+                _ => None,
+            };
+            let settings = RhiSettings::from_lookup(&lookup);
+            assert!(settings.low_latency_on_for(false));
+            assert!(!settings.low_latency_on_for(true));
+        }
     }
 
     #[test]

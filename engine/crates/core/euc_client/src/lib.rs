@@ -112,6 +112,15 @@ pub use region::region_choice;
 #[cfg(feature = "online")]
 pub use roaming::{ProfileRoaming, RoamingError, RoamingSync, ROAMING_TRIES};
 pub use run::{frame, run, start_game, Game};
+
+/// Writes one line for whoever runs the game to read: the browser's console on a page, stdout
+/// natively. The browser smoke reads some of a fixture's lines (RHI-34).
+pub fn console_line(line: &str) {
+    #[cfg(target_arch = "wasm32")]
+    web::info(line);
+    #[cfg(not(target_arch = "wasm32"))]
+    println!("{line}");
+}
 #[cfg(feature = "world")]
 pub use scene_spawn::{mesh_data_from_ir, pbr_from_ir, SceneInstance, SceneNode, SceneOptions};
 #[cfg(feature = "gameplay-vfx")]

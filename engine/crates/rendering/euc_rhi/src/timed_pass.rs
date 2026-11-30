@@ -99,7 +99,9 @@ pub fn run_timed_pass(device: &Device, desc: &TimedPassDesc) -> Result<TimedPass
     pipeline_desc.color_targets = vec![ColorTarget::new(Format::Rgba8Unorm)];
     let cache = device.pipeline_cache();
     let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(pipeline_desc), &library);
-    if cache.status(pipeline) != PipelineStatus::Ready {
+    // On a WebGPU page a new pipeline is `Pending` until a later poll reads its error scopes
+    // (RHI-34); only `Failed` is an error here.
+    if cache.status(pipeline) == PipelineStatus::Failed {
         return Err(RhiError::Pipeline(
             cache
                 .error(pipeline)

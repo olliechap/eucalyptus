@@ -2055,7 +2055,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-28, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-33 | todo |
+| P4w | L | RHI-33 | review |
 
 **Scope.** The RHI pops error scopes with `pollster::block_on` after each creation and waits on
 readbacks; on WebGPU those futures resolve only when the browser's task queue runs, so a blocking
@@ -2072,9 +2072,97 @@ RHI-33 done ruling, `reviews/done-sweep/batch30-ruling.md` F4; `reviews/done-swe
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (errors, readback).
 
+Expanded in `plans/p4w-rhi34-expansion.md`; ruled by the architect (Decision Maker, 2026-11-30,
+`reviews/p4w-rhi34-plan-ruling.md`, approve with conditions C1 to C10). The work, as ruled:
+- Every wasm32 device keeps a page's rules (C1): no RHI call waits. The blocking calls
+  (`Device::wait_idle`, `Fence::wait`, `Readback::wait`, `TimestampReadback::wait`,
+  `read_buffer`, `read_texture*`, `read_timestamps`, `PipelineCache::wait` and the waiting
+  branch of `get_or_create_blocking`) return the new `RhiError::WouldBlock`, naming the async
+  form, and log one `ValidationKind::Unsupported` record per call site (C3, C4).
+- `end_frame` on a page polls instead of waiting for the frames in flight, and `completed` moves
+  only through the queue's work-done callbacks (C2).
+- On a WebGPU page a resource's creation pushes no error scope: it returns its handle, and a
+  failure reaches the error log through the uncaptured-error handler. Pipelines pop their scopes
+  on a later poll: `Pending`, then `Ready` or `Failed` with the backend's message (C5). A GPU
+  out-of-memory error is logged as `ValidationKind::OutOfMemory` (code 9). On WebGL2 the scopes
+  stay, since they have settled when popped.
+- The fallback latency provider cannot be turned on in a browser, and `SystemClock::sleep_ns`
+  there returns at once, reporting the call (C6).
+- A lost device on a page recovers through `window_device_async` on the same backend, with
+  nothing drawn or stepped while it is pending; `window_device` is native-only (C7).
+- `PAGE_BACKEND` becomes `Auto` in the same PR as the async recovery.
+- `xtask web --smoke` plays the fixture on WebGPU (`--enable-unsafe-webgpu`) and on WebGL2
+  (`--disable-features=WebGPU`), each with a simulated loss, the backend's console line
+  (`euc: gpu backend webgpu|gl`) and zero validation errors before the key press and after
+  recovery (C8).
+
+**Built.**
+- **Page mode (commit 1).** `page.rs`'s `PageWaits` is on for every wasm32 device. The blocking
+  calls (`Device::wait_idle`, `Fence::wait` through `Timeline::wait`, `Readback::wait`,
+  `TimestampReadback::wait` and the reads built on them, and `PipelineCache::wait` on a `Pending`
+  pipeline) return `RhiError::WouldBlock` ("would block the page's thread; use {0}") and log one
+  `Unsupported` record per call site. A refused call has no side effect (`wait_idle` ends no
+  staging frame), a lost device answers `DeviceLost` before any refusal, and
+  `get_or_create_blocking` returns a cache hit as it stands, so asking again for a pipeline logs
+  nothing (the architect review's A1 to A3, `reviews/p4w-pr882-review.md`). `end_frame` on a page polls,
+  drops its frame serials and collects garbage, so `completed` moves only through the queue's
+  work-done callbacks. On a WebGPU page the four creation sites (`Device::scoped`, the staging and
+  readback rings' chunks, pipelines) push no blocking scope: resources return at once and their
+  errors reach the log through the uncaptured-error handler, an out-of-memory error as the new
+  `ValidationKind::OutOfMemory` (code 9); pipelines push both scopes and stay `Pending` until
+  `Device::poll` or `end_frame` reads them with a no-op waker, then `Ready`, or `Failed` with the
+  backend's message. On WebGL2 the scopes stay, since they have settled when popped.
+  `Device::waits_block` says which. `rhi.low_latency` reads off in a browser, the fallback
+  provider cannot be turned on there, and `SystemClock::sleep_ns` on wasm32 returns at once with a
+  `debug_assert` and a once-only warning.
+- **The page on WebGPU (commit 2).** `PAGE_BACKEND` is `Auto`. `Client::recover_device` is split
+  into `begin_recovery` (the summary and report) and `finish_recovery` (renderer, features and
+  canvas on the new device). Natively a blocking `window_device` runs between them as before; on
+  a page a `spawn_local` task awaits a device on the lost device's backend
+  (`BackendPreference::BrowserWebGpu`, new, for WebGPU, which skips wgpu's detection; `Gl` for
+  WebGL2), refuses one on another backend, and the runner neither steps the game nor draws until
+  `poll_recovery` finishes it; a failure goes through `web::fail`. `window_device` and
+  `Client::open` are native only. The client logs `euc: gpu backend <webgpu|gl>` once the page's
+  device lands and `euc: gpu device recovered` after a recovery.
+- **The smoke.** `xtask web --smoke` plays the fixture in Chromium with `--enable-unsafe-webgpu`
+  (`shot-webgpu.png`), then with `--disable-features=WebGPU` (`shot.png`, VER-36's golden). Each
+  run requires its backend's line, the fixture's device loss and recovery, `euc: validation errors
+  0` before the loss and after the recovery, and frame counts rising from before the loss to after
+  it to the frame that drew the key (`euc: the key reached the game (frame N)`). Headless Chromium
+  here does not composite a WebGPU canvas, so the WebGPU run judges its pixels only when its shot
+  is not one flat colour and otherwise prints that it did not (VER-40 reads the frame back
+  instead). `pre-merge.ron` is unchanged; `xtask wasm-test` now also runs euc_rhi's
+  `latency::tests::a_browser_never_paces`.
+- **Prerequisite fixes the smoke found** (`reviews/p4w-rhi34-smoke-ruling.md`):
+  - The 2D path's pipeline checks (`sprites.rs`, `timed_pass.rs`, `resources.rs`, the renderer's
+    canvas and `euc_ui`'s quads) fail only on `Failed`, since a page's pipeline is `Pending` for a
+    frame. The 3D callers are unchanged (RHI-35).
+  - `euc_ui.quads` did not compile on WebGL2 (a `textureLoad` from a depth texture, which naga's
+    GLSL cannot express), so the 2D page's UI has not drawn there since UI-06. The new
+    `DeviceCaps::shader_depth_loads` is false on GL, and `euc_ui` then builds the shader without
+    the scene-depth tap; the bind group layouts are unchanged.
+  - `euc_diagnostics`'s crash identity used `std::process::id()`, which panics on wasm32, so a
+    page's device loss panicked; it uses 0 there.
+  - Chrome gives no WebGPU adapter for a moment after a device is destroyed (`requestAdapter()`
+    resolves to null with "A valid external Instance reference no longer exists"), so the page's
+    recovery asks up to 20 times, 100 ms apart on the page's timer, logging `euc: gpu adapter retry
+    <n>`.
+- **Blocking readbacks left to RHI-35.** On a page these now return `WouldBlock` instead of
+  hanging: `PassTimings::read` (`euc_renderer/src/graph.rs`), `scene_readback`,
+  `Renderer::capture`, and the RHI's `read_buffer`, `read_texture*` and `read_timestamps`.
+- **Size (`retro-RHI-33.md` N1).** wgpu's default features include `webgpu`, so the explicit
+  feature adds nothing: the fixture's `.wasm` is 9,062.8 KiB with it and without it (before
+  wasm-opt).
+- Tests: `page::creation_reports_errors_without_waiting`, `blocking_waits_refuse_on_a_page`,
+  `end_frame_neither_waits_nor_completes`, `a_broken_pipeline_fails_after_its_pop`,
+  `an_oom_on_a_page_is_reported_as_oom`, `settings::low_latency_is_off_in_a_browser`,
+  `latency::a_browser_never_paces` (wasm32), `euc_ui`'s
+  `a_device_without_depth_loads_reads_no_scene_depth` and
+  `the_quads_pipeline_without_depth_loads_is_ready`, and the smoke's checks in `xtask`'s
+  `web::tests`.
+
 Still open:
-- Person check (moved from RHI-33): in Chrome with WebGPU the page's device reports backend `webgpu`; with WebGPU off (`--disable-features=WebGPU`, or Chrome on Linux without a supported driver) it falls back to WebGL2 and a 2D game draws.
-- Record the `.wasm` size the `webgpu` feature adds to a web build (`reviews/done-sweep/retro-RHI-33.md` N1).
+- Person check (moved from RHI-33), carried to VER-23 at marking: in desktop Chrome on a machine with a real GPU, the fixture page logs `euc: gpu backend webgpu`, its marker turns green on the key, and after its device loss it logs `euc: gpu device recovered` and draws again; with `--disable-features=WebGPU` it logs `gl` and does the same; record the Chrome version and the OS (`reviews/p4w-rhi34-smoke-ruling.md`).
 
 
 ### RHI-35 Audit the 3D renderer against WebGPU's features and limits
@@ -2089,6 +2177,8 @@ feature (geometry, materials, lighting, environment, post, VFX, characters) on a
 with those features off and WebGPU's default limits (storage buffers per stage, bind groups,
 workgroup storage), record what fails and why, and file one fix WP per failing feature in its own
 module's build spec at milestone P4w, sized there. VER-32 then depends on those fixes.
+The audit also moves the 3D blocking readbacks that return `WouldBlock` on a page since RHI-34
+(`PassTimings::read`, `scene_readback`, `Renderer::capture`) to the async forms.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (caps), the 3D modules' specs.
 

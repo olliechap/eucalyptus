@@ -57,6 +57,9 @@ pub(crate) struct Timeline {
     /// Encoder lists handed back by submitted command lists, for the next encoders (RHI-32).
     scratch: Mutex<Vec<EncoderScratch>>,
     lost_at: Mutex<Option<LostSnapshot>>,
+    /// The device's waiting rules: on a page nothing here waits, and `completed` moves only
+    /// through the queue's work-done callbacks (RHI-34).
+    pub(crate) page: Arc<crate::page::PageWaits>,
 }
 
 /// Submits whose passes the timeline keeps for a device-lost report.
@@ -115,7 +118,17 @@ impl Timeline {
             breadcrumbs: Mutex::new(VecDeque::with_capacity(BREADCRUMB_SUBMITS)),
             scratch: Mutex::new(Vec::new()),
             lost_at: Mutex::new(None),
+            page: Arc::new(crate::page::PageWaits::new(
+                Arc::default(),
+                wgpu::Backend::Noop,
+            )),
         }
+    }
+
+    /// The timeline with its device's waiting rules (RHI-34); `new` gives a native device's.
+    pub(crate) fn with_page(mut self, page: Arc<crate::page::PageWaits>) -> Self {
+        self.page = page;
+        self
     }
 
     pub(crate) fn is_lost(&self) -> bool {
@@ -337,6 +350,14 @@ impl Timeline {
         if let Some(lost) = self.lost_error() {
             return Err(lost);
         }
+        // On a page WebGPU's poll returns at once whatever it is asked, so a wait would mark
+        // work complete that the GPU has not finished (RHI-34).
+        if self.page.on_page() {
+            return Err(self.page.refuse(
+                "a GPU wait",
+                "Device::poll, then Fence::completed_value or Device::completed_serial",
+            ));
+        }
         if serial > self.submitted() {
             return Err(RhiError::Validation(RhiValidationError::new(
                 ValidationKind::FenceOrder,
@@ -372,6 +393,12 @@ impl Timeline {
     pub(crate) fn wait_idle(&self) -> Result<(), RhiError> {
         if let Some(lost) = self.lost_error() {
             return Err(lost);
+        }
+        if self.page.on_page() {
+            return Err(self.page.refuse(
+                "Device::wait_idle",
+                "Device::poll, then Device::completed_serial",
+            ));
         }
         let serial = self.submitted();
         let result = self

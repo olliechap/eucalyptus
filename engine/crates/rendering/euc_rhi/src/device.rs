@@ -51,6 +51,10 @@ pub enum BackendPreference {
     Dx12,
     Metal,
     Gl,
+    /// A browser's WebGPU only, with no fall back to WebGL2: what a page recovering a lost
+    /// WebGPU device asks for, since its canvas cannot give a `webgl2` context any more
+    /// (RHI-34). Natively it finds no adapter.
+    BrowserWebGpu,
 }
 
 impl BackendPreference {
@@ -69,6 +73,7 @@ impl BackendPreference {
             BackendPreference::Dx12 => wgpu::Backends::DX12,
             BackendPreference::Metal => wgpu::Backends::METAL,
             BackendPreference::Gl => wgpu::Backends::GL,
+            BackendPreference::BrowserWebGpu => wgpu::Backends::BROWSER_WEBGPU,
         }
     }
 
@@ -83,6 +88,7 @@ impl BackendPreference {
             BackendPreference::Dx12 => wgpu::Backends::DX12,
             BackendPreference::Metal => wgpu::Backends::METAL,
             BackendPreference::Gl => wgpu::Backends::GL,
+            BackendPreference::BrowserWebGpu => wgpu::Backends::BROWSER_WEBGPU,
         }
     }
 }
@@ -161,8 +167,12 @@ impl Instance {
         let backends = desc.backend.browser_backends();
         // Drops WebGPU when `navigator.gpu` is missing or gives no adapter, as Chrome does on
         // Linux without a supported driver.
-        let raw =
-            wgpu::util::new_instance_with_webgpu_detection(raw_instance_desc(desc, backends)).await;
+        // `BrowserWebGpu` asks for WebGPU alone, without the detection that would drop it.
+        let raw = if desc.backend == BackendPreference::BrowserWebGpu {
+            wgpu::Instance::new(raw_instance_desc(desc, backends))
+        } else {
+            wgpu::util::new_instance_with_webgpu_detection(raw_instance_desc(desc, backends)).await
+        };
         // WebGPU lists the adapter `navigator.gpu.requestAdapter()` gives; WebGL2 lists none
         // before a surface exists.
         let adapters = raw.enumerate_adapters(backends).await;
@@ -736,6 +746,13 @@ impl Readback {
     /// submitted yet is refused with a validation error instead of waiting forever.
     pub fn wait(mut self, device: &Device) -> Result<Vec<u8>, RhiError> {
         device.alive()?;
+        // On a page the map callback runs only when the page's task queue does (RHI-34).
+        if device.page().on_page() {
+            return Err(device.page().refuse(
+                "Readback::wait (read_buffer, read_texture, read_timestamps)",
+                "the async read and Readback::try_take after Device::poll",
+            ));
+        }
         if self.abandoned() {
             return self.try_take().unwrap_or(Err(RhiError::Timeout));
         }
@@ -872,6 +889,15 @@ impl Drop for Readback {
     }
 }
 
+/// The error log's kind for an error no scope caught: out-of-memory stays apart from the rest,
+/// since on a page on WebGPU no scope is pushed (RHI-34).
+pub(crate) fn uncaptured_kind(error: &wgpu::Error) -> ValidationKind {
+    match error {
+        wgpu::Error::OutOfMemory { .. } => ValidationKind::OutOfMemory,
+        _ => ValidationKind::Backend,
+    }
+}
+
 pub(crate) struct Shared {
     label: String,
     adapter: wgpu::Adapter,
@@ -990,10 +1016,7 @@ impl Device {
         let errors = Arc::new(ErrorLog::default());
         let sink = Arc::clone(&errors);
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            let kind = match error {
-                wgpu::Error::OutOfMemory { .. } => ValidationKind::Backend,
-                _ => ValidationKind::Backend,
-            };
+            let kind = uncaptured_kind(&error);
             sink.report(kind, error.to_string());
         }));
         // The loss state exists before the callback that sets it, so no loss is dropped.
@@ -1014,8 +1037,14 @@ impl Device {
             &device.limits(),
             &adapter.get_downlevel_capabilities(),
             queue.get_timestamp_period(),
+            adapter.get_info().backend,
         );
         info.caps = caps.clone();
+        // On a page nothing waits; on WebGPU there, creation pushes no error scope (RHI-34).
+        let page = Arc::new(crate::page::PageWaits::new(
+            Arc::clone(&errors),
+            adapter.get_info().backend,
+        ));
         let layouts = Arc::new(LayoutStore::default());
         let pipelines = PipelineCache::new(
             device.clone(),
@@ -1025,24 +1054,33 @@ impl Device {
             desc.pso_cache.clone(),
         );
         let completed = Arc::new(AtomicU64::new(0));
-        let staging = Arc::new(StagingRing::new(
-            device.clone(),
-            queue.clone(),
-            info.backend,
-            desc.staging,
-            Arc::clone(&completed),
-            Arc::clone(&loss),
-        ));
-        let readback = Arc::new(ReadbackRing::new(device.clone(), Arc::clone(&loss.wakers)));
-        let timeline = Arc::new(Timeline::new(
-            device.clone(),
-            queue.clone(),
-            Arc::clone(&errors),
-            staging,
-            readback,
-            completed,
-            loss,
-        ));
+        let staging = Arc::new(
+            StagingRing::new(
+                device.clone(),
+                queue.clone(),
+                info.backend,
+                desc.staging,
+                Arc::clone(&completed),
+                Arc::clone(&loss),
+            )
+            .with_page(Arc::clone(&page)),
+        );
+        let readback = Arc::new(
+            ReadbackRing::new(device.clone(), Arc::clone(&loss.wakers))
+                .with_page(Arc::clone(&page)),
+        );
+        let timeline = Arc::new(
+            Timeline::new(
+                device.clone(),
+                queue.clone(),
+                Arc::clone(&errors),
+                staging,
+                readback,
+                completed,
+                loss,
+            )
+            .with_page(page),
+        );
         pipelines.attach_timeline(&timeline);
         Device {
             shared: Arc::new(Shared {
@@ -1261,31 +1299,40 @@ impl Device {
         self.shared.errors.total()
     }
 
-    fn scoped<T>(&self, create: impl FnOnce() -> T) -> Result<T, RhiError> {
-        let scope = self
-            .shared
-            .device
-            .push_error_scope(wgpu::ErrorFilter::Validation);
-        let oom = self
-            .shared
-            .device
-            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let value = create();
-        let oom = pollster::block_on(oom.pop());
-        let error = pollster::block_on(scope.pop());
-        if oom.is_some() {
-            return Err(RhiError::OutOfMemory {
+    /// Runs a creation inside error scopes. On a page on WebGPU none is pushed: the creation
+    /// returns `Ok` and a failure goes to the error log through the uncaptured-error handler
+    /// (RHI-34).
+    pub(crate) fn scoped<T>(&self, create: impl FnOnce() -> T) -> Result<T, RhiError> {
+        let (value, caught) = self.page().scoped(&self.shared.device, create);
+        match caught {
+            Some(crate::page::ScopeError::OutOfMemory) => Err(RhiError::OutOfMemory {
                 heap: crate::HeapClass::DeviceLocal,
                 bytes: 0,
-            });
-        }
-        match error {
-            Some(error) => Err(RhiError::Validation(RhiValidationError::new(
-                ValidationKind::Backend,
-                error.to_string(),
-            ))),
+            }),
+            Some(crate::page::ScopeError::Validation(message)) => Err(RhiError::Validation(
+                RhiValidationError::new(ValidationKind::Backend, message),
+            )),
             None => Ok(value),
         }
+    }
+
+    fn page(&self) -> &crate::page::PageWaits {
+        &self.shared.timeline.page
+    }
+
+    /// Whether a blocking call can wait on this device: false on a page (a browser build),
+    /// where every blocking call returns [`RhiError::WouldBlock`] and the async forms
+    /// ([`Device::read_buffer_async`], [`Readback::try_take`], [`Device::poll`]) are the ones
+    /// to use (RHI-34).
+    pub fn waits_block(&self) -> bool {
+        !self.page().on_page()
+    }
+
+    /// Makes this native device keep a page's rules, for tests (RHI-34): `webgpu` also drops
+    /// the resource error scopes, as a page on WebGPU does.
+    #[cfg(test)]
+    pub(crate) fn pretend_page_waits(&self, webgpu: bool) {
+        self.page().pretend_page(webgpu);
     }
 
     fn resources(&self) -> std::sync::RwLockReadGuard<'_, Resources> {
@@ -2593,11 +2640,24 @@ impl Device {
     /// Checks for finished GPU work and runs readback callbacks, without blocking.
     pub fn poll(&self) {
         self.shared.timeline.poll();
+        // On a page a pipeline's error scopes settle on a later turn of the page (RHI-34).
+        self.shared.pipelines.poll_pending();
     }
 
     /// Blocks until the GPU has finished everything submitted, after submitting any pending
     /// uploads. Ends the staging ring's frame, so in-stream slices from before it are stale.
     pub fn wait_idle(&self) -> Result<(), RhiError> {
+        // A lost device says so, and a page refuses before anything ends the staging frame,
+        // so slices made earlier in the frame stay valid (RHI-34).
+        if let Some(lost) = self.shared.timeline.lost_error() {
+            return Err(lost);
+        }
+        if self.page().on_page() {
+            return Err(self.page().refuse(
+                "Device::wait_idle",
+                "Device::poll, then Device::completed_serial",
+            ));
+        }
         self.flush_uploads();
         self.shared.timeline.end_staging_frame();
         self.shared.timeline.wait_idle()?;
@@ -2627,6 +2687,17 @@ impl Device {
         }
         self.resolve_timed_passes();
         self.shared.timeline.end_staging_frame();
+        // On a page nothing waits: the browser's frame callback bounds the frames in flight,
+        // and a poll runs the queue's work-done callbacks, which alone move `completed`
+        // (RHI-34).
+        if self.page().on_page() {
+            self.poll();
+            if let Ok(mut frames) = self.shared.frame_serials.lock() {
+                frames.clear();
+            }
+            self.collect_garbage();
+            return;
+        }
         let serial = self.shared.timeline.submitted();
         let limit = self.max_frames_in_flight() as usize;
         let mut wait_for = Vec::new();
