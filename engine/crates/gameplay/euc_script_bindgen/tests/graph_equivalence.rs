@@ -626,3 +626,100 @@ fn a_graph_loaded_from_its_code_runs_compiled_on_either_setting() {
     );
     assert_eq!(host.stats(id).ops_total, 0);
 }
+
+/// One host running every corpus graph: on the interpreter, or on compiled code with
+/// `write_back`.
+fn corpus_host(
+    programs: &[(String, GraphProgram)],
+    write_back: Option<WriteBack>,
+) -> (ScriptHost, HostBindings<Probe>, Probe) {
+    let mut host = ScriptHost::with_settings(ScriptSettings {
+        fault_policy: FaultPolicy::SkipThisTick,
+        ..ScriptSettings::default()
+    });
+    let mut b = bindings();
+    match write_back {
+        None => host.set_in_play(true),
+        Some(write_back) => {
+            compiled::add_all(&mut b);
+            host.set_write_back(write_back);
+        }
+    }
+    for (name, program) in programs {
+        host.load_graph_named(name, program).unwrap();
+    }
+    (host, b, Probe::default())
+}
+
+/// Seconds for `ticks` ticks of every corpus graph, each tick raising the corpus's events.
+fn time_ticks(
+    (host, b, probe): &mut (ScriptHost, HostBindings<Probe>, Probe),
+    from: u64,
+    ticks: u64,
+) -> f64 {
+    let started = std::time::Instant::now();
+    for t in from..from + ticks {
+        host.raise_custom(["e0", "e1", "e2"][(t % 3) as usize]);
+        host.trigger_enter("t1", Some(probe::entity(t as u32 % 4)));
+        std::hint::black_box(host.tick(probe, b, &TickEnv::fixed(t, 1.0 / 30.0)));
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    // The probe logs every host call; keep it from growing across samples.
+    probe.log.0.clear();
+    seconds
+}
+
+/// SCRIPT-25: the corpus's cost per tick on the interpreter against compiled code with only
+/// live registers written back (what a shipped build runs), as a ratio: the module spec's
+/// "Graph interpreter vs compiled Rust" budget. Also prints compiled code with every register
+/// written back (the debug switch). Run it in release:
+/// `cargo test --release -p euc_script_bindgen --test graph_equivalence
+/// bench_graph_compiled_vs_interpreted -- --ignored --nocapture`.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_graph_compiled_vs_interpreted() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let programs = programs();
+    let mut interpreted = corpus_host(&programs, None);
+    let mut live = corpus_host(&programs, Some(WriteBack::Live));
+    let mut all = corpus_host(&programs, Some(WriteBack::All));
+    const TICKS: u64 = 40;
+    for side in [&mut interpreted, &mut live, &mut all] {
+        time_ticks(side, 0, TICKS);
+    }
+    let (mut ratios, mut rows) = (Vec::new(), Vec::new());
+    for sample in 0..euc_verify_harness::bench::sample_count() as u64 {
+        let from = TICKS * (sample + 1);
+        let i = time_ticks(&mut interpreted, from, TICKS);
+        let l = time_ticks(&mut live, from, TICKS);
+        let a = time_ticks(&mut all, from, TICKS);
+        ratios.push(i / l);
+        rows.push((i, l, a));
+    }
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let per_tick = |s: f64| s * 1e6 / TICKS as f64;
+    let (i, l, a) = (
+        median(rows.iter().map(|r| r.0).collect()),
+        median(rows.iter().map(|r| r.1).collect()),
+        median(rows.iter().map(|r| r.2).collect()),
+    );
+    println!(
+        "{} graphs per tick: interpreted {:.1} us, compiled {:.1} us (live write-back), \
+         {:.1} us (every register written back); interpreted / compiled {:.2}x, \
+         full write-back / live {:.2}x",
+        programs.len(),
+        per_tick(i),
+        per_tick(l),
+        per_tick(a),
+        median(ratios.clone()),
+        a / l
+    );
+    euc_verify_harness::bench::record(
+        "euc_script::bench_graph_compiled_vs_interpreted",
+        "",
+        &ratios,
+    );
+}

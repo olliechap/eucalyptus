@@ -45,6 +45,10 @@
   cached cook step `euc.script.emit_rust`, `graphs.lock` and the shipping check (`xtask
   check-graphs`, run by shipping builds and `package --game`); `script_emit_rust` behind
   `ScriptSurface::with_emit_tool` (served by SCRIPT-26).
+- SCRIPT-25 (review): the interpreter behind the default, dev-only `interpreter` feature; graphs
+  loaded from their compiled code alone (`load_compiled`, `GraphLayout`); registers no other
+  block reads kept in Rust locals, `WriteBack::All` as the development switch; the
+  compiled-against-interpreted bench.
 
 ## Work packages
 
@@ -1884,7 +1888,7 @@ the tool `script.emit_rust` with `{program_id}`; the built tool also takes `grap
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-06 | todo |
+| P4 | M | SCRIPT-06 | review |
 
 **Scope.** Filed by SCRIPT-06. Emitted code writes every register back to `GraphState` so both
 back ends hold the same state (switching, reload carry, debugger pin values, whole-state
@@ -1893,6 +1897,233 @@ path and no `GraphProgram` beyond the state layout and names it needs; registers
 reads become Rust locals with no write-back, behind a debug-only switch that keeps the
 whole-state comparison; and a bench (`euc_verify` budget) records compiled against interpreted
 cost per tick on the corpus, which the module spec puts at 10 to 30 times.
+
+**Goal.** A shipped game runs its graphs only as Rust compiled into it: the interpreter is not
+in the build, a graph loads from its code alone (no `.mgraph`, no program), a graph with no
+matching code faults by name and fingerprint instead of being interpreted, and a build that
+keeps the interpreter fails the shipping feature check with a message naming what turned it on.
+Compiled code keeps a register no other block reads in a Rust local, so a tick stores only what
+another block or a later tick reads; a development switch writes every register back, so the
+corpus still compares whole states. The corpus agrees on everything observable without the
+switch, and a bench records the speedup.
+
+**Read first.** Module spec invariant 6, "Visual scripting" (interpreter, Rust back end),
+Performance budgets ("Graph interpreter vs compiled Rust"); this build spec's SCRIPT-06 (Design:
+"Registers stay in `GraphState`", "Code finds its program by fingerprint"; `compiled.rs`,
+`emit_rust.rs`, `interp.rs`'s `Frame`, `host.rs`), SCRIPT-24 (graph sets, `graphs.lock`, `xtask
+check-graphs`); the build-system spec's BUILD-24 (`euc_build::ship`, `DEV_ONLY_FEATURES`,
+`check-ship-features`) and BUILD-34 (`xtask test-no-default`); `docs/games.md` "Graphs compiled
+to Rust"; `euc_verify_harness::bench` and `verify/baselines/`.
+
+**Change.**
+- `euc_script`: `Cargo.toml` (features `default = ["interpreter"]`, `interpreter`, `tools`
+  implies it; `[[test]] required-features` for the two interpreter-only test binaries);
+  `src/compiled.rs` (`EMIT_VERSION` 2, `CompiledGraph` with its layout and both block
+  functions, `GraphLayout`, `WriteBack`, prelude); `src/emit_rust.rs` (the first pass, guarded
+  write-back, `const ALL` block functions, `layout`, `RustEmit::local_registers`); `src/ir.rs`
+  (`GraphProgram::layout_only`); `src/interp.rs` (the interpreter's dispatch behind the
+  feature); `src/host.rs` (`load_compiled`, modules loaded from code, the refusal, the
+  write-back choice); `src/lib.rs` (`write_back`, `set_write_back`, docs); the interpreter's
+  tests behind the feature; new `tests/compiled_only.rs` with its emitted code under
+  `tests/compiled_only/`.
+- `euc_build`: `interpreter` in `DEV_ONLY_FEATURES`; a unit test of the refusal.
+- `euc_script_bindgen`: the corpus in both write-back modes and loaded from code, new tests,
+  the bench, the compiled corpus emitted again. `euc_script_engine_api`: the engine graphs and
+  their lock emitted again, its equivalence test in both modes.
+- Docs: this WP, the module spec (Implementation status, the budget row's bench name),
+  `progress.md`, `docs/games.md`; `verify/baselines/reference/euc_script.json` by
+  `budgets-sync --write`.
+- No new crate, no new dependency, no `layers.ron` change, no settings change.
+
+**Design.**
+- **The interpreter is a dev-only cargo feature, on by default.** `cfg` cannot be refused by a
+  shipping check the way a feature can: a feature shows in `cargo tree`, so BUILD-24's rule
+  refuses it with no new check, naming the crate that turned it on. On by default keeps every
+  development path (tests, tools, the studio, a game's `cargo test`) as it was, as
+  `euc_package`'s default `tools` does; BUILD-34's `test-no-default` builds and runs
+  euc_script's tests without it, which is the shipped configuration, with nothing new in ci.
+  The name is generic (`interpreter`), so a later interpreter (a WASM one for development on
+  platforms without codegen) falls under the same rule. It is not a `test-*` feature: the
+  studio and Play need it.
+- **What the feature removes.** The interpreter's dispatch (`Frame::run`, `block`, `op` and the
+  ops' evaluation) and its argument buffer, and the full write-back block function
+  (`CompiledGraph` drops `run_all`, so it is never monomorphised into a shipped game), and
+  `set_write_back`. The compiler, the emitter and `Frame` stay: the frame is what compiled code
+  runs on, and the compiler costs nothing unless a game calls it.
+- **A graph loads from its code.** Generated code carries `fn layout() -> GraphLayout`: the
+  asset id and API version, start registers, variables, node slots, host item and event names,
+  entries, each block's node, each delay's slot and continuation, and capabilities. That is
+  exactly what the host reads at run time besides ops (the frame, entries, delays, breakpoints'
+  block-to-node map, error names, `ModuleInfo`). `load_compiled` turns it into the program the
+  module keeps, with no ops, source map or pin table, and records the code's fingerprint, since
+  the layout's own differs. Such a module runs compiled code on either back end setting and
+  faults, naming the fingerprint and `add_compiled`, when the bindings hold none. A builder
+  rather than a `static`: `Entity::from_bits` is not `const`, and builder calls keep generated
+  code independent of the IR's field list.
+- **Refusing to interpret.** At resolution (when the bindings or the back end change), a
+  module with no matching code faults through the fault policy, with the graph, the fingerprint,
+  the back end version and the missing feature in the message, in a build without the
+  interpreter; with it, it interprets as before. It never runs stale code.
+- **Liveness.** A result needs writing back when some block reads its register through the
+  frame: another block computed it, an entry's event fills it, or the block reads it before
+  computing it (an earlier run's value). Rather than a separate analysis that could disagree
+  with the emitter, the emitter walks the program twice: the first pass records every register
+  `operand` reads through the frame, and the second writes back exactly those, guarding every
+  other store with `if ALL`. Both passes use `BTreeSet`s, so the same program and options give
+  the same text. Registers a direct call binds are locals and those a bindings call writes go
+  through the frame, so the set depends on the options; `RustEmit::local_registers` reports it.
+- **The debug switch is a const generic.** `fn b<n><const ALL: bool>` and `run::<false>` /
+  `run::<true>` in `GRAPH`: one text, both behaviours, no branch in shipped code. The host
+  picks with `ScriptHost::set_write_back` (development builds) and always picks `All` for a
+  module with a breakpoint, so the debugger's pin values are whole. Not a setting: it is a
+  debugging and testing switch with no effect a player or designer chooses.
+- **Back ends still switch, and reload still carries.** Every value a block or a later tick
+  reads through the frame is in the state under either mode, and the interpreter reads a
+  register only after computing it in the same block or through the frame; so a module switches
+  back end between ticks with no difference in anything observable. Hot reload's carry
+  (`carry_state`) never carried registers.
+- **Observable.** Every host call with its arguments in order, every event, fault and fault
+  message, module status, op and host call counts, every variable, node slot and the begun
+  flag, and every register except `local_registers`. The corpus compares exactly that under
+  `Live` and the whole state under `All`.
+- **Debugger and reload in shipping.** A shipped build has no debugger client, no hot reload
+  (`script.hot_reload` is a development setting) and no interpreter. If a host there did set a
+  breakpoint, it would hit, but a module loaded from code has no pin table (no pin values), and
+  `Live` leaves locals out of `GraphState`. Reloading a graph from a program still works where
+  the code for the new fingerprint is in the bindings.
+
+**API.**
+
+```rust
+// euc_script (feature `interpreter`, default; dev-only)
+pub enum WriteBack { Live, All }                     // Live is the default
+pub struct GraphLayout { /* the program the host keeps for a module loaded from code */ }
+impl GraphLayout {
+    pub fn new(source: u128, major: u16, minor: u16) -> Self;
+    pub fn registers(self, values: &[Value]) -> Self;
+    pub fn variable(self, name: &str, ty: PinType, default: Value) -> Self;
+    pub fn gate(self, node: u64, start_open: bool) -> Self;
+    pub fn do_once(self, node: u64, start_closed: bool) -> Self;
+    pub fn delay(self, node: u64) -> Self;
+    pub fn host_items(self, names: &[&str]) -> Self;
+    pub fn events(self, names: &[&str]) -> Self;
+    pub fn entry(self, node: u64, event: EntryEvent, block: Option<BlockId>, outputs: &[Reg]) -> Self;
+    pub fn block(self, node: u64) -> Self;
+    pub fn delay_block(self, node: u64, slot: u32, completed: Option<BlockId>) -> Self;
+    pub fn capability(self, capability: HostCapability) -> Self;
+    pub fn into_program(self) -> GraphProgram;
+}
+pub const EMIT_VERSION: u32 = 2;
+impl<C> CompiledGraph<C> {
+    pub const fn new(name: &'static str, fingerprint: u64, version: u32,
+        layout: fn() -> GraphLayout, run: BlockFn<C>, run_all: BlockFn<C>) -> Self;
+    pub fn layout(&self) -> GraphLayout;
+}
+impl GraphProgram { pub fn layout_only(&self) -> GraphProgram; }
+impl RustEmit { pub fn local_registers(&self, program: &GraphProgram) -> Vec<Reg>; }
+impl ScriptHost {
+    pub fn load_compiled<C>(&mut self, code: &CompiledGraph<C>) -> Result<ScriptModuleId, ScriptError>;
+    pub fn write_back(&self) -> WriteBack;
+    #[cfg(feature = "interpreter")]
+    pub fn set_write_back(&mut self, write_back: WriteBack);
+}
+
+// euc_build
+pub const DEV_ONLY_FEATURES: &[&str] = &["editor", "tools", "leak-sampling", "fuzzing", "interpreter"];
+```
+
+**Steps.**
+1. The feature; the interpreter's dispatch and its tests behind it; the refusal at resolution.
+2. `GraphLayout`, `layout_only`, `load_compiled`, modules loaded from code (fingerprint, reload,
+   rollback).
+3. The emitter's first pass, guarded write-back, `const ALL` blocks and `layout`;
+   `EMIT_VERSION` 2; `WriteBack` and the host's choice.
+4. Emit the corpus, the engine graphs and their lock again; the corpus in both modes and from
+   code; `compiled_only.rs`.
+5. `interpreter` in `DEV_ONLY_FEATURES`; the bench and its budget row; docs.
+
+**Tests.** `euc_script/tests/compiled_only.rs` (runs with and without the feature):
+`compiled_code_is_fresh`, `a_graph_runs_from_its_code_alone` (in Play, the module keeps a
+layout equal to `layout_only`), `a_program_with_no_code_runs_only_where_the_interpreter_is_built`
+(interprets with the feature; without it faults once with the fingerprint and the feature, runs
+no op), `the_debug_switch_writes_every_register_back` (with the feature: `All` equals the
+interpreter's state, `Live` leaves locals at their start values).
+`euc_script_bindgen/tests/graph_equivalence.rs`: `every_graph_runs_the_same_on_both_back_ends`
+over `All` and `Live`, the seed-1 runs loading the compiled side from code;
+`switching_back_end_keeps_state` with `Live`; `compiled_layouts_are_their_programs`;
+`most_results_stay_in_locals`; `live_write_back_leaves_locals_out_of_the_state`;
+`a_graph_loaded_from_its_code_runs_compiled_on_either_setting`; the ignored
+`bench_graph_compiled_vs_interpreted`. `euc_script_engine_api/tests/graphs.rs`:
+`engine_functions_run_the_same_compiled` in both modes. `euc_build`:
+`a_shipped_game_that_keeps_the_graph_interpreter_is_refused`.
+
+**Settings.** None: the write-back switch is a debugging and testing API, and the interpreter a
+build feature.
+
+**Done when.** `cargo test -p euc_script`, `-p euc_script --no-default-features`,
+`-p euc_script --features tools`, `-p euc_script_bindgen`, `-p euc_script_engine_api`,
+`-p euc_build`; `cargo run -p xtask -- check-graphs -p euc_script_engine_api`,
+`budgets-sync --check`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** The emitted text is the same twice and the write-back decision comes from the
+emission itself; no store is elided for a register read through the frame; shipped code has no
+interpreter dispatch and no full write-back function; the refusal names graph and fingerprint;
+the corpus covers both modes and loading from code.
+
+**Built (review).** As above. The interpreter is `euc_script`'s default `interpreter` feature,
+listed in `euc_build::DEV_ONLY_FEATURES`, so `check-ship-features`, `xtask build --profile`
+(shipping) and `xtask package --game` refuse a shipped build that keeps it, naming what turned
+it on. Generated code (back end version 2) carries `layout()`, and `ScriptHost::load_compiled`
+runs a graph from its code alone; a module without matching code faults, naming graph,
+fingerprint and the missing feature, where the interpreter is not built. Registers no block
+reads through the frame stay Rust locals: over the corpus 2,949 of its 5,423 registers
+(constants included), in 195 of 200 graphs. `run::<true>` writes every register back:
+`ScriptHost::set_write_back(WriteBack::All)` in development builds, and any module with a
+breakpoint. The corpus agrees on the whole state with `All` and on everything observable with
+`Live`, with the compiled side loaded from its program or its code; the strict golden is
+unchanged. `bench_graph_compiled_vs_interpreted` (the budget row's bench, renamed from
+`bench_graph_interp`) measured BENCH_RESULT
+
+Provisional on: SCRIPT-06 and SCRIPT-24 (review), and through them SCRIPT-20, SCRIPT-21,
+SCRIPT-22 and MATH-15 (review); BUILD-24 and BUILD-34 for the shipping and no-default checks.
+
+Choices:
+- **A default dev-only feature, not a `cfg` or a non-default feature.** The shipping feature
+  check already refuses dev-only features with the crate that turned them on, and BUILD-34 runs
+  euc_script's tests without its defaults, so the shipped configuration is tested in every ci
+  run with no new step. Default-on keeps development unchanged; a game opts out for shipping
+  (`docs/games.md`). A non-default feature would make every development path opt in and a
+  missing opt-in fail only at run time.
+- **The layout travels with the code**, as a builder function, so a shipped game needs neither
+  its `.mgraph` sources nor the compiler nor a cooked program entry, and the module keeps no op.
+- **Liveness from the emitter's own walk**, so the elided stores are exactly the ones the code
+  never reads back; a separate analysis could disagree with what `operand` reads.
+- **A const generic for the switch**: no branch in shipped code, one text, and the full variant
+  dropped from shipped builds with `run_all`.
+- **A breakpoint forces full write-back**, so the debugger's pin values need no setting.
+- **`EMIT_VERSION` 2**: every generated module changed shape, so checked-in code at version 1
+  is stale and the shipping check (`graphs.lock`) and the host's version match refuse it.
+
+Still open:
+- The module spec's "≈ 10–30× slower" for the interpreter and the budget row (≤ 20×, hard 40×)
+  are about a speedup the corpus measures across many small graphs, most of whose cost is host
+  calls through the bindings; whether the budget means that corpus or a compute-heavy graph is
+  a person's reading.
+- Cooking `.mgraph` into a package entry (SCRIPT-24's open item) is no longer needed for shipped
+  graphs; tools may still want it.
+- A studio workflow that turns `euc_script/interpreter` on through a game's `dev` feature is
+  described in `docs/games.md`; `games_create`'s template (MCP crates) does not write it yet.
+
+Person check:
+- `interpreter` added to `euc_build::DEV_ONLY_FEATURES` (build-system owner): a shipped build
+  of any engine crate with a feature of that name is refused.
+- The public API above, `EMIT_VERSION` 2 and the generated file layout (`layout`, `const ALL`
+  blocks, `if ALL` stores); every checked-in generated module changed (the corpus under
+  `euc_script_bindgen/tests/graph_equivalence/compiled/`, the engine graphs and `graphs.lock`
+  under `euc_script_engine_api/tests/graphs/`, and the new `euc_script/tests/compiled_only/`).
+- The budget row's bench renamed to `bench_graph_compiled_vs_interpreted` and its baseline
+  file re-synced.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) invariant 6, "Visual scripting",
 Performance budgets.
