@@ -950,43 +950,47 @@ fn sync_waits_for_multicast_reach() {
 }
 
 #[test]
-fn an_edited_region_is_not_followed_before_its_catch_up() {
+fn an_edited_region_is_followed_after_its_catch_up() {
+    // VOX-08e: a joiner gets an edited region by its catch-up, then follows its batches.
     let mut s = synced(1);
     s.clients[0].request(&[set(3, 3, 33)]).unwrap();
     s.settle();
     let late = s.join();
-    s.sync_all_but(late, [0, 0]);
-    let conn = s.conn(late).unwrap();
+    s.sync_all(600);
+    let c = &s.clients[late];
     assert_eq!(
-        s.clients[late].state([0, 0]).unwrap(),
-        VoxelFollowState::Unsynced
+        c.state([0, 0]).unwrap(),
+        VoxelFollowState::Synced { seq: 1 }
     );
-    assert!(!s.server.voxel().is_synced(conn, ID, [0, 0]));
+    assert_eq!(c.chunks().field().get(3, 3), Some(33));
+    assert!(c.follow().stats().catchups_loaded >= 1);
     // More edits there, and in an untouched region.
     s.clients[0]
         .request(&[set(4, 4, 44), set(40, 4, 40)])
         .unwrap();
     s.settle();
     let c = &s.clients[late];
-    assert_eq!(c.state([0, 0]).unwrap(), VoxelFollowState::Unsynced);
     assert_eq!(
-        c.state([1, 0]).unwrap(),
-        VoxelFollowState::Synced { seq: 1 }
+        c.state([0, 0]).unwrap(),
+        VoxelFollowState::Synced { seq: 2 }
     );
-    let base = chunks();
-    assert_eq!(
-        c.chunks().field().get(3, 3),
-        base.field().get(3, 3),
-        "never applied there"
-    );
-    assert_eq!(c.chunks().field().get(4, 4), base.field().get(4, 4));
+    assert_eq!(c.chunks().field().get(4, 4), Some(44));
     assert_eq!(c.chunks().field().get(40, 4), Some(40));
-    assert!(c.follow().stats().dropped >= 1);
+    assert_same(s.server.chunks(), c.chunks(), "the joiner");
+}
+
+#[test]
+fn an_edit_of_a_region_not_synced_for_the_sender_is_refused() {
+    let mut s = synced(2);
+    s.clients[1].view = Some(far());
+    s.run(300);
+    let conn = s.conn(1).unwrap();
+    assert!(!s.server.voxel().is_synced(conn, ID, [0, 0]));
     assert!(matches!(
-        s.clients[late].request(&[set(5, 5, 5)]),
+        s.clients[1].request(&[set(5, 5, 5)]),
         Err(VoxelNetError::NotSynced)
     ));
-    raw_request(&mut s, late, ID, &[set(5, 5, 5)]);
+    raw_request(&mut s, 1, ID, &[set(5, 5, 5)]);
     s.step();
     assert_eq!(
         refusals(&s),
@@ -1146,6 +1150,8 @@ fn a_resync_flood_is_drained_and_counted() {
 #[test]
 fn a_gap_warns_once_per_region() {
     let mut s = synced(1);
+    // Without resyncs, so the gapped regions stay `Unsynced` (VOX-08e would catch them up).
+    s.resyncs = false;
     s.server.voxel_mut().force_seq(ID, [0, 0], 5);
     s.server.voxel_mut().force_seq(ID, [1, 0], 9);
     // The client does not know of the gap before the first batch lands, so it sends raw.
@@ -1371,16 +1377,19 @@ fn a_seek_shows_the_base_not_stale_state() {
     let before = s.clients[0].follow().descriptor(ID).unwrap();
     s.reconnect(0);
     s.connect_all();
-    s.run(120);
+    s.sync_all(600);
     let c = &s.clients[0];
     let after = c.follow().descriptor(ID).unwrap();
     assert_ne!(before, after, "a new proxy");
-    assert_eq!(c.state([0, 0]).unwrap(), VoxelFollowState::Unsynced);
+    // The follow went back to its base: the catch-up at seq 1 loaded, where a kept `Synced { 1 }`
+    // would have dropped its page (R8).
+    let f = c.follow().stats();
+    assert!(f.catchups_loaded >= 1 && f.pages_dropped == 0, "{f:?}");
     assert_eq!(
-        c.chunks().field().get(2, 2),
-        chunks().field().get(2, 2),
-        "back to its base"
+        c.state([0, 0]).unwrap(),
+        VoxelFollowState::Synced { seq: 1 }
     );
+    assert_eq!(c.chunks().field().get(2, 2), Some(77));
     assert_eq!(
         c.state([1, 0]).unwrap(),
         VoxelFollowState::Synced { seq: 0 }
@@ -1546,7 +1555,9 @@ fn the_edit_cap_matches_the_largest_edit() {
 /// What the sync pass should hold, from VOX-08d's rules asked pair by pair through
 /// `multicast_reaches`: a region reached, unsynced and never edited becomes synced; one synced
 /// and no longer reached is unsynced. Keyed by (connection, field, region).
-type Model = std::collections::BTreeMap<(ConnectionId, u8, [u16; 2]), bool>;
+/// Per pair: whether the server holds it synced, and whether it waits for a catch-up (VOX-08e),
+/// whose completion the model takes from the server.
+type Model = std::collections::BTreeMap<(ConnectionId, u8, [u16; 2]), (bool, bool)>;
 
 fn model_pass(model: &mut Model, core: &euc_replication::ReplicationServer, world: &mut World) {
     let clients: Vec<ConnectionId> = core.clients().collect();
@@ -1566,11 +1577,16 @@ fn model_pass(model: &mut Model, core: &euc_replication::ReplicationServer, worl
     for &conn in &clients {
         for &(net, field, coord, edited) in &regions {
             let reached = net.is_some_and(|n| core.multicast_reaches(conn, n));
-            let synced = model.entry((conn, field, coord)).or_insert(false);
-            if reached && !*synced && !edited {
-                *synced = true;
-            } else if !reached && *synced {
+            let (synced, pending) = model.entry((conn, field, coord)).or_insert((false, false));
+            if reached && !*synced {
+                if edited {
+                    *pending = true;
+                } else {
+                    *synced = true;
+                }
+            } else if !reached {
                 *synced = false;
+                *pending = false;
             }
         }
     }
@@ -1630,6 +1646,7 @@ fn the_sync_pass_matches_the_pairwise_model_after_every_send() {
     }
 
     let mut model = Model::new();
+    let (mut completed_before, mut caught_up_total) = (0, 0);
     let (mut checked, mut reached_mixed, mut synced_seen, mut unsynced_after) = (0, 0, 0, 0);
     let mut was_synced = std::collections::BTreeSet::new();
     for t in 0..900u32 {
@@ -1692,12 +1709,22 @@ fn the_sync_pass_matches_the_pairwise_model_after_every_send() {
                 }
             }
         });
-        for (&(conn, field, coord), &want) in &model {
+        let completed = s.server.voxel().stats().catchups_completed;
+        let mut caught_up = 0;
+        for (&(conn, field, coord), entry) in &mut model {
             let have = s.server.voxel().is_synced(conn, field, coord);
-            assert_eq!(
-                have, want,
-                "tick {t}: {conn:?} field {field} region {coord:?}"
-            );
+            if entry.1 && !entry.0 {
+                // A catch-up candidate: synced once its catch-up completes.
+                if have {
+                    *entry = (true, false);
+                    caught_up += 1;
+                }
+            } else {
+                assert_eq!(
+                    have, entry.0,
+                    "tick {t}: {conn:?} field {field} region {coord:?}"
+                );
+            }
             checked += 1;
             if have {
                 synced_seen += 1;
@@ -1706,8 +1733,17 @@ fn the_sync_pass_matches_the_pairwise_model_after_every_send() {
                 unsynced_after += 1;
             }
         }
+        // Each pair the model took from the server is one catch-up completed in this send.
+        assert!(
+            caught_up <= completed - completed_before,
+            "tick {t}: {caught_up} pairs synced by {} catch-ups",
+            completed - completed_before
+        );
+        completed_before = completed;
+        caught_up_total += caught_up;
     }
     assert!(checked > 100_000, "{checked} pairs checked");
+    assert!(caught_up_total > 0, "no catch-up completed");
     assert!(synced_seen > 0 && unsynced_after > 0);
     assert!(
         reached_mixed > 0,

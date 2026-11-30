@@ -163,8 +163,6 @@ pub(crate) struct FieldEntry {
     pub fold: u64,
 }
 
-// The server and the follow use these; without `unfinished-sync` neither is built.
-#[cfg_attr(not(feature = "unfinished-sync"), allow(dead_code))]
 impl FieldEntry {
     /// Where region `index`'s entity stands: its centre.
     pub fn centre(&self, index: usize) -> WorldPos {
@@ -223,7 +221,8 @@ impl VoxelNetFields {
 
     /// Field `id`'s chunks, to mesh (a client's renderer) or to clear their dirty set. Editing
     /// them here is not replicated, and on a client it is overwritten by nothing: edit through
-    /// requests.
+    /// requests. On the server it also breaks catch-up (G7): a catch-up encodes these chunks, so
+    /// a late joiner would get an edit no live client ever saw, and the two would differ.
     pub fn chunks_mut(&mut self, id: u8) -> Option<&mut VoxelChunks> {
         self.entries.get_mut(&id).map(|e| &mut e.chunks)
     }
@@ -264,7 +263,6 @@ impl VoxelNetFields {
     }
 }
 
-#[cfg_attr(not(feature = "unfinished-sync"), allow(dead_code))]
 impl VoxelNetFields {
     pub(crate) fn entry(&self, id: u8) -> Option<&FieldEntry> {
         self.entries.get(&id)

@@ -6,9 +6,9 @@ use euc_transport::ConnectionId;
 use euc_voxel_data::{EditOp, EditShape, VoxelEdit};
 
 use crate::desc::FieldGeometry;
-use crate::reasons::{EDIT_COUNT, NO_TEXELS, OUTSIDE, TOO_LARGE, UNKNOWN_FIELD};
-#[cfg(feature = "unfinished-sync")]
-use crate::reasons::{NOT_RELEVANT, UNKNOWN_REGION};
+use crate::reasons::{
+    EDIT_COUNT, NOT_RELEVANT, NO_TEXELS, OUTSIDE, TOO_LARGE, UNKNOWN_FIELD, UNKNOWN_REGION,
+};
 use crate::{VoxelEditPolicy, VoxelEditRequest, VoxelResync, SLICE_COST_PIXELS};
 
 /// The caps a request is checked against: the server's settings, or on a client the
@@ -85,65 +85,48 @@ pub fn check_edits(
 
 /// The validator of a [`VoxelEditRequest`], against the server's state as the previous tick
 /// left it: the field (1), checks 2 to 5 ([`check_edits`]), every region touched synced for the
-/// sender (6), then the game's policy on each clipped box (7). Without `unfinished-sync` there
-/// is no server, so every request names an unknown field.
+/// sender (6), then the game's policy on each clipped box (7).
 pub(crate) fn validate_request(
     policy: &dyn VoxelEditPolicy,
     from: ConnectionId,
     rpc: &VoxelEditRequest,
     world: &World,
 ) -> Result<(), &'static str> {
-    #[cfg(feature = "unfinished-sync")]
-    {
-        let server = world
-            .resource::<crate::server::VoxelNetServer>()
-            .ok_or(UNKNOWN_FIELD)?;
-        let (geom, caps) = server.check_view(rpc.field).ok_or(UNKNOWN_FIELD)?;
-        let edits = &rpc.edits.0;
-        check_edits(geom, &caps, edits)?;
-        for e in edits {
-            let clipped = geom.clip(e).ok_or(OUTSIDE)?;
-            if geom
-                .regions_of(clipped)
-                .any(|[rx, ry]| !server.is_synced(from, rpc.field, [rx, ry]))
-            {
-                return Err(NOT_RELEVANT);
-            }
+    let server = world
+        .resource::<crate::server::VoxelNetServer>()
+        .ok_or(UNKNOWN_FIELD)?;
+    let (geom, caps) = server.check_view(rpc.field).ok_or(UNKNOWN_FIELD)?;
+    let edits = &rpc.edits.0;
+    check_edits(geom, &caps, edits)?;
+    for e in edits {
+        let clipped = geom.clip(e).ok_or(OUTSIDE)?;
+        if geom
+            .regions_of(clipped)
+            .any(|[rx, ry]| !server.is_synced(from, rpc.field, [rx, ry]))
+        {
+            return Err(NOT_RELEVANT);
         }
-        for e in edits {
-            let clipped = geom.clip(e).ok_or(OUTSIDE)?;
-            policy.check(from, rpc.field, e, clipped, world)?;
-        }
-        Ok(())
     }
-    #[cfg(not(feature = "unfinished-sync"))]
-    {
-        let _ = (policy, from, rpc, world);
-        Err(UNKNOWN_FIELD)
+    for e in edits {
+        let clipped = geom.clip(e).ok_or(OUTSIDE)?;
+        policy.check(from, rpc.field, e, clipped, world)?;
     }
+    Ok(())
 }
 
 /// The validator of a [`VoxelResync`]: the field and the region coordinate must be the
-/// server's. VOX-08d's handler then only counts it.
+/// server's. The drain then honours or ignores it, and counts it either way.
 pub(crate) fn validate_resync(
     from: ConnectionId,
     rpc: &VoxelResync,
     world: &World,
 ) -> Result<(), &'static str> {
     let _ = from;
-    #[cfg(feature = "unfinished-sync")]
-    {
-        let server = world
-            .resource::<crate::server::VoxelNetServer>()
-            .ok_or(UNKNOWN_FIELD)?;
-        let (geom, _) = server.check_view(rpc.field).ok_or(UNKNOWN_FIELD)?;
-        geom.index(rpc.region_x, rpc.region_y)
-            .map(drop)
-            .ok_or(UNKNOWN_REGION)
-    }
-    #[cfg(not(feature = "unfinished-sync"))]
-    {
-        let _ = (rpc, world);
-        Err(UNKNOWN_FIELD)
-    }
+    let server = world
+        .resource::<crate::server::VoxelNetServer>()
+        .ok_or(UNKNOWN_FIELD)?;
+    let (geom, _) = server.check_view(rpc.field).ok_or(UNKNOWN_FIELD)?;
+    geom.index(rpc.region_x, rpc.region_y)
+        .map(drop)
+        .ok_or(UNKNOWN_REGION)
 }
