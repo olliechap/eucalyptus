@@ -97,10 +97,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let cx = f.direct_call();
                 crate::probe::api::poke(rt::lend_mut(cx));
+                if !ALL { f.charge_over(3, &[(0, BlockId(2))])?; }
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 7.
-                if !ALL { f.charge_n(2)?; }
                 // node 8: Vec2Scale
                 if ALL { f.charge()?; }
                 let r2: Vec2 = Vec2::new(10.0, 10.0) * 0.1;
@@ -119,11 +119,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 9: emit "e2"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(9, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(4))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 10.
                 // node 14: get "p.vec3"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r9: Vec3 = rt::vec3_of(&f.host_value(3, PinType::Vec3).map_err(|e| rt::at_node(14, e))?);
                 if ALL {
                     f.set(Reg(9), Value::Vec3(r9));

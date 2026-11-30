@@ -224,11 +224,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 5: set "p.transform"
             if ALL { f.charge()?; }
             f.host_set(0, Value::Transform(r1)).map_err(|e| rt::at_node(5, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 22.
             // node 26: get "p.transform"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r25: Transform = rt::transform_of(&f.host_value(0, PinType::Transform).map_err(|e| rt::at_node(26, e))?);
             if ALL {
                 f.set(Reg(25), Value::Transform(r25));
@@ -305,11 +306,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 22: set "p.vec4"
             if ALL { f.charge()?; }
             f.host_set(4, Value::Vec4(r20)).map_err(|e| rt::at_node(22, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
             f.end_block(BlockId(1));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 2, from node 32.
             // node 26: get "p.transform"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r25: Transform = rt::transform_of(&f.host_value(0, PinType::Transform).map_err(|e| rt::at_node(26, e))?);
             if ALL {
                 f.set(Reg(25), Value::Transform(r25));

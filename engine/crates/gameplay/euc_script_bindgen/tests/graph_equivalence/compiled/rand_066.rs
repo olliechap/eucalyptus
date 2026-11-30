@@ -74,11 +74,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 0, from node 4.
                 f.end_block(BlockId(0));
                 f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(1)), None]))
+                match f.sequence_first(&[Some(BlockId(1)), None]) { Some(next) => next, None => return Ok(None) }
             }
             1 => {
-                // Block 1, from node 5.
                 if !ALL { f.charge_end(3, BlockId(1))?; }
+                // Block 1, from node 5.
                 // node 6: Int to Float
                 if ALL { f.charge()?; }
                 let f1_f = f.float(Reg(1));
@@ -105,10 +105,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(4), Value::Int(r4));
                 }
+                if !ALL { f.charge_over(3, &[(0, BlockId(2))])?; }
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 8.
-                if !ALL { f.charge_n(2)?; }
                 // node 9: Int to Float
                 if ALL { f.charge()?; }
                 let f1_f = f.float(Reg(1));
@@ -167,10 +167,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 13: set "p.quat"
                 f.charge()?;
                 f.host_set(3, Value::Quat(r11)).map_err(|e| rt::at_node(13, e))?;
+                if !ALL { f.charge_over(3, &[(0, BlockId(4)), (2, BlockId(5))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 15.
-                if !ALL { f.charge_end(2, BlockId(5))?; }
                 // node 16: BoolOr
                 if ALL { f.charge()?; }
                 let r12: bool = false || false;

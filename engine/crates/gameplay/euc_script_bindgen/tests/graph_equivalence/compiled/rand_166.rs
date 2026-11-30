@@ -81,11 +81,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 4: set "p.quat"
                 f.charge()?;
                 f.host_set(0, Value::Quat(Quat { x: 0.0, y: 0.0, z: 1.0, w: 0.0 })).map_err(|e| rt::at_node(4, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 5.
                 // node 9: get "p.vec3"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r7: Vec3 = rt::vec3_of(&f.host_value(2, PinType::Vec3).map_err(|e| rt::at_node(9, e))?);
                 if ALL {
                     f.set(Reg(7), Value::Vec3(r7));
@@ -147,11 +148,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 5: call "fx.note"
                 if ALL { f.charge()?; }
                 f.host_call(1, &[Value::Entity(None), Value::Vec3(r2)], None).map_err(|e| rt::at_node(5, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 12.
                 // node 12: call "fx.fail"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r10: i64 = rt::int_of(&f.host_call_value(3, &[Value::Int(-1)], PinType::Int).map_err(|e| rt::at_node(12, e))?);
                 if ALL {
                     f.set(Reg(10), Value::Int(r10));
@@ -161,8 +163,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             3 => {
-                // Block 3, from node 13.
                 if !ALL { f.charge_end(4, BlockId(3))?; }
+                // Block 3, from node 13.
                 // node 16: FloatRound
                 if ALL { f.charge()?; }
                 let r13: i64 = rt::round_to_int(0.0);
@@ -187,8 +189,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.delay(0, r11, Some(BlockId(4)))? { Some(next) => next, None => return Ok(None) }
             }
             4 => {
-                // Block 4, from node 17.
                 if !ALL { f.charge_n(2)?; }
+                // Block 4, from node 17.
                 // node 16: FloatRound
                 if ALL { f.charge()?; }
                 let r13: i64 = rt::round_to_int(0.0);

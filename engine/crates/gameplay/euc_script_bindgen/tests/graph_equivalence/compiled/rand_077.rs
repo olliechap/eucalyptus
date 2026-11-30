@@ -70,7 +70,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 5: set variable "v2"
             f.charge()?;
             f.store_var(2, Value::Bool(true)).map_err(|e| rt::at_node(5, e))?;
-            if !ALL { f.charge_end(2, BlockId(0))?; }
+            if !ALL { f.charge_over(3, &[(1, BlockId(0))])?; }
             // node 5: Copy
             if ALL { f.charge()?; }
             let r2: bool = true;
@@ -81,7 +81,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL { f.charge()?; }
             // Block 1, from node 6.
             // node 10: get "p.vec4"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r7: Vec4 = rt::vec4_of(&f.host_value(2, PinType::Vec4).map_err(|e| rt::at_node(10, e))?);
             if ALL {
                 f.set(Reg(7), Value::Vec4(r7));

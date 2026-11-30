@@ -163,8 +163,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             2 => {
-                // Block 2, from node 18.
                 if !ALL { f.charge_n(4)?; }
+                // Block 2, from node 18.
                 // node 22: time
                 if ALL { f.charge()?; }
                 let r16: f64 = f.game_seconds();

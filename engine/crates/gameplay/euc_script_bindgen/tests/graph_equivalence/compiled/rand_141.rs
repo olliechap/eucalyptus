@@ -127,11 +127,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 8: emit "e0"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(8, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(4))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 9.
                 // node 9: emit "e2"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(1).map_err(|e| rt::at_node(9, e))?;
                 f.end_block(BlockId(5));
                 f.charge()?;
@@ -261,11 +262,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(4), Value::Entity(r4));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(6))])?; }
                 f.end_block(BlockId(6));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 7, from node 24.
                 // node 24: call "fx.wrong"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r20: f64 = rt::float_of(&f.host_call_value(5, &[Value::Float(0.0)], PinType::Float).map_err(|e| rt::at_node(24, e))?);
                 if ALL {
                     f.set(Reg(20), Value::Float(r20));

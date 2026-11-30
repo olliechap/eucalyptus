@@ -78,8 +78,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 5.
                 if !ALL { f.charge_n(8)?; }
+                // Block 0, from node 5.
                 // node 8: QuatToEuler
                 if ALL { f.charge()?; }
                 let r8: Vec3 = rt::quat_to_euler(Quat::IDENTITY);
@@ -111,7 +111,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 }
                 // node 11: variable "v0"
                 if ALL { f.charge()?; }
-                let r12: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(11, e))?);
+                let r12: i64 = f.var_as(0, rt::int_of).map_err(|e| rt::at_node(11, e))?;
                 if ALL {
                     f.set(Reg(12), Value::Int(r12));
                 }
@@ -139,10 +139,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 5: set "p.vec3"
                 if ALL { f.charge()?; }
                 f.host_set(0, Value::Vec3(r4)).map_err(|e| rt::at_node(5, e))?;
+                if !ALL { f.charge_over(9, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 12.
-                if !ALL { f.charge_n(8)?; }
                 // node 8: QuatToEuler
                 if ALL { f.charge()?; }
                 let r8: Vec3 = rt::quat_to_euler(Quat::IDENTITY);
@@ -173,7 +173,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 }
                 // node 11: variable "v0"
                 if ALL { f.charge()?; }
-                let r12: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(11, e))?);
+                let r12: i64 = f.var_as(0, rt::int_of).map_err(|e| rt::at_node(11, e))?;
                 if ALL {
                     f.set(Reg(12), Value::Int(r12));
                 }
@@ -204,11 +204,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(13), Value::Float(r13));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(1)), (1, BlockId(2))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 13.
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(0, GateAction::Enter, None)? { Some(next) => next, None => return Ok(None) }
             }
             3 => {

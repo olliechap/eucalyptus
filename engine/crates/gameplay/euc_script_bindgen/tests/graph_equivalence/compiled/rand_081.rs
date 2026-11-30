@@ -54,7 +54,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 0, from node 3.
                 f.end_block(BlockId(0));
                 f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(1)), Some(BlockId(2))]))
+                match f.sequence_first(&[Some(BlockId(1)), Some(BlockId(2))]) { Some(next) => next, None => return Ok(None) }
             }
             1 => {
                 // Block 1, from node 4.

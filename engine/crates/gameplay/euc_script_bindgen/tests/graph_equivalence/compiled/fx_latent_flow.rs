@@ -121,11 +121,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(5), Value::Int(r5));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(7))])?; }
                 f.end_block(BlockId(7));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 8, from node 12.
                 // node 12: emit "e2"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(0).map_err(|e| rt::at_node(12, e))?;
                 f.end_block(BlockId(8));
                 f.charge()?;

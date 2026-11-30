@@ -89,8 +89,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 5.
                 if !ALL { f.charge_n(5)?; }
+                // Block 0, from node 5.
                 // node 8: IntSub
                 if ALL { f.charge()?; }
                 let f1_i = f.int(Reg(1));
@@ -163,11 +163,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(4), Value::Int(r4));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 15.
                 // node 16: get "p.int"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r16: i64 = rt::int_of(&f.host_value(1, PinType::Int).map_err(|e| rt::at_node(16, e))?);
                 if ALL {
                     f.set(Reg(16), Value::Int(r16));
@@ -213,11 +214,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 let a1 = rt::arg_u16(a1).map_err(|e| rt::at_node(15, rt::arg_failed("probe::bump", "tag", e)))?;
                 let r15: i64 = i64::from(crate::probe::api::bump(rt::lend_mut(cx), a0, a1));
                 f.set(Reg(15), Value::Int(r15));
+                if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 22.
                 // node 25: get "p.entity"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r25: Option<Entity> = rt::entity_of(&f.host_value(5, PinType::Entity).map_err(|e| rt::at_node(25, e))?);
                 if ALL {
                     f.set(Reg(25), Value::Entity(r25));

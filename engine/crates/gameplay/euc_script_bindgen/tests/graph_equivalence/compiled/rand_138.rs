@@ -58,11 +58,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 3: set "p.entity"
             f.charge()?;
             f.host_set(0, Value::Entity(r2)).map_err(|e| rt::at_node(3, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 5.
             // node 9: get "p.vec3"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r6: Vec3 = rt::vec3_of(&f.host_value(2, PinType::Vec3).map_err(|e| rt::at_node(9, e))?);
             if ALL {
                 f.set(Reg(6), Value::Vec3(r6));

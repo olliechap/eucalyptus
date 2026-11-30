@@ -89,11 +89,11 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
         0 => {
-            // Block 0, from node 4.
             if !ALL { f.charge_n(4)?; }
+            // Block 0, from node 4.
             // node 8: variable "v0"
             if ALL { f.charge()?; }
-            let r6: Transform = rt::transform_of(&f.var(0).map_err(|e| rt::at_node(8, e))?);
+            let r6: Transform = f.var_as(0, rt::transform_of).map_err(|e| rt::at_node(8, e))?;
             if ALL {
                 f.set(Reg(6), Value::Transform(r6));
             }
@@ -205,7 +205,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 4: set variable "v0"
             f.charge()?;
             f.store_var(0, Value::Transform(r3)).map_err(|e| rt::at_node(4, e))?;
-            if !ALL { f.charge_end(2, BlockId(0))?; }
+            if !ALL { f.charge_over(3, &[(1, BlockId(0))])?; }
             // node 4: Copy
             if ALL { f.charge()?; }
             let r2: Transform = r3;
@@ -216,7 +216,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL { f.charge()?; }
             // Block 1, from node 17.
             // node 20: get "p.entity"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r25: Option<Entity> = rt::entity_of(&f.host_value(6, PinType::Entity).map_err(|e| rt::at_node(20, e))?);
             if ALL {
                 f.set(Reg(25), Value::Entity(r25));
@@ -247,11 +247,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 17: set "p.bool"
             if ALL { f.charge()?; }
             f.host_set(4, Value::Bool(r23)).map_err(|e| rt::at_node(17, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
             f.end_block(BlockId(1));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 2, from node 22.
             // node 21: get "p.entity"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r26: Option<Entity> = rt::entity_of(&f.host_value(6, PinType::Entity).map_err(|e| rt::at_node(21, e))?);
             if ALL {
                 f.set(Reg(26), Value::Entity(r26));
@@ -314,8 +315,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             return Ok(None)
         }
         3 => {
-            // Block 3, from node 27.
             if !ALL { f.charge_n(2)?; }
+            // Block 3, from node 27.
             // node 16: Break Vec4
             if ALL { f.charge()?; }
             let r19: f64 = f64::from(Vec4::ZERO.x);

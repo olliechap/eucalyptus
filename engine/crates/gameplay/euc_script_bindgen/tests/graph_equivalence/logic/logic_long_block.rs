@@ -123,11 +123,11 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
         0 => {
-            // Block 0, from node 51.
             if !ALL { f.charge_n(50)?; }
+            // Block 0, from node 51.
             // node 2: variable "x"
             if ALL { f.charge()?; }
-            let r2: f64 = rt::float_of(&f.var(0).map_err(|e| rt::at_node(2, e))?);
+            let r2: f64 = f.var_as(0, rt::float_of).map_err(|e| rt::at_node(2, e))?;
             if ALL {
                 f.set(Reg(2), Value::Float(r2));
             }

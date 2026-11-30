@@ -86,8 +86,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.do_once(0, true, Some(BlockId(2)))? { Some(next) => next, None => return Ok(None) }
             }
             2 => {
-                // Block 2, from node 7.
                 if !ALL { f.charge_n(4)?; }
+                // Block 2, from node 7.
                 // node 10: Break Transform
                 if ALL { f.charge()?; }
                 let r7: Vec3 = Transform::IDENTITY.translation;
@@ -124,7 +124,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if !ALL { f.charge_n(2)?; }
                 // node 14: variable "v1"
                 if ALL { f.charge()?; }
-                let r13: Vec3 = rt::vec3_of(&f.var(1).map_err(|e| rt::at_node(14, e))?);
+                let r13: Vec3 = f.var_as(1, rt::vec3_of).map_err(|e| rt::at_node(14, e))?;
                 if ALL {
                     f.set(Reg(13), Value::Vec3(r13));
                 }
@@ -159,11 +159,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 7: set "p.vec3"
                 if ALL { f.charge()?; }
                 f.host_set(0, Value::Vec3(r3)).map_err(|e| rt::at_node(7, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(2))])?; }
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 15.
                 // node 15: call "fx.count"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r14: i64 = rt::int_of(&f.host_call_value(3, &[], PinType::Int).map_err(|e| rt::at_node(15, e))?);
                 if ALL {
                     f.set(Reg(14), Value::Int(r14));
@@ -177,10 +178,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 16: emit "e0"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(16, e))?;
+                if !ALL { f.charge_over(3, &[(0, BlockId(4))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 17.
-                if !ALL { f.charge_n(2)?; }
                 // node 18: time
                 if ALL { f.charge()?; }
                 let r16: f64 = f.game_seconds();

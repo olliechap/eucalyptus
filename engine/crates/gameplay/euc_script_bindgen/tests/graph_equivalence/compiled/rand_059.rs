@@ -81,11 +81,11 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
         0 => {
-            // Block 0, from node 4.
             if !ALL { f.charge_n(3)?; }
+            // Block 0, from node 4.
             // node 6: variable "v2"
             if ALL { f.charge()?; }
-            let r4: i64 = rt::int_of(&f.var(2).map_err(|e| rt::at_node(6, e))?);
+            let r4: i64 = f.var_as(2, rt::int_of).map_err(|e| rt::at_node(6, e))?;
             if ALL {
                 f.set(Reg(4), Value::Int(r4));
             }
@@ -151,11 +151,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 12: emit "e1"
             f.charge()?;
             f.emit(0).map_err(|e| rt::at_node(12, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
             f.end_block(BlockId(1));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 2, from node 13.
             // node 14: get "p.entity"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r11: Option<Entity> = rt::entity_of(&f.host_value(3, PinType::Entity).map_err(|e| rt::at_node(14, e))?);
             if ALL {
                 f.set(Reg(11), Value::Entity(r11));
@@ -262,11 +263,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 13: call "fx.note"
             f.charge()?;
             f.host_call(2, &[Value::Entity(r11), Value::Vec3(r12)], None).map_err(|e| rt::at_node(13, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(2))])?; }
             f.end_block(BlockId(2));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 3, from node 28.
             // node 28: call "fx.count"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r27: i64 = rt::int_of(&f.host_call_value(8, &[], PinType::Int).map_err(|e| rt::at_node(28, e))?);
             if ALL {
                 f.set(Reg(27), Value::Int(r27));

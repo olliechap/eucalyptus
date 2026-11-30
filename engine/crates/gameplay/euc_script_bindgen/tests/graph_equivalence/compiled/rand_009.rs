@@ -71,7 +71,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 0, from node 4.
                 f.end_block(BlockId(0));
                 f.charge()?;
-                return Ok(f.sequence(&[None, Some(BlockId(4))]))
+                match f.sequence_first(&[None, Some(BlockId(4))]) { Some(next) => next, None => return Ok(None) }
             }
             1 => {
                 // Block 1, from node 5.
@@ -112,11 +112,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let cx = f.direct_call();
                 crate::probe::api::poke(rt::lend_mut(cx));
+                if !ALL { f.charge_over(2, &[(0, BlockId(6)), (1, BlockId(10))])?; }
                 f.end_block(BlockId(6));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 10, from node 8.
                 f.end_block(BlockId(10));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(1, GateAction::Toggle, Some(BlockId(11)))? { Some(next) => next, None => return Ok(None) }
             }
             7 => {
@@ -188,11 +189,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(3), Value::Entity(r3));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(11)), (1, BlockId(12))])?; }
                 f.end_block(BlockId(11));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 12, from node 14.
                 f.end_block(BlockId(12));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let f1_i = f.int(Reg(1));
                 match f.delay(2, f1_i, None)? { Some(next) => next, None => return Ok(None) }
             }

@@ -46,11 +46,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 4.
                 if !ALL { f.charge_n(3)?; }
+                // Block 0, from node 4.
                 // node 2: variable "n"
                 if ALL { f.charge()?; }
-                let r2: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(2, e))?);
+                let r2: i64 = f.var_as(0, rt::int_of).map_err(|e| rt::at_node(2, e))?;
                 if ALL {
                     f.set(Reg(2), Value::Int(r2));
                 }
@@ -63,7 +63,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 4: set variable "n"
                 if ALL { f.charge()?; }
                 f.store_var(0, Value::Int(r3)).map_err(|e| rt::at_node(4, e))?;
-                if !ALL { f.charge_end(2, BlockId(0))?; }
+                if !ALL { f.charge_over(5, &[(1, BlockId(0)), (4, BlockId(1))])?; }
                 // node 4: Copy
                 if ALL { f.charge()?; }
                 let r4: i64 = r3;
@@ -73,7 +73,6 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.end_block(BlockId(0));
                 if ALL { f.charge()?; }
                 // Block 1, from node 6.
-                if !ALL { f.charge_end(3, BlockId(1))?; }
                 // node 5: Int to Float
                 if ALL { f.charge()?; }
                 let r8: f64 = rt::widen(r4);

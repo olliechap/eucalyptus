@@ -84,7 +84,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 0, from node 4.
                 f.end_block(BlockId(0));
                 f.charge()?;
-                return Ok(f.sequence(&[None, Some(BlockId(1)), Some(BlockId(2))]))
+                match f.sequence_first(&[None, Some(BlockId(1)), Some(BlockId(2))]) { Some(next) => next, None => return Ok(None) }
             }
             1 => {
                 // Block 1, from node 5.
@@ -126,8 +126,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 BlockId(2)
             }
             4 => {
-                // Block 4, from node 10.
                 if !ALL { f.charge_end(5, BlockId(4))?; }
+                // Block 4, from node 10.
                 // node 13: Int to Float
                 if ALL { f.charge()?; }
                 let f0_f = f.float(Reg(0));
@@ -239,11 +239,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 14: set "p.transform"
                 if ALL { f.charge()?; }
                 f.host_set(3, Value::Transform(r7)).map_err(|e| rt::at_node(14, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(5))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 24.
                 // node 24: call "fx.count"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r18: i64 = rt::int_of(&f.host_call_value(0, &[], PinType::Int).map_err(|e| rt::at_node(24, e))?);
                 if ALL {
                     f.set(Reg(18), Value::Int(r18));
@@ -253,8 +254,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             7 => {
-                // Block 7, from node 25.
                 if !ALL { f.charge_n(2)?; }
+                // Block 7, from node 25.
                 // node 26: time
                 if ALL { f.charge()?; }
                 let r20: f64 = f.game_seconds();

@@ -128,11 +128,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 3: set "p.transform"
             if ALL { f.charge()?; }
             f.host_set(0, Value::Transform(r2)).map_err(|e| rt::at_node(3, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 12.
             // node 12: set "p.int"
-            f.charge()?;
+            if ALL { f.charge()?; }
             f.host_set(5, Value::Int(0)).map_err(|e| rt::at_node(12, e))?;
             f.end_block(BlockId(1));
             f.charge()?;

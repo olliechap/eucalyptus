@@ -111,11 +111,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 BlockId(1)
             }
             1 => {
-                // Block 1, from node 6.
                 if !ALL { f.charge_n(6)?; }
+                // Block 1, from node 6.
                 // node 10: variable "v0"
                 if ALL { f.charge()?; }
-                let r11: Vec3 = rt::vec3_of(&f.var(0).map_err(|e| rt::at_node(10, e))?);
+                let r11: Vec3 = f.var_as(0, rt::vec3_of).map_err(|e| rt::at_node(10, e))?;
                 if ALL {
                     f.set(Reg(11), Value::Vec3(r11));
                 }
@@ -218,10 +218,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let r3: Vec3 = r4;
                 f.set(Reg(3), Value::Vec3(r3));
+                if !ALL { f.charge_over(4, &[(0, BlockId(1))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 16.
-                if !ALL { f.charge_n(3)?; }
                 // node 15: time
                 if ALL { f.charge()?; }
                 let r18: f64 = f.game_seconds();
@@ -246,11 +246,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             3 => {
-                // Block 3, from node 18.
                 if !ALL { f.charge_n(2)?; }
+                // Block 3, from node 18.
                 // node 22: variable "v1"
                 if ALL { f.charge()?; }
-                let r24: Vec2 = rt::vec2_of(&f.var(1).map_err(|e| rt::at_node(22, e))?);
+                let r24: Vec2 = f.var_as(1, rt::vec2_of).map_err(|e| rt::at_node(22, e))?;
                 if ALL {
                     f.set(Reg(24), Value::Vec2(r24));
                 }
@@ -282,16 +282,17 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 18: set "p.vec2"
                 if ALL { f.charge()?; }
                 f.host_set(1, Value::Vec2(r21)).map_err(|e| rt::at_node(18, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(3)), (1, BlockId(4))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 24.
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.delay(0, 2147483648, Some(BlockId(5)))? { Some(next) => next, None => return Ok(None) }
             }
             5 => {
-                // Block 5, from node 25.
                 if !ALL { f.charge_n(2)?; }
+                // Block 5, from node 25.
                 // node 29: time
                 if ALL { f.charge()?; }
                 let r29: f64 = f.game_seconds();

@@ -75,8 +75,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 3.
                 if !ALL { f.charge_n(4)?; }
+                // Block 0, from node 3.
                 // node 7: time
                 if ALL { f.charge()?; }
                 let r3: f64 = f.game_seconds();
@@ -137,8 +137,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.delay(0, r0, Some(BlockId(1)))? { Some(next) => next, None => return Ok(None) }
             }
             1 => {
-                // Block 1, from node 11.
                 if !ALL { f.charge_end(3, BlockId(1))?; }
+                // Block 1, from node 11.
                 // node 7: time
                 if ALL { f.charge()?; }
                 let r3: f64 = f.game_seconds();
@@ -169,8 +169,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             3 => {
-                // Block 3, from node 13.
                 if !ALL { f.charge_n(4)?; }
+                // Block 3, from node 13.
                 // node 7: time
                 if ALL { f.charge()?; }
                 let r3: f64 = f.game_seconds();
@@ -272,10 +272,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(9), Value::Float(r9));
                 }
+                if !ALL { f.charge_over(5, &[(0, BlockId(3))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 20.
-                if !ALL { f.charge_n(4)?; }
                 // node 24: time
                 if ALL { f.charge()?; }
                 let r20: f64 = f.game_seconds();

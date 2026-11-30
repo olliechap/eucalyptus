@@ -162,7 +162,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if !ALL { f.charge_n(6)?; }
             // node 19: variable "v0"
             if ALL { f.charge()?; }
-            let r21: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(19, e))?);
+            let r21: i64 = f.var_as(0, rt::int_of).map_err(|e| rt::at_node(19, e))?;
             if ALL {
                 f.set(Reg(21), Value::Int(r21));
             }
@@ -193,18 +193,20 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 5: set "p.vec4"
             if ALL { f.charge()?; }
             f.host_set(0, Value::Vec4(r2)).map_err(|e| rt::at_node(5, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 20.
             // node 20: call "probe::poke", directly
-            f.charge()?;
+            if ALL { f.charge()?; }
             let cx = f.direct_call();
             crate::probe::api::poke(rt::lend_mut(cx));
+            if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
             f.end_block(BlockId(1));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 2, from node 21.
             // node 22: get "p.vec3"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r22: Vec3 = rt::vec3_of(&f.host_value(2, PinType::Vec3).map_err(|e| rt::at_node(22, e))?);
             if ALL {
                 f.set(Reg(22), Value::Vec3(r22));

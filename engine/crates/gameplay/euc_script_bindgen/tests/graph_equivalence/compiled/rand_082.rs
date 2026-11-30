@@ -83,8 +83,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 6.
                 if !ALL { f.charge_n(3)?; }
+                // Block 0, from node 6.
                 // node 9: Break Vec2
                 if ALL { f.charge()?; }
                 let r10: f64 = f64::from(Vec2::new(2.0, 0.0).x);
@@ -149,11 +149,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(4), Value::Float(r4));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 13.
                 // node 15: get "p.entity"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r18: Option<Entity> = rt::entity_of(&f.host_value(4, PinType::Entity).map_err(|e| rt::at_node(15, e))?);
                 if ALL {
                     f.set(Reg(18), Value::Entity(r18));
@@ -244,11 +245,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(16), Value::Entity(r16));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(1)), (1, BlockId(4))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 24.
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(0, GateAction::Close, None)? { Some(next) => next, None => return Ok(None) }
             }
             2 => {

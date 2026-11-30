@@ -111,17 +111,19 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(3), Value::Entity(r3));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 9.
                 // node 9: emit "e0"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(0).map_err(|e| rt::at_node(9, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 10.
                 // node 10: emit "e1"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(1).map_err(|e| rt::at_node(10, e))?;
                 f.end_block(BlockId(2));
                 f.charge()?;
@@ -192,11 +194,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 11: call "fx.note"
                 if ALL { f.charge()?; }
                 f.host_call(2, &[Value::Entity(None), Value::Vec3(r7)], None).map_err(|e| rt::at_node(11, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(3))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 19.
                 // node 19: emit "e2"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(2).map_err(|e| rt::at_node(19, e))?;
                 f.end_block(BlockId(4));
                 f.charge()?;
@@ -207,10 +210,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 20: emit "e1"
                 f.charge()?;
                 f.emit(1).map_err(|e| rt::at_node(20, e))?;
+                if !ALL { f.charge_over(6, &[(0, BlockId(5))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 21.
-                if !ALL { f.charge_n(5)?; }
                 // node 23: FloatRound
                 if ALL { f.charge()?; }
                 let r20: i64 = rt::round_to_int(0.001);

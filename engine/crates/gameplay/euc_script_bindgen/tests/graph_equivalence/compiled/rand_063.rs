@@ -64,8 +64,8 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
         0 => {
-            // Block 0, from node 3.
             if !ALL { f.charge_n(2)?; }
+            // Block 0, from node 3.
             // node 4: time
             if ALL { f.charge()?; }
             let r1: f64 = f.game_seconds();
@@ -79,7 +79,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 3: set variable "v0"
             if ALL { f.charge()?; }
             f.store_var(0, Value::Float(r1)).map_err(|e| rt::at_node(3, e))?;
-            if !ALL { f.charge_end(2, BlockId(0))?; }
+            if !ALL { f.charge_over(4, &[(1, BlockId(0))])?; }
             // node 3: Copy
             if ALL { f.charge()?; }
             let r0: f64 = r1;
@@ -89,7 +89,6 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             f.end_block(BlockId(0));
             if ALL { f.charge()?; }
             // Block 1, from node 5.
-            if !ALL { f.charge_n(2)?; }
             // node 9: time
             if ALL { f.charge()?; }
             let r6: f64 = f.game_seconds();
@@ -125,7 +124,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             }
             // node 12: variable "v0"
             if ALL { f.charge()?; }
-            let r10: f64 = rt::float_of(&f.var(0).map_err(|e| rt::at_node(12, e))?);
+            let r10: f64 = f.var_as(0, rt::float_of).map_err(|e| rt::at_node(12, e))?;
             if ALL {
                 f.set(Reg(10), Value::Float(r10));
             }

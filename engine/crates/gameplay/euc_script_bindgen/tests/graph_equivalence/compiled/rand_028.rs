@@ -202,18 +202,20 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(3), Value::Entity(r3));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 17.
                 // node 17: call "probe::poke", directly
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let cx = f.direct_call();
                 crate::probe::api::poke(rt::lend_mut(cx));
+                if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 18.
                 // node 18: call "probe::poke", directly
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let cx = f.direct_call();
                 crate::probe::api::poke(rt::lend_mut(cx));
                 f.end_block(BlockId(2));
@@ -221,8 +223,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             3 => {
-                // Block 3, from node 19.
                 if !ALL { f.charge_n(2)?; }
+                // Block 3, from node 19.
                 // node 12: time
                 if ALL { f.charge()?; }
                 let r10: f64 = f.game_seconds();
@@ -341,10 +343,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(17), Value::Float(r17));
                 }
+                if !ALL { f.charge_over(3, &[(0, BlockId(4))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 27.
-                if !ALL { f.charge_n(2)?; }
                 // node 12: time
                 if ALL { f.charge()?; }
                 let r10: f64 = f.game_seconds();

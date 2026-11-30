@@ -117,10 +117,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 6: set "p.vec2"
                 if ALL { f.charge()?; }
                 f.host_set(0, Value::Vec2(r3)).map_err(|e| rt::at_node(6, e))?;
+                if !ALL { f.charge_over(4, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 11.
-                if !ALL { f.charge_n(3)?; }
                 // node 14: Int to Float
                 if ALL { f.charge()?; }
                 let f1_f = f.float(Reg(1));
@@ -150,7 +150,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 }
                 // node 17: variable "v0"
                 if ALL { f.charge()?; }
-                let r12: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(17, e))?);
+                let r12: i64 = f.var_as(0, rt::int_of).map_err(|e| rt::at_node(17, e))?;
                 if ALL {
                     f.set(Reg(12), Value::Int(r12));
                 }
@@ -255,8 +255,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             7 => {
-                // Block 7, from node 24.
                 if !ALL { f.charge_n(5)?; }
+                // Block 7, from node 24.
                 // node 27: Int to Float
                 if ALL { f.charge()?; }
                 let f1_f = f.float(Reg(1));

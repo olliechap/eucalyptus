@@ -86,11 +86,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 5: set "p.entity"
                 f.charge()?;
                 f.host_set(0, Value::Entity(r1)).map_err(|e| rt::at_node(5, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(2))])?; }
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 7.
                 // node 7: emit "e2"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(0).map_err(|e| rt::at_node(7, e))?;
                 f.end_block(BlockId(3));
                 f.charge()?;
@@ -100,11 +101,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 4, from node 8.
                 f.end_block(BlockId(4));
                 f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(5)), Some(BlockId(6)), Some(BlockId(7))]))
+                match f.sequence_first(&[Some(BlockId(5)), Some(BlockId(6)), Some(BlockId(7))]) { Some(next) => next, None => return Ok(None) }
             }
             5 => {
-                // Block 5, from node 9.
                 if !ALL { f.charge_end(2, BlockId(5))?; }
+                // Block 5, from node 9.
                 // node 10: EntityValid
                 if ALL { f.charge()?; }
                 let r2: bool = matches!(Value::Entity(None), Value::Entity(Some(_)));
@@ -116,11 +117,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if r2 { return Ok(None) } else { return Ok(None) }
             }
             6 => {
-                // Block 6, from node 11.
                 if !ALL { f.charge_end(2, BlockId(6))?; }
+                // Block 6, from node 11.
                 // node 12: variable "v1"
                 if ALL { f.charge()?; }
-                let r3: i64 = rt::int_of(&f.var(1).map_err(|e| rt::at_node(12, e))?);
+                let r3: i64 = f.var_as(1, rt::int_of).map_err(|e| rt::at_node(12, e))?;
                 if ALL {
                     f.set(Reg(3), Value::Int(r3));
                 }
@@ -152,11 +153,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(5), Value::Int(r5));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(8)), (1, BlockId(9))])?; }
                 f.end_block(BlockId(8));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 9, from node 15.
                 f.end_block(BlockId(9));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.delay(2, 0, None)? { Some(next) => next, None => return Ok(None) }
             }
             _ => return Err(rt::missing_block(block)),

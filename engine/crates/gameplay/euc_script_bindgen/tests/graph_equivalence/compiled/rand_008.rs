@@ -123,11 +123,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 7: set "p.bool"
                 if ALL { f.charge()?; }
                 f.host_set(0, Value::Bool(r4)).map_err(|e| rt::at_node(7, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 13.
                 // node 15: get "p.entity"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r11: Option<Entity> = rt::entity_of(&f.host_value(2, PinType::Entity).map_err(|e| rt::at_node(15, e))?);
                 if ALL {
                     f.set(Reg(11), Value::Entity(r11));
@@ -191,10 +192,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(9), Value::Entity(r9));
                 }
+                if !ALL { f.charge_over(7, &[(0, BlockId(1))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 19.
-                if !ALL { f.charge_n(6)?; }
                 // node 22: FloatMul
                 if ALL { f.charge()?; }
                 let r18: f64 = rt::float_mul(-0.0, -0.0);
@@ -241,11 +242,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             3 => {
-                // Block 3, from node 24.
                 if !ALL { f.charge_end(2, BlockId(3))?; }
+                // Block 3, from node 24.
                 // node 25: variable "v2"
                 if ALL { f.charge()?; }
-                let r20: i64 = rt::int_of(&f.var(2).map_err(|e| rt::at_node(25, e))?);
+                let r20: i64 = f.var_as(2, rt::int_of).map_err(|e| rt::at_node(25, e))?;
                 if ALL {
                     f.set(Reg(20), Value::Int(r20));
                 }

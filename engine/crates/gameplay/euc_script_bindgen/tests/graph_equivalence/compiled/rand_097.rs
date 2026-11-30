@@ -113,11 +113,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let f1_v = f.get(Reg(1));
                 f.host_set(0, f1_v).map_err(|e| rt::at_node(6, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(4))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 7.
                 // node 11: get "p.bool"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r7: bool = rt::bool_of(&f.host_value(3, PinType::Bool).map_err(|e| rt::at_node(11, e))?);
                 if ALL {
                     f.set(Reg(7), Value::Bool(r7));
@@ -197,16 +198,17 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 7: set "p.transform"
                 if ALL { f.charge()?; }
                 f.host_set(1, Value::Transform(r4)).map_err(|e| rt::at_node(7, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(5))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 18.
                 // node 18: emit "e0"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(0).map_err(|e| rt::at_node(18, e))?;
+                if !ALL { f.charge_over(6, &[(0, BlockId(6))])?; }
                 f.end_block(BlockId(6));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 7, from node 19.
-                if !ALL { f.charge_n(5)?; }
                 // node 22: IntMin
                 if ALL { f.charge()?; }
                 let f1_i = f.int(Reg(1));

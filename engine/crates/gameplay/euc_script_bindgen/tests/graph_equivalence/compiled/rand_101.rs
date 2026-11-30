@@ -113,11 +113,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 6: emit "e2"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(6, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(1)), (1, BlockId(5))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 7.
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(0, GateAction::Toggle, Some(BlockId(6)))? { Some(next) => next, None => return Ok(None) }
             }
             2 => {
@@ -144,10 +145,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let cx = f.direct_call();
                 crate::probe::api::poke(rt::lend_mut(cx));
+                if !ALL { f.charge_over(4, &[(0, BlockId(6))])?; }
                 f.end_block(BlockId(6));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 7, from node 9.
-                if !ALL { f.charge_n(3)?; }
                 // node 11: FloatRound
                 if ALL { f.charge()?; }
                 let f0_f = f.float(Reg(0));
@@ -167,11 +168,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(3), Value::Int(r3));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(7))])?; }
                 f.end_block(BlockId(7));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 8, from node 12.
                 // node 14: get "p.vec4"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r10: Vec4 = rt::vec4_of(&f.host_value(4, PinType::Vec4).map_err(|e| rt::at_node(14, e))?);
                 if ALL {
                     f.set(Reg(10), Value::Vec4(r10));
@@ -198,11 +200,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 12: set "p.float"
                 if ALL { f.charge()?; }
                 f.host_set(3, Value::Float(r6)).map_err(|e| rt::at_node(12, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(8))])?; }
                 f.end_block(BlockId(8));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 9, from node 15.
                 // node 17: get "p.entity"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r12: Option<Entity> = rt::entity_of(&f.host_value(5, PinType::Entity).map_err(|e| rt::at_node(17, e))?);
                 if ALL {
                     f.set(Reg(12), Value::Entity(r12));
@@ -243,8 +246,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.gate(1, GateAction::Toggle, None)? { Some(next) => next, None => return Ok(None) }
             }
             14 => {
-                // Block 14, from node 19.
                 if !ALL { f.charge_n(2)?; }
+                // Block 14, from node 19.
                 // node 21: Break Vec2
                 if ALL { f.charge()?; }
                 let r14: f64 = f64::from(Vec2::new(10.0, -3.25).x);
@@ -289,11 +292,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 19: set "p.float"
                 if ALL { f.charge()?; }
                 f.host_set(3, Value::Float(r13)).map_err(|e| rt::at_node(19, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(14))])?; }
                 f.end_block(BlockId(14));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 15, from node 24.
                 // node 17: get "p.entity"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r12: Option<Entity> = rt::entity_of(&f.host_value(5, PinType::Entity).map_err(|e| rt::at_node(17, e))?);
                 if ALL {
                     f.set(Reg(12), Value::Entity(r12));

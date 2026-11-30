@@ -151,19 +151,20 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(7), Value::Entity(r7));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(2))])?; }
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 14.
                 // node 14: call "fx.count"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r9: i64 = rt::int_of(&f.host_call_value(6, &[], PinType::Int).map_err(|e| rt::at_node(14, e))?);
                 if ALL {
                     f.set(Reg(9), Value::Int(r9));
                 }
+                if !ALL { f.charge_over(5, &[(0, BlockId(3))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 15.
-                if !ALL { f.charge_n(4)?; }
                 // node 18: time
                 if ALL { f.charge()?; }
                 let r12: f64 = f.game_seconds();

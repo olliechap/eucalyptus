@@ -56,8 +56,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 4.
                 if !ALL { f.charge_n(4)?; }
+                // Block 0, from node 4.
                 // node 8: time
                 if ALL { f.charge()?; }
                 let r3: f64 = f.game_seconds();
@@ -121,23 +121,24 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.delay(0, r0, Some(BlockId(1)))? { Some(next) => next, None => return Ok(None) }
             }
             1 => {
-                // Block 1, from node 13.
                 if !ALL { f.charge_n(2)?; }
+                // Block 1, from node 13.
                 // node 14: variable "v0"
                 if ALL { f.charge()?; }
-                let r10: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(14, e))?);
+                let r10: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(14, e))?;
                 if ALL {
                     f.set(Reg(10), Value::Entity(r10));
                 }
                 // node 13: set "p.entity"
                 if ALL { f.charge()?; }
                 f.host_set(1, Value::Entity(r10)).map_err(|e| rt::at_node(13, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(1)), (1, BlockId(2))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 15.
                 f.end_block(BlockId(2));
-                f.charge()?;
-                return Ok(f.sequence(&[None, None]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[None, None]) { Some(next) => next, None => return Ok(None) }
             }
             3 => {
                 // Block 3, from node 16.

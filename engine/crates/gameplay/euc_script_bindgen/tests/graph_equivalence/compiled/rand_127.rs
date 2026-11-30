@@ -107,11 +107,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 8: set "p.quat"
                 f.charge()?;
                 f.host_set(1, Value::Quat(r4)).map_err(|e| rt::at_node(8, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 10.
                 // node 10: set "p.vec2"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.host_set(3, Value::Vec2(Vec2::new(0.125, 10.0))).map_err(|e| rt::at_node(10, e))?;
                 f.end_block(BlockId(2));
                 f.charge()?;
@@ -213,11 +214,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 23: emit "e2"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(23, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(5))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 24.
                 // node 24: emit "e0"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(1).map_err(|e| rt::at_node(24, e))?;
                 f.end_block(BlockId(6));
                 f.charge()?;
@@ -229,11 +231,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let cx = f.direct_call();
                 crate::probe::api::poke(rt::lend_mut(cx));
+                if !ALL { f.charge_over(2, &[(0, BlockId(7))])?; }
                 f.end_block(BlockId(7));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 8, from node 26.
                 // node 26: call "probe::twice"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r17: i64 = rt::int_of(&f.host_call_value(8, &[], PinType::Int).map_err(|e| rt::at_node(26, e))?);
                 if ALL {
                     f.set(Reg(17), Value::Int(r17));

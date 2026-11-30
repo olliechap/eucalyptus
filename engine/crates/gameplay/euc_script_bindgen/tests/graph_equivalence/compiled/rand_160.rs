@@ -120,7 +120,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if !ALL { f.charge_n(5)?; }
                 // node 11: variable "v1"
                 if ALL { f.charge()?; }
-                let r7: f64 = rt::float_of(&f.var(1).map_err(|e| rt::at_node(11, e))?);
+                let r7: f64 = f.var_as(1, rt::float_of).map_err(|e| rt::at_node(11, e))?;
                 if ALL {
                     f.set(Reg(7), Value::Float(r7));
                 }
@@ -145,13 +145,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 3: set "p.vec4"
                 if ALL { f.charge()?; }
                 f.host_set(0, Value::Vec4(r0)).map_err(|e| rt::at_node(3, e))?;
+                if !ALL { f.charge_over(3, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 12.
-                if !ALL { f.charge_n(2)?; }
                 // node 11: variable "v1"
                 if ALL { f.charge()?; }
-                let r7: f64 = rt::float_of(&f.var(1).map_err(|e| rt::at_node(11, e))?);
+                let r7: f64 = f.var_as(1, rt::float_of).map_err(|e| rt::at_node(11, e))?;
                 if ALL {
                     f.set(Reg(7), Value::Float(r7));
                 }
@@ -286,17 +286,19 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let cx = f.direct_call();
                 crate::probe::api::poke(rt::lend_mut(cx));
+                if !ALL { f.charge_over(2, &[(0, BlockId(4))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 25.
                 // node 25: set "p.float"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.host_set(1, Value::Float(1e-7)).map_err(|e| rt::at_node(25, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(5)), (1, BlockId(6))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 26.
                 f.end_block(BlockId(6));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.do_once(0, false, Some(BlockId(8)))? { Some(next) => next, None => return Ok(None) }
             }
             7 => {

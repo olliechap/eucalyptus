@@ -69,8 +69,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 BlockId(1)
             }
             1 => {
-                // Block 1, from node 6.
                 if !ALL { f.charge_n(7)?; }
+                // Block 1, from node 6.
                 // node 9: BreakVec3
                 if ALL { f.charge()?; }
                 let r5: f64 = f64::from(Vec3::new(-1.0, 0.5, 2.0).x);
@@ -87,7 +87,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 }
                 // node 11: variable "v0"
                 if ALL { f.charge()?; }
-                let r9: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(11, e))?);
+                let r9: i64 = f.var_as(0, rt::int_of).map_err(|e| rt::at_node(11, e))?;
                 if ALL {
                     f.set(Reg(9), Value::Int(r9));
                 }
@@ -118,11 +118,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 6: set "p.bool"
                 if ALL { f.charge()?; }
                 f.host_set(1, Value::Bool(r3)).map_err(|e| rt::at_node(6, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 12.
                 // node 12: call "probe::twice"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r10: i64 = rt::int_of(&f.host_call_value(2, &[], PinType::Int).map_err(|e| rt::at_node(12, e))?);
                 if ALL {
                     f.set(Reg(10), Value::Int(r10));

@@ -134,8 +134,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             return Ok(None)
         }
         1 => {
-            // Block 1, from node 13.
             if !ALL { f.charge_n(3)?; }
+            // Block 1, from node 13.
             // node 16: Vec4Length
             if ALL { f.charge()?; }
             let r19: f64 = f64::from(Vec4::ZERO.length());
@@ -247,7 +247,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 13: set variable "v1"
             if ALL { f.charge()?; }
             f.store_var(1, Value::Float(r14)).map_err(|e| rt::at_node(13, e))?;
-            if !ALL { f.charge_end(2, BlockId(1))?; }
+            if !ALL { f.charge_over(4, &[(1, BlockId(1))])?; }
             // node 13: Copy
             if ALL { f.charge()?; }
             let r13: f64 = r14;
@@ -257,10 +257,9 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             f.end_block(BlockId(1));
             if ALL { f.charge()?; }
             // Block 2, from node 20.
-            if !ALL { f.charge_n(2)?; }
             // node 21: variable "v2"
             if ALL { f.charge()?; }
-            let r28: f64 = rt::float_of(&f.var(2).map_err(|e| rt::at_node(21, e))?);
+            let r28: f64 = f.var_as(2, rt::float_of).map_err(|e| rt::at_node(21, e))?;
             if ALL {
                 f.set(Reg(28), Value::Float(r28));
             }

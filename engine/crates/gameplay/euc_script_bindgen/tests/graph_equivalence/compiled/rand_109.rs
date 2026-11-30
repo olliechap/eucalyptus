@@ -73,10 +73,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(0), Value::Int(r0));
                 }
+                if !ALL { f.charge_over(3, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 4.
-                if !ALL { f.charge_n(2)?; }
                 // node 7: Int to Float
                 if ALL { f.charge()?; }
                 let r14: f64 = rt::widen(r0);
@@ -135,11 +135,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 4: set "p.bool"
                 if ALL { f.charge()?; }
                 f.host_set(1, Value::Bool(r1)).map_err(|e| rt::at_node(4, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 11.
                 // node 11: call "probe::twice"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r10: i64 = rt::int_of(&f.host_call_value(0, &[], PinType::Int).map_err(|e| rt::at_node(11, e))?);
                 if ALL {
                     f.set(Reg(10), Value::Int(r10));
@@ -178,11 +179,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 13: set "p.int"
                 if ALL { f.charge()?; }
                 f.host_set(3, Value::Int(r11)).map_err(|e| rt::at_node(13, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(5)), (1, BlockId(6))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 15.
                 f.end_block(BlockId(6));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.do_once(1, false, Some(BlockId(8)))? { Some(next) => next, None => return Ok(None) }
             }
             7 => {
@@ -192,8 +194,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.do_once(1, true, Some(BlockId(8)))? { Some(next) => next, None => return Ok(None) }
             }
             8 => {
-                // Block 8, from node 16.
                 if !ALL { f.charge_n(2)?; }
+                // Block 8, from node 16.
                 // node 18: FloatFloor
                 if ALL { f.charge()?; }
                 let r13: i64 = rt::floor_to_int(-42.125);

@@ -92,17 +92,19 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 4: emit "e1"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(4, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 5.
                 // node 5: set "p.vec4"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.host_set(0, Value::Vec4(Vec4::new(1.0, -3.25, -1.0, 1.0))).map_err(|e| rt::at_node(5, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(1)), (1, BlockId(5))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 6.
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(0, GateAction::Toggle, None)? { Some(next) => next, None => return Ok(None) }
             }
             2 => {
@@ -127,7 +129,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 6, from node 7.
                 f.end_block(BlockId(6));
                 f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(7)), Some(BlockId(10)), Some(BlockId(13))]))
+                match f.sequence_first(&[Some(BlockId(7)), Some(BlockId(10)), Some(BlockId(13))]) { Some(next) => next, None => return Ok(None) }
             }
             7 => {
                 // Block 7, from node 8.
@@ -142,8 +144,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.do_once(1, true, Some(BlockId(9)))? { Some(next) => next, None => return Ok(None) }
             }
             9 => {
-                // Block 9, from node 9.
                 if !ALL { f.charge_end(5, BlockId(9))?; }
+                // Block 9, from node 9.
                 // node 12: IntMax
                 if ALL { f.charge()?; }
                 let f1_i = f.int(Reg(1));
@@ -178,11 +180,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 13: emit "e2"
                 f.charge()?;
                 f.emit(1).map_err(|e| rt::at_node(13, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(10)), (1, BlockId(11))])?; }
                 f.end_block(BlockId(10));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 11, from node 14.
                 f.end_block(BlockId(11));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.do_once(3, false, None)? { Some(next) => next, None => return Ok(None) }
             }
             12 => {
@@ -199,10 +202,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(5), Value::Int(r5));
                 }
+                if !ALL { f.charge_over(3, &[(0, BlockId(13))])?; }
                 f.end_block(BlockId(13));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 14, from node 16.
-                if !ALL { f.charge_n(2)?; }
                 // node 17: TransformInverse
                 if ALL { f.charge()?; }
                 let r6: Transform = Transform { translation: Vec3::new(0.0, -3.25, 10.0), rotation: Quat { x: 0.5, y: 0.5, z: 0.5, w: 0.5 }, scale: Vec3::new(-1.0, 2.0, -1.0) }.inverse();
@@ -217,8 +220,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             15 => {
-                // Block 15, from node 18.
                 if !ALL { f.charge_n(2)?; }
+                // Block 15, from node 18.
                 // node 19: Break Transform
                 if ALL { f.charge()?; }
                 let r7: Vec3 = Transform::IDENTITY.translation;
@@ -236,12 +239,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 18: set "p.quat"
                 if ALL { f.charge()?; }
                 f.host_set(3, Value::Quat(r8)).map_err(|e| rt::at_node(18, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(15)), (1, BlockId(16))])?; }
                 f.end_block(BlockId(15));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 16, from node 20.
                 f.end_block(BlockId(16));
-                f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(17)), None]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[Some(BlockId(17)), None]) { Some(next) => next, None => return Ok(None) }
             }
             17 => {
                 // Block 17, from node 21.

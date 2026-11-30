@@ -70,11 +70,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 5: emit "e2"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(5, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 6.
                 // node 10: get "p.float"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r9: f64 = rt::float_of(&f.host_value(0, PinType::Float).map_err(|e| rt::at_node(10, e))?);
                 if ALL {
                     f.set(Reg(9), Value::Float(r9));
@@ -140,8 +141,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if r3 { BlockId(2) } else { return Ok(None) }
             }
             2 => {
-                // Block 2, from node 13.
                 if !ALL { f.charge_n(2)?; }
+                // Block 2, from node 13.
                 // node 11: time
                 if ALL { f.charge()?; }
                 let r10: f64 = f.game_seconds();

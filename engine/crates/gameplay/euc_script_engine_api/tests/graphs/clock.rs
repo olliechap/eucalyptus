@@ -63,7 +63,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 6: set variable "seconds"
             f.charge()?;
             f.store_var(0, Value::Float(r0)).map_err(|e| rt::at_node(6, e))?;
-            if !ALL { f.charge_end(2, BlockId(0))?; }
+            if !ALL { f.charge_over(3, &[(1, BlockId(0))])?; }
             // node 6: Copy
             if ALL { f.charge()?; }
             let r6: f64 = r0;
@@ -74,7 +74,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL { f.charge()?; }
             // Block 1, from node 7.
             // node 2: call "euc_weather::time::hour", directly
-            f.charge()?;
+            if ALL { f.charge()?; }
             let cx = f.direct_call();
             let r1: f64 = f64::from(euc_weather::time::hour(rt::lend(&*cx)).map_err(|e| rt::at_node(2, rt::failed("euc_weather::time::hour", e)))?);
             if ALL {
@@ -83,7 +83,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 7: set variable "hour"
             f.charge()?;
             f.store_var(1, Value::Float(r1)).map_err(|e| rt::at_node(7, e))?;
-            if !ALL { f.charge_end(2, BlockId(1))?; }
+            if !ALL { f.charge_over(3, &[(1, BlockId(1))])?; }
             // node 7: Copy
             if ALL { f.charge()?; }
             let r7: f64 = r1;
@@ -94,7 +94,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL { f.charge()?; }
             // Block 2, from node 8.
             // node 3: call "euc_weather::time::day_of_year", directly
-            f.charge()?;
+            if ALL { f.charge()?; }
             let cx = f.direct_call();
             let r2: i64 = i64::from(euc_weather::time::day_of_year(rt::lend(&*cx)).map_err(|e| rt::at_node(3, rt::failed("euc_weather::time::day_of_year", e)))?);
             if ALL {
@@ -103,7 +103,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 8: set variable "day_of_year"
             f.charge()?;
             f.store_var(2, Value::Int(r2)).map_err(|e| rt::at_node(8, e))?;
-            if !ALL { f.charge_end(2, BlockId(2))?; }
+            if !ALL { f.charge_over(3, &[(1, BlockId(2))])?; }
             // node 8: Copy
             if ALL { f.charge()?; }
             let r8: i64 = r2;
@@ -114,7 +114,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL { f.charge()?; }
             // Block 3, from node 9.
             // node 4: call "euc_weather::time::year", directly
-            f.charge()?;
+            if ALL { f.charge()?; }
             let cx = f.direct_call();
             let r3: i64 = i64::from(euc_weather::time::year(rt::lend(&*cx)).map_err(|e| rt::at_node(4, rt::failed("euc_weather::time::year", e)))?);
             if ALL {

@@ -389,9 +389,9 @@ impl Paths {
         }
         for block in &program.blocks {
             match &block.term {
-                // The host runs every target of a sequence, and a delay's continuation on a
-                // later tick, as a run of its own.
-                IrTerm::Sequence(targets) => targets.iter().copied().for_each(&mut start),
+                // The host runs every target of a sequence but the first (which the code runs on
+                // at), and a delay's continuation on a later tick, as a run of its own.
+                IrTerm::Sequence(targets) => targets.iter().skip(1).copied().for_each(&mut start),
                 IrTerm::Delay { completed, .. } => start(*completed),
                 _ => {}
             }
@@ -485,7 +485,7 @@ fn successors(term: &IrTerm) -> [Option<BlockId>; 2] {
         IrTerm::Branch {
             on_true, on_false, ..
         } => [*on_true, *on_false],
-        IrTerm::Sequence(_) => [None, None],
+        IrTerm::Sequence(targets) => [targets.first().copied().flatten(), None],
         IrTerm::Gate { exit, .. } => [*exit, None],
         IrTerm::DoOnce { completed, .. } | IrTerm::Delay { completed, .. } => [*completed, None],
     }
@@ -527,6 +527,11 @@ struct Emitter<'a> {
     /// Indent added to every line.
     base: usize,
     looping: bool,
+    /// The charge group being written: its text, its charges, and the blocks whose ops end in
+    /// it (charges before the block's terminator, block).
+    pending: String,
+    group: u64,
+    ends: Vec<(u64, u32)>,
     /// What this pass found.
     usage: RefCell<Usage>,
     /// Registers whose value always has their start value's type, whatever writes them, so a
@@ -574,6 +579,9 @@ impl<'a> Emitter<'a> {
             kills: BTreeSet::new(),
             base: 0,
             looping: plan.looping,
+            pending: String::new(),
+            group: 0,
+            ends: Vec::new(),
             usage: RefCell::new(Usage::default()),
             stable: stable_registers(program),
             reads: RefCell::new(BTreeMap::new()),
@@ -735,13 +743,18 @@ impl<'a> Emitter<'a> {
         loop {
             emitted[at] = true;
             let block = &p.blocks[at];
-            self.block(BlockId(at as u32), block);
-            if let IrTerm::Goto(Some(next)) = block.term {
-                let next = next.0 as usize;
-                if self.paths.inline_after.get(next) == Some(&Some(at)) && !emitted[next] {
-                    at = next;
-                    continue;
+            let inline = match block.term {
+                IrTerm::Goto(Some(next)) => {
+                    let next = next.0 as usize;
+                    (self.paths.inline_after.get(next) == Some(&Some(at)) && !emitted[next])
+                        .then_some(next)
                 }
+                _ => None,
+            };
+            self.block(BlockId(at as u32), block, inline.is_some());
+            if let Some(next) = inline {
+                at = next;
+                continue;
             }
             let term = self.term(&block.term);
             self.line(1, &term);
@@ -874,14 +887,16 @@ impl<'a> Emitter<'a> {
     /// `Live`) and the op or terminator after them (SCRIPT-27). A budget that runs out part way
     /// through a group runs out on the same op as the interpreter's, since the quiet ops it
     /// would have run first change nothing anyone sees, and `charge_n` counts them.
-    fn block(&mut self, id: BlockId, block: &IrBlock) {
+    fn block(&mut self, id: BlockId, block: &IrBlock, inline_next: bool) {
         self.binds.clear();
         self.kills.clear();
+        let start = self.out.len();
         self.line(
             1,
             &format!("// Block {}, from node {}.", id.0, block.node.0),
         );
-        let mut ops = Vec::new();
+        let comment = self.out.split_off(start);
+        self.pending.push_str(&comment);
         for (index, op) in block.ops.iter().enumerate() {
             let node = self
                 .program
@@ -893,44 +908,25 @@ impl<'a> Emitter<'a> {
             let start = self.out.len();
             self.effect = false;
             self.op(op, node);
-            ops.push((self.out.split_off(start), self.effect));
-        }
-        let mut group = 0u64;
-        let mut text = String::new();
-        for (op, effect) in ops {
-            text.push_str(&op);
-            group += 1;
-            if effect {
-                let text = std::mem::take(&mut text);
-                if group == 1 {
-                    // One op charges alike either way.
-                    let pad = "    ".repeat(self.base + 1);
-                    let all = format!("{pad}if ALL {{ f.charge()?; }}\n");
-                    let text = text.replacen(&all, &format!("{pad}f.charge()?;\n"), 1);
-                    self.out.push_str(&text);
-                } else {
-                    self.line(1, &format!("if !ALL {{ f.charge_n({group})?; }}"));
-                    self.out.push_str(&text);
-                }
-                group = 0;
+            let text = self.out.split_off(start);
+            self.pending.push_str(&text);
+            self.group += 1;
+            if self.effect {
+                self.flush();
             }
         }
-        // The last group ends with the terminator.
-        if group == 0 {
-            self.line(1, &format!("f.end_block(BlockId({}));", id.0));
-            self.line(1, "f.charge()?;");
-        } else {
-            self.line(
-                1,
-                &format!(
-                    "if !ALL {{ f.charge_end({}, BlockId({}))?; }}",
-                    group + 1,
-                    id.0
-                ),
-            );
-            self.out.push_str(&text);
-            self.line(1, &format!("f.end_block(BlockId({}));", id.0));
-            self.line(1, "if ALL { f.charge()?; }");
+        // The breakpoint check, then the terminator: one more charge in the group, after the
+        // block's ops (SCRIPT-28: a goto to a block emitted inline after this one is quiet, so
+        // the group runs on into that block).
+        let start = self.out.len();
+        self.line(1, &format!("f.end_block(BlockId({}));", id.0));
+        self.line(1, "if ALL { f.charge()?; }");
+        let text = self.out.split_off(start);
+        self.pending.push_str(&text);
+        self.ends.push((self.group, id.0));
+        self.group += 1;
+        if !inline_next {
+            self.flush();
         }
         let index = id.0 as usize;
         let usage = self.usage.get_mut();
@@ -940,6 +936,42 @@ impl<'a> Emitter<'a> {
         }
         usage.binds[index] = std::mem::take(&mut self.binds);
         usage.kills[index] = std::mem::take(&mut self.kills);
+    }
+
+    /// Writes the current charge group: `run::<false>`'s charge for it, then its text. A group
+    /// of one charges alike either way; one that ends at a terminator is `charge_end`, and one
+    /// that runs over the end of a block into the next is `charge_over`, which checks the
+    /// breakpoint of each block whose ops a short budget still finishes, as the interpreter does.
+    fn flush(&mut self) {
+        let text = std::mem::take(&mut self.pending);
+        let ends = std::mem::take(&mut self.ends);
+        let n = std::mem::take(&mut self.group);
+        match (n, ends.as_slice()) {
+            (0, _) => {}
+            (1, _) => {
+                let pad = "    ".repeat(self.base + 1);
+                let all = format!("{pad}if ALL {{ f.charge()?; }}\n");
+                let text = text.replacen(&all, &format!("{pad}f.charge()?;\n"), 1);
+                self.out.push_str(&text);
+                return;
+            }
+            (n, []) => self.line(1, &format!("if !ALL {{ f.charge_n({n})?; }}")),
+            (n, [(k, block)]) if k + 1 == n => self.line(
+                1,
+                &format!("if !ALL {{ f.charge_end({n}, BlockId({block}))?; }}"),
+            ),
+            (n, ends) => {
+                let ends: Vec<String> = ends
+                    .iter()
+                    .map(|(k, b)| format!("({k}, BlockId({b}))"))
+                    .collect();
+                self.line(
+                    1,
+                    &format!("if !ALL {{ f.charge_over({n}, &[{}])?; }}", ends.join(", ")),
+                );
+            }
+        }
+        self.out.push_str(&text);
     }
 
     /// An op's charge under `run::<true>`; `block` adds `run::<false>`'s group charges.
@@ -996,8 +1028,13 @@ impl<'a> Emitter<'a> {
                 format!("if {cond} {{ {yes} }} else {{ {no} }}")
             }
             IrTerm::Sequence(targets) => {
+                // Runs on at the first target; the host runs the others after (SCRIPT-28).
                 let list: Vec<String> = targets.iter().map(|t| Self::block_ref(*t)).collect();
-                format!("return Ok(f.sequence(&[{}]))", list.join(", "))
+                self.usage.get_mut().continues = true;
+                format!(
+                    "match f.sequence_first(&[{}]) {{ Some(next) => next, None => return Ok(None) }}",
+                    list.join(", ")
+                )
             }
             IrTerm::Gate { slot, action, exit } => {
                 let action = match action {
@@ -1301,7 +1338,7 @@ impl<'a> Emitter<'a> {
                     // it cannot fault: the load is quiet unless its result is live.
                     let missing = *var as usize >= self.program.state_layout.variables.len();
                     let read = self.reader(*dst);
-                    self.bind(*dst, &format!("{read}(&f.var({var}){at}?)"));
+                    self.bind(*dst, &format!("f.var_as({var}, {read}){at}?"));
                     self.effect |= missing;
                 } else {
                     self.line(1, &format!("f.load_var({var}, Reg({})){at}?;", dst.0));

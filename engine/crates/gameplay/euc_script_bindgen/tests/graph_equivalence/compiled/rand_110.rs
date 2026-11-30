@@ -164,20 +164,22 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 11: set "p.quat"
                 if ALL { f.charge()?; }
                 f.host_set(2, Value::Quat(r9)).map_err(|e| rt::at_node(11, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(3))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 14.
                 // node 14: call "probe::twice"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r12: i64 = rt::int_of(&f.host_call_value(4, &[], PinType::Int).map_err(|e| rt::at_node(14, e))?);
                 if ALL {
                     f.set(Reg(12), Value::Int(r12));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(4))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 15.
                 // node 17: get "p.entity"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r14: Option<Entity> = rt::entity_of(&f.host_value(7, PinType::Entity).map_err(|e| rt::at_node(17, e))?);
                 if ALL {
                     f.set(Reg(14), Value::Entity(r14));
@@ -216,11 +218,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 15: call "fx.note"
                 if ALL { f.charge()?; }
                 f.host_call(5, &[Value::Entity(r13), Value::Vec3(r17)], None).map_err(|e| rt::at_node(15, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(5))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 20.
                 // node 23: get "p.vec3"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r24: Vec3 = rt::vec3_of(&f.host_value(9, PinType::Vec3).map_err(|e| rt::at_node(23, e))?);
                 if ALL {
                     f.set(Reg(24), Value::Vec3(r24));

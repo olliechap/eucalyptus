@@ -121,11 +121,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 4: call "fx.note"
                 if ALL { f.charge()?; }
                 f.host_call(0, &[Value::Entity(None), Value::Vec3(r4)], None).map_err(|e| rt::at_node(4, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 8.
                 // node 8: call "fx.count"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r7: i64 = rt::int_of(&f.host_call_value(2, &[], PinType::Int).map_err(|e| rt::at_node(8, e))?);
                 if ALL {
                     f.set(Reg(7), Value::Int(r7));
@@ -282,8 +283,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 BlockId(2)
             }
             4 => {
-                // Block 4, from node 25.
                 if !ALL { f.charge_n(2)?; }
+                // Block 4, from node 25.
                 // node 26: FloatRound
                 if ALL { f.charge()?; }
                 let r28: i64 = rt::round_to_int(1e-7);
@@ -296,11 +297,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(27), Value::Int(r27));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(4))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 27.
                 // node 28: get "p.bool"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r29: bool = rt::bool_of(&f.host_value(8, PinType::Bool).map_err(|e| rt::at_node(28, e))?);
                 if ALL {
                     f.set(Reg(29), Value::Bool(r29));
@@ -313,7 +315,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 6, from node 29.
                 f.end_block(BlockId(6));
                 f.charge()?;
-                return Ok(f.sequence(&[None, None]))
+                match f.sequence_first(&[None, None]) { Some(next) => next, None => return Ok(None) }
             }
             7 => {
                 // Block 7, from node 30.

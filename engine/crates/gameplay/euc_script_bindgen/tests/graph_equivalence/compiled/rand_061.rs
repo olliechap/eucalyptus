@@ -84,11 +84,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 3.
                 if !ALL { f.charge_n(2)?; }
+                // Block 0, from node 3.
                 // node 5: variable "v0"
                 if ALL { f.charge()?; }
-                let r2: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(5, e))?);
+                let r2: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(5, e))?;
                 if ALL {
                     f.set(Reg(2), Value::Entity(r2));
                 }
@@ -218,11 +218,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 6: call "fx.note"
                 if ALL { f.charge()?; }
                 f.host_call(2, &[Value::Entity(r3), Value::Vec3(r4)], None).map_err(|e| rt::at_node(6, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(1)), (1, BlockId(3))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 18.
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(0, GateAction::Open, None)? { Some(next) => next, None => return Ok(None) }
             }
             2 => {
@@ -244,11 +245,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.gate(0, GateAction::Toggle, None)? { Some(next) => next, None => return Ok(None) }
             }
             6 => {
-                // Block 6, from node 19.
                 if !ALL { f.charge_n(2)?; }
+                // Block 6, from node 19.
                 // node 23: variable "v0"
                 if ALL { f.charge()?; }
-                let r24: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(23, e))?);
+                let r24: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(23, e))?;
                 if ALL {
                     f.set(Reg(24), Value::Entity(r24));
                 }
@@ -284,10 +285,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 19: set "p.bool"
                 if ALL { f.charge()?; }
                 f.host_set(5, Value::Bool(r21)).map_err(|e| rt::at_node(19, e))?;
+                if !ALL { f.charge_over(3, &[(0, BlockId(6)), (2, BlockId(7))])?; }
                 f.end_block(BlockId(6));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 7, from node 25.
-                if !ALL { f.charge_end(2, BlockId(7))?; }
                 // node 26: time
                 if ALL { f.charge()?; }
                 let r26: f64 = f.game_seconds();

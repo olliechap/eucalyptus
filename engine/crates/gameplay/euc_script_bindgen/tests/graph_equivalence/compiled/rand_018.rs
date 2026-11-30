@@ -114,11 +114,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.gate(0, GateAction::Toggle, Some(BlockId(4)))? { Some(next) => next, None => return Ok(None) }
             }
             4 => {
-                // Block 4, from node 5.
                 if !ALL { f.charge_n(2)?; }
+                // Block 4, from node 5.
                 // node 7: variable "v0"
                 if ALL { f.charge()?; }
-                let r4: Quat = rt::quat_of(&f.var(0).map_err(|e| rt::at_node(7, e))?);
+                let r4: Quat = f.var_as(0, rt::quat_of).map_err(|e| rt::at_node(7, e))?;
                 if ALL {
                     f.set(Reg(4), Value::Quat(r4));
                 }
@@ -175,11 +175,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 5: set "p.quat"
                 f.charge()?;
                 f.host_set(0, Value::Quat(r3)).map_err(|e| rt::at_node(5, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(4)), (1, BlockId(5))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 14.
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.do_once(1, false, None)? { Some(next) => next, None => return Ok(None) }
             }
             6 => {
@@ -189,8 +190,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.do_once(1, true, None)? { Some(next) => next, None => return Ok(None) }
             }
             7 => {
-                // Block 7, from node 15.
                 if !ALL { f.charge_n(2)?; }
+                // Block 7, from node 15.
                 // node 19: time
                 if ALL { f.charge()?; }
                 let r14: f64 = f.game_seconds();
@@ -279,8 +280,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.delay(2, r11, Some(BlockId(8)))? { Some(next) => next, None => return Ok(None) }
             }
             8 => {
-                // Block 8, from node 26.
                 if !ALL { f.charge_n(2)?; }
+                // Block 8, from node 26.
                 // node 27: EntityValid
                 if ALL { f.charge()?; }
                 let f2_v = f.get(Reg(2));
@@ -291,11 +292,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 26: set "p.bool"
                 if ALL { f.charge()?; }
                 f.host_set(4, Value::Bool(r23)).map_err(|e| rt::at_node(26, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(8))])?; }
                 f.end_block(BlockId(8));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 9, from node 28.
                 // node 11: get "p.vec4"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r8: Vec4 = rt::vec4_of(&f.host_value(2, PinType::Vec4).map_err(|e| rt::at_node(11, e))?);
                 if ALL {
                     f.set(Reg(8), Value::Vec4(r8));
@@ -322,7 +324,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 28: set variable "v1"
                 if ALL { f.charge()?; }
                 f.store_var(1, Value::Float(r28)).map_err(|e| rt::at_node(28, e))?;
-                if !ALL { f.charge_end(2, BlockId(9))?; }
+                if !ALL { f.charge_over(3, &[(1, BlockId(9)), (2, BlockId(11))])?; }
                 // node 28: Copy
                 if ALL { f.charge()?; }
                 let r24: f64 = r28;
@@ -333,7 +335,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL { f.charge()?; }
                 // Block 11, from node 30.
                 f.end_block(BlockId(11));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.do_once(3, true, None)? { Some(next) => next, None => return Ok(None) }
             }
             10 => {

@@ -96,11 +96,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 5: set "p.quat"
                 f.charge()?;
                 f.host_set(0, Value::Quat(Quat::IDENTITY)).map_err(|e| rt::at_node(5, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(2))])?; }
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 6.
                 // node 6: emit "e1"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(0).map_err(|e| rt::at_node(6, e))?;
                 f.end_block(BlockId(3));
                 f.charge()?;
@@ -187,11 +188,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 7: call "fx.note"
                 f.charge()?;
                 f.host_call(1, &[Value::Entity(None), Value::Vec3(r1)], None).map_err(|e| rt::at_node(7, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(4))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 17.
                 // node 21: get "p.float"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r18: f64 = rt::float_of(&f.host_value(6, PinType::Float).map_err(|e| rt::at_node(21, e))?);
                 if ALL {
                     f.set(Reg(18), Value::Float(r18));

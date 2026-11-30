@@ -82,10 +82,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 5: set "p.vec3"
             if ALL { f.charge()?; }
             f.host_set(0, Value::Vec3(r2)).map_err(|e| rt::at_node(5, e))?;
+            if !ALL { f.charge_over(3, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 7.
-            if !ALL { f.charge_n(2)?; }
             // node 6: time
             if ALL { f.charge()?; }
             let r7: f64 = f.game_seconds();
@@ -130,10 +130,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL {
                 f.set(Reg(9), Value::Float(r9));
             }
+            if !ALL { f.charge_over(3, &[(0, BlockId(1))])?; }
             f.end_block(BlockId(1));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 2, from node 9.
-            if !ALL { f.charge_n(2)?; }
             // node 6: time
             if ALL { f.charge()?; }
             let r7: f64 = f.game_seconds();

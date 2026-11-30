@@ -87,11 +87,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(3), Value::Int(r3));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 6.
                 // node 10: get "p.float"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r7: f64 = rt::float_of(&f.host_value(1, PinType::Float).map_err(|e| rt::at_node(10, e))?);
                 if ALL {
                     f.set(Reg(7), Value::Float(r7));
@@ -180,11 +181,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(14), Value::Int(r14));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(5)), (1, BlockId(6))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 19.
                 f.end_block(BlockId(6));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.do_once(1, false, Some(BlockId(8)))? { Some(next) => next, None => return Ok(None) }
             }
             7 => {
@@ -219,11 +221,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 20: set "p.vec3"
                 if ALL { f.charge()?; }
                 f.host_set(5, Value::Vec3(r17)).map_err(|e| rt::at_node(20, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(8))])?; }
                 f.end_block(BlockId(8));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 9, from node 23.
                 // node 13: get "p.vec2"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r11: Vec2 = rt::vec2_of(&f.host_value(2, PinType::Vec2).map_err(|e| rt::at_node(13, e))?);
                 if ALL {
                     f.set(Reg(11), Value::Vec2(r11));

@@ -105,11 +105,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 5: emit "e1"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(5, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(0)), (1, BlockId(4))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 6.
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(0, GateAction::Toggle, Some(BlockId(5)))? { Some(next) => next, None => return Ok(None) }
             }
             1 => {
@@ -270,11 +271,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(6), Value::Int(r6));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(6))])?; }
                 f.end_block(BlockId(6));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 7, from node 25.
                 // node 19: get "p.float"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r12: f64 = rt::float_of(&f.host_value(4, PinType::Float).map_err(|e| rt::at_node(19, e))?);
                 if ALL {
                     f.set(Reg(12), Value::Float(r12));
@@ -305,17 +307,19 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 25: set "p.bool"
                 if ALL { f.charge()?; }
                 f.host_set(5, Value::Bool(r20)).map_err(|e| rt::at_node(25, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(7))])?; }
                 f.end_block(BlockId(7));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 8, from node 27.
                 // node 27: emit "e2"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(1).map_err(|e| rt::at_node(27, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(8))])?; }
                 f.end_block(BlockId(8));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 9, from node 28.
                 // node 29: get "p.vec2"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r22: Vec2 = rt::vec2_of(&f.host_value(6, PinType::Vec2).map_err(|e| rt::at_node(29, e))?);
                 if ALL {
                     f.set(Reg(22), Value::Vec2(r22));
@@ -387,11 +391,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(23), Value::Int(r23));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(10))])?; }
                 f.end_block(BlockId(10));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 11, from node 37.
                 // node 29: get "p.vec2"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r22: Vec2 = rt::vec2_of(&f.host_value(6, PinType::Vec2).map_err(|e| rt::at_node(29, e))?);
                 if ALL {
                     f.set(Reg(22), Value::Vec2(r22));

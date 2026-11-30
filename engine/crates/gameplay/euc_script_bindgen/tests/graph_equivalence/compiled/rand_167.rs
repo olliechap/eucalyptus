@@ -140,7 +140,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             }
             // node 16: variable "v1"
             if ALL { f.charge()?; }
-            let r18: Vec3 = rt::vec3_of(&f.var(1).map_err(|e| rt::at_node(16, e))?);
+            let r18: Vec3 = f.var_as(1, rt::vec3_of).map_err(|e| rt::at_node(16, e))?;
             if ALL {
                 f.set(Reg(18), Value::Vec3(r18));
             }
@@ -189,11 +189,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 5: set "p.vec4"
             if ALL { f.charge()?; }
             f.host_set(0, Value::Vec4(r3)).map_err(|e| rt::at_node(5, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 19.
             // node 21: get "p.int"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r25: i64 = rt::int_of(&f.host_value(4, PinType::Int).map_err(|e| rt::at_node(21, e))?);
             if ALL {
                 f.set(Reg(25), Value::Int(r25));

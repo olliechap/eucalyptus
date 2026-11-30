@@ -85,11 +85,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(4), Value::Int(r4));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(0)), (1, BlockId(1))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 6.
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.do_once(0, false, Some(BlockId(3)))? { Some(next) => next, None => return Ok(None) }
             }
             2 => {
@@ -99,8 +100,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.do_once(0, true, Some(BlockId(3)))? { Some(next) => next, None => return Ok(None) }
             }
             3 => {
-                // Block 3, from node 7.
                 if !ALL { f.charge_n(2)?; }
+                // Block 3, from node 7.
                 // node 8: QuatToEuler
                 if ALL { f.charge()?; }
                 let r5: Vec3 = rt::quat_to_euler(Quat { x: 0.0, y: 0.0, z: 1.0, w: 0.0 });
@@ -110,10 +111,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 7: call "fx.note"
                 if ALL { f.charge()?; }
                 f.host_call(1, &[Value::Entity(None), Value::Vec3(r5)], None).map_err(|e| rt::at_node(7, e))?;
+                if !ALL { f.charge_over(3, &[(0, BlockId(3))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 9.
-                if !ALL { f.charge_n(2)?; }
                 // node 8: QuatToEuler
                 if ALL { f.charge()?; }
                 let r5: Vec3 = rt::quat_to_euler(Quat { x: 0.0, y: 0.0, z: 1.0, w: 0.0 });
@@ -123,11 +124,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 9: set "p.vec3"
                 if ALL { f.charge()?; }
                 f.host_set(2, Value::Vec3(r5)).map_err(|e| rt::at_node(9, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(4))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 10.
                 // node 11: get "p.vec4"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r6: Vec4 = rt::vec4_of(&f.host_value(3, PinType::Vec4).map_err(|e| rt::at_node(11, e))?);
                 if ALL {
                     f.set(Reg(6), Value::Vec4(r6));
@@ -135,11 +137,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 10: set "p.vec4"
                 f.charge()?;
                 f.host_set(3, Value::Vec4(r6)).map_err(|e| rt::at_node(10, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(5))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 12.
                 // node 14: get "p.float"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r8: f64 = rt::float_of(&f.host_value(4, PinType::Float).map_err(|e| rt::at_node(14, e))?);
                 if ALL {
                     f.set(Reg(8), Value::Float(r8));
@@ -181,11 +184,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(9), Value::Float(r9));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(9))])?; }
                 f.end_block(BlockId(9));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 10, from node 17.
                 // node 14: get "p.float"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r8: f64 = rt::float_of(&f.host_value(4, PinType::Float).map_err(|e| rt::at_node(14, e))?);
                 if ALL {
                     f.set(Reg(8), Value::Float(r8));

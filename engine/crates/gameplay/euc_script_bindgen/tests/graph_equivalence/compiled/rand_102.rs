@@ -97,11 +97,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 3: set "p.vec3"
                 if ALL { f.charge()?; }
                 f.host_set(0, Value::Vec3(r2)).map_err(|e| rt::at_node(3, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(0)), (1, BlockId(4))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 9.
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(0, GateAction::Toggle, None)? { Some(next) => next, None => return Ok(None) }
             }
             1 => {

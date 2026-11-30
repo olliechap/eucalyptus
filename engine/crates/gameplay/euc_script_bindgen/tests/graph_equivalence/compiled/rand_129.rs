@@ -85,11 +85,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             f.charge()?;
             let f2_v = f.get(Reg(2));
             f.host_set(0, f2_v).map_err(|e| rt::at_node(5, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 6.
             // node 8: get "p.entity"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r4: Option<Entity> = rt::entity_of(&f.host_value(0, PinType::Entity).map_err(|e| rt::at_node(8, e))?);
             if ALL {
                 f.set(Reg(4), Value::Entity(r4));
@@ -152,20 +153,22 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 6: set "p.bool"
             if ALL { f.charge()?; }
             f.host_set(1, Value::Bool(r3)).map_err(|e| rt::at_node(6, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
             f.end_block(BlockId(1));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 2, from node 15.
             // node 15: call "fx.count"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r11: i64 = rt::int_of(&f.host_call_value(3, &[], PinType::Int).map_err(|e| rt::at_node(15, e))?);
             if ALL {
                 f.set(Reg(11), Value::Int(r11));
             }
+            if !ALL { f.charge_over(2, &[(0, BlockId(2))])?; }
             f.end_block(BlockId(2));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 3, from node 16.
             // node 17: get "p.vec2"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r12: Vec2 = rt::vec2_of(&f.host_value(4, PinType::Vec2).map_err(|e| rt::at_node(17, e))?);
             if ALL {
                 f.set(Reg(12), Value::Vec2(r12));
@@ -173,17 +176,19 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 16: set "p.vec2"
             f.charge()?;
             f.host_set(4, Value::Vec2(r12)).map_err(|e| rt::at_node(16, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(3))])?; }
             f.end_block(BlockId(3));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 4, from node 18.
             // node 18: emit "e2"
-            f.charge()?;
+            if ALL { f.charge()?; }
             f.emit(0).map_err(|e| rt::at_node(18, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(4))])?; }
             f.end_block(BlockId(4));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 5, from node 19.
             // node 8: get "p.entity"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r4: Option<Entity> = rt::entity_of(&f.host_value(0, PinType::Entity).map_err(|e| rt::at_node(8, e))?);
             if ALL {
                 f.set(Reg(4), Value::Entity(r4));

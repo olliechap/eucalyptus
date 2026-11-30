@@ -81,8 +81,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 BlockId(1)
             }
             1 => {
-                // Block 1, from node 7.
                 if !ALL { f.charge_n(3)?; }
+                // Block 1, from node 7.
                 // node 9: FloatRound
                 if ALL { f.charge()?; }
                 let r5: i64 = rt::round_to_int(0.0);
@@ -105,11 +105,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 let a1 = rt::arg_u16(a1).map_err(|e| rt::at_node(7, rt::arg_failed("probe::bump", "tag", e)))?;
                 let r3: i64 = i64::from(crate::probe::api::bump(rt::lend_mut(cx), a0, a1));
                 f.set(Reg(3), Value::Int(r3));
+                if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 10.
                 // node 10: emit "e0"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(0).map_err(|e| rt::at_node(10, e))?;
                 f.end_block(BlockId(2));
                 f.charge()?;
@@ -120,11 +121,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 11: set "p.vec2"
                 f.charge()?;
                 f.host_set(0, Value::Vec2(Vec2::ZERO)).map_err(|e| rt::at_node(11, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(3))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 12.
                 // node 14: get "p.bool"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r7: bool = rt::bool_of(&f.host_value(2, PinType::Bool).map_err(|e| rt::at_node(14, e))?);
                 if ALL {
                     f.set(Reg(7), Value::Bool(r7));
@@ -145,10 +147,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 12: set "p.bool"
                 if ALL { f.charge()?; }
                 f.host_set(2, Value::Bool(r6)).map_err(|e| rt::at_node(12, e))?;
+                if !ALL { f.charge_over(3, &[(0, BlockId(4)), (2, BlockId(5))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 16.
-                if !ALL { f.charge_end(2, BlockId(5))?; }
                 // node 17: time
                 if ALL { f.charge()?; }
                 let r9: f64 = f.game_seconds();
@@ -184,7 +186,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 8, from node 20.
                 f.end_block(BlockId(8));
                 f.charge()?;
-                return Ok(f.sequence(&[None, None, None]))
+                match f.sequence_first(&[None, None, None]) { Some(next) => next, None => return Ok(None) }
             }
             _ => return Err(rt::missing_block(block)),
         };

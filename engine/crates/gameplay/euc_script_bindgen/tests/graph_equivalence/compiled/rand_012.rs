@@ -92,11 +92,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(4), Value::Int(r4));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(1)), (1, BlockId(2))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 9.
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.do_once(0, false, Some(BlockId(4)))? { Some(next) => next, None => return Ok(None) }
             }
             3 => {
@@ -150,11 +151,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 11: set "p.vec2"
                 if ALL { f.charge()?; }
                 f.host_set(2, Value::Vec2(r5)).map_err(|e| rt::at_node(11, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(5))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 17.
                 // node 21: get "p.vec3"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r14: Vec3 = rt::vec3_of(&f.host_value(4, PinType::Vec3).map_err(|e| rt::at_node(21, e))?);
                 if ALL {
                     f.set(Reg(14), Value::Vec3(r14));

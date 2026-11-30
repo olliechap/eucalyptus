@@ -96,12 +96,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 4: emit "e2"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(4, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(0)), (1, BlockId(1))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 5.
                 f.end_block(BlockId(1));
-                f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(2)), Some(BlockId(3))]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[Some(BlockId(2)), Some(BlockId(3))]) { Some(next) => next, None => return Ok(None) }
             }
             2 => {
                 // Block 2, from node 6.
@@ -116,8 +117,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             3 => {
-                // Block 3, from node 7.
                 if !ALL { f.charge_end(5, BlockId(3))?; }
+                // Block 3, from node 7.
                 // node 11: time
                 if ALL { f.charge()?; }
                 let r6: f64 = f.game_seconds();
@@ -156,19 +157,20 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let f1_v = f.get(Reg(1));
                 f.host_set(1, f1_v).map_err(|e| rt::at_node(12, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(4))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 13.
                 // node 13: call "probe::twice"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r8: i64 = rt::int_of(&f.host_call_value(0, &[], PinType::Int).map_err(|e| rt::at_node(13, e))?);
                 if ALL {
                     f.set(Reg(8), Value::Int(r8));
                 }
+                if !ALL { f.charge_over(3, &[(0, BlockId(5))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 14.
-                if !ALL { f.charge_n(2)?; }
                 // node 15: EntityValid
                 if ALL { f.charge()?; }
                 let r10: bool = matches!(Value::Entity(None), Value::Entity(Some(_)));
@@ -185,11 +187,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(9), Value::Entity(r9));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(6)), (1, BlockId(7))])?; }
                 f.end_block(BlockId(6));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 7, from node 16.
                 f.end_block(BlockId(7));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(1, GateAction::Enter, Some(BlockId(13)))? { Some(next) => next, None => return Ok(None) }
             }
             8 => {
@@ -281,10 +284,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(16), Value::Int(r16));
                 }
+                if !ALL { f.charge_over(3, &[(0, BlockId(16)), (2, BlockId(17))])?; }
                 f.end_block(BlockId(16));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 17, from node 23.
-                if !ALL { f.charge_end(2, BlockId(17))?; }
                 // node 24: FloatRound
                 if ALL { f.charge()?; }
                 let f0_f = f.float(Reg(0));
@@ -304,11 +307,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(18), Value::Int(r18));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(18))])?; }
                 f.end_block(BlockId(18));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 19, from node 26.
                 // node 26: emit "e0"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(1).map_err(|e| rt::at_node(26, e))?;
                 f.end_block(BlockId(19));
                 f.charge()?;

@@ -68,7 +68,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 0, from node 3.
                 f.end_block(BlockId(0));
                 f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(2)), Some(BlockId(3))]))
+                match f.sequence_first(&[Some(BlockId(2)), Some(BlockId(3))]) { Some(next) => next, None => return Ok(None) }
             }
             1 => {
                 // Block 1, from node 4.
@@ -83,8 +83,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.do_once(0, true, None)? { Some(next) => next, None => return Ok(None) }
             }
             3 => {
-                // Block 3, from node 5.
                 if !ALL { f.charge_n(2)?; }
+                // Block 3, from node 5.
                 // node 9: time
                 if ALL { f.charge()?; }
                 let r5: f64 = f.game_seconds();

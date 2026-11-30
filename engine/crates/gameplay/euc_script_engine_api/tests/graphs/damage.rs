@@ -70,11 +70,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 8.
                 if !ALL { f.charge_n(2)?; }
+                // Block 0, from node 8.
                 // node 1: variable "target"
                 if ALL { f.charge()?; }
-                let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+                let r0: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(1, e))?;
                 if ALL {
                     f.set(Reg(0), Value::Entity(r0));
                 }
@@ -90,7 +90,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 8: set variable "alive"
                 f.charge()?;
                 f.store_var(3, Value::Bool(r2)).map_err(|e| rt::at_node(8, e))?;
-                if !ALL { f.charge_end(2, BlockId(0))?; }
+                if !ALL { f.charge_over(4, &[(1, BlockId(0))])?; }
                 // node 8: Copy
                 if ALL { f.charge()?; }
                 let r8: bool = r2;
@@ -100,10 +100,9 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.end_block(BlockId(0));
                 if ALL { f.charge()?; }
                 // Block 1, from node 9.
-                if !ALL { f.charge_n(2)?; }
                 // node 1: variable "target"
                 if ALL { f.charge()?; }
-                let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+                let r0: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(1, e))?;
                 if ALL {
                     f.set(Reg(0), Value::Entity(r0));
                 }
@@ -121,11 +120,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if r2 { BlockId(7) } else { BlockId(2) }
             }
             2 => {
-                // Block 2, from node 10.
                 if !ALL { f.charge_n(2)?; }
+                // Block 2, from node 10.
                 // node 1: variable "target"
                 if ALL { f.charge()?; }
-                let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+                let r0: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(1, e))?;
                 if ALL {
                     f.set(Reg(0), Value::Entity(r0));
                 }
@@ -140,11 +139,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(9), Value::Bool(r9));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(2))])?; }
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 11.
                 // node 11: set variable "revived"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.store_var(6, Value::Bool(r9)).map_err(|e| rt::at_node(11, e))?;
                 if !ALL { f.charge_end(2, BlockId(3))?; }
                 // node 11: Copy
@@ -158,11 +158,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 BlockId(7)
             }
             4 => {
-                // Block 4, from node 13.
                 if !ALL { f.charge_n(2)?; }
+                // Block 4, from node 13.
                 // node 1: variable "target"
                 if ALL { f.charge()?; }
-                let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+                let r0: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(1, e))?;
                 if ALL {
                     f.set(Reg(0), Value::Entity(r0));
                 }
@@ -178,7 +178,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 13: set variable "health"
                 f.charge()?;
                 f.store_var(2, Value::Float(r3)).map_err(|e| rt::at_node(13, e))?;
-                if !ALL { f.charge_end(2, BlockId(4))?; }
+                if !ALL { f.charge_over(5, &[(1, BlockId(4))])?; }
                 // node 13: Copy
                 if ALL { f.charge()?; }
                 let r11: f64 = r3;
@@ -188,16 +188,15 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.end_block(BlockId(4));
                 if ALL { f.charge()?; }
                 // Block 5, from node 14.
-                if !ALL { f.charge_n(3)?; }
                 // node 1: variable "target"
                 if ALL { f.charge()?; }
-                let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+                let r0: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(1, e))?;
                 if ALL {
                     f.set(Reg(0), Value::Entity(r0));
                 }
                 // node 2: variable "attribute"
                 if ALL { f.charge()?; }
-                let r1: i64 = rt::int_of(&f.var(1).map_err(|e| rt::at_node(2, e))?);
+                let r1: i64 = f.var_as(1, rt::int_of).map_err(|e| rt::at_node(2, e))?;
                 if ALL {
                     f.set(Reg(1), Value::Int(r1));
                 }
@@ -215,7 +214,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 14: set variable "current"
                 f.charge()?;
                 f.store_var(4, Value::Float(r4)).map_err(|e| rt::at_node(14, e))?;
-                if !ALL { f.charge_end(2, BlockId(5))?; }
+                if !ALL { f.charge_over(5, &[(1, BlockId(5))])?; }
                 // node 14: Copy
                 if ALL { f.charge()?; }
                 let r12: f64 = r4;
@@ -225,16 +224,15 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.end_block(BlockId(5));
                 if ALL { f.charge()?; }
                 // Block 6, from node 15.
-                if !ALL { f.charge_n(3)?; }
                 // node 1: variable "target"
                 if ALL { f.charge()?; }
-                let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+                let r0: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(1, e))?;
                 if ALL {
                     f.set(Reg(0), Value::Entity(r0));
                 }
                 // node 2: variable "attribute"
                 if ALL { f.charge()?; }
-                let r1: i64 = rt::int_of(&f.var(1).map_err(|e| rt::at_node(2, e))?);
+                let r1: i64 = f.var_as(1, rt::int_of).map_err(|e| rt::at_node(2, e))?;
                 if ALL {
                     f.set(Reg(1), Value::Int(r1));
                 }

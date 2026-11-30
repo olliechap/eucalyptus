@@ -248,17 +248,19 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 16: set "p.vec4"
                 if ALL { f.charge()?; }
                 f.host_set(5, Value::Vec4(r15)).map_err(|e| rt::at_node(16, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(2))])?; }
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 21.
                 // node 21: emit "e0"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(1).map_err(|e| rt::at_node(21, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(3)), (1, BlockId(5))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 22.
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(0, GateAction::Open, Some(BlockId(8)))? { Some(next) => next, None => return Ok(None) }
             }
             4 => {

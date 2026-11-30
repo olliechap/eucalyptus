@@ -143,16 +143,17 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL {
                 f.set(Reg(3), Value::Float(r3));
             }
+            if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 13.
             // node 13: emit "e0"
-            f.charge()?;
+            if ALL { f.charge()?; }
             f.emit(0).map_err(|e| rt::at_node(13, e))?;
+            if !ALL { f.charge_over(3, &[(0, BlockId(1))])?; }
             f.end_block(BlockId(1));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 2, from node 14.
-            if !ALL { f.charge_n(2)?; }
             // node 16: time
             if ALL { f.charge()?; }
             let r13: f64 = f.game_seconds();
@@ -272,28 +273,30 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL {
                 f.set(Reg(11), Value::Int(r11));
             }
+            if !ALL { f.charge_over(2, &[(0, BlockId(2))])?; }
             f.end_block(BlockId(2));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 3, from node 23.
             // node 23: emit "e2"
-            f.charge()?;
+            if ALL { f.charge()?; }
             f.emit(1).map_err(|e| rt::at_node(23, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(3))])?; }
             f.end_block(BlockId(3));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 4, from node 24.
             // node 24: call "probe::twice"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r21: i64 = rt::int_of(&f.host_call_value(6, &[], PinType::Int).map_err(|e| rt::at_node(24, e))?);
             if ALL {
                 f.set(Reg(21), Value::Int(r21));
             }
+            if !ALL { f.charge_over(3, &[(0, BlockId(4))])?; }
             f.end_block(BlockId(4));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 5, from node 25.
-            if !ALL { f.charge_n(2)?; }
             // node 29: variable "v1"
             if ALL { f.charge()?; }
-            let r26: Vec4 = rt::vec4_of(&f.var(1).map_err(|e| rt::at_node(29, e))?);
+            let r26: Vec4 = f.var_as(1, rt::vec4_of).map_err(|e| rt::at_node(29, e))?;
             if ALL {
                 f.set(Reg(26), Value::Vec4(r26));
             }

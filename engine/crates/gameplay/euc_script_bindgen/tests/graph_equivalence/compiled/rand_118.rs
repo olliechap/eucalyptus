@@ -66,7 +66,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 3: set variable "v2"
                 f.charge()?;
                 f.store_var(2, Value::Vec3(Vec3::ZERO)).map_err(|e| rt::at_node(3, e))?;
-                if !ALL { f.charge_end(2, BlockId(0))?; }
+                if !ALL { f.charge_over(5, &[(1, BlockId(0))])?; }
                 // node 3: Copy
                 if ALL { f.charge()?; }
                 let r2: Vec3 = Vec3::ZERO;
@@ -76,7 +76,6 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.end_block(BlockId(0));
                 if ALL { f.charge()?; }
                 // Block 1, from node 4.
-                if !ALL { f.charge_n(3)?; }
                 // node 6: IntMul
                 if ALL { f.charge()?; }
                 let r4: i64 = i64::wrapping_mul(7, 2);
@@ -145,11 +144,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 4: set "p.quat"
                 if ALL { f.charge()?; }
                 f.host_set(0, Value::Quat(r3)).map_err(|e| rt::at_node(4, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(1)), (1, BlockId(2))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 12.
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.do_once(0, false, None)? { Some(next) => next, None => return Ok(None) }
             }
             3 => {

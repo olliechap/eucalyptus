@@ -104,16 +104,17 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let cx = f.direct_call();
                 crate::probe::api::poke(rt::lend_mut(cx));
+                if !ALL { f.charge_over(2, &[(0, BlockId(4)), (1, BlockId(5))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 6.
                 f.end_block(BlockId(5));
-                f.charge()?;
-                return Ok(f.sequence(&[None, None, None]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[None, None, None]) { Some(next) => next, None => return Ok(None) }
             }
             6 => {
-                // Block 6, from node 7.
                 if !ALL { f.charge_n(2)?; }
+                // Block 6, from node 7.
                 // node 8: FloatFloor
                 if ALL { f.charge()?; }
                 let r3: i64 = rt::floor_to_int(0.5);
@@ -126,13 +127,14 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(2), Value::Float(r2));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(6))])?; }
                 f.end_block(BlockId(6));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 7, from node 9.
                 // node 9: set variable "v2"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.store_var(2, Value::Vec4(Vec4::new(0.5, 2.0, 1.0, 0.125))).map_err(|e| rt::at_node(9, e))?;
-                if !ALL { f.charge_end(2, BlockId(7))?; }
+                if !ALL { f.charge_over(3, &[(1, BlockId(7)), (2, BlockId(8))])?; }
                 // node 9: Copy
                 if ALL { f.charge()?; }
                 let r4: Vec4 = Vec4::new(0.5, 2.0, 1.0, 0.125);
@@ -143,7 +145,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL { f.charge()?; }
                 // Block 8, from node 10.
                 f.end_block(BlockId(8));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.do_once(1, false, Some(BlockId(10)))? { Some(next) => next, None => return Ok(None) }
             }
             9 => {

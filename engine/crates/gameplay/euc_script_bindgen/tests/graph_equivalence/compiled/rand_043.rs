@@ -65,8 +65,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 4.
                 if !ALL { f.charge_n(2)?; }
+                // Block 0, from node 4.
                 // node 5: time
                 if ALL { f.charge()?; }
                 let r2: f64 = f.game_seconds();
@@ -80,10 +80,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 4: set "p.int"
                 if ALL { f.charge()?; }
                 f.host_set(0, Value::Int(r3)).map_err(|e| rt::at_node(4, e))?;
+                if !ALL { f.charge_over(4, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 6.
-                if !ALL { f.charge_n(3)?; }
                 // node 8: FloatAbs
                 if ALL { f.charge()?; }
                 let f0_f = f.float(Reg(0));
@@ -108,11 +108,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(4), Value::Int(r4));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(1)), (1, BlockId(3))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 9.
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(0, GateAction::Open, None)? { Some(next) => next, None => return Ok(None) }
             }
             2 => {
@@ -134,8 +135,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.gate(0, GateAction::Toggle, None)? { Some(next) => next, None => return Ok(None) }
             }
             6 => {
-                // Block 6, from node 10.
                 if !ALL { f.charge_n(2)?; }
+                // Block 6, from node 10.
                 // node 12: time
                 if ALL { f.charge()?; }
                 let r8: f64 = f.game_seconds();

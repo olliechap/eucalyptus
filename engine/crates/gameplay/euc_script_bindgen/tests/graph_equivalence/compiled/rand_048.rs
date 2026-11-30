@@ -52,8 +52,8 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
         0 => {
-            // Block 0, from node 5.
             if !ALL { f.charge_n(5)?; }
+            // Block 0, from node 5.
             // node 9: time
             if ALL { f.charge()?; }
             let r7: f64 = f.game_seconds();

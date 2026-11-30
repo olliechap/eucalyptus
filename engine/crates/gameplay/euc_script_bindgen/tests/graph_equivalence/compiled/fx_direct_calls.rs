@@ -63,11 +63,11 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
         0 => {
-            // Block 0, from node 5.
             if !ALL { f.charge_n(2)?; }
+            // Block 0, from node 5.
             // node 4: variable "t"
             if ALL { f.charge()?; }
-            let r4: Transform = rt::transform_of(&f.var(0).map_err(|e| rt::at_node(4, e))?);
+            let r4: Transform = f.var_as(0, rt::transform_of).map_err(|e| rt::at_node(4, e))?;
             if ALL {
                 f.set(Reg(4), Value::Transform(r4));
             }
@@ -86,7 +86,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 5: set variable "t"
             f.charge()?;
             f.store_var(0, Value::Transform(r3)).map_err(|e| rt::at_node(5, e))?;
-            if !ALL { f.charge_end(2, BlockId(0))?; }
+            if !ALL { f.charge_over(3, &[(1, BlockId(0))])?; }
             // node 5: Copy
             if ALL { f.charge()?; }
             let r5: Transform = r3;
@@ -97,7 +97,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL { f.charge()?; }
             // Block 1, from node 6.
             // node 2: call "probe::turn", directly
-            f.charge()?;
+            if ALL { f.charge()?; }
             let a0 = Quat { x: 0.0, y: 0.70710677, z: 0.0, w: 0.70710677 };
             let a1 = Vec3::new(1.0, 2.0, 3.0);
             f.direct_call();
@@ -108,7 +108,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 6: set variable "v"
             f.charge()?;
             f.store_var(1, Value::Vec3(r2)).map_err(|e| rt::at_node(6, e))?;
-            if !ALL { f.charge_end(2, BlockId(1))?; }
+            if !ALL { f.charge_over(3, &[(1, BlockId(1))])?; }
             // node 6: Copy
             if ALL { f.charge()?; }
             let r6: Vec3 = r2;
@@ -119,7 +119,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL { f.charge()?; }
             // Block 2, from node 11.
             // node 9: call "probe::scaled", directly
-            f.charge()?;
+            if ALL { f.charge()?; }
             let a0 = 4;
             let a1 = f0_f;
             let cx = f.direct_call();
@@ -142,7 +142,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 11: set variable "x"
             f.charge()?;
             f.store_var(2, Value::Float(r10)).map_err(|e| rt::at_node(11, e))?;
-            if !ALL { f.charge_end(2, BlockId(2))?; }
+            if !ALL { f.charge_over(4, &[(1, BlockId(2))])?; }
             // node 11: Copy
             if ALL { f.charge()?; }
             let r11: f64 = r10;
@@ -152,10 +152,9 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             f.end_block(BlockId(2));
             if ALL { f.charge()?; }
             // Block 3, from node 12.
-            if !ALL { f.charge_n(2)?; }
             // node 7: variable "n"
             if ALL { f.charge()?; }
-            let r7: i64 = rt::int_of(&f.var(3).map_err(|e| rt::at_node(7, e))?);
+            let r7: i64 = f.var_as(3, rt::int_of).map_err(|e| rt::at_node(7, e))?;
             if ALL {
                 f.set(Reg(7), Value::Int(r7));
             }

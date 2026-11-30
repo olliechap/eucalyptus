@@ -302,12 +302,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 23: call "fx.note"
                 f.charge()?;
                 f.host_call(5, &[Value::Entity(r21), Value::Vec3(Vec3::ZERO)], None).map_err(|e| rt::at_node(23, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(5)), (1, BlockId(6))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 30.
                 f.end_block(BlockId(6));
-                f.charge()?;
-                return Ok(f.sequence(&[None, None, None]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[None, None, None]) { Some(next) => next, None => return Ok(None) }
             }
             _ => return Err(rt::missing_block(block)),
         };

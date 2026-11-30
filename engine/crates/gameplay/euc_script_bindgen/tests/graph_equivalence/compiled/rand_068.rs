@@ -75,8 +75,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 4.
                 if !ALL { f.charge_end(2, BlockId(0))?; }
+                // Block 0, from node 4.
                 // node 5: FloatRound
                 if ALL { f.charge()?; }
                 let f0_f = f.float(Reg(0));
@@ -92,11 +92,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 1, from node 6.
                 f.end_block(BlockId(1));
                 f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(2)), Some(BlockId(4)), None]))
+                match f.sequence_first(&[Some(BlockId(2)), Some(BlockId(4)), None]) { Some(next) => next, None => return Ok(None) }
             }
             2 => {
-                // Block 2, from node 7.
                 if !ALL { f.charge_n(3)?; }
+                // Block 2, from node 7.
                 // node 10: BreakVec3
                 if ALL { f.charge()?; }
                 let r6: f64 = f64::from(Vec3::new(0.5, 0.125, 1.0).x);
@@ -156,10 +156,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(3), Value::Int(r3));
                 }
+                if !ALL { f.charge_over(6, &[(0, BlockId(2))])?; }
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 14.
-                if !ALL { f.charge_n(5)?; }
                 // node 16: Int to Float
                 if ALL { f.charge()?; }
                 let f1_f = f.float(Reg(1));
@@ -201,8 +201,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             4 => {
-                // Block 4, from node 17.
                 if !ALL { f.charge_end(2, BlockId(4))?; }
+                // Block 4, from node 17.
                 // node 18: IntRem
                 if ALL { f.charge()?; }
                 let f1_i = f.int(Reg(1));

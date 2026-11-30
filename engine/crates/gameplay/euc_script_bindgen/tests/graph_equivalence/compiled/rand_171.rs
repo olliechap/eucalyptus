@@ -105,8 +105,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 6.
                 if !ALL { f.charge_n(2)?; }
+                // Block 0, from node 6.
                 // node 8: FloatFloor
                 if ALL { f.charge()?; }
                 let f0_f = f.float(Reg(0));
@@ -132,8 +132,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.delay(0, r3, Some(BlockId(1)))? { Some(next) => next, None => return Ok(None) }
             }
             1 => {
-                // Block 1, from node 10.
                 if !ALL { f.charge_end(2, BlockId(1))?; }
+                // Block 1, from node 10.
                 // node 11: IntMin
                 if ALL { f.charge()?; }
                 let r6: i64 = i64::min(5000000000, -1);
@@ -145,11 +145,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.delay(1, r6, Some(BlockId(2)))? { Some(next) => next, None => return Ok(None) }
             }
             2 => {
-                // Block 2, from node 12.
                 if !ALL { f.charge_n(2)?; }
+                // Block 2, from node 12.
                 // node 13: variable "v0"
                 if ALL { f.charge()?; }
-                let r8: Vec4 = rt::vec4_of(&f.var(0).map_err(|e| rt::at_node(13, e))?);
+                let r8: Vec4 = f.var_as(0, rt::vec4_of).map_err(|e| rt::at_node(13, e))?;
                 if ALL {
                     f.set(Reg(8), Value::Vec4(r8));
                 }
@@ -165,8 +165,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             3 => {
-                // Block 3, from node 14.
                 if !ALL { f.charge_n(3)?; }
+                // Block 3, from node 14.
                 // node 17: Break Transform
                 if ALL { f.charge()?; }
                 let r11: Vec3 = Transform { translation: Vec3::new(0.0, 0.0, -3.25), rotation: Quat { x: 0.5, y: 0.5, z: 0.5, w: 0.5 }, scale: Vec3::new(2.0, 1.0, 1.0) }.translation;
@@ -203,12 +203,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 14: set "p.quat"
                 if ALL { f.charge()?; }
                 f.host_set(1, Value::Quat(r9)).map_err(|e| rt::at_node(14, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(3)), (1, BlockId(4))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 19.
                 f.end_block(BlockId(4));
-                f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(5)), None]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[Some(BlockId(5)), None]) { Some(next) => next, None => return Ok(None) }
             }
             5 => {
                 // Block 5, from node 20.
@@ -287,13 +288,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 20: set "p.transform"
                 if ALL { f.charge()?; }
                 f.host_set(2, Value::Transform(r15)).map_err(|e| rt::at_node(20, e))?;
+                if !ALL { f.charge_over(7, &[(0, BlockId(5))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 29.
-                if !ALL { f.charge_n(6)?; }
                 // node 33: variable "v1"
                 if ALL { f.charge()?; }
-                let r28: Vec4 = rt::vec4_of(&f.var(1).map_err(|e| rt::at_node(33, e))?);
+                let r28: Vec4 = f.var_as(1, rt::vec4_of).map_err(|e| rt::at_node(33, e))?;
                 if ALL {
                     f.set(Reg(28), Value::Vec4(r28));
                 }

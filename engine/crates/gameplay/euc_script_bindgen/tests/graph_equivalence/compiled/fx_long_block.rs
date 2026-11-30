@@ -289,11 +289,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 33: set "p.float"
             if ALL { f.charge()?; }
             f.host_set(0, Value::Float(r32)).map_err(|e| rt::at_node(33, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 34.
             // node 34: call "probe::poke", directly
-            f.charge()?;
+            if ALL { f.charge()?; }
             let cx = f.direct_call();
             crate::probe::api::poke(rt::lend_mut(cx));
             f.end_block(BlockId(1));

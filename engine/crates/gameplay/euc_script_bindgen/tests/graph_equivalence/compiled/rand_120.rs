@@ -127,17 +127,18 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 6: call "fx.note"
             if ALL { f.charge()?; }
             f.host_call(0, &[Value::Entity(r3), Value::Vec3(r4)], None).map_err(|e| rt::at_node(6, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 15.
             // node 15: call "probe::poke", directly
-            f.charge()?;
+            if ALL { f.charge()?; }
             let cx = f.direct_call();
             crate::probe::api::poke(rt::lend_mut(cx));
+            if !ALL { f.charge_over(5, &[(0, BlockId(1)), (4, BlockId(2))])?; }
             f.end_block(BlockId(1));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 2, from node 16.
-            if !ALL { f.charge_end(4, BlockId(2))?; }
             // node 18: time
             if ALL { f.charge()?; }
             let r15: f64 = f.game_seconds();

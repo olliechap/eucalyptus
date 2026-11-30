@@ -81,11 +81,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 0, from node 3.
                 f.end_block(BlockId(0));
                 f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(0)), Some(BlockId(1)), Some(BlockId(3))]))
+                match f.sequence_first(&[Some(BlockId(0)), Some(BlockId(1)), Some(BlockId(3))]) { Some(next) => next, None => return Ok(None) }
             }
             1 => {
-                // Block 1, from node 4.
                 if !ALL { f.charge_n(2)?; }
+                // Block 1, from node 4.
                 // node 5: Ge
                 if ALL { f.charge()?; }
                 let r3: bool = -3.75 >= 0.0;
@@ -135,7 +135,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 7: set variable "v2"
                 f.charge()?;
                 f.store_var(2, Value::Bool(false)).map_err(|e| rt::at_node(7, e))?;
-                if !ALL { f.charge_end(2, BlockId(6))?; }
+                if !ALL { f.charge_over(3, &[(1, BlockId(6)), (2, BlockId(7))])?; }
                 // node 7: Copy
                 if ALL { f.charge()?; }
                 let r4: bool = false;
@@ -146,8 +146,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL { f.charge()?; }
                 // Block 7, from node 8.
                 f.end_block(BlockId(7));
-                f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(8)), Some(BlockId(10))]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[Some(BlockId(8)), Some(BlockId(10))]) { Some(next) => next, None => return Ok(None) }
             }
             8 => {
                 // Block 8, from node 9.
@@ -158,11 +158,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(5), Value::Float(r5));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(8))])?; }
                 f.end_block(BlockId(8));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 9, from node 10.
                 // node 10: emit "e0"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(0).map_err(|e| rt::at_node(10, e))?;
                 f.end_block(BlockId(9));
                 f.charge()?;

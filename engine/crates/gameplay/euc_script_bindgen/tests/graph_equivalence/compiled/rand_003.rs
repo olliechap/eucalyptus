@@ -188,11 +188,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 16: emit "e1"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(16, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(2))])?; }
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 17.
                 // node 18: get "p.entity"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r14: Option<Entity> = rt::entity_of(&f.host_value(6, PinType::Entity).map_err(|e| rt::at_node(18, e))?);
                 if ALL {
                     f.set(Reg(14), Value::Entity(r14));
@@ -207,17 +208,19 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 17: call "fx.note"
                 if ALL { f.charge()?; }
                 f.host_call(5, &[Value::Entity(r14), Value::Vec3(r15)], None).map_err(|e| rt::at_node(17, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(3))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 20.
                 // node 20: emit "e1"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.emit(0).map_err(|e| rt::at_node(20, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(4)), (1, BlockId(7))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 7, from node 21.
                 f.end_block(BlockId(7));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 match f.gate(0, GateAction::Close, Some(BlockId(9)))? { Some(next) => next, None => return Ok(None) }
             }
             5 => {

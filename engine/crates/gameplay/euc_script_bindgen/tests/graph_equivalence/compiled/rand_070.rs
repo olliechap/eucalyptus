@@ -58,18 +58,18 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
         0 => {
-            // Block 0, from node 2.
             if !ALL { f.charge_n(2)?; }
+            // Block 0, from node 2.
             // node 3: variable "v0"
             if ALL { f.charge()?; }
-            let r1: Vec4 = rt::vec4_of(&f.var(0).map_err(|e| rt::at_node(3, e))?);
+            let r1: Vec4 = f.var_as(0, rt::vec4_of).map_err(|e| rt::at_node(3, e))?;
             if ALL {
                 f.set(Reg(1), Value::Vec4(r1));
             }
             // node 2: set variable "v0"
             if ALL { f.charge()?; }
             f.store_var(0, Value::Vec4(r1)).map_err(|e| rt::at_node(2, e))?;
-            if !ALL { f.charge_end(2, BlockId(0))?; }
+            if !ALL { f.charge_over(6, &[(1, BlockId(0))])?; }
             // node 2: Copy
             if ALL { f.charge()?; }
             let r0: Vec4 = r1;
@@ -79,10 +79,9 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             f.end_block(BlockId(0));
             if ALL { f.charge()?; }
             // Block 1, from node 4.
-            if !ALL { f.charge_n(4)?; }
             // node 8: variable "v0"
             if ALL { f.charge()?; }
-            let r9: Vec4 = rt::vec4_of(&f.var(0).map_err(|e| rt::at_node(8, e))?);
+            let r9: Vec4 = f.var_as(0, rt::vec4_of).map_err(|e| rt::at_node(8, e))?;
             if ALL {
                 f.set(Reg(9), Value::Vec4(r9));
             }

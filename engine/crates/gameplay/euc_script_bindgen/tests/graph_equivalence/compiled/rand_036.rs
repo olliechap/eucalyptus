@@ -158,13 +158,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 6: set "p.vec3"
             if ALL { f.charge()?; }
             f.host_set(0, Value::Vec3(r4)).map_err(|e| rt::at_node(6, e))?;
+            if !ALL { f.charge_over(3, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 17.
-            if !ALL { f.charge_n(2)?; }
             // node 18: variable "v1"
             if ALL { f.charge()?; }
-            let r21: Option<Entity> = rt::entity_of(&f.var(1).map_err(|e| rt::at_node(18, e))?);
+            let r21: Option<Entity> = f.var_as(1, rt::entity_of).map_err(|e| rt::at_node(18, e))?;
             if ALL {
                 f.set(Reg(21), Value::Entity(r21));
             }

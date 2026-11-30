@@ -129,11 +129,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let f2_v = f.get(Reg(2));
                 f.host_set(1, f2_v).map_err(|e| rt::at_node(8, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(2))])?; }
                 f.end_block(BlockId(2));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 3, from node 9.
                 // node 9: call "probe::bump", directly
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let a0 = 0;
                 let f1_i = f.int(Reg(1));
                 let a1 = f1_i;
@@ -207,16 +208,17 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 10: set "p.vec3"
                 if ALL { f.charge()?; }
                 f.host_set(3, Value::Vec3(r4)).map_err(|e| rt::at_node(10, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(4)), (1, BlockId(5))])?; }
                 f.end_block(BlockId(4));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 5, from node 17.
                 f.end_block(BlockId(5));
-                f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(6)), Some(BlockId(7)), Some(BlockId(9))]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[Some(BlockId(6)), Some(BlockId(7)), Some(BlockId(9))]) { Some(next) => next, None => return Ok(None) }
             }
             6 => {
-                // Block 6, from node 18.
                 if !ALL { f.charge_n(11)?; }
+                // Block 6, from node 18.
                 // node 14: IntMax
                 if ALL { f.charge()?; }
                 let f3_i = f.int(Reg(3));

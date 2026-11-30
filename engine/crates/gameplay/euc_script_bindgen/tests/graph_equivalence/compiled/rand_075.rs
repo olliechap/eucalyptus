@@ -92,8 +92,8 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
         0 => {
-            // Block 0, from node 7.
             if !ALL { f.charge_n(5)?; }
+            // Block 0, from node 7.
             // node 11: time
             if ALL { f.charge()?; }
             let r8: f64 = f.game_seconds();
@@ -134,10 +134,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL {
                 f.set(Reg(4), Value::Int(r4));
             }
+            if !ALL { f.charge_over(8, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 12.
-            if !ALL { f.charge_n(7)?; }
             // node 11: time
             if ALL { f.charge()?; }
             let r8: f64 = f.game_seconds();
@@ -184,11 +184,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if ALL {
                 f.set(Reg(10), Value::Int(r10));
             }
+            if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
             f.end_block(BlockId(1));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 2, from node 15.
             // node 19: get "p.vec2"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r17: Vec2 = rt::vec2_of(&f.host_value(2, PinType::Vec2).map_err(|e| rt::at_node(19, e))?);
             if ALL {
                 f.set(Reg(17), Value::Vec2(r17));
@@ -255,11 +256,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if r13 { return Ok(None) } else { return Ok(None) }
         }
         3 => {
-            // Block 3, from node 24.
             if !ALL { f.charge_n(6)?; }
+            // Block 3, from node 24.
             // node 28: variable "v2"
             if ALL { f.charge()?; }
-            let r26: Quat = rt::quat_of(&f.var(2).map_err(|e| rt::at_node(28, e))?);
+            let r26: Quat = f.var_as(2, rt::quat_of).map_err(|e| rt::at_node(28, e))?;
             if ALL {
                 f.set(Reg(26), Value::Quat(r26));
             }
@@ -271,7 +272,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             }
             // node 30: variable "v3"
             if ALL { f.charge()?; }
-            let r30: Transform = rt::transform_of(&f.var(3).map_err(|e| rt::at_node(30, e))?);
+            let r30: Transform = f.var_as(3, rt::transform_of).map_err(|e| rt::at_node(30, e))?;
             if ALL {
                 f.set(Reg(30), Value::Transform(r30));
             }
@@ -326,7 +327,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             }
             // node 34: variable "v2"
             if ALL { f.charge()?; }
-            let r35: Quat = rt::quat_of(&f.var(2).map_err(|e| rt::at_node(34, e))?);
+            let r35: Quat = f.var_as(2, rt::quat_of).map_err(|e| rt::at_node(34, e))?;
             if ALL {
                 f.set(Reg(35), Value::Quat(r35));
             }

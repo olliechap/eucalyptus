@@ -70,7 +70,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let f0_v = f.get(Reg(0));
                 f.store_var(0, f0_v).map_err(|e| rt::at_node(6, e))?;
-                if !ALL { f.charge_end(2, BlockId(0))?; }
+                if !ALL { f.charge_over(7, &[(1, BlockId(0)), (6, BlockId(1))])?; }
                 // node 6: Copy
                 if ALL { f.charge()?; }
                 let f0_e = f.entity(Reg(0));
@@ -81,7 +81,6 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.end_block(BlockId(0));
                 if ALL { f.charge()?; }
                 // Block 1, from node 7.
-                if !ALL { f.charge_end(5, BlockId(1))?; }
                 // node 4: EntityValid
                 if ALL { f.charge()?; }
                 let r3: bool = matches!(f0_v, Value::Entity(Some(_)));
@@ -90,7 +89,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 }
                 // node 2: variable "last"
                 if ALL { f.charge()?; }
-                let r1: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(2, e))?);
+                let r1: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(2, e))?;
                 if ALL {
                     f.set(Reg(1), Value::Entity(r1));
                 }
@@ -133,11 +132,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(6), Value::Entity(r6));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(3))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 10.
                 // node 10: set "p.entity"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.host_set(2, Value::Entity(r6)).map_err(|e| rt::at_node(10, e))?;
                 f.end_block(BlockId(4));
                 f.charge()?;
@@ -149,7 +149,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.charge()?;
                 let f7_v = f.get(Reg(7));
                 f.store_var(0, f7_v).map_err(|e| rt::at_node(16, e))?;
-                if !ALL { f.charge_end(2, BlockId(5))?; }
+                if !ALL { f.charge_over(7, &[(1, BlockId(5)), (6, BlockId(6))])?; }
                 // node 16: Copy
                 if ALL { f.charge()?; }
                 let f7_e = f.entity(Reg(7));
@@ -160,7 +160,6 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.end_block(BlockId(5));
                 if ALL { f.charge()?; }
                 // Block 6, from node 17.
-                if !ALL { f.charge_end(5, BlockId(6))?; }
                 // node 14: EntityValid
                 if ALL { f.charge()?; }
                 let r10: bool = matches!(f7_v, Value::Entity(Some(_)));
@@ -169,7 +168,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 }
                 // node 12: variable "last"
                 if ALL { f.charge()?; }
-                let r8: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(12, e))?);
+                let r8: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(12, e))?;
                 if ALL {
                     f.set(Reg(8), Value::Entity(r8));
                 }
@@ -212,11 +211,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(13), Value::Entity(r13));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(8))])?; }
                 f.end_block(BlockId(8));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 9, from node 20.
                 // node 20: set "p.entity"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 f.host_set(2, Value::Entity(r13)).map_err(|e| rt::at_node(20, e))?;
                 f.end_block(BlockId(9));
                 f.charge()?;

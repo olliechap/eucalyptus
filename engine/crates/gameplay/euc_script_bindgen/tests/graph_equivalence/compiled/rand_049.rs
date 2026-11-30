@@ -97,7 +97,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 0, from node 3.
                 f.end_block(BlockId(0));
                 f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(0)), Some(BlockId(1))]))
+                match f.sequence_first(&[Some(BlockId(0)), Some(BlockId(1))]) { Some(next) => next, None => return Ok(None) }
             }
             1 => {
                 // Block 1, from node 4.
@@ -298,13 +298,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 18: set "p.transform"
                 if ALL { f.charge()?; }
                 f.host_set(4, Value::Transform(r15)).map_err(|e| rt::at_node(18, e))?;
+                if !ALL { f.charge_over(5, &[(0, BlockId(3))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 30.
-                if !ALL { f.charge_n(4)?; }
                 // node 34: variable "v2"
                 if ALL { f.charge()?; }
-                let r34: Quat = rt::quat_of(&f.var(2).map_err(|e| rt::at_node(34, e))?);
+                let r34: Quat = f.var_as(2, rt::quat_of).map_err(|e| rt::at_node(34, e))?;
                 if ALL {
                     f.set(Reg(34), Value::Quat(r34));
                 }

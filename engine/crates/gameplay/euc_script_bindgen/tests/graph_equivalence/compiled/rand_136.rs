@@ -108,7 +108,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 4, from node 5.
                 f.end_block(BlockId(4));
                 f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(5)), None, Some(BlockId(9))]))
+                match f.sequence_first(&[Some(BlockId(5)), None, Some(BlockId(9))]) { Some(next) => next, None => return Ok(None) }
             }
             5 => {
                 // Block 5, from node 6.
@@ -179,11 +179,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 13: emit "e2"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(13, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(10))])?; }
                 f.end_block(BlockId(10));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 11, from node 14.
                 // node 17: get "p.int"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r7: i64 = rt::int_of(&f.host_value(2, PinType::Int).map_err(|e| rt::at_node(17, e))?);
                 if ALL {
                     f.set(Reg(7), Value::Int(r7));
@@ -226,8 +227,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.delay(2, r5, Some(BlockId(12)))? { Some(next) => next, None => return Ok(None) }
             }
             12 => {
-                // Block 12, from node 20.
                 if !ALL { f.charge_n(2)?; }
+                // Block 12, from node 20.
                 // node 22: FloatNeg
                 if ALL { f.charge()?; }
                 let r14: f64 = -100.0;
@@ -315,7 +316,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 20: set variable "v0"
                 if ALL { f.charge()?; }
                 f.store_var(0, Value::Bool(r13)).map_err(|e| rt::at_node(20, e))?;
-                if !ALL { f.charge_end(2, BlockId(12))?; }
+                if !ALL { f.charge_over(3, &[(1, BlockId(12)), (2, BlockId(13))])?; }
                 // node 20: Copy
                 if ALL { f.charge()?; }
                 let r12: bool = r13;
@@ -326,8 +327,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL { f.charge()?; }
                 // Block 13, from node 29.
                 f.end_block(BlockId(13));
-                f.charge()?;
-                return Ok(f.sequence(&[None, None]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[None, None]) { Some(next) => next, None => return Ok(None) }
             }
             _ => return Err(rt::missing_block(block)),
         };

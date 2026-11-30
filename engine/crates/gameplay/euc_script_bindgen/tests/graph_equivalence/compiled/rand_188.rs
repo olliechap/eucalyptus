@@ -77,8 +77,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 5.
                 if !ALL { f.charge_n(3)?; }
+                // Block 0, from node 5.
                 // node 7: QuatFromEuler
                 if ALL { f.charge()?; }
                 let r7: Quat = rt::quat_from_euler(Vec3::new(-1.0, 0.125, -3.25));
@@ -109,11 +109,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(2), Value::Float(r2));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 8.
                 // node 8: call "probe::poke", directly
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let cx = f.direct_call();
                 crate::probe::api::poke(rt::lend_mut(cx));
                 f.end_block(BlockId(1));
@@ -137,7 +138,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 10: set variable "v0"
                 f.charge()?;
                 f.store_var(0, Value::Vec2(Vec2::ZERO)).map_err(|e| rt::at_node(10, e))?;
-                if !ALL { f.charge_end(2, BlockId(4))?; }
+                if !ALL { f.charge_over(3, &[(1, BlockId(4)), (2, BlockId(5))])?; }
                 // node 10: Copy
                 if ALL { f.charge()?; }
                 let r8: Vec2 = Vec2::ZERO;
@@ -148,8 +149,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL { f.charge()?; }
                 // Block 5, from node 11.
                 f.end_block(BlockId(5));
-                f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(6)), Some(BlockId(7))]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[Some(BlockId(6)), Some(BlockId(7))]) { Some(next) => next, None => return Ok(None) }
             }
             6 => {
                 // Block 6, from node 12.
@@ -191,10 +192,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 16: set "p.vec3"
                 f.charge()?;
                 f.host_set(4, Value::Vec3(Vec3::new(-1.0, -1.0, 0.125))).map_err(|e| rt::at_node(16, e))?;
+                if !ALL { f.charge_over(5, &[(0, BlockId(8))])?; }
                 f.end_block(BlockId(8));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 9, from node 17.
-                if !ALL { f.charge_n(4)?; }
                 // node 7: QuatFromEuler
                 if ALL { f.charge()?; }
                 let r7: Quat = rt::quat_from_euler(Vec3::new(-1.0, 0.125, -3.25));
@@ -229,12 +230,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 17: set "p.vec3"
                 if ALL { f.charge()?; }
                 f.host_set(4, Value::Vec3(r11)).map_err(|e| rt::at_node(17, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(9)), (1, BlockId(10))])?; }
                 f.end_block(BlockId(9));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 10, from node 19.
                 f.end_block(BlockId(10));
-                f.charge()?;
-                return Ok(f.sequence(&[None, Some(BlockId(12))]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[None, Some(BlockId(12))]) { Some(next) => next, None => return Ok(None) }
             }
             11 => {
                 // Block 11, from node 20.

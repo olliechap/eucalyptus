@@ -123,12 +123,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(1), Value::Float(r1));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(0)), (1, BlockId(1))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 6.
                 f.end_block(BlockId(1));
-                f.charge()?;
-                return Ok(f.sequence(&[None, Some(BlockId(2))]))
+                if ALL { f.charge()?; }
+                match f.sequence_first(&[None, Some(BlockId(2))]) { Some(next) => next, None => return Ok(None) }
             }
             2 => {
                 // Block 2, from node 7.
@@ -209,18 +210,18 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 return Ok(None)
             }
             3 => {
-                // Block 3, from node 15.
                 if !ALL { f.charge_n(2)?; }
+                // Block 3, from node 15.
                 // node 16: variable "v1"
                 if ALL { f.charge()?; }
-                let r17: Transform = rt::transform_of(&f.var(1).map_err(|e| rt::at_node(16, e))?);
+                let r17: Transform = f.var_as(1, rt::transform_of).map_err(|e| rt::at_node(16, e))?;
                 if ALL {
                     f.set(Reg(17), Value::Transform(r17));
                 }
                 // node 15: set variable "v1"
                 if ALL { f.charge()?; }
                 f.store_var(1, Value::Transform(r17)).map_err(|e| rt::at_node(15, e))?;
-                if !ALL { f.charge_end(2, BlockId(3))?; }
+                if !ALL { f.charge_over(5, &[(1, BlockId(3))])?; }
                 // node 15: Copy
                 if ALL { f.charge()?; }
                 let r16: Transform = r17;
@@ -230,10 +231,9 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 f.end_block(BlockId(3));
                 if ALL { f.charge()?; }
                 // Block 4, from node 17.
-                if !ALL { f.charge_n(3)?; }
                 // node 21: variable "v0"
                 if ALL { f.charge()?; }
-                let r22: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(21, e))?);
+                let r22: i64 = f.var_as(0, rt::int_of).map_err(|e| rt::at_node(21, e))?;
                 if ALL {
                     f.set(Reg(22), Value::Int(r22));
                 }
@@ -293,7 +293,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 }
                 // node 25: variable "v0"
                 if ALL { f.charge()?; }
-                let r26: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(25, e))?);
+                let r26: i64 = f.var_as(0, rt::int_of).map_err(|e| rt::at_node(25, e))?;
                 if ALL {
                     f.set(Reg(26), Value::Int(r26));
                 }
@@ -401,11 +401,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 30: emit "e2"
                 f.charge()?;
                 f.emit(0).map_err(|e| rt::at_node(30, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(8))])?; }
                 f.end_block(BlockId(8));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 9, from node 31.
                 // node 34: get "p.vec4"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r34: Vec4 = rt::vec4_of(&f.host_value(5, PinType::Vec4).map_err(|e| rt::at_node(34, e))?);
                 if ALL {
                     f.set(Reg(34), Value::Vec4(r34));
@@ -434,8 +435,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 match f.delay(1, r32, Some(BlockId(10)))? { Some(next) => next, None => return Ok(None) }
             }
             10 => {
-                // Block 10, from node 36.
                 if !ALL { f.charge_n(5)?; }
+                // Block 10, from node 36.
                 // node 40: time
                 if ALL { f.charge()?; }
                 let r39: f64 = f.game_seconds();
@@ -448,7 +449,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 }
                 // node 21: variable "v0"
                 if ALL { f.charge()?; }
-                let r22: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(21, e))?);
+                let r22: i64 = f.var_as(0, rt::int_of).map_err(|e| rt::at_node(21, e))?;
                 if ALL {
                     f.set(Reg(22), Value::Int(r22));
                 }

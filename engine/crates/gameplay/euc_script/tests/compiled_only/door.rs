@@ -75,14 +75,14 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // Block 2, from node 5.
                 f.end_block(BlockId(2));
                 f.charge()?;
-                return Ok(f.sequence(&[Some(BlockId(3)), Some(BlockId(4))]))
+                match f.sequence_first(&[Some(BlockId(3)), Some(BlockId(4))]) { Some(next) => next, None => return Ok(None) }
             }
             3 => {
-                // Block 3, from node 8.
                 if !ALL { f.charge_n(3)?; }
+                // Block 3, from node 8.
                 // node 6: variable "count"
                 if ALL { f.charge()?; }
-                let r2: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(6, e))?);
+                let r2: i64 = f.var_as(0, rt::int_of).map_err(|e| rt::at_node(6, e))?;
                 if ALL {
                     f.set(Reg(2), Value::Int(r2));
                 }

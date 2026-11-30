@@ -194,10 +194,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 18: set "p.vec4"
                 f.charge()?;
                 f.host_set(4, Value::Vec4(r15)).map_err(|e| rt::at_node(18, e))?;
+                if !ALL { f.charge_over(6, &[(0, BlockId(5))])?; }
                 f.end_block(BlockId(5));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 6, from node 20.
-                if !ALL { f.charge_n(5)?; }
                 // node 22: IntAdd
                 if ALL { f.charge()?; }
                 let f14_i = f.int(Reg(14));
@@ -217,7 +217,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 }
                 // node 26: variable "v0"
                 if ALL { f.charge()?; }
-                let r22: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(26, e))?);
+                let r22: Option<Entity> = f.var_as(0, rt::entity_of).map_err(|e| rt::at_node(26, e))?;
                 if ALL {
                     f.set(Reg(22), Value::Entity(r22));
                 }

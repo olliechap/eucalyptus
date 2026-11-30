@@ -90,13 +90,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 5: emit "e1"
             f.charge()?;
             f.emit(0).map_err(|e| rt::at_node(5, e))?;
+            if !ALL { f.charge_over(5, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 6.
-            if !ALL { f.charge_n(4)?; }
             // node 10: variable "v0"
             if ALL { f.charge()?; }
-            let r6: Vec3 = rt::vec3_of(&f.var(0).map_err(|e| rt::at_node(10, e))?);
+            let r6: Vec3 = f.var_as(0, rt::vec3_of).map_err(|e| rt::at_node(10, e))?;
             if ALL {
                 f.set(Reg(6), Value::Vec3(r6));
             }
@@ -218,10 +218,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 6: set "p.quat"
             if ALL { f.charge()?; }
             f.host_set(0, Value::Quat(r3)).map_err(|e| rt::at_node(6, e))?;
+            if !ALL { f.charge_over(6, &[(0, BlockId(1))])?; }
             f.end_block(BlockId(1));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 2, from node 22.
-            if !ALL { f.charge_n(5)?; }
             // node 19: time
             if ALL { f.charge()?; }
             let r18: f64 = f.game_seconds();
@@ -246,7 +246,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             }
             // node 27: variable "v2"
             if ALL { f.charge()?; }
-            let r32: Vec3 = rt::vec3_of(&f.var(2).map_err(|e| rt::at_node(27, e))?);
+            let r32: Vec3 = f.var_as(2, rt::vec3_of).map_err(|e| rt::at_node(27, e))?;
             if ALL {
                 f.set(Reg(32), Value::Vec3(r32));
             }
@@ -259,7 +259,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             if !ALL { f.charge_n(3)?; }
             // node 29: variable "v0"
             if ALL { f.charge()?; }
-            let r34: Vec3 = rt::vec3_of(&f.var(0).map_err(|e| rt::at_node(29, e))?);
+            let r34: Vec3 = f.var_as(0, rt::vec3_of).map_err(|e| rt::at_node(29, e))?;
             if ALL {
                 f.set(Reg(34), Value::Vec3(r34));
             }

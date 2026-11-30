@@ -164,10 +164,10 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(4), Value::Entity(r4));
                 }
+                if !ALL { f.charge_over(4, &[(0, BlockId(3))])?; }
                 f.end_block(BlockId(3));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 4, from node 16.
-                if !ALL { f.charge_n(3)?; }
                 // node 18: time
                 if ALL { f.charge()?; }
                 let r13: f64 = f.game_seconds();

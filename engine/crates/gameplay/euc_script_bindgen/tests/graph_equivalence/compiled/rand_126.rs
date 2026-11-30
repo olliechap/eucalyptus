@@ -86,11 +86,11 @@ fn layout() -> GraphLayout {
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
         0 => {
-            // Block 0, from node 5.
             if !ALL { f.charge_n(2)?; }
+            // Block 0, from node 5.
             // node 6: variable "v1"
             if ALL { f.charge()?; }
-            let r3: Vec2 = rt::vec2_of(&f.var(1).map_err(|e| rt::at_node(6, e))?);
+            let r3: Vec2 = f.var_as(1, rt::vec2_of).map_err(|e| rt::at_node(6, e))?;
             if ALL {
                 f.set(Reg(3), Value::Vec2(r3));
             }
@@ -109,11 +109,11 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             return Ok(None)
         }
         1 => {
-            // Block 1, from node 7.
             if !ALL { f.charge_n(2)?; }
+            // Block 1, from node 7.
             // node 11: variable "v2"
             if ALL { f.charge()?; }
-            let r8: i64 = rt::int_of(&f.var(2).map_err(|e| rt::at_node(11, e))?);
+            let r8: i64 = f.var_as(2, rt::int_of).map_err(|e| rt::at_node(11, e))?;
             if ALL {
                 f.set(Reg(8), Value::Int(r8));
             }
@@ -132,7 +132,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             }
             // node 14: variable "v2"
             if ALL { f.charge()?; }
-            let r11: i64 = rt::int_of(&f.var(2).map_err(|e| rt::at_node(14, e))?);
+            let r11: i64 = f.var_as(2, rt::int_of).map_err(|e| rt::at_node(14, e))?;
             if ALL {
                 f.set(Reg(11), Value::Int(r11));
             }
@@ -176,8 +176,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             return Ok(None)
         }
         2 => {
-            // Block 2, from node 15.
             if !ALL { f.charge_n(2)?; }
+            // Block 2, from node 15.
             // node 17: Break Quat
             if ALL { f.charge()?; }
             let r13: f64 = f64::from(Quat::IDENTITY.x);
@@ -239,8 +239,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             return Ok(None)
         }
         3 => {
-            // Block 3, from node 22.
             if !ALL { f.charge_n(6)?; }
+            // Block 3, from node 22.
             // node 26: time
             if ALL { f.charge()?; }
             let r28: f64 = f.game_seconds();

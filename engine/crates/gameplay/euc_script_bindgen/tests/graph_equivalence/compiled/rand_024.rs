@@ -61,8 +61,8 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     loop {
         block = match block.0 {
             0 => {
-                // Block 0, from node 4.
                 if !ALL { f.charge_n(2)?; }
+                // Block 0, from node 4.
                 // node 7: time
                 if ALL { f.charge()?; }
                 let r3: f64 = f.game_seconds();
@@ -95,7 +95,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if !ALL { f.charge_n(4)?; }
                 // node 12: variable "v2"
                 if ALL { f.charge()?; }
-                let r9: f64 = rt::float_of(&f.var(2).map_err(|e| rt::at_node(12, e))?);
+                let r9: f64 = f.var_as(2, rt::float_of).map_err(|e| rt::at_node(12, e))?;
                 if ALL {
                     f.set(Reg(9), Value::Float(r9));
                 }
@@ -135,7 +135,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 13: set variable "v0"
                 f.charge()?;
                 f.store_var(0, Value::Transform(r11)).map_err(|e| rt::at_node(13, e))?;
-                if !ALL { f.charge_end(2, BlockId(1))?; }
+                if !ALL { f.charge_over(3, &[(1, BlockId(1))])?; }
                 // node 13: Copy
                 if ALL { f.charge()?; }
                 let r10: Transform = r11;
@@ -146,7 +146,7 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL { f.charge()?; }
                 // Block 2, from node 15.
                 // node 16: get "p.float"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r13: f64 = rt::float_of(&f.host_value(2, PinType::Float).map_err(|e| rt::at_node(16, e))?);
                 if ALL {
                     f.set(Reg(13), Value::Float(r13));

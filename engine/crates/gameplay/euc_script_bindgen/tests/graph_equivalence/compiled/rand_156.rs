@@ -153,11 +153,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(3), Value::Entity(r3));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
                 f.end_block(BlockId(0));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 1, from node 12.
                 // node 15: get "p.int"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r16: i64 = rt::int_of(&f.host_value(6, PinType::Int).map_err(|e| rt::at_node(15, e))?);
                 if ALL {
                     f.set(Reg(16), Value::Int(r16));
@@ -207,11 +208,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 if ALL {
                     f.set(Reg(13), Value::Int(r13));
                 }
+                if !ALL { f.charge_over(2, &[(0, BlockId(1))])?; }
                 f.end_block(BlockId(1));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 2, from node 19.
                 // node 19: call "probe::twice"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r21: i64 = rt::int_of(&f.host_call_value(8, &[], PinType::Int).map_err(|e| rt::at_node(19, e))?);
                 if ALL {
                     f.set(Reg(21), Value::Int(r21));
@@ -288,11 +290,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
                 // node 21: set "p.float"
                 if ALL { f.charge()?; }
                 f.host_set(7, Value::Float(r6)).map_err(|e| rt::at_node(21, e))?;
+                if !ALL { f.charge_over(2, &[(0, BlockId(7))])?; }
                 f.end_block(BlockId(7));
-                f.charge()?;
+                if ALL { f.charge()?; }
                 // Block 8, from node 22.
                 // node 23: get "p.transform"
-                f.charge()?;
+                if ALL { f.charge()?; }
                 let r22: Transform = rt::transform_of(&f.host_value(9, PinType::Transform).map_err(|e| rt::at_node(23, e))?);
                 if ALL {
                     f.set(Reg(22), Value::Transform(r22));

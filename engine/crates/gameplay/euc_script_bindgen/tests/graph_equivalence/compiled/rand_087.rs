@@ -74,16 +74,17 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 4: set "p.bool"
             f.charge()?;
             f.host_set(0, Value::Bool(r3)).map_err(|e| rt::at_node(4, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 6.
             // node 6: emit "e2"
-            f.charge()?;
+            if ALL { f.charge()?; }
             f.emit(0).map_err(|e| rt::at_node(6, e))?;
+            if !ALL { f.charge_over(3, &[(0, BlockId(1))])?; }
             f.end_block(BlockId(1));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 2, from node 7.
-            if !ALL { f.charge_n(2)?; }
             // node 8: time
             if ALL { f.charge()?; }
             let r4: f64 = f.game_seconds();

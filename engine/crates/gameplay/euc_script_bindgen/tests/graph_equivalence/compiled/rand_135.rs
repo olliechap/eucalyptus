@@ -150,11 +150,12 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
             // node 5: call "fx.note"
             if ALL { f.charge()?; }
             f.host_call(0, &[Value::Entity(r3), Value::Vec3(r12)], None).map_err(|e| rt::at_node(5, e))?;
+            if !ALL { f.charge_over(2, &[(0, BlockId(0))])?; }
             f.end_block(BlockId(0));
-            f.charge()?;
+            if ALL { f.charge()?; }
             // Block 1, from node 16.
             // node 17: get "p.transform"
-            f.charge()?;
+            if ALL { f.charge()?; }
             let r13: Transform = rt::transform_of(&f.host_value(3, PinType::Transform).map_err(|e| rt::at_node(17, e))?);
             if ALL {
                 f.set(Reg(13), Value::Transform(r13));
