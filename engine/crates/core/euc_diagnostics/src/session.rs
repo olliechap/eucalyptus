@@ -721,7 +721,8 @@ fn is_private_field(name: &str, extra: &[String]) -> bool {
     PRIVATE_FIELD_PARTS.iter().any(|part| lower.contains(part))
         || extra.iter().any(|part| lower.contains(part.as_str()))
         || name_words(name).any(|word| {
-            PRIVATE_FIELD_WORDS.contains(&word.as_str())
+            // A digit suffix is still the word: `ip2`, `key2`.
+            PRIVATE_FIELD_WORDS.contains(&word.trim_end_matches(|c: char| c.is_ascii_digit()))
                 || PRIVATE_FIELD_PREFIXES
                     .iter()
                     .any(|prefix| word.starts_with(prefix))
@@ -735,9 +736,10 @@ fn is_private_field(name: &str, extra: &[String]) -> bool {
 fn value_names_private(value: &str, extra: &[String]) -> bool {
     let b = value.as_bytes();
     let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    // A key's separator at `j`: one `:` or `=`, not doubled, after optional spaces.
+    // A key's separator at `j`: one `:` or `=`, not doubled, after optional spaces, tabs and
+    // closing quotes, escaped or not (`"token":`, `\"token\":`).
     let separated = |mut j: usize| {
-        while j < b.len() && b[j] == b' ' {
+        while j < b.len() && matches!(b[j], b' ' | b'\t' | b'"' | b'\\') {
             j += 1;
         }
         j < b.len()
@@ -757,7 +759,8 @@ fn value_names_private(value: &str, extra: &[String]) -> bool {
             if k < b.len() && separated(k + 1) && is_private_field(&value[i + 1..end], extra) {
                 return true;
             }
-            i = k + 1;
+            // A string's text is scanned too: it may hold JSON or `key=value` text.
+            i += 1;
         } else if (c.is_ascii_alphabetic() || c == b'_') && (i == 0 || !is_ident(b[i - 1])) {
             let mut k = i;
             while k < b.len() && is_ident(b[k]) {
@@ -1056,6 +1059,9 @@ mod tests {
             "ipv4",
             "peer_ipv6",
             "clientIPv4",
+            "ip2",
+            "key2",
+            "HTTPServerIP",
             "player_steam_id",
             "owner_xuid",
             "ownerXuid",
@@ -1076,6 +1082,10 @@ mod tests {
             "scriptName",
             "frameTimeUs",
             "HTTPStatus",
+            "keyboard",
+            "skip",
+            "tip",
+            "monkey",
         ] {
             assert!(!is_private_field(name, &[]), "{name} should be kept");
         }
@@ -1095,6 +1105,12 @@ mod tests {
             r#"{"email" : "a@b.c"}"#,
             "user=bob level=3",
             "Login { steam_id: 7656 }",
+            r#"Msg { text: "user: none" }"#,
+            r#"Req { body: "{\"token\":\"abc\"}" }"#,
+            r#""token=abc""#,
+            "Peer { ip2: 3 }",
+            "token\t: x",
+            "token => x",
         ] {
             assert!(
                 value_names_private(value, &[]),
@@ -1108,7 +1124,6 @@ mod tests {
             "a == b",
             r#""token""#,
             "token",
-            r#"Msg { text: "user: none" }"#,
             "",
         ] {
             assert!(!value_names_private(value, &[]), "{value} should be kept");

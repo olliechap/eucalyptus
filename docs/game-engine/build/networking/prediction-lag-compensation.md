@@ -2019,7 +2019,7 @@ ACHT-01 can discount verdicts taken then.
 - `views_taken_while_the_window_has_dropped_a_static_are_degraded` (`euc_netcode` tests/lagcomp.rs): with room for one removed static, two walls go. Before that, 8 views count no degraded. After it, the newest view is not degraded, a view 5 ticks back is, and 6 of the 7 cover views are.
 - `euc_physics` tests/rewind.rs: `changed_statics_past_the_budget_are_counted_and_seen_live` gains the view-time checks, and `no_dropped_static_marks_no_view` is new.
 
-The counter is server-wide, as `view_failures` is, so it is a health signal. A single verdict's check is `misses_dropped_static(view_time)`, and the policy for such hits is ACHT-16 (#896 review).
+The counter is server-wide, as `view_failures` is, so it is a health signal. A single verdict's check is `misses_dropped_static(view_time)`, and the policy for such hits is ACHT-17 (#896 review).
 
 ### NETC-53 Netcode calls `euc_math::det` for its transcendentals
 

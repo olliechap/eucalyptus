@@ -498,7 +498,25 @@ Tests:
 - `a_value_that_names_a_private_member_is_redacted`: C2, with seven values redacted and eight kept, such as `Frame { index: 4 }`, `12:30`, `a::b`, `a == b` and a quoted `"user: none"`.
 - `a_capture_log_redacts_the_wider_names_and_a_games_own`: a capture's `log.txt` through a real session.
 
+The #896 review's second round (D1, D2):
+- The scan also reads inside quoted strings, so `body: "{\"token\":…}"` and `"token=abc"` are caught.
+- A digit suffix is still the word (`ip2`, `key2`), and a tab may come before the separator.
+- `euc_transport`'s layout-mismatch debug line names its client address `peer_addr`, so the name rule catches it.
+- Shape-based detection of IP and email values is DIAG-13.
+
 The module spec now says that message text is not redacted (`retro-DIAG-07.md` N1).
+
+### DIAG-13 The capture log redacts private values by their shape
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | DIAG-12 | todo |
+
+**Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, D2). DIAG-12 redacts a field by its name and by private member names inside its value. A value that is itself an IP address or an email address passes when nothing names it: `%from` under an ordinary name, or an address formatted into a value's text. Detect those values by their shape, in a capture's log tail: IPv4 and IPv6 addresses (with or without a port) and email addresses, replaced in place as `<redacted>`, without redacting version strings (`1.2.3`), times (`12:30:05`) or `a::b` paths. Also audit the engine's own `tracing` fields for addresses and ids logged under ordinary names, as D2 did for `euc_transport`'s `peer_addr`.
+
+**Tests.** Addresses and emails in values are redacted in a capture's log tail; versions, times, paths and hashes are not.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture sessions), DIAG-12.
 
 ## Module rules for implementers
 
