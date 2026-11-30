@@ -473,8 +473,8 @@ pub struct CommandEncoder {
     /// The staging ring's frame at the first `copy_from_staging`.
     staging_frame: Option<u64>,
     scratch: EncoderScratch,
-    /// The device had placed resources when recording began: uses are noted for the aliasing
-    /// check (RHI-10b).
+    /// The device had placed resources, and `rhi.validate` was on, when recording began: uses
+    /// are noted for the aliasing check (RHI-10b).
     alias_tracking: bool,
 }
 
@@ -524,7 +524,7 @@ impl CommandEncoder {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
         let mut scratch = device.take_encoder_scratch();
         scratch.pipelines.begin(device.pipeline_cache());
-        let alias_tracking = device.has_placed();
+        let alias_tracking = device.has_placed() && device.validation_enabled();
         Self {
             alias_tracking,
             device,

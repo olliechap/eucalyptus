@@ -247,3 +247,19 @@ fn the_memory_budget_names_every_class() {
         assert!((0.0..=1.0).contains(&entry.fragmentation), "{entry:?}");
     }
 }
+
+#[test]
+fn the_aliasing_check_follows_validation() {
+    let Some(device) = device() else { return };
+    let heap = device.create_transient_heap(MIB).unwrap();
+    let a = placed_buffer(&device, heap, 0, 4096);
+    let b = placed_buffer(&device, heap, 0, 4096);
+    device.set_validation(false);
+    submit(&device, |encoder| {
+        encoder.barriers(&[use_of(a)]);
+        encoder.barriers(&[use_of(b)]);
+    });
+    assert_eq!(aliasing_errors(&device), 0, "rhi.validate off checks nothing");
+    device.set_validation(true);
+    device.wait_idle().unwrap();
+}
