@@ -4,15 +4,17 @@
 //! per list keeps recording free of locks and lets any thread record (a pool is externally
 //! synchronised, and a list is used by one thread at a time).
 //!
-//! RHI-10a records no commands yet: an encoder makes an empty list, which submits as a real
-//! command buffer. Copies (RHI-10c), barriers (RHI-11), and passes and draws (RHI-12) record
-//! into the same buffers.
+//! RHI-10a records no commands of its own: an encoder makes an empty list, which submits as a
+//! real command buffer. RHI-10b adds [`CommandEncoder::barriers`], which checks barriers, notes
+//! placed resources for the aliasing check and records one conservative memory barrier; copies
+//! (RHI-10c), precise barriers (RHI-11), and passes and draws (RHI-12) record into the same
+//! buffers.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ash::vk;
-use euc_rhi::{EncoderStats, QueueKind, ValidationKind};
+use euc_rhi::{AliasEvent, Barrier, EncoderStats, Placed, QueueKind, ValidationKind};
 
 use crate::device::{Device, Shared};
 
@@ -153,6 +155,10 @@ pub struct CommandEncoder {
     queue: QueueKind,
     entry: Option<PoolEntry>,
     stats: EncoderStats,
+    /// Uses of placed resources and aliasing barriers, in order, while the device has placed
+    /// resources and validation is on (RHI-10b).
+    aliases: Vec<AliasEvent>,
+    alias_tracking: bool,
 }
 
 impl CommandEncoder {
@@ -162,11 +168,96 @@ impl CommandEncoder {
         } else {
             begin(&device.shared, queue)
         };
+        let alias_tracking = device.shared.resources.has_placed() && device.validation_enabled();
         Self {
             device,
             queue,
             entry,
             stats: EncoderStats::default(),
+            aliases: Vec::new(),
+            alias_tracking,
+        }
+    }
+
+    fn report(&mut self, kind: ValidationKind, message: String) {
+        self.stats.validation_errors += 1;
+        self.device.shared.errors.report(kind, message);
+    }
+
+    /// Checks barriers from the render graph and records them. Until RHI-11 issues each one
+    /// precisely, a call with any barrier records one full memory barrier (every stage's
+    /// writes made visible to every later stage), which orders whatever the list holds; image
+    /// layouts are not tracked yet. Barriers on destroyed resources are logged; uses of placed
+    /// resources, and `Barrier::Aliasing`, are noted for the aliasing check its submit runs.
+    pub fn barriers(&mut self, barriers: &[Barrier]) {
+        if barriers.is_empty() {
+            return;
+        }
+        self.stats.barriers += barriers.len() as u32;
+        let validate = self.device.validation_enabled();
+        for barrier in barriers {
+            match *barrier {
+                Barrier::Global { .. } => {}
+                Barrier::Buffer { buffer, .. } => {
+                    self.note(AliasEvent::Use(buffer.into()));
+                    if validate && self.device.buffer_desc(buffer).is_none() {
+                        self.report(
+                            ValidationKind::InvalidHandle,
+                            format!("barrier on destroyed buffer {buffer:?}"),
+                        );
+                    }
+                }
+                Barrier::Texture { texture, .. } => {
+                    self.note(AliasEvent::Use(texture.into()));
+                    if validate && self.device.texture_desc(texture).is_none() {
+                        self.report(
+                            ValidationKind::InvalidHandle,
+                            format!("barrier on destroyed texture {texture:?}"),
+                        );
+                    }
+                }
+                Barrier::Aliasing { before, after } => {
+                    self.note(AliasEvent::Activate(after));
+                    if validate {
+                        for resource in before.into_iter().chain([after]) {
+                            let live = match resource {
+                                Placed::Buffer(b) => self.device.buffer_desc(b).is_some(),
+                                Placed::Texture(t) => self.device.texture_desc(t).is_some(),
+                            };
+                            if !live {
+                                self.report(
+                                    ValidationKind::InvalidHandle,
+                                    format!("aliasing barrier on destroyed {resource:?}"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let Some(entry) = &self.entry else { return };
+        let all = vk::PipelineStageFlags2::ALL_COMMANDS;
+        let memory = [vk::MemoryBarrier2::default()
+            .src_stage_mask(all)
+            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+            .dst_stage_mask(all)
+            .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)];
+        let dependency = vk::DependencyInfo::default().memory_barriers(&memory);
+        // SAFETY: the buffer is recording (begun in `begin`) and only this encoder has it; no
+        // render pass is open (none exist before RHI-12); `ALL_COMMANDS` and the memory access
+        // flags are valid on every queue family with `synchronization2` on
+        // (VUID-vkCmdPipelineBarrier2-synchronization2-03848).
+        unsafe {
+            self.device
+                .shared
+                .raw
+                .cmd_pipeline_barrier2(entry.buffer, &dependency)
+        };
+    }
+
+    fn note(&mut self, event: AliasEvent) {
+        if self.alias_tracking {
+            self.aliases.push(event);
         }
     }
 
@@ -205,6 +296,7 @@ impl CommandEncoder {
             queue: self.queue,
             entry,
             stats: self.stats,
+            aliases: std::mem::take(&mut self.aliases),
         }
     }
 }
@@ -258,6 +350,8 @@ pub struct CommandList {
     queue: QueueKind,
     entry: Option<PoolEntry>,
     stats: EncoderStats,
+    /// What the aliasing check reads at submit (RHI-10b).
+    pub(crate) aliases: Vec<AliasEvent>,
 }
 
 impl CommandList {

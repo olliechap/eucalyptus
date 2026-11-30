@@ -1,0 +1,664 @@
+//! GPU memory: which memory type each [`MemoryLocation`] takes, blocks of it carved by
+//! [`Tlsf`], dedicated allocations, and the budget per heap class (RHI-10b, module spec
+//! "Resource model").
+//!
+//! - **Types.** Device-local memory prefers a type that is not host-visible (VRAM on a discrete
+//!   GPU); upload memory a host-visible coherent type that is not device-local (system memory,
+//!   so the small ReBAR window is left to `DeviceUpload`); readback a host-visible cached type;
+//!   `DeviceUpload` a device-local host-visible type in a heap over 256 MiB (ReBAR, or unified
+//!   memory), else plain device-local memory, written through staging (RHI-10c). Each is a list
+//!   of preferences; the first type a resource's `memoryTypeBits` allows and the driver can fill
+//!   wins, and on out-of-memory the next is tried.
+//! - **Blocks.** Sub-allocations come from blocks of one memory type, kept apart for buffers and
+//!   for optimally tiled images so `bufferImageGranularity` never applies. A heap of 1 GiB or
+//!   more takes 256 MiB blocks; a smaller heap an eighth of itself. A type's first block is an
+//!   eighth of that size and each new block doubles it, so a small game never reserves 256 MiB
+//!   it does not use; one empty block per type is kept, the rest are given back.
+//! - **Dedicated.** A render target of 32 MiB or more, anything over half a block, and whatever
+//!   the driver prefers or requires dedicated (`VkMemoryDedicatedRequirements`) gets an
+//!   allocation of its own.
+//! - **Budgets.** With `VK_EXT_memory_budget` the driver's budget per heap, without it the
+//!   heap's size; against it, the bytes this device holds there from the driver.
+//!
+//! Freeing is the caller's to defer: [`crate::resources`] frees a destroyed resource's memory
+//! only once its serial has completed (invariant 2).
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use ash::vk;
+use euc_rhi::{HeapClass, MemoryLocation, RhiError, RhiMemoryBudget};
+
+use crate::tlsf::{self, Tlsf, QUANTUM};
+
+/// The block size of a heap of 1 GiB or more (module spec: 256 MB blocks).
+pub(crate) const BLOCK_BYTES: u64 = 256 << 20;
+/// Render targets this large or larger get a dedicated allocation.
+pub(crate) const DEDICATED_TARGET_BYTES: u64 = 32 << 20;
+/// A device-local host-visible heap above this is ReBAR (or unified memory), not the 256 MiB
+/// BAR window.
+const REBAR_MIN_HEAP: u64 = 256 << 20;
+/// Heaps smaller than this take blocks of an eighth of their size.
+const LARGE_HEAP: u64 = 1 << 30;
+
+/// Buffers and optimally tiled images take separate blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tiling {
+    Linear,
+    Optimal,
+}
+
+/// What an allocation is for, so a dedicated one names it (`VkMemoryDedicatedAllocateInfo`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Owner {
+    Buffer(vk::Buffer),
+    Image(vk::Image),
+}
+
+/// Whether a resource gets memory of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dedication {
+    /// From a block, unless it is over half a block.
+    Shared,
+    /// Its own allocation: a large render target, or the driver prefers or requires one.
+    Dedicated,
+}
+
+/// A resource's memory.
+#[derive(Debug)]
+pub(crate) struct MemAlloc {
+    pub memory: vk::DeviceMemory,
+    pub offset: u64,
+    pub size: u64,
+    pub type_index: u32,
+    source: Source,
+}
+
+#[derive(Debug)]
+enum Source {
+    Block {
+        block: u64,
+        tiling: Tiling,
+        range: tlsf::Allocation,
+    },
+    Dedicated,
+}
+
+impl MemAlloc {
+    pub(crate) fn dedicated(&self) -> bool {
+        matches!(self.source, Source::Dedicated)
+    }
+
+    /// The block it came from, or `None` for a dedicated allocation (tests).
+    #[cfg(test)]
+    pub(crate) fn block(&self) -> Option<u64> {
+        match self.source {
+            Source::Block { block, .. } => Some(block),
+            Source::Dedicated => None,
+        }
+    }
+}
+
+struct MemBlock {
+    id: u64,
+    memory: vk::DeviceMemory,
+    tlsf: Tlsf,
+}
+
+/// The blocks of one memory type and tiling.
+#[derive(Default)]
+struct BlockList {
+    blocks: Vec<MemBlock>,
+}
+
+/// Counts for the memory report and tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryStats {
+    /// Blocks sub-allocated from, and their bytes.
+    pub blocks: u32,
+    pub block_bytes: u64,
+    /// Bytes handed out from blocks.
+    pub block_used_bytes: u64,
+    /// Dedicated allocations (resources and transient heaps), and their bytes.
+    pub dedicated: u32,
+    pub dedicated_bytes: u64,
+}
+
+/// The device's memory manager.
+pub(crate) struct Allocator {
+    types: Vec<vk::MemoryType>,
+    heaps: Vec<vk::MemoryHeap>,
+    /// Indexed by `type * 2 + tiling`.
+    lists: Mutex<Vec<BlockList>>,
+    /// Bytes this device holds from `vkAllocateMemory`, per heap.
+    heap_bytes: Vec<AtomicU64>,
+    dedicated: AtomicU64,
+    dedicated_bytes: AtomicU64,
+    next_block: AtomicU64,
+}
+
+fn list_index(type_index: u32, tiling: Tiling) -> usize {
+    type_index as usize * 2 + usize::from(tiling == Tiling::Optimal)
+}
+
+fn class_of(location: MemoryLocation) -> HeapClass {
+    match location {
+        MemoryLocation::DeviceLocal | MemoryLocation::DeviceUpload => HeapClass::DeviceLocal,
+        MemoryLocation::Upload => HeapClass::Upload,
+        MemoryLocation::Readback => HeapClass::Readback,
+    }
+}
+
+fn out_of_memory(location: MemoryLocation, bytes: u64) -> RhiError {
+    RhiError::OutOfMemory {
+        heap: class_of(location),
+        bytes,
+    }
+}
+
+impl Allocator {
+    pub(crate) fn new(props: &vk::PhysicalDeviceMemoryProperties) -> Self {
+        let types = props.memory_types_as_slice().to_vec();
+        let heaps = props.memory_heaps_as_slice().to_vec();
+        Self {
+            lists: Mutex::new((0..types.len() * 2).map(|_| BlockList::default()).collect()),
+            heap_bytes: heaps.iter().map(|_| AtomicU64::new(0)).collect(),
+            types,
+            heaps,
+            dedicated: AtomicU64::new(0),
+            dedicated_bytes: AtomicU64::new(0),
+            next_block: AtomicU64::new(1),
+        }
+    }
+
+    fn flags(&self, type_index: u32) -> vk::MemoryPropertyFlags {
+        self.types[type_index as usize].property_flags
+    }
+
+    fn heap_of(&self, type_index: u32) -> usize {
+        self.types[type_index as usize].heap_index as usize
+    }
+
+    /// The memory types `location` may use, best first, among those `bits` allows.
+    pub(crate) fn candidates(&self, bits: u32, location: MemoryLocation) -> Vec<u32> {
+        use vk::MemoryPropertyFlags as F;
+        let rebar = |t: u32| self.heaps[self.heap_of(t)].size > REBAR_MIN_HEAP;
+        // Each preference: the flags it needs, the flags it must not have, and an extra test.
+        type Pref<'a> = (F, F, &'a dyn Fn(u32) -> bool);
+        let any = &|_: u32| true;
+        let rebar_ok = &rebar;
+        let prefs: Vec<Pref> = match location {
+            MemoryLocation::DeviceLocal => vec![
+                (F::DEVICE_LOCAL, F::HOST_VISIBLE, any),
+                (F::DEVICE_LOCAL, F::empty(), any),
+                (F::empty(), F::empty(), any),
+            ],
+            MemoryLocation::DeviceUpload => vec![
+                (
+                    F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT,
+                    F::empty(),
+                    rebar_ok,
+                ),
+                (F::DEVICE_LOCAL, F::HOST_VISIBLE, any),
+                (F::DEVICE_LOCAL, F::empty(), any),
+                (F::empty(), F::empty(), any),
+            ],
+            MemoryLocation::Upload => vec![
+                (F::HOST_VISIBLE | F::HOST_COHERENT, F::DEVICE_LOCAL, any),
+                (F::HOST_VISIBLE | F::HOST_COHERENT, F::empty(), any),
+            ],
+            MemoryLocation::Readback => vec![
+                (
+                    F::HOST_VISIBLE | F::HOST_CACHED | F::HOST_COHERENT,
+                    F::empty(),
+                    any,
+                ),
+                (F::HOST_VISIBLE | F::HOST_CACHED, F::empty(), any),
+                (F::HOST_VISIBLE | F::HOST_COHERENT, F::empty(), any),
+            ],
+        };
+        let mut out = Vec::new();
+        for (need, avoid, test) in prefs {
+            for t in 0..self.types.len() as u32 {
+                let flags = self.flags(t);
+                if bits & (1 << t) != 0
+                    && flags.contains(need)
+                    && !flags.intersects(avoid)
+                    && !flags.contains(F::LAZILY_ALLOCATED)
+                    && !flags.contains(F::PROTECTED)
+                    && test(t)
+                    && !out.contains(&t)
+                {
+                    out.push(t);
+                }
+            }
+        }
+        out
+    }
+
+    /// The block size for a type's next block, given how many it has: an eighth of the
+    /// heap's preferred size for the first, doubling up to it.
+    fn block_size(&self, type_index: u32, existing: usize) -> u64 {
+        let heap = self.heaps[self.heap_of(type_index)].size;
+        let preferred = if heap >= LARGE_HEAP {
+            BLOCK_BYTES
+        } else {
+            (heap / 8).next_multiple_of(QUANTUM).max(QUANTUM)
+        };
+        let shift = 3u32.saturating_sub(existing as u32);
+        (preferred >> shift).max(QUANTUM)
+    }
+
+    fn preferred_block(&self, type_index: u32) -> u64 {
+        self.block_size(type_index, 3)
+    }
+
+    /// Memory for a resource with `req`, of `location`, from a block or dedicated.
+    pub(crate) fn allocate(
+        &self,
+        raw: &ash::Device,
+        req: &vk::MemoryRequirements,
+        location: MemoryLocation,
+        tiling: Tiling,
+        dedication: Dedication,
+        owner: Owner,
+    ) -> Result<MemAlloc, RhiError> {
+        let candidates = self.candidates(req.memory_type_bits, location);
+        if candidates.is_empty() {
+            return Err(RhiError::Device(format!(
+                "no memory type for {location:?} in type bits {:#x}",
+                req.memory_type_bits
+            )));
+        }
+        for type_index in candidates {
+            let dedicated = dedication == Dedication::Dedicated
+                || req.size > self.preferred_block(type_index) / 2;
+            let made = if dedicated {
+                self.allocate_dedicated(raw, type_index, req.size, Some(owner))
+                    .map(|memory| MemAlloc {
+                        memory,
+                        offset: 0,
+                        size: req.size,
+                        type_index,
+                        source: Source::Dedicated,
+                    })
+            } else {
+                self.sub_allocate(raw, type_index, req, tiling)
+            };
+            match made {
+                Ok(alloc) => return Ok(alloc),
+                Err(
+                    vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+                ) => {
+                    continue;
+                }
+                Err(err) => {
+                    return Err(RhiError::Device(format!("vkAllocateMemory: {err}")));
+                }
+            }
+        }
+        Err(out_of_memory(location, req.size))
+    }
+
+    /// Memory of its own for a transient heap: device-local, of the first type every resource
+    /// kind can use where the driver allows it.
+    pub(crate) fn allocate_heap(
+        &self,
+        raw: &ash::Device,
+        size: u64,
+    ) -> Result<(vk::DeviceMemory, u32), RhiError> {
+        for type_index in self.candidates(!0, MemoryLocation::DeviceLocal) {
+            match self.allocate_dedicated(raw, type_index, size, None) {
+                Ok(memory) => return Ok((memory, type_index)),
+                Err(
+                    vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+                ) => {}
+                Err(err) => return Err(RhiError::Device(format!("vkAllocateMemory: {err}"))),
+            }
+        }
+        Err(out_of_memory(MemoryLocation::DeviceLocal, size))
+    }
+
+    fn vk_allocate(
+        &self,
+        raw: &ash::Device,
+        type_index: u32,
+        size: u64,
+        owner: Option<Owner>,
+    ) -> Result<vk::DeviceMemory, vk::Result> {
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default();
+        match owner {
+            Some(Owner::Buffer(buffer)) => dedicated = dedicated.buffer(buffer),
+            Some(Owner::Image(image)) => dedicated = dedicated.image(image),
+            None => {}
+        }
+        let mut info = vk::MemoryAllocateInfo::default()
+            .allocation_size(size)
+            .memory_type_index(type_index);
+        if owner.is_some() {
+            info = info.push_next(&mut dedicated);
+        }
+        // SAFETY: `type_index` is one of this physical device's memory types (`candidates`
+        // only yields indices below its type count, VUID-vkAllocateMemory-pAllocateInfo-01714);
+        // `size` is above 0; a dedicated owner is a live buffer or image of this device with no
+        // memory bound yet, whose requirements asked for `size` from a type in its bits
+        // (VUID-VkMemoryDedicatedAllocateInfo-image-02964, -buffer-02965).
+        let memory = unsafe { raw.allocate_memory(&info, None) }?;
+        self.heap_bytes[self.heap_of(type_index)].fetch_add(size, Ordering::Relaxed);
+        Ok(memory)
+    }
+
+    fn allocate_dedicated(
+        &self,
+        raw: &ash::Device,
+        type_index: u32,
+        size: u64,
+        owner: Option<Owner>,
+    ) -> Result<vk::DeviceMemory, vk::Result> {
+        let memory = self.vk_allocate(raw, type_index, size, owner)?;
+        self.dedicated.fetch_add(1, Ordering::Relaxed);
+        self.dedicated_bytes.fetch_add(size, Ordering::Relaxed);
+        Ok(memory)
+    }
+
+    fn sub_allocate(
+        &self,
+        raw: &ash::Device,
+        type_index: u32,
+        req: &vk::MemoryRequirements,
+        tiling: Tiling,
+    ) -> Result<MemAlloc, vk::Result> {
+        let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        let list = &mut lists[list_index(type_index, tiling)];
+        let make = |block: &MemBlock, range: tlsf::Allocation| MemAlloc {
+            memory: block.memory,
+            offset: range.offset,
+            size: req.size,
+            type_index,
+            source: Source::Block {
+                block: block.id,
+                tiling,
+                range,
+            },
+        };
+        for block in &mut list.blocks {
+            if let Some(range) = block.tlsf.alloc(req.size, req.alignment) {
+                return Ok(make(block, range));
+            }
+        }
+        // A new block: the growing size, at least the request with its alignment, halved on
+        // out-of-memory down to the smallest size that still fits it.
+        let needed = (req.size + req.alignment.max(QUANTUM)).next_multiple_of(QUANTUM);
+        let mut size = self
+            .block_size(type_index, list.blocks.len())
+            .max(needed.next_power_of_two());
+        let floor = self.block_size(type_index, 0).max(needed);
+        let memory = loop {
+            match self.vk_allocate(raw, type_index, size, None) {
+                Ok(memory) => break memory,
+                Err(
+                    err @ (vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+                    | vk::Result::ERROR_OUT_OF_HOST_MEMORY),
+                ) if size / 2 >= floor => {
+                    let _ = err;
+                    size /= 2;
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        let mut block = MemBlock {
+            id: self.next_block.fetch_add(1, Ordering::Relaxed),
+            memory,
+            tlsf: Tlsf::new(size),
+        };
+        let Some(range) = block.tlsf.alloc(req.size, req.alignment) else {
+            // Cannot happen: the block holds the request with its worst padding. Give it back.
+            // SAFETY: the memory was just allocated and nothing is bound to it.
+            unsafe { raw.free_memory(memory, None) };
+            self.heap_bytes[self.heap_of(type_index)].fetch_sub(size, Ordering::Relaxed);
+            return Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        };
+        let alloc = make(&block, range);
+        list.blocks.push(block);
+        Ok(alloc)
+    }
+
+    /// Gives memory back: a range to its block (a block left empty is freed unless it is the
+    /// type's only empty one), or a dedicated allocation to the driver.
+    ///
+    /// # Safety
+    /// Every resource bound to the memory has been destroyed, or its last use has completed on
+    /// the GPU and it is never used again.
+    pub(crate) unsafe fn free(&self, raw: &ash::Device, alloc: MemAlloc) {
+        match alloc.source {
+            Source::Dedicated => {
+                // SAFETY: the caller's contract; the memory is not mapped (nothing maps it in
+                // RHI-10b), and was allocated from this device.
+                unsafe { self.free_dedicated(raw, alloc.memory, alloc.type_index, alloc.size) };
+            }
+            Source::Block {
+                block,
+                tiling,
+                range,
+            } => {
+                let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+                let list = &mut lists[list_index(alloc.type_index, tiling)];
+                let Some(at) = list.blocks.iter().position(|b| b.id == block) else {
+                    return;
+                };
+                list.blocks[at].tlsf.free(range);
+                let empties = list.blocks.iter().filter(|b| b.tlsf.is_empty()).count();
+                if list.blocks[at].tlsf.is_empty() && empties > 1 {
+                    let gone = list.blocks.swap_remove(at);
+                    // SAFETY: the block holds no allocation, so nothing is bound to its memory
+                    // that is still used (the caller's contract for the last one freed).
+                    unsafe { raw.free_memory(gone.memory, None) };
+                    self.heap_bytes[self.heap_of(alloc.type_index)]
+                        .fetch_sub(gone.tlsf.capacity(), Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// Frees a dedicated allocation or a transient heap's memory.
+    ///
+    /// # Safety
+    /// As [`Allocator::free`]: nothing that still runs uses it.
+    pub(crate) unsafe fn free_dedicated(
+        &self,
+        raw: &ash::Device,
+        memory: vk::DeviceMemory,
+        type_index: u32,
+        size: u64,
+    ) {
+        // SAFETY: the caller's contract (VUID-vkFreeMemory-memory-00677: no submitted command
+        // still refers to it).
+        unsafe { raw.free_memory(memory, None) };
+        self.heap_bytes[self.heap_of(type_index)].fetch_sub(size, Ordering::Relaxed);
+        self.dedicated.fetch_sub(1, Ordering::Relaxed);
+        self.dedicated_bytes.fetch_sub(size, Ordering::Relaxed);
+    }
+
+    /// Frees every block, at the device's teardown.
+    ///
+    /// # Safety
+    /// The device is idle or lost and every resource has been destroyed.
+    pub(crate) unsafe fn destroy_all(&self, raw: &ash::Device) {
+        let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        for list in lists.iter_mut() {
+            for block in list.blocks.drain(..) {
+                // SAFETY: the caller's contract.
+                unsafe { raw.free_memory(block.memory, None) };
+            }
+        }
+    }
+
+    pub(crate) fn stats(&self) -> MemoryStats {
+        let lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stats = MemoryStats {
+            dedicated: self.dedicated.load(Ordering::Relaxed) as u32,
+            dedicated_bytes: self.dedicated_bytes.load(Ordering::Relaxed),
+            ..MemoryStats::default()
+        };
+        for block in lists.iter().flat_map(|l| &l.blocks) {
+            stats.blocks += 1;
+            stats.block_bytes += block.tlsf.capacity();
+            stats.block_used_bytes += block.tlsf.used();
+        }
+        stats
+    }
+
+    /// The budget of each heap class: over the heap of the memory type that class prefers, so
+    /// on unified memory the three classes report the same heap.
+    pub(crate) fn budget(
+        &self,
+        instance: &ash::Instance,
+        physical: vk::PhysicalDevice,
+        extension: bool,
+    ) -> Vec<RhiMemoryBudget> {
+        let mut driver = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        if extension {
+            let mut props = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut driver);
+            // SAFETY: `physical` is this device's physical device on this live instance, and
+            // the device was made with VK_EXT_memory_budget, so its struct may extend the
+            // chain (VUID-VkPhysicalDeviceMemoryProperties2-pNext-pNext).
+            unsafe { instance.get_physical_device_memory_properties2(physical, &mut props) };
+        }
+        let lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        [
+            (HeapClass::DeviceLocal, MemoryLocation::DeviceLocal),
+            (HeapClass::Upload, MemoryLocation::Upload),
+            (HeapClass::Readback, MemoryLocation::Readback),
+        ]
+        .into_iter()
+        .filter_map(|(class, location)| {
+            let type_index = *self.candidates(!0, location).first()?;
+            let heap = self.heap_of(type_index);
+            let ours = self.heap_bytes[heap].load(Ordering::Relaxed);
+            // The driver's usage is the process's, and some drivers (lavapipe) report the
+            // system's there and never move it; `used` is this device's own, which a driver
+            // cannot get wrong, against the driver's budget.
+            let budget = if extension {
+                driver.heap_budget[heap]
+            } else {
+                self.heaps[heap].size
+            };
+            let used = ours;
+            let (mut free, mut largest) = (0u64, 0u64);
+            for (index, list) in lists.iter().enumerate() {
+                if self.heap_of((index / 2) as u32) != heap {
+                    continue;
+                }
+                for block in &list.blocks {
+                    free += block.tlsf.free_bytes();
+                    largest = largest.max(block.tlsf.largest_free());
+                }
+            }
+            let fragmentation = if free == 0 {
+                0.0
+            } else {
+                1.0 - (largest as f64 / free as f64) as f32
+            };
+            Some(RhiMemoryBudget {
+                class,
+                budget,
+                used,
+                fragmentation,
+            })
+        })
+        .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allocator(types: &[(vk::MemoryPropertyFlags, u32)], heaps: &[(u64, bool)]) -> Allocator {
+        let mut props = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: types.len() as u32,
+            memory_heap_count: heaps.len() as u32,
+            ..Default::default()
+        };
+        for (i, (flags, heap)) in types.iter().enumerate() {
+            props.memory_types[i] = vk::MemoryType {
+                property_flags: *flags,
+                heap_index: *heap,
+            };
+        }
+        for (i, (size, local)) in heaps.iter().enumerate() {
+            props.memory_heaps[i] = vk::MemoryHeap {
+                size: *size,
+                flags: if *local {
+                    vk::MemoryHeapFlags::DEVICE_LOCAL
+                } else {
+                    vk::MemoryHeapFlags::empty()
+                },
+            };
+        }
+        Allocator::new(&props)
+    }
+
+    use vk::MemoryPropertyFlags as F;
+    const GIB: u64 = 1 << 30;
+
+    /// A discrete GPU with a 256 MiB BAR window: VRAM, the window, system memory, cached.
+    fn discrete(bar: u64) -> Allocator {
+        allocator(
+            &[
+                (F::DEVICE_LOCAL, 0),
+                (F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT, 1),
+                (F::HOST_VISIBLE | F::HOST_COHERENT, 2),
+                (F::HOST_VISIBLE | F::HOST_COHERENT | F::HOST_CACHED, 2),
+            ],
+            &[(8 * GIB, true), (bar, true), (32 * GIB, false)],
+        )
+    }
+
+    #[test]
+    fn each_location_takes_its_memory_type() {
+        let gpu = discrete(256 << 20);
+        assert_eq!(gpu.candidates(!0, MemoryLocation::DeviceLocal)[0], 0);
+        assert_eq!(gpu.candidates(!0, MemoryLocation::Upload)[0], 2);
+        assert_eq!(gpu.candidates(!0, MemoryLocation::Readback)[0], 3);
+        // A 256 MiB window is not ReBAR: DeviceUpload is plain VRAM, written through staging.
+        assert_eq!(gpu.candidates(!0, MemoryLocation::DeviceUpload)[0], 0);
+        let rebar = discrete(8 * GIB);
+        assert_eq!(rebar.candidates(!0, MemoryLocation::DeviceUpload)[0], 1);
+        // The resource's type bits rule out types.
+        assert_eq!(gpu.candidates(0b1010, MemoryLocation::DeviceLocal), [1, 3]);
+        assert!(gpu.candidates(0b0001, MemoryLocation::Upload).is_empty());
+    }
+
+    #[test]
+    fn unified_memory_serves_every_location_from_one_type() {
+        let cpu = allocator(
+            &[(
+                F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT | F::HOST_CACHED,
+                0,
+            )],
+            &[(16 * GIB, true)],
+        );
+        for location in [
+            MemoryLocation::DeviceLocal,
+            MemoryLocation::Upload,
+            MemoryLocation::Readback,
+            MemoryLocation::DeviceUpload,
+        ] {
+            assert_eq!(cpu.candidates(!0, location), [0], "{location:?}");
+        }
+    }
+
+    #[test]
+    fn blocks_start_small_and_grow_to_the_heap_size() {
+        let gpu = discrete(256 << 20);
+        assert_eq!(gpu.block_size(0, 0), 32 << 20);
+        assert_eq!(gpu.block_size(0, 1), 64 << 20);
+        assert_eq!(gpu.block_size(0, 2), 128 << 20);
+        assert_eq!(gpu.block_size(0, 3), BLOCK_BYTES);
+        assert_eq!(gpu.block_size(0, 9), BLOCK_BYTES);
+        // The 256 MiB window takes 32 MiB blocks, starting at 4 MiB.
+        assert_eq!(gpu.preferred_block(1), 32 << 20);
+        assert_eq!(gpu.block_size(1, 0), 4 << 20);
+    }
+}

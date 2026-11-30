@@ -1,6 +1,6 @@
-//! The CTS's API on the Vulkan backend: `euc_rhi`'s descriptions, caps and errors, with this
-//! crate's instance, device, queues, fences and command lists in place of `euc_rhi`'s (the
-//! named imports shadow the glob's).
+//! The CTS's API on the Vulkan backend: `euc_rhi`'s descriptions, caps, errors and handles,
+//! with this crate's instance, device, queues, fences and command lists in place of `euc_rhi`'s
+//! (the named imports shadow the glob's).
 
 #![allow(unused_imports)]
 
@@ -12,10 +12,11 @@ macro_rules! wgpu_only {
     ($($item:item)*) => {};
 }
 
-/// No area past instance, device and queues is built yet: memory (RHI-10b), staging, readback
-/// and copies (RHI-10c), recording checks (RHI-11) and pipelines (RHI-12) drop their tests.
-/// As a slice lands, its area's arm keeps the items, as `target.rs` in `euc_rhi` does.
+/// Instance, device, queues and memory (RHI-10b) are built: an item that needs only `memory`
+/// is kept. Staging and copies (RHI-10c), readback (RHI-10d), recording checks (RHI-11) and
+/// pipelines (RHI-12) drop their tests. As a slice lands, its area joins the kept arm.
 macro_rules! needs {
+    (memory; $($item:item)*) => { $($item)* };
     ($($area:ident),+; $($item:item)*) => {};
 }
 

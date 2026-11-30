@@ -473,7 +473,7 @@ item 18).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | DIAG-07 | todo |
+| P4m | XS | DIAG-07 | review |
 
 **Goal.** Filed by the DIAG-07 done ruling (`reviews/done-sweep/batch27-ruling-A.md` P13; `reviews/done-sweep/retro-DIAG-07.md` S1). `is_private_field`
 misses `username`, `useremail` and `ipaddr` (its words match only whole), and `session_id`,
@@ -484,6 +484,39 @@ misses `username`, `useremail` and `ipaddr` (its words match only whole), and `s
 **Tests.** Each new name is redacted in a capture's log tail; an ordinary name is not.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture sessions), DIAG-07.
+
+**Built (review).** `is_private_field` reads three public lists.
+- `PRIVATE_FIELD_PARTS` match anywhere in the name, case aside. The DIAG-07 seven are joined by `jwt`, `bearer`, `ipv4`, `ipv6`, `email`, `user`, `account`, `addr`, `session`, `ticket`, `phone`, `private` and `signature`. So `username`, `useremail`, `ipaddr`, `address`, `session_id`, `private_key_path` and `clientIPv4` match.
+- `PRIVATE_FIELD_WORDS` (`key`, `ip`) match only as a whole word, so `keyframes`, `keyframeIndex`, `ship` and `shipId` are kept. Words split at every character that is not a letter or digit, and at camelCase boundaries (`name_words`), so `clientIp`, `peerIP`, `accessKey` and `keyId` match.
+- `PRIVATE_FIELD_PREFIXES` match at the start of any word. They are platform ids: `steam`, `epic`, `psn`, `xbl`, `xbox`, `xuid`, `gog`, `nintendo`, `discord` and `oculus`. So `player_steam_id`, `owner_xuid` and `ownerXuid` match.
+
+A field's whole value is redacted when it names a private member (`value_names_private`): an identifier or quoted string followed by `:` or `=`, not `::` or `==`. That is the shape of a Debug struct, a map or `key=value` text. A game extends the list with `CaptureSession::with_private_fields(parts)`, parts matched anywhere, and an empty part is ignored.
+
+Tests:
+- `the_wider_private_names_are_redacted`: 21 private names, among them every name the S1 review lists, and 10 ordinary ones. A game's part applies only when given.
+- `camel_case_words_ip_versions_and_inner_platform_prefixes_are_redacted`: the #896 review's C1, with 18 private names and 9 ordinary ones such as `keyframeIndex`, `shipId`, `tileX`, `stepCount` and `HTTPStatus`.
+- `a_value_that_names_a_private_member_is_redacted`: C2, with seven values redacted and eight kept, such as `Frame { index: 4 }`, `12:30`, `a::b`, `a == b` and a quoted `"user: none"`.
+- `a_capture_log_redacts_the_wider_names_and_a_games_own`: a capture's `log.txt` through a real session.
+
+The #896 review's second round (D1, D2):
+- The scan also reads inside quoted strings, so `body: "{\"token\":…}"` and `"token=abc"` are caught.
+- A digit suffix is still the word (`ip2`, `key2`), and a tab may come before the separator.
+- `euc_transport`'s layout-mismatch debug line names its client address `peer_addr`, so the name rule catches it.
+- Shape-based detection of IP and email values is DIAG-13.
+
+The module spec now says that message text is not redacted (`retro-DIAG-07.md` N1).
+
+### DIAG-13 The capture log redacts private values by their shape
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | DIAG-12 | todo |
+
+**Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, D2). DIAG-12 redacts a field by its name and by private member names inside its value. A value that is itself an IP address or an email address passes when nothing names it: `%from` under an ordinary name, or an address formatted into a value's text. Detect those values by their shape, in a capture's log tail: IPv4 and IPv6 addresses (with or without a port) and email addresses, replaced in place as `<redacted>`, without redacting version strings (`1.2.3`), times (`12:30:05`) or `a::b` paths. Also audit the engine's own `tracing` fields for addresses and ids logged under ordinary names, as D2 did for `euc_transport`'s `peer_addr`.
+
+**Tests.** Addresses and emails in values are redacted in a capture's log tail; versions, times, paths and hashes are not.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture sessions), DIAG-12.
 
 ## Module rules for implementers
 

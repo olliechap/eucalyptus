@@ -936,6 +936,24 @@ struct FogView {
     built: bool,
 }
 
+impl FogView {
+    /// Destroys every volume and buffer the view holds: RHI handles are not freed on drop
+    /// (ENV-29).
+    fn destroy(self, device: &Device) {
+        device.destroy_texture(self.lit);
+        device.destroy_texture(self.integrated);
+        device.destroy_buffer(self.uniform);
+        device.destroy_buffer(self.forward);
+        if let Some(acc) = self.media_acc {
+            device.destroy_buffer(acc);
+        }
+        if let Some((target, grid)) = self.smoke {
+            device.destroy_buffer(target);
+            device.destroy_buffer(grid);
+        }
+    }
+}
+
 /// The volumetric fog as prepared for this frame.
 #[derive(Clone, Copy)]
 struct FrameFog {
@@ -1949,17 +1967,7 @@ impl EnvironmentFeature {
             Some(v) if v.grid == grid => v,
             _ => {
                 if let Some(old) = self.fog_views.remove(&view.id) {
-                    ctx.device.destroy_texture(old.lit);
-                    ctx.device.destroy_texture(old.integrated);
-                    ctx.device.destroy_buffer(old.uniform);
-                    ctx.device.destroy_buffer(old.forward);
-                    if let Some(acc) = old.media_acc {
-                        ctx.device.destroy_buffer(acc);
-                    }
-                    if let Some((target, grid)) = old.smoke {
-                        ctx.device.destroy_buffer(target);
-                        ctx.device.destroy_buffer(grid);
-                    }
+                    old.destroy(ctx.device);
                 }
                 let made = (|| -> Result<FogView, RenderError> {
                     let forward = ctx.device.create_buffer(&BufferDesc::new(
@@ -3454,8 +3462,25 @@ impl RenderFeature for EnvironmentFeature {
                 // The froxel volume replaces the analytic height fog.
                 fog.enabled = false;
             }
-        } else {
-            self.fog_views.clear();
+        }
+        // Fog off frees every view's fog, and a view not drawn this frame frees its own
+        // (ENV-29).
+        let gone: Vec<ViewId> = self
+            .fog_views
+            .keys()
+            .copied()
+            .filter(|id| self.frame_fog.is_none() || !ctx.views.iter().any(|v| v.id == *id))
+            .collect();
+        if !gone.is_empty() {
+            let mut shared = self.shared.lock();
+            for id in gone {
+                if let Some(old) = self.fog_views.remove(&id) {
+                    old.destroy(ctx.device);
+                }
+                shared.fog_outputs.remove(&id);
+            }
+        }
+        if self.frame_fog.is_none() {
             self.shared.lock().fog_outputs.clear();
         }
         let sun = lit_sun.unwrap_or(own_sun);

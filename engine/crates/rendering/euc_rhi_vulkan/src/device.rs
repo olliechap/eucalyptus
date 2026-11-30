@@ -14,7 +14,9 @@ use crate::caps::{Adapter, QueuePlan};
 use crate::command::{CommandEncoder, PoolRecycler};
 use crate::instance::InstanceShared;
 use crate::log::ValidationLog;
+use crate::memory::Allocator;
 use crate::queue::{Fence, PhysQueue, Queue, Timeline};
+use crate::resources::Resources;
 
 /// One memory heap of the adapter as the driver reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +30,14 @@ pub struct MemoryHeap {
 pub(crate) struct Shared {
     pub label: String,
     pub raw: ash::Device,
+    pub physical: vk::PhysicalDevice,
+    /// The memory manager (RHI-10b).
+    pub memory: Allocator,
+    /// Buffers, textures, transient heaps and what waits to be freed (RHI-10b).
+    pub resources: Resources,
+    /// The device was made with `VK_EXT_memory_budget`.
+    pub memory_budget_ext: bool,
+    pub depth24_stencil8: vk::Format,
     pub info: AdapterInfo,
     pub caps: DeviceCaps,
     pub heaps: Vec<MemoryHeap>,
@@ -53,6 +63,8 @@ impl Drop for Shared {
         // destroying objects of a lost device is allowed (spec "Lost Device").
         unsafe {
             let _ = self.raw.device_wait_idle();
+            self.resources.destroy_all(self);
+            self.memory.destroy_all(&self.raw);
             self.pools.destroy_all(&self.raw);
             self.timeline.destroy(&self.raw);
             self.raw.destroy_device(None);
@@ -114,15 +126,22 @@ impl Device {
             .features(core)
             .push_next(&mut f12)
             .push_next(&mut f13);
+        let extensions = if s.memory_budget {
+            vec![ash::ext::memory_budget::NAME.as_ptr()]
+        } else {
+            Vec::new()
+        };
         let create_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_infos)
+            .enabled_extension_names(&extensions)
             .push_next(&mut features2);
         // SAFETY: `adapter.raw` is a physical device of this live instance; each family index
         // and queue count comes from its own queue family properties (the plan never takes more
         // queues than a family has, VUID-VkDeviceQueueCreateInfo-queueCount-00382); each family
         // appears once (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802); every feature turned
         // on was reported supported by `vkGetPhysicalDeviceFeatures2` (caps::query), and the
-        // 1.2 and 1.3 feature structs are valid on a 1.3 device.
+        // 1.2 and 1.3 feature structs are valid on a 1.3 device; the one extension asked for
+        // is in the device's extension list (caps::has_extension).
         let raw = unsafe { instance.raw.create_device(adapter.raw, &create_info, None) }
             .map_err(|err| RhiError::Device(format!("vkCreateDevice: {err}")))?;
         let mut queues = Vec::with_capacity(plan.queues.len());
@@ -145,6 +164,12 @@ impl Device {
                 }
             }
         }
+        // SAFETY: `adapter.raw` is a physical device of this live instance.
+        let memory_props = unsafe {
+            instance
+                .raw
+                .get_physical_device_memory_properties(adapter.raw)
+        };
         let caps = adapter.device_caps(desc.compressed_textures);
         let mut info = adapter.info.clone();
         info.caps = caps.clone();
@@ -154,6 +179,11 @@ impl Device {
             shared: Arc::new(Shared {
                 label: desc.label.clone(),
                 raw,
+                physical: adapter.raw,
+                memory: Allocator::new(&memory_props),
+                resources: Resources::default(),
+                memory_budget_ext: s.memory_budget,
+                depth24_stencil8: s.depth24_stencil8,
                 info,
                 caps,
                 heaps: adapter.heaps.clone(),
@@ -349,11 +379,14 @@ impl Device {
         self.shared.timeline.lost_error().map_or(Ok(()), Err)
     }
 
-    fn collect_garbage(&self) {
+    /// Frees destroyed resources and recycles command pools the GPU has finished with.
+    /// Returns how many resources were freed.
+    pub fn collect_garbage(&self) -> usize {
         let completed = self.shared.completed();
         self.shared.pools.collect(&self.shared.raw, completed);
         self.shared
             .timeline
             .collect_semaphores(&self.shared.raw, completed);
+        self.collect_resources(completed)
     }
 }

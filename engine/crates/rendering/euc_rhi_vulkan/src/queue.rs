@@ -498,6 +498,21 @@ impl Queue {
             );
             runs
         });
+        if lists.iter().any(|list| !list.aliases.is_empty()) {
+            let events: Vec<euc_rhi::AliasEvent> = lists
+                .iter()
+                .flat_map(|list| list.aliases.iter().copied())
+                .collect();
+            shared.resources.placed().check(&events, |earlier, later| {
+                shared.errors.report(
+                    ValidationKind::Aliasing,
+                    format!(
+                        "{later:?} is used after {earlier:?} in one submit, and their memory \
+                         overlaps; record Barrier::Aliasing {{ after: {later:?} }} between them"
+                    ),
+                );
+            });
+        }
         let mut submitted = shared
             .timeline
             .submitted

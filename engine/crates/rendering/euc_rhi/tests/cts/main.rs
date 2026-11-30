@@ -11,6 +11,7 @@ mod device;
 mod formats;
 mod instance;
 mod lifetime;
+mod memory;
 mod pipelines;
 mod pso_disk;
 mod queues;

@@ -52,6 +52,10 @@ pub(crate) struct Timeline {
     pub(crate) loss: Arc<LossState>,
     /// Readback buffers mapped in place by a read not yet taken or dropped (RHI-27).
     pub(crate) in_place: Arc<Mutex<std::collections::HashSet<wgpu::Buffer>>>,
+    /// Where the placed resources sit, for the aliasing check each submit runs (RHI-10b).
+    pub(crate) placed: Mutex<crate::AliasTracker>,
+    /// Placed resources alive: while 0, encoders note nothing for the check.
+    pub(crate) placed_count: std::sync::atomic::AtomicUsize,
     /// The passes of the last [`BREADCRUMB_SUBMITS`] submits, by serial (RHI-08).
     breadcrumbs: Mutex<VecDeque<SubmitMarks>>,
     /// Encoder lists handed back by submitted command lists, for the next encoders (RHI-32).
@@ -115,6 +119,8 @@ impl Timeline {
             indices: Mutex::new(VecDeque::new()),
             loss,
             in_place: Arc::default(),
+            placed: Mutex::default(),
+            placed_count: std::sync::atomic::AtomicUsize::new(0),
             breadcrumbs: Mutex::new(VecDeque::with_capacity(BREADCRUMB_SUBMITS)),
             scratch: Mutex::new(Vec::new()),
             lost_at: Mutex::new(None),
@@ -621,6 +627,9 @@ impl Queue {
             buffers.push(list.raw);
             scratches.push(list.scratch);
         }
+        if scratches.iter().any(|s| !s.aliases.is_empty()) {
+            self.check_aliasing(scratches.iter().flat_map(|s| s.aliases.iter().copied()));
+        }
         let (serial, _) = self.timeline.submit_marked_reading(
             buffers,
             scratches.iter().flat_map(EncoderScratch::marks),
@@ -638,6 +647,26 @@ impl Queue {
             }
         }
         Ok(serial)
+    }
+
+    /// Runs the aliasing rule over one submit's uses of placed resources, in list order, and
+    /// logs each pair used at once without an aliasing barrier (RHI-10b). The submit still runs.
+    fn check_aliasing(&self, events: impl Iterator<Item = crate::AliasEvent>) {
+        let events: Vec<crate::AliasEvent> = events.collect();
+        let placed = self
+            .timeline
+            .placed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        placed.check(&events, |earlier, later| {
+            self.errors.report(
+                ValidationKind::Aliasing,
+                format!(
+                    "{later:?} is used after {earlier:?} in one submit, and their memory \
+                     overlaps; record Barrier::Aliasing {{ after: {later:?} }} between them"
+                ),
+            );
+        });
     }
 }
 

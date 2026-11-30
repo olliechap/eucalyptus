@@ -322,10 +322,11 @@ pub enum Barrier {
         queue_transfer: Option<QueueTransfer>,
         split: SplitPhase,
     },
-    /// `after` starts using memory `before` used.
+    /// `after` starts using memory `before` used: the aliasing barrier between two placed
+    /// resources that share memory (RHI-10b). `after`'s contents are undefined until written.
     Aliasing {
-        before: Option<Texture>,
-        after: Texture,
+        before: Option<crate::Placed>,
+        after: crate::Placed,
     },
 }
 
@@ -435,6 +436,9 @@ pub(crate) struct EncoderScratch {
     /// Its in-stream reads (RHI-26), which its submit settles with its serial; dropped
     /// unsettled, each marks its read abandoned.
     pub(crate) reads: Vec<PendingRead>,
+    /// The placed resources it used and the aliasing barriers it recorded, in order, while
+    /// the device has placed resources (RHI-10b); `Queue::submit` checks them.
+    pub(crate) aliases: Vec<crate::AliasEvent>,
 }
 
 impl EncoderScratch {
@@ -451,6 +455,7 @@ impl EncoderScratch {
         self.open_splits.clear();
         self.mapped_writes.clear();
         self.reads.clear();
+        self.aliases.clear();
     }
 }
 
@@ -468,6 +473,9 @@ pub struct CommandEncoder {
     /// The staging ring's frame at the first `copy_from_staging`.
     staging_frame: Option<u64>,
     scratch: EncoderScratch,
+    /// The device had placed resources, and `rhi.validate` was on, when recording began: uses
+    /// are noted for the aliasing check (RHI-10b).
+    alias_tracking: bool,
 }
 
 /// A closed list of commands, ready for [`crate::Queue::submit`].
@@ -516,7 +524,9 @@ impl CommandEncoder {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
         let mut scratch = device.take_encoder_scratch();
         scratch.pipelines.begin(device.pipeline_cache());
+        let alias_tracking = device.has_placed() && device.validation_enabled();
         Self {
+            alias_tracking,
             device,
             queue,
             pass: Pass::None,
@@ -578,6 +588,16 @@ impl CommandEncoder {
         true
     }
 
+    /// Notes a use of `resource` for the aliasing check, while the device has placed
+    /// resources (RHI-10b); otherwise does nothing, so recording without them pays one branch.
+    fn alias_use(&mut self, resource: impl Into<crate::Placed>) {
+        if self.alias_tracking {
+            self.scratch
+                .aliases
+                .push(crate::AliasEvent::Use(resource.into()));
+        }
+    }
+
     // ----- barriers -----
 
     /// Validates barriers from the render graph. `wgpu` inserts the real barriers itself, so
@@ -594,6 +614,7 @@ impl CommandEncoder {
             match *barrier {
                 Barrier::Global { .. } => {}
                 Barrier::Buffer { buffer, .. } => {
+                    self.alias_use(buffer);
                     if self.device.with_buffer_desc(buffer, |_| ()).is_none() {
                         self.report(
                             ValidationKind::InvalidHandle,
@@ -602,16 +623,27 @@ impl CommandEncoder {
                     }
                 }
                 Barrier::Aliasing { before, after } => {
-                    for texture in before.into_iter().chain([after]) {
-                        if self.device.with_texture_desc(texture, |_| ()).is_none() {
+                    for resource in before.into_iter().chain([after]) {
+                        let live = match resource {
+                            crate::Placed::Texture(t) => self.device.with_texture_desc(t, |_| ()),
+                            crate::Placed::Buffer(b) => self.device.with_buffer_desc(b, |_| ()),
+                        };
+                        if live.is_none() {
                             self.report(
                                 ValidationKind::InvalidHandle,
-                                format!("aliasing barrier on destroyed texture {texture:?}"),
+                                format!("aliasing barrier on destroyed {resource:?}"),
                             );
                         }
                     }
-                    for mip in 0..16 {
-                        self.scratch.texture_states.remove(&(after, mip));
+                    if self.alias_tracking {
+                        self.scratch
+                            .aliases
+                            .push(crate::AliasEvent::Activate(after));
+                    }
+                    if let crate::Placed::Texture(after) = after {
+                        for mip in 0..16 {
+                            self.scratch.texture_states.remove(&(after, mip));
+                        }
                     }
                 }
                 Barrier::Texture {
@@ -621,7 +653,10 @@ impl CommandEncoder {
                     after,
                     split,
                     ..
-                } => self.texture_barrier(texture, range, before, after, split),
+                } => {
+                    self.alias_use(texture);
+                    self.texture_barrier(texture, range, before, after, split);
+                }
             }
         }
     }
@@ -998,6 +1033,11 @@ impl CommandEncoder {
                 layer,
             } => (texture, mip, layer),
             ViewRef::View(view) => {
+                if self.alias_tracking
+                    && let Some(texture) = self.device.view_texture(view)
+                {
+                    self.alias_use(texture);
+                }
                 return match self.device.view_raw(view) {
                     Some(raw) => Some(raw),
                     None => {
@@ -1010,6 +1050,7 @@ impl CommandEncoder {
                 };
             }
         };
+        self.alias_use(texture);
         let usage = if depth {
             TextureUsage::DEPTH_STENCIL
         } else {
@@ -1520,6 +1561,7 @@ impl CommandEncoder {
         size: u64,
     ) -> Result<Readback, RhiError> {
         self.device.alive()?;
+        self.alias_use(buffer);
         if self.in_pass() {
             return Err(self.refuse_read(
                 ValidationKind::EncoderState,
@@ -1620,6 +1662,8 @@ impl CommandEncoder {
         if !self.require_no_pass("copy_buffer") || size == 0 {
             return;
         }
+        self.alias_use(src);
+        self.alias_use(dst);
         let (Some(src_raw), Some(dst_raw)) =
             (self.device.buffer_raw(src), self.device.buffer_raw(dst))
         else {
@@ -1669,6 +1713,8 @@ impl CommandEncoder {
         if !self.require_no_pass("copy_buffer_to_texture") {
             return;
         }
+        self.alias_use(src);
+        self.alias_use(dst);
         let (Some(buffer), Some(texture)) =
             (self.device.buffer_raw(src), self.device.texture_raw(dst))
         else {
@@ -1699,6 +1745,8 @@ impl CommandEncoder {
         if !self.require_no_pass("copy_texture_to_buffer") {
             return;
         }
+        self.alias_use(src);
+        self.alias_use(dst);
         let (Some(texture), Some(buffer)) =
             (self.device.texture_raw(src), self.device.buffer_raw(dst))
         else {
@@ -1733,6 +1781,8 @@ impl CommandEncoder {
         if !self.require_no_pass("copy_texture") {
             return;
         }
+        self.alias_use(src);
+        self.alias_use(dst);
         let (Some(src_raw), Some(dst_raw)) =
             (self.device.texture_raw(src), self.device.texture_raw(dst))
         else {
@@ -1756,6 +1806,7 @@ impl CommandEncoder {
         if !self.require_no_pass("clear_buffer") {
             return;
         }
+        self.alias_use(buffer);
         let Some(raw) = self.device.buffer_raw(buffer) else {
             self.report(
                 ValidationKind::InvalidHandle,
@@ -1797,6 +1848,7 @@ impl CommandEncoder {
         if data.is_empty() || !self.require_no_pass("update_buffer") {
             return;
         }
+        self.alias_use(buffer);
         if !data.len().is_multiple_of(4) || !offset.is_multiple_of(4) {
             self.report(
                 ValidationKind::EncoderState,
@@ -1822,6 +1874,7 @@ impl CommandEncoder {
         if !self.require_no_pass("copy_from_staging") {
             return;
         }
+        self.alias_use(dst);
         let Some(src_raw) = self.staging_source(src) else {
             return;
         };
@@ -1868,6 +1921,7 @@ impl CommandEncoder {
         if !self.require_no_pass("copy_staging_to_texture") {
             return;
         }
+        self.alias_use(dst);
         let Some(src_raw) = self.staging_source(&src.slice()) else {
             return;
         };
