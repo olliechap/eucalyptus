@@ -442,7 +442,8 @@ const RC_VISIBILITY_RAMP: f32 = 0.5;
 // Radiance arriving at camera-relative p from d out of the radiance cache: trilinear over the
 // traced probes outside geometry of the finest level whose window holds the eight around p
 // (else the coarsest, clamped), each weighted by whether p is in its view (its texel toward p
-// hit nothing nearer, LGT-42); w is 1 where any was read, else 0.
+// hit nothing nearer, LGT-42); w is the share of the trilinear weight so kept where any was
+// read (LGT-44), else 0.
 fn rc_sample(p: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
     let n = frame.gi.y;
     let nf = f32(n);
@@ -513,7 +514,7 @@ fn rc_sample(p: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
         weight = weight + w;
     }
     if (weight > 1e-4) {
-        return vec4<f32>(sum * (1.0 / weight), 1.0);
+        return vec4<f32>(sum * (1.0 / weight), weight);
     }
     return vec4<f32>(0.0);
 }
@@ -675,7 +676,7 @@ fn surface_cache_light(@builtin(workgroup_id) wg: vec3<u32>,
     let pm = sc_card_point(card, x - card.at.x, y - card.at.y, nd.w);
     let p = sc_to_world(inst, pm);
     let n = sc_normalize(sc_to_world_dir(inst, nd.xyz));
-    let bias = 2.0 * inst.voxel;
+    let bias = inst.voxel;
     let o = p + n * bias;
     var direct = vec3<f32>(0.0);
     if (frame.to_sun.w > 0.5) {
@@ -747,7 +748,11 @@ fn surface_cache_light(@builtin(workgroup_id) wg: vec3<u32>,
     var indirect = estimate;
     if (tile.w == 0u) {
         let old = lighting[at * 2u + 1u].xyz;
-        indirect = old + (estimate - old) * BOUNCE_BLEND;
+        // `bounce_blend` in the twin (LGT-44).
+        let le = 0.2126 * estimate.x + 0.7152 * estimate.y + 0.0722 * estimate.z;
+        let lo = 0.2126 * old.x + 0.7152 * old.y + 0.0722 * old.z;
+        let blend = min(max(abs(le - lo) / max(le + lo, 1e-4), BOUNCE_BLEND), 1.0);
+        indirect = old + (estimate - old) * blend;
     }
     lighting[at * 2u] = vec4<f32>(direct, 0.0);
     lighting[at * 2u + 1u] = vec4<f32>(indirect, 0.0);

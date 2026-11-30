@@ -161,7 +161,8 @@ impl CapacityMap {
 }
 
 fn check_tile(grid: &GridDesc, tile: &TileCapacity) -> Result<(), PopulationError> {
-    let area = SpawnTile::size_m(grid).powi(2) as f32;
+    let side = SpawnTile::size_m(grid);
+    let area = (side * side) as f32;
     let ok = tile.sidewalk_m2.is_finite()
         && (0.0..=area).contains(&tile.sidewalk_m2)
         && tile.lane_m.is_finite()

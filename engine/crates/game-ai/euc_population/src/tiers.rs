@@ -2,7 +2,7 @@
 //! agent should be in, with hysteresis, and the plan of promotions, tier changes and demotions
 //! for one tick. Pure: it reads the store and the live agents and changes nothing.
 
-use euc_math::{Vec3, WorldPos};
+use euc_math::{det, Vec3, WorldPos};
 use euc_world::CellId;
 
 use crate::{AgentId, PopTier, PopulationError, VirtualAgentStore};
@@ -134,7 +134,9 @@ impl ViewCone {
     }
 
     /// Whether `pos` is in the cone from `eye`. The eye's own point counts as seen; a cone
-    /// with no direction or a non-finite field sees everything within range.
+    /// with no direction or a non-finite field sees everything within range. The edge is
+    /// `det::cos(half_angle_rad)` (POP-12), so in strict mode the same points are seen on every
+    /// platform; outside it that is the platform's `cos`, as before.
     pub fn sees(&self, eye: WorldPos, pos: WorldPos) -> bool {
         let v = pos.relative_to(eye);
         let dist = eye.distance(pos);
@@ -151,7 +153,7 @@ impl ViewCone {
             return true;
         }
         let cos = v.normalize_or_zero().dot(f);
-        cos >= self.half_angle_rad.cos()
+        cos >= det::cos(self.half_angle_rad)
     }
 }
 

@@ -18,7 +18,7 @@ partition's cells (POP-10, review): `"district"` and `"spawn_capacity"` payload 
 (review): records for every member without an entity, stepped at 1 Hz near a source and
 0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual agents come
 alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s
-dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. The `pop_*` agent surface is POP-05 (review): a generated city in a
+dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. View cones and `pop_spawn` are on `det` (POP-12, review). The `pop_*` agent surface is POP-05 (review): a generated city in a
 headless session, density per tile and heatmaps. The other
 WPs are outlines. Settings: 18 keys, 9 live.
 
@@ -1171,13 +1171,93 @@ sources by their look-ahead), and retire surpluses out of view; `pop.density_sca
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | POP-04 | todo |
+| P4 | XS | POP-04 | review |
 
-**Goal.** Filed by the POP-04 done ruling (`reviews/done-sweep/batch30-ruling.md` F2; `reviews/done-sweep/retro-b30-prs.md` POP-04
-S1). `ViewCone::sees` uses the platform `cos` in a shipping shared crate. Use
-`euc_math::det::cos`, or store the cosine once through it.
+**Goal.** Filed by the POP-04 done ruling (`reviews/done-sweep/batch30-ruling.md` F2;
+`reviews/done-sweep/retro-b30-prs.md` POP-04 S1). `ViewCone::sees` uses the platform `cos` in a
+shipping shared crate, so in strict mode an agent on a cone's edge can be seen on one platform
+and not on another, and a tier plan (who is promoted, who is held) differs. The cone's edge
+goes through `euc_math::det::cos`, and nothing else in `euc_population` calls a platform
+transcendental on a path that changes simulation state.
 
-**Tests.** A strict-mode test pins a cone-edge decision.
+**Read first.** Module spec: "Implementation status" (POP-04's `ViewCone`), What to build
+item 6 (tiers). The math module spec's `det` section and MATH-14 in its build spec (the same
+fix for `Quat::from_axis_angle`, and how its result was pinned). `euc_math/src/det.rs`
+(`cos`, `set_strict`, `soft::cos64`, `soft::sin64`). `euc_population/src/tiers.rs`
+(`ViewCone`, `TierSource::sees`, the planner's two calls), `agent_surface.rs` (`pop_spawn`),
+`capacity.rs` and `payload.rs` (the spawn tile's area). `euc_gameplay/tests/movement_strict.rs`
+(GAME-48's guard against platform transcendentals).
+
+**Change.** `euc_population`: `src/tiers.rs`, `src/agent_surface.rs`, `src/capacity.rs`,
+`src/payload.rs`; new `tests/view_cone_strict.rs`. No other crate.
+
+**API.** None changes. `ViewCone` keeps its public fields and `from_fov`; `sees` keeps its
+signature.
+
+**Steps.**
+1. `ViewCone::sees` compares the normalised dot with `det::cos(self.half_angle_rad)`. Outside
+   strict mode that is the platform's `cos`, so non-strict results do not move.
+2. Audit `src` for every platform transcendental (`sin`, `cos`, `tan`, `atan2`, `exp`, `ln`,
+   `powf`, `powi`, `hypot` and the rest; IEEE `sqrt` is exact and allowed) and route each one on
+   a path that writes simulation state through `det`.
+3. A strict-mode test binary of its own (strict mode is process-wide) with the cone-edge
+   cross-check, a pinned hash of the edge decisions, and GAME-48's source guard.
+
+**Tests.** `tests/view_cone_strict.rs`: a sweep of 62 half angles with 33 points each at
+1e-7 rad steps across the edge (about an ulp of the cosine), where `sees` must equal the dot
+against `det::soft::cos` point for point and both sides of the edges occur; the sweep's
+decisions are pinned by an FNV-1a hash; and no file in `src` calls a platform transcendental.
+Every existing `euc_population` test passes unchanged.
+
+**Settings.** None.
+
+**Done when.** `sees` and `pop_spawn` are on `det`; the strict test, the guard and the crate's
+suite pass; the module spec, this file and `progress.md` say so.
+
+**Review.** Outside strict mode the cone's bits are the old ones; no existing golden moved;
+the guard scans every file in `src` (it fails if `src` gains a folder it does not scan).
+
+**Built (review).** `ViewCone::sees` compares against `det::cos(half_angle_rad)`; `pop_spawn`
+places agents on the disc with `det::soft::cos64` and `det::soft::sin64`; the spawn tile's area
+squares by multiplication instead of `powi(2)`. `tests/view_cone_strict.rs` holds the edge
+cross-check, the pinned sweep (`0x39d5_3a7f_3e78_9bb4`) and the source guard. Provisional on:
+nothing (POP-04 is done). The audit found, in `src`:
+
+- `tiers.rs`, `ViewCone::sees`: `half_angle_rad.cos()`, on the tick (the planner's visibility
+  for every live and candidate agent). Now `det::cos`.
+- `agent_surface.rs`, `pop_spawn`: `a.cos()` and `a.sin()` (f64) placing new virtual agents.
+  Tools builds only, but the positions become simulation state. Now `det::soft`.
+- `capacity.rs` (`check_tile`) and `payload.rs` (the capacity cell's check): `powi(2)` for a
+  tile's area. `powi`'s precision is unspecified across targets; the value only bounds a check,
+  but it is now `side * side`, exact everywhere.
+- Test-only, left alone: `tests/density.rs` generates its fixtures with `powf`, `cos` and
+  `sin`; `tests/agent_surface.rs` uses `powi` in an assertion. Neither writes simulation state.
+
+Choices made here:
+
+- **`det::cos` per call, not a stored cosine.** `ViewCone`'s fields are public and built as
+  literals in tests and by games; a cached cosine beside `half_angle_rad` could disagree with it.
+  One `det::cos` per visibility test is a few dozen flops in strict mode and the platform's
+  `cos` otherwise, so the planner's cost does not change measurably.
+- **`pop_spawn` uses `det::soft` in every mode.** There is no `f64` switch in `det`, and the
+  angle is `f64`; going through `det::cos(a as f32)` would lose precision on a 2 km disc. The
+  tool is not hot, so it takes the strict functions always: a session's spawns are the same on
+  every platform whether or not strict mode is on. Its existing tests pass unchanged (they
+  check spawns against the disc, not exact positions).
+- **The guard is GAME-48's, copied.** A per-crate source scan is what the engine already uses
+  (`euc_gameplay`); a workspace lint across shared crates is filed as VER-41 rather than built
+  here.
+- **No monotonicity check at the edge.** At ulp steps the f32 normalised dot rounds both ways,
+  so a ray can flip seen and unseen more than once near its edge; the test asserts agreement
+  with the `det` formula instead.
+
+Still open:
+- VER-41 (outline): a workspace check that stops platform transcendentals in simulation code
+  of every shared crate, not only `euc_gameplay` and `euc_population`.
+- Person check: the pinned sweep hash is a new golden (verification rule 2); approve it, and
+  run `cargo test -p euc_population --test view_cone_strict` on ARM and Windows (VER-23's
+  cross-platform run) to see the same hash.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 **Spec.** [population.md](../../modules/game-ai/population.md), POP-04.
 

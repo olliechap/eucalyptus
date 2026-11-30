@@ -111,9 +111,9 @@ pub use streamed_captures::{
     StreamedCapture, StreamedCaptures, REFLECTION_CAPTURES_NAME, REFLECTION_CAPTURE_NAME,
 };
 pub use surface_cache::{
-    capture_cards, CacheLighting, CardAtlas, CardCapture, CardTexel, CpuSurfaceCache, FramePlan,
-    GiInstance, GiMeshDesc, GiMeshId, RayHit, ResidentCard, SurfaceCache, SurfaceCacheSettings,
-    SurfaceCacheStats,
+    capture_cards, card_albedo, specular_albedo, CacheLighting, CardAtlas, CardCapture, CardTexel,
+    CpuSurfaceCache, FramePlan, GiInstance, GiMeshDesc, GiMeshId, RayHit, ResidentCard,
+    SurfaceCache, SurfaceCacheSettings, SurfaceCacheStats,
 };
 pub use surface_cache_gpu::{
     SurfaceCacheGpu, GI_SDF_CLIPMAP, GI_SDF_CLIPMAP_LISTS, SURFACE_CACHE_COMBINE_PASS,

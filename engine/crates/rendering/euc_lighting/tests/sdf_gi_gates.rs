@@ -2,6 +2,8 @@
 //! the resolve) against the path-traced reference at Medium and High, the response to a light
 //! switched on and a door opened (`test_gi_response`, the budget row "GI lag after light switch /
 //! door open"), and the leaking test (a sealed room beside a sunlit one, thin walls included).
+//! LGT-44 adds the white furnace (the energy row) and 300 frames of a static camera (the temporal
+//! row), and holds the others to what it reached.
 //!
 //! The scenes are boxes in the shared rig (`common`), held by the GI caches with fields and
 //! cards made as the cook's defaults make them (`common::gi`). The reference is traced once at
@@ -294,13 +296,13 @@ fn the_reference_is_the_scene_s() {
 
 #[test]
 fn medium_and_high_match_the_path_traced_reference() {
-    // Bounds by POST-03's rule: the measured FLIP times 1.3, rounded up to three decimals.
-    // Measured on lavapipe: Medium 0.1637, High 0.1504, screen-space GI 0.7506. Both are above
-    // the module spec's ceilings (0.10 Medium, 0.05 High): the walls and ceiling away from the
-    // sunlit patch are 20% to 35% darker than the reference (Still open in LGT-42).
+    // Medium at the module spec's ceiling, 0.10 (LGT-44; measured on lavapipe 0.0950).
+    // High over its ceiling, 0.05, by POST-03's rule: the measured FLIP times 1.3, rounded up to
+    // three decimals (measured 0.0802; Still open in LGT-44). LGT-42's bounds were 0.213 and
+    // 0.196.
     let cases = [
-        ("sdf_gi_medium", QualityTier::Medium, 0.213f32),
-        ("sdf_gi_high", QualityTier::High, 0.196f32),
+        ("sdf_gi_medium", QualityTier::Medium, 0.100f32),
+        ("sdf_gi_high", QualityTier::High, 0.105f32),
     ];
     let Some(device) = Device::headless_for_test() else {
         return;
@@ -331,15 +333,15 @@ fn medium_and_high_match_the_path_traced_reference() {
             result.mean, result.p99
         );
         assert!(result.mean <= bound, "{name}: FLIP {}", result.mean);
-        // Far closer than the screen-space GI it replaces, and within 20% of the reference's
-        // light (measured 16.5% and 15.7% under it).
+        // Far closer than the screen-space GI it replaces, and within 8% of the reference's
+        // light (measured 4.6% under at Medium, 0.9% over at High; LGT-42 held it to 20%).
         assert!(
             result.mean <= 0.5 * ssgi_flip,
             "{name}: {} {ssgi_flip}",
             result.mean
         );
         assert!(
-            (got - want).abs() <= 0.2 * want,
+            (got - want).abs() <= 0.08 * want,
             "{name}: {got} against {want}"
         );
         against_golden(&device, name, &image);
@@ -406,12 +408,14 @@ fn test_gi_response() {
         });
         eprintln!("{t:?} lamp: {lamp} frames to 90%; {curve:.2?}");
         assert!(rig.r.device().take_validation_errors().is_empty());
-        // The budget row's hard limit, 8 frames. Measured on lavapipe: Medium door 4, lamp 8;
-        // High door 7, lamp 7. The target, 4, holds only for Medium's door (Still open in LGT-42).
-        for (name, frames) in [("door", door), ("lamp", lamp)] {
+        // The budget row's target, 4 frames, for the door; the lamp at what is reached, under
+        // the hard limit of 8 (LGT-44, Still open). Measured on lavapipe: door 4 and 4 frames, lamp 6 and 6 at
+        // Medium and High. LGT-42
+        // held both to 8.
+        for (name, frames, bound) in [("door", door, 4), ("lamp", lamp, 6)] {
             assert!(
-                frames <= 8,
-                "{t:?} {name}: {frames} frames, the hard limit is 8"
+                frames <= bound,
+                "{t:?} {name}: {frames} frames, at most {bound}"
             );
         }
     }
@@ -502,5 +506,145 @@ fn the_sealed_room_stays_dark() {
             assert!(mean <= 0.005 * exterior, "{t:?} {thickness}: {mean}");
             assert!(worst <= 0.013 * exterior, "{t:?} {thickness}: {worst}");
         }
+    }
+}
+
+// ----- energy -----
+
+/// A closed 6 m room whose every surface emits `emission` nits and has base colour `base`,
+/// fully rough: the white furnace of the module spec's energy row. The camera looks into a
+/// corner, so walls, floor and ceiling are all in view.
+fn furnace(base: f32, emission: f32) -> Setup {
+    let mut s = grey(base);
+    s.emissive = [emission; 3];
+    let t = 0.4f32;
+    let half = 3.0 + t * 0.5;
+    let len = 6.0 + 2.0 * t;
+    setup(
+        vec![
+            block([0.0, -t * 0.5, 0.0], [len, t, len], s),
+            block([0.0, 3.0 + t * 0.5, 0.0], [len, t, len], s),
+            block([0.0, 1.5, -half], [len, 3.0, t], s),
+            block([0.0, 1.5, half], [len, 3.0, t], s),
+            block([-half, 1.5, 0.0], [t, 3.0, 6.0], s),
+            block([half, 1.5, 0.0], [t, 3.0, 6.0], s),
+        ],
+        None,
+        0.0,
+        Vec3::new(-2.0, 1.2, 2.0),
+        Vec3::new(1.5, 1.6, -1.5),
+    )
+}
+
+#[test]
+fn the_white_furnace_keeps_its_energy() {
+    // In a closed room where every surface emits E and reflects a share ρ of what reaches it
+    // under diffuse light, the radiance arriving everywhere is E / (1 − ρ); the GI's gathered
+    // irradiance over π is held to it within the module spec's 2%. ρ is the cards' albedo as the
+    // atlas stores it (`card_albedo`, the engine BRDF's reflectance under diffuse light, eight
+    // bits).
+    let (base, emission) = (0.5f32, 100.0f32);
+    let setup = furnace(base, emission);
+    let rho = (euc_lighting::card_albedo([stored(base); 3], 1.0, 0.0)[1] * 255.0).round() / 255.0;
+    let expected = emission / (1.0 - rho);
+    for t in [QualityTier::Medium, QualityTier::High] {
+        let Some(mut rig) = gi_rig(&setup, tier(t), 128) else {
+            return;
+        };
+        for _ in 0..64 {
+            rig.render();
+        }
+        assert!(rig.r.device().take_validation_errors().is_empty());
+        let probes = rig
+            .lighting
+            .read_screen_probes(rig.r.device())
+            .expect("probes");
+        let served: Vec<f32> = probes
+            .iter()
+            .filter(|c| c[3] > 0.0)
+            .map(|c| c[1] / std::f32::consts::PI)
+            .collect();
+        assert!(
+            served.len() * 10 >= probes.len() * 9,
+            "{t:?}: {}",
+            served.len()
+        );
+        let mean = served.iter().sum::<f32>() / served.len() as f32;
+        let error = mean / expected - 1.0;
+        eprintln!(
+            "{t:?}: gathered radiance {mean:.1} nits against {expected:.1} ({:+.2}%)",
+            100.0 * error
+        );
+        assert!(error.abs() <= 0.02, "{t:?}: {mean} against {expected}");
+    }
+}
+
+// ----- temporal stability -----
+
+/// The lit image's per-pixel relative standard deviation over `frames` frames after `warm`:
+/// the mean over pixels of σ / μ, and the view's mean luminance's frame-to-frame σ / μ.
+fn stability(rig: &mut Rig, warm: u32, frames: u32) -> (f32, f32) {
+    for _ in 0..warm {
+        rig.render();
+    }
+    let n = (rig.view.width * rig.view.height) as usize;
+    let (mut sum, mut sum2) = (vec![0.0f64; n], vec![0.0f64; n]);
+    let mut means = Vec::new();
+    for _ in 0..frames {
+        rig.render();
+        let lit = rig.read(LIT_HDR).expect("lit HDR");
+        let mut m = 0.0f64;
+        for (i, c) in lit.iter().enumerate() {
+            let l = f64::from(c[1]);
+            sum[i] += l;
+            sum2[i] += l * l;
+            m += l;
+        }
+        means.push(m / n as f64);
+    }
+    let f = f64::from(frames);
+    let mut cv = 0.0f64;
+    let mut counted = 0usize;
+    for i in 0..n {
+        let mu = sum[i] / f;
+        if mu <= 1e-3 {
+            continue;
+        }
+        let var = (sum2[i] / f - mu * mu).max(0.0);
+        cv += var.sqrt() / mu;
+        counted += 1;
+    }
+    let mm = means.iter().sum::<f64>() / f;
+    let mv = means.iter().map(|m| (m - mm) * (m - mm)).sum::<f64>() / f;
+    ((cv / counted.max(1) as f64) as f32, (mv.sqrt() / mm) as f32)
+}
+
+#[test]
+fn the_gi_is_stable_over_300_frames() {
+    // The module spec's temporal row: a static camera for 300 frames after convergence, each
+    // pixel's luminance steady. Lighting tests run without TAA or post, so this is the lit HDR
+    // straight from the resolve.
+    for t in [QualityTier::Medium, QualityTier::High] {
+        let Some(mut rig) = gi_rig(&window_room(false), tier(t), 128) else {
+            return;
+        };
+        let (pixel, view) = stability(&mut rig, 32, 300);
+        assert!(rig.r.device().take_validation_errors().is_empty());
+        eprintln!(
+            "{t:?}: per-pixel σ/μ {:.2}% (mean over pixels), the view's mean σ/μ {:.2}%",
+            100.0 * pixel,
+            100.0 * view
+        );
+        // Bounds by POST-03's rule, the measured values times 1.3 (Medium 19.3% and 1.86%,
+        // High 11.2% and 1.64% on lavapipe). The module spec's row asks for 1% variance: read
+        // as the relative variance σ²/μ², High measures 1.26% and Medium 3.7%; read as σ/μ, the
+        // screen probes' gather is ten to twenty times over it without TAA (Still open in
+        // LGT-44).
+        let bound = match t {
+            QualityTier::Medium => 0.251,
+            _ => 0.146,
+        };
+        assert!(pixel <= bound, "{t:?}: per-pixel σ/μ {pixel}");
+        assert!(view <= 0.025, "{t:?}: the view's σ/μ {view}");
     }
 }

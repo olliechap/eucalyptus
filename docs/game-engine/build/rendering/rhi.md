@@ -2515,14 +2515,17 @@ Expanded in `plans/p4w-rhi34-expansion.md`; ruled by the architect (Decision Mak
   wasm-opt).
 - Tests: `page::creation_reports_errors_without_waiting`, `blocking_waits_refuse_on_a_page`,
   `end_frame_neither_waits_nor_completes`, `a_broken_pipeline_fails_after_its_pop`,
-  `an_oom_on_a_page_is_reported_as_oom`, `settings::low_latency_is_off_in_a_browser`,
+  `an_oom_on_a_page_is_reported_as_oom`, `a_second_request_for_a_pipeline_logs_nothing`,
+  `settings::low_latency_is_off_in_a_browser`,
   `latency::a_browser_never_paces` (wasm32), `euc_ui`'s
   `a_device_without_depth_loads_reads_no_scene_depth` and
   `the_quads_pipeline_without_depth_loads_is_ready`, and the smoke's checks in `xtask`'s
   `web::tests`.
 
 Still open:
-- Person check (moved from RHI-33), carried to VER-23 at marking: in desktop Chrome on a machine with a real GPU, the fixture page logs `euc: gpu backend webgpu`, its marker turns green on the key, and after its device loss it logs `euc: gpu device recovered` and draws again; with `--disable-features=WebGPU` it logs `gl` and does the same; record the Chrome version and the OS (`reviews/p4w-rhi34-smoke-ruling.md`).
+- Person check (moved from RHI-33), carried to VER-23 at marking: in desktop Chrome on a machine with a real GPU, the fixture page logs `euc: gpu backend webgpu`, its marker turns green on the key, and after its device loss it logs `euc: gpu device recovered` and draws again; with `--disable-features=WebGPU` it logs `gl` and does the same; record the Chrome version and the OS (`reviews/p4w-rhi34-smoke-ruling.md`). Carried: VER-23's RHI-34 line.
+
+Architect sign-off (delegated, Decision Maker, 2026-11-30, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `euc_rhi` as changed by PR #882 at its merged head, approved, reviews/p4w-pr882-review.md. Merged as 50b6c414, on the full ci at 82876ee2 (`ci-logs/p4w/pr882-ci-82876ee2.log`) and the targeted checks at 470cb337 (`ci-logs/p4w/pr882-targeted-470cb337.log`).
 
 
 ### RHI-35 Audit the 3D renderer against WebGPU's features and limits
