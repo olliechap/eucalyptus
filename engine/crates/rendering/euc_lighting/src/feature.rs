@@ -1269,27 +1269,6 @@ impl LightingHandle {
         }
     }
 
-    /// EXP
-    pub fn exp_probes(&self, device: &Device) -> Vec<crate::screen_probes::ScreenProbe> {
-        let s = self.lock();
-        s.screen_probes_gpu.as_ref().unwrap().read_probes(device).unwrap()
-    }
-
-    pub fn exp_probe_radiance(&self, device: &Device) -> Vec<u32> {
-        let s = self.lock();
-        let g = s.screen_probes_gpu.as_ref().unwrap();
-        g.read_radiance(device).unwrap()
-    }
-
-    /// The screen probes' tile change statistics (LGT-45, [`crate::screen_probes::tile_update`]),
-    /// read back from the GPU; empty before they first ran.
-    pub fn read_screen_probe_tiles(&self, device: &Device) -> Result<Vec<[f32; 8]>, LightingError> {
-        match &self.lock().screen_probes_gpu {
-            Some(gpu) => gpu.read_tiles(device),
-            None => Ok(Vec::new()),
-        }
-    }
-
     /// Frames the screen probes ran without a history: the first, and each after a camera
     /// cut (the renderer's `reset_history`, a resize, a frame they skipped; LGT-41).
     pub fn screen_probe_history_resets(&self) -> u64 {
