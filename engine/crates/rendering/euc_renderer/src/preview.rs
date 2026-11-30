@@ -451,6 +451,8 @@ mod tests {
     }
 
     #[test]
+    // A browser build has no glTF importer (APIPE-37).
+    #[cfg(not(target_arch = "wasm32"))]
     fn perspective_draw_paints_the_loaded_box() {
         let vfs = euc_io::Vfs::new();
         vfs.mount(
@@ -490,6 +492,8 @@ mod tests {
     }
 
     #[test]
+    // A browser build has no glTF importer (APIPE-37).
+    #[cfg(not(target_arch = "wasm32"))]
     fn orbit_to_the_side_shows_a_different_face() {
         let home = MeshCamera::orbit(0.0, 0.0);
         let fixed = MeshCamera::on_unit_box();
@@ -541,6 +545,8 @@ mod tests {
     }
 
     #[test]
+    // A browser build has no glTF importer (APIPE-37).
+    #[cfg(not(target_arch = "wasm32"))]
     fn moving_the_light_changes_which_face_is_bright() {
         let z_light = MeshLight::in_front_of_unit_box();
         let z_face = Vec3::new(0.5, 0.5, 1.0);
@@ -584,6 +590,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn sample_luma(frame: &MeshFrame, camera: MeshCamera, point: Vec3) -> i32 {
         let forward = (camera.target - camera.eye).normalize_or_zero();
         let right = camera.up.cross(forward).normalize_or_zero();

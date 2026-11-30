@@ -726,10 +726,12 @@ impl TaskStore {
             .join(format!(".{}.json.{}.tmp", task.id, std::process::id()));
         let mut bytes = serde_json::to_vec_pretty(task).map_err(io::Error::other)?;
         bytes.push(b'\n');
-        let mut file = fs::File::create(&temp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
+        {
+            // Closed before the rename.
+            let mut file = fs::File::create(&temp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
         fs::rename(&temp, &path)
     }
 }

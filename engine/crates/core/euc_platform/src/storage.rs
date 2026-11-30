@@ -227,7 +227,8 @@ fn load_or_quarantine_capped<T, E: std::fmt::Display>(
     })
 }
 
-#[cfg(test)]
+// The native file store's tests; the browser's store is tested in `web_files`.
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

@@ -632,10 +632,12 @@ impl PlanStore {
             .join(format!(".{}.json.{}.tmp", plan.id, std::process::id()));
         let mut bytes = serde_json::to_vec_pretty(plan).map_err(io::Error::other)?;
         bytes.push(b'\n');
-        let mut file = fs::File::create(&temp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
+        {
+            // Closed before the rename.
+            let mut file = fs::File::create(&temp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
         fs::rename(&temp, self.file(&plan.id))
     }
 

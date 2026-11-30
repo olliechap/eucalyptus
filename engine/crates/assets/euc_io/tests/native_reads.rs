@@ -161,9 +161,12 @@ fn a_truncated_package_file_errors_on_every_backend() {
         })
         .collect();
     // Cut the file inside asset 1's data, after the readers have checked its tables.
-    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    file.set_len(200_000).unwrap();
-    drop(file);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(200_000)
+        .unwrap();
     let mut errors = Vec::new();
     for (kind, reader) in &readers {
         let err = reader.read_level(AssetId(1), 0).unwrap_err();
