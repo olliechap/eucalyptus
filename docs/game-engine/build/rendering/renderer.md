@@ -904,7 +904,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-04, APIPE-14 | todo |
+| P4 | L | REND-04, APIPE-14 | doing |
 
 **Scope.** Filed by REND-04, whose pages are RGBA8. Pages cook to BC7 (colour), BC5 (normals)
 and BC6H (HDR) with the asset pipeline's encoders, one atlas per format as the spec says, a
@@ -913,6 +913,148 @@ into BC as pages land, if the cook-side BC pages are too large on disk. Cooked b
 same on any worker count.
 
 **Spec.** "Virtual texturing" (BC7/BC5/BC6H physical pages); the cooked format row.
+
+**Goal.** A virtual texture cooks to BC7 (sRGB or linear colour), BC5 (two-channel data such
+as normal maps) or BC6H (HDR), each page encoded with its border by the encoders the texture
+cook already uses, and streams into an atlas of that block format: a quarter of RGBA8's GPU
+memory and bytes read (an eighth of RGBA16F's for HDR), so under the same budget the atlas
+holds four times the pages. One feature holds one atlas per page format, so a terrain samples
+BC7 albedo and BC5 normals side by side through the same feedback, request queue and page
+source. A device without BC (`DeviceCaps::texture_compression_bc` false, or the RHI asked for
+none) keeps working: its atlas holds the uncompressed format and each page is transcoded as it
+lands, to exactly the texels the GPU's own decoder gives. Cooked bytes are the same on any
+worker count; the sampling functions do not change, so no material module or hash moves.
+
+**Read first.** Module spec: "Virtual texturing", the cooked format row, "Memory" (VT physical
+caches), the VT budget rows. REND-04's, REND-39's, REND-42's, REND-45's and REND-41's Built
+paragraphs. Asset pipeline spec: APIPE-06, APIPE-14, APIPE-39 and LGT-33's paragraphs (the BC7,
+BC5 and BC6H encoders and their decoders in `euc_asset_format::bc`, checked bit for bit against
+the GPU). `euc_renderer_vt`: `src/format.rs`, `src/cook.rs`, `src/system.rs` (arrivals, the
+atlas's bytes), `src/budget.rs`, `src/gpu.rs`, `src/twin.rs`, `src/shader.rs` (`VtParams::new`'s
+fallback), `src/feature.rs`, `tests/cook.rs`, `tests/gpu.rs`, `tests/fuzz.rs`. `euc_renderer`:
+`texture.rs` (`upload_cooked_texture`'s CPU decode without BC). `euc_rhi`: `DeviceDesc::
+compressed_textures`, `Format::block_size`.
+
+**Change.** `euc_renderer_vt`: `src/format.rs` (`MVTX` version 2: five page formats more, an
+8-byte fallback, page lengths by format; `decode_page`), `src/cook.rs` (block encoding of each
+page, `VtCookDesc::bc7_quality`, `cook_virtual_texture_hdr`), `src/system.rs` (page lengths and
+the atlas's bytes by format, the format the atlas holds, `add_as`), `src/budget.rs` (slots by
+the format's bytes), `src/gpu.rs` (the atlas's format from the device, the transcode on upload,
+memory by format), `src/twin.rs` (`CpuAtlas` holds the transcoded texels), `src/shader.rs`
+(`VtParams::new` decodes every format's fallback), `src/feature.rs` (an atlas per format),
+`src/lib.rs`; `tests/cook.rs`, `tests/gpu.rs`, `tests/fuzz.rs` gain cases, new
+`tests/compressed.rs`. `euc_materials/tests/vt.rs`: a feature with two formats. New
+dependencies of `euc_renderer_vt`: `euc_asset_pipeline` (L1, `default-features = false`: the
+encoders) and `euc_asset_format` (L0: the decoders), both below it, so no `layers.ron` edge. No
+new third-party crate, no new setting.
+
+**API.**
+
+```rust
+pub enum VtPageFormat { Rgba8Unorm, Rgba8Srgb, Rgba16Float, Bc7Unorm, Bc7Srgb, Bc5Unorm, Bc6hUfloat }
+impl VtPageFormat {
+    pub fn is_block(self) -> bool;
+    pub fn is_hdr(self) -> bool;
+    /// What a device without BC holds this format's pages as.
+    pub fn uncompressed(self) -> VtPageFormat;
+    pub fn image_bytes(self, width: u32, height: u32) -> u64;
+}
+pub struct VtHeader { pub layout, pub format, pub address, pub fallback: [u8; 8], pub total_bytes }
+impl VtHeader { pub fn page_bytes(&self) -> usize; }
+/// A cooked page in `format` as `format.uncompressed()` texels; refuses a page of the wrong length.
+pub fn decode_page(format: VtPageFormat, slot_texels: u32, bytes: &[u8]) -> Result<Vec<u8>, VtError>;
+pub struct VtCookDesc { pub page_texels, pub format, pub address, pub bc7_quality: Bc7Quality }
+pub fn cook_virtual_texture(width, height, rgba: &[u8], desc, jobs) -> Result<Vec<u8>, VtError>;
+pub fn cook_virtual_texture_hdr(width, height, rgba_f16: &[u16], desc, jobs) -> Result<Vec<u8>, VtError>;
+impl VirtualTextureSystem {
+    pub fn add_as(&mut self, id: VirtualTextureId, header: &VtHeader) -> Result<(), VtError>;
+    pub fn set_atlas_format(&mut self, format: VtPageFormat);   // the format slots hold
+    pub fn atlas_format(&self) -> VtPageFormat;
+}
+impl VtGpu { pub fn atlas_page_format(&self) -> VtPageFormat; pub fn transcodes(&self) -> bool; }
+impl VirtualTextures {
+    pub fn formats(&self) -> Vec<VtPageFormat>;
+    pub fn with_format<R>(&self, format: VtPageFormat, f: impl FnOnce(&VirtualTextureSystem) -> R) -> Option<R>;
+}
+```
+
+**Steps.**
+1. The formats. BC7 unorm and sRGB, BC5 unorm and BC6H unsigned float are block formats of 16
+   bytes a 4 × 4 block; a slot (`page + 2 × border`, a multiple of 8 for every legal page size)
+   is whole blocks, so a page encodes on its own with its border and lands in its slot with a
+   block-aligned copy, and a resize copies slots between block atlases as before. RGBA16F is the
+   uncompressed HDR format: the cook's intermediate for BC6H and the atlas a device without BC
+   holds BC6H pages in. A block atlas's side is rounded down to whole blocks.
+2. `MVTX` version 2. The header is 44 bytes: version 1's fields with the fallback widened to 8
+   bytes (four halves for RGBA16F and BC6H, four bytes and zeros otherwise). A page's length is
+   its format's: 18,496 bytes for any block format at 128-texel pages (73,984 RGBA8, 147,968
+   RGBA16F). Version 1 files are refused with the version in the message: they re-cook.
+3. The cook. Mips are filtered as REND-04 does (RGBA8; sRGB in linear light) or, for HDR, in
+   f32 from halves rounded back to halves (`cook_virtual_texture_hdr`), one band a job; each page
+   is cut with its border and encoded by its own job: BC7 with `bc7_encode_block_with` at
+   `bc7_quality` (the texture cook's `cook.bc7_quality`, `balanced` by default), BC5 as two BC4
+   blocks of red and green, BC6H with `bc6h_encode_block` (negative and NaN values become 0, as
+   in the texture cook; alpha is dropped). Each job writes only its own page, so the bytes are
+   the same on any worker count. The fallback is the top mip's mean in the page format.
+4. The transcode. `decode_page` turns a block page into the uncompressed format's texels with
+   `euc_asset_format`'s decoders (BC5 decodes to red, green, 0, 255, what the GPU samples), the
+   decoders the asset pipeline holds to the GPU bit for bit. `VtGpu` picks its atlas's format
+   from the device: the block format when the adapter has BC, else `uncompressed()`, and then
+   decodes each upload before it writes it (`transcodes()`). The system charges the atlas at the
+   bytes of the format it holds (`set_atlas_format`), so a budget buys four times the slots of
+   a block atlas and the transcoding device's atlas is charged as what it is.
+5. The twin. `CpuAtlas` holds texels of the format the atlas holds (4 or 8 bytes a texel) and
+   decodes block uploads through `decode_page`, so the twin samples what the GPU samples either
+   way. `VtParams::new` decodes the header's fallback for every format.
+6. An atlas per format. `VirtualTextureFeature` holds one `VirtualTextureSystem` and one `VtGpu`
+   per page format: the one it is made with up front, any other when a texture of that format is
+   added. Ids come from the feature (`add_as`), so the feedback words name a texture in exactly
+   one system; every system reads the same landed feedback and ignores ids it does not hold. The
+   page source is shared: the feature polls it once a frame and hands each system its own
+   arrivals. Each texture's binding carries its own format's atlas. A budget (set directly or a
+   share of `ResidencyManager`'s texture budget) is split evenly between the atlases, each
+   charged under its own `atlas_asset_id`. The `vt.*` counters sum over the atlases, plus
+   `vt.formats` and `vt.transcoded` (pages decoded on upload).
+7. The transfer format. The scope's compact transfer format is built only if block pages are too
+   large on disk. They are not: a block page is a quarter of an RGBA8 page, and pages already
+   read through the package's zstd blocks (REND-04). The measurement reports what zstd makes of
+   block pages, as the evidence for leaving a GPU transcode from a smaller format undone.
+8. The cost. A measurement reports, per format, a page's bytes and the atlas's bytes at the
+   default size against RGBA8 or RGBA16F, slots under a fixed budget, the cook's encode time a
+   page and the transcode time a page on a device without BC.
+
+**Tests.** In `euc_renderer_vt`:
+- `format` units: `every_format_round_trips_in_the_header`, `block_pages_are_a_quarter`,
+  `version_one_is_refused`; `cook` units on the HDR mips.
+- `tests/cook.rs`: `block_cooks_are_the_same_on_any_worker_count` (BC7, BC5, BC6H at 0, 1, 3
+  and 8 workers), `block_pages_decode_close_to_their_rgba8_pages` (each page's decode against the
+  RGBA8 cook's page: PSNR bounds per format), `hdr_cook_keeps_hdr` (RGBA16F mips are box filters
+  of halves; BC6H pages decode within the encoder's log-space bound).
+- `tests/compressed.rs` (CPU): `a_block_atlas_holds_four_times_the_slots_under_a_budget`,
+  `the_twin_samples_block_pages_as_decoded`, `arrivals_of_the_wrong_length_fail`,
+  `measure_vt_compressed_pages` (takes `bench::exclusive()`: the numbers of step 8 and the zstd
+  ratio of step 7).
+- `tests/gpu.rs` (lavapipe): `gpu_block_pages_match_the_twin` (BC7 sRGB, BC5 and BC6H atlases
+  sampled through `vt_sample_lod` with pages missing, within 2/255 of the twin, half-float
+  tolerance for BC6H), `gpu_without_bc_transcodes_to_the_same_image` (a device made with
+  `compressed_textures: false`: the atlas is uncompressed, the samples equal the BC device's to
+  within 1/255).
+- `tests/fuzz.rs`: a VER-07 target `vt_page_decode` (`decode_page` on hostile bytes and lengths,
+  every format) and the version 2 seeds for `vt_index_mvtx`.
+- `euc_materials/tests/vt.rs`: `one_feature_streams_two_formats` (BC7 sRGB colour and BC5 in
+  one feature: two atlases, each binding's atlas its own, both converge).
+
+**Settings.** None new. The cook takes the texture cook's `cook.bc7_quality` through
+`VtCookDesc`; a device without BC is the RHI's (`DeviceDesc::compressed_textures`).
+
+**Done when.** `cargo test -p euc_renderer_vt -p euc_materials`; `cargo run -p xtask --
+check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.**
+- Block cooks are the same bytes on any worker count, and decode close to the RGBA8 pages.
+- The GPU samples block atlases as the twin does, and a device without BC samples the same.
+- Two formats stream through one feature, each into its own atlas.
+- No material module or hash changed; no `layers.ron` edge or third-party crate is new.
 
 ### REND-41 Anisotropic filtering of virtual textures
 
