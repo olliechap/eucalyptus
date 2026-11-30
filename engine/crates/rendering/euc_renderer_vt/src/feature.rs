@@ -1015,3 +1015,37 @@ impl RenderFeature for VirtualTextureFeature {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoPages;
+
+    impl PageSource for NoPages {
+        fn request(&mut self, _: PageKey, _: euc_io::IoPriority, _: u32) {}
+        fn cancel(&mut self, _: PageKey) {}
+        fn poll(&mut self, _: &mut Vec<PageArrival>) {}
+    }
+
+    /// REND-41: `r.vt.anisotropy` is live and clamped to 1..=16; other keys stay unread.
+    #[test]
+    fn anisotropy_is_a_live_setting() {
+        let mut f = VirtualTextureFeature::new(
+            VtSettings::default(),
+            VtPageFormat::Rgba8Unorm,
+            VtPages::Custom(Box::new(NoPages)),
+        );
+        assert!(RenderFeature::settings(&f).contains(&ANISOTROPY));
+        assert_eq!(f.settings.anisotropy, 8);
+        assert!(f.apply_setting(ANISOTROPY, &SettingValue::Int(2)));
+        assert_eq!(f.settings.anisotropy, 2);
+        assert!(f.apply_setting(ANISOTROPY, &SettingValue::Int(64)));
+        assert_eq!(f.settings.anisotropy, 16);
+        assert!(f.apply_setting(ANISOTROPY, &SettingValue::Int(0)));
+        assert_eq!(f.settings.anisotropy, 1);
+        assert!(f.apply_setting(FEEDBACK_SCALE, &SettingValue::Int(8)));
+        assert_eq!((f.settings.feedback_scale, f.settings.anisotropy), (8, 1));
+        assert!(!f.apply_setting(ATLAS_SIZE, &SettingValue::Int(4096)));
+    }
+}

@@ -52,6 +52,9 @@
 - The `vt_residency` debug view and `vt.*` frame report rows (REND-45, review): virtual texture
   materials' debug variant classifies each sample, the feature draws the classes over the
   renderer's grey, and features that report counters have rows in `FrameReport::counters`.
+- Anisotropic filtering of virtual textures (REND-41, review): `vt_footprint` and
+  `vt_sample_footprint` take up to `r.vt.anisotropy` taps along the major axis, each through
+  the page table, at the minor axis's level; feedback asks for that level.
 - **Missing:** `forward3d`, particles in the translucency queue (VFX-26), async compute, shaders
   reading compact instances in place, the cluster IDs debug view, the `render.*` agent surface, tangents on skinned vertices, the game
   client handing the renderer the kernel's job pool and world partition's origin. Settings: 16 keys, 10 live.
@@ -915,7 +918,7 @@ same on any worker count.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-04 | in_progress |
+| P4 | M | REND-04 | review |
 
 **Scope.** Filed by REND-04, whose sampling is trilinear. Sample along the major axis of the
 footprint (up to 8 taps within the 4-texel border, more with a wider border), pick the level
@@ -1011,15 +1014,15 @@ pub mod twin {
 
 **Tests.** In `euc_renderer_vt`:
 - `twin` units: `footprint_of_a_round_pixel_is_trilinear`, `footprint_of_a_grazing_pixel`
-  (ratio, taps, level from the minor axis, the cap), `a_sheared_footprint_uses_its_width`.
+  (ratio, taps, level from the minor axis, the cap), `a_sheared_footprint_uses_its_width`,
+  `taps_are_spread_evenly_across_the_axis`; `feature` unit `anisotropy_is_a_live_setting`.
 - `tests/aniso.rs`: `anisotropy_one_is_trilinear_exactly` (bit for bit against `sample_lod` at
   `lod_from_derivatives`); `taps_never_read_past_a_page_border` (every slot not holding a page
   is filled with a sentinel colour, all pages resident: every anisotropic sample equals the same
   taps taken on the reference mips, so no tap read a neighbouring slot);
   `a_grazing_sample_is_sharper_than_trilinear` (a stripe texture seen at 8:1 keeps its contrast
   under anisotropy 8 and loses it under 1); `missing_pages_fall_back_per_tap` (with pages
-  missing, each tap equals the reference at its own resolved mip);
-  `feedback_asks_for_the_level_the_taps_read`.
+  missing, each tap equals the reference at its own resolved mip).
 - `tests/gpu.rs` (lavapipe): `gpu_anisotropic_sampling_matches_the_twin` (a probe calls
   `vt_sample_footprint` through `vt_footprint`; within 2/255 of `sample_grad`, with pages
   missing, at anisotropy 1, 4 and 16), `gpu_feedback_asks_for_the_minor_axis_level`
@@ -1042,6 +1045,60 @@ check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask
 - No tap reads another slot's texels; a miss falls back per tap.
 - Only virtual texture modules change hash, and the PR says so.
 - The setting is live and tiered, and needs no device feature.
+
+**Built (review).** As the steps above. Provisional on: REND-04 (review), REND-39 (review),
+REND-45 (review). Changed: `euc_renderer_vt` (`shader`, `twin`, `system`, `gpu`, `feature`,
+`lib`; new `tests/aniso.rs`; cases in `tests/gpu.rs` and `tests/drive.rs`), `euc_materials`
+(`compile.rs`'s `vt_decls` and golden, `runtime.rs`'s placeholder), `renderer.settings.ron`.
+No crate, dependency or `layers.ron` edge is new. **Virtual texture material modules change
+hash** (a PSO re-cook of every module that samples a virtual texture); the standard materials'
+goldens (`STANDARD_HASHES_BEFORE_VT`, `STANDARD_OPAQUE_HASH`) do not move. Choices made here:
+- **Taps in the shader, one page lookup each, rather than the hardware's anisotropy.** The
+  atlas has no mips (each mip is a page), so a hardware anisotropic sample would need explicit
+  gradients scaled to the atlas, would read along the axis past the page into its neighbour's
+  slot for any footprint longer than the border, and would filter differently on every driver
+  (lavapipe does not filter gradient samples anisotropically at all, MAT-23), so it could not
+  be held to a twin. Taps that each go through the page table read only their own page, which
+  makes the border's width irrelevant to the tap count (the scope's "up to 8 within the 4-texel
+  border" does not apply) and makes a miss fall back per tap; the cost is a table load per tap
+  per mip.
+- **Width from the area.** The minor axis is the parallelogram's area over the major length,
+  not the shorter derivative: for a sheared footprint (two long, nearly parallel derivatives)
+  the shorter derivative would call a sliver round and blur it.
+- **Continuous level, tap count with slack.** The level falls by `log2(ratio)` without rounding,
+  so mips do not band where the tap count steps; `ceil(ratio − 1/16)` keeps a ratio a hair over
+  an integer from adding a tap and keeps the GPU and twin on the same count at integer ratios
+  (the GPU test's footprints include exact 2:1 and capped ones).
+- **The setting in the uniform.** `anisotropy` rides in `VtParams`, so a preset or a player
+  changes it without a new module or pipeline; growing the uniform to 80 bytes (rather than
+  packing it into a used word) keeps the layout plain. Tiers low 1 (the fallback, REND-04's
+  trilinear bit for bit), medium 4, high 8 (as `r.mat.anisotropy`'s default), ultra 16.
+- **Feedback at the pixel's uv.** Feedback asks for the footprint's level at the centre; the
+  taps of one pixel reach at most one page further along the axis, which the neighbouring
+  pixels and the moving feedback phase ask for. The drive test shows no frame past 2 mips.
+- **The drive's older tests stay trilinear.** `drive_300_*` keep REND-04's level so their
+  printed numbers stay comparable; `drive_300_with_anisotropy` runs 1 and 8 side by side.
+- Measured (lavapipe, cloud VM): GPU against twin 0.0032 (unorm) and 0.0012 (sRGB) at 1, 4 and
+  16 with pages missing; the test plane at 1 m over 64 m: mean feedback mip 1.81 at 1 and 0.44
+  at 8 (pages asked in one frame 9 and 12), 4.85 taps a pixel at 8 (every plane pixel more than
+  one), colour pass 2.93 ms at 1 and 8.94 ms at 8 at 512² (`measure_vt_anisotropy_cost`; a
+  CPU rasteriser's ratio, not a GPU's); the drive: 569 pages at 1 and 1,113 at 8, near-page
+  latency p95 1 frame and 0.00% of frames past 2 mips for both.
+
+Still open:
+- The cost on a real GPU: taps are up to 16 × 2 bilinear samples and table loads a virtual
+  texture sample, against the material sampler's hardware anisotropy. REND-43's gate on
+  reference hardware should time a grazing view at each tier; caching the page lookup when
+  consecutive taps share a page is the obvious saving if it is too slow.
+- Anisotropy doubles the pages a grazing ground streams in the modelled drive (1,113 against
+  569); the atlas held them with no eviction at 3,600 slots, but a smaller atlas or a lower
+  budget (REND-42) will evict sooner at high and ultra.
+- Feedback asks for one page a pixel; a footprint that spans two pages relies on its neighbours
+  and the phase for the second.
+- Person check: the four virtual texture module hashes in `VT_HASHES_REND_41` (an intended
+  re-cook of virtual texture modules only).
+- Person check: `r.vt.anisotropy`'s tier values (1, 4, 8, 16) and its help text.
+- Person check: a grazing virtual texture on screen at each tier on reference hardware.
 
 ### REND-42 Streaming priorities from gameplay and residency budgets
 
