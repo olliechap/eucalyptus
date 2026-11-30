@@ -66,6 +66,17 @@ Playwright's (`npx playwright install --with-deps chromium`), or any one named b
 needs no GPU (SwiftShader). Without them the step fails; `--allow-missing chromium` skips it, and
 the last line says so.
 
+`xtask ci`'s wasm tests (`cargo run -p xtask -- wasm-test`, BUILD-33) run the tests that exist
+only in a browser build on wasm32 in node, with the `wasm-bindgen-test-runner` that the same
+`cargo install wasm-bindgen-cli` line installs, so they need node on `PATH` too. Without them the
+step fails; `--allow-missing wasm-test` skips it, and the last line says so.
+
+`xtask web --package` runs binaryen's `wasm-opt -Oz` when it finds binaryen 110 or newer (PKG-27):
+an older one, such as some distributions' packages, writes a wasm that does not start, so it is
+not run and the report says so. Upstream releases are at
+<https://github.com/WebAssembly/binaryen/releases>; put `wasm-opt` on `PATH` or name it in
+`EUC_WASM_OPT`.
+
 Build output goes to `engine/target/`. If the repository sits in a synced folder (OneDrive,
 Dropbox), point `CARGO_TARGET_DIR` outside it. Give each checkout or worktree its own target directory: cargo
 can link one checkout's crates into another's build when they share one (NETC-27). `CARGO_PROFILE_DEV_DEBUG=0` and

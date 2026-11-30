@@ -28,6 +28,10 @@ windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug", 
 # The leak tests need the sampler.
 euc_memory = { path = ".", features = ["leak-sampling"] }
 
+# The browser build's tests, run by `xtask wasm-test` (BUILD-33).
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
+
 [lints.rust]
 unsafe_code = "allow"
 

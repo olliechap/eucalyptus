@@ -1,0 +1,193 @@
+//! `xtask wasm-test` (BUILD-33): the tests that run only in a browser build, run on
+//! `wasm32-unknown-unknown` in node by the pinned `wasm-bindgen-test-runner`. Those tests are
+//! `#[wasm_bindgen_test]` functions, since the runner runs nothing else. The step fails when a
+//! test fails, and when a test this file names did not run, so a test that loses its attribute
+//! (and so silently stops running) fails it too.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// The browser build's target.
+pub const TARGET: &str = "wasm32-unknown-unknown";
+
+/// The crates whose library tests run on wasm32.
+pub const CRATES: &[&str] = &["euc_kernel", "euc_memory"];
+
+/// Tests that must run and pass on wasm32: KERN-32's and MEM-18's. Others may run beside them.
+pub const REQUIRED: &[&str] = &[
+    "tests::a_browser_pool_has_no_workers",
+    "tests::a_build_without_threads_starts_no_workers",
+    "profile::tests::auto_picks_web_in_a_browser",
+    "profile::tests::builtin_hard_budgets_fit_the_limit_less_headroom",
+    "profile::tests::every_builtin_profile_validates",
+    "profile::tests::linear_memory_is_known_only_on_wasm32",
+    "profile::tests::the_web_profile_fits_a_tab",
+];
+
+/// What the step needs that this machine lacks, or `None`: node, the wasm32 target and the
+/// `wasm-bindgen-test-runner` of the pinned wasm-bindgen.
+pub fn missing(engine: &Path) -> Option<String> {
+    let mut missing = Vec::new();
+    let node = Command::new("node")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !node.is_ok_and(|s| s.success()) {
+        missing.push("no node on PATH (the test runner runs the tests in it)".to_string());
+    }
+    let sysroot = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .current_dir(engine)
+        .output()
+        .ok()
+        .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+    if !sysroot.is_some_and(|root| root.join("lib/rustlib").join(TARGET).is_dir()) {
+        missing.push(format!("no {TARGET} target (rustup target add {TARGET})"));
+    }
+    let pinned = std::fs::read_to_string(engine.join("Cargo.lock"))
+        .ok()
+        .and_then(|lock| crate::web::wasm_bindgen_version(&lock))
+        .unwrap_or_default();
+    let installed = Command::new("wasm-bindgen-test-runner")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+    if let Err(err) = check_runner(&pinned, installed.as_deref()) {
+        missing.push(err);
+    }
+    (!missing.is_empty()).then(|| missing.join("; "))
+}
+
+/// The runner's `--version` output against the pinned wasm-bindgen: they must match exactly.
+pub fn check_runner(pinned: &str, installed: Option<&str>) -> Result<(), String> {
+    let install = format!("cargo install wasm-bindgen-cli --version {pinned} --locked");
+    match installed.and_then(|out| out.split_whitespace().nth(1)) {
+        Some(found) if found == pinned => Ok(()),
+        Some(found) => Err(format!(
+            "wasm-bindgen-test-runner {found} is installed but the engine pins wasm-bindgen {pinned}; run {install}"
+        )),
+        None => Err(format!(
+            "no wasm-bindgen-test-runner on PATH (the engine pins wasm-bindgen {pinned}); run {install}"
+        )),
+    }
+}
+
+/// Checks the test run's output: every [`REQUIRED`] test passed, none failed, and no test
+/// binary ran nothing. `Err` names what is wrong.
+pub fn check_output(output: &str, required: &[&str]) -> Result<usize, String> {
+    let mut problems = Vec::new();
+    if output.contains("no tests to run") {
+        problems.push(
+            "a test binary ran no tests: its wasm-only tests lack #[wasm_bindgen_test]".to_string(),
+        );
+    }
+    let mut passed = 0;
+    for line in output.lines() {
+        let Some(rest) = line.trim().strip_prefix("test ") else {
+            continue;
+        };
+        let Some((name, verdict)) = rest.split_once(" ... ") else {
+            continue;
+        };
+        match verdict.trim() {
+            "ok" => passed += 1,
+            "ignored" => {}
+            other => problems.push(format!("{name}: {other}")),
+        }
+    }
+    for name in required {
+        if !output.contains(&format!("test {name} ... ok")) {
+            problems.push(format!("{name} did not run and pass"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(passed)
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
+/// Runs the wasm-only tests and checks them; `Err` says why the step fails.
+pub fn run(engine: &Path) -> Result<usize, String> {
+    if let Some(why) = missing(engine) {
+        return Err(why);
+    }
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command.args(["test", "--no-fail-fast", "--target", TARGET, "--lib"]);
+    for name in CRATES {
+        command.args(["-p", name]);
+    }
+    let output = command
+        .env(
+            "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER",
+            "wasm-bindgen-test-runner",
+        )
+        .current_dir(engine)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|err| format!("could not start cargo: {err}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    let checked = check_output(&stdout, REQUIRED);
+    if !output.status.success() {
+        return Err(match checked {
+            Err(why) => why,
+            Ok(_) => format!("cargo test exited with {}", output.status),
+        });
+    }
+    checked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PASSED: &str = "running 2 tests\n\
+                          test tests::a ... ok\n\
+                          test tests::b ... ok\n\n\
+                          test result: ok. 2 passed; 0 failed; 0 ignored; 0 filtered out\n";
+
+    #[test]
+    fn a_passing_run_counts_its_tests() {
+        assert_eq!(check_output(PASSED, &["tests::a", "tests::b"]), Ok(2));
+    }
+
+    /// The fixture: a failing wasm-only test fails the step and is named.
+    #[test]
+    fn a_failing_test_fails_the_step() {
+        let failed = "running 2 tests\ntest tests::a ... ok\ntest tests::b ... FAIL\n\n\
+                      test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 filtered out\n";
+        let err = check_output(failed, &["tests::a"]).unwrap_err();
+        assert!(err.contains("tests::b: FAIL"), "{err}");
+        let err = check_output(failed, &["tests::b"]).unwrap_err();
+        assert!(err.contains("tests::b did not run and pass"), "{err}");
+    }
+
+    /// A test that loses `#[wasm_bindgen_test]` stops running: the runner says so, and the
+    /// named test is missing.
+    #[test]
+    fn a_test_that_did_not_run_fails_the_step() {
+        let none = "no tests to run!\n";
+        let err = check_output(none, &["tests::a"]).unwrap_err();
+        assert!(err.contains("ran no tests"), "{err}");
+        assert!(err.contains("tests::a did not run and pass"), "{err}");
+        let err = check_output(PASSED, &["tests::c"]).unwrap_err();
+        assert!(err.contains("tests::c did not run and pass"), "{err}");
+    }
+
+    #[test]
+    fn the_runner_must_match_the_pinned_wasm_bindgen() {
+        assert!(check_runner("0.2.130", Some("wasm-bindgen-test-runner 0.2.130\n")).is_ok());
+        let err = check_runner("0.2.130", Some("wasm-bindgen-test-runner 0.2.100\n")).unwrap_err();
+        assert!(
+            err.contains("0.2.100") && err.contains("--version 0.2.130"),
+            "{err}"
+        );
+        let err = check_runner("0.2.130", None).unwrap_err();
+        assert!(err.contains("no wasm-bindgen-test-runner"), "{err}");
+    }
+}

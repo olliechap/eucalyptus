@@ -727,6 +727,8 @@ mod tests {
                 "build plan check",
                 "budgets check",
                 "browser smoke",
+                "clippy browser crates wasm32",
+                "wasm tests",
                 "cargo deny"
             ]
         );

@@ -309,6 +309,10 @@ web-sys = "0.3"
 # wgpu and cpal.
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
+# The wasm-only tests run in node by `xtask wasm-test` (BUILD-33): a dev-dependency on wasm32 only.
+# Its version is the one built for the pinned wasm-bindgen (0.2.130), whose
+# wasm-bindgen-test-runner runs it. MIT OR Apache-2.0.
+wasm-bindgen-test = "0.3.80"
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 swash = "0.2"
 # The pixel canvas's built-in debug font (MIT; glyph data public domain; REND-22). Only euc_renderer

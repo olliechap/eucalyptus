@@ -1467,7 +1467,7 @@ for `main` is an owner action, not this WP's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | KERN-32 | todo |
+| P4w | S | KERN-32 | review |
 
 **Goal.** Filed by the KERN-32 done ruling (`reviews/done-sweep/batch32-ruling.md` F1; `reviews/done-sweep/retro-KERN-32.md` N1). No
 ci step compiles or runs `#[cfg(target_family = "wasm")]` test code today (KERN-32's
@@ -1481,6 +1481,29 @@ the runner cannot be installed. The step is skippable with `--allow-missing` lik
 
 **Tests.** The step fails when a wasm-only test fails (a fixture), and the KERN-32 and MEM-18 wasm
 tests run in it. It changes `pre-merge.ron`, a protected path: qa-lead approval at its review.
+
+**Built (review).** The preferred route. `xtask wasm-test` (`xtask/src/wasm_test.rs`) runs
+`cargo test --no-fail-fast --target wasm32-unknown-unknown --lib -p euc_kernel -p euc_memory`
+with `wasm-bindgen-test-runner` as the target's runner (node), then checks the output: a failed
+test, a binary that ran no tests ("no tests to run"), or a `REQUIRED` test (KERN-32's two and
+MEM-18's five) that did not pass fails it. `wasm-bindgen-test` 0.3.80 (MIT OR Apache-2.0, the
+release built for wasm-bindgen 0.2.130; it brings `minicov`, `cast` and `oorandom`) is a
+wasm32-only dev-dependency of the two crates. `a_browser_pool_has_no_workers` is a
+`#[wasm_bindgen_test]`; the six that also run natively take it under `cfg_attr` and stay `#[test]`
+natively. `ci` checks node, the target and the runner's version before the step, like the browser
+smoke, and `--allow-missing wasm-test` skips it. Two steps follow the browser smoke in
+`pre-merge.ron` (protected): "clippy browser crates wasm32", clippy `--all-targets` on wasm32 over
+21 of the 26 workspace crates the 2D client links on wasm32 (the other five, `euc_client`,
+`euc_audio`, `euc_audio_codec`, `euc_asset_pipeline` and `euc_telemetry`, have dev-dependencies
+that do not build for wasm32: Opus through cmake and getrandom 0.2 without `js`), and "wasm
+tests". To make that clippy pass, test and example code that never compiled for wasm32 was
+fixed, with no native change: the `drop_non_drop` sites (`pie.rs`'s test, `euc_agents`'
+`plan.rs` and `tasks.rs`, `euc_io`'s `native_reads`) close by scope, `euc_io`'s overlay test and
+`euc_platform`'s `raw_mouse_rate` example take `web_time::Instant`, and native-only tests are
+`cfg`-gated (`euc_platform`'s storage and thread-clock tests and `missing_library_errors`,
+`euc_renderer`'s three glTF preview tests). Fixture tests in `wasm_test::tests`: a passing run, a
+failed test, a binary with no tests or a missing named test, and the runner's version check. A
+deliberately broken `a_browser_pool_has_no_workers` failed the step (exit 1) and was reverted.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md), KERN-32.
 

@@ -860,7 +860,7 @@ mod tests {
         assert_eq!(link.poll(), [PieCommand::Stop]);
         assert_eq!(link.poll(), [PieCommand::Stop]);
         assert_eq!(link.wait(Duration::ZERO), Some(PieCommand::Stop));
-        drop(writer);
+        // `writer` stays open to here, the end of its scope.
     }
 
     #[test]
