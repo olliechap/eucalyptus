@@ -397,3 +397,81 @@ impl VtIndex {
         Self { header, ranges }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(format: VtPageFormat) -> VtHeader {
+        let layout = VtLayout::new(256, 128, 64, 4).unwrap();
+        let mut fallback = [1, 2, 3, 4, 0, 0, 0, 0];
+        if format.is_hdr() {
+            fallback = [0x00, 0x3c, 0x00, 0x40, 0x00, 0x00, 0x00, 0x3c];
+        }
+        let mut h = VtHeader {
+            layout,
+            format,
+            address: VtAddress::Wrap,
+            fallback,
+            total_bytes: 0,
+        };
+        h.total_bytes = h.prefix_len() + u64::from(layout.page_count()) * h.page_bytes() as u64;
+        h
+    }
+
+    #[test]
+    fn every_format_round_trips_in_the_header() {
+        for format in VtPageFormat::ALL {
+            let h = header(format);
+            let mut bytes = Vec::new();
+            h.encode(&mut bytes);
+            assert_eq!(bytes.len(), VtIndex::HEADER_BYTES);
+            assert_eq!(VtHeader::decode(&bytes).unwrap(), h, "{format:?}");
+            assert_eq!(VtPageFormat::from_code(format.code()), Some(format));
+        }
+        assert_eq!(VtPageFormat::from_code(7), None);
+    }
+
+    #[test]
+    fn block_pages_are_a_quarter() {
+        for slot in [24, 72, 136, 264] {
+            let rgba = VtPageFormat::Rgba8Unorm.page_bytes(slot);
+            for format in VtPageFormat::ALL {
+                let bytes = format.page_bytes(slot);
+                match format {
+                    f if f.is_block() => assert_eq!(bytes * 4, rgba),
+                    VtPageFormat::Rgba16Float => assert_eq!(bytes, rgba * 2),
+                    _ => assert_eq!(bytes, rgba),
+                }
+            }
+        }
+        assert_eq!(VtPageFormat::Bc7Srgb.page_bytes(136), 18_496);
+        assert_eq!(
+            VtPageFormat::Bc7Srgb.uncompressed(),
+            VtPageFormat::Rgba8Srgb
+        );
+        assert_eq!(
+            VtPageFormat::Bc5Unorm.uncompressed(),
+            VtPageFormat::Rgba8Unorm
+        );
+        assert_eq!(
+            VtPageFormat::Bc6hUfloat.uncompressed(),
+            VtPageFormat::Rgba16Float
+        );
+        // A page of the wrong length, or not whole blocks, is refused.
+        assert!(decode_page(VtPageFormat::Bc7Unorm, 24, &[0; 100]).is_err());
+        assert!(decode_page(VtPageFormat::Bc7Unorm, 13, &[0; 256]).is_err());
+        let zeros = decode_page(VtPageFormat::Bc6hUfloat, 24, &[0xff; 576]).unwrap();
+        assert_eq!(zeros.len(), 24 * 24 * 8);
+    }
+
+    #[test]
+    fn version_one_is_refused() {
+        let h = header(VtPageFormat::Rgba8Srgb);
+        let mut bytes = Vec::new();
+        h.encode(&mut bytes);
+        bytes[4] = 1;
+        let e = VtHeader::decode(&bytes).unwrap_err();
+        assert!(e.to_string().contains("version 1"), "{e}");
+    }
+}
