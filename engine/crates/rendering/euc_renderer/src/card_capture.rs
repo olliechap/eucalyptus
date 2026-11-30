@@ -95,6 +95,7 @@ impl CardCaptureUniform {
     /// second, row 0 at the top of the target; depth runs from the card's face inward over the
     /// whole mesh, so surfaces past the box's far side are still captured (at depth 1), as the
     /// CPU capture's rays find them.
+    #[allow(clippy::too_many_arguments)]
     pub fn for_card(
         lo: [f32; 3],
         hi: [f32; 3],
