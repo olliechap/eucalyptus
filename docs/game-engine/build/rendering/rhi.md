@@ -46,7 +46,7 @@
 - Vulkan memory (RHI-10b, review): TLSF blocks per memory type, dedicated render targets,
   buffers and textures with deferred destruction, transient heaps and placed resources, the
   aliasing check (shared with `wgpu`, where a placed resource is a dedicated one) and budgets per
-  heap class; the CTS's memory files and a shared `memory.rs` run on it (66 tests on lavapipe).
+  heap class; the CTS's memory files and a shared `memory.rs` run on it (67 tests on lavapipe).
 - **Missing:** the Vulkan backend's staging, readback and passes (RHI-10c on), D3D12 and
   Metal, issued split barriers, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
@@ -839,8 +839,8 @@ with allocations on lavapipe. Validation layer clean.
 `Placement`, `AliasEvent`, `AliasTracker`, `RhiMemoryBudget`, `check_placement`,
 `PLACEMENT_ALIGNMENT`), the same placed-resource calls on its `wgpu` device, a public
 `from_raw` on every handle type, and `ValidationKind::Aliasing` (code 10). On lavapipe with the
-Khronos layer on and clean: the Vulkan CTS target runs 66 tests (44 before), `tests/vulkan.rs` 21
-(15 before), the unit tests 22; `euc_rhi`'s CTS 461 (451 before) and its unit tests 85.
+Khronos layer on and clean: the Vulkan CTS target runs 67 tests (44 before), `tests/vulkan.rs` 21
+(15 before), the unit tests 22; `euc_rhi`'s CTS 462 (451 before) and its unit tests 85.
 Provisional on: RHI-10a (review).
 Choices:
 - **One set of handle types.** The Vulkan backend hands out `euc_rhi`'s `Buffer`, `Texture` and
