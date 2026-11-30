@@ -9,8 +9,8 @@ use euc_ecs::{World, WorldDesc};
 use euc_memory::{ArenaSlice, CellArenaConfig};
 use euc_world::{
     payload_kind_hash, Activation, CellId, CellPayloadKind, CellStaging, CellState, CellStreamer,
-    DataLayerId, GridDesc, LayerState, ManifestLayer, PartitionRole, PayloadRecord, ScriptedIo,
-    StagedSlice, StreamConfig, WorldError, WorldManifest,
+    DataLayerId, GridDesc, KindBytes, LayerState, ManifestLayer, PartitionRole, PayloadRecord,
+    ScriptedIo, StagedSlice, StreamConfig, WorldError, WorldManifest,
 };
 use euc_world_cook::ManifestBuilder;
 
@@ -436,4 +436,56 @@ fn staged_values_live_in_the_arena_and_outlive_the_callback() {
     let arena = small.open(c.to_bits()).unwrap();
     let refused = CellStaging::new(c, Some(arena)).stage(vec![0u8; 64 << 10]);
     assert!(matches!(refused, Err(WorldError::Budget(_))), "{refused:?}");
+}
+
+/// TERR-33: what a kind stores in a cell's arena is counted to that kind and that cell, not to
+/// another kind; the report lists every kind in registration order, a heap store adds nothing,
+/// and the count goes with the cell.
+#[test]
+fn the_report_counts_what_each_kind_stored_in_each_cell() {
+    let (a, b) = (cell(5, 5), cell(6, 5));
+    let mut rig = Rig::new(
+        &[
+            (a, TILES, None, tile(1, 1_000)),
+            (a, "plain", None, tile(1, 50)),
+            (b, TILES, None, tile(1, 10)),
+            (b, TILES, Some(NIGHT), tile(1, 30)),
+        ],
+        CellArenaConfig::default(),
+    );
+    rig.streamer.set_wanted(a, true, None);
+    rig.streamer.set_wanted(b, true, None);
+    rig.run(10);
+    let report = rig.activation.memory_report();
+    let tiles = |bytes| KindBytes { kind: TILES, bytes };
+    assert_eq!(
+        report.kinds,
+        [
+            tiles(4_040),
+            KindBytes {
+                kind: "plain",
+                bytes: 0
+            }
+        ]
+    );
+    let rows: Vec<_> = report
+        .cells
+        .iter()
+        .map(|row| (CellId::from_bits(row.arena.cell), row.kinds.clone()))
+        .collect();
+    assert_eq!(rows, [(a, vec![tiles(4_000)]), (b, vec![tiles(40)])]);
+    assert!(report.cells[0].arena.used_bytes >= 4_000);
+
+    // A layer switched on later stages on the heap: no arena, nothing counted.
+    rig.streamer.set_layer_state(NIGHT, LayerState::Active);
+    rig.run(10);
+    assert_eq!(rig.activation.memory_report(), report);
+
+    // The cell goes, and its count with it.
+    rig.streamer.set_wanted(a, false, None);
+    rig.run(10);
+    let after = rig.activation.memory_report();
+    assert_eq!(after.staged_bytes(TILES), 40);
+    assert_eq!(after.cells.len(), 1);
+    assert_eq!(after.cells[0].staged_bytes(TILES), 40);
 }
