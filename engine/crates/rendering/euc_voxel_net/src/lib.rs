@@ -53,7 +53,8 @@ use euc_transport::ConnectionId;
 
 pub use desc::{field_fold, FieldGeometry, VoxelNetField, VoxelNetFields};
 pub use params::{
-    VoxelNetParams, NET_EDITS_KBPS, NET_MAX_EDITS_PER_REQUEST, NET_MAX_EDIT_AREA, NET_PIXELS_PER_S,
+    VoxelNetParams, NET_CATCHUP_KBPS, NET_EDITS_KBPS, NET_MAX_EDITS_PER_REQUEST, NET_MAX_EDIT_AREA,
+    NET_PIXELS_PER_S,
 };
 pub use stats::{VoxelFollowStats, VoxelNetStats};
 pub use validate::{check_edits, edit_len, request_cost, EditCaps};
@@ -64,8 +65,9 @@ pub use wire::v1::{
 
 #[cfg(feature = "unfinished-sync")]
 pub use follow::{
-    add_voxel_follow, follow_state, install_voxel_follow, request_edits, VoxelFollow,
-    VoxelFollowState, VoxelFollowSystem, FOLLOW_SYSTEM,
+    add_voxel_follow, follow_arrivals, follow_state, install_voxel_follow, request_edits,
+    send_voxel_resyncs, VoxelFollow, VoxelFollowState, VoxelFollowSystem, FOLLOW_SYSTEM,
+    RESYNC_CALLBACK, RESYNC_ORDER,
 };
 #[cfg(feature = "unfinished-sync")]
 pub use server::{
@@ -113,10 +115,30 @@ pub const MAX_PENDING_EDIT_BYTES: u64 = 65_536;
 pub const MAX_PENDING_EDIT_BYTES_PER_CONNECTION: u64 = MAX_PENDING_EDIT_BYTES / 4;
 /// The batches one region may close in one tick; past it a request is `"busy"` (V14).
 pub const MAX_TICK_BATCHES: u16 = 16;
-/// The batches a client buffers for a region waiting for its catch-up (VOX-08e, V12).
-pub const MAX_BUFFERED_BATCHES: usize = 64;
+/// The batch message bytes a client buffers for the one region it is assembling, at most
+/// (VOX-08e, the plan ruling's G4). A catch-up of `B` bytes at the catch-up rate `c` overlaps at
+/// most `B × e / c` of batches at the edit rate `e`, plus one tick group: about 212 KB for a
+/// fully edited default region at the defaults, and 4 MiB covers `e / c` up to 5 at
+/// [`MAX_REGION_PIXELS`]. A client cannot know the server's clamped rates without a wire change,
+/// so the bound is this constant. Past it the buffer is cleared, the assembly finishes and the
+/// region resyncs at the run's end.
+pub const MAX_ASSEMBLY_BUFFER_BYTES: u64 = 4 << 20;
 /// Catch-up pages are queued only while `queued_rpcs` is below it (VOX-08e, V9).
 pub const CATCHUP_QUEUE_WATERMARK: usize = 16;
+/// The catch-up bytes the server holds over every client, at most (VOX-08e, G1): about 21
+/// catch-ups of a region at [`MAX_REGION_PIXELS`], 85 at the default region. A memory-safety
+/// bound, so a constant and not a setting. A catch-up is charged its region's
+/// `ChunkRegion::max_encoded_len` before it is encoded; one that does not fit waits.
+pub const MAX_CATCHUP_BYTES_HELD: u64 = 16 << 20;
+/// Catch-ups the server starts in one flush, at most (G1), so a reconnect wave does not encode
+/// every region in one send.
+pub const MAX_CATCHUP_STARTS_PER_FLUSH: usize = 4;
+/// A catch-up that queues no page for this long is abandoned and its bytes freed (G1), so a
+/// stalled client cannot hold the shared cap.
+pub const CATCHUP_STALL_SECONDS: u64 = 5;
+/// The bits of a [`VoxelRegionPage`] before its bytes: field (8), region (16 + 16), seq (32),
+/// page (16), pages (16) and the bytes' length (10).
+pub const PAGE_FIXED_BITS: u64 = 8 + 16 + 16 + 32 + 16 + 16 + 10;
 /// [`VoxelEditRequest`]s a client may send a second, in its `#[rpc]` attribute and so in the
 /// schema hash.
 pub const REQUEST_PER_SECOND: u16 = 8;
@@ -132,6 +154,12 @@ pub const MULTICAST_HEADER_BITS: u64 = 8 + 64 + 16 + 32;
 /// The bits of a [`VoxelEditBatch`] before its list's bytes: field (8), region (16 + 16), seq
 /// (32) and the list's length (10).
 pub const BATCH_FIXED_BITS: u64 = 8 + 16 + 16 + 32 + 10;
+
+/// The bytes a catch-up page's message is charged for `len` bytes of `MVCE`, header included
+/// (a multicast's header, which is at least a `ToClient` RPC's).
+pub const fn page_message_bytes(len: usize) -> u64 {
+    (MULTICAST_HEADER_BITS + PAGE_FIXED_BITS + 8 * len as u64).div_ceil(8)
+}
 
 /// The bytes of a batch's message on the wire, header included, for an `MVED` list of
 /// `mved_bytes`: what the pacing charges and what each peer receives.

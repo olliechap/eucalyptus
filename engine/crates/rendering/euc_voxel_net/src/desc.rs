@@ -223,7 +223,8 @@ impl VoxelNetFields {
 
     /// Field `id`'s chunks, to mesh (a client's renderer) or to clear their dirty set. Editing
     /// them here is not replicated, and on a client it is overwritten by nothing: edit through
-    /// requests.
+    /// requests. On the server it also breaks catch-up (G7): a catch-up encodes these chunks, so
+    /// a late joiner would get an edit no live client ever saw, and the two would differ.
     pub fn chunks_mut(&mut self, id: u8) -> Option<&mut VoxelChunks> {
         self.entries.get_mut(&id).map(|e| &mut e.chunks)
     }

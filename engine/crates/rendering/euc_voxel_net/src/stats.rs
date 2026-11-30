@@ -19,10 +19,29 @@ pub struct VoxelNetStats {
     pub batches_dropped: u64,
     /// Times a group of batches waited because the multicast queue was full (R9).
     pub groups_waited: u64,
-    /// `VoxelResync`s received and counted; VOX-08d honours none.
+    /// `VoxelResync`s the validator passed.
     pub resyncs: u64,
-    /// Catch-up pages sent (VOX-08e); always 0 in VOX-08d.
+    /// Resyncs honoured: the region was synced for the sender and not its catch-up in flight,
+    /// so it was unsynced and a catch-up follows (V3).
+    pub resyncs_honoured: u64,
+    /// Resyncs ignored: the region was not synced for the sender, or is its catch-up in flight.
+    /// Never a refusal.
+    pub resyncs_ignored: u64,
+    /// Catch-ups started (each encoded once, V15), completed (every page queued), abandoned
+    /// (the region left the client's reach, or replication refused a page) and abandoned on a
+    /// stall ([`crate::CATCHUP_STALL_SECONDS`]).
+    pub catchups_started: u64,
+    pub catchups_completed: u64,
+    pub catchups_abandoned: u64,
+    pub catchups_stalled: u64,
+    /// Catch-up pages queued, and their message bytes.
     pub pages_sent: u64,
+    pub page_bytes: u64,
+    /// The most catch-up bytes held at once, charged by each region's bound (G1).
+    pub peak_catchup_bytes: u64,
+    /// Regions unsynced for a client whose queue was full at the flush after their batch went,
+    /// since replication may have dropped it (G3).
+    pub unsynced_on_full_queue: u64,
 }
 
 impl VoxelNetStats {
@@ -54,10 +73,27 @@ pub struct VoxelFollowStats {
     pub stale: u64,
     /// Batches past the region's seq plus one: the region went `Unsynced`.
     pub gaps: u64,
-    /// Batches for a region that is `Unsynced`, has no proxy, or is of no followed field.
+    /// Batches for a region that is `Unsynced` with no assembly, has no proxy, or is of no
+    /// followed field.
     pub dropped: u64,
-    /// Catch-up pages dropped (every page in VOX-08d).
+    /// Batches held for the region being assembled, and times that buffer passed
+    /// [`crate::MAX_ASSEMBLY_BUFFER_BYTES`] and was cleared.
+    pub buffered: u64,
+    pub buffer_overflows: u64,
+    /// Pages refused under V12 and the order rule (G2): too many pages, a page past `pages`, a
+    /// changed `pages`, a page out of order, or bytes that do not decode. Each ends in a resync
+    /// when its run ends.
     pub pages_refused: u64,
+    /// Pages dropped with no resync: for a region with no proxy, at or below a `Synced` region's
+    /// seq (R8), or a page other than 0 with no assembly open.
+    pub pages_dropped: u64,
+    /// Catch-ups loaded; assemblies started afresh by a page 0 of the same key, and replaced by
+    /// a page 0 of another (G2).
+    pub catchups_loaded: u64,
+    pub assembly_restarted: u64,
+    pub assembly_replaced: u64,
+    /// `VoxelResync`s sent.
+    pub resyncs_sent: u64,
     /// Fields refused as different from the server's.
     pub mismatched: u64,
 }

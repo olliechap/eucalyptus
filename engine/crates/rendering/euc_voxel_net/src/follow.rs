@@ -1,23 +1,33 @@
-//! A client's follow (behind `unfinished-sync`): checks each field's descriptor against the
-//! client's own field, tracks each region as `Unsynced` or `Synced { seq }`, applies each
-//! region's batches in seq order, and sends the client's own requests.
+//! A client's follow: checks each field's descriptor against the client's own field, tracks each
+//! region as `Unsynced`, `Assembling` a catch-up or `Synced { seq }`, applies each region's
+//! batches in seq order, assembles one catch-up at a time and loads it, flags a resync on a gap
+//! or a refused catch-up, and sends the client's own requests and resyncs.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use euc_ecs::{Entity, QueryState, Resource, SystemDesc, World};
 use euc_kernel::App;
-use euc_replication::{ReplicationClient, ReplicationPlugin, RpcInbox, RpcReceived};
-use euc_voxel_data::{encode_edits, VoxelEdit};
+use euc_kernel::FramePhase;
+use euc_replication::{
+    ReplicationClient, ReplicationError, ReplicationPlugin, RpcInbox, RpcReceived,
+};
+use euc_voxel_data::{decode_chunk_edits, encode_edits, VoxelEdit};
 
 use crate::desc::FieldEntry;
 use crate::server::PixelBucket;
-use crate::validate::{check_edits, request_cost, EditCaps};
+use crate::validate::{check_edits, edit_len, request_cost, EditCaps};
 use crate::{
-    NetEdits, NetVoxelField, NetVoxelRegion, VoxelEditBatch, VoxelEditRequest, VoxelFollowStats,
-    VoxelNetDesc, VoxelNetError, VoxelNetFields, VoxelRegionPage, MAX_EDITS_PER_REQUEST,
-    MAX_EDIT_BYTES, MAX_REGION_PIXELS,
+    batch_message_bytes, NetEdits, NetVoxelField, NetVoxelRegion, VoxelEditBatch, VoxelEditRequest,
+    VoxelFollowStats, VoxelNetDesc, VoxelNetError, VoxelNetFields, VoxelRegionPage, VoxelResync,
+    EDITS_HEADER_BYTES, MAX_ASSEMBLY_BUFFER_BYTES, MAX_EDITS_PER_REQUEST, MAX_EDIT_BYTES,
+    MAX_PAGE_BYTES, MAX_REGION_PIXELS, RESYNC_PER_SECOND,
 };
+
+/// The client's `NetSend` callback that sends its flagged resyncs.
+pub const RESYNC_CALLBACK: &str = "voxel_net.resync";
+/// Before replication's send (order -10) in `NetSend`.
+pub const RESYNC_ORDER: i32 = -20;
 
 /// A client's `Tick` system that follows the server's fields.
 pub const FOLLOW_SYSTEM: &str = "voxel_net.follow";
@@ -27,9 +37,9 @@ pub const FOLLOW_SYSTEM: &str = "voxel_net.follow";
 pub enum VoxelFollowState {
     /// Not following: never spawned, despawned, edited before this client could follow it, or
     /// past a gap. Nothing is applied; the region shows what it held (its base, unless it was
-    /// followed before). VOX-08e catches it up.
+    /// followed before). The server's catch-up brings it up to date.
     Unsynced,
-    /// Assembling a catch-up (VOX-08e); never in VOX-08d.
+    /// Assembling a catch-up at `seq`: `have` of its `of` pages, in order.
     Assembling { seq: u32, have: u16, of: u16 },
     /// Following: the region holds the server's state at `seq`.
     Synced { seq: u32 },
@@ -51,6 +61,8 @@ struct RegionFollow {
     applied: bool,
     warned: bool,
     seen: bool,
+    /// A resync waits to be sent for it (one flag a region, E9).
+    resync: bool,
 }
 
 impl Default for RegionFollow {
@@ -61,8 +73,29 @@ impl Default for RegionFollow {
             applied: false,
             warned: false,
             seen: false,
+            resync: false,
         }
     }
+}
+
+/// A catch-up run: its field, region index, seq and page count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RunKey {
+    field: u8,
+    i: usize,
+    seq: u32,
+    pages: u16,
+}
+
+/// The one catch-up being assembled (V12, G2): its run and the next page it takes. Its bytes and
+/// its buffered batches live in [`VoxelFollow`], kept between assemblies.
+#[derive(Clone, Copy, Debug)]
+struct Assembly {
+    run: RunKey,
+    next: u16,
+    /// The batch buffer passed [`MAX_ASSEMBLY_BUFFER_BYTES`]: the catch-up still loads, then the
+    /// region resyncs.
+    overflowed: bool,
 }
 
 #[derive(Debug)]
@@ -84,6 +117,19 @@ pub struct VoxelFollow {
     descriptors: Vec<(Entity, NetVoxelField)>,
     regions: Vec<(Entity, NetVoxelRegion)>,
     batches: Vec<RpcReceived<VoxelEditBatch>>,
+    pages: Vec<RpcReceived<VoxelRegionPage>>,
+    assembly: Option<Assembly>,
+    /// The assembly's bytes so far, at most its region's bound.
+    assembly_bytes: Vec<u8>,
+    /// The batches above the assembly's seq for its region, in arrival order, and their message
+    /// bytes, at most [`MAX_ASSEMBLY_BUFFER_BYTES`] (G4).
+    buffer: Vec<VoxelEditBatch>,
+    buffer_bytes: u64,
+    /// A refused run whose remaining pages are dropped; its region resyncs when it ends (G2).
+    dropped_run: Option<RunKey>,
+    resync_bucket: Option<PixelBucket>,
+    /// The flat region index the next resync search starts at.
+    resync_cursor: usize,
 }
 
 impl Resource for VoxelFollow {}
@@ -118,8 +164,9 @@ impl VoxelFollowSystem {
         }
     }
 
-    /// One tick of the follow: the descriptors, then the regions, then the batches and pages
-    /// received since the last tick. A tick with nothing new allocates nothing.
+    /// One tick of the follow: the descriptors, then the regions, then the pages and then the
+    /// batches received since the last tick. A tick with nothing new allocates nothing, with or
+    /// without an assembly in flight or a full buffer.
     pub fn run(&mut self, world: &mut World) {
         let Some(mut follow) = world.resource_mut::<VoxelFollow>().map(std::mem::take) else {
             return;
@@ -135,6 +182,14 @@ impl VoxelFollowSystem {
         if let Some(mut fields) = world.resource_mut::<VoxelNetFields>().map(std::mem::take) {
             follow.descriptors_pass(&mut fields);
             follow.regions_pass(&mut fields);
+            // A tick's pages before its batches: page 0 of a catch-up is queued before any batch
+            // above its seq, so its batches are buffered, never dropped (G4).
+            if let Some(inbox) = world.resource_mut::<RpcInbox<VoxelRegionPage>>()
+                && !inbox.is_empty()
+            {
+                follow.pages.extend(inbox.drain());
+            }
+            follow.pages_pass(&mut fields);
             if let Some(inbox) = world.resource_mut::<RpcInbox<VoxelEditBatch>>()
                 && !inbox.is_empty()
             {
@@ -144,11 +199,6 @@ impl VoxelFollowSystem {
             if let Some(slot) = world.resource_mut::<VoxelNetFields>() {
                 *slot = fields;
             }
-        }
-        if let Some(inbox) = world.resource_mut::<RpcInbox<VoxelRegionPage>>()
-            && !inbox.is_empty()
-        {
-            follow.stats.pages_refused += inbox.drain().count() as u64;
         }
         if let Some(slot) = world.resource_mut::<VoxelFollow>() {
             *slot = follow;
@@ -182,6 +232,14 @@ impl VoxelFollow {
                 // Keyed on the proxy's own entity, never its `NetEntity`, which a reconnect can
                 // reuse (R9): a new connection, a disconnect or a replay seek despawns it.
                 reset_field(f, entry);
+                if self.assembly.is_some_and(|a| a.run.field == id) {
+                    self.assembly = None;
+                    self.buffer.clear();
+                    self.buffer_bytes = 0;
+                }
+                if self.dropped_run.is_some_and(|r| r.field == id) {
+                    self.dropped_run = None;
+                }
                 f.descriptor = now;
                 f.check = match found {
                     None => Check::Waiting,
@@ -246,6 +304,20 @@ impl VoxelFollow {
                 }
                 r.proxy = Some(e);
                 r.warned = false;
+                r.resync = false;
+                // A new proxy is a new spawn: whatever was assembled or refused for the old one
+                // goes (G2).
+                if self
+                    .assembly
+                    .is_some_and(|a| a.run.field == id && a.run.i == i)
+                {
+                    self.assembly = None;
+                    self.buffer.clear();
+                    self.buffer_bytes = 0;
+                }
+                if self.dropped_run.is_some_and(|k| k.field == id && k.i == i) {
+                    self.dropped_run = None;
+                }
                 r.state = if n.edited {
                     VoxelFollowState::Unsynced
                 } else {
@@ -267,16 +339,229 @@ impl VoxelFollow {
                 f.check = Check::Mismatch(what);
                 continue;
             }
-            for r in f
-                .regions
-                .iter_mut()
-                .filter(|r| !r.seen && r.proxy.is_some())
-            {
-                // Left this client's view: it keeps what it holds, but follows nothing.
+            for (i, r) in f.regions.iter_mut().enumerate() {
+                if r.seen || r.proxy.is_none() {
+                    continue;
+                }
+                // Left this client's view: it keeps what it holds, but follows nothing, and
+                // its assembly or refused run goes (G2).
                 r.proxy = None;
                 r.state = VoxelFollowState::Unsynced;
+                r.resync = false;
+                if self
+                    .assembly
+                    .is_some_and(|a| a.run.field == id && a.run.i == i)
+                {
+                    self.assembly = None;
+                    self.buffer.clear();
+                    self.buffer_bytes = 0;
+                }
+                if self.dropped_run.is_some_and(|k| k.field == id && k.i == i) {
+                    self.dropped_run = None;
+                }
             }
         }
+    }
+
+    /// The catch-up pages (V12, R8, G2), in arrival order, which is the server's order.
+    fn pages_pass(&mut self, fields: &mut VoxelNetFields) {
+        let mut pages = std::mem::take(&mut self.pages);
+        for p in pages.drain(..) {
+            self.page(fields, &p.rpc);
+        }
+        self.pages = pages;
+    }
+
+    fn page(&mut self, fields: &mut VoxelNetFields, p: &VoxelRegionPage) {
+        let (Some(f), Some(entry)) = (self.fields.get_mut(&p.field), fields.entry_mut(p.field))
+        else {
+            self.stats.pages_dropped += 1;
+            return;
+        };
+        let Some(i) = entry.geom.index(p.region_x, p.region_y) else {
+            self.stats.pages_dropped += 1;
+            return;
+        };
+        let r = &mut f.regions[i];
+        // A page for a region with no proxy: the server has abandoned that catch-up or is about
+        // to (V12). Dropped, no resync.
+        if f.check != Check::Matched || r.proxy.is_none() {
+            self.stats.pages_dropped += 1;
+            return;
+        }
+        // R8: at or below a `Synced` region's seq, dropped with no resync and no refusal, so a
+        // quiet re-entry never loops.
+        if let VoxelFollowState::Synced { seq } = r.state
+            && p.seq <= seq
+        {
+            self.stats.pages_dropped += 1;
+            return;
+        }
+        let key = RunKey {
+            field: p.field,
+            i,
+            seq: p.seq,
+            pages: p.pages,
+        };
+        let same_run = |k: &RunKey| k.field == key.field && k.i == key.i && k.seq == key.seq;
+        // The rest of a refused run is dropped; its end re-arms the resync (G2).
+        if let Some(run) = self.dropped_run
+            && same_run(&run)
+            && p.page != 0
+        {
+            self.stats.pages_dropped += 1;
+            if u32::from(p.page) + 1 >= u32::from(run.pages) {
+                r.resync = true;
+                self.dropped_run = None;
+            }
+            return;
+        }
+        if p.page == 0 {
+            // A page 0 of another run ends a refused one: its region resyncs now.
+            if let Some(run) = self.dropped_run.take()
+                && !same_run(&run)
+                && let Some(rf) = self.fields.get_mut(&run.field)
+            {
+                rf.regions[run.i].resync = true;
+            }
+            match self.assembly {
+                Some(a) if same_run(&a.run) => self.stats.assembly_restarted += 1,
+                Some(a) => {
+                    self.stats.assembly_replaced += 1;
+                    // The replaced region stays `Unsynced`, as the server holds it.
+                    if let Some(of) = self.fields.get_mut(&a.run.field) {
+                        of.regions[a.run.i].state = VoxelFollowState::Unsynced;
+                    }
+                }
+                None => {}
+            }
+            self.assembly = None;
+            self.buffer.clear();
+            self.buffer_bytes = 0;
+            let Some(f) = self.fields.get_mut(&p.field) else {
+                return;
+            };
+            let r = &mut f.regions[i];
+            let rect = entry.geom.rect(p.region_x, p.region_y);
+            let bound = entry
+                .chunks
+                .region(rect)
+                .map(|g| g.max_encoded_len().div_ceil(MAX_PAGE_BYTES))
+                .unwrap_or(0);
+            if p.pages == 0 || usize::from(p.pages) > bound {
+                self.stats.pages_refused += 1;
+                r.state = VoxelFollowState::Unsynced;
+                if p.pages <= 1 {
+                    r.resync = true;
+                } else {
+                    self.dropped_run = Some(key);
+                }
+                return;
+            }
+            let _ = r;
+            self.assembly_bytes.clear();
+            self.assembly_bytes.extend_from_slice(&p.bytes.0);
+            self.assembly = Some(Assembly {
+                run: key,
+                next: 1,
+                overflowed: false,
+            });
+            if let Some(f) = self.fields.get_mut(&p.field) {
+                f.regions[i].state = VoxelFollowState::Assembling {
+                    seq: p.seq,
+                    have: 1,
+                    of: p.pages,
+                };
+            }
+            if p.pages == 1 {
+                self.finish(entry);
+            }
+            return;
+        }
+        // A page other than 0: it must be the next page of the open assembly.
+        let Some(a) = self.assembly.as_mut().filter(|a| same_run(&a.run)) else {
+            self.stats.pages_dropped += 1;
+            return;
+        };
+        if p.pages != a.run.pages || p.page != a.next {
+            let run = a.run;
+            self.stats.pages_refused += 1;
+            self.assembly = None;
+            self.buffer.clear();
+            self.buffer_bytes = 0;
+            r.state = VoxelFollowState::Unsynced;
+            if u32::from(p.page) + 1 >= u32::from(run.pages) {
+                r.resync = true;
+            } else {
+                self.dropped_run = Some(run);
+            }
+            return;
+        }
+        a.next += 1;
+        let (next, of) = (a.next, a.run.pages);
+        self.assembly_bytes.extend_from_slice(&p.bytes.0);
+        r.state = VoxelFollowState::Assembling {
+            seq: p.seq,
+            have: next,
+            of,
+        };
+        if next == of {
+            self.finish(entry);
+        }
+    }
+
+    /// The assembly's last page is in: decode, load (absolute), `Synced { S }`, then the
+    /// buffered batches above `S` in order, stopping at a gap (G5). Bytes that do not decode
+    /// are a refusal at the run's end, so the region resyncs now. A buffer that overflowed
+    /// loads the catch-up and resyncs.
+    fn finish(&mut self, entry: &mut FieldEntry) {
+        let Some(a) = self.assembly.take() else {
+            return;
+        };
+        let Some(f) = self.fields.get_mut(&a.run.field) else {
+            return;
+        };
+        let r = &mut f.regions[a.run.i];
+        let [rx, ry] = entry.geom.coord(a.run.i);
+        let rect = entry.geom.rect(rx, ry);
+        let loaded = entry.chunks.region(rect).ok().and_then(|region| {
+            let edits = decode_chunk_edits(&self.assembly_bytes, &region).ok()?;
+            entry.chunks.load_region_edits(&region, &edits).ok()
+        });
+        if loaded.is_none() {
+            self.stats.pages_refused += 1;
+            r.state = VoxelFollowState::Unsynced;
+            r.resync = true;
+            self.buffer.clear();
+            self.buffer_bytes = 0;
+            return;
+        }
+        self.stats.catchups_loaded += 1;
+        r.applied = true;
+        r.warned = false;
+        let mut seq = a.run.seq;
+        r.state = VoxelFollowState::Synced { seq };
+        if a.overflowed {
+            r.state = VoxelFollowState::Unsynced;
+            r.resync = true;
+        } else {
+            for b in self.buffer.iter().filter(|b| b.seq > a.run.seq) {
+                if b.seq != seq + 1 {
+                    self.stats.gaps += 1;
+                    r.state = VoxelFollowState::Unsynced;
+                    r.resync = true;
+                    break;
+                }
+                for e in &b.edits.0 {
+                    entry.chunks.apply_within(e, rect);
+                }
+                seq = b.seq;
+                r.state = VoxelFollowState::Synced { seq };
+                self.stats.applied += 1;
+            }
+        }
+        self.buffer.clear();
+        self.buffer_bytes = 0;
     }
 
     fn batches_pass(&mut self, fields: &mut VoxelNetFields) {
@@ -304,8 +589,10 @@ impl VoxelFollow {
                         continue;
                     }
                     if b.seq != seq + 1 {
+                        // Never applied past a gap (G5): the region resyncs.
                         self.stats.gaps += 1;
                         r.state = VoxelFollowState::Unsynced;
+                        r.resync = true;
                         if !r.warned {
                             r.warned = true;
                             tracing::warn!(
@@ -314,13 +601,40 @@ impl VoxelFollow {
                                 region_y = b.region_y,
                                 have = seq,
                                 got = b.seq,
-                                "a voxel region missed a batch; it is not followed until \
-                                 VOX-08e's resync"
+                                "a voxel region missed a batch; it resyncs"
                             );
                         }
                         continue;
                     }
                     true
+                }
+                VoxelFollowState::Assembling { seq, .. } => {
+                    // Only the region being assembled buffers, bounded in bytes (G4).
+                    if b.seq <= seq {
+                        self.stats.stale += 1;
+                        continue;
+                    }
+                    let Some(a) = self.assembly.as_mut() else {
+                        self.stats.dropped += 1;
+                        continue;
+                    };
+                    if a.overflowed {
+                        self.stats.dropped += 1;
+                        continue;
+                    }
+                    let mved = EDITS_HEADER_BYTES + b.edits.0.iter().map(edit_len).sum::<usize>();
+                    let cost = batch_message_bytes(mved);
+                    if self.buffer_bytes + cost > MAX_ASSEMBLY_BUFFER_BYTES {
+                        a.overflowed = true;
+                        self.buffer.clear();
+                        self.buffer_bytes = 0;
+                        self.stats.buffer_overflows += 1;
+                        continue;
+                    }
+                    self.buffer_bytes += cost;
+                    self.buffer.push(b);
+                    self.stats.buffered += 1;
+                    continue;
                 }
                 // The first batch ever closed for a region that holds its base is exact: the
                 // base and seq 1 are the server's state at 1, whatever the spawn said.
@@ -340,6 +654,79 @@ impl VoxelFollow {
             self.stats.applied += 1;
         }
         self.batches = batches;
+    }
+
+    /// Sends the flagged resyncs from the cursor, under the client's own bucket of
+    /// [`RESYNC_PER_SECOND`] (E9). `RateLimited` and `RpcQueueFull` keep the flag;
+    /// `RpcNotConnected` (a replay) clears every flag, leaving the regions at what they hold.
+    fn send_resyncs(&mut self, client: &mut ReplicationClient, fields: &VoxelNetFields) {
+        let total: usize = self.fields.values().map(|f| f.regions.len()).sum();
+        if total == 0
+            || !self
+                .fields
+                .values()
+                .any(|f| f.regions.iter().any(|r| r.resync))
+        {
+            return;
+        }
+        let now = client.server_tick().unwrap_or(0);
+        let hz = client.server_tick_rate().unwrap_or(60);
+        let pps = u32::from(RESYNC_PER_SECOND);
+        let bucket = self
+            .resync_bucket
+            .get_or_insert_with(|| PixelBucket::full(now, pps, hz, 1));
+        let start = self.resync_cursor % total;
+        for k in 0..total {
+            let flat = (start + k) % total;
+            let mut base = 0;
+            let Some((&id, f)) = self.fields.iter_mut().find(|(_, f)| {
+                let hit = flat < base + f.regions.len();
+                if !hit {
+                    base += f.regions.len();
+                }
+                hit
+            }) else {
+                continue;
+            };
+            let i = flat - base;
+            let r = &mut f.regions[i];
+            if !r.resync {
+                continue;
+            }
+            let Some(geom) = fields.geometry(id) else {
+                continue;
+            };
+            if bucket.refill(now, pps, hz, 1) < 1 {
+                break;
+            }
+            let [region_x, region_y] = geom.coord(i);
+            let have = match r.state {
+                VoxelFollowState::Synced { seq } => seq,
+                _ => 0,
+            };
+            match client.send_rpc(VoxelResync {
+                field: id,
+                region_x,
+                region_y,
+                have,
+            }) {
+                Ok(()) => {
+                    r.resync = false;
+                    bucket.take(1, hz);
+                    self.stats.resyncs_sent += 1;
+                    self.resync_cursor = flat + 1;
+                }
+                Err(ReplicationError::RpcNotConnected) => {
+                    for f in self.fields.values_mut() {
+                        for r in &mut f.regions {
+                            r.resync = false;
+                        }
+                    }
+                    return;
+                }
+                Err(_) => break,
+            }
+        }
     }
 }
 
@@ -417,15 +804,75 @@ pub fn install_voxel_follow(world: &mut World, desc: VoxelNetDesc) {
     );
 }
 
-/// Adds the follow to a client's app (behind `unfinished-sync`): [`install_voxel_follow`] on the
-/// plugin's world. The game runs the world's schedule in `Tick`.
+/// Adds the follow to a client's app: [`install_voxel_follow`] on the plugin's world, and
+/// [`send_voxel_resyncs`] as a `NetSend` callback at [`RESYNC_ORDER`], before replication's
+/// send. The game runs the world's schedule in `Tick`.
 pub fn add_voxel_follow(app: &mut App, plugin: &ReplicationPlugin, desc: VoxelNetDesc) {
-    let _ = app;
     let world = Arc::clone(plugin.host().world());
     match world.lock() {
         Ok(mut w) => install_voxel_follow(&mut w, desc),
-        Err(_) => tracing::warn!("the voxel follow was not added: the world's lock is poisoned"),
+        Err(_) => {
+            return tracing::warn!("the voxel follow was not added: the world's lock is poisoned")
+        }
     };
+    let Some(client) = plugin.client() else {
+        return tracing::warn!("the voxel follow sends no resyncs: the plugin is not a client's");
+    };
+    app.frame_loop_mut().add_phase_callback(
+        FramePhase::NetSend,
+        RESYNC_ORDER,
+        RESYNC_CALLBACK,
+        move |_| {
+            let Ok(mut client) = client.lock() else {
+                return tracing::warn!("voxel resyncs skipped: the client lock is poisoned");
+            };
+            let Ok(mut world) = world.lock() else {
+                return tracing::warn!("voxel resyncs skipped: the world lock is poisoned");
+            };
+            send_voxel_resyncs(&mut client, &mut world);
+        },
+    );
+}
+
+/// Feeds `pages` and then `batches` to the follow as one tick's arrivals, after any in its
+/// inboxes, and runs it: the `voxel_page_assembly` fuzz target's entry. Not for games.
+#[doc(hidden)]
+pub fn follow_arrivals(
+    system: &mut VoxelFollowSystem,
+    world: &mut World,
+    pages: &[VoxelRegionPage],
+    batches: &[VoxelEditBatch],
+) {
+    fn arrival<R: euc_replication::Rpc>(rpc: R) -> RpcReceived<R> {
+        RpcReceived {
+            from: euc_transport::ConnectionId(0),
+            rpc,
+            tick: 0,
+            about: None,
+        }
+    }
+    if let Some(follow) = world.resource_mut::<VoxelFollow>() {
+        follow.pages.extend(pages.iter().cloned().map(arrival));
+        follow.batches.extend(batches.iter().cloned().map(arrival));
+    }
+    system.run(world);
+}
+
+/// Sends the resyncs the follow flagged (a gap, a refused catch-up at its run's end, or an
+/// overflowed buffer), one flag a region, under the client's own bucket of
+/// [`RESYNC_PER_SECOND`] a second, from a cursor so a region that keeps re-flagging cannot
+/// starve the others. [`add_voxel_follow`] runs it before each send; a core driven directly
+/// calls it before `ReplicationClient::send`. Allocates nothing.
+pub fn send_voxel_resyncs(client: &mut ReplicationClient, world: &mut World) {
+    let Some(mut follow) = world.resource_mut::<VoxelFollow>().map(std::mem::take) else {
+        return;
+    };
+    if let Some(fields) = world.resource::<VoxelNetFields>() {
+        follow.send_resyncs(client, fields);
+    }
+    if let Some(slot) = world.resource_mut::<VoxelFollow>() {
+        *slot = follow;
+    }
 }
 
 /// Where the client's copy of region `region` of `field` stands. `UnknownField` for a field the
