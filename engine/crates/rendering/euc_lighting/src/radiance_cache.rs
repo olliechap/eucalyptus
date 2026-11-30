@@ -467,6 +467,16 @@ impl CpuRadianceCache {
         RADIANCE_CACHE_LEVELS * (self.probes as usize).pow(3)
     }
 
+    /// Probes a side of each level.
+    pub(crate) fn per_side(&self) -> u32 {
+        self.probes
+    }
+
+    /// The windows of the frame begun last.
+    pub(crate) fn levels(&self) -> &[ProbeLevel; RADIANCE_CACHE_LEVELS] {
+        &self.levels
+    }
+
     /// A slot's state word.
     pub fn state(&self, slot: u32) -> u32 {
         self.words[slot as usize]

@@ -243,6 +243,8 @@ impl RenderFeature for MaterialFeature {
             .runtime
             .lock()
             .map_err(|_| gpu_error("runtime lock poisoned".into()))?;
+        // The `vt_residency` view draws virtual texture materials' debug variants (REND-45).
+        runtime.set_vt_residency(ctx.debug_view == DebugView::VtResidency);
         runtime
             .begin_frame(ctx.scene)
             .map_err(|err| gpu_error(err.to_string()))

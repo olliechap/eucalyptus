@@ -28,7 +28,7 @@ use euc_renderer::shaders::{
     VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL,
 };
 use euc_renderer::GBUFFER_MODEL_WGSL;
-use euc_renderer_vt::{VT_FEEDBACK_WGSL, VT_WGSL};
+use euc_renderer_vt::{VT_FEEDBACK_WGSL, VT_RESIDENCY_WGSL, VT_WGSL};
 use euc_rhi::ContentHash;
 
 use crate::foliage::{FS_FOLIAGE, FS_FOLIAGE_DEPTH};
@@ -230,6 +230,10 @@ pub struct CompileOptions {
     /// The registered shading models a graph may name besides the standard one
     /// ([`crate::ShadingModelRegistry::ids`]).
     pub shading_models: BTreeSet<ShadingModelId>,
+    /// The `vt_residency` debug variant (REND-45): each virtual texture sample also writes its
+    /// residency class into the feedback buffer's residency words. Only a graph with a virtual
+    /// texture parameter changes; every other module's text, and hash, is the same either way.
+    pub vt_residency: bool,
 }
 
 /// A graph compiled for one static-switch permutation.
@@ -2042,7 +2046,13 @@ pub fn compile(
     if uses_vt {
         module.push_text(VT_WGSL, LineOrigin::Generated);
         module.push_text(VT_FEEDBACK_WGSL, LineOrigin::Generated);
-        module.push_text(&vt_decls(&layout), LineOrigin::Generated);
+        if options.vt_residency {
+            module.push_text(VT_RESIDENCY_WGSL, LineOrigin::Generated);
+        }
+        module.push_text(
+            &vt_decls(&layout, options.vt_residency),
+            LineOrigin::Generated,
+        );
     }
     for name in &used_includes {
         let source = &options.includes[name];
@@ -2291,6 +2301,7 @@ pub fn validate_with_models(
             limits: None,
             variant: ShaderVariant::Raster,
             shading_models: shading_models.clone(),
+            vt_residency: false,
         };
         match compile(graph, &options) {
             Ok(compiled) => all.extend(compiled.warnings),
@@ -2344,8 +2355,10 @@ pub fn vt_domain(domain: MaterialDomain) -> bool {
 /// indirection texture and its atlas ([`crate::shader::material_layout_desc`]).
 /// `mat_vt_sample_{k}` samples parameter `k` at explicit derivatives and, from the pixel the
 /// entry put in `mat_vt_px`, writes the page it wants: a module with several virtual textures
-/// writes one a frame, in turn, since a pixel holds one request.
-fn vt_decls(layout: &ParameterLayout) -> String {
+/// writes one a frame, in turn, since a pixel holds one request. The `vt_residency` debug
+/// variant (`residency`, REND-45) also writes each sample's residency class, the worst of the
+/// pixel's samples so far, into the pixel's residency word.
+fn vt_decls(layout: &ParameterLayout, residency: bool) -> String {
     let base = layout.virtual_texture_binding();
     let n = layout.virtual_textures;
     let mut out = String::new();
@@ -2380,10 +2393,21 @@ fn vt_decls(layout: &ParameterLayout) -> String {
         out,
         "\nfn mat_vt_write(p: VtParams, uv: vec2<f32>, lod: f32, k: u32) {{\n    let h = mat_vt_feedback.header;\n    if (h.frame % {n}u != k) {{\n        return;\n    }}\n    let i = vt_feedback_slot(h, mat_vt_px);\n    if (i < 0) {{\n        return;\n    }}\n    let w = vt_feedback_lod(p, uv, lod);\n    mat_vt_feedback.words[u32(i)] = w.x;\n    mat_vt_feedback.words[u32(i) + 1u] = w.y;\n}}"
     );
-    for k in 0..n {
+    if residency {
         let _ = writeln!(
             out,
-            "\nfn mat_vt_sample_{k}(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {{\n    let lod = vt_lod(mat_vt_params_{k}, ddx, ddy);\n    mat_vt_write(mat_vt_params_{k}, uv, lod, {k}u);\n    return vt_sample_lod(mat_vt_params_{k}, mat_vt_table_{k}, mat_vt_atlas_{k}, mat_vt_samp, uv, lod);\n}}"
+            "\nvar<private> mat_vt_class: u32 = 0u;\n\nfn mat_vt_residency(c: u32) {{\n    mat_vt_class = max(mat_vt_class, c + 1u);\n    let i = vt_residency_slot(mat_vt_feedback.header, mat_vt_px);\n    if (i < 0) {{\n        return;\n    }}\n    mat_vt_feedback.words[u32(i)] = mat_vt_class;\n}}"
+        );
+    }
+    for k in 0..n {
+        let classify = if residency {
+            format!("    mat_vt_residency(vt_residency_class(mat_vt_params_{k}, mat_vt_table_{k}, uv, lod));\n")
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "\nfn mat_vt_sample_{k}(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {{\n    let lod = vt_lod(mat_vt_params_{k}, ddx, ddy);\n    mat_vt_write(mat_vt_params_{k}, uv, lod, {k}u);\n{classify}    return vt_sample_lod(mat_vt_params_{k}, mat_vt_table_{k}, mat_vt_atlas_{k}, mat_vt_samp, uv, lod);\n}}"
         );
     }
     out
@@ -3276,6 +3300,76 @@ mod tests {
             .all(|e| e.binding < 2 || e.visibility == euc_rhi::ShaderStages::FRAGMENT));
     }
 
+    /// REND-45: the `vt_residency` debug variant changes only virtual texture modules. A
+    /// standard module compiles to REND-39's hashes with the flag on or off; a virtual texture
+    /// module without the flag is REND-39's text (the golden below), and with it gains the
+    /// classifier in each sample and nothing else.
+    #[test]
+    fn the_residency_variant_changes_only_virtual_texture_modules() {
+        for material in [
+            crate::standard_material(MaterialDomain::Surface),
+            crate::standard_material(MaterialDomain::Masked),
+            crate::standard_material(MaterialDomain::Translucent),
+        ] {
+            for variant in [ShaderVariant::Raster, ShaderVariant::Resolve] {
+                if variant == ShaderVariant::Resolve
+                    && material.graph.domain != MaterialDomain::Surface
+                {
+                    continue;
+                }
+                let plain = material.graph.compile(&options(variant)).unwrap();
+                let debug = material
+                    .graph
+                    .compile(&CompileOptions {
+                        vt_residency: true,
+                        ..options(variant)
+                    })
+                    .unwrap();
+                assert_eq!(plain.hash, debug.hash, "{} {variant:?}", material.name);
+            }
+        }
+        let mut got = Vec::new();
+        for (domain, variant) in [
+            (MaterialDomain::Surface, ShaderVariant::Raster),
+            (MaterialDomain::Surface, ShaderVariant::Resolve),
+            (MaterialDomain::Masked, ShaderVariant::Raster),
+            (MaterialDomain::Translucent, ShaderVariant::Raster),
+        ] {
+            let graph = vt_graph(domain);
+            let plain = compile(&graph, &options(variant)).unwrap();
+            assert!(!plain.wgsl.contains("residency"));
+            got.push(format!("{domain:?} {variant:?} {:?}", plain.hash));
+            let debug = compile(
+                &graph,
+                &CompileOptions {
+                    vt_residency: true,
+                    ..options(variant)
+                },
+            )
+            .unwrap();
+            assert_ne!(plain.hash, debug.hash);
+            assert!(debug.wgsl.contains("fn vt_residency_class("));
+            assert_eq!(
+                debug
+                    .wgsl
+                    .matches("mat_vt_residency(vt_residency_class(mat_vt_params_")
+                    .count(),
+                2,
+                "one classifier a virtual texture"
+            );
+            // Every line of the plain module is in the variant, in order: it only adds.
+            let mut debug_lines = debug.wgsl.lines();
+            for line in plain.wgsl.lines() {
+                assert!(
+                    debug_lines.any(|l| l == line),
+                    "{domain:?} {variant:?}: `{line}` is not in the variant"
+                );
+            }
+        }
+        println!("{}", got.join("\n"));
+        assert_eq!(got, VT_HASHES_REND_39);
+    }
+
     #[test]
     fn only_the_entries_of_virtual_texture_modules_name_a_pixel() {
         // A masked module's shadow entry evaluates the material too, but names no pixel: the
@@ -3342,6 +3436,16 @@ mod tests {
         graph.connect_output(sample, "rgb", "base_color");
         assert!(compile(&graph, &options(ShaderVariant::Raster)).is_err());
     }
+
+    /// Virtual texture modules (`vt_graph`) as REND-39 compiles them: recorded on `main` at
+    /// `74503c1`, before REND-45, which adds the residency variant without changing them
+    /// (`the_residency_variant_changes_only_virtual_texture_modules`).
+    const VT_HASHES_REND_39: [&str; 4] = [
+        "Surface Raster ContentHash(16870112941165692382)",
+        "Surface Resolve ContentHash(18156288900439733033)",
+        "Masked Raster ContentHash(2691844741084243192)",
+        "Translucent Raster ContentHash(1992296634963076793)",
+    ];
 
     /// Recorded on `main` at `f99f2c5`, before REND-39 (`standard_modules_hash_as_before_virtual_textures`).
     const STANDARD_HASHES_BEFORE_VT: [&str; 12] = [

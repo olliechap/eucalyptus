@@ -1092,6 +1092,13 @@ fn fs_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 }
             }
         }
+        case 16u: {
+            // `DebugView::VtResidency`: the dimmed grey of the albedo; the virtual texture
+            // feature colours the pixels that sample a virtual texture over it.
+            if (depth > 0.0) {
+                c = vec3<f32>(dot(textureLoad(albedo_tex, p, 0).rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * 0.35);
+            }
+        }
         default: { c = vec3<f32>(1.0, 0.0, 1.0); }
     }
     return vec4<f32>(c, 1.0);

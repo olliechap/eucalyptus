@@ -58,6 +58,8 @@ pub const SDF_CLIPMAP_UPDATE_CELLS: &str = "r.gi.sdf_clipmap_update_cells";
 pub const RADIANCE_CACHE_PROBES: &str = "r.gi.radiance_cache_probes";
 pub const RADIANCE_CACHE_SPACING: &str = "r.gi.radiance_cache_spacing_m";
 pub const RADIANCE_CACHE_UPDATE_PROBES: &str = "r.gi.radiance_cache_update_probes";
+pub const PROBE_SPACING: &str = "r.gi.probe_spacing";
+pub const RAYS_PER_PROBE: &str = "r.gi.rays_per_probe";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -116,6 +118,8 @@ pub const KEYS: &[&str] = &[
     RADIANCE_CACHE_PROBES,
     RADIANCE_CACHE_SPACING,
     RADIANCE_CACHE_UPDATE_PROBES,
+    PROBE_SPACING,
+    RAYS_PER_PROBE,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -335,6 +339,10 @@ pub struct LightingSettings {
     pub radiance_cache_spacing_m: f32,
     /// Radiance cache probes traced a frame (`r.gi.radiance_cache_update_probes`).
     pub radiance_cache_update_probes: u32,
+    /// One screen probe a tile of this many pixels square (`r.gi.probe_spacing`, LGT-40).
+    pub probe_spacing: u32,
+    /// Rays each screen probe traces a frame (`r.gi.rays_per_probe`).
+    pub rays_per_probe: u32,
 }
 
 impl Default for LightingSettings {
@@ -422,6 +430,8 @@ impl LightingSettings {
             radiance_cache_spacing_m: if pick([0, 0, 1, 1]) == 1 { 1.0 } else { 2.0 },
             // About an eighth of the probes a frame.
             radiance_cache_update_probes: pick([2048, 2048, 16_384, 16_384]),
+            probe_spacing: pick([32, 16, 16, 16]),
+            rays_per_probe: 64,
         }
     }
 
@@ -496,6 +506,8 @@ impl LightingSettings {
                 .map(|v| self.ao_radius_m = (v as f32).clamp(0.1, 5.0))
                 .is_some(),
             SCREEN_RAYS => set(&mut self.screen_rays, int(1, 16)),
+            PROBE_SPACING => set(&mut self.probe_spacing, int(8, 64)),
+            RAYS_PER_PROBE => set(&mut self.rays_per_probe, int(8, 256)),
             SCREEN_STEPS => set(&mut self.screen_steps, int(4, 64)),
             DENOISE_PASSES => set(&mut self.denoise_passes, int(0, 5)),
             REFLECTION_METHOD => value
