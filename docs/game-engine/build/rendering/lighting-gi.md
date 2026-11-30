@@ -1549,18 +1549,144 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-40 | todo |
+| P4 | M | LGT-40 | in_progress |
 
-**Scope.** `r.gi.method = sdf` reads the screen probes' diffuse indirect in the resolve, and
-`hwrt` falls back to it until LGT-10. Where a surface has no cards or field (dynamic meshes,
-meshes flagged by LGT-29's validator, cells not yet streamed), the GI blends to the baked probes
-and lightmaps (LGT-21, LGT-36, LGT-37) by a validity weight, and specular keeps the captures
-(LGT-27). The card capture moves from per-triangle colours to the material graph on the GPU;
-the `r.gi.debug_view` values `surface_cache` and `radiance_probes`; the competitive rule's fixed
-Medium GI; the budgets on a person's reference GPU.
+**Goal.** Make SDF GI the Medium (and, until LGT-10, High and Ultra) tier's diffuse indirect
+light. Under `r.gi.method` `sdf` or `hwrt`, the view the GI caches follow reads LGT-40's
+`lighting.screen_probes.diffuse` in the resolve in place of SSGI; where the screen probes do not
+serve a pixel (their validity weight below 1, or beyond the reach of the clipmap and the
+radiance cache) the irradiance blends to the baked fallback (the probe volume or paged probes,
+a lightmap where one is drawn, the sky); specular keeps the captures and SSR. Any other view (a
+second split-screen view, an orthographic or capture view), and every frame with no GI
+instances registered, runs as `screen` does today, so a game without GI meshes renders as
+before. The screen probes' history resets on a camera cut (the renderer's `reset_history`, a
+resize or a frame the GI view skipped), the GI's GPU memory is reported, the `r.gi.debug_view`
+values `surface_cache` and `radiance_probes` show what the caches hold, and the competitive
+rules hold the GI at the Medium preset's cost. The scope's card capture through the material
+graph on the GPU is split out as LGT-43 (see "Split" below).
 
-**Spec.** Task slicing step 9; "Baked fallback"; "Performance budgets"; LGT-09's Built
-paragraph ("Still open").
+**Read first.** Module spec: "Global illumination" (items 1 to 5), "Baked fallback", "Threading
+and memory", "Performance budgets" (competitive, "Screen probes + integrate", "GI lag"),
+invariants 1, 4 and 5, "Risks" (competitive fairness). LGT-40's Built paragraph (validity, the
+bent-normal visibility the gather already applies, "Still open"), LGT-39's and LGT-09's.
+`euc_lighting/src/feature.rs` (`build_view`: the resolve's flags, `gi_screen`, the GTAO, SSGI
+and resolve passes; `surface_cache_passes`, `screen_probe_passes`), `shaders.rs`
+(`RESOLVE_WGSL`, `AMBIENT_WGSL`'s `ambient_irradiance`), `screen_probes_gpu.rs`,
+`surface_cache_gpu.rs` (`SURFACE_CACHE_TRACE_WGSL`: `sdf_trace`, `card_radiance`, `rc_sample`),
+`settings.rs`, `lighting-gi.settings.ron`.
+
+**Change.** `euc_lighting`: `settings.rs`: `GiMethod::Sdf`, parsed from `sdf` and `hwrt` and the
+default of Medium, High and Ultra; `screen_probe_gtao` (`r.gi.screen_probe_gtao`). New
+`src/sdf_gi.rs`: the resolve's blend as a CPU twin (`sdf_gi_weight`, `sdf_gi_diffuse`), the
+GI's reach, `GiMemory`. `screen_probes_gpu.rs`: a sixth, optional pass
+`lighting.screen_probes.debug` writing the two debug views over the gather's output.
+`feature.rs`: `build_view` decides per view whether it is the SDF GI view; that view skips SSGI,
+binds `lighting.screen_probes.diffuse` as the resolve's GI texture with two new flags, and keeps
+last frame's lit HDR for the probes; a cut resets the probes' history; `LightingDebug` gains
+`SurfaceCache` and `RadianceProbes` and `r.gi.debug_view` is applied; `LightingHandle` gains
+`gi_memory`; the feature's counters gain `gi.sdf_views` and `gi.memory_bytes`. `shaders.rs`:
+`RESOLVE_WGSL` only (the blend and two debug codes; its new constants live in it, not in
+`COMMON_WGSL`, which forward materials include). **The resolve's shader changes, but it is
+lighting's own pipeline, built at run time from lighting's sources and the shading-model table:
+no material's source, hash or PSO changes; no PSO re-cook.** No new crate, dependency or layer
+edge. Docs: the module spec's Implementation status, this build spec, `lighting-gi.settings.ron`,
+`progress.md`.
+
+**API.**
+
+```rust
+// euc_lighting::settings
+pub enum GiMethod { Baked, Screen, Sdf }                 // `sdf` and `hwrt` parse as Sdf
+pub struct LightingSettings { /* … */ pub screen_probe_gtao: bool }
+pub const SCREEN_PROBE_GTAO: &str = "r.gi.screen_probe_gtao";
+pub const GI_DEBUG_VIEW: &str = "r.gi.debug_view";
+
+// euc_lighting::sdf_gi
+pub const SDF_GI_FADE: f32 = 0.2;                        // the last fifth of the reach fades out
+pub fn sdf_gi_reach_m(s: &LightingSettings) -> f32;      // min(clipmap, radiance cache) half side
+pub fn sdf_gi_weight(validity: f32, distance_m: f32, reach_m: f32) -> f32;
+pub struct SdfGiPixel { pub probes: [f32; 4], pub fallback: [f32; 3], pub distance_m: f32,
+    pub material_ao: f32, pub gtao: f32 }
+pub fn sdf_gi_diffuse(px: &SdfGiPixel, reach_m: f32, gtao_on_probes: bool) -> [f32; 3];
+pub struct GiMemory { pub surface_cache: u64, pub radiance_cache: u64, pub screen_probes: u64 }
+impl GiMemory { pub fn total(&self) -> u64 }
+
+// euc_lighting (graph names)
+pub const SCREEN_PROBE_DEBUG_PASS: &str = "lighting.screen_probes.debug";
+
+// LightingDebug gains SurfaceCache (code 8) and RadianceProbes (code 9).
+// LightingHandle
+pub fn gi_memory(&self) -> GiMemory;
+```
+
+**Steps.**
+1. Tier selection. `GiMethod::Sdf` from `sdf` and `hwrt` (LGT-10 adds the hardware path) and
+   Medium, High and Ultra's preset; `surface_cache` stays the switch that runs the caches. A
+   view is the SDF GI view when the method is `Sdf`, the caches run and hold instances, the
+   caches were planned from this view this frame and it is perspective. Every other view and
+   frame runs as `Screen`; a capture face keeps `Baked`.
+2. The resolve. In the SDF GI view SSGI is not run and `lighting.screen_probes.diffuse` is the
+   resolve's GI texture (rgb irradiance, a validity). The weight is `validity` times a fade over
+   the last `SDF_GI_FADE` of the reach (the smaller of the clipmap's and the radiance cache's
+   coarsest half side) by the pixel's distance from the camera. The fallback is the lightmap's
+   irradiance on a lightmapped pixel where the lightmap pass ran, else `ambient_irradiance`
+   (probes, paged probes, the sky). Diffuse indirect light is
+   `(fallback × (1 − w) × ao + probes × w × ao_p) × albedo × (1 − metallic) / π`, where `ao` is
+   the material's occlusion times GTAO and `ao_p` the material's occlusion alone, or times GTAO
+   with `r.gi.screen_probe_gtao` (LGT-40's gather already holds bent-normal visibility).
+   Specular indirect light, its occlusion and the captures are unchanged.
+3. History and camera cuts. The SDF GI view keeps last frame's lit HDR as a graph history (the
+   screen probes' screen trace reads it); when that history is not valid (the renderer's
+   `reset_history`, a resize, the first frame) or the GI view skipped a frame, the probes'
+   history is reset before the frame is prepared. No black frame: the first frame after a cut
+   is that frame's probes.
+4. Debug views. With `r.gi.debug_view` `surface_cache` or `radiance_probes` in the SDF GI view,
+   a pass after the gather overwrites the gather's output: `surface_cache` the cached radiance
+   of the card under each pixel (a short trace from just off the surface back into it), magenta
+   where none is resident; `radiance_probes` the radiance cache's light at the pixel in its
+   normal's direction, magenta outside it. The resolve shows it unlit (codes 8 and 9). In any
+   other view both show magenta. `off` and `light_complexity` map to the existing views; the
+   values not built yet show nothing.
+5. Memory. `gi_memory` sums the GPU bytes of the surface cache's atlas and buffers, the
+   radiance cache and the screen probes; the counters report it each frame. Accounting under a
+   `MemTag::Lighting` needs a new fixed tag in `euc_memory` (a core crate) and is left open.
+6. Competitive rules. Beside the existing `r.gi.method = sdf`: `r.gi.probe_spacing` at least 16,
+   `r.gi.rays_per_probe` at most 64, `r.gi.surface_cache_update_texels` at most 131,072,
+   `r.gi.radiance_cache_update_probes` at most 2,048, and `r.gi.screen_probe_gtao` off: the
+   Medium preset.
+
+**Tests.** In `tests/sdf_gi.rs` (GPU tests skip without a GPU) and `sdf_gi.rs`'s unit tests:
+`the_weight_fades_with_validity_and_reach` and `the_blend_keeps_energy` (unit: the twin's blend
+is the fallback at weight 0, the probes at weight 1, linear between, and never brighter than
+the brighter input), `sdf_and_hwrt_select_sdf_gi` (settings: tiers, parsing, the competitive
+rules hold at Medium), `the_resolve_reads_the_screen_probes` (the renderer and the feature, a
+floor under a uniform sky with GI instances: under `sdf` no `lighting.ssgi` pass, the
+`DiffuseIndirect` debug view equals the CPU twin's blend of the probes' read-back output with
+the sky's irradiance within 2% for 99% of floor pixels, on lavapipe), `no_gi_instances_runs_as_screen`
+(no instances: SSGI runs and the image is the `screen` image), `other_views_fall_back` (an
+orthographic second view runs SSGI), `a_camera_cut_resets_the_probe_history`
+(after `Renderer::reset_history` the gathered history count restarts at 1),
+`the_debug_views_show_the_caches` (`surface_cache` lit where the floor's card is resident;
+`radiance_probes` the cache's light; neither magenta on the floor), `gi_memory_is_reported`.
+
+**Settings.** `r.gi.method`: `sdf` and `hwrt` now select SDF GI in the resolve.
+`r.gi.screen_probe_gtao` (new, off, live). `r.gi.debug_view` becomes live (`off`,
+`light_complexity`, `surface_cache`, `radiance_probes`). Competitive rules as in step 6.
+
+**Done when.** `cargo test -p euc_lighting --test sdf_gi`, `--test screen_probes`,
+`--test radiance_cache`, `--test surface_cache`, `--test screen_space`, `--test gpu` and `--lib`,
+`cargo run -p xtask -- check-settings`, `check-plan`, `check-deps`, `check-server` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** The resolve's blend and the twin do the same arithmetic; with no GI instances the
+frame's graph and image are the ones before; only the SDF GI view changes; GTAO is not applied
+twice by default; no material hash changes; no setting is read that the file does not declare
+live.
+
+**Split.** Capturing cards through each material's graph on the GPU (in place of the cook's
+per-triangle colours) needs the material system's graph compiled to a card-capture variant, a
+new material shader variant, so it changes material hashes and re-cooks PSOs; it is its own WP,
+LGT-43, so this one changes none.
 
 ### LGT-42 SDF GI gates: goldens, response and leaking
 
@@ -1576,6 +1702,24 @@ light reaches the dark room's floor beyond a set fraction; thin walls at the fie
 resolution included).
 
 **Spec.** Task slicing step 9 (gate); "Performance budgets" ("GI lag after light switch").
+
+### LGT-43 Card capture through the material graph on the GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-41 | todo |
+
+**Scope.** The surface cache's card capture (albedo, emissive, normal and depth a card texel)
+moves from the cook's per-triangle colours to each material's own graph evaluated on the GPU:
+a card-capture shader variant of the material system (an orthographic raster of the mesh into
+the card's atlas rectangle, the graph's outputs written as the card's attributes), run when a
+card becomes resident and when its material instance's parameters change, so textured,
+masked and parameter-driven materials bounce their own colour. **A new material shader variant:
+material hashes change and PSOs re-cook.** A CPU twin of the capture for flat-parameter
+materials; the GPU matches the cook's capture on untextured meshes on lavapipe.
+
+**Spec.** "Global illumination" item 3; LGT-09's Built paragraph ("Still open"); split from
+LGT-41.
 
 ### LGT-10 Hardware RT GI and hit lighting
 
