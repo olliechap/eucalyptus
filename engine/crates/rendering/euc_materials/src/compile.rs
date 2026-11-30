@@ -2353,7 +2353,8 @@ pub fn vt_domain(domain: MaterialDomain) -> bool {
 /// Group 3's virtual texture bindings and their sampling functions (REND-39), after the
 /// samplers: the atlas sampler, the feedback buffer, then per parameter its `VtParams`, its
 /// indirection texture and its atlas ([`crate::shader::material_layout_desc`]).
-/// `mat_vt_sample_{k}` samples parameter `k` at explicit derivatives and, from the pixel the
+/// `mat_vt_sample_{k}` samples parameter `k` at explicit derivatives through its footprint
+/// (anisotropic by `r.vt.anisotropy`, REND-41) and, from the pixel the
 /// entry put in `mat_vt_px`, writes the page it wants: a module with several virtual textures
 /// writes one a frame, in turn, since a pixel holds one request. The `vt_residency` debug
 /// variant (`residency`, REND-45) also writes each sample's residency class, the worst of the
@@ -2407,7 +2408,7 @@ fn vt_decls(layout: &ParameterLayout, residency: bool) -> String {
         };
         let _ = writeln!(
             out,
-            "\nfn mat_vt_sample_{k}(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {{\n    let lod = vt_lod(mat_vt_params_{k}, ddx, ddy);\n    mat_vt_write(mat_vt_params_{k}, uv, lod, {k}u);\n{classify}    return vt_sample_lod(mat_vt_params_{k}, mat_vt_table_{k}, mat_vt_atlas_{k}, mat_vt_samp, uv, lod);\n}}"
+            "\nfn mat_vt_sample_{k}(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {{\n    let f = vt_footprint(mat_vt_params_{k}, ddx, ddy);\n    let lod = f.lod;\n    mat_vt_write(mat_vt_params_{k}, uv, lod, {k}u);\n{classify}    return vt_sample_footprint(mat_vt_params_{k}, mat_vt_table_{k}, mat_vt_atlas_{k}, mat_vt_samp, uv, f);\n}}"
         );
     }
     out
@@ -3302,7 +3303,7 @@ mod tests {
 
     /// REND-45: the `vt_residency` debug variant changes only virtual texture modules. A
     /// standard module compiles to REND-39's hashes with the flag on or off; a virtual texture
-    /// module without the flag is REND-39's text (the golden below), and with it gains the
+    /// module without the flag is REND-41's text (the golden below), and with it gains the
     /// classifier in each sample and nothing else.
     #[test]
     fn the_residency_variant_changes_only_virtual_texture_modules() {
@@ -3367,7 +3368,31 @@ mod tests {
             }
         }
         println!("{}", got.join("\n"));
-        assert_eq!(got, VT_HASHES_REND_39);
+        assert_eq!(got, VT_HASHES_REND_41);
+    }
+
+    /// REND-41: each virtual texture sample takes its footprint once, writes feedback and the
+    /// residency class at the footprint's level (the minor axis's), and returns the
+    /// anisotropic average.
+    #[test]
+    fn virtual_texture_modules_sample_through_the_footprint() {
+        for variant in [ShaderVariant::Raster, ShaderVariant::Resolve] {
+            let wgsl = compile(&vt_graph(MaterialDomain::Surface), &options(variant))
+                .unwrap()
+                .wgsl;
+            for k in 0..2 {
+                for line in [
+                    format!("    let f = vt_footprint(mat_vt_params_{k}, ddx, ddy);"),
+                    "    let lod = f.lod;".to_string(),
+                    format!("    mat_vt_write(mat_vt_params_{k}, uv, lod, {k}u);"),
+                    format!("    return vt_sample_footprint(mat_vt_params_{k}, mat_vt_table_{k}, mat_vt_atlas_{k}, mat_vt_samp, uv, f);"),
+                ] {
+                    assert!(wgsl.contains(&line), "{variant:?}: {line}");
+                }
+            }
+            assert!(wgsl.contains("fn vt_footprint("));
+            assert!(wgsl.contains("    anisotropy: u32,"));
+        }
     }
 
     #[test]
@@ -3437,14 +3462,17 @@ mod tests {
         assert!(compile(&graph, &options(ShaderVariant::Raster)).is_err());
     }
 
-    /// Virtual texture modules (`vt_graph`) as REND-39 compiles them: recorded on `main` at
-    /// `74503c1`, before REND-45, which adds the residency variant without changing them
-    /// (`the_residency_variant_changes_only_virtual_texture_modules`).
-    const VT_HASHES_REND_39: [&str; 4] = [
-        "Surface Raster ContentHash(16870112941165692382)",
-        "Surface Resolve ContentHash(18156288900439733033)",
-        "Masked Raster ContentHash(2691844741084243192)",
-        "Translucent Raster ContentHash(1992296634963076793)",
+    /// Virtual texture modules (`vt_graph`) as REND-41 compiles them, sampling through the
+    /// footprint. REND-41 changed them on purpose (a re-cook of virtual texture modules only):
+    /// REND-39's, recorded on `main` at `74503c1`, were Surface Raster 16870112941165692382,
+    /// Surface Resolve 18156288900439733033, Masked Raster 2691844741084243192 and Translucent
+    /// Raster 1992296634963076793. The residency variant still adds to them without changing
+    /// them (`the_residency_variant_changes_only_virtual_texture_modules`).
+    const VT_HASHES_REND_41: [&str; 4] = [
+        "Surface Raster ContentHash(15298358762972360387)",
+        "Surface Resolve ContentHash(10938302932059688570)",
+        "Masked Raster ContentHash(2566757039906239923)",
+        "Translucent Raster ContentHash(5635519547997234740)",
     ];
 
     /// Recorded on `main` at `f99f2c5`, before REND-39 (`standard_modules_hash_as_before_virtual_textures`).
