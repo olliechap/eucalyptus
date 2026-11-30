@@ -361,6 +361,29 @@ fn assert_clean(guard: &Guard, text: &str) {
 }
 
 #[test]
+fn hidden_variants_get_the_targets_fixup() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let scratch = scratch_dir("hidden-fixup");
+    write_family(scratch.path(), "fuzz.sealed", &[("a", QUIET)]);
+    // The target refuses anything its fixup has not sealed with a last byte of 0xAA.
+    let report = Fuzzer::new(None)
+        .target(
+            Target::new("sealed", [vec![0u8]], |bytes| {
+                assert_eq!(bytes.last(), Some(&0xAA), "unsealed");
+            })
+            .fixup(|bytes| bytes.push(0xAA)),
+        )
+        .with_hidden(ready(scratch.path()))
+        .run_with(&smoke());
+    assert!(report.failures.is_empty(), "{report}");
+    assert!(
+        report.hidden.contains("1 variants run over 1 targets"),
+        "{}",
+        report.hidden
+    );
+}
+
+#[test]
 fn a_hidden_variant_failure_names_the_target_and_index_only() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let scratch = scratch_dir("hidden-fuzz");
@@ -397,6 +420,9 @@ fn a_hidden_variant_failure_names_the_target_and_index_only() {
     // The public inputs ran first, then the hidden ones: 20 + 2, 20 + 1, 20 + 2.
     let cases: Vec<u64> = report.runs.iter().map(|r| r.cases).collect();
     assert_eq!(cases, [22, 21, 22]);
+    // A hidden failure fails its target though its public inputs passed.
+    let failed: Vec<bool> = report.runs.iter().map(|r| r.failed).collect();
+    assert_eq!(failed, [true, true, false]);
     assert!(
         report.hidden.contains("5 variants run over 3 targets"),
         "{}",

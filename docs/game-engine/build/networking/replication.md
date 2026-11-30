@@ -3320,3 +3320,27 @@ ci`; every payload pin, the bandwidth goldens and `tests/golden/replay.txt` unch
 
 **Review.** Networking code gets a person's review; a plan ruling before code, since this is the
 live send path.
+
+### REPL-41 Voxel region state in replay keyframes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | VOX-08d, VOX-08e | todo |
+
+**Goal.** Filed by VOX-08d (`reviews/p4m-b16-vox08-plan-ruling.md` V18). A replay keyframe holds
+every entity's components but not a voxel field's edits, which travel as multicast batches. After
+a seek, a client following a replayed field resets it and shows every edited region at its base,
+`Unsynced`, until the end of the replay (VOX-08d's `a_seek_shows_the_base_not_stale_state`). A
+seek should show the field as it was at the tick sought.
+
+**Scope.** A keyframe hook: a way for a crate above replication to write its own state into each
+keyframe and read it back on a seek, without replication knowing the state's type. Voxel uses it
+to write each edited region's chunk edits (`MVCE`, VOX-08b) and seq, so a seek loads them and
+follows from there. The hook adds no byte to a replay that does not use it, and the replay
+format's version moves only if the container changes.
+
+**Done when.** A plan ruling first. Then a seek forward and back shows every region as the server
+held it at that tick; `cargo test -p euc_replication` and `-p euc_voxel_net`; `cargo run -p
+xtask -- ci`; `tests/golden/replay.txt` unchanged for replays without the hook.
+
+**Review.** Networking code gets a person's review; the replay format is a stable file format.

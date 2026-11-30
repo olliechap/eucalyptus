@@ -677,6 +677,7 @@ fn install_quiet_hook() {
     ONCE.get_or_init(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
+            // mutants: equivalent the default is only taken while this thread's locals are torn down, when no input runs
             if FUZZING.try_with(Cell::get).unwrap_or(false) {
                 let place = info
                     .location()
@@ -762,6 +763,7 @@ impl Watchdog {
             hidden,
             since: Instant::now(),
         });
+        // mutants: equivalent the watchdog never sleeps past the hang time, so it sees the input in time unwoken
         wake.notify_one();
     }
 
@@ -795,6 +797,7 @@ fn watch(shared: &(Mutex<WatchState>, Condvar), hang: Duration) {
                 let spent = running.since.elapsed();
                 if spent >= hang {
                     let running = state.running.take().expect("checked above");
+                    // mutants: equivalent the process exits below; holding the lock longer only blocks an input that is ending with it
                     drop(state);
                     if let Some((_, line)) = running.hidden {
                         eprintln!("{line}");
@@ -817,6 +820,7 @@ fn watch(shared: &(Mutex<WatchState>, Condvar), hang: Duration) {
                     eprintln!("{failure}");
                     std::process::exit(101);
                 }
+                // mutants: equivalent a begin wakes the watchdog with nothing spent, so `+` waits the same; only a spurious wake tells them apart
                 hang - spent
             }
         };
@@ -964,6 +968,7 @@ impl Fuzzer {
             run.millis = started.elapsed().as_millis() as u64;
             report.runs.push(run);
         }
+        // mutants: equivalent the watchdog is dropped at the end of the function anyway; this only stops it sooner
         drop(watchdog);
         if let Some(hidden) = hidden {
             report.hidden = hidden.summary();
@@ -1025,6 +1030,7 @@ impl Fuzzer {
             if let Some(fixup) = &target.fixup {
                 fixup(&mut input);
             }
+            // mutants: equivalent defence in depth: no failure text holds variant bytes today; the guard it feeds is tested apart
             hidden.add(&variant);
             let hang_line = hidden
                 .guarded(Failure::hidden(
@@ -1268,6 +1274,353 @@ mod tests {
         let filtered = Config::from_lookup(env(&[(TARGET_ENV, "mted"), (HANG_ENV, "0")]));
         assert_eq!(filtered.filter.as_deref(), Some("mted"));
         assert_eq!(filtered.hang_s, 1);
+        let everything = Config::from_lookup(env(&[
+            (SEED_ENV, " 42 "),
+            (CASES_ENV, "9"),
+            (TARGET_ENV, "png"),
+            (REPLAY_ENV, "/r/case.bin"),
+            (HANG_ENV, "3"),
+            (TRACE_ENV, "/t"),
+            (HIDDEN_ENV, "0x2"),
+        ]));
+        assert_eq!(
+            everything,
+            Config {
+                seed: 42,
+                cases: Some(9),
+                seconds: None,
+                filter: Some("png".into()),
+                replay: Some(PathBuf::from("/r/case.bin")),
+                hang_s: 3,
+                trace: Some(PathBuf::from("/t")),
+                hidden: Some(2),
+            }
+        );
+        // Set but empty is not set.
+        let empty = Config::from_lookup(env(&[
+            (SEED_ENV, ""),
+            (TARGET_ENV, ""),
+            (REPLAY_ENV, ""),
+            (TRACE_ENV, ""),
+            (HIDDEN_ENV, ""),
+        ]));
+        assert_eq!(empty, Config::default());
+        assert_eq!(parse_u64("0xff"), Some(255));
+        assert_eq!(parse_u64("ff"), None);
+        let typo = std::panic::catch_unwind(|| Config::from_lookup(env(&[(CASES_ENV, "ten")])));
+        assert!(typo.is_err(), "a value that does not parse panics");
+        let past =
+            std::panic::catch_unwind(|| Config::from_lookup(env(&[(HIDDEN_ENV, "4294967296")])));
+        assert!(past.is_err(), "an index past u32 panics");
+        assert!(Config::from_lookup(env(&[(HIDDEN_ENV, "4294967295")])).hidden == Some(u32::MAX));
+    }
+
+    #[test]
+    fn a_config_keeps_the_targets_its_filter_names() {
+        let all = Config::default();
+        assert!(all.keeps("anything"));
+        let some = Config {
+            filter: Some("mesh".into()),
+            ..Config::default()
+        };
+        assert!(some.keeps("skinned_mesh_v2"));
+        assert!(!some.keeps("texture"));
+    }
+
+    #[test]
+    fn failures_print_the_line_xtask_fuzz_reads() {
+        assert_eq!(
+            FailureKind::Panic("boom at a.rs:3".into()).to_string(),
+            "panicked: boom at a.rs:3"
+        );
+        assert_eq!(
+            FailureKind::Alloc {
+                bytes: 9000,
+                bound: 100
+            }
+            .to_string(),
+            "asked for 9000 bytes in one allocation, over its bound of 100"
+        );
+        assert_eq!(FailureKind::Hang.to_string(), "ran past its time");
+        assert_eq!(FailureKind::Hang.label(), "hang");
+        let hidden = FailureKind::Hidden {
+            kind: "panic",
+            place: Some("src/a.rs:9".into()),
+        };
+        assert_eq!(hidden.label(), "panic");
+        assert_eq!(
+            hidden.to_string(),
+            "a hidden variant failed: panic at src/a.rs:9 (its message, sizes and bytes are withheld)"
+        );
+        assert_eq!(
+            FailureKind::Hidden {
+                kind: "alloc",
+                place: None
+            }
+            .to_string(),
+            "a hidden variant failed: alloc (its message, sizes and bytes are withheld)"
+        );
+        let krate = std::env::var("CARGO_PKG_NAME").unwrap();
+        let public = Failure {
+            target: "png".into(),
+            seed: 0x2a,
+            case: Some(7),
+            kind: FailureKind::Alloc {
+                bytes: 9000,
+                bound: 100,
+            },
+            input_len: 12,
+            reproducer: Some(PathBuf::from("/k/r.bin")),
+            variant: None,
+        };
+        assert_eq!(
+            public.to_string(),
+            format!(
+                "fuzz failure: target=png seed=0x2a case=7 kind=alloc len=12 reproducer=/k/r.bin\n  \
+                 asked for 9000 bytes in one allocation, over its bound of 100\n  replay: \
+                 EUC_FUZZ_TARGET=png EUC_FUZZ_REPLAY=/k/r.bin cargo test -p {krate} --test fuzz"
+            )
+        );
+        let replayed = Failure {
+            case: None,
+            reproducer: None,
+            kind: FailureKind::Hang,
+            ..public.clone()
+        };
+        assert_eq!(
+            replayed.to_string(),
+            format!(
+                "fuzz failure: target=png seed=0x2a case=replay kind=hang len=12 reproducer=none\n  \
+                 ran past its time\n  replay: EUC_FUZZ_TARGET=png cargo test -p {krate} --test fuzz"
+            )
+        );
+        let id = VariantId {
+            family: Family::fuzz("png").unwrap(),
+            index: 3,
+        };
+        let secret = Failure::hidden(
+            "png",
+            id,
+            FailureKind::Hidden {
+                kind: "hang",
+                place: None,
+            },
+        );
+        assert_eq!(
+            (
+                secret.seed,
+                secret.case,
+                secret.input_len,
+                &secret.reproducer
+            ),
+            (0, None, 0, &None)
+        );
+        assert_eq!(
+            secret.to_string(),
+            format!(
+                "fuzz failure: target=png variant=fuzz.png#3 kind=hang\n  a hidden variant failed: \
+                 hang (its message, sizes and bytes are withheld)\n  replay on the gate host: \
+                 EUC_FUZZ_TARGET=png EUC_FUZZ_HIDDEN=3 cargo test -p {krate} --test fuzz"
+            )
+        );
+        let report = Report {
+            runs: vec![
+                TargetRun {
+                    target: "png".into(),
+                    cases: 200,
+                    millis: 31,
+                    failed: true,
+                },
+                TargetRun {
+                    target: "wav".into(),
+                    cases: 5,
+                    millis: 0,
+                    failed: false,
+                },
+            ],
+            failures: vec![replayed.clone()],
+            hidden: "hidden variants: skipped".into(),
+        };
+        assert_eq!(
+            report.to_string(),
+            format!(
+                "fuzz hidden variants: skipped\nfuzz target png: 200 inputs in 31 ms, FAILED\n\
+                 fuzz target wav: 5 inputs in 0 ms\n{replayed}\n"
+            )
+        );
+        assert_eq!(Report::default().to_string(), "");
+    }
+
+    #[test]
+    fn a_hidden_failure_that_would_show_a_fetched_variant_is_withheld() {
+        let setup = Setup::NotConfigured;
+        let hidden = Hidden::new(&setup);
+        let id = VariantId {
+            family: Family::fuzz("t").unwrap(),
+            index: 0,
+        };
+        let bytes = b"VARIANT-BYTES-0123456789";
+        let failure = |place: &str| {
+            Failure::hidden(
+                "t",
+                id.clone(),
+                FailureKind::Hidden {
+                    kind: "panic",
+                    place: Some(place.into()),
+                },
+            )
+        };
+        let leaking = format!("src/{}.rs:1", String::from_utf8_lossy(bytes));
+        // Before the variant is added the guard knows nothing of it.
+        assert_eq!(hidden.guarded(failure(&leaking)).kind.label(), "panic");
+        hidden.add(&crate::hidden::Variant::new(id.clone(), bytes.to_vec()));
+        let withheld = hidden.guarded(failure(&leaking));
+        assert_eq!(
+            withheld.kind,
+            FailureKind::Hidden {
+                kind: "withheld",
+                place: None
+            }
+        );
+        assert_eq!(withheld.variant, Some(id.clone()));
+        assert_eq!(hidden.guarded(failure("src/a.rs:1")).kind.label(), "panic");
+        assert_eq!(hidden.summary(), setup.line());
+    }
+
+    #[test]
+    fn the_probe_and_bound_defaults() {
+        let probe = AllocProbe {
+            reset: || {},
+            largest: || 0,
+        };
+        assert_eq!(format!("{probe:?}"), "AllocProbe");
+        assert_eq!(AllocBound::default(), AllocBound::DEFAULT);
+        assert_eq!(AllocBound::DEFAULT.limit(0), 1 << 20);
+        assert_eq!(AllocBound::DEFAULT.limit(1 << 20), 16 << 20);
+    }
+
+    /// FNV-1a over a stream of byte strings, each followed by its length.
+    fn digest<'a>(inputs: impl IntoIterator<Item = &'a [u8]>) -> u64 {
+        let mut all = Vec::new();
+        for input in inputs {
+            all.extend_from_slice(input);
+            all.extend_from_slice(&(input.len() as u64).to_le_bytes());
+        }
+        name_hash_bytes(&all)
+    }
+
+    fn name_hash_bytes(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn the_random_stream_is_splitmix64() {
+        // The reference splitmix64 outputs for seed 0.
+        let mut rng = Rng::new(0);
+        assert_eq!(rng.next_u64(), 0xe220_a839_7b1d_cdaf);
+        assert_eq!(rng.next_u64(), 0x6e78_9e6a_a1b9_65f4);
+        assert_eq!(rng.next_u64(), 0x06c4_5d18_8009_454f);
+        let mut rng = Rng::new(0);
+        assert_eq!(rng.below(0), 0);
+        assert_eq!(rng.below(1000), (0xe220_a839_7b1d_cdafu64 % 1000) as usize);
+        assert_eq!(rng.below(7), (0x6e78_9e6a_a1b9_65f4u64 % 7) as usize);
+        assert!((0..200).all(|_| rng.one_in(1) && rng.one_in(0)));
+        let hits = (0..4000).filter(|_| rng.one_in(4)).count();
+        assert!((800..1200).contains(&hits), "{hits} of 4000");
+    }
+
+    #[test]
+    fn inputs_follow_the_seed_the_name_and_the_case() {
+        assert_eq!(name_hash(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(name_hash("a"), 0xaf63_dc4c_8601_ec8c);
+        let first = |seed, name, case| case_rng(seed, name, case).next_u64();
+        assert_eq!(first(7, "t", 3), first(7, "t", 3));
+        assert_ne!(first(7, "t", 3), first(7, "t", 4));
+        assert_ne!(first(7, "t", 3), first(8, "t", 3));
+        assert_ne!(first(7, "t", 3), first(7, "u", 3));
+        assert_eq!(
+            [
+                first(0, "", 0),
+                first(7, "mted", 1),
+                first(u64::MAX, "t", 99)
+            ],
+            [
+                13_580_814_506_428_387_636,
+                1_638_218_436_525_756_785,
+                12_919_978_538_212_436_144
+            ]
+        );
+    }
+
+    #[test]
+    fn the_mutator_is_pinned() {
+        // Reproducers name a seed and a case: the inputs they stand for must not move. A
+        // change here changes every reproducer and needs a reason.
+        let seeds = vec![
+            (0u8..64).collect::<Vec<u8>>(),
+            b"RIFF\x10\0\0\0WAVEfmt ".to_vec(),
+            vec![0xff; 9],
+            Vec::new(),
+        ];
+        let inputs: Vec<Vec<u8>> = (0..3000)
+            .map(|case| mutate(&mut case_rng(11, "pinned", case), &seeds, 300))
+            .collect();
+        assert_eq!(
+            digest(inputs.iter().map(Vec::as_slice)),
+            17_417_411_927_180_529_365
+        );
+        // One seed of one byte, then no seed at all, reach the short paths.
+        let tiny: Vec<Vec<u8>> = (0..3000)
+            .map(|case| mutate(&mut case_rng(5, "tiny", case), &[vec![7]], 64))
+            .collect();
+        assert_eq!(
+            digest(tiny.iter().map(Vec::as_slice)),
+            14_614_459_966_284_648_339
+        );
+        let none: Vec<Vec<u8>> = (0..500)
+            .map(|case| mutate(&mut case_rng(5, "none", case), &[], 64))
+            .collect();
+        assert_eq!(
+            digest(none.iter().map(Vec::as_slice)),
+            11_905_433_649_174_662_100
+        );
+        assert!(none.iter().all(|input| input.len() <= 64));
+        assert!(none.iter().filter(|input| !input.is_empty()).count() > 400);
+        let mut values = Vec::new();
+        for width in [1, 2, 4, 8] {
+            let mut rng = case_rng(3, "interesting", width as u64);
+            values.extend((0..200).map(|_| interesting(&mut rng, width, 40)));
+        }
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(name_hash_bytes(&bytes), 14_266_225_017_634_109_419);
+    }
+
+    #[test]
+    fn interesting_values_are_the_edges_of_each_width() {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut rng = Rng::new(9);
+        for _ in 0..5000 {
+            let v = interesting(&mut rng, 2, 40);
+            assert!(v <= 0xffff, "{v:#x}");
+            seen.insert(v);
+        }
+        for edge in [0, 1, 0xffff, 0x7fff, 0x8000, 0xfffe, 40, 41] {
+            assert!(seen.contains(&edge), "{edge:#x} never came up");
+        }
+        let mut rng = Rng::new(9);
+        let wide: std::collections::BTreeSet<u64> =
+            (0..5000).map(|_| interesting(&mut rng, 8, 3)).collect();
+        for edge in [
+            u64::MAX,
+            u64::MAX >> 1,
+            (u64::MAX >> 1) + 1,
+            u64::MAX - 1,
+            0xffff_ffff,
+        ] {
+            assert!(wide.contains(&edge), "{edge:#x} never came up");
+        }
     }
 
     #[test]

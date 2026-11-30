@@ -212,6 +212,11 @@
         // keys, and one registration used by the server schedule and the client's Prediction
         // (gameplay framework spec, crate list; GAME-13). The gameplay crates stay net-free.
         "euc_gameplay_net": 4,
+        // Replicated voxel edits: the wire types, the field descriptor, the server's checks and
+        // live edit stream, and a client's follow, over euc_voxel_data (L1) and replication (L3),
+        // never the renderer (voxel spec, Crate(s); VOX-08d, reviews/p4m-b16-vox08-plan-ruling.md
+        // V23). Lives in crates/rendering/, owned by the voxel spec. No peer edge.
+        "euc_voxel_net": 4,
         "euc_script": 4,
         // The script API generator: schemas, docs and graph node descriptors from what a registry
         // marked #[script_api] (scripting spec, Crate(s); SCRIPT-05). Side "tool"; never shipped.

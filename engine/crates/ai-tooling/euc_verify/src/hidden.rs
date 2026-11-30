@@ -46,6 +46,7 @@ pub struct GateHidden {
 
 impl GateHidden {
     /// A gate without hidden variants: no variables, no line, nothing to guard.
+    // mutants: equivalent off is the derived default by definition, so the default body is the same body
     pub fn off() -> Self {
         Self::default()
     }

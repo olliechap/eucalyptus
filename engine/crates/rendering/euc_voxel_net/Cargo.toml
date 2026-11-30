@@ -1,0 +1,56 @@
+[package]
+name = "euc_voxel_net"
+description = "Replicated voxel edits: the wire types, the field descriptor, the server's checks and live edit stream, and a client's follow, with no renderer type, so a dedicated server links it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[features]
+# The server and the client follow (`add_voxel_server`, `add_voxel_follow`). Off by default:
+# without VOX-08e's catch-up and resync, a late joiner, a re-entered edited region or a dropped
+# multicast leaves a client at its base, so this is not for real sessions yet
+# (reviews/p4m-b16d-vox08d-plan-ruling.md R2). VOX-08e removes it. Turns on nothing else.
+unfinished-sync = []
+
+[dependencies]
+# Kernel apps and phase callbacks: the server's flush runs in `NetSend` before replication's send.
+euc_kernel = { workspace = true }
+euc_ecs = { workspace = true }
+euc_math = { workspace = true }
+euc_reflect = { workspace = true }
+# The RPCs, the replicated region and descriptor entities, and multicast reach (V4).
+euc_replication = { workspace = true }
+euc_transport = { workspace = true }
+# The field, its chunks, the edits and their encoding (VOX-08a, VOX-08b). Never euc_voxel.
+euc_voxel_data = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+# The tests build the gated server and follow, so the workspace's clippy and test steps check
+# them (R2) with no ci step of their own. The feature turns on no dependency, so this widens
+# no build (`xtask check-server`'s lean rule), and `xtask check-server` checks that no normal
+# edge turns it on.
+euc_voxel_net = { path = ".", features = ["unfinished-sync"] }
+euc_replication = { workspace = true, features = ["test-faults"] }
+# tests/alloc.rs counts allocations.
+euc_memory = { workspace = true }
+
+# The allocation count runs alone, without libtest's threads.
+[[test]]
+name = "alloc"
+harness = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"
