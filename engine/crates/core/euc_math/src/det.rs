@@ -4,8 +4,11 @@
 //! already give the same bits everywhere. Transcendentals are where platforms differ: the
 //! standard library calls the platform's libm. [`soft`] holds implementations built only from
 //! IEEE basic operations in `f64`, so they return identical bits on every platform.
-//! [`set_strict`] makes [`sin`], [`cos`], [`atan2`], [`exp`], [`ln`] and [`pow`] use them
-//! process-wide; otherwise they call the platform's faster functions. Each one's tested error
+//! [`set_strict`] makes [`sin`], [`cos`], [`tan`], [`asin`], [`acos`], [`atan2`], [`exp`], [`ln`]
+//! and [`pow`], and the `f64` forms [`tan_f64`] and [`exp_f64`], use them process-wide; otherwise
+//! they call the platform's faster functions, so turning strict mode off gives exactly the bits a
+//! direct call would. Shared simulation crates call these, never the `f32`/`f64` methods:
+//! `xtask check-det-math` refuses the methods there (VER-41). Each one's tested error
 //! bound is a row of [`crate::error_bounds`].
 //!
 //! [`det_sum`] adds with a fixed pairwise tree, so the result does not depend on how a slice
@@ -41,6 +44,51 @@ pub fn cos(x: f32) -> f32 {
         soft::cos(x)
     } else {
         x.cos()
+    }
+}
+
+/// The tangent. Strict mode divides the soft sine by the soft cosine in `f64`.
+pub fn tan(x: f32) -> f32 {
+    if is_strict() {
+        soft::tan(x)
+    } else {
+        x.tan()
+    }
+}
+
+/// The arcsine, in [-π/2, π/2]; NaN outside [-1, 1].
+pub fn asin(x: f32) -> f32 {
+    if is_strict() {
+        soft::asin(x)
+    } else {
+        x.asin()
+    }
+}
+
+/// The arccosine, in [0, π]; NaN outside [-1, 1].
+pub fn acos(x: f32) -> f32 {
+    if is_strict() {
+        soft::acos(x)
+    } else {
+        x.acos()
+    }
+}
+
+/// The tangent of an `f64`.
+pub fn tan_f64(x: f64) -> f64 {
+    if is_strict() {
+        soft::tan64(x)
+    } else {
+        x.tan()
+    }
+}
+
+/// `e^x` of an `f64`.
+pub fn exp_f64(x: f64) -> f64 {
+    if is_strict() {
+        soft::exp64(x)
+    } else {
+        x.exp()
     }
 }
 
@@ -156,6 +204,42 @@ pub mod soft {
             2 => -cos_poly(r),
             _ => sin_poly(r),
         }
+    }
+
+    /// `tan` from one reduction: the sine over the cosine of the reduced angle, swapped and
+    /// negated in odd quadrants.
+    pub fn tan64(x: f64) -> f64 {
+        if !x.is_finite() {
+            return f64::NAN;
+        }
+        if x == 0.0 {
+            return x; // keeps -0's sign, as IEEE tan does
+        }
+        let (r, k) = reduce(x);
+        if k % 2 == 0 {
+            sin_poly(r) / cos_poly(r)
+        } else {
+            -cos_poly(r) / sin_poly(r)
+        }
+    }
+
+    /// `asin` as `atan2(x, sqrt(1 - x^2))`, with `1 - x^2` taken as `(1 - x)(1 + x)`.
+    pub fn asin64(x: f64) -> f64 {
+        if x.is_nan() || x.abs() > 1.0 {
+            return f64::NAN;
+        }
+        if x == 0.0 {
+            return x; // keeps -0's sign, as IEEE asin does
+        }
+        atan2_64(x, ((1.0 - x) * (1.0 + x)).sqrt())
+    }
+
+    /// `acos` as `atan2(sqrt(1 - x^2), x)`, with `1 - x^2` taken as `(1 - x)(1 + x)`.
+    pub fn acos64(x: f64) -> f64 {
+        if x.is_nan() || x.abs() > 1.0 {
+            return f64::NAN;
+        }
+        atan2_64(((1.0 - x) * (1.0 + x)).sqrt(), x)
     }
 
     /// `atan` for any finite `x`.
@@ -363,6 +447,18 @@ pub mod soft {
     pub fn atan2(y: f32, x: f32) -> f32 {
         atan2_64(f64::from(y), f64::from(x)) as f32
     }
+
+    pub fn tan(x: f32) -> f32 {
+        tan64(f64::from(x)) as f32
+    }
+
+    pub fn asin(x: f32) -> f32 {
+        asin64(f64::from(x)) as f32
+    }
+
+    pub fn acos(x: f32) -> f32 {
+        acos64(f64::from(x)) as f32
+    }
 }
 
 #[cfg(test)]
@@ -373,6 +469,57 @@ mod tests {
     const GOLDEN_LN: u64 = 0x6e6c_5417_1985_51ad;
     const GOLDEN_POW: u64 = 0x0504_23ea_4412_3600;
     use crate::{Rng, StreamId};
+
+    #[test]
+    fn tan_asin_and_acos_follow_ieee_special_cases() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        assert_eq!(soft::tan(0.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(soft::tan(-0.0).to_bits(), (-0.0f32).to_bits());
+        assert!(soft::tan(f32::INFINITY).is_nan());
+        assert!(soft::tan(f32::NAN).is_nan());
+        assert_eq!(soft::asin(1.0), FRAC_PI_2);
+        assert_eq!(soft::asin(-1.0), -FRAC_PI_2);
+        assert_eq!(soft::asin(-0.0).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(soft::acos(1.0), 0.0);
+        assert_eq!(soft::acos(-1.0), PI);
+        assert_eq!(soft::acos(0.0), FRAC_PI_2);
+        for bad in [1.000_001, -1.000_001, f32::INFINITY, f32::NAN] {
+            assert!(soft::asin(bad).is_nan(), "asin {bad}");
+            assert!(soft::acos(bad).is_nan(), "acos {bad}");
+        }
+        let mut rng = Rng::stream(6, StreamId::from_name("det tan"));
+        for _ in 0..100_000 {
+            let x = (rng.f32() * 2.0 - 1.0) * 1000.0;
+            let t = soft::tan(x);
+            assert!((t - x.tan()).abs() <= 2e-6 * x.tan().abs().max(1.0), "tan {x}");
+            let u = rng.f32() * 2.0 - 1.0;
+            assert!((soft::asin(u) - u.asin()).abs() <= 2e-6, "asin {u}");
+            assert!((soft::acos(u) - u.acos()).abs() <= 2e-6, "acos {u}");
+        }
+    }
+
+    #[test]
+    fn strict_off_gives_the_platform_bits_and_on_the_soft_bits() {
+        let _guard = STRICT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let was = is_strict();
+        let mut rng = Rng::stream(7, StreamId::from_name("det switch"));
+        for _ in 0..10_000 {
+            let x = (rng.f32() * 2.0 - 1.0) * 100.0;
+            let u = rng.f32() * 2.0 - 1.0;
+            let d = f64::from(x) * 1.25;
+            set_strict(false);
+            let platform = [tan(x), asin(u), acos(u)].map(f32::to_bits);
+            let platform64 = [tan_f64(d), exp_f64(d / 20.0)].map(f64::to_bits);
+            assert_eq!(platform, [x.tan(), u.asin(), u.acos()].map(f32::to_bits));
+            assert_eq!(platform64, [d.tan(), (d / 20.0).exp()].map(f64::to_bits));
+            set_strict(true);
+            let strict = [tan(x), asin(u), acos(u)].map(f32::to_bits);
+            let strict64 = [tan_f64(d), exp_f64(d / 20.0)].map(f64::to_bits);
+            assert_eq!(strict, [soft::tan(x), soft::asin(u), soft::acos(u)].map(f32::to_bits));
+            assert_eq!(strict64, [soft::tan64(d), soft::exp64(d / 20.0)].map(f64::to_bits));
+        }
+        set_strict(was);
+    }
 
     #[test]
     fn soft_functions_match_std_closely() {
