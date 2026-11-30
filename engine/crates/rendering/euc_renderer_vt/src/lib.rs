@@ -63,7 +63,7 @@ pub use layout::{
 };
 pub use material::{TestPlane, VtTestMaterial};
 pub use prefetch::{PrefetchId, PrefetchStatus, VtPrefetch, VtRegion};
-pub use shader::{VtFeedbackHeader, VtParams, VT_FEEDBACK_WGSL, VT_WGSL};
+pub use shader::{VtFeedbackHeader, VtParams, VT_FEEDBACK_WGSL, VT_RESIDENCY_WGSL, VT_WGSL};
 pub use system::{
     weight_bias, AtlasResize, PageArrival, PageSource, PageUpload, TableUpload,
     VirtualTextureSystem, VtFrame, VtSettings, VtStats, ATLAS_SIZE, FAR_DEADLINE_FRAMES,

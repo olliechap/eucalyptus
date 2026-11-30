@@ -6493,7 +6493,8 @@
                   "mip_level",
                   "wireframe",
                   "gpu_timings",
-                  "shading_model"
+                  "shading_model",
+                  "vt_residency"
                 ]
               }
             },

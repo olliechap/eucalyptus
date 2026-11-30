@@ -49,9 +49,11 @@
 - Virtual textures in the render graph and materials (REND-39, review): `VirtualTextureFeature`,
   virtual texture parameters and `material.virtual_texture_sample` in group 3, and feedback
   from the visibility buffer's resolve into a storage buffer read in the frame's list.
+- The `vt_residency` debug view and `vt.*` frame report rows (REND-45, review): virtual texture
+  materials' debug variant classifies each sample, the feature draws the classes over the
+  renderer's grey, and features that report counters have rows in `FrameReport::counters`.
 - **Missing:** `forward3d`, particles in the translucency queue (VFX-26), async compute, shaders
-  reading compact instances in place, the `vt_residency` debug view (REND-45),
-  remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
+  reading compact instances in place, the cluster IDs debug view, the `render.*` agent surface, tangents on skinned vertices, the game
   client handing the renderer the kernel's job pool and world partition's origin. Settings: 16 keys, 10 live.
 
 ## Work packages
@@ -724,7 +726,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-39 | todo |
+| P4 | M | REND-39 | review |
 
 **Scope.** Filed by REND-39, which built the feature and its `vt.*` counters (read through
 `Renderer::feature_counters("vt")`). A `vt_residency` debug view: each pixel that samples a
@@ -734,6 +736,166 @@ report and the `render_*` tools, with `vt.page_latency_frames` and `vt.fallback_
 budget rows name them.
 
 **Spec.** Debug views; the frame report; the three VT budget rows.
+
+**Goal.** Someone looking at a streamed world can see where virtual texturing is behind: one
+debug view shows, per pixel, how far the page table falls short of the mip the pixel asks for,
+in colours anyone can tell apart, computed by the same sample that draws the pixel. Selecting it
+changes nothing about normal frames. The `vt.*` counters, REND-42's included, are rows of every
+frame report under the names the budget rows use, so a soak or a tool reads
+`vt.page_latency_frames` and `vt.fallback_frames` without knowing the feature.
+
+**Read first.** Module spec: "Debug views" (What to build item 18), the frame report and
+`FrameReport`, the three VT budget rows, "Agent surface" and its as-built note, REND-08's
+paragraph (how debug views are drawn and selected, `DEBUG_WGSL`, `UNBUILT_DEBUG_VIEWS`).
+REND-04's, REND-39's and REND-42's Built paragraphs. Materials spec: REND-39's paragraph (group 3,
+`mat_vt_sample_k`, `mat_vt_px`), the PSO cache and module hashes. Code:
+`euc_renderer/src/deferred.rs` (`DebugView`, the debug pass), `shaders.rs` (`DEBUG_WGSL`),
+`renderer.rs` (`FrameReport`, the prepare loop), `feature.rs` (`PrepareContext`,
+`RenderFeature::counters`), `agent_surface.rs`; `euc_renderer_vt/src/feature.rs`, `shader.rs`,
+`twin.rs`, `table.rs`; `euc_materials/src/compile.rs` (`vt_decls`), `runtime.rs`
+(`add_resolve`, the instance's `MaterialDraw`), `feature.rs`; `euc_materials/tests/vt.rs`;
+`euc_engine_mcp/tests/render.rs` and `euc_engine_mcp_client/catalogue.json`.
+
+**Change.**
+- `euc_renderer`: `DebugView::VtResidency` (`vt_residency`, code 16) with
+  `VT_RESIDENCY_LEGEND` and `DebugView::legend`; `DEBUG_WGSL` case 16 (the albedo's dimmed
+  grey); `PrepareContext::debug_view`; `FrameReport::counters` (`CounterRow`,
+  `FrameReport::counter`) filled from features that answer `RenderFeature::reports_counters`;
+  `UNBUILT_DEBUG_VIEWS` loses `vt_residency`; `render_debug_views` adds a view's legend and
+  `render_graph_dump` the report's counter rows.
+- `euc_renderer_vt`: `VT_RESIDENCY_WGSL` (`vt_residency_class`, `vt_residency_slot`),
+  `VtFeedbackHeader::residency` (the header's eighth word), `residency_bytes`,
+  `residency_slot`, `with_residency`; `twin::VtResidency` and `twin::residency_class`; the
+  feature sizes the residency words while the view is on, adds `vt.residency_clear` and
+  `vt.residency`, clears only the feedback words at readback, reports its counters, and
+  names the latency counter `page_latency_frames`.
+- `euc_materials`: `CompileOptions::vt_residency`; `MaterialRuntime::set_vt_residency`,
+  `vt_residency`, `residency_wgsl`; the material feature follows the debug view.
+- `euc_engine_mcp_client/catalogue.json` regenerated (the `render_set_debug_view` enum gains
+  `vt_residency`); no MCP code changes.
+- No setting is new: `r.debug_view` already lists `vt_residency`. No `layers.ron` edge.
+
+**API.**
+
+```rust
+// euc_renderer
+pub enum DebugView { /* … */ VtResidency }
+pub const VT_RESIDENCY_LEGEND: [(&str, [u8; 3]); 5];   // resident … fallback colour, sRGB
+impl DebugView { pub fn legend(self) -> Option<&'static [(&'static str, [u8; 3])]>; }
+pub struct PrepareContext<'a> { /* … */ pub debug_view: DebugView }
+pub struct CounterRow { pub feature: &'static str, pub counter: &'static str, pub value: u64 }
+impl CounterRow { pub fn name(&self) -> String; pub fn is(&self, name: &str) -> bool; }
+pub struct FrameReport { /* … */ pub counters: Vec<CounterRow> }
+impl FrameReport { pub fn counter(&self, name: &str) -> Option<u64>; }
+trait RenderFeature { fn reports_counters(&self) -> bool { false } }
+
+// euc_renderer_vt
+pub const VT_RESIDENCY_WGSL: &str;            // vt_residency_class, vt_residency_slot
+pub const VT_RESIDENCY_CLEAR_PASS: &str = "vt.residency_clear";
+pub const VT_RESIDENCY_PASS: &str = "vt.residency";
+impl VtFeedbackHeader { pub residency: u32; pub fn with_residency(self, on: bool) -> Self;
+    pub fn residency_bytes(&self) -> u64; pub fn residency_slot(&self, px: [u32; 2]) -> Option<usize>; }
+pub enum twin::VtResidency { Resident, OneCoarser, TwoCoarser, Coarser, Fallback }
+pub fn twin::residency_class(table: &PageTable, address: VtAddress, uv: [f32; 2], lod: f32) -> VtResidency;
+
+// euc_materials
+pub struct CompileOptions { /* … */ pub vt_residency: bool }
+impl MaterialRuntime { pub fn set_vt_residency(&mut self, on: bool); pub fn vt_residency(&self) -> bool;
+    pub fn residency_wgsl(&self, material: &str) -> Option<String>; }
+```
+
+**Steps.**
+1. The class. `vt_residency_class(p, table, uv, lod)` reads the table entry of the page at the
+   finer trilinear level (the page feedback asks for): not valid is the fallback (4), else the
+   resolved mip's distance from the level, capped at 3. The CPU twin computes the same.
+2. The variant. `CompileOptions::vt_residency` adds `VT_RESIDENCY_WGSL` and, in each
+   `mat_vt_sample_k`, a call that keeps the worst class of the pixel so far and writes it plus
+   one into the pixel's residency word (`vt_residency_slot`: after the feedback words, one a
+   pixel, when the header's eighth word is set). Without the flag the text is REND-39's.
+3. The runtime. While `set_vt_residency(true)`, every Surface and Masked module with a virtual
+   texture compiles the variant and its G-buffer pipelines for each cull state the module has,
+   and its resolve pipeline when resolve is on (also when resolve turns on later); an instance
+   draws them in place of its own once ready. Nothing compiles while the view is off.
+4. The feature. While the debug view is `vt_residency`, the feedback buffer holds the residency
+   words for the first main view and its header says so; in each main view `vt.residency_clear`
+   zeroes them at `PreDepth`, and `vt.residency` draws each word's legend colour over the
+   output at `Debug`, discarding pixels without one. The readback clears only feedback words.
+5. The renderer. `DEBUG_WGSL` draws the view's grey; `PrepareContext` carries the debug view;
+   `FrameReport::counters` collects reporting features' counters after `prepare`.
+6. The tools. `render_debug_views` marks `vt_residency` built and adds its legend;
+   `render_graph_dump` adds the report's rows. Regenerate `catalogue.json`.
+
+**Tests.**
+- `euc_materials/tests/vt.rs` (lavapipe): `the_residency_view_matches_its_cpu_twin` (pages finer
+  than the top mip never arrive; for every feedback pixel of the captured frame the drawn colour
+  is the twin's class of the page it asked for; every class but the fallback appears; normal
+  frames compile no variant), `with_nothing_resident_the_residency_view_shows_the_fallback`,
+  `the_vt_counters_are_frame_report_rows`.
+- `euc_materials` unit: `the_residency_variant_changes_only_virtual_texture_modules` (standard
+  modules' hashes either way; virtual texture modules' hashes as on `main`).
+- `euc_renderer_vt` unit: `residency_classes_count_mips_from_the_one_asked_for`,
+  `residency_words_follow_the_feedback_words_one_a_pixel`.
+- `euc_renderer` unit: `debug_views_round_trip_and_the_vt_residency_view_has_a_legend`,
+  `counter_rows_are_named_feature_dot_counter`.
+- `euc_engine_mcp`'s `tests/render.rs` and `euc_engine_mcp_client`'s `tests/catalogue.rs`
+  unchanged and passing.
+
+**Settings.** None new. `r.debug_view`'s `vt_residency` choice is drawn now.
+
+**Done when.** `cargo test -p euc_renderer -p euc_renderer_vt -p euc_materials`;
+`cargo test -p euc_engine_mcp --test render`; `cargo test -p euc_engine_mcp_client`;
+`cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`;
+`cargo run -p xtask -- ci`.
+
+**Review.**
+- The view's colours match the twin and the legend, and read without colour vision.
+- No normal module, hash or pipeline changes; the variant compiles only while the view is on.
+- The row names match the budget rows exactly.
+
+**Built (review).** As the steps above. Provisional on: REND-04 (review), REND-39 (review),
+REND-42 (review). Choices made here:
+- **The class comes from the material's own sample.** Only the material knows a pixel's uv and
+  level of detail, so the classification is a debug-only variant of virtual texture materials,
+  compiled only while the view is on (`CompileOptions::vt_residency`), rather than a branch in
+  every module (which would change every virtual texture module's hash) or a separate pass
+  re-deriving uv. It classifies the level feedback asks for, so the view and the feedback agree
+  pixel for pixel, which is what the twin test checks.
+- **The words ride in the feedback buffer.** The variant writes into `vt.feedback`, which every
+  virtual texture material already binds read-write, so its bind group layout is the module's
+  own and nothing is rebound; the header's spare eighth word turns the region on (its WGSL name
+  stays `pad`, so REND-39's text and hashes stay). It costs 4 bytes a pixel of the first main
+  view, only while the view is on.
+- **The renderer draws the grey, the feature the colours.** The renderer knows no virtual
+  texture, so its debug pass draws the albedo's dimmed grey and the feature colours the pixels
+  that sample one at `Debug`, as the geometry debug views draw over the output.
+- **Okabe–Ito colours.** Blue, sky blue, yellow, orange and vermillion: ordered from fine to
+  worst and distinct for every common colour vision deficiency; the grey underneath is never one
+  of them.
+- **Opt-in report rows.** `FrameReport::counters` holds the counters only of features that ask
+  (`reports_counters`), so frames do not pay for every feature's counters; rows are
+  `<feature>.<counter>` with no allocation per row. The latency counter was renamed from
+  `page_latency_frames.p95` to `page_latency_frames` so the row is the budget row's name; its
+  value is still the p95.
+- **The tools.** The `render_*` tools render the shared test scene, which has no virtual
+  texture feature, so `render_graph_dump`'s `counters` is empty there; the rows reach a tool
+  through the report whenever a renderer has the feature. The only MCP-side change is the
+  regenerated catalogue, whose `render_set_debug_view` enum gains `vt_residency`.
+
+Still open:
+- Translucent virtual texture materials keep their own pipelines in the view (their pixels show
+  what is under them).
+- The words cover the first main view; a second main view writes into the same words, so in
+  split screen the view is right only for the first.
+- The GPU test drives the resolve path; the raster variant (instances the resolve does not take)
+  uses the same text and is compiled, but only lavapipe's resolve path is checked against the
+  twin.
+- `render_graph_dump`'s rows show the `vt.*` counters only once the tools render a session's
+  own world (sessions do not extract to a renderer yet).
+- Person check: the palette on screen, and that the legend in `render_debug_views` and the
+  `DebugView` docs is enough to read it.
+- Person check: the counter rename (`page_latency_frames.p95` to `page_latency_frames`).
+- Person check: the regenerated `euc_engine_mcp_client/catalogue.json` (MCP-owned data; the
+  only change is the enum).
 
 ### REND-40 Compressed physical pages and GPU transcode
 

@@ -6,6 +6,7 @@ use crate::cook::srgb_to_linear;
 use crate::format::{VtAddress, VtPageFormat};
 use crate::layout::{VirtualTextureId, VtLayout};
 use crate::system::{VirtualTextureSystem, VtFrame, VtSettings};
+use crate::table::{PageTable, TableEntry};
 
 /// A CPU copy of the physical atlas, filled from each frame's uploads.
 #[derive(Clone, Debug)]
@@ -190,4 +191,145 @@ pub fn lod_from_derivatives(layout: &VtLayout, ddx: [f32; 2], ddy: [f32; 2], bia
     let b = [ddy[0] * w, ddy[1] * h];
     let rho2 = (a[0] * a[0] + a[1] * a[1]).max(b[0] * b[0] + b[1] * b[1]);
     0.5 * rho2.max(1e-12).log2() + bias
+}
+
+/// What the `vt_residency` debug view shows for a pixel (REND-45): how many mips coarser than
+/// it asks for a sample reads. The class numbers are the shader's, and index
+/// `euc_renderer::VT_RESIDENCY_LEGEND`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum VtResidency {
+    Resident = 0,
+    OneCoarser = 1,
+    TwoCoarser = 2,
+    /// Three or more mips coarser.
+    Coarser = 3,
+    /// Nothing of the page's ancestors is resident: the texture's fallback colour.
+    Fallback = 4,
+}
+
+impl VtResidency {
+    pub const ALL: [VtResidency; 5] = [
+        VtResidency::Resident,
+        VtResidency::OneCoarser,
+        VtResidency::TwoCoarser,
+        VtResidency::Coarser,
+        VtResidency::Fallback,
+    ];
+
+    /// The class number the shader writes (plus one, so 0 is "no virtual texture").
+    pub fn code(self) -> u32 {
+        self as u32
+    }
+
+    pub fn from_code(code: u32) -> Option<Self> {
+        Self::ALL.get(code as usize).copied()
+    }
+
+    /// The class of a sample of mip `asked` whose table entry is `word`: the resolved mip's
+    /// distance from it, or the fallback for an entry that is not valid.
+    pub fn of_entry(word: u32, asked: u8) -> Self {
+        match TableEntry::unpack(word) {
+            None => VtResidency::Fallback,
+            Some(entry) => match entry.mip.saturating_sub(asked) {
+                0 => VtResidency::Resident,
+                1 => VtResidency::OneCoarser,
+                2 => VtResidency::TwoCoarser,
+                _ => VtResidency::Coarser,
+            },
+        }
+    }
+}
+
+/// The CPU twin of `vt_residency_class` ([`crate::shader::VT_RESIDENCY_WGSL`]): the class of
+/// a sample of `table` at `uv` and level of detail `lod`, asking for the finer trilinear level.
+pub fn residency_class(
+    table: &PageTable,
+    address: VtAddress,
+    uv: [f32; 2],
+    lod: f32,
+) -> VtResidency {
+    let layout = table.layout();
+    let uv = address_uv(address, uv);
+    let (mip, _, _) = trilinear_levels(layout, lod);
+    let (pw, ph) = layout.pages(mip);
+    let (mw, mh) = layout.mip_size(mip);
+    let page = layout.page_texels;
+    let px = ((uv[0] * mw as f32 / page as f32).floor() as u32).min(pw - 1);
+    let py = ((uv[1] * mh as f32 / page as f32).floor() as u32).min(ph - 1);
+    VtResidency::of_entry(table.word(mip, px, py), mip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shader::VtFeedbackHeader;
+
+    /// A 1024² texture of 128-texel pages: mips 0 to 3 (8, 4, 2 and 1 pages a side).
+    fn table() -> PageTable {
+        PageTable::new(VtLayout::new(1024, 1024, 128, 4).unwrap())
+    }
+
+    #[test]
+    fn residency_classes_count_mips_from_the_one_asked_for() {
+        let mut t = table();
+        // Nothing resident: every sample is the fallback colour.
+        assert_eq!(
+            residency_class(&t, VtAddress::Clamp, [0.1, 0.1], 0.0),
+            VtResidency::Fallback
+        );
+        // The top mip only: mip 3 is resident, mip 2 one coarser, 1 two, 0 three or more.
+        t.set(3, 0, 0, Some(0));
+        let at = |t: &PageTable, lod| residency_class(t, VtAddress::Clamp, [0.1, 0.1], lod);
+        assert_eq!(at(&t, 3.0), VtResidency::Resident);
+        assert_eq!(at(&t, 2.9), VtResidency::OneCoarser);
+        assert_eq!(at(&t, 1.0), VtResidency::TwoCoarser);
+        assert_eq!(at(&t, 0.0), VtResidency::Coarser);
+        assert_eq!(at(&t, -4.0), VtResidency::Coarser);
+        assert_eq!(at(&t, 9.0), VtResidency::Resident);
+        // A mip 1 page makes its quarter of mip 0 one coarser and itself resident; the rest of
+        // mip 0 is still three coarser.
+        t.set(1, 0, 0, Some(1));
+        assert_eq!(at(&t, 0.0), VtResidency::OneCoarser);
+        assert_eq!(at(&t, 1.5), VtResidency::Resident);
+        assert_eq!(
+            residency_class(&t, VtAddress::Clamp, [0.9, 0.9], 0.0),
+            VtResidency::Coarser
+        );
+        // Wrapping brings 1.1 back to 0.1.
+        assert_eq!(
+            residency_class(&t, VtAddress::Wrap, [1.1, 1.1], 0.0),
+            VtResidency::OneCoarser
+        );
+        // The class of an entry, as the shader computes it.
+        for class in VtResidency::ALL {
+            assert_eq!(VtResidency::from_code(class.code()), Some(class));
+        }
+        assert_eq!(VtResidency::from_code(5), None);
+        assert_eq!(
+            VtResidency::of_entry(crate::pack_entry(7, 6), 1),
+            VtResidency::Coarser
+        );
+        assert_eq!(VtResidency::of_entry(0, 1), VtResidency::Fallback);
+    }
+
+    #[test]
+    fn residency_words_follow_the_feedback_words_one_a_pixel() {
+        let header = VtFeedbackHeader::new(100, 50, 4, 7);
+        assert_eq!(header.residency_bytes(), 0);
+        assert_eq!(header.residency_slot([0, 0]), None);
+        let on = header.with_residency(true);
+        assert_eq!(on.to_bytes()[28..32], 1u32.to_le_bytes());
+        assert_eq!(header.to_bytes()[28..32], 0u32.to_le_bytes());
+        // 25 × 13 cells of 4 × 4 pixels: 100 × 52 words after 650 feedback words.
+        assert_eq!(on.residency_bytes(), 100 * 52 * 4);
+        assert_eq!(on.residency_slot([0, 0]), Some(25 * 13 * 2));
+        assert_eq!(
+            on.residency_slot([99, 51]),
+            Some(25 * 13 * 2 + 51 * 100 + 99)
+        );
+        assert_eq!(on.residency_slot([100, 0]), None);
+        assert_eq!(on.residency_slot([0, 52]), None);
+        // The pixel the entry names when it names none.
+        assert_eq!(on.residency_slot([u32::MAX, u32::MAX]), None);
+    }
 }
