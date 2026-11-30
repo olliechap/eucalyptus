@@ -144,7 +144,8 @@ impl EqsQueryDef {
                 // must not wrap or saturate into a small side.
                 let across = 2.0 * f64::from(*half_m) / f64::from(*spacing_m);
                 let cap = f64::from(EQS_MAX_CANDIDATES);
-                if !(across.is_finite() && across < cap) || (across.floor() + 1.0).powi(2) > cap {
+                let side = across.floor() + 1.0;
+                if !(across.is_finite() && across < cap) || side * side > cap {
                     return bad(format!("grid makes more than {EQS_MAX_CANDIDATES} points"));
                 }
             }

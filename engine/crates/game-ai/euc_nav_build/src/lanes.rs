@@ -812,7 +812,8 @@ fn polylines_cross(a: &[Vec3], b: &[Vec3], shared: &[(f32, f32)]) -> bool {
             let t = d3 / (d3 - d4);
             let at = (p0.0 + (p1.0 - p0.0) * t, p0.1 + (p1.1 - p0.1) * t);
             let by_shared = shared.iter().any(|s| {
-                ((at.0 - s.0).powi(2) + (at.1 - s.1).powi(2)).sqrt() <= SHARED_END_SLACK_M
+                ((at.0 - s.0) * (at.0 - s.0) + (at.1 - s.1) * (at.1 - s.1)).sqrt()
+                    <= SHARED_END_SLACK_M
             });
             if !by_shared {
                 return true;

@@ -90,7 +90,8 @@ pub use command::{
 };
 pub use device::{
     gpu_required, BackendPreference, Buffer, Device, DeviceDesc, Instance, InstanceDesc, Readback,
-    RhiMemoryReport, Sampler, Texture, TextureData, TimestampReadback, REQUIRE_GPU_VAR,
+    RhiMemoryReport, Sampler, Texture, TextureData, TextureReadback, TimestampReadback,
+    REQUIRE_GPU_VAR,
 };
 pub use handle::RawHandle;
 pub use latency::{

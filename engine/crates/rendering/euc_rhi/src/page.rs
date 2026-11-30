@@ -131,8 +131,9 @@ mod tests {
     use std::time::Duration;
 
     use crate::{
-        BufferDesc, BufferUsage, ComputePipelineDesc, Device, MemoryLocation, PipelineDesc,
-        PipelineStatus, QueueKind, RhiError, ShaderLibrary, ValidationKind,
+        BufferDesc, BufferUsage, ComputePipelineDesc, Device, Format, MemoryLocation, PipelineDesc,
+        PipelineStatus, QueueKind, RhiError, ShaderLibrary, TextureAspect, TextureDesc,
+        TextureRegion, TextureUsage, ValidationKind,
     };
 
     /// A software-driver device that keeps a page's rules; `webgpu` as on a WebGPU page.
@@ -273,6 +274,81 @@ mod tests {
             Err(RhiError::DeviceLost(_))
         ));
         assert!(matches!(device.wait_idle(), Err(RhiError::DeviceLost(_))));
+    }
+
+    /// VER-40: on a page a texture's blocking read refuses, and its async read lands after
+    /// polls, which is how a page checks its own frame.
+    #[test]
+    fn a_page_reads_a_texture_without_waiting() {
+        let Some(device) = page_device(true) else {
+            return;
+        };
+        let texture = device
+            .create_texture(&TextureDesc::d2(
+                "page.texture",
+                4,
+                2,
+                Format::Rgba8Unorm,
+                TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::SAMPLED,
+            ))
+            .unwrap();
+        let texels: Vec<u8> = (0..32).collect();
+        device
+            .write_texture(
+                texture,
+                &TextureRegion {
+                    mip: 0,
+                    origin: [0, 0, 0],
+                    extent: [4, 2, 1],
+                    aspect: TextureAspect::All,
+                },
+                &texels,
+                None,
+            )
+            .unwrap();
+        // A refused read allocates and submits nothing (C2), and neither does a refused read of
+        // a buffer.
+        let submitted = device.submitted_serial();
+        let stats = device.readback_stats();
+        assert!(matches!(
+            device.read_texture(texture, 0, 0),
+            Err(RhiError::WouldBlock(_))
+        ));
+        let mut desc = BufferDesc::new("page.texture.buffer", 16, BufferUsage::COPY_SRC);
+        desc.memory = MemoryLocation::DeviceLocal;
+        let buffer = device.create_buffer(&desc).unwrap();
+        assert!(matches!(
+            device.read_buffer(buffer, 0, 16),
+            Err(RhiError::WouldBlock(_))
+        ));
+        assert_eq!(
+            device.submitted_serial(),
+            submitted,
+            "a refusal submits nothing"
+        );
+        assert_eq!(
+            device.readback_stats(),
+            stats,
+            "a refusal allocates nothing"
+        );
+        // A layer the texture does not have is refused before anything is copied (N2).
+        assert!(matches!(
+            device.read_texture_async(texture, 0, 1),
+            Err(RhiError::Validation(_))
+        ));
+        let mut read = device.read_texture_async(texture, 0, 0).unwrap();
+        let mut data = None;
+        for _ in 0..10_000 {
+            device.poll();
+            if let Some(result) = read.try_take() {
+                data = Some(result.unwrap());
+                break;
+            }
+            std::thread::yield_now();
+        }
+        let data = data.expect("the texture read landed");
+        assert_eq!((data.width, data.height), (4, 2));
+        assert_eq!(data.bytes, texels);
     }
 
     /// RHI-34 C2: on a page `end_frame` neither waits nor marks work complete; `completed`

@@ -95,7 +95,7 @@ impl WorldFrustum {
         let f = normalised(forward);
         let r = normalised(cross(f, up));
         let u = cross(r, f);
-        let tan_y = (fov_y_rad * 0.5).tan();
+        let tan_y = euc_math::det::tan_f64(fov_y_rad * 0.5);
         let tan_x = tan_y * aspect;
         let at = |t: f64| WorldPos(add(eye.0, scale(f, t)));
         // A side plane holds the eye; its normal is the forward axis tilted towards the centre.

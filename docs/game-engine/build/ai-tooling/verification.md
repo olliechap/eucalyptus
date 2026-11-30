@@ -2238,6 +2238,7 @@ Still open:
 - Person check: BUILD-30, IO-16, APIPE-37 (carried from PLAT-24): build the `2d_top_down` starter with `xtask web --content <its cooked content.mpak> --serve`, open it in desktop Chrome on a machine with a real GPU, and confirm the loading line shows, then the game draws with its content and walks on the arrow keys; record the Chrome version and the OS.
 - Person check: RHI-33: in the same run, confirm the page drew through the async device path on WebGL2 (`PAGE_BACKEND`), and that an error before the first frame (serve the page without its `content.mpak`) reaches the console and the loading line.
 - Person check: RHI-34: in desktop Chrome on a machine with a real GPU, the fixture page logs `euc: gpu backend webgpu`, its marker turns green on the key, and after its device loss it logs `euc: gpu device recovered` and draws again; with `--disable-features=WebGPU` it logs `gl` and does the same; record the Chrome version and the OS (reviews/p4w-rhi34-smoke-ruling.md).
+- Person check: VER-40: run `xtask web --smoke` on macOS and on Windows with desktop Chrome; both runs' frame checks must pass with the default switches; record the adapter lines (reviews/p4w-pr892-review.md N5).
 - Person check: AUD-19: in desktop Chrome on real hardware, sound starts after the first click or key press and not before, with no autoplay warning in the console; on a phone, a touch's end starts it, on Android Chrome and on iOS Safari. If iOS Safari stays silent, file a WP that opens the output inside the event that carries the gesture (reviews/done-sweep/retro-AUD-19.md S1).
 - Person check: GEOM-22: look at a real tree's and a real building's impostor shadow on the ground in a viewport against its mesh's.
 - Person check: GEOM-22, GEOM-23, GEOM-24: run `euc_geometry` `tests/impostor.rs` and `euc_terrain_render` `far_trees_cast_their_impostors_shadow` on real GPU hardware; GEOM-23's byte-for-byte GPU and CPU comparisons must hold.
@@ -2832,7 +2833,7 @@ and names the path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | RHI-34 | todo |
+| P4w | S | RHI-34 | review |
 
 **Goal.** Filed by the RHI-34 smoke ruling (`reviews/p4w-rhi34-smoke-ruling.md` F-A). Headless
 Chromium does not composite a WebGPU canvas, so RHI-34's WebGPU smoke run cannot judge its
@@ -2848,27 +2849,206 @@ logged colours match the screenshot.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-34.
 
+**Built (review).** Provisional on: RHI-34 (review), with its person check carried below.
+- **The RHI.** `Device::read_texture_async` returns a `TextureReadback` (`try_take` after a poll,
+  rows packed; `read_texture` is it plus a wait). `SwapchainDesc::readable` adds `COPY_SRC` where
+  the surface allows it, and a browser's WebGPU canvas does though `wgpu` reports only
+  `RENDER_ATTACHMENT` for it; `Swapchain::readable` says whether it did.
+- **The client.** `Client::check_frame(label, points)` (`euc_client/src/frame_check.rs`). A
+  page's WebGPU swapchain is readable: the image is copied after the frame's submit and before its
+  present, and logged when its read lands on a later frame. `wgpu`'s WebGL2 surface cannot be
+  copied from (its GL surfaces report `COLOR_TARGET` only, and wgpu-core refuses other usages), so
+  there the page reads its canvas right after the present, in the same task, through a 2D canvas.
+  Off the web the check logs `failed`. The line is `euc: frame check <label>` and
+  `<name>@<x>,<y>=<r>,<g>,<b>` per point.
+- **The fixture** checks the frame after its recovery (`recovered`, marker red) and the frame that
+  draws the key (`key`, marker green), at the marker and the middle of each quadrant, placed in the
+  window by `CanvasLayout::canvas_to_window`.
+- **The smoke** (`check_frame_colours`) wants both checks on both backends with each colour
+  within 8 of the fixture's, and holds the WebGL2 screenshot, and a WebGPU one that is drawn, to
+  the key's check within 2 at the same pixels (`check_shot_against`). The lines are printed with
+  the run's other evidence. The WebGPU run's blank-screenshot line now says the frame checks
+  judged its pixels.
+- **ANGLE Vulkan for the WebGPU run, on Linux.** On SwiftShader's GL, headless Chrome 158 refuses
+  every `mapAsync` of a device once it has drawn to a canvas ("A valid external Instance
+  reference no longer exists"; a plain page with no canvas maps fine, and so does ANGLE's Vulkan
+  backend). So the WebGPU run starts Chrome with `--use-angle=vulkan --enable-features=Vulkan`
+  on Linux; `cdp::Browser::launch` adds `--use-angle=swiftshader` only when no `--use-angle=` is
+  given. Its screenshots stay blank there. Other systems keep the switches they had.
+- **A bug it found.** A browser's WebGPU canvas offers only linear formats, so the page wrote
+  linear colours to a linear canvas and was shown too dark (the check read `4,13,90` for
+  `32,64,160`). The swapchain now draws a surface without an sRGB format through an sRGB view of
+  its linear one when no format is asked for, and an external texture is viewed in the format it
+  was registered with.
+- **The review's conditions** (`reviews/p4w-pr892-review.md`):
+  - C1: once the page's device lands, the client logs `euc: gpu adapter <name> (<type>,
+    <driver>)`. Chrome gives `wgpu` an empty description, so on WebGPU the name is the vendor,
+    architecture and description of the browser's `GPUAdapterInfo` (`google swiftshader` here).
+    Every run prints the line, and `check_backend` fails a WebGPU run without a named one.
+  - C2: on a page `read_texture`, `read_buffer` and `read_timestamps` refuse with `WouldBlock`
+    before they allocate or submit; the page test asserts the submitted serial and the readback
+    ring's stats are unchanged.
+  - C3: `ClientDesc::frame_checks`, off by default and set by the fixture, makes a page's
+    swapchain readable; without it `Client::check_frame` logs `failed: frame checks are off`.
+  - N1 to N3: `TextureReadback` is a future; a layer the texture lacks is refused before the
+    copy; a surface with no format the RHI can name is refused with `RhiError::Surface`.
+- **Tests.** `the_frame_checks_want_a_red_then_a_green_marker` (the WebGPU run fails on a marker
+  still red after the key, a marker not red before it, a wrong quadrant, a missing, failed or
+  unread check), `the_screenshot_must_match_the_frame_check`,
+  `a_check_line_names_each_point_and_its_colour`, `a_window_that_cannot_be_read_says_so`,
+  `frame_checks_are_off_unless_asked_for`, `a_page_on_the_wrong_backend_fails_the_smoke` (now
+  also a WebGPU run with no named adapter),
+  `a_texture_reads_back_without_waiting` (native, against `read_texture`),
+  `a_page_reads_a_texture_without_waiting` (page mode: the blocking read refuses, the async one
+  lands) and `a_surface_without_srgb_draws_through_an_srgb_view`. `xtask web --smoke` passes on
+  both backends with the colours exact.
+
+Still open:
+- Person check: RHI-34's (VER-23's RHI-34 line): in desktop Chrome on a machine with a real GPU,
+  the fixture page's `euc: frame check` lines show the marker red after the recovery and green
+  after the key, and the quadrants their colours, on WebGPU and with
+  `--disable-features=WebGPU`; on macOS or Windows also that `xtask web --smoke` passes there,
+  where the WebGPU run keeps SwiftShader's GL. Record the Chrome version and the OS.
+
+Architect sign-off (delegated, Decision Maker, 2026-11-30, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `euc_rhi` as changed by PR #892 at its merged head, approved, reviews/p4w-pr892-review.md. Merged as 7142bdd5, on the full ci at c030e433 (`ci-logs/p4w/pr892-ci-c030e433.log`), the targeted checks at 1525cdb7 (`ci-logs/p4w/pr892-targeted-1525cdb7.log`) and main's post-merge ci with Miri at 7142bdd5 (`ci-logs/p4w/main-postmerge-ci-7142bdd5.log`), each ending in "ci ok" or exit 0.
+
 ### VER-41 No platform transcendentals in shared simulation code
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POP-12 | todo |
+| P4 | S | POP-12 | review |
 
 **Goal.** Filed by POP-12. Strict mode only makes a run the same on every platform if
 simulation code calls `euc_math::det` for its transcendentals, and today only `euc_gameplay`
-(GAME-48) and `euc_population` (POP-12) check that, each with its own source scan. A workspace
-check stops the class of bug in every shared crate: either clippy `disallowed_methods` entries
-for `f32`/`f64` `sin`, `cos`, `tan`, `sin_cos`, `asin`, `acos`, `atan`, `atan2`, `exp`, `ln`,
-`log*`, `powf`, `powi`, `hypot` and the hyperbolics, denied in shared crates (their
-`Cargo.toml` already denies `disallowed_methods`), with a local `#[allow]` and a reason where a
-call is off the tick; or an `xtask` scan with the same list and an allow-list file. First list
-every current call in shared crates and decide which are on the tick. The two per-crate scans
-then go.
+(GAME-48) and `euc_population` (POP-12) check that, each with its own source scan. One workspace
+check stops the class of bug in every crate a dedicated server links, new ones included, and the
+two per-crate scans go.
 
-**Tests.** The check fails on a fixture crate that calls `f32::cos` in a shared crate and passes
-with `det::cos`; `xtask ci` runs it.
+**Read first.** README "Rules for every work package", rule 7; the math spec's "Deterministic
+float mode" and `euc_math/src/det.rs`, `bounds.rs` (MATH-05's bound rows); `engine/clippy.toml`
+and `xtask/src/sides.rs` (side metadata, `server_safe`, `METHODS_ALLOWED`); GAME-48's
+`euc_gameplay/tests/movement_strict.rs` and POP-12's `euc_population/tests/view_cone_strict.rs`.
 
-**Spec.** [verification.md](../../modules/ai-tooling/verification.md), POP-12, GAME-48.
+**Which crates.** The side metadata decides, not a hand list: every `shared` and `server` crate
+(`[package.metadata.euc] side`), less proc-macro crates, is checked. A shared crate whose code
+never runs on the tick (a cook, a cache, a codec) is named in the allow file with its reason;
+everything else, and every new shared crate, is checked from its first commit. Client, tool and
+service crates (rendering, audio playback, tools, the editor, the online services) are never
+checked and keep the platform's maths.
+
+**The two options, and the one taken.** Adding the methods to `engine/clippy.toml` would reuse
+the main clippy step, but its `disallowed_methods` level is shared with the wall-clock lint:
+five shared crates allow that lint for real time (`METHODS_ALLOWED`), and seven client and tool
+crates deny it, so the list would miss the first and hit the second. A text scan in xtask is
+cheap but blind to types (`.log(` is a logger as often as a float). The check is therefore a
+clippy pass of its own: `xtask check-det-math` runs `cargo clippy` over the checked crates with
+`CLIPPY_CONF_DIR=ci/det-math`, whose `clippy.toml` lists only the transcendentals, and
+`-A clippy::all -W clippy::disallowed_methods`, so it is type-aware, sees through macros, skips
+test code, and leaves every crate's lint levels as they are. It costs one `cargo clippy` over
+the shared crates, about a minute and a half cold on the CI container and seconds warm.
+
+**Change.** `engine/ci/det-math/clippy.toml` (the list: `f32` and `f64` `sin`, `cos`, `tan`,
+`sin_cos`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log`,
+`log2`, `log10`, `powf`, `powi`, the hyperbolics and their inverses, `hypot`, `cbrt`, `gamma`,
+`ln_gamma`) and `allow.ron`; `xtask/src/det_math.rs`, `check-det-math` in `xtask/src/main.rs`,
+`sides::server_safe_crates`; a `det math check` step after the server check in
+`ci/pre-merge.ron` (protected) and its name in `euc_build`'s pipeline test; `euc_math::det`
+gains what the fixes need; the fixes in the crates this WP may touch; the two scans are removed.
+
+**API.**
+
+```rust
+// euc_math::det: the platform's function with strict mode off, the soft one with it on.
+pub fn tan(x: f32) -> f32;
+pub fn asin(x: f32) -> f32;
+pub fn acos(x: f32) -> f32;
+pub fn tan_f64(x: f64) -> f64;
+pub fn exp_f64(x: f64) -> f64;
+// euc_math::det::soft
+pub fn tan64(x: f64) -> f64;   pub fn asin64(x: f64) -> f64;   pub fn acos64(x: f64) -> f64;
+pub fn tan(x: f32) -> f32;     pub fn asin(x: f32) -> f32;     pub fn acos(x: f32) -> f32;
+```
+
+`engine/ci/det-math/allow.ron`: `off_tick: { crate: reason }` and `pending: [(file, calls, wp,
+reason)]`, where `calls` is the exact count in the file.
+
+**Steps.**
+1. List every call: the pass over all shared and server crates found 130 in 28 crates.
+2. Decide each crate. Off the tick (allow file, crate-wide): `euc_asset_db`, `euc_asset_pipeline`,
+   `euc_audio_codec`, `euc_ddc`, `euc_physics_cook`, `euc_vfx_graph`. `euc_ddc` and
+   `euc_physics_cook` read the platform's maths on purpose, to fingerprint the host.
+3. Fix the calls in crates this WP may touch (math, simulation but physics, gameplay, AI,
+   world): a `det` call, or `x * x` for `powi(2)`, or an exact power of two from its exponent
+   bits for `2f64.powi(n)`. `det` gains `tan`, `asin`, `acos` and `f64` `tan` and `exp`, each
+   the platform's function when strict mode is off, so every fix is bit-identical outside strict
+   mode, and `x * x` is what `powi(2)` computes. `det`'s own non-strict branches carry an item
+   allow with a reason.
+4. Count the calls in crates owned elsewhere under `pending`, each against a filed WP in that
+   module's build spec: PHYS-45 (physics, P4), NETC-53 (netcode, P4m), ACHT-16 (anti-cheat,
+   P4m), TRAN-36 (transport, P4m).
+5. Judge: a finding in a checked crate outside a pending file fails; a pending file whose count
+   is not exact fails (more: a new call; fewer: lower the count); a pending entry with no calls
+   left, an entry naming no checked crate and a module-wide `#![allow(...disallowed_methods)]`
+   in a checked crate's sources fail. Findings in crates clippy lints only as dependencies are
+   dropped.
+6. Remove GAME-48's and POP-12's scans; keep their strict-mode hash tests.
+
+**Tests.** `xtask`'s `det_math` tests: `the_check_fails_on_f32_cos_and_passes_on_det_cos` (a
+one-crate shared fixture workspace, end to end through clippy: `x.cos()` fails naming the file
+and line, passes when counted pending, and `det::cos(x)` passes),
+`findings_are_read_from_clippys_json_once_per_span`, `a_pending_file_holds_its_exact_count`,
+`allow_entries_must_name_checked_crates`, `a_module_wide_allow_is_refused_and_an_item_allow_is_not`,
+`the_allow_file_parses_and_names_only_checked_crates`. `euc_math`:
+`tan_asin_and_acos_follow_ieee_special_cases`,
+`strict_off_gives_the_platform_bits_and_on_the_soft_bits`, and bound rows for `det::tan`,
+`det::asin` and `det::acos` at 1 ulp in `every_bound_holds_at_a_million_inputs`. `xtask ci`
+runs the check as `det math check`.
+
+**Settings.** None. The list and the exceptions are gate data in `engine/ci/det-math/`.
+
+**Done when.** `cargo run -p xtask -- check-det-math`, `cargo test -p xtask -p euc_math` and the
+tests of every crate changed, and `cargo run -p xtask -- ci` pass.
+
+**Review.** No crate is checked or skipped by name except through the allow file, and each
+off-tick entry is true of the whole crate. Every fix is bit-identical with strict mode off. No
+pending entry without a filed WP.
+
+**Built (review).** As above.
+- Provisional on: POP-12 (review).
+- **A clippy pass of its own, not the main `clippy.toml` or a text scan**, for the reasons
+  above: it is type-aware and independent of each crate's wall-clock lint level. Its findings
+  arrive as warnings in clippy's JSON, so one crate's findings never stop its dependents being
+  checked, and xtask judges them.
+- **Exceptions live in one file**, not in each crate: off-tick crates by name with a reason, and
+  other owners' calls counted exactly per file against their WP. A local
+  `#[allow(clippy::disallowed_methods, reason = ...)]` on an item is the in-source form; a
+  module-wide one is refused.
+- **`powi` is banned too**, as the two scans banned it: the standard library documents its
+  precision as unspecified. `powi(2)` became `x * x`, the bits it gives.
+- **`det` gained `tan`, `asin`, `acos`, `tan_f64` and `exp_f64`** rather than item allows in the
+  callers: strict mode should cover them, and with it off they are the platform call, so no
+  output changed. `soft::tan` divides the two polynomials of one reduction; `asin` and `acos`
+  are `atan2` of `x` and `sqrt((1 - x)(1 + x))` in `f64`. All three measure 0 ulp worst at 10⁶
+  inputs against the platform's `f64` functions rounded to `f32`.
+- **Changed to `det`:** animation (slerp, aim, IK, the parameter ease, the test fixture),
+  behaviour (response curves, cone spread, EQS grid bound), navigation and the nav build (slope
+  cosine, distances), input (gyro smoothing and flick angle, response curves, zoom field of
+  view), both gameplay cameras, the world frustum, terrain (debug slope view, height steps) and
+  `euc_math` itself (the reverse-Z projection's `tan`, the quaternion error measure's `asin`).
+- **GAME-48's strict hash still reads platform `cos` through physics:** the character
+  controller's max-slope cosine is one of the pending physics calls, so the movement hash is not
+  yet platform-independent; PHYS-45 fixes it.
+- Still open:
+  - Default features only: code behind a non-default feature of a shared crate is not linted,
+    nor wasm32-only code.
+  - An item-level `#[allow(clippy::disallowed_methods)]` written for the wall clock also hides
+    transcendentals in that item (a handful of items in shared crates today, for real time).
+  - `glam` is not used by any shared crate, so no wrapper method needs a list; if one is added,
+    its trig-calling constructors need entries.
+  - Person check: `ci/pre-merge.ron` is protected; the new `det math check` step is a separate
+    commit for review.
+  - Person check: no determinism golden moved (every fix is bit-identical with strict mode off;
+    GAME-48's and POP-12's strict hashes pass unchanged).
 
 ## Module rules for implementers
 

@@ -721,6 +721,7 @@ mod tests {
                 "miri",
                 "layer check",
                 "server check",
+                "det math check",
                 "test-hooks check",
                 "proto check",
                 "settings check",

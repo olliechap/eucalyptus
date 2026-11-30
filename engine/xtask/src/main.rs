@@ -7,6 +7,7 @@ mod cdp;
 mod content;
 mod cross_build;
 mod debug_test;
+mod det_math;
 mod determinism;
 mod filing;
 mod fuzz;
@@ -40,6 +41,7 @@ fn main() {
         Some("check-deps") => check_deps(),
         Some("check-lockfile") => check_lockfile(),
         Some("check-server") => check_server(),
+        Some("check-det-math") => check_det_math(),
         Some("check-test-hooks") => check_test_hooks(),
         Some("check-ship-features") => check_ship_features(args.collect()),
         Some("check-graphs") => check_graphs(args.collect()),
@@ -85,6 +87,7 @@ fn main() {
             eprintln!("       {}", graphs::USAGE);
             eprintln!("       cargo run -p xtask -- check-lockfile");
             eprintln!("       cargo run -p xtask -- check-server");
+            eprintln!("       cargo run -p xtask -- check-det-math");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!(
                 "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>] [--allow-missing <tool>] [--shared-target]"
@@ -359,6 +362,17 @@ fn test_no_default(args: Vec<String>) {
 /// client or tool crate (README §7.1 rule 5), or when a lean build (a crate with no default
 /// features, `server::LEAN`) links what it must not (KERN-16), or when a browser build
 /// (`server::WEB_BUILDS`) links TLS or an async runtime on wasm32 (BUILD-31).
+/// Shared and server crates call `euc_math::det`, not the platform's transcendentals (VER-41).
+fn check_det_math() {
+    match det_math::check_det_math(&workspace_root()) {
+        Ok(summary) => println!("{summary}"),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn check_server() {
     let root = workspace_root();
     let native = server::check_server(&root);

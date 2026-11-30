@@ -105,6 +105,67 @@ fn buffers_upload_and_read_back() {
     assert_eq!(bytes, 7u32.to_le_bytes());
 }
 
+/// VER-40: a texture read without waiting gives the blocking read's texels, rows packed, once
+/// the GPU has finished and the device has been polled.
+#[test]
+fn a_texture_reads_back_without_waiting() {
+    let Some(device) = device() else { return };
+    // Five texels a row: the copy's rows are padded to 256 bytes, the texels' are not.
+    let (w, h) = (5u32, 3u32);
+    let texture = device
+        .create_texture(&TextureDesc::d2(
+            "read async",
+            w,
+            h,
+            Format::Bgra8Unorm,
+            TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::SAMPLED,
+        ))
+        .unwrap();
+    let texels: Vec<u8> = (0..w * h * 4).map(|i| i as u8).collect();
+    device
+        .write_texture(
+            texture,
+            &TextureRegion {
+                mip: 0,
+                origin: [0, 0, 0],
+                extent: [w, h, 1],
+                aspect: TextureAspect::All,
+            },
+            &texels,
+            None,
+        )
+        .unwrap();
+    let blocking = device.read_texture(texture, 0, 0).unwrap();
+    let mut read = device.read_texture_async(texture, 0, 0).unwrap();
+    let mut data = None;
+    for _ in 0..READBACK_ROUNDS {
+        device.poll();
+        if let Some(result) = read.try_take() {
+            data = Some(result.unwrap());
+            break;
+        }
+        device.wait_idle().unwrap();
+    }
+    let Some(data) = data else {
+        panic!("the texture read did not land after {READBACK_ROUNDS} waits for idle")
+    };
+    assert_eq!(data, blocking);
+    assert_eq!((data.width, data.height), (w, h));
+    assert_eq!(data.bytes, texels);
+    assert!(read.try_take().is_none(), "a read is taken once");
+    // A texture that cannot be copied from is refused before anything is submitted.
+    let sampled = device
+        .create_texture(&TextureDesc::d2(
+            "not readable",
+            4,
+            4,
+            Format::Rgba8Unorm,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))
+        .unwrap();
+    assert!(device.read_texture_async(sampled, 0, 0).is_err());
+}
+
 const TRIANGLE: &str = r#"
 struct Out { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f32> }
 @vertex fn vs(@location(0) pos: vec2<f32>, @location(1) color: vec4<f32>) -> Out {

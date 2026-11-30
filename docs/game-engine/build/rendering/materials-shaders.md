@@ -34,6 +34,10 @@
   writes the G-buffer. `standard.terrain`, the nodes `material.terrain_layer` and
   `material.terrain_layer_texture`, `terrain_draw` with `standard.terrain` while a pipeline
   compiles, and `mat.terrain_permutation_budget`.
+- Card-capture variant (lighting's LGT-43, review): `ShaderVariant::CardCapture` of Surface and
+  Masked graphs, a module of its own compiled only for the materials lighting's surface cache
+  asks for, published as `euc_renderer::CardCaptureDraw`s; `PsoCook::set_card_capture` cooks
+  its `.card` records. No existing module's hash changed.
 - **Missing:** Slang and the compiler service, bindless parameters, masked materials in the
   visibility buffer, volume, post and UI
   domains (MAT-16 to MAT-18), layered BSDFs, masked surfaces in `renderer.shadow_depth`, the

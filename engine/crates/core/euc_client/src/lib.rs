@@ -65,6 +65,7 @@ mod character_poses;
 mod client;
 mod content;
 mod features;
+mod frame_check;
 mod input;
 #[cfg(feature = "online")]
 mod lobby;

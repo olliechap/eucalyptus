@@ -1947,6 +1947,29 @@ identical at any worker count (`city_batches_match_on_jobs`).
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, budgets);
 [runtime-kernel.md](../../modules/core/runtime-kernel.md).
 
+### PHYS-45 Physics calls `euc_math::det` for its transcendentals
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | VER-41 | todo |
+
+**Goal.** Filed by VER-41. `xtask check-det-math` refuses platform `f32`/`f64` transcendentals in
+shared crates, and physics' are counted as pending in `engine/ci/det-math/allow.ron` because
+VER-41 did not edit this module's crates. They are on the tick: the character controller's
+`cos_max_slope` (`euc_physics/src/character.rs`, every pawn's ground check, so GAME-48's strict
+movement hash still reads the platform's `cos`), a mover's `yaw` (`atan2`,
+`euc_physics/src/query.rs`, read by riders), and four `powi(2)` in `euc_physics_format`'s edge
+checks (`src/lib.rs`), which the cook and the runtime both run. Move each to `euc_math::det`
+(`det::cos`, `det::atan2`; `powi(2)` becomes `x * x`, the same bits). With strict mode off the
+results are bit-identical, so no golden moves; GAME-48's strict hash may, and is regenerated
+with a note. Remove the three files' entries from the allow file.
+
+**Tests.** `cargo run -p xtask -- check-det-math` passes with no physics entry in `pending`;
+`cargo test -p euc_physics -p euc_physics_format -p euc_gameplay`.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md); VER-41 in
+[verification](../ai-tooling/verification.md).
+
 ## Module rules for implementers
 
 1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.

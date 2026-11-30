@@ -175,7 +175,7 @@ pub fn aim_with_error(from: WorldPos, at: WorldPos, cone_deg: f32, rng: &mut Rng
     let up = side.cross(dir);
     let angle = std::f32::consts::TAU * u;
     // Uniform over the cone's disc.
-    let off = (cone_deg.to_radians() * v.sqrt()).tan() * range;
+    let off = euc_math::det::tan(cone_deg.to_radians() * v.sqrt()) * range;
     let lateral = side * (off * euc_math::det::cos(angle)) + up * (off * euc_math::det::sin(angle));
     at.offset(lateral)
 }

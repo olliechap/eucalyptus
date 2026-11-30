@@ -103,7 +103,8 @@ pub struct Browser {
 
 impl Browser {
     /// Starts `exe` headless with SwiftShader for WebGL, so it needs no GPU, with a window of
-    /// `size` CSS pixels and the `extra` switches (the ones that turn WebGPU on or off).
+    /// `size` CSS pixels and the `extra` switches (the ones that turn WebGPU on or off, and may
+    /// pick another ANGLE backend with `--use-angle=`).
     pub fn launch(exe: &Path, size: (u32, u32), extra: &[&str]) -> Result<Self, String> {
         let profile =
             std::env::temp_dir().join(format!("euc-smoke-profile-{}", std::process::id()));
@@ -121,8 +122,12 @@ impl Browser {
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg(format!("--window-size={},{}", size.0, size.1))
             .args(extra)
+            // SwiftShader's GL unless `extra` picks another ANGLE backend (the WebGPU run's).
+            .args(
+                (!extra.iter().any(|s| s.starts_with("--use-angle=")))
+                    .then_some("--use-angle=swiftshader"),
+            )
             .args([
-                "--use-angle=swiftshader",
                 "--enable-unsafe-swiftshader",
                 "--no-first-run",
                 "--no-default-browser-check",
