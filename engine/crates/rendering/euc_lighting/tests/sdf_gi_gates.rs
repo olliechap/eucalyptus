@@ -713,6 +713,10 @@ fn diag_window_room() {
     let mut rig = gi_rig(&setup, tier(t), RENDER).expect("device");
     let lit = shoot_lit(&mut rig, FRAMES, AVERAGED);
     let probes = rig.lighting.read_screen_probes(rig.r.device()).unwrap();
+    let valid: Vec<[f32; 3]> = probes.iter().map(|c| [c[3], c[3], c[3]]).collect();
+    let out0 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/diag");
+    std::fs::create_dir_all(&out0).unwrap();
+    to_image(&valid, RENDER, 1.0).save_png(&out0.join(format!("validity_{t:?}.png"))).unwrap();
     let lit = half(&lit, RENDER);
     let e: Vec<[f32; 3]> = probes.iter().map(|c| [c[0], c[1], c[2]]).collect();
     let e = half(&e, RENDER);
@@ -751,7 +755,7 @@ fn diag_window_room() {
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/diag");
     std::fs::create_dir_all(&out).unwrap();
     to_image(&lit, GOLDEN, GI_EXPOSURE)
-        .save_png(&out.join("lit.png"))
+        .save_png(&out.join(format!("lit_{t:?}.png")))
         .unwrap();
     to_image(
         &card
@@ -761,7 +765,7 @@ fn diag_window_room() {
         GOLDEN,
         GI_EXPOSURE,
     )
-    .save_png(&out.join("card.png"))
+    .save_png(&out.join(format!("card_{t:?}.png")))
     .unwrap();
     let mean = |v: &[f32]| {
         let f: Vec<f32> = v.iter().copied().filter(|x| x.is_finite()).collect();

@@ -676,7 +676,7 @@ fn surface_cache_light(@builtin(workgroup_id) wg: vec3<u32>,
     let pm = sc_card_point(card, x - card.at.x, y - card.at.y, nd.w);
     let p = sc_to_world(inst, pm);
     let n = sc_normalize(sc_to_world_dir(inst, nd.xyz));
-    let bias = 2.0 * inst.voxel;
+    let bias = inst.voxel;
     let o = p + n * bias;
     var direct = vec3<f32>(0.0);
     if (frame.to_sun.w > 0.5) {

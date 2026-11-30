@@ -1690,7 +1690,7 @@ impl CpuSurfaceCache {
         let pm = card_point(mesh_card, card.size, x - card.at[0], y - card.at[1], nd[3]);
         let p = inst.world_point(pm);
         let n = normalize(inst.world_dir([nd[0], nd[1], nd[2]]));
-        let bias = 2.0 * inst.voxel;
+        let bias = inst.voxel;
         let o = add(p, scale(n, bias));
         let mut direct = [0.0f32; 3];
         // The sun.
