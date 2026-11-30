@@ -46,7 +46,7 @@ pub fn degrees_per_count(cm_per_360: f64, dpi: f64) -> f64 {
 /// (horizontal): `aim_ratio`, blended towards the field-of-view ratio by `monitor_match` (0 to
 /// 1).
 pub fn aim_scale(aim_ratio: f64, monitor_match: f64, hip_fov_deg: f64, zoom_fov_deg: f64) -> f64 {
-    let half = |d: f64| (d.clamp(1.0, 179.0).to_radians() * 0.5).tan();
+    let half = |d: f64| euc_math::det::tan_f64(d.clamp(1.0, 179.0).to_radians() * 0.5);
     let fov_ratio = half(zoom_fov_deg) / half(hip_fov_deg);
     aim_ratio * (1.0 + (fov_ratio - 1.0) * monitor_match)
 }

@@ -1620,7 +1620,7 @@ impl AnimGraphInstance {
                 *eased = target;
             }
             let before = *eased;
-            *eased += (target - *eased) * (1.0 - (-dt / ease).exp());
+            *eased += (target - *eased) * (1.0 - euc_math::det::exp(-dt / ease));
             if let Some((lo, hi)) = graph.net.as_ref().and_then(|n| n.ranges[i]) {
                 *eased = snap_param(*eased, lo, hi);
                 // Near the target a tick's easing rounds back to the same grid step: it moves

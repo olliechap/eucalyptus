@@ -1,3 +1,8 @@
+# The det math check's clippy config (VER-41): `xtask check-det-math` points CLIPPY_CONF_DIR here
+# for a pass of its own over the shared and server crates, so only these methods are reported and
+# the workspace clippy.toml's determinism lints are not repeated. Every f32 and f64 method that
+# calls the platform's libm, whose bits differ between machines. sqrt, mul_add, abs, floor and the
+# other IEEE-exact operations are allowed. Shared simulation code calls euc_math::det instead.
 disallowed-methods = [
     { path = "f32::sin", reason = "platform libm differs between machines; simulation calls euc_math::det (VER-41)" },
     { path = "f32::cos", reason = "platform libm differs between machines; simulation calls euc_math::det (VER-41)" },

@@ -12,7 +12,10 @@ use crate::AutoLinkConfig;
 const MANTLE_REACH_M: f32 = 1.5;
 
 fn dist_xz(a: Vec3, b: Vec3) -> f32 {
-    ((a.x - b.x).powi(2) + (a.z - b.z).powi(2)).sqrt()
+    {
+        let (dx, dz) = (a.x - b.x, a.z - b.z);
+        (dx * dx + dz * dz).sqrt()
+    }
 }
 
 pub(crate) fn find(

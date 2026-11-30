@@ -89,11 +89,11 @@ impl IkSolver for TwoBoneIk {
             .length()
             .clamp(EXTENSION_EPS, lab + lcb - EXTENSION_EPS);
         let unit = |v: Vec3| v.normalize_or_zero();
-        let angle = |x: Vec3, y: Vec3| unit(x).dot(unit(y)).clamp(-1.0, 1.0).acos();
+        let angle = |x: Vec3, y: Vec3| euc_math::det::acos(unit(x).dot(unit(y)).clamp(-1.0, 1.0));
         let ac_ab_0 = angle(pc - pa, pb - pa);
         let ba_bc_0 = angle(pa - pb, pc - pb);
         let ac_at_0 = angle(pc - pa, t - pa);
-        let cos = |num: f32, den: f32| (num / den).clamp(-1.0, 1.0).acos();
+        let cos = |num: f32, den: f32| euc_math::det::acos((num / den).clamp(-1.0, 1.0));
         let ac_ab_1 = cos(lcb * lcb - lab * lab - lat * lat, -2.0 * lab * lat);
         let ba_bc_1 = cos(lat * lat - lab * lab - lcb * lcb, -2.0 * lab * lcb);
         let mut axis0 = (pc - pa).cross(pb - pa);
@@ -576,7 +576,7 @@ impl FootIk {
                     tilted = true;
                     let tilt = qfrom_to(Vec3::UP, hit.normal);
                     let limited = crate::math::slerp(Quat::IDENTITY, tilt, w);
-                    let angle = 2.0 * limited.w.clamp(-1.0, 1.0).acos();
+                    let angle = 2.0 * euc_math::det::acos(limited.w.clamp(-1.0, 1.0));
                     let limited = if angle > s.max_tilt {
                         crate::math::slerp(Quat::IDENTITY, limited, s.max_tilt / angle)
                     } else {

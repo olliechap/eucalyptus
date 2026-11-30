@@ -87,6 +87,22 @@ pub fn check_sides(root: &Path) -> Result<(), String> {
     }
 }
 
+/// The shared and server crates of the workspace at `root`, by name, with their folders relative
+/// to it, proc-macro crates left out: the crates a dedicated server links and runs (VER-41).
+pub fn server_safe_crates(root: &Path) -> Result<BTreeMap<String, String>, String> {
+    let workspace = read(&root.join("Cargo.toml"))?;
+    let mut out = BTreeMap::new();
+    for member in workspace_members(&workspace) {
+        let text = read(&root.join(&member).join("Cargo.toml"))?;
+        let name = package_name(&text).ok_or_else(|| format!("{member} has no package name"))?;
+        let side = crate_side(&text).map_err(|err| format!("{name}: {err}"))?;
+        if side.side.server_safe() && !proc_macro(&text) {
+            out.insert(name, member);
+        }
+    }
+    Ok(out)
+}
+
 fn workspace_manifests(root: &Path) -> Result<BTreeMap<String, String>, String> {
     let workspace = read(&root.join("Cargo.toml"))?;
     let mut out = BTreeMap::new();

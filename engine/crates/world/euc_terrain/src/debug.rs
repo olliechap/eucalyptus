@@ -109,7 +109,7 @@ impl Terrain {
                     match view {
                         TerrainDataView::Height => sample.height_m as f32,
                         TerrainDataView::Slope => {
-                            sample.normal.y.clamp(-1.0, 1.0).acos().to_degrees()
+                            euc_math::det::acos(sample.normal.y.clamp(-1.0, 1.0)).to_degrees()
                         }
                         TerrainDataView::Layer => sample.layer.map_or(f32::NAN, |l| f32::from(l.0)),
                         TerrainDataView::Weight(layer) => self.weight_at(pos, layer),

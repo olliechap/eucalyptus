@@ -31,6 +31,7 @@ pub fn is_strict() -> bool {
     STRICT.load(Ordering::Relaxed)
 }
 
+#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
 pub fn sin(x: f32) -> f32 {
     if is_strict() {
         soft::sin(x)
@@ -39,6 +40,7 @@ pub fn sin(x: f32) -> f32 {
     }
 }
 
+#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
 pub fn cos(x: f32) -> f32 {
     if is_strict() {
         soft::cos(x)
@@ -48,6 +50,7 @@ pub fn cos(x: f32) -> f32 {
 }
 
 /// The tangent. Strict mode divides the soft sine by the soft cosine in `f64`.
+#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
 pub fn tan(x: f32) -> f32 {
     if is_strict() {
         soft::tan(x)
@@ -57,6 +60,7 @@ pub fn tan(x: f32) -> f32 {
 }
 
 /// The arcsine, in [-π/2, π/2]; NaN outside [-1, 1].
+#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
 pub fn asin(x: f32) -> f32 {
     if is_strict() {
         soft::asin(x)
@@ -66,6 +70,7 @@ pub fn asin(x: f32) -> f32 {
 }
 
 /// The arccosine, in [0, π]; NaN outside [-1, 1].
+#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
 pub fn acos(x: f32) -> f32 {
     if is_strict() {
         soft::acos(x)
@@ -75,6 +80,7 @@ pub fn acos(x: f32) -> f32 {
 }
 
 /// The tangent of an `f64`.
+#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
 pub fn tan_f64(x: f64) -> f64 {
     if is_strict() {
         soft::tan64(x)
@@ -84,6 +90,7 @@ pub fn tan_f64(x: f64) -> f64 {
 }
 
 /// `e^x` of an `f64`.
+#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
 pub fn exp_f64(x: f64) -> f64 {
     if is_strict() {
         soft::exp64(x)
@@ -92,6 +99,7 @@ pub fn exp_f64(x: f64) -> f64 {
     }
 }
 
+#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
 pub fn atan2(y: f32, x: f32) -> f32 {
     if is_strict() {
         soft::atan2(y, x)
@@ -100,6 +108,7 @@ pub fn atan2(y: f32, x: f32) -> f32 {
     }
 }
 
+#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
 pub fn exp(x: f32) -> f32 {
     if is_strict() {
         soft::exp(x)
@@ -109,6 +118,7 @@ pub fn exp(x: f32) -> f32 {
 }
 
 /// The natural logarithm.
+#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
 pub fn ln(x: f32) -> f32 {
     if is_strict() {
         soft::ln(x)
@@ -117,6 +127,7 @@ pub fn ln(x: f32) -> f32 {
     }
 }
 
+#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
 pub fn pow(x: f32, y: f32) -> f32 {
     if is_strict() {
         soft::pow(x, y)
@@ -491,7 +502,10 @@ mod tests {
         for _ in 0..100_000 {
             let x = (rng.f32() * 2.0 - 1.0) * 1000.0;
             let t = soft::tan(x);
-            assert!((t - x.tan()).abs() <= 2e-6 * x.tan().abs().max(1.0), "tan {x}");
+            assert!(
+                (t - x.tan()).abs() <= 2e-6 * x.tan().abs().max(1.0),
+                "tan {x}"
+            );
             let u = rng.f32() * 2.0 - 1.0;
             assert!((soft::asin(u) - u.asin()).abs() <= 2e-6, "asin {u}");
             assert!((soft::acos(u) - u.acos()).abs() <= 2e-6, "acos {u}");
@@ -515,8 +529,14 @@ mod tests {
             set_strict(true);
             let strict = [tan(x), asin(u), acos(u)].map(f32::to_bits);
             let strict64 = [tan_f64(d), exp_f64(d / 20.0)].map(f64::to_bits);
-            assert_eq!(strict, [soft::tan(x), soft::asin(u), soft::acos(u)].map(f32::to_bits));
-            assert_eq!(strict64, [soft::tan64(d), soft::exp64(d / 20.0)].map(f64::to_bits));
+            assert_eq!(
+                strict,
+                [soft::tan(x), soft::asin(u), soft::acos(u)].map(f32::to_bits)
+            );
+            assert_eq!(
+                strict64,
+                [soft::tan64(d), soft::exp64(d / 20.0)].map(f64::to_bits)
+            );
         }
         set_strict(was);
     }

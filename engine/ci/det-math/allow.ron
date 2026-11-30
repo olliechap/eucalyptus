@@ -1,0 +1,66 @@
+// The det math check's exceptions (VER-41, `cargo run -p xtask -- check-det-math`). Every shared
+// and server crate is checked unless it is named under `off_tick`; see xtask/src/det_math.rs.
+//
+// `off_tick`: shared crates whose code never runs on the fixed tick (cooks, caches, codecs,
+// tools' search), each with the reason. Their output is not simulation state, or is made
+// per host on purpose.
+//
+// `pending`: files in crates this change could not touch, with the exact number of calls the
+// check finds and the filed WP that moves them to `euc_math::det`. A new call in the file fails,
+// and so does a fixed one until its count is lowered here; the WP removes the entry.
+//
+// Owned by verification. Only shrink `pending`; a new entry needs a filed WP and a reviewer.
+(
+    off_tick: {
+        "euc_asset_db": "the editor's asset search ranks results with ln; nothing on the tick reads it",
+        "euc_asset_pipeline": "the cook: importers, texture, mesh, animation and audio cooking, run by tools and the cook farm",
+        "euc_audio_codec": "audio encoding and decoding; sound is presentation and never simulation state",
+        "euc_ddc": "the derived-data cache; host.rs fingerprints the platform's maths on purpose, so per-host cook output is keyed by it (APIPE-30)",
+        "euc_physics_cook": "collider cooking; host_math_fingerprint reads the platform's acos and cos on purpose (PHYS-04 decision), and run-time cooks are keyed per host",
+        "euc_vfx_graph": "the VFX graph compiler: curves and emitters for particles, which are presentation",
+    },
+    pending: [
+        (
+            file: "crates/simulation/euc_physics/src/character.rs",
+            calls: 1,
+            wp: "PHYS-45",
+            reason: "the character controller's max-slope cosine is on the tick (every pawn's ground check)",
+        ),
+        (
+            file: "crates/simulation/euc_physics/src/query.rs",
+            calls: 1,
+            wp: "PHYS-45",
+            reason: "a mover's yaw (atan2) is read on the tick by riders",
+        ),
+        (
+            file: "crates/simulation/euc_physics_format/src/lib.rs",
+            calls: 4,
+            wp: "PHYS-45",
+            reason: "powi(2) in the cooked format's edge-length checks, read by the cook and the runtime",
+        ),
+        (
+            file: "crates/networking/euc_netcode/src/lagcomp.rs",
+            calls: 1,
+            wp: "NETC-53",
+            reason: "powi(2) in the server's shot-origin tolerance check",
+        ),
+        (
+            file: "crates/networking/euc_netcode/src/smooth.rs",
+            calls: 1,
+            wp: "NETC-53",
+            reason: "powf in the client's render-time error decay (presentation, but in a shared crate)",
+        ),
+        (
+            file: "crates/networking/euc_anticheat/src/visibility.rs",
+            calls: 2,
+            wp: "ACHT-16",
+            reason: "powi(2) in the server's hearing and sight ranges",
+        ),
+        (
+            file: "crates/networking/euc_transport/src/sim.rs",
+            calls: 1,
+            wp: "TRAN-36",
+            reason: "powf in the link conditioner's Pareto jitter, which seeded soaks replay",
+        ),
+    ],
+)

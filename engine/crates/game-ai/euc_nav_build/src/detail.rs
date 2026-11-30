@@ -51,7 +51,8 @@ pub(crate) fn build(grid: &Compact, pts: &[Vec3], sample_dist: f32, max_error: f
     for e in 0..n {
         boundary.push(e);
         let (a, b) = (pts[e], pts[(e + 1) % n]);
-        let len = ((b.x - a.x).powi(2) + (b.z - a.z).powi(2)).sqrt();
+        let (dx, dz) = (b.x - a.x, b.z - a.z);
+        let len = (dx * dx + dz * dz).sqrt();
         let segs = (len / step).floor() as usize;
         for k in 1..segs {
             if extra.len() >= MAX_EXTRA / 2 {
@@ -83,7 +84,8 @@ pub(crate) fn build(grid: &Compact, pts: &[Vec3], sample_dist: f32, max_error: f
     let inside = |p: Vec3| {
         (0..n).all(|i| {
             let (a, b) = (pts[i], pts[(i + 1) % n]);
-            let len = ((b.x - a.x).powi(2) + (b.z - a.z).powi(2)).sqrt().max(1e-6);
+            let (dx, dz) = (b.x - a.x, b.z - a.z);
+            let len = (dx * dx + dz * dz).sqrt().max(1e-6);
             ((b.z - a.z) * (p.x - a.x) - (b.x - a.x) * (p.z - a.z)) / len > grid.spec.cs * 0.5
         })
     };

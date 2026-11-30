@@ -301,7 +301,7 @@ impl CameraRig {
             self.pitch = pitch;
             self.started = true;
         } else if dt > 0.0 {
-            let a = 1.0 - (-dt / p.rotation_lag).exp();
+            let a = 1.0 - euc_math::det::exp(-dt / p.rotation_lag);
             self.yaw = wrap(self.yaw + wrap(pose.yaw - self.yaw) * a);
             self.pitch += (pitch - self.pitch) * a;
         }
