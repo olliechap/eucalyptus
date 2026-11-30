@@ -75,8 +75,8 @@ pub use ground_cover::{
 pub use layer::{TerrainLayer, MAX_WORLD_LAYERS};
 pub use nav::{NavQuad, TerrainNavArea, TerrainNavConfig, TerrainNavGrid};
 pub use payload::{
-    register_payload_kinds, FoliageKind, TerrainTileKind, FOLIAGE_KIND, TERRAIN_HLOD_KIND,
-    TERRAIN_KIND,
+    register_payload_kinds, FoliageKind, TerrainMemory, TerrainTileKind, FOLIAGE_KIND,
+    TERRAIN_HLOD_KIND, TERRAIN_KIND,
 };
 pub use road::{
     JunctionArmRecord, JunctionRecord, LaneDesc, LaneDirection, LaneKind, LaneRecord, ProfilePoint,

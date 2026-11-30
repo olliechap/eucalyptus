@@ -70,7 +70,14 @@ pub(crate) fn identity() -> (String, String) {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos() as u64);
-            let session = euc_math::mix64(nanos ^ (u64::from(std::process::id()) << 32));
+            // A page has no process id (`std::process::id` panics on wasm32), so there it is 0
+            // (RHI-34: a page's device loss writes a report).
+            let pid = if cfg!(target_arch = "wasm32") {
+                0
+            } else {
+                std::process::id()
+            };
+            let session = euc_math::mix64(nanos ^ (u64::from(pid) << 32));
             (build, session.to_string())
         })
         .clone()

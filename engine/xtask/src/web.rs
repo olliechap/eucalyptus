@@ -710,12 +710,69 @@ fn installed_wasm_bindgen() -> Option<String> {
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// The graphics API a smoke run's page draws with (RHI-34).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageGpu {
+    /// Chromium with `--enable-unsafe-webgpu`, which headless Chromium needs for WebGPU.
+    WebGpu,
+    /// Chromium with `--disable-features=WebGPU`, so the page falls back to WebGL2 even in a
+    /// Chromium that turns WebGPU on by default.
+    Gl,
+}
+
+impl PageGpu {
+    /// The Chromium switch that picks this API.
+    pub fn switch(self) -> &'static str {
+        match self {
+            PageGpu::WebGpu => "--enable-unsafe-webgpu",
+            PageGpu::Gl => "--disable-features=WebGPU",
+        }
+    }
+
+    /// The backend `euc_client` names in its console line once the page's device lands.
+    pub fn backend(self) -> &'static str {
+        match self {
+            PageGpu::WebGpu => "webgpu",
+            PageGpu::Gl => "gl",
+        }
+    }
+}
+
+/// The console line `euc_client` writes once the page's device lands, naming its backend.
+const BACKEND_LINE: &str = "euc: gpu backend ";
+/// The console line `euc_client` writes once a page has recovered from a lost device.
+const RECOVERED_LINE: &str = "euc: gpu device recovered";
+/// The fixture's validation-error count line, before its device loss and after the recovery.
+const VALIDATION_LINE: &str = "euc: validation errors ";
+/// The fixture's line from the frame that drew the marker after the right arrow reached it.
+const KEY_LINE: &str = "euc: the key reached the game (frame ";
+/// The fixture's frame count line, before its device loss and after the recovery.
+const FRAMES_LINE: &str = "euc: frames drawn ";
+/// What a WebGPU run prints when its shots are blank, so every log says what it did not check.
+pub const WEBGPU_PIXELS_NOT_JUDGED: &str = "web smoke: WebGPU pixels not judged (headless Chrome does not composite a WebGPU canvas); see VER-40";
+
+/// Whether [`look`] judges a screenshot's pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pixels {
+    /// Always (the WebGL2 run).
+    Judge,
+    /// Only when the shot is not one flat colour (the WebGPU run, RHI-34): a Chromium that
+    /// composites a WebGPU canvas then tightens the check with no change here.
+    IfDrawn,
+}
+/// How many times the smoke waits [`SMOKE_FRAMES`] frames for the fixture's recovery.
+const SMOKE_RECOVERY_TRIES: u32 = 40;
+
 /// What a smoke saw.
 #[derive(Debug)]
 pub struct Smoke {
+    /// The WebGL2 run's screenshot, the one VER-36's golden compares.
     pub shot: PathBuf,
-    /// The screenshot at the second viewport ([`SMOKE_RESIZED`]), beside `shot`.
+    /// The WebGL2 run's screenshot at the second viewport ([`SMOKE_RESIZED`]), beside `shot`.
     pub resized: PathBuf,
+    /// The WebGPU run's screenshot, beside `shot` (`<stem>-webgpu.png`), and its resized one.
+    pub webgpu: PathBuf,
+    pub webgpu_resized: PathBuf,
     /// The page's warnings, which do not fail the smoke.
     pub warnings: Vec<String>,
 }
@@ -731,6 +788,15 @@ pub struct Smoke {
 /// CSS size times the device pixel ratio, and again after the viewport changes to
 /// [`SMOKE_RESIZED`], where it saves a second screenshot beside `shot` and checks it the same
 /// way. With `fixture`, a gesture gives the fixture the pointer lock it asked for at start.
+///
+/// It plays twice (RHI-34): on WebGPU, saving `<stem>-webgpu.png`, then on WebGL2, saving
+/// `shot`. Each run's page must name the backend it asked for; a WebGPU run whose page found
+/// no WebGPU adapter fails, naming the switch. With `fixture`, each run also sees the page
+/// lose its device and recover, and the fixture's validation-error count must be 0 before the
+/// loss and after the recovery, and its frame counts must rise from before the loss, to after
+/// the recovery, to the frame that drew the key. Headless Chromium does not composite a
+/// WebGPU canvas, so the WebGPU run judges its screenshots only when they are not one flat
+/// colour, and otherwise says so (see VER-40).
 pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     let exe = crate::cdp::find_chromium().ok_or("no Chromium: set CHROME or install one")?;
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -739,8 +805,44 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     let root = dir.to_path_buf();
     // The server lives as long as the process; the smoke is the last thing `web` does.
     std::thread::spawn(move || listen(&listener, &root, false));
-    println!("== web smoke: {} in {}", dir.display(), exe.display());
-    let browser = crate::cdp::Browser::launch(&exe, SMOKE_WINDOW)?;
+    let stem = shot.file_stem().and_then(|s| s.to_str()).unwrap_or("shot");
+    let webgpu_shot = shot.with_file_name(format!("{stem}-webgpu.png"));
+    let webgpu = smoke_on(&exe, port, dir, &webgpu_shot, fixture, PageGpu::WebGpu)?;
+    let gl = smoke_on(&exe, port, dir, shot, fixture, PageGpu::Gl)?;
+    let mut warnings = webgpu.warnings;
+    warnings.extend(gl.warnings);
+    Ok(Smoke {
+        shot: gl.shot,
+        resized: gl.resized,
+        webgpu: webgpu.shot,
+        webgpu_resized: webgpu.resized,
+        warnings,
+    })
+}
+
+/// One smoke run's screenshots and warnings.
+struct Run {
+    shot: PathBuf,
+    resized: PathBuf,
+    warnings: Vec<String>,
+}
+
+/// One run of [`smoke`] in a new Chromium that draws with `gpu`.
+fn smoke_on(
+    exe: &Path,
+    port: u16,
+    dir: &Path,
+    shot: &Path,
+    fixture: bool,
+    gpu: PageGpu,
+) -> Result<Run, String> {
+    println!(
+        "== web smoke ({}): {} in {}",
+        gpu.backend(),
+        dir.display(),
+        exe.display()
+    );
+    let browser = crate::cdp::Browser::launch(exe, SMOKE_WINDOW, &[gpu.switch()])?;
     let mut page = browser.page()?;
     for domain in [
         "Runtime.enable",
@@ -765,6 +867,24 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     let errors = page_errors(&page.events);
     if let Err(err) = started {
         return Err(failure(&format!("the game did not start: {err}"), &errors));
+    }
+    check_backend(&console_lines(&page.events), gpu)
+        .map_err(|err| format!("web smoke failed: {err}"))?;
+    if fixture {
+        // The fixture loses its device a few frames in; wait for the page to recover and the
+        // fixture to count its errors again.
+        let mut tries = 0;
+        while check_recovery(&console_lines(&page.events)).is_err() && tries < SMOKE_RECOVERY_TRIES
+        {
+            evaluate(&mut page, &wait_script(false))?;
+            tries += 1;
+        }
+        check_recovery(&console_lines(&page.events)).map_err(|err| {
+            failure(
+                &format!("web smoke failed ({}): {err}", gpu.backend()),
+                &page_errors(&page.events),
+            )
+        })?;
     }
     for kind in ["keyDown", "keyUp"] {
         page.call(
@@ -828,13 +948,37 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
         "{}-{w}x{h}@{ratio}x.png",
         shot.file_stem().and_then(|s| s.to_str()).unwrap_or("shot")
     ));
-    look(&mut page, shot, fixture)?;
+    if fixture {
+        let lines = console_lines(&page.events);
+        check_frames(&lines).map_err(|err| {
+            failure(
+                &format!("web smoke failed ({}): {err}", gpu.backend()),
+                &page_errors(&page.events),
+            )
+        })?;
+        // The lines the checks above judged, so the log shows the evidence.
+        for line in evidence(&lines) {
+            println!("web smoke ({}): {line}", gpu.backend());
+        }
+    }
+    // Headless Chromium does not composite a WebGPU canvas (a screenshot of one is blank), so
+    // the WebGPU run judges its pixels only when the shot is not one flat colour; the frame
+    // lines above stand in for them meanwhile.
+    let pixels = if gpu == PageGpu::Gl {
+        Pixels::Judge
+    } else {
+        Pixels::IfDrawn
+    };
+    look(&mut page, shot, fixture, pixels)?;
     page.call(
         "Emulation.setDeviceMetricsOverride",
         serde_json::json!({ "width": w, "height": h, "deviceScaleFactor": ratio, "mobile": false }),
     )?;
     evaluate(&mut page, &wait_script(false))?;
-    look(&mut page, &resized, fixture)?;
+    look(&mut page, &resized, fixture, pixels)?;
+    if gpu == PageGpu::WebGpu && !fixture_drawn(shot) {
+        println!("{WEBGPU_PIXELS_NOT_JUDGED}");
+    }
     check_audio(&page.events, fixture).map_err(|err| format!("web smoke failed: {err}"))?;
     let loaded = evaluate(
         &mut page,
@@ -842,19 +986,169 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     )?;
     check_precompressed(dir, &loaded).map_err(|err| format!("web smoke failed: {err}"))?;
     let warnings = page_warnings(&page.events);
-    if fixture {
+    // The missing-package page is the same on either backend: the WebGL2 run checks it.
+    if fixture && gpu == PageGpu::Gl {
         missing_package(&mut page, dir, port)?;
     }
-    Ok(Smoke {
+    Ok(Run {
         shot: shot.to_path_buf(),
         resized,
         warnings,
     })
 }
 
+/// The page's console lines below warning level (`console.log`, `console.info`), as text.
+pub fn console_lines(events: &[serde_json::Value]) -> Vec<String> {
+    events
+        .iter()
+        .filter(|e| e["method"] == "Runtime.consoleAPICalled")
+        .filter(|e| matches!(e["params"]["type"].as_str(), Some("log" | "info")))
+        .map(|e| {
+            e["params"]["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a["value"].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+/// Whether `png` is one flat colour (or not a PNG).
+fn is_flat(png: &[u8]) -> bool {
+    let Ok(image) = image::load_from_memory_with_format(png, image::ImageFormat::Png) else {
+        return true;
+    };
+    let image = image.to_rgb8();
+    let first = *image.get_pixel(0, 0);
+    image.pixels().all(|p| *p == first)
+}
+
+/// Whether the screenshot saved at `shot` shows a drawn frame (not one flat colour).
+fn fixture_drawn(shot: &Path) -> bool {
+    fs::read(shot).is_ok_and(|png| !is_flat(&png))
+}
+
+/// The page's lines the smoke judges (backend, loss and recovery, validation counts, frame
+/// counts and the key), in the order the page logged them.
+pub fn evidence(lines: &[String]) -> Vec<&str> {
+    const PREFIXES: &[&str] = &[
+        "euc: gpu backend",
+        "euc: gpu adapter retry",
+        "euc: gpu device recovered",
+        "euc: validation errors",
+        "euc: frames drawn",
+        "euc: the key reached the game",
+    ];
+    lines
+        .iter()
+        .map(|line| line.as_str())
+        .filter(|line| PREFIXES.iter().any(|prefix| line.contains(prefix)))
+        .collect()
+}
+
+/// RHI-34 S1: the fixture's frame counts (`frames drawn` before the loss and after the
+/// recovery, then the key's frame) rise from line to line, so frames were drawn on both sides
+/// of the loss and the key's frame drew after them.
+pub fn check_frames(lines: &[String]) -> Result<(), String> {
+    let mut counts = Vec::new();
+    let mut key = false;
+    let mut frames = 0;
+    for line in lines {
+        if let Some(n) = line.strip_prefix(FRAMES_LINE) {
+            frames += 1;
+            counts.push((line.as_str(), n.parse::<u64>().ok()));
+        } else if let Some(n) = line
+            .strip_prefix(KEY_LINE)
+            .and_then(|r| r.strip_suffix(')'))
+        {
+            key = true;
+            counts.push((line.as_str(), n.parse::<u64>().ok()));
+        }
+    }
+    if frames < 2 {
+        return Err(format!(
+            "the fixture logged its frame count {frames} times, not before the loss and after the recovery"
+        ));
+    }
+    if !key {
+        return Err(format!(
+            "the key did not reach the game (no \"{KEY_LINE}N)\" line)"
+        ));
+    }
+    let mut last: Option<(&str, u64)> = None;
+    for (line, n) in counts {
+        let n = n.ok_or_else(|| format!("\"{line}\" has no frame number"))?;
+        if let Some((before, m)) = last
+            && n <= m
+        {
+            return Err(format!(
+                "no frame was drawn between \"{before}\" and \"{line}\""
+            ));
+        }
+        last = Some((line, n));
+    }
+    Ok(())
+}
+
+/// RHI-34: the page named the backend `gpu` asks for, and no other.
+pub fn check_backend(lines: &[String], gpu: PageGpu) -> Result<(), String> {
+    let named: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| line.strip_prefix(BACKEND_LINE))
+        .collect();
+    match named.as_slice() {
+        [backend] if *backend == gpu.backend() => Ok(()),
+        [] => Err(format!(
+            "the page did not name its GPU backend (no \"{BACKEND_LINE}...\" line)"
+        )),
+        [backend] if gpu == PageGpu::WebGpu => Err(format!(
+            "the page drew on {backend}, not webgpu: Chromium gave no WebGPU adapter with {}",
+            gpu.switch()
+        )),
+        other => Err(format!(
+            "the page named backends {other:?} where it should name only {} (Chromium with {})",
+            gpu.backend(),
+            gpu.switch()
+        )),
+    }
+}
+
+/// RHI-34: the page recovered from the fixture's device loss, and the fixture counted 0
+/// validation errors before the loss and after the recovery.
+pub fn check_recovery(lines: &[String]) -> Result<(), String> {
+    if !lines.iter().any(|line| line == RECOVERED_LINE) {
+        return Err(format!(
+            "the page did not log \"{RECOVERED_LINE}\" after the device loss"
+        ));
+    }
+    let counts: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| line.strip_prefix(VALIDATION_LINE))
+        .collect();
+    if counts.len() < 2 {
+        return Err(format!(
+            "the fixture logged its validation errors {} times, not before the loss and after the recovery",
+            counts.len()
+        ));
+    }
+    match counts.iter().find(|count| **count != "0") {
+        Some(count) => Err(format!(
+            "the page logged {count} validation errors: every page must log none"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Checks the page as it is now: the canvas's drawing size, then a screenshot saved to `shot`,
-/// the console, and the screenshot's pixels.
-fn look(page: &mut crate::cdp::Page, shot: &Path, fixture: bool) -> Result<(), String> {
+/// the console, and, with `pixels`, the screenshot's pixels.
+fn look(
+    page: &mut crate::cdp::Page,
+    shot: &Path,
+    fixture: bool,
+    pixels: Pixels,
+) -> Result<(), String> {
     let size = evaluate(
         page,
         r#"(() => { const c = document.getElementById("euc-canvas"); const r = c.getBoundingClientRect();
@@ -877,6 +1171,9 @@ fn look(page: &mut crate::cdp::Page, shot: &Path, fixture: bool) -> Result<(), S
     let errors = page_errors(&page.events);
     if !errors.is_empty() {
         return Err(failure("the page logged errors", &errors));
+    }
+    if pixels == Pixels::IfDrawn && is_flat(&png) {
+        return Ok(());
     }
     check_shot(&png, fixture).map_err(|err| format!("{err} (screenshot: {})", shot.display()))
 }
@@ -1423,6 +1720,103 @@ mod tests {
         let line = line.replace(PACKAGE, hashed);
         let console = format!("console: {}", &line[26..]);
         assert!(check_missing_package(&line, &[console], hashed).is_ok());
+    }
+
+    fn lines(text: &[&str]) -> Vec<String> {
+        text.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// RHI-34 C8: each run's page must name the backend its Chromium switch asks for.
+    #[test]
+    fn a_page_on_the_wrong_backend_fails_the_smoke() {
+        let events = [
+            console("info", "euc: gpu backend webgpu"),
+            console("warning", "euc: gpu backend gl"),
+        ];
+        assert_eq!(console_lines(&events), lines(&["euc: gpu backend webgpu"]));
+        assert!(check_backend(&lines(&["euc: gpu backend webgpu"]), PageGpu::WebGpu).is_ok());
+        assert!(check_backend(&lines(&["x", "euc: gpu backend gl"]), PageGpu::Gl).is_ok());
+        let err = check_backend(&lines(&["euc: gpu backend gl"]), PageGpu::WebGpu).unwrap_err();
+        assert!(err.contains("--enable-unsafe-webgpu"), "{err}");
+        let err = check_backend(&lines(&["euc: gpu backend webgpu"]), PageGpu::Gl).unwrap_err();
+        assert!(err.contains("--disable-features=WebGPU"), "{err}");
+        let err = check_backend(&[], PageGpu::Gl).unwrap_err();
+        assert!(err.contains("did not name"), "{err}");
+    }
+
+    /// RHI-34 S1: frame counts must rise from line to line, and the key's frame must follow.
+    #[test]
+    fn the_frame_counts_must_rise_across_the_loss() {
+        let good = lines(&[
+            "euc: frames drawn 3",
+            "euc: gpu device recovered",
+            "euc: frames drawn 9",
+            "euc: the key reached the game (frame 40)",
+        ]);
+        assert!(check_frames(&good).is_ok());
+        let err = check_frames(&good[..3]).unwrap_err();
+        assert!(err.contains("did not reach"), "{err}");
+        let err = check_frames(&[good[0].clone(), good[3].clone()]).unwrap_err();
+        assert!(err.contains("1 times"), "{err}");
+        let frozen = lines(&[
+            "euc: frames drawn 3",
+            "euc: frames drawn 3",
+            "euc: the key reached the game (frame 40)",
+        ]);
+        let err = check_frames(&frozen).unwrap_err();
+        assert!(err.contains("no frame was drawn"), "{err}");
+        let early = lines(&[
+            "euc: frames drawn 3",
+            "euc: frames drawn 9",
+            "euc: the key reached the game (frame 5)",
+        ]);
+        assert!(check_frames(&early).is_err());
+    }
+
+    /// RHI-34 S3: a flat shot is not judged on WebGPU; a drawn one is.
+    #[test]
+    fn only_a_flat_shot_goes_unjudged() {
+        let png = |pixels: &[[u8; 3]]| {
+            let mut image = image::RgbImage::new(2, 1);
+            for (i, p) in pixels.iter().enumerate() {
+                image.put_pixel(i as u32, 0, image::Rgb(*p));
+            }
+            let mut out = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        assert!(is_flat(&png(&[[0, 0, 0], [0, 0, 0]])));
+        assert!(!is_flat(&png(&[[0, 0, 0], [255, 0, 0]])));
+        assert!(is_flat(b"not a png"));
+    }
+
+    /// RHI-34 C8: the fixture's loss must be recovered, with no validation errors either side.
+    #[test]
+    fn a_recovery_needs_the_line_and_no_validation_errors() {
+        let good = lines(&[
+            "euc: validation errors 0",
+            "euc: gpu device recovered",
+            "euc: validation errors 0",
+        ]);
+        assert!(check_recovery(&good).is_ok());
+        let shown = evidence(&good);
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.contains("euc: gpu device recovered")),
+            "{shown:?}"
+        );
+        let err = check_recovery(&good[..1]).unwrap_err();
+        assert!(err.contains("recovered"), "{err}");
+        let err = check_recovery(&good[..2]).unwrap_err();
+        assert!(err.contains("1 times"), "{err}");
+        let bad = lines(&[
+            "euc: validation errors 0",
+            "euc: gpu device recovered",
+            "euc: validation errors 3",
+        ]);
+        let err = check_recovery(&bad).unwrap_err();
+        assert!(err.contains("3 validation errors"), "{err}");
     }
 
     fn console(kind: &str, text: &str) -> serde_json::Value {

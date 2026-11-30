@@ -15,6 +15,8 @@ euc_math = { workspace = true }
 # `DebugDraw` for the debug views' lines (TERR-12).
 euc_diagnostics = { workspace = true }
 euc_ecs = { workspace = true }
+# Terrain's heap data charged to `World.Terrain` (TERR-33); the fuzz targets (VER-07).
+euc_memory = { workspace = true }
 # The `terrain.*` settings the nav export reads (TERR-11).
 euc_reflect = { workspace = true }
 euc_world = { workspace = true }
@@ -22,8 +24,6 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }
-# The fuzz targets (VER-07).
-euc_memory = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

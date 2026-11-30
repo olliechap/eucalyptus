@@ -163,6 +163,23 @@ impl HeightfieldTile {
         self.heights.in_arena()
     }
 
+    /// The bytes of the tile's arrays that are on the heap rather than in a cell's arena: what
+    /// terrain's kinds charge to `MemTag::WorldTerrain` while they keep the tile (TERR-33).
+    pub fn heap_bytes(&self) -> u64 {
+        fn heap<T: Copy>(values: &StagedSlice<T>) -> u64 {
+            if values.in_arena() {
+                0
+            } else {
+                std::mem::size_of_val::<[T]>(values) as u64
+            }
+        }
+        heap(&self.heights)
+            + heap(&self.normals)
+            + heap(&self.weights)
+            + heap(&self.holes)
+            + heap(&self.quad_material)
+    }
+
     /// The tile with its arrays moved into the cell's arena through `staging`, or left on the
     /// heap when there is none (TERR-29). Its values, and so every sample, are unchanged.
     pub(crate) fn staged(self, staging: &CellStaging<'_>) -> Result<HeightfieldTile, WorldError> {

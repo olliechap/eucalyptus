@@ -2237,6 +2237,7 @@ Still open:
 - Person check: PKG-23: on a Windows runner with `clang-cl` on `PATH` (Visual Studio's "C++ Clang tools for Windows", or LLVM) and Ninja on `PATH` (Visual Studio's CMake component), run `cargo test -p euc_build --test remap` and `cargo test -p euc_build --test c_build_script` natively (the C fixture built with the plan's flags names no build folder), then build the game client with `cargo run -p xtask -- build --profile client-ship` and pack it: the pack check must pass on that MSVC host, with libopus and SDL3 built by `clang-cl` under the Ninja generator, and their objects naming no build folder. Record the Visual Studio, `clang-cl` and Ninja versions.
 - Person check: BUILD-30, IO-16, APIPE-37 (carried from PLAT-24): build the `2d_top_down` starter with `xtask web --content <its cooked content.mpak> --serve`, open it in desktop Chrome on a machine with a real GPU, and confirm the loading line shows, then the game draws with its content and walks on the arrow keys; record the Chrome version and the OS.
 - Person check: RHI-33: in the same run, confirm the page drew through the async device path on WebGL2 (`PAGE_BACKEND`), and that an error before the first frame (serve the page without its `content.mpak`) reaches the console and the loading line.
+- Person check: RHI-34: in desktop Chrome on a machine with a real GPU, the fixture page logs `euc: gpu backend webgpu`, its marker turns green on the key, and after its device loss it logs `euc: gpu device recovered` and draws again; with `--disable-features=WebGPU` it logs `gl` and does the same; record the Chrome version and the OS (reviews/p4w-rhi34-smoke-ruling.md).
 - Person check: AUD-19: in desktop Chrome on real hardware, sound starts after the first click or key press and not before, with no autoplay warning in the console; on a phone, a touch's end starts it, on Android Chrome and on iOS Safari. If iOS Safari stays silent, file a WP that opens the output inside the event that carries the gesture (reviews/done-sweep/retro-AUD-19.md S1).
 - Person check: GEOM-22: look at a real tree's and a real building's impostor shadow on the ground in a viewport against its mesh's.
 - Person check: GEOM-22, GEOM-23, GEOM-24: run `euc_geometry` `tests/impostor.rs` and `euc_terrain_render` `far_trees_cast_their_impostors_shadow` on real GPU hardware; GEOM-23's byte-for-byte GPU and CPU comparisons must hold.
@@ -2814,7 +2815,7 @@ that the check stays fast (it reads the workspace in about 0.3 s in a debug buil
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | VER-31 | todo |
+| P4w | XS | VER-31, RHI-34 | todo |
 
 **Goal.** Filed by the VER-31 done ruling (`reviews/done-sweep/batch30-ruling.md` Q2 and F1; `reviews/done-sweep/retro-VER-31.md`
 S1). Run the browser smoke on the gate host. The qa-lead approves `shot.png`. Store it under
@@ -2826,6 +2827,48 @@ versions. Carries VER-31's and IO-16's golden checks.
 and names the path.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, IO-16.
+
+### VER-40 The page checks its own pixels on WebGPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | RHI-34 | todo |
+
+**Goal.** Filed by the RHI-34 smoke ruling (`reviews/p4w-rhi34-smoke-ruling.md` F-A). Headless
+Chromium does not composite a WebGPU canvas, so RHI-34's WebGPU smoke run cannot judge its
+screenshot's pixels. The client's page path gets a frame check: the final colour target is copied
+in the frame's own submit (a canvas configured with `COPY_SRC`, or a copy before present), read
+back through `read_texture_async` on a later frame, and the colours at the fixture's marker and
+quadrant points are logged. The smoke then judges those colours on both backends, and on WebGL2
+checks them against the screenshot. It should land before RHI-35 files its per-feature fixes,
+since VER-32's and RHI-35's WebGPU smokes need the same check.
+
+**Tests.** The WebGPU run fails when the marker's colour is wrong after the key, and on WebGL2 the
+logged colours match the screenshot.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-34.
+
+### VER-41 No platform transcendentals in shared simulation code
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POP-12 | todo |
+
+**Goal.** Filed by POP-12. Strict mode only makes a run the same on every platform if
+simulation code calls `euc_math::det` for its transcendentals, and today only `euc_gameplay`
+(GAME-48) and `euc_population` (POP-12) check that, each with its own source scan. A workspace
+check stops the class of bug in every shared crate: either clippy `disallowed_methods` entries
+for `f32`/`f64` `sin`, `cos`, `tan`, `sin_cos`, `asin`, `acos`, `atan`, `atan2`, `exp`, `ln`,
+`log*`, `powf`, `powi`, `hypot` and the hyperbolics, denied in shared crates (their
+`Cargo.toml` already denies `disallowed_methods`), with a local `#[allow]` and a reason where a
+call is off the tick; or an `xtask` scan with the same list and an allow-list file. First list
+every current call in shared crates and decide which are on the tick. The two per-crate scans
+then go.
+
+**Tests.** The check fails on a fixture crate that calls `f32::cos` in a shared crate and passes
+with `det::cos`; `xtask ci` runs it.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md), POP-12, GAME-48.
 
 ## Module rules for implementers
 

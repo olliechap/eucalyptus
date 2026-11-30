@@ -66,8 +66,8 @@ mod stream;
 mod types;
 
 pub use activate::{
-    Activation, ActivationCounters, CellLayerActivated, CellLayerDeactivated, CellPayloadKind,
-    CellStaging, StagedSlice, WorldActivator,
+    Activation, ActivationCounters, CellLayerActivated, CellLayerDeactivated, CellMemoryRow,
+    CellPayloadKind, CellStaging, KindBytes, StagedSlice, WorldActivator, WorldMemory,
 };
 // Persistence hooks (WPART-13).
 pub use activate::{

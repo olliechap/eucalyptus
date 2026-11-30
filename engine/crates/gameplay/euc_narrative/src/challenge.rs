@@ -15,11 +15,15 @@
 //! NARR-16 added branching routes (a gate naming more than one next gate), points from gates
 //! and pickups for score challenges, ghosts ([`Ghost`]) recorded beside a result and raced as a
 //! slot of a later run, and the scripted racer ([`ScriptedRacer`]) the agent tools drive.
+//!
+//! NARR-17 saves a run part way ([`ChallengeRun::to_save_bytes`]) and the active challenge
+//! with it, through gameplay's saves ([`ActiveChallengeSaves`]).
 
 mod bot;
 mod ghost;
 mod result;
 mod run;
+mod saving;
 mod system;
 
 pub use bot::{scripted_start, scripted_step, ScriptedRacer};
@@ -29,7 +33,14 @@ pub use result::{
     ChallengeRecordSaves, ChallengeRecords, ChallengeResult, RacerResult, ResultStatus,
     CHALLENGE_RESULT_VERSION, RECORDS_SAVE_KEY, RECORDS_VERSION,
 };
-pub use run::{ChallengeEvent, ChallengeRun, OutReason, RaceTime, RacerStatus, RunPhase, Standing};
+pub use run::{
+    ChallengeEvent, ChallengeRun, OutReason, RaceTime, RacerStatus, RunPhase, Standing,
+    CHALLENGE_RUN_VERSION,
+};
+pub use saving::{
+    ActiveChallengeLoaded, ActiveChallengeSaves, ACTIVE_CHALLENGE_SAVE_KEY,
+    ACTIVE_CHALLENGE_VERSION,
+};
 pub use system::{add_challenge_system, start_challenge, ActiveChallenge, Racer, CHALLENGE_SYSTEM};
 
 use euc_math::det::soft;

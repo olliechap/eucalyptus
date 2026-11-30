@@ -25,8 +25,10 @@ impl Component for Racer {}
 #[derive(Clone, Debug)]
 pub struct ActiveChallenge {
     pub run: ChallengeRun,
-    positions: Vec<WorldPos>,
-    reported: bool,
+    /// Each slot's last position from the game.
+    pub(super) positions: Vec<WorldPos>,
+    /// Whether the end was sent (the rewards and the result).
+    pub(super) reported: bool,
     events: Vec<ChallengeEvent>,
 }
 

@@ -113,6 +113,11 @@ impl Ghost {
         self.slot
     }
 
+    /// The frames, on the grid.
+    pub(crate) fn frame_list(&self) -> &[[i64; 3]] {
+        &self.frames
+    }
+
     /// Frames recorded.
     pub fn frames(&self) -> usize {
         self.frames.len()

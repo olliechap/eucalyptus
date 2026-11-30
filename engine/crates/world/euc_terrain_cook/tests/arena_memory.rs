@@ -1,8 +1,10 @@
 //! TERR-29: terrain's tiles, far tiles and foliage lists stream into their cells' arenas and
 //! stay there for the cells' lives. `Terrain` and `FoliageInstances` read that one copy; it is
 //! charged to `MemTag::World`, goes back when the cells unload, fails a cell the budget
-//! refuses, and is shed with the cells under memory pressure (WPART-30). Its own binary, since
-//! memory budgets are process-wide; the tests take turns.
+//! refuses, and is shed with the cells under memory pressure (WPART-30). Terrain's CPU memory
+//! row (TERR-33) reads what the kinds staged, by kind, and what they keep on the heap under
+//! `World.Terrain`. Its own binary, since memory budgets are process-wide; the tests take
+//! turns.
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -13,13 +15,14 @@ use euc_math::{DVec3, OctNormal16, Quat, Vec3, WorldPos};
 use euc_memory::{CellMemory, MemTag, MemoryBudget, MemorySystem, PressureLevel};
 use euc_terrain::{
     FoliageCellData, FoliageInstance, FoliageInstances, FoliageKind, HeightfieldTile, Terrain,
-    TerrainLayerId, TerrainSample, TerrainTileKind, TileParts, FOLIAGE_KIND, TERRAIN_HLOD_KIND,
-    TERRAIN_KIND,
+    TerrainLayerId, TerrainMemory, TerrainSample, TerrainTileKind, TileParts, FOLIAGE_KIND,
+    TERRAIN_HLOD_KIND, TERRAIN_KIND,
 };
+use euc_verify_harness::bench;
 use euc_world::{
-    payload_kind_hash, CellId, CellState, GridDesc, PartitionRole, PartitionSettings,
-    PayloadRecord, PlannerSource, PressureInput, ScriptedIo, SourcePriority, WorldManifest,
-    WorldPartition,
+    payload_kind_hash, CellId, CellPayloadKind, CellState, GridDesc, KindBytes, PartitionRole,
+    PartitionSettings, PayloadRecord, PlannerSource, PressureInput, ScriptedIo, SourcePriority,
+    WorldError, WorldManifest, WorldMemory, WorldPartition,
 };
 use euc_world_cook::ManifestBuilder;
 
@@ -30,6 +33,7 @@ fn alone() -> MutexGuard<'static, ()> {
     let guard = BUDGETS.lock().unwrap_or_else(PoisonError::into_inner);
     MemorySystem::init(Vec::new());
     assert_eq!(MemorySystem::reserved_bytes(MemTag::World), 0);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldTerrain), 0);
     guard
 }
 
@@ -73,6 +77,11 @@ fn tile(cell: CellId, spacing_m: f32) -> HeightfieldTile {
 fn tile_bytes() -> u64 {
     let (n, q) = (129u64 * 129, 128u64 * 128);
     n * 2 + n * std::mem::size_of::<OctNormal16>() as u64 + 2 * n * 4 + q / 8 + q
+}
+
+/// The bytes of a cell's foliage list.
+fn foliage_bytes() -> u64 {
+    500 * std::mem::size_of::<FoliageInstance>() as u64
 }
 
 fn foliage(cell: CellId) -> FoliageCellData {
@@ -204,6 +213,10 @@ impl Rig {
         let mut rows = Vec::new();
         self.partition.cell_memory(&mut rows);
         rows
+    }
+
+    fn report(&self) -> WorldMemory {
+        self.partition.memory_report()
     }
 
     fn payload(&self, cell: CellId, kind: &str) -> &[u8] {
@@ -404,4 +417,179 @@ fn under_pressure_the_margin_cells_go_and_their_terrain_with_them() {
     );
     assert_eq!(stats.pressure, PressureLevel::Ok);
     MemorySystem::init(Vec::new());
+}
+
+/// TERR-33: what each of terrain's kinds staged is in its cells' rows and the world's totals,
+/// exactly the sizes of the tiles, far tiles and lists, in registration order; it falls to 0
+/// when the cells unload, and the row reads it.
+#[test]
+fn the_report_gives_each_kinds_staged_bytes_by_cell_and_in_total() {
+    let _alone = alone();
+    let mut rig = Rig::new();
+    rig.run(64.0, 30);
+    let active = rig.active();
+    let leaves = active.iter().filter(|c| c.level() == 0).count() as u64;
+    let fars = active.iter().filter(|c| c.level() == 1).count() as u64;
+    assert!(leaves >= 9 && fars > 0, "{active:?}");
+
+    let report = rig.report();
+    let order: Vec<&str> = report.kinds.iter().map(|k| k.kind).collect();
+    assert_eq!(order, [TERRAIN_KIND, TERRAIN_HLOD_KIND, FOLIAGE_KIND]);
+    assert_eq!(report.staged_bytes(TERRAIN_KIND), leaves * tile_bytes());
+    assert_eq!(report.staged_bytes(TERRAIN_HLOD_KIND), fars * tile_bytes());
+    assert_eq!(report.staged_bytes(FOLIAGE_KIND), leaves * foliage_bytes());
+    assert_eq!(
+        report.committed_bytes(),
+        rig.partition.stats().cell_arena_committed_bytes
+    );
+
+    // A row per arena, ascending, each with its own kinds and the arena's own figures.
+    let rows = rig.rows();
+    assert_eq!(
+        report.cells.iter().map(|r| r.arena).collect::<Vec<_>>(),
+        rows
+    );
+    for row in &report.cells {
+        let c = CellId::from_bits(row.arena.cell);
+        let staged: u64 = row.kinds.iter().map(|k| k.bytes).sum();
+        assert!(staged <= row.arena.used_bytes, "{row:?}");
+        if c.level() == 0 {
+            assert_eq!(
+                row.kinds,
+                [
+                    KindBytes {
+                        kind: TERRAIN_KIND,
+                        bytes: tile_bytes()
+                    },
+                    KindBytes {
+                        kind: FOLIAGE_KIND,
+                        bytes: foliage_bytes()
+                    },
+                ],
+                "{c}"
+            );
+        } else {
+            assert_eq!(row.staged_bytes(TERRAIN_HLOD_KIND), tile_bytes(), "{c}");
+            assert_eq!(row.staged_bytes(TERRAIN_KIND), 0, "{c}");
+        }
+    }
+
+    // The row is the arenas' terrain and nothing on the heap.
+    let row = TerrainMemory::read(&report);
+    assert_eq!(
+        row,
+        TerrainMemory {
+            arena_bytes: (leaves + fars) * tile_bytes() + leaves * foliage_bytes(),
+            heap_bytes: 0,
+        }
+    );
+
+    // A second run reports the same, byte for byte.
+    let mut again = Rig::new();
+    again.run(64.0, 30);
+    assert_eq!(again.report(), report);
+
+    rig.run(50_000.0, 40);
+    let gone = rig.report();
+    assert!(gone.cells.is_empty());
+    assert!(gone.kinds.iter().all(|k| k.bytes == 0), "{gone:?}");
+    assert_eq!(TerrainMemory::read(&gone).total_bytes(), 0);
+}
+
+/// TERR-33: a payload loaded with no arena stays on the heap and is charged to
+/// `World.Terrain` while its kind keeps it, under the world's budget, and given back when the
+/// cell goes or the kind is dropped.
+#[test]
+fn terrain_kept_on_the_heap_is_charged_to_the_terrain_tag() {
+    let _alone = alone();
+    let c = leaf(0, 0);
+    let far = c.parent().unwrap();
+    let town = town();
+    let bytes = |cell: CellId, kind: &str| {
+        town.payloads
+            .iter()
+            .find(|(pc, k, _)| *pc == cell && *k == kind)
+            .unwrap()
+            .2
+            .clone()
+    };
+    let mut world = World::new(WorldDesc::default());
+    let mut tiles = TerrainTileKind::tiles(grid());
+    let mut far_tiles = TerrainTileKind::far_tiles(grid());
+    let mut lists = FoliageKind::new();
+    // `on_loaded` is the kind called outside a partition: no arena.
+    tiles
+        .on_loaded(c, None, &bytes(c, TERRAIN_KIND), &mut world)
+        .unwrap();
+    far_tiles
+        .on_loaded(far, None, &bytes(far, TERRAIN_HLOD_KIND), &mut world)
+        .unwrap();
+    lists
+        .on_loaded(c, None, &bytes(c, FOLIAGE_KIND), &mut world)
+        .unwrap();
+    let heap = 2 * tile_bytes() + foliage_bytes();
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldTerrain), heap);
+    tiles.on_activate(c, &mut world);
+    far_tiles.on_activate(far, &mut world);
+    lists.on_activate(c, &mut world);
+    let terrain = world.resource::<Terrain>().unwrap();
+    assert!(terrain.tile(c).is_some_and(|t| !t.in_cell_arena()));
+    assert_eq!(terrain.tile(c).unwrap().heap_bytes(), tile_bytes());
+    // Resident, still charged; the row reads it, and nothing staged in an arena.
+    let row = TerrainMemory::read(&WorldMemory::default());
+    assert_eq!(row.heap_bytes, heap);
+    assert_eq!(row.total_bytes(), heap);
+    // The tag is under `World`: its budget covers it.
+    let report = MemorySystem::report();
+    let world_row = report.tags.iter().find(|t| t.tag == MemTag::World).unwrap();
+    assert_eq!(world_row.subtree_bytes, heap);
+
+    // The leaf cell goes: its tile and list are given back, the far tile is still kept.
+    tiles.on_deactivate(c, &mut world);
+    tiles.on_unloaded(c, &mut world);
+    lists.on_deactivate(c, &mut world);
+    lists.on_unloaded(c, &mut world);
+    assert_eq!(
+        MemorySystem::reserved_bytes(MemTag::WorldTerrain),
+        tile_bytes()
+    );
+    // A dropped kind gives back what it kept.
+    drop(far_tiles);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldTerrain), 0);
+
+    // A world budget below one tile refuses the heap charge: the load fails and keeps nothing.
+    MemorySystem::init(vec![MemoryBudget {
+        tag: MemTag::World,
+        soft_bytes: 0,
+        hard_bytes: 64 << 10,
+    }]);
+    let refused = tiles.on_loaded(c, None, &bytes(c, TERRAIN_KIND), &mut world);
+    assert!(
+        matches!(&refused, Err(WorldError::Budget(why)) if why.contains("on the heap")),
+        "{refused:?}"
+    );
+    assert_eq!(tiles.staged(), 0);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldTerrain), 0);
+    MemorySystem::init(Vec::new());
+}
+
+/// TERR-33: the terrain spec's CPU memory row for the streamed town, recorded as a bench.
+#[test]
+fn measure_terrain_cpu_memory() {
+    let _bench = bench::exclusive();
+    let _alone = alone();
+    let mut rig = Rig::new();
+    rig.run(64.0, 30);
+    let row = TerrainMemory::read(&rig.report());
+    let leaves = rig.active().iter().filter(|c| c.level() == 0).count() as f64;
+    let mb = row.total_bytes() as f64 / (1u64 << 20) as f64;
+    bench::record("euc_terrain::measure_cpu_memory", "MB", &[mb]);
+    bench::record(
+        "euc_terrain::measure_cpu_memory_per_leaf_cell",
+        "B",
+        &[row.total_bytes() as f64 / leaves],
+    );
+    // The town is small; the row is 300 MB soft for a flagship world.
+    assert!(mb <= 300.0, "{row:?}");
+    assert!(row.arena_bytes > 0 && row.heap_bytes == 0, "{row:?}");
 }

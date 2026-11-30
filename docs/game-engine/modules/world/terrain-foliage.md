@@ -74,6 +74,17 @@ cell, stay on the heap (`HeightfieldTile::in_cell_arena`, `FoliageInstances::in_
 `FoliageInstances::insert_staged` takes a staged list. Test: `euc_terrain_cook`'s
 `tests/arena_memory.rs`.
 
+**Review (CPU memory row, TERR-33, review).** The budget row "CPU memory" is measured:
+`TerrainMemory::read(&partition.memory_report())` gives what the `terrain`, `terrain_hlod` and
+`foliage` kinds staged in live cells' arenas (`arena_bytes`, counted by kind through
+`CellStaging`, charged to `MemTag::World`) and what terrain's kinds keep on the heap
+(`heap_bytes`: a payload loaded with no arena, charged to the fixed tag `MemTag::WorldTerrain`,
+`World.Terrain`, under `World`, while the kind keeps it, a refused charge failing the load like a
+refused arena store). `HeightfieldTile::heap_bytes` gives a tile's heap arrays. Terrain built
+outside the kinds (a cook, the editor, a test inserting tiles into `Terrain` directly) is not
+charged. `measure_terrain_cpu_memory` records the row for the streamed test town. Test:
+`euc_terrain_cook`'s `tests/arena_memory.rs`.
+
 Persistent foliage cook (TERR-08, done): `FoliageType`, `ScatterRule` (density with layer,
 slope, altitude, noise and spline-distance `DensityCurve`s) and `FoliagePlacement` are plain data
 in `euc_terrain`; `euc_terrain_cook::FoliageScatter` scatters each persistent rule on a lattice in
@@ -518,7 +529,9 @@ the HLOD heightfield and reports the reduced precision in the result.
 - Tile activation (GPU upload staging, collider creation) runs as `Background` jobs from the cell
   payload callbacks; GPU-side work is render-graph passes (`terrain.cdlod_select`,
   `terrain.vt_compose`, `foliage.scatter`, `foliage.cull` via geometry).
-- CPU memory tag `MemTag::Terrain`; GPU memory accounted through the renderer's budget.
+- CPU memory: a streamed cell's terrain under the cell arena's tag (`MemTag::World`), reported by
+  payload kind; terrain kept on the heap under `MemTag::WorldTerrain` (`World.Terrain`, a child of
+  `World`) (TERR-33). GPU memory accounted through the renderer's budget.
 - No per-frame CPU allocation: VT requests and scatter dispatch use frame arenas.
 
 ## Public API sketch
@@ -759,7 +772,8 @@ CVars owned:
 - `euc_env_render`: snow and wetness accumulation from `SurfaceWetness` is applied in the terrain
   material domain by environment rendering's global parameters; terrain only exposes
   `accepts_wetness`/`accepts_snow` per layer.
-- `euc_memory`: add `MemTag::Terrain`.
+- `euc_memory`: add `MemTag::Terrain` (built as `MemTag::WorldTerrain`, `World.Terrain`, under
+  `World`, for terrain kept outside cell arenas; TERR-33).
 - `euc_renderer` (answered): `VirtualTextureSystem::create_runtime` registers terrain's
   `VtPageProducer` (`compose_pages`), and `stamp` queues vfx's persistent marks for the producer to
   store and recompose.
@@ -783,7 +797,7 @@ Console baseline, 4K output with upscaling from 1440p internal unless stated.
 | `sample_batch` 10k points | ≤ 0.15 ms | 0.3 ms | `bench_sample_batch` |
 | VT pages missing at 300 km/h (blurry terrain) | ≤ 1% of screen pixels for > 3 frames | 3% | `terrain.vt_miss_ratio` in `drive_300` |
 | GPU memory (tile pool + VT cache + instance buffers) | ≤ 1.2 GB | 1.6 GB | renderer budget report |
-| CPU memory (`MemTag::Terrain`, resident) | ≤ 300 MB | 450 MB | memory report |
+| CPU memory (terrain, resident) | ≤ 300 MB | 450 MB | `TerrainMemory::read`: the `terrain`, `terrain_hlod` and `foliage` kinds' bytes in `WorldPartition::memory_report` plus `MemTag::WorldTerrain`'s reserved bytes; `measure_terrain_cpu_memory` (TERR-33) |
 | Visible persistent foliage instances | 2M at target cost | — | `foliage.instances_visible` |
 | Brush stroke apply (radius 50 m, 513² hero tile) | ≤ 8 ms | 16 ms | `bench_brush_stroke`: `TerrainDocument::apply` of a 32-dab stroke on the hero tile of `forest_hero_document`; `bench_brush_dab` one dab, `bench_brush_paint` a paint stroke (TERR-26) |
 | Region re-cook after stroke (one cell, incl. VT invalidation) | ≤ 1 s | 3 s | `bench_region_recook`: `TerrainDocument::recook` after one stroke on the hero tile (9 tiles and 9 foliage lists; VT invalidation is the render side's and not in it; TERR-26) |

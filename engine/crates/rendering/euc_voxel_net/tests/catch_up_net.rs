@@ -1342,8 +1342,8 @@ fn the_server_warns_once_when_the_catch_up_buffer_cannot_cover_the_rates() {
     s.server.voxel_mut().set_budget_kbps_avg(256);
     s.run(10);
     assert_eq!(s.server.voxel().stats().catchup_buffer_warnings, 1);
-    // At MAX_REGION_PIXELS with texels a catch-up is about 811 KB of messages: a ratio of 5
-    // overlaps about 4.07 MB with the tick group, within the 4 MiB; 6 is past it.
+    // At MAX_REGION_PIXELS with texels a catch-up is about 824 KB of messages (8-pixel chunks): a ratio of 5
+    // overlaps about 4.13 MB with the tick group, within the 4 MiB; 6 is past it.
     for (e, warned) in [(5, 0), (6, 1)] {
         let s = big(VoxelNetParams {
             edits_kbps: 16 * e,

@@ -756,14 +756,26 @@ pub(crate) struct RingSlice {
 pub(crate) struct ReadbackRing {
     device: wgpu::Device,
     wakers: Arc<Wakers>,
+    /// The device's waiting rules: on a page on WebGPU a chunk pushes no error scope (RHI-34).
+    page: Arc<crate::page::PageWaits>,
     inner: Mutex<Inner>,
 }
 
 impl ReadbackRing {
+    /// The ring with its device's waiting rules (RHI-34); `new` gives a native device's.
+    pub(crate) fn with_page(mut self, page: Arc<crate::page::PageWaits>) -> Self {
+        self.page = page;
+        self
+    }
+
     pub(crate) fn new(device: wgpu::Device, wakers: Arc<Wakers>) -> Self {
         Self {
             device,
             wakers,
+            page: Arc::new(crate::page::PageWaits::new(
+                Arc::default(),
+                wgpu::Backend::Noop,
+            )),
             inner: Mutex::new(Inner {
                 core: ReadbackCore::new(),
                 gpu: Vec::new(),
@@ -852,17 +864,15 @@ impl ReadbackRing {
     }
 
     fn create_chunk(&self, size: u64) -> Result<GpuChunk, RhiError> {
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("euc_rhi.readback"),
-            size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let (buffer, caught) = self.page.scoped(&self.device, || {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("euc_rhi.readback"),
+                size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
-        let oom = pollster::block_on(oom.pop());
-        let error = pollster::block_on(scope.pop());
-        if oom.is_some() || error.is_some() {
+        if caught.is_some() {
             buffer.destroy();
             return Err(RhiError::OutOfMemory {
                 heap: HeapClass::Readback,

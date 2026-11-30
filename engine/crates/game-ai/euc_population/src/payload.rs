@@ -177,7 +177,8 @@ impl CapacityCellData {
                 measured.len()
             )));
         }
-        let area = crate::SpawnTile::size_m(grid).powi(2) as f32;
+        let side = crate::SpawnTile::size_m(grid);
+        let area = (side * side) as f32;
         let mut tiles = [TileCapacity::default(); TILES];
         for (tile, m) in tiles.iter_mut().zip(measured) {
             if !(m.sidewalk_m2 >= 0.0

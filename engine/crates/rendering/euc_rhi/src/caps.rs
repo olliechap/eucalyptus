@@ -173,6 +173,10 @@ pub struct DeviceCaps {
     pub wireframe: bool,
     pub texture_compression_bc: bool,
     pub float32_filterable: bool,
+    /// Shaders can read a depth texture's texels (`textureLoad` from `texture_depth_2d`).
+    /// False on GL: naga's GLSL output cannot express it, so a pipeline that does fails to
+    /// compile on WebGL2. World-anchored UI is then not hidden by the scene (RHI-34).
+    pub shader_depth_loads: bool,
     pub max_texture_dimension_2d: u32,
     pub max_color_attachments: u32,
     pub max_storage_buffers_per_stage: u32,
@@ -193,6 +197,7 @@ impl DeviceCaps {
         limits: &wgpu::Limits,
         downlevel: &wgpu::DownlevelCapabilities,
         timestamp_period_ns: f32,
+        backend: wgpu::Backend,
     ) -> Self {
         let has = |feature| features.contains(feature);
         let compute = downlevel
@@ -238,6 +243,7 @@ impl DeviceCaps {
             wireframe: has(wgpu::Features::POLYGON_MODE_LINE),
             texture_compression_bc: has(wgpu::Features::TEXTURE_COMPRESSION_BC),
             float32_filterable: has(wgpu::Features::FLOAT32_FILTERABLE),
+            shader_depth_loads: backend != wgpu::Backend::Gl,
             max_texture_dimension_2d: limits.max_texture_dimension_2d,
             max_color_attachments: limits.max_color_attachments,
             max_storage_buffers_per_stage: limits.max_storage_buffers_per_shader_stage,
@@ -272,6 +278,7 @@ impl DeviceCaps {
         out.flag("wireframe", self.wireframe);
         out.flag("texture_compression_bc", self.texture_compression_bc);
         out.flag("float32_filterable", self.float32_filterable);
+        out.flag("shader_depth_loads", self.shader_depth_loads);
         out.number(
             "max_texture_dimension_2d",
             self.max_texture_dimension_2d as f64,
@@ -330,6 +337,7 @@ impl AdapterInfo {
                 &adapter.limits(),
                 &adapter.get_downlevel_capabilities(),
                 0.0,
+                info.backend,
             ),
         }
     }

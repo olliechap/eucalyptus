@@ -11,12 +11,13 @@ use std::process::{Command, Stdio};
 pub const TARGET: &str = "wasm32-unknown-unknown";
 
 /// The crates whose library tests run on wasm32.
-pub const CRATES: &[&str] = &["euc_kernel", "euc_memory"];
+pub const CRATES: &[&str] = &["euc_kernel", "euc_memory", "euc_rhi"];
 
-/// Tests that must run and pass on wasm32: KERN-32's and MEM-18's. Others may run beside them.
+/// Tests that must run and pass on wasm32: KERN-32's, MEM-18's and RHI-34's. Others may run beside them.
 pub const REQUIRED: &[&str] = &[
     "tests::a_browser_pool_has_no_workers",
     "tests::a_build_without_threads_starts_no_workers",
+    "latency::tests::a_browser_never_paces",
     "profile::tests::auto_picks_web_in_a_browser",
     "profile::tests::builtin_hard_budgets_fit_the_limit_less_headroom",
     "profile::tests::every_builtin_profile_validates",

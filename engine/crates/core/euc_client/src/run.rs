@@ -325,6 +325,17 @@ where
                 }
                 game.focus(client, focused);
             }
+            // While a page waits for the device that replaces a lost one, the game is not
+            // stepped and nothing is drawn; the recovery task's redraw request finishes it
+            // (RHI-34).
+            #[cfg(target_arch = "wasm32")]
+            WindowEvent::RedrawRequested if client.recovering() => {
+                if let Err(e) = client.poll_recovery() {
+                    crate::web::fail(&e);
+                    self.error = Some(e);
+                    event_loop.exit();
+                }
+            }
             WindowEvent::RedrawRequested => match frame(client, game) {
                 Ok(true) => {}
                 Ok(false) => event_loop.exit(),
@@ -357,6 +368,11 @@ where
         #[cfg(target_arch = "wasm32")]
         self.take_opened(event_loop);
         if let Some((client, _)) = &self.running {
+            // A page recovering from a lost device waits for its task's redraw request.
+            if client.recovering() {
+                event_loop.set_control_flow(ControlFlow::Wait);
+                return;
+            }
             // A frame cap waits for the next frame's start; otherwise the display paces them.
             let wait = client.until_next_frame();
             if wait.is_zero() {

@@ -1802,6 +1802,11 @@ euc_voxel_net` and `cargo run -p xtask -- ci` pass.
   `a_middle_connection_is_pruned_and_the_others_kept` (`edits_net.rs`) drops the middle of three
   clients and checks both neighbours keep their refusal rows and synced sets. A walk that answers
   an equal key `false` fails both tests.
+- **The order it relies on** (#887 review N1, N4). The replication spec's API block now says
+  `ReplicationServer::clients()` yields ascending `ConnectionId`s and that this prune relies on
+  it; `ClientWalk` debug-asserts both orders, the keys asked and the clients skipped. The middle
+  client test also checks that both neighbours keep their pixel buckets: three more requests,
+  which a fresh bucket would take whole, still meet the budget.
 - **Measured** in a cloud container, optimised, three runs each:
   `the_sync_pass_cost_at_64_clients_and_1024_regions` gave 0.113 to 0.117 ms a send, against
   0.122 to 0.139 ms on main at the same tree otherwise. The container is noisy, so this is a
@@ -1843,7 +1848,7 @@ none; `cargo test -p euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 - **Test.** `the_server_warns_once_when_the_catch_up_buffer_cannot_cover_the_rates`
   (`catch_up_net.rs`): none at the defaults, at the default region and at `MAX_REGION_PIXELS`
   with texels; one at 127 to 1 at a budget of 256, still one after `set_params`,
-  `set_budget_kbps_avg` and 10 ticks; at `MAX_REGION_PIXELS` with texels (about 811 KB of
+  `set_budget_kbps_avg` and 10 ticks; at `MAX_REGION_PIXELS` with texels (about 824 KB of
   catch-up messages) none at a ratio of 5 and one at 6, which matches the "up to 5" in
   `MAX_ASSEMBLY_BUFFER_BYTES`'s doc.
 
