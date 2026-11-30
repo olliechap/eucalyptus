@@ -2383,16 +2383,15 @@ lag"), "Testing and acceptance criteria" (Golden, Energy, Temporal, Response, Le
 traps". LGT-44's Built paragraph ("Still open") and `tests/sdf_gi_gates.rs`; LGT-40's (the
 screen probes' gather and history) and LGT-09's (the cards' bounce) Built paragraphs.
 
-**Change.** `euc_lighting`: `screen_probes.rs` and `screen_probes_gpu.rs` (the gather's
-normal). Tests: `tests/sdf_gi_gates.rs` (the bounds, the stability gate's relative variance);
-the goldens `sdf_gi_medium.png` and `sdf_gi_high.png` reblessed. The setting
-`r.gi.screen_probe_gtao`'s help text, which named the probes' own occlusion. **Lighting's own
-pipelines only: no material's source, hash or PSO changes; no PSO re-cook.** No new crate,
-dependency, layer edge or setting. Docs: this build spec, the module spec's Implementation
-status, `progress.md`.
+**Change.** `euc_lighting`, as measured to land: `screen_probes.rs` and `screen_probes_gpu.rs`
+(the gather and its history), `surface_cache.rs` and `surface_cache_gpu.rs` (the cards' bounce)
+where a fix is found; `tests/sdf_gi_gates.rs` (the bounds, and the stability gate's report of
+the share of pixels whose relative variance is within 1%); goldens reblessed where the image
+changes. **Lighting's own pipelines only: no material's source, hash or PSO changes; no PSO
+re-cook.** No new crate, dependency or layer edge. Docs: this build spec, the module spec's
+Implementation status, `progress.md`. (As built: the test and the docs only; see Built.)
 
-**API.** None changed. `screen_probes`'s crate-private `SP_BENT_RADIUS_M` and the twin's
-`bent_normal` go.
+**API.** None public; a change to the gather keeps the twin and the WGSL in step.
 
 **Steps.**
 1. Measure where High's golden loses: FLIP and the ratio to the reference in 8 × 8 blocks, and
@@ -2408,12 +2407,12 @@ status, `progress.md`.
    rule), never loosening one.
 
 **Tests.** `tests/sdf_gi_gates.rs`: `medium_and_high_match_the_path_traced_reference`,
-`test_gi_response`, `the_gi_is_stable_over_300_frames` (also reports the mean relative variance
-σ²/μ²), `the_white_furnace_keeps_its_energy`, `the_sealed_room_stays_dark`, bounds tightened or
-kept. The twins' tests (`tests/screen_probes.rs`, `tests/sdf_gi.rs`) pass unchanged in their
+`test_gi_response`, `the_gi_is_stable_over_300_frames` (also reports the share of pixels whose
+σ²/μ² is within 1%), `the_white_furnace_keeps_its_energy`, `the_sealed_room_stays_dark`, bounds
+tightened or kept. The twins' tests (`tests/screen_probes.rs`, `tests/sdf_gi.rs`) pass unchanged in their
 bounds.
 
-**Settings.** None new or changed; `r.gi.screen_probe_gtao`'s help text only.
+**Settings.** None new or changed.
 
 **Done when.** `cargo test -p euc_lighting --test sdf_gi_gates`, `--test sdf_gi`,
 `--test screen_probes`, `--test surface_cache`, `--test radiance_cache`, `--test gpu` and
