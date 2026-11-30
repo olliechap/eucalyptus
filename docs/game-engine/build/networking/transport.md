@@ -2219,6 +2219,24 @@ the server's game code does not change.
 
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
 
+### TRAN-36 The link conditioner calls `euc_math::det`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | VER-41 | todo |
+
+**Goal.** Filed by VER-41. `xtask check-det-math` counts one `powf` in `euc_transport/src/sim.rs`
+(the conditioner's Pareto jitter, which seeded soaks replay) as pending in
+`engine/ci/det-math/allow.ron`. Use `det::pow` (in `f32`, or an `f64` form added to `det` beside
+`exp_f64`), so a seeded soak's link is the same on every platform in strict mode, and remove the
+entry. With strict mode off the delays are unchanged.
+
+**Tests.** `cargo run -p xtask -- check-det-math` passes with no `euc_transport` entry;
+`cargo test -p euc_transport`.
+
+**Spec.** [transport.md](../../modules/networking/transport.md); VER-41 in
+[verification](../ai-tooling/verification.md).
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.
