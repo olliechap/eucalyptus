@@ -4,7 +4,13 @@
 
 use euc_asset_db::AssetId;
 use euc_memory::CountingAllocator;
-use euc_narrative::challenge::{ChallengeRecords, ChallengeResult, Ghost};
+use std::sync::Arc;
+
+use euc_math::{DVec3, WorldPos};
+use euc_narrative::challenge::{
+    start_challenge, ActiveChallenge, Challenge, ChallengeRecords, ChallengeResult, ChallengeRun,
+    ChallengeSource, Ghost,
+};
 use euc_narrative::net::{NetJournal, ReplicatedJournal};
 use euc_narrative::quest::{MissionJournal, QuestEvent, QuestGraph, QuestKey, QuestSource};
 use euc_transport::{BitReader, BitWriter, NetCodec};
@@ -78,6 +84,58 @@ fn records() -> Vec<Vec<u8>> {
     vec![ChallengeRecords::new().to_bytes(), one.to_bytes()]
 }
 
+/// A slalom with a time limit, a leash and a pickup, for runs saved part way (NARR-17).
+const SLALOM: &str = "(version: 2, name: \"fuzz.slalom\", title: 1, order: Sequential, laps: 1, \
+    gates: [(position: (-15.0, 0.0, -40.0), shape: Plane(yaw_deg: 0.0, half_width_m: 12.0, \
+    half_height_m: 4.0), bonus_s: 1.0), (position: (15.0, 0.0, -80.0), shape: Plane(yaw_deg: \
+    0.0, half_width_m: 12.0, half_height_m: 4.0), points: 2), (position: (0.0, 0.0, -120.0), \
+    shape: Cylinder(radius_m: 6.0, half_height_m: 4.0))], countdown_s: 0.5, time_limit_s: \
+    Some(9.0), leash: Some((distance_m: 90.0, grace_s: 0.5)), win: Finish, scoring: Points, \
+    pickups: [(position: (0.0, 0.0, -60.0), radius_m: 5.0, half_height_m: 4.0, points: 3, \
+    bonus_s: 0.5)])";
+
+fn slalom() -> Arc<Challenge> {
+    Arc::new(ChallengeSource::from_ron(SLALOM).unwrap().cook().unwrap())
+}
+
+fn racer_at(slot: u16, frame: u64) -> WorldPos {
+    let z = 2.0 - (20.0 + f64::from(slot) * 3.0) * (frame as f64 / 60.0);
+    WorldPos(DVec3::new(
+        15.0 * (z * 0.0785).cos() + f64::from(slot),
+        0.0,
+        z,
+    ))
+}
+
+/// The slalom's run saved fresh, part way (slot 0 recording, slot 2 racing a ghost, slot 1 out)
+/// and after the end, with the active challenge around the part-way run.
+fn runs(challenge: &Arc<Challenge>) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut solo = ChallengeRun::new(challenge.clone(), 1, 0, 60).unwrap();
+    solo.record_ghost(0).unwrap();
+    for f in 0..90 {
+        solo.tick(&[racer_at(0, f)]).unwrap();
+    }
+    let ghost = Arc::new(solo.ghost(0).unwrap());
+    let mut run = ChallengeRun::new(challenge.clone(), 3, 0, 60).unwrap();
+    run.record_ghost(0).unwrap();
+    run.race_ghost(2, ghost).unwrap();
+    let mut out = vec![run.to_save_bytes()];
+    let positions = |f| [racer_at(0, f), racer_at(1, f), racer_at(2, f)];
+    for f in 0..120 {
+        if f == 70 {
+            run.retire(1);
+        }
+        run.tick(&positions(f)).unwrap();
+    }
+    out.push(run.to_save_bytes());
+    let mut world = euc_ecs::World::new(euc_ecs::WorldDesc::default());
+    start_challenge(&mut world, run.clone());
+    let active = vec![world.resource::<ActiveChallenge>().unwrap().to_save_bytes()];
+    run.end();
+    out.push(run.to_save_bytes());
+    (out, active)
+}
+
 fn missions() -> Vec<Vec<u8>> {
     vec![tiny().to_bytes(), heist().to_bytes()]
 }
@@ -146,6 +204,15 @@ fn fuzz_decoders() {
     let graph = heist();
     let (ghosts, results, records, missions) = (ghosts(), results(), records(), missions());
     let (journals, nets) = (journals(&graph), net_journals(&graph));
+    let challenge = slalom();
+    let (saved_runs, actives) = runs(&challenge);
+    for seed in &saved_runs {
+        assert!(ChallengeRun::from_save_bytes(challenge.clone(), seed).is_ok());
+    }
+    for seed in &actives {
+        assert!(ActiveChallenge::from_save_bytes(challenge.clone(), seed).is_ok());
+    }
+    let (run_challenge, active_challenge) = (challenge.clone(), challenge);
     for seed in &ghosts {
         assert!(Ghost::from_bytes(seed).is_ok());
     }
@@ -242,6 +309,43 @@ fn fuzz_decoders() {
                 }
             },
         ))
+        .target(
+            Target::new("narrative_challenge_run", saved_runs, move |bytes| {
+                let challenge = &run_challenge;
+                let _ = ChallengeRun::saved_course(bytes);
+                round_trip(
+                    bytes,
+                    |b| ChallengeRun::from_save_bytes(challenge.clone(), b),
+                    ChallengeRun::to_save_bytes,
+                );
+                // A loaded run is played on.
+                if let Ok(mut run) = ChallengeRun::from_save_bytes(challenge.clone(), bytes) {
+                    let n = run.racer_count();
+                    for f in 0..20 {
+                        let positions: Vec<WorldPos> = (0..n).map(|s| racer_at(s, f)).collect();
+                        let _ = run.tick(&positions);
+                    }
+                    run.end();
+                    let _ = run.result().map(|r| r.to_bytes());
+                    let _ = run.ghost(0);
+                }
+            })
+            .fixup(|b| reseal_trailing(b)),
+        )
+        // The active challenge holds a run whole, sealed by its own hash; mutations reach the
+        // framing and the game's positions, and the target above reaches the run.
+        .target(
+            Target::new("narrative_active_challenge", actives, move |bytes| {
+                let challenge = &active_challenge;
+                let _ = ActiveChallenge::saved_course(bytes);
+                round_trip(
+                    bytes,
+                    |b| ActiveChallenge::from_save_bytes(challenge.clone(), b),
+                    ActiveChallenge::to_save_bytes,
+                );
+            })
+            .fixup(|b| reseal_trailing(b)),
+        )
         .target(Target::new("narrative_net_journal", nets, move |bytes| {
             round_trip(bytes, net_decode, net_bytes);
             if let Ok(net) = net_decode(bytes) {

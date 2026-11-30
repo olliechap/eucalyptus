@@ -12,6 +12,10 @@ use std::sync::Arc;
 use euc_math::WorldPos;
 use serde::{Deserialize, Serialize};
 
+pub(super) mod saving;
+
+pub use saving::CHALLENGE_RUN_VERSION;
+
 use super::ghost::{self, Ghost};
 use super::{
     dot, lerp, sub, v3, Challenge, ChallengeResult, GateOrder, RacerResult, ResultStatus, Scoring,
