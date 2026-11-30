@@ -1,23 +1,26 @@
 //! Device creation and its description: labels, frames in flight, BC opt-out, staging desc,
 //! queues and encoders by kind, validation toggles and the error log, and thread safety.
 
-use euc_rhi::*;
+use crate::target::*;
 
 use crate::util::*;
 
 fn assert_send_sync<T: Send + Sync>() {}
 
-#[test]
-fn public_gpu_types_are_send_and_sync() {
-    assert_send_sync::<Device>();
-    assert_send_sync::<Queue>();
-    assert_send_sync::<Fence>();
-    assert_send_sync::<CommandList>();
-    assert_send_sync::<PipelineCache>();
-    assert_send_sync::<StagingRing>();
-    assert_send_sync::<Buffer>();
-    assert_send_sync::<Texture>();
-    assert_send_sync::<Readback>();
+needs! {
+    memory, staging, readback, pipelines;
+    #[test]
+    fn public_gpu_types_are_send_and_sync() {
+        assert_send_sync::<Device>();
+        assert_send_sync::<Queue>();
+        assert_send_sync::<Fence>();
+        assert_send_sync::<CommandList>();
+        assert_send_sync::<PipelineCache>();
+        assert_send_sync::<StagingRing>();
+        assert_send_sync::<Buffer>();
+        assert_send_sync::<Texture>();
+        assert_send_sync::<Readback>();
+    }
 }
 
 #[test]
@@ -62,24 +65,27 @@ fn frames_in_flight_stay_within_one_to_three() {
     assert!((1..=3).contains(&device.max_frames_in_flight()));
 }
 
-#[test]
-fn end_frame_with_one_frame_in_flight_keeps_working() {
-    let Some(device) = device_with(&DeviceDesc {
-        max_frames_in_flight: 1,
-        ..DeviceDesc::default()
-    }) else {
-        return;
-    };
-    let target = storage(&device, 64);
-    for frame in 0..10u64 {
-        device
-            .write_buffer(target, 0, &u32_bytes(&[frame as u32]))
-            .unwrap();
-        submit(&device, |_| {});
-        device.end_frame(frame);
+needs! {
+    memory, staging, readback;
+    #[test]
+    fn end_frame_with_one_frame_in_flight_keeps_working() {
+        let Some(device) = device_with(&DeviceDesc {
+            max_frames_in_flight: 1,
+            ..DeviceDesc::default()
+        }) else {
+            return;
+        };
+        let target = storage(&device, 64);
+        for frame in 0..10u64 {
+            device
+                .write_buffer(target, 0, &u32_bytes(&[frame as u32]))
+                .unwrap();
+            submit(&device, |_| {});
+            device.end_frame(frame);
+        }
+        assert_eq!(read_words(&device, target, 1), [9]);
+        no_errors(&device);
     }
-    assert_eq!(read_words(&device, target, 1), [9]);
-    no_errors(&device);
 }
 
 #[test]
@@ -158,113 +164,134 @@ fn validation_toggles() {
     assert!(device.validation_enabled());
 }
 
-#[test]
-fn clones_share_one_device() {
-    let Some(device) = device() else { return };
-    let clone = device.clone();
-    let before = clone.memory_report().buffers;
-    let buffer = storage(&device, 16);
-    assert_eq!(clone.memory_report().buffers, before + 1);
-    clone.write_buffer(buffer, 0, &[5; 16]).unwrap();
-    assert_eq!(device.read_buffer(buffer, 0, 16).unwrap(), vec![5; 16]);
-}
-
-#[test]
-fn validation_errors_drain_on_take() {
-    let Some(device) = device() else { return };
-    let mut encoder = device.encoder(QueueKind::Graphics);
-    encoder.draw(3, 1, 0, 0);
-    drop(encoder.finish());
-    assert_eq!(error_kinds(&device), [ValidationKind::EncoderState]);
-    assert!(device.take_validation_errors().is_empty());
-    assert_eq!(device.validation_error_count(), 1);
-}
-
-#[test]
-fn the_error_log_keeps_at_most_256_but_counts_all() {
-    let Some(device) = device() else { return };
-    let mut encoder = device.encoder(QueueKind::Graphics);
-    for _ in 0..300 {
-        encoder.dispatch(1, 1, 1);
-    }
-    drop(encoder.finish());
-    let kept = device.take_validation_errors();
-    assert!(!kept.is_empty() && kept.len() <= 256, "{}", kept.len());
-    assert!(kept.iter().all(|e| e.kind == ValidationKind::EncoderState));
-    assert_eq!(device.validation_error_count(), 300);
-}
-
-#[test]
-fn devices_keep_separate_error_logs() {
-    let (Some(a), Some(b)) = (device(), device()) else {
-        return;
-    };
-    let mut encoder = a.encoder(QueueKind::Graphics);
-    encoder.end_render_pass();
-    drop(encoder.finish());
-    assert_eq!(b.validation_error_count(), 0);
-    assert_eq!(a.validation_error_count(), 1);
-}
-
-#[test]
-fn resources_can_be_created_from_many_threads() {
-    let Some(device) = device() else { return };
-    let before = device.memory_report().buffers;
-    let buffers: Vec<Buffer> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..8u8)
-            .map(|t| {
-                let device = &device;
-                scope.spawn(move || {
-                    (0..8u8)
-                        .map(|k| {
-                            let buffer = storage(device, 64);
-                            device.write_buffer(buffer, 0, &[t * 8 + k; 64]).unwrap();
-                            buffer
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap())
-            .collect()
-    });
-    assert_eq!(device.memory_report().buffers, before + 64);
-    let mut unique = buffers.clone();
-    unique.sort();
-    unique.dedup();
-    assert_eq!(unique.len(), 64, "every handle is distinct");
-    for (i, buffer) in buffers.iter().enumerate() {
-        assert_eq!(
-            device.read_buffer(*buffer, 0, 64).unwrap(),
-            vec![i as u8; 64]
-        );
+needs! {
+    memory, staging, readback;
+    #[test]
+    fn clones_share_one_device() {
+        let Some(device) = device() else { return };
+        let clone = device.clone();
+        let before = clone.memory_report().buffers;
+        let buffer = storage(&device, 16);
+        assert_eq!(clone.memory_report().buffers, before + 1);
+        clone.write_buffer(buffer, 0, &[5; 16]).unwrap();
+        assert_eq!(device.read_buffer(buffer, 0, 16).unwrap(), vec![5; 16]);
     }
 }
 
-#[test]
-fn staging_backing_follows_the_desc() {
-    for backing in [StagingBacking::Mapped, StagingBacking::WriteThrough] {
-        let Some(device) = device_on(backing) else {
+needs! {
+    commands;
+    #[test]
+    fn validation_errors_drain_on_take() {
+        let Some(device) = device() else { return };
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.draw(3, 1, 0, 0);
+        drop(encoder.finish());
+        assert_eq!(error_kinds(&device), [ValidationKind::EncoderState]);
+        assert!(device.take_validation_errors().is_empty());
+        assert_eq!(device.validation_error_count(), 1);
+    }
+}
+
+needs! {
+    commands;
+    #[test]
+    fn the_error_log_keeps_at_most_256_but_counts_all() {
+        let Some(device) = device() else { return };
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        for _ in 0..300 {
+            encoder.dispatch(1, 1, 1);
+        }
+        drop(encoder.finish());
+        let kept = device.take_validation_errors();
+        assert!(!kept.is_empty() && kept.len() <= 256, "{}", kept.len());
+        assert!(kept.iter().all(|e| e.kind == ValidationKind::EncoderState));
+        assert_eq!(device.validation_error_count(), 300);
+    }
+}
+
+needs! {
+    commands;
+    #[test]
+    fn devices_keep_separate_error_logs() {
+        let (Some(a), Some(b)) = (device(), device()) else {
             return;
         };
-        assert_eq!(device.staging().backing(), backing);
+        let mut encoder = a.encoder(QueueKind::Graphics);
+        encoder.end_render_pass();
+        drop(encoder.finish());
+        assert_eq!(b.validation_error_count(), 0);
+        assert_eq!(a.validation_error_count(), 1);
     }
 }
 
-#[test]
-fn staging_cap_follows_the_desc() {
-    let Some(device) = device_with(&DeviceDesc {
-        staging: StagingDesc {
-            cap_bytes: 32 << 20,
-            backing: StagingBacking::Auto,
-        },
-        ..DeviceDesc::default()
-    }) else {
-        return;
-    };
-    assert_eq!(device.staging().stats().cap_bytes, 32 << 20);
+needs! {
+    memory, staging, readback;
+    #[test]
+    fn resources_can_be_created_from_many_threads() {
+        let Some(device) = device() else { return };
+        let before = device.memory_report().buffers;
+        let buffers: Vec<Buffer> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8u8)
+                .map(|t| {
+                    let device = &device;
+                    scope.spawn(move || {
+                        (0..8u8)
+                            .map(|k| {
+                                let buffer = storage(device, 64);
+                                device.write_buffer(buffer, 0, &[t * 8 + k; 64]).unwrap();
+                                buffer
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        });
+        assert_eq!(device.memory_report().buffers, before + 64);
+        let mut unique = buffers.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 64, "every handle is distinct");
+        for (i, buffer) in buffers.iter().enumerate() {
+            assert_eq!(
+                device.read_buffer(*buffer, 0, 64).unwrap(),
+                vec![i as u8; 64]
+            );
+        }
+    }
+}
+
+needs! {
+    staging;
+    #[test]
+    fn staging_backing_follows_the_desc() {
+        for backing in [StagingBacking::Mapped, StagingBacking::WriteThrough] {
+            let Some(device) = device_on(backing) else {
+                return;
+            };
+            assert_eq!(device.staging().backing(), backing);
+        }
+    }
+}
+
+needs! {
+    staging;
+    #[test]
+    fn staging_cap_follows_the_desc() {
+        let Some(device) = device_with(&DeviceDesc {
+            staging: StagingDesc {
+                cap_bytes: 32 << 20,
+                backing: StagingBacking::Auto,
+            },
+            ..DeviceDesc::default()
+        }) else {
+            return;
+        };
+        assert_eq!(device.staging().stats().cap_bytes, 32 << 20);
+    }
 }
 
 #[test]

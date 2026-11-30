@@ -1,0 +1,482 @@
+//! What a Vulkan adapter is and can do: the queue families mapped onto the RHI's three queue
+//! kinds, the features the device turns on, and the [`DeviceCaps`] it reports.
+
+use std::ffi::CStr;
+
+use ash::vk;
+use euc_rhi::{
+    AdapterId, AdapterInfo, BackendKind, DeviceCaps, DeviceType, FeatureTier, GpuVendor,
+    LatencyBackend, QueueKind, MAX_BINDLESS_TEXTURES, MAX_PUSH_CONSTANT_BYTES,
+};
+
+use crate::device::MemoryHeap;
+
+/// The oldest Vulkan a device may report: 1.3, for timeline semaphores, `synchronization2`,
+/// dynamic rendering and `maintenance4` in core. Adapters below it are not listed; the `wgpu`
+/// backend stays for them.
+pub const MIN_API_VERSION: u32 = vk::API_VERSION_1_3;
+
+/// Colour attachments one pass may have: `euc_rhi`'s cap (WebGPU's limit), so a pass recorded
+/// for one backend records on the other.
+const MAX_COLOR_ATTACHMENTS: u32 = 8;
+
+/// One queue family as the plan sees it. A family with graphics or compute can copy too,
+/// whether or not it sets the transfer bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueFamily {
+    pub graphics: bool,
+    pub compute: bool,
+    pub transfer: bool,
+    /// Queues the family has.
+    pub count: u32,
+}
+
+impl QueueFamily {
+    fn from_vk(props: &vk::QueueFamilyProperties) -> Self {
+        Self {
+            graphics: props.queue_flags.contains(vk::QueueFlags::GRAPHICS),
+            compute: props.queue_flags.contains(vk::QueueFlags::COMPUTE),
+            transfer: props.queue_flags.contains(vk::QueueFlags::TRANSFER),
+            count: props.queue_count,
+        }
+    }
+}
+
+/// One Vulkan queue the device creates: its family and its index in the family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueSlot {
+    pub family: u32,
+    pub index: u32,
+}
+
+/// Which Vulkan queues the device creates and which one each [`QueueKind`] submits to. Kinds
+/// that find no queue of their own share one, and submits to a shared queue run in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuePlan {
+    /// The queues to create, each once.
+    pub queues: Vec<QueueSlot>,
+    /// Indices into `queues`.
+    pub graphics: usize,
+    pub compute: usize,
+    pub copy: usize,
+}
+
+impl QueuePlan {
+    /// The index into [`QueuePlan::queues`] that `kind` submits to.
+    pub fn for_kind(&self, kind: QueueKind) -> usize {
+        match kind {
+            QueueKind::Graphics => self.graphics,
+            QueueKind::AsyncCompute => self.compute,
+            QueueKind::Copy => self.copy,
+        }
+    }
+
+    /// Whether async compute has a queue of its own, beside graphics.
+    pub fn async_compute(&self) -> bool {
+        self.compute != self.graphics
+    }
+}
+
+/// Maps the adapter's queue families onto graphics, async compute and copy:
+/// - graphics takes the first family with graphics and compute (Vulkan promises one on any
+///   adapter that draws);
+/// - async compute takes a queue in a compute family without graphics, else a second queue in
+///   the graphics family, else shares the graphics queue;
+/// - copy takes a queue in a transfer-only family, else a spare one in a compute-only family,
+///   else in the graphics family, else shares the async compute queue (graphics' when that is
+///   shared too).
+///
+/// `None` when no family has graphics and compute.
+pub fn plan_queues(families: &[QueueFamily]) -> Option<QueuePlan> {
+    let general = families.iter().position(|f| f.graphics && f.compute)?;
+    let mut used = vec![0u32; families.len()];
+    let mut queues = Vec::new();
+    let mut take = |family: usize, queues: &mut Vec<QueueSlot>| -> Option<usize> {
+        (used[family] < families[family].count).then(|| {
+            queues.push(QueueSlot {
+                family: family as u32,
+                index: used[family],
+            });
+            used[family] += 1;
+            queues.len() - 1
+        })
+    };
+    let graphics = take(general, &mut queues)?;
+    let compute_only = |f: &QueueFamily| f.compute && !f.graphics;
+    let compute = families
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| compute_only(f))
+        .find_map(|(i, _)| take(i, &mut queues))
+        .or_else(|| take(general, &mut queues))
+        .unwrap_or(graphics);
+    let copy = families
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.transfer && !f.graphics && !f.compute)
+        .find_map(|(i, _)| take(i, &mut queues))
+        .or_else(|| {
+            families
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| compute_only(f))
+                .find_map(|(i, _)| take(i, &mut queues))
+        })
+        .or_else(|| take(general, &mut queues))
+        .unwrap_or(compute);
+    Some(QueuePlan {
+        queues,
+        graphics,
+        compute,
+        copy,
+    })
+}
+
+/// The optional features an adapter has that the device turns on.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Supported {
+    pub bc: bool,
+    pub fill_mode_non_solid: bool,
+    pub draw_indirect_first_instance: bool,
+    pub multi_draw_indirect: bool,
+    pub draw_indirect_count: bool,
+    pub int64_atomics: bool,
+    pub runtime_descriptor_array: bool,
+    pub partially_bound: bool,
+    pub sampled_non_uniform: bool,
+    pub sampled_update_after_bind: bool,
+    pub host_query_reset: bool,
+    pub maintenance4: bool,
+}
+
+impl Supported {
+    fn bindless(&self) -> bool {
+        self.runtime_descriptor_array && self.partially_bound && self.sampled_non_uniform
+    }
+}
+
+/// An adapter this backend can use: its handle, what it reports, and how the device is made.
+#[derive(Clone)]
+pub(crate) struct Adapter {
+    pub raw: vk::PhysicalDevice,
+    pub info: AdapterInfo,
+    pub plan: QueuePlan,
+    pub supported: Supported,
+    pub heaps: Vec<MemoryHeap>,
+}
+
+impl Adapter {
+    /// The caps of a device made on this adapter with `compressed_textures`.
+    pub fn device_caps(&self, compressed_textures: bool) -> DeviceCaps {
+        let mut caps = self.info.caps.clone();
+        caps.texture_compression_bc &= compressed_textures;
+        caps
+    }
+}
+
+fn c_text(text: Result<&CStr, std::ffi::FromBytesUntilNulError>) -> String {
+    text.map(|t| t.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn device_type(ty: vk::PhysicalDeviceType) -> DeviceType {
+    match ty {
+        vk::PhysicalDeviceType::DISCRETE_GPU => DeviceType::Discrete,
+        vk::PhysicalDeviceType::INTEGRATED_GPU => DeviceType::Integrated,
+        vk::PhysicalDeviceType::VIRTUAL_GPU => DeviceType::Virtual,
+        vk::PhysicalDeviceType::CPU => DeviceType::Cpu,
+        _ => DeviceType::Other,
+    }
+}
+
+/// Reads one physical device; `None` when it is below [`MIN_API_VERSION`], lacks a required
+/// feature or has no graphics-and-compute queue family.
+pub(crate) fn query(
+    instance: &ash::Instance,
+    raw: vk::PhysicalDevice,
+    id: AdapterId,
+) -> Option<Adapter> {
+    // SAFETY: `raw` came from `vkEnumeratePhysicalDevices` on this live instance (the call's
+    // only valid-usage rule).
+    let base = unsafe { instance.get_physical_device_properties(raw) };
+    if base.api_version < MIN_API_VERSION {
+        return None;
+    }
+    let mut p12 = vk::PhysicalDeviceVulkan12Properties::default();
+    let mut p13 = vk::PhysicalDeviceVulkan13Properties::default();
+    let mut props2 = vk::PhysicalDeviceProperties2::default()
+        .push_next(&mut p12)
+        .push_next(&mut p13);
+    // SAFETY: the device reports Vulkan 1.3 (checked above), so the 1.2 and 1.3 property
+    // structs are valid in its `pNext` chain (VUID-VkPhysicalDeviceProperties2-pNext-pNext).
+    unsafe { instance.get_physical_device_properties2(raw, &mut props2) };
+    let props = props2.properties;
+    let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
+    let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
+    let mut features2 = vk::PhysicalDeviceFeatures2::default()
+        .push_next(&mut f12)
+        .push_next(&mut f13);
+    // SAFETY: as above: 1.2 and 1.3 feature structs are valid on a 1.3 device.
+    unsafe { instance.get_physical_device_features2(raw, &mut features2) };
+    let core = features2.features;
+    if f12.timeline_semaphore == vk::FALSE
+        || f13.synchronization2 == vk::FALSE
+        || f13.dynamic_rendering == vk::FALSE
+    {
+        return None;
+    }
+    // SAFETY: `raw` is a physical device of this instance.
+    let family_props = unsafe { instance.get_physical_device_queue_family_properties(raw) };
+    let families: Vec<QueueFamily> = family_props.iter().map(QueueFamily::from_vk).collect();
+    let plan = plan_queues(&families)?;
+    // SAFETY: `raw` is a physical device of this instance.
+    let memory = unsafe { instance.get_physical_device_memory_properties(raw) };
+    let heaps: Vec<MemoryHeap> = memory
+        .memory_heaps_as_slice()
+        .iter()
+        .map(|heap| MemoryHeap {
+            size: heap.size,
+            device_local: heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL),
+        })
+        .collect();
+    let float32_filterable = [
+        vk::Format::R32_SFLOAT,
+        vk::Format::R32G32_SFLOAT,
+        vk::Format::R32G32B32A32_SFLOAT,
+    ]
+    .into_iter()
+    .all(|format| {
+        // SAFETY: `raw` is a physical device of this instance and `format` a core format.
+        let format_props = unsafe { instance.get_physical_device_format_properties(raw, format) };
+        format_props
+            .optimal_tiling_features
+            .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
+    });
+    let supported = Supported {
+        bc: core.texture_compression_bc == vk::TRUE,
+        fill_mode_non_solid: core.fill_mode_non_solid == vk::TRUE,
+        draw_indirect_first_instance: core.draw_indirect_first_instance == vk::TRUE,
+        multi_draw_indirect: core.multi_draw_indirect == vk::TRUE,
+        draw_indirect_count: f12.draw_indirect_count == vk::TRUE,
+        int64_atomics: f12.shader_buffer_int64_atomics == vk::TRUE,
+        runtime_descriptor_array: f12.runtime_descriptor_array == vk::TRUE,
+        partially_bound: f12.descriptor_binding_partially_bound == vk::TRUE,
+        sampled_non_uniform: f12.shader_sampled_image_array_non_uniform_indexing == vk::TRUE,
+        sampled_update_after_bind: f12.descriptor_binding_sampled_image_update_after_bind
+            == vk::TRUE,
+        host_query_reset: f12.host_query_reset == vk::TRUE,
+        maintenance4: f13.maintenance4 == vk::TRUE,
+    };
+    let limits = &props.limits;
+    let graphics_family = plan.queues[plan.graphics].family as usize;
+    let timestamps = limits.timestamp_compute_and_graphics == vk::TRUE
+        && limits.timestamp_period > 0.0
+        && family_props[graphics_family].timestamp_valid_bits > 0;
+    let bindless = supported.bindless();
+    let bindless_slots = if supported.sampled_update_after_bind {
+        p12.max_per_stage_descriptor_update_after_bind_sampled_images
+    } else {
+        limits.max_per_stage_descriptor_sampled_images
+    };
+    let caps = DeviceCaps {
+        // Mesh shaders and ray tracing are RHI-16's: until then the backend reports what it
+        // does, not all the hardware has.
+        tier: FeatureTier::T0,
+        mesh_shaders: false,
+        ray_query: false,
+        ray_pipelines: false,
+        async_compute: plan.async_compute(),
+        atomics_64: supported.int64_atomics,
+        max_bindless_resources: if bindless {
+            bindless_slots.min(MAX_BINDLESS_TEXTURES)
+        } else {
+            0
+        },
+        timestamp_period_ns: if timestamps {
+            limits.timestamp_period
+        } else {
+            0.0
+        },
+        // Vendor providers are RHI-14's.
+        low_latency: LatencyBackend::Fallback,
+        compute: true,
+        bindless,
+        timestamps,
+        timestamps_in_encoders: timestamps,
+        indirect_first_instance: supported.draw_indirect_first_instance,
+        multi_draw_indirect_count: supported.draw_indirect_count,
+        push_constant_bytes: limits.max_push_constants_size.min(MAX_PUSH_CONSTANT_BYTES),
+        wireframe: supported.fill_mode_non_solid,
+        texture_compression_bc: supported.bc,
+        float32_filterable,
+        shader_depth_loads: true,
+        max_texture_dimension_2d: limits.max_image_dimension2_d,
+        max_color_attachments: limits.max_color_attachments.min(MAX_COLOR_ATTACHMENTS),
+        max_storage_buffers_per_stage: limits.max_per_stage_descriptor_storage_buffers,
+        max_storage_buffer_binding_size: u64::from(limits.max_storage_buffer_range),
+        max_buffer_size: p13.max_buffer_size,
+    };
+    let device_type = device_type(props.device_type);
+    let driver_name = c_text(p12.driver_name_as_c_str());
+    let driver_info = c_text(p12.driver_info_as_c_str());
+    let driver_version = if driver_info.is_empty() {
+        driver_name
+    } else {
+        format!("{driver_name} {driver_info}")
+    };
+    // Integrated and CPU adapters draw from system memory: nothing is dedicated to them.
+    let dedicated_memory_bytes = match device_type {
+        DeviceType::Integrated | DeviceType::Cpu => 0,
+        _ => heaps
+            .iter()
+            .filter(|h| h.device_local)
+            .map(|h| h.size)
+            .sum(),
+    };
+    let info = AdapterInfo {
+        id,
+        name: c_text(props.device_name_as_c_str()),
+        vendor: GpuVendor::from_pci(props.vendor_id, device_type),
+        vendor_id: props.vendor_id,
+        device_id: props.device_id,
+        device_type,
+        backend: BackendKind::Vulkan,
+        driver_version,
+        dedicated_memory_bytes,
+        caps,
+    };
+    Some(Adapter {
+        raw,
+        info,
+        plan,
+        supported,
+        heaps,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GRAPHICS: QueueFamily = QueueFamily {
+        graphics: true,
+        compute: true,
+        transfer: true,
+        count: 1,
+    };
+    const COMPUTE: QueueFamily = QueueFamily {
+        graphics: false,
+        compute: true,
+        transfer: true,
+        count: 1,
+    };
+    const TRANSFER: QueueFamily = QueueFamily {
+        graphics: false,
+        compute: false,
+        transfer: true,
+        count: 1,
+    };
+
+    fn with(family: QueueFamily, count: u32) -> QueueFamily {
+        QueueFamily { count, ..family }
+    }
+
+    #[test]
+    fn one_queue_is_shared_by_every_kind() {
+        let plan = plan_queues(&[GRAPHICS]).unwrap();
+        assert_eq!(
+            plan.queues,
+            [QueueSlot {
+                family: 0,
+                index: 0
+            }]
+        );
+        assert_eq!((plan.graphics, plan.compute, plan.copy), (0, 0, 0));
+        assert!(!plan.async_compute());
+    }
+
+    #[test]
+    fn dedicated_families_each_get_their_kind() {
+        // The shape of most discrete GPUs: graphics, compute-only, transfer-only.
+        let plan = plan_queues(&[with(GRAPHICS, 16), with(COMPUTE, 8), with(TRANSFER, 2)]).unwrap();
+        assert_eq!(
+            plan.queues,
+            [
+                QueueSlot {
+                    family: 0,
+                    index: 0
+                },
+                QueueSlot {
+                    family: 1,
+                    index: 0
+                },
+                QueueSlot {
+                    family: 2,
+                    index: 0
+                },
+            ]
+        );
+        assert_eq!(plan.for_kind(QueueKind::Graphics), 0);
+        assert_eq!(plan.for_kind(QueueKind::AsyncCompute), 1);
+        assert_eq!(plan.for_kind(QueueKind::Copy), 2);
+        assert!(plan.async_compute());
+    }
+
+    #[test]
+    fn a_wide_graphics_family_gives_every_kind_its_own_queue() {
+        let plan = plan_queues(&[with(GRAPHICS, 4)]).unwrap();
+        assert_eq!(plan.queues.len(), 3);
+        assert!(plan.queues.iter().all(|q| q.family == 0));
+        assert_eq!(
+            plan.queues.iter().map(|q| q.index).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert!(plan.async_compute());
+    }
+
+    #[test]
+    fn copy_takes_a_spare_compute_queue_before_sharing() {
+        let plan = plan_queues(&[GRAPHICS, with(COMPUTE, 2)]).unwrap();
+        assert_eq!(
+            plan.queues[plan.compute],
+            QueueSlot {
+                family: 1,
+                index: 0
+            }
+        );
+        assert_eq!(
+            plan.queues[plan.copy],
+            QueueSlot {
+                family: 1,
+                index: 1
+            }
+        );
+    }
+
+    #[test]
+    fn copy_shares_async_compute_when_nothing_is_spare() {
+        let plan = plan_queues(&[GRAPHICS, COMPUTE]).unwrap();
+        assert_eq!(plan.copy, plan.compute);
+        assert_ne!(plan.compute, plan.graphics);
+    }
+
+    #[test]
+    fn graphics_needs_a_family_with_compute_too() {
+        let draw_only = QueueFamily {
+            compute: false,
+            ..GRAPHICS
+        };
+        assert_eq!(plan_queues(&[draw_only, COMPUTE]), None);
+        assert_eq!(plan_queues(&[]), None);
+        // The general family need not be the first.
+        let plan = plan_queues(&[TRANSFER, GRAPHICS]).unwrap();
+        assert_eq!(plan.queues[plan.graphics].family, 1);
+        assert_eq!(plan.queues[plan.copy].family, 0);
+    }
+
+    #[test]
+    fn a_family_with_no_queues_is_never_planned() {
+        let plan = plan_queues(&[GRAPHICS, with(COMPUTE, 0), with(TRANSFER, 0)]).unwrap();
+        assert_eq!(plan.queues.len(), 1);
+    }
+}
