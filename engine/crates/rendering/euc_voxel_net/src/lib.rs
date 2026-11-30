@@ -133,6 +133,18 @@ pub const MAX_CATCHUP_STARTS_PER_FLUSH: usize = 4;
 /// A catch-up that queues no page for this long is abandoned and its bytes freed (G1), so a
 /// stalled client cannot hold the shared cap.
 pub const CATCHUP_STALL_SECONDS: u64 = 5;
+/// While a catch-up start waits on [`MAX_CATCHUP_BYTES_HELD`], a catch-up that has run longer
+/// than [`CATCHUP_STALL_SECONDS`] plus this many times its pages' time at the catch-up rate is
+/// abandoned and its bytes freed (#878 review C2), so a client that reads just fast enough to
+/// dodge the stall rule cannot hold the cap. An honest client at a quarter of the rate still
+/// finishes, and a server whose starts never wait abandons nothing.
+pub const CATCHUP_SLOW_FACTOR: u64 = 4;
+/// A region still `Unsynced` with no assembly this long after its [`VoxelResync`] was sent asks
+/// again (#878 review C3): replication may have refused the resync as `RateLimited`, and nothing
+/// else would. At most one resync a region every this many seconds, inside
+/// [`RESYNC_PER_SECOND`]; extra resyncs while the server is catching the region up are ignored
+/// there, so an honoured one ends in a catch-up and the retries stop.
+pub const RESYNC_RETRY_SECONDS: u64 = 3;
 /// The bits of a [`VoxelRegionPage`] before its bytes: field (8), region (16 + 16), seq (32),
 /// page (16), pages (16) and the bytes' length (10).
 pub const PAGE_FIXED_BITS: u64 = 8 + 16 + 16 + 32 + 16 + 16 + 10;

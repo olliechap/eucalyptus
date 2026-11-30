@@ -214,6 +214,9 @@ pub struct Session {
     pub schedule: bool,
     /// Sends each client's flagged resyncs before its send.
     pub resyncs: bool,
+    /// The server drops this many received `VoxelResync`s before its drain, as replication
+    /// would refuse them as `RateLimited` (#878 review C3).
+    pub drop_resyncs: u32,
     pub channels: ReplicationChannels,
 }
 
@@ -273,6 +276,7 @@ impl Session {
             flush: true,
             schedule: true,
             resyncs: true,
+            drop_resyncs: 0,
             channels,
         };
         for _ in 0..clients {
@@ -367,6 +371,14 @@ impl Session {
             if let Some(conn) = conn {
                 s.core.set_view(conn, view);
             }
+        }
+        if self.drop_resyncs > 0
+            && let Some(inbox) = s
+                .world
+                .resource_mut::<euc_replication::RpcInbox<euc_voxel_net::VoxelResync>>()
+        {
+            let n = inbox.drain().count() as u32;
+            self.drop_resyncs = self.drop_resyncs.saturating_sub(n);
         }
         let _ = s.world.insert(
             s.mover,

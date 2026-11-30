@@ -34,6 +34,13 @@ pub struct VoxelNetStats {
     pub catchups_completed: u64,
     pub catchups_abandoned: u64,
     pub catchups_stalled: u64,
+    /// Catch-ups abandoned because a batch for their region went while the client's queue was
+    /// full, so its buffer may lack it (#878 review C1); the region stays unsynced and a fresh
+    /// catch-up follows.
+    pub catchups_unsynced_on_full_queue: u64,
+    /// Catch-ups abandoned as too slow while a start waited on the cap
+    /// ([`crate::CATCHUP_SLOW_FACTOR`], #878 review C2).
+    pub catchups_slow: u64,
     /// Catch-up pages queued, and their message bytes.
     pub pages_sent: u64,
     pub page_bytes: u64,
@@ -92,8 +99,10 @@ pub struct VoxelFollowStats {
     pub catchups_loaded: u64,
     pub assembly_restarted: u64,
     pub assembly_replaced: u64,
-    /// `VoxelResync`s sent.
+    /// `VoxelResync`s sent, and of those the ones sent again because the region was still
+    /// `Unsynced` [`crate::RESYNC_RETRY_SECONDS`] after the last (#878 review C3).
     pub resyncs_sent: u64,
+    pub resyncs_retried: u64,
     /// Fields refused as different from the server's.
     pub mismatched: u64,
 }

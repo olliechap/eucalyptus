@@ -22,10 +22,10 @@ use crate::{
     batch_message_bytes, page_message_bytes, NetEdits, NetPage, NetVoxelField, NetVoxelRegion,
     VoxelEditBatch, VoxelEditRequest, VoxelNetDesc, VoxelNetError, VoxelNetField, VoxelNetFields,
     VoxelNetParams, VoxelNetStats, VoxelRegionPage, VoxelResync, CATCHUP_QUEUE_WATERMARK,
-    CATCHUP_STALL_SECONDS, EDITS_HEADER_BYTES, FIELD_CLASS, MAX_CATCHUP_BYTES_HELD,
-    MAX_CATCHUP_STARTS_PER_FLUSH, MAX_EDITS_PER_REQUEST, MAX_EDIT_BYTES, MAX_PAGE_BYTES,
-    MAX_PENDING_EDIT_BYTES, MAX_PENDING_EDIT_BYTES_PER_CONNECTION, MAX_TICK_BATCHES, REGION_CLASS,
-    SERVER_PIXEL_BURST_SECONDS,
+    CATCHUP_SLOW_FACTOR, CATCHUP_STALL_SECONDS, EDITS_HEADER_BYTES, FIELD_CLASS,
+    MAX_CATCHUP_BYTES_HELD, MAX_CATCHUP_STARTS_PER_FLUSH, MAX_EDITS_PER_REQUEST, MAX_EDIT_BYTES,
+    MAX_PAGE_BYTES, MAX_PENDING_EDIT_BYTES, MAX_PENDING_EDIT_BYTES_PER_CONNECTION,
+    MAX_TICK_BATCHES, REGION_CLASS, SERVER_PIXEL_BURST_SECONDS,
 };
 
 /// The server's `Tick` system that drains requests and resyncs.
@@ -140,6 +140,8 @@ struct CatchUp {
     charged: u64,
     /// The last tick a page was queued, or the start.
     progress: u64,
+    /// The tick it started, for the slow-reader bound (C2).
+    started: u64,
 }
 
 /// A client's catch-up row: the one in flight, its byte bucket, the region cursor its next
@@ -1020,6 +1022,12 @@ impl VoxelNetServer {
     /// at this flush may have missed any batch the last flush multicast: those regions are
     /// unsynced for it, and a catch-up follows once its queue drains. Conservative, and it needs
     /// nothing from replication but `queued_rpcs`.
+    ///
+    /// The region a client is being caught up on is not synced, but its batches above the
+    /// catch-up's seq go to the client's buffer, so a dropped one would leave the client
+    /// `Synced` one batch behind once the catch-up loads (#878 review C1). That catch-up is
+    /// abandoned instead: its bytes are freed, the region stays unsynced, and a fresh catch-up
+    /// follows once the queue drains.
     fn unsync_on_full_queue(&mut self, core: &ReplicationServer) {
         if self.multicast_last.is_empty() {
             return;
@@ -1034,6 +1042,19 @@ impl VoxelNetServer {
                     self.stats.unsynced_on_full_queue += 1;
                 }
             }
+        }
+        for (conn, row) in self.catchups.iter_mut() {
+            let Some(a) = &row.active else {
+                continue;
+            };
+            if core.queued_rpcs(*conn) != Some(MAX_QUEUED_RPCS)
+                || !self.multicast_last.contains(&a.g)
+            {
+                continue;
+            }
+            self.held -= a.charged;
+            row.active = None;
+            self.stats.catchups_unsynced_on_full_queue += 1;
         }
     }
 
@@ -1204,11 +1225,15 @@ impl VoxelNetServer {
                     next: 0,
                     charged: charge,
                     progress: tick,
+                    started: tick,
                 });
             }
             self.stats.catchups_started += 1;
             started += 1;
             last = Some(conn);
+        }
+        if blocked.is_some() {
+            self.abandon_slow(tick);
         }
         self.turn = match (blocked, last) {
             (Some(b), _) => Some(b),
@@ -1219,6 +1244,29 @@ impl VoxelNetServer {
                 .map(|(c, _)| *c),
             (None, None) => turn,
         };
+    }
+
+    /// C2 (#878 review): while a start waits on [`MAX_CATCHUP_BYTES_HELD`], every catch-up
+    /// that has run longer than [`CATCHUP_STALL_SECONDS`] plus [`CATCHUP_SLOW_FACTOR`] times
+    /// its pages' time at the clamped catch-up rate is abandoned and its bytes freed. The stall
+    /// rule catches only a catch-up that queues nothing; this catches one that queues a page
+    /// just often enough to dodge it. The waiting client keeps the turn, so it starts first.
+    fn abandon_slow(&mut self, tick: u64) {
+        let hz = u64::from(self.tick_rate.max(1));
+        let rate = u64::from(self.catchup_kbps()).max(1) * 1024;
+        for row in self.catchups.values_mut() {
+            let Some(a) = &row.active else {
+                continue;
+            };
+            let bytes = a.bytes.len() as u64 + u64::from(a.pages) * page_message_bytes(0);
+            let bound =
+                CATCHUP_STALL_SECONDS * hz + (CATCHUP_SLOW_FACTOR * bytes * hz).div_ceil(rate);
+            if tick.saturating_sub(a.started) > bound {
+                self.held -= a.charged;
+                row.active = None;
+                self.stats.catchups_slow += 1;
+            }
+        }
     }
 
     /// Stage 3.1c (VOX-08e, V9): each catch-up's pages in order through `send_rpc_to`, while the

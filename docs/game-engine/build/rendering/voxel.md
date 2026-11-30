@@ -1700,6 +1700,24 @@ catch-up with the gate still on, then the gate's removal.
   limit: at the full limit, a loss burst on a 20% link landed enough requests together that the
   server's two-second bucket refused one as `RateLimited` (seed 3). That is replication's
   limiter seeing arrival bunching, not a voxel refusal, and is noted for the review.
+- **Review conditions (`reviews/p4m-b17-pr878-review.md`).** C1: the full-queue rule also
+  abandons a client's catch-up whose region the last flush multicast to it
+  (`catchups_unsynced_on_full_queue`), since its buffer may lack that batch; a fresh catch-up
+  follows (`a_dropped_last_batch_during_a_catch_up_converges`). C2: while a start waits on the
+  cap, a catch-up that has run past `CATCHUP_STALL_SECONDS` plus `CATCHUP_SLOW_FACTOR` (4) times
+  its pages' time at the clamped catch-up rate is abandoned (`catchups_slow`), and the waiting
+  client keeps the turn (`slow_readers_cannot_hold_the_catch_up_cap`: 22 clients on
+  `MAX_REGION_PIXELS` regions let one page through every 4.5 s, and an honest joiner behind them
+  converges within the bound). C3: a region still `Unsynced` with no assembly
+  `RESYNC_RETRY_SECONDS` (3) after its resync was sent, with its proxy and no refused run in
+  flight, asks again (`resyncs_retried`; `a_refused_resync_is_sent_again`, where the server drops
+  the first resync as replication would refuse one). Each test fails without its fix. Note 1:
+  `two_clients_at_the_full_request_rate_converge_over_a_bad_link` keeps the full rate over the
+  same seeds, asserting convergence, no `Protocol` or `Invalid`, and at most one request in 10
+  refused as `RateLimited`, and prints the counts; replication's `Rpc::MAX_PER_SECOND` doc no
+  longer claims an honest client is never refused, and REPL-42 (security) sets the burst. N1: a
+  batch buffers only into the assembly of its own region. N3: `check-server` prints the
+  unfinished-feature count.
 
 Not verified here: the reference machine, and instrumented `cargo fuzz` runs beyond the short
 runs in the PR.

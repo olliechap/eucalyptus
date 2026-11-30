@@ -14,8 +14,8 @@ use euc_voxel_data::{encode_chunk_edits, EditOp, EditShape, VoxelChunks, VoxelEd
 use euc_voxel_net::{
     follow_arrivals, follow_state, page_message_bytes, NetEdits, NetPage, VoxelEditBatch,
     VoxelFollow, VoxelFollowState, VoxelFollowSystem, VoxelNetError, VoxelNetParams,
-    VoxelRegionPage, CATCHUP_QUEUE_WATERMARK, CATCHUP_STALL_SECONDS, MAX_ASSEMBLY_BUFFER_BYTES,
-    MAX_CATCHUP_BYTES_HELD, MAX_PAGE_BYTES,
+    VoxelRegionPage, CATCHUP_QUEUE_WATERMARK, CATCHUP_SLOW_FACTOR, CATCHUP_STALL_SECONDS,
+    MAX_ASSEMBLY_BUFFER_BYTES, MAX_CATCHUP_BYTES_HELD, MAX_PAGE_BYTES, RESYNC_RETRY_SECONDS,
 };
 
 /// xorshift64*: deterministic, no dependency.
@@ -434,6 +434,65 @@ fn two_clients_converge_over_a_bad_link() {
     }
 }
 
+#[test]
+fn two_clients_at_the_full_request_rate_converge_over_a_bad_link() {
+    // #878 review note 1 (a): the half-rate case above, at the full rate. A loss burst holds
+    // the reliable `events` stream back and lands its requests together against the server's
+    // two-second bucket, so an honest client at its limit can be refused as `RateLimited`
+    // (replication's WP on burst headroom). A refused request is a lost edit, never a
+    // divergence: the clients still converge, nothing is `Invalid`, and the refusals stay few.
+    let mut rate_limited = Vec::new();
+    for seed in 1..=8u64 {
+        let mut s = Session::new(0);
+        let builder = s.setup.builder.clone();
+        let desc = s.setup.desc;
+        for k in 0..2 {
+            s.join_with(&builder, desc, chunks(), Some(bad_link(seed * 10 + k)));
+        }
+        s.connect_all();
+        s.run(600);
+        let mut rng = Rng(seed);
+        let mut sent = 0u64;
+        for k in 0..240u32 {
+            let i = (k % 2) as usize;
+            let r = ALL[rng.below(6) as usize];
+            sent += u64::from(
+                s.clients[i]
+                    .request(&[dot(r, k, 1 + (k % 30) as u16)])
+                    .is_ok(),
+            );
+            // About 7.5 requests a second each: the client's own limit (8) lets them all go.
+            s.run(4);
+        }
+        converge(&mut s, 6_000);
+        assert_all_same(&s);
+        let v = s.server.voxel().stats();
+        assert_eq!(v.rejected_total(euc_voxel_net::reasons::BUSY), 0);
+        assert_eq!(v.rejected_total(euc_voxel_net::reasons::BUDGET), 0);
+        let (protocol, limited, invalid) = s
+            .server
+            .world
+            .resource::<euc_replication::RpcRejections>()
+            .map(|r| {
+                r.totals().values().fold((0, 0, 0), |(p, l, i), t| {
+                    (p + t.protocol, l + t.rate_limited, i + t.invalid)
+                })
+            })
+            .unwrap_or((0, 0, 0));
+        assert_eq!(
+            (protocol, invalid),
+            (0, 0),
+            "seed {seed}: no Protocol or Invalid"
+        );
+        assert!(
+            limited * 10 <= sent,
+            "seed {seed}: {limited} of {sent} refused as RateLimited"
+        );
+        rate_limited.push(limited);
+    }
+    println!("RateLimited at the full rate over 20% loss, seeds 1 to 8: {rate_limited:?}");
+}
+
 // Relevance.
 
 #[test]
@@ -580,6 +639,52 @@ fn a_dropped_last_batch_converges() {
 }
 
 #[test]
+fn a_dropped_last_batch_during_a_catch_up_converges() {
+    // #878 review C1: the batches above a catch-up's seq go to the client's buffer while its
+    // region is not synced. Client `late` stops reading mid-catch-up, its queue fills, and the
+    // last batch for the region is dropped for it; it reads again inside the stall time, and
+    // no edit follows. The server abandons that catch-up and starts a fresh one, so the client
+    // ends at the server's seq, not one below it.
+    let mut s = Session::with(1, slow_setup());
+    s.sync_all(300);
+    scatter(&mut s, 0, [0, 0], 1_600);
+    let late = s.join();
+    s.connect_all();
+    let conn = s.conn(late).unwrap();
+    for _ in 0..600 {
+        if s.server.voxel().catch_up(conn).is_some() {
+            break;
+        }
+        s.step();
+    }
+    let (_, region, _, next, pages) = s.server.voxel().catch_up(conn).expect("a catch-up");
+    assert_eq!(region, [0, 0]);
+    assert!(next + 2 < pages, "still paging: {next} of {pages}");
+    let start = s.tick;
+    s.clients[late].paused = true;
+    fill_queue(&mut s, conn, [0, 0]);
+    // The last edit of the region, while the queue is full.
+    push(&mut s, 0, &[dot([0, 0], 3, 21)]);
+    s.run(4);
+    let v = s.server.voxel().stats();
+    assert!(
+        s.tick - start < CATCHUP_STALL_SECONDS * u64::from(HZ),
+        "released inside the stall time"
+    );
+    assert_eq!(v.catchups_stalled, 0, "{v:?}");
+    assert!(v.catchups_unsynced_on_full_queue >= 1, "{v:?}");
+    s.clients[late].paused = false;
+    converge(&mut s, 12_000);
+    assert_all_same(&s);
+    assert!(agrees(&s, late));
+    let seq = s.server.voxel().seq(ID, [0, 0]);
+    assert_eq!(
+        s.clients[late].state([0, 0]).ok(),
+        seq.map(|seq| VoxelFollowState::Synced { seq })
+    );
+}
+
+#[test]
 fn a_buffer_overflow_resyncs() {
     // At the constant's cap (G4). No fixture link carries 4 MiB of batches inside one catch-up,
     // so the test plays the server through the follow's arrival entry: page 0 of a two-page
@@ -678,6 +783,35 @@ fn resync_is_rate_limited_and_costs_only_the_sender() {
     assert!(v.page_bytes > before);
     converge(&mut s, 2_000);
     assert_all_same(&s);
+}
+
+#[test]
+fn a_refused_resync_is_sent_again() {
+    // #878 review C3: client 1 sees a gap and sends its resync, which the server refuses (as
+    // replication would refuse one as `RateLimited`). Nothing else would bring the region back:
+    // it is `Unsynced` for the client and synced on the server. The client asks again
+    // RESYNC_RETRY_SECONDS later, and the region converges.
+    let mut s = edited(2, 1);
+    let seq = s.server.voxel().seq(ID, [0, 0]).unwrap();
+    s.server.voxel_mut().force_seq(ID, [0, 0], seq + 3);
+    s.drop_resyncs = 1;
+    push(&mut s, 0, &[dot([0, 0], 1, 8)]);
+    s.settle();
+    let start = s.tick;
+    converge(&mut s, 3_000);
+    assert_all_same(&s);
+    assert_eq!(s.drop_resyncs, 0, "the first resync was dropped");
+    let c = s.clients[1].follow().stats();
+    assert!(c.gaps >= 1 && c.resyncs_retried >= 1, "{c:?}");
+    assert!(
+        s.tick - start >= RESYNC_RETRY_SECONDS * u64::from(HZ),
+        "the retry waited its time"
+    );
+    assert!(s.server.voxel().stats().resyncs_honoured >= 1);
+    // Once synced, the region stops asking.
+    let sent = s.clients[1].follow().stats().resyncs_sent;
+    s.run(RESYNC_RETRY_SECONDS * u64::from(HZ) * 3);
+    assert_eq!(s.clients[1].follow().stats().resyncs_sent, sent);
 }
 
 #[test]
@@ -803,6 +937,146 @@ fn a_stalled_client_holds_no_catch_up_bytes() {
     s.clients[late].paused = false;
     converge(&mut s, 12_000);
     assert_all_same(&s);
+}
+
+/// A targeted reliable RPC, to hold a paused client's queue at the watermark.
+#[euc_replication::rpc(to_client, reliable)]
+#[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub struct Poke {
+    pub id: u16,
+}
+
+#[test]
+fn slow_readers_cannot_hold_the_catch_up_cap() {
+    // #878 review C2: enough clients to fill MAX_CATCHUP_BYTES_HELD each let one page through
+    // about every 4.5 s: fast enough that the stall rule never fires, far under a quarter of
+    // the catch-up rate. One honest client joins behind them. While its start waits on the
+    // cap, a catch-up past CATCHUP_SLOW_FACTOR times its pages' time is abandoned, so the
+    // honest client converges within that bound and not when a slow reader finishes.
+    let mut builder = builder();
+    builder.register_rpc::<Poke>().unwrap();
+    let mut setup = Setup {
+        params: VoxelNetParams {
+            pixels_per_s: 1 << 20,
+            ..VoxelNetParams::default()
+        },
+        builder,
+        ..Setup::default()
+    };
+    setup.chunks = big_chunks;
+    setup.desc = euc_voxel_net::VoxelNetDesc {
+        region_chunks: (256 / CHUNK) as u8,
+        region_radius_m: 200.0,
+    };
+    let mut s = Session::with(1, setup);
+    s.clients[0].view = Some(view_at(128.0, 128.0));
+    s.sync_all(300);
+    // Every pixel raised and painted, two blocks a request: a catch-up of many pages.
+    for by in 0..8u32 {
+        for bx in (0..8u32).step_by(2) {
+            let edits: Vec<VoxelEdit> = (bx..bx + 2)
+                .flat_map(|bx| {
+                    let k = (bx * 7 + by * 3) % 11;
+                    [
+                        rect(bx * 32, by * 32, 32, 32, EditOp::Raise(1 + k as i16)),
+                        rect(
+                            bx * 32,
+                            by * 32,
+                            32,
+                            32,
+                            EditOp::Paint([k as u8 * 20, 7, 9, 255]),
+                        ),
+                    ]
+                })
+                .collect();
+            push(&mut s, 0, &edits);
+            s.step();
+        }
+    }
+    s.settle();
+    let region = s.server.chunks().region([0, 0, 256, 256]).unwrap();
+    let one = region.max_encoded_len() as u64;
+    let bytes = encode_chunk_edits(&region, &s.server.chunks().region_edits(&region))
+        .unwrap()
+        .len();
+    let pages = bytes.div_ceil(MAX_PAGE_BYTES) as u64;
+    // One more than the cap holds, so it is full whichever of them waits.
+    let fit = MAX_CATCHUP_BYTES_HELD / one;
+    let slow_count = fit as usize + 1;
+    let slow: Vec<usize> = (0..slow_count)
+        .map(|_| {
+            let i = s.join();
+            s.clients[i].view = Some(view_at(128.0, 128.0));
+            i
+        })
+        .collect();
+    // The slow readers fill the cap.
+    for _ in 0..1_200 {
+        if s.server.voxel().catchup_bytes_held() == fit * one {
+            break;
+        }
+        s.step();
+    }
+    assert_eq!(
+        s.server.voxel().catchup_bytes_held(),
+        fit * one,
+        "the cap is full"
+    );
+    // Each slow reader stays connected, but its queue is held at the watermark with `Poke`s,
+    // except for one flush every 4.5 s, which lets one page through.
+    let drip = 270u64;
+    let mut last: Vec<(u64, Option<u16>)> = vec![(s.tick, None); s.clients.len()];
+    let honest = s.join();
+    s.clients[honest].view = Some(view_at(128.0, 128.0));
+    let joined = s.tick;
+    let mut poke = 0u16;
+    let mut converged = None;
+    for _ in 0..40_000 {
+        for &i in &slow {
+            let Some(conn) = s.conn(i) else { continue };
+            let next = s.server.voxel().catch_up(conn).map(|c| c.3);
+            if next != last[i].1 {
+                last[i] = (s.tick, next);
+            }
+            if s.tick - last[i].0 >= drip {
+                continue;
+            }
+            while s.server.core.queued_rpcs(conn) < Some(CATCHUP_QUEUE_WATERMARK) {
+                let _ = s.server.core.send_rpc_to(conn, Poke { id: poke });
+                poke = poke.wrapping_add(1);
+            }
+        }
+        s.step();
+        if agrees(&s, honest) {
+            converged = Some(s.tick - joined);
+            break;
+        }
+    }
+    assert!(
+        slow.iter().all(|&i| s.conn(i).is_some()),
+        "every slow reader stayed connected"
+    );
+    let v = s.server.voxel().stats().clone();
+    let hz = u64::from(HZ);
+    let rate = u64::from(s.server.voxel().catchup_kbps()) * 1024;
+    let page_time = (pages * (MAX_PAGE_BYTES as u64 + 30) * hz).div_ceil(rate);
+    let bound = CATCHUP_STALL_SECONDS * hz + CATCHUP_SLOW_FACTOR * page_time;
+    let took = converged.unwrap_or_else(|| panic!("the honest client never converged: {v:?}"));
+    println!(
+        "{slow_count} slow readers of {pages} pages; the honest joiner converged in {took} ticks, \
+         bound {bound} plus its own {page_time}; {} slow, {} stalled",
+        v.catchups_slow, v.catchups_stalled
+    );
+    assert!(v.catchups_slow >= 1, "{v:?}");
+    assert_eq!(
+        v.catchups_stalled, 0,
+        "the slow readers dodged the stall rule: {v:?}"
+    );
+    assert!(
+        took <= bound + page_time + 10 * hz,
+        "converged in {took} ticks, over {bound} + {page_time}"
+    );
+    assert!(v.peak_catchup_bytes <= MAX_CATCHUP_BYTES_HELD);
 }
 
 // The snapshot, the bounds and memory.

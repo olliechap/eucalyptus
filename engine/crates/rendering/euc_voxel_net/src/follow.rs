@@ -21,7 +21,7 @@ use crate::{
     batch_message_bytes, NetEdits, NetVoxelField, NetVoxelRegion, VoxelEditBatch, VoxelEditRequest,
     VoxelFollowStats, VoxelNetDesc, VoxelNetError, VoxelNetFields, VoxelRegionPage, VoxelResync,
     EDITS_HEADER_BYTES, MAX_ASSEMBLY_BUFFER_BYTES, MAX_EDITS_PER_REQUEST, MAX_EDIT_BYTES,
-    MAX_PAGE_BYTES, MAX_REGION_PIXELS, RESYNC_PER_SECOND,
+    MAX_PAGE_BYTES, MAX_REGION_PIXELS, RESYNC_PER_SECOND, RESYNC_RETRY_SECONDS,
 };
 
 /// The client's `NetSend` callback that sends its flagged resyncs.
@@ -63,6 +63,9 @@ struct RegionFollow {
     seen: bool,
     /// A resync waits to be sent for it (one flag a region, E9).
     resync: bool,
+    /// The server tick its last resync was sent at, while it has not synced since: a region
+    /// still `Unsynced` [`RESYNC_RETRY_SECONDS`] later asks again (C3).
+    sent_at: Option<u64>,
 }
 
 impl Default for RegionFollow {
@@ -74,6 +77,7 @@ impl Default for RegionFollow {
             warned: false,
             seen: false,
             resync: false,
+            sent_at: None,
         }
     }
 }
@@ -312,6 +316,7 @@ impl VoxelFollow {
                 r.proxy = Some(e);
                 r.warned = false;
                 r.resync = false;
+                r.sent_at = None;
                 // A new proxy is a new spawn: whatever was assembled or refused for the old one
                 // goes (G2).
                 if self
@@ -355,6 +360,7 @@ impl VoxelFollow {
                 r.proxy = None;
                 r.state = VoxelFollowState::Unsynced;
                 r.resync = false;
+                r.sent_at = None;
                 if self
                     .assembly
                     .is_some_and(|a| a.run.field == id && a.run.i == i)
@@ -621,7 +627,12 @@ impl VoxelFollow {
                         self.stats.stale += 1;
                         continue;
                     }
-                    let Some(a) = self.assembly.as_mut() else {
+                    // Only into the assembly of this very region (#878 review N1).
+                    let Some(a) = self
+                        .assembly
+                        .as_mut()
+                        .filter(|a| a.run.field == b.field && a.run.i == i)
+                    else {
                         self.stats.dropped += 1;
                         continue;
                     };
@@ -666,7 +677,31 @@ impl VoxelFollow {
     /// Sends the flagged resyncs from the cursor, under the client's own bucket of
     /// [`RESYNC_PER_SECOND`] (E9). `RateLimited` and `RpcQueueFull` keep the flag;
     /// `RpcNotConnected` (a replay) clears every flag, leaving the regions at what they hold.
+    ///
+    /// First, a region still `Unsynced` [`RESYNC_RETRY_SECONDS`] after its last resync was sent,
+    /// with a proxy and no refused run in flight, is flagged again (#878 review C3): replication
+    /// may have refused that resync as `RateLimited` on the server, and nothing else would ask.
+    /// A region that synced or is assembling stops retrying. Allocates nothing.
     fn send_resyncs(&mut self, client: &mut ReplicationClient, fields: &VoxelNetFields) {
+        let now = client.server_tick().unwrap_or(0);
+        let hz = client.server_tick_rate().unwrap_or(60);
+        let retry = RESYNC_RETRY_SECONDS * u64::from(hz);
+        let dropped_run = self.dropped_run;
+        for (&id, f) in self.fields.iter_mut() {
+            for (i, r) in f.regions.iter_mut().enumerate() {
+                let Some(t) = r.sent_at else {
+                    continue;
+                };
+                if r.state != VoxelFollowState::Unsynced || r.proxy.is_none() {
+                    r.sent_at = None;
+                } else if !r.resync
+                    && now.saturating_sub(t) >= retry
+                    && !dropped_run.is_some_and(|k| k.field == id && k.i == i)
+                {
+                    r.resync = true;
+                }
+            }
+        }
         let total: usize = self.fields.values().map(|f| f.regions.len()).sum();
         if total == 0
             || !self
@@ -676,8 +711,6 @@ impl VoxelFollow {
         {
             return;
         }
-        let now = client.server_tick().unwrap_or(0);
-        let hz = client.server_tick_rate().unwrap_or(60);
         let pps = u32::from(RESYNC_PER_SECOND);
         let bucket = self
             .resync_bucket
@@ -719,6 +752,9 @@ impl VoxelFollow {
             }) {
                 Ok(()) => {
                     r.resync = false;
+                    if r.sent_at.replace(now).is_some() {
+                        self.stats.resyncs_retried += 1;
+                    }
                     bucket.take(1, hz);
                     self.stats.resyncs_sent += 1;
                     self.resync_cursor = flat + 1;
@@ -917,6 +953,10 @@ pub fn follow_state(
 /// pixel bucket, a burst of one second against the server's two: `TooLarge` for a cost past the
 /// whole bucket, `Budget` when it is short now (refilled by the server ticks heard). Then
 /// [`ReplicationClient::send_rpc`], whose own rate limit may refuse it.
+///
+/// An `Ok` is not delivery. Under sustained heavy loss the server's replication can refuse the
+/// request as `RateLimited` (a loss burst lands the requests behind it together); it is then
+/// lost with no notice to the caller, and never applied on either end.
 pub fn request_edits(
     client: &mut ReplicationClient,
     world: &mut World,
