@@ -45,8 +45,20 @@ pub const BOUNCE_DIRECTIONS: usize = 64;
 pub const MIN_CARD_TEXELS: u32 = 4;
 /// Most levels a card's resolution is halved by distance and bias together.
 pub const MAX_CARD_LEVEL: u32 = 8;
-/// Share of the new estimate a later update of a texel's indirect light takes.
+/// Least share of the new estimate a later update of a texel's indirect light takes; it takes
+/// more where the estimate moved further than noise does ([`bounce_blend`], LGT-44).
 pub const BOUNCE_BLEND: f32 = 0.5;
+
+/// The share of a texel's new indirect estimate an update takes (LGT-44): [`BOUNCE_BLEND`], or
+/// the estimate's relative change in luminance `|e − o| / (e + o)` where that is larger, so a
+/// light switched on reaches the cards' bounces in a frame or two while a frame's noise (a few
+/// tens of percent) is still halved.
+pub fn bounce_blend(estimate: [f32; 3], old: [f32; 3]) -> f32 {
+    let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let (e, o) = (lum(estimate), lum(old));
+    let change = (e - o).abs() / (e + o).max(1e-4);
+    change.max(BOUNCE_BLEND).min(1.0)
+}
 
 const PI: f32 = std::f32::consts::PI;
 
@@ -1786,7 +1798,7 @@ impl CpuSurfaceCache {
             estimate
         } else {
             let o3 = [old[0], old[1], old[2]];
-            add(o3, scale(sub(estimate, o3), BOUNCE_BLEND))
+            add(o3, scale(sub(estimate, o3), bounce_blend(estimate, o3)))
         };
         Some((
             at,

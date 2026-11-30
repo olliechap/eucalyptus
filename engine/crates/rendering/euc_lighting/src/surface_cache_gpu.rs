@@ -748,7 +748,11 @@ fn surface_cache_light(@builtin(workgroup_id) wg: vec3<u32>,
     var indirect = estimate;
     if (tile.w == 0u) {
         let old = lighting[at * 2u + 1u].xyz;
-        indirect = old + (estimate - old) * BOUNCE_BLEND;
+        // `bounce_blend` in the twin (LGT-44).
+        let le = 0.2126 * estimate.x + 0.7152 * estimate.y + 0.0722 * estimate.z;
+        let lo = 0.2126 * old.x + 0.7152 * old.y + 0.0722 * old.z;
+        let blend = min(max(abs(le - lo) / max(le + lo, 1e-4), BOUNCE_BLEND), 1.0);
+        indirect = old + (estimate - old) * blend;
     }
     lighting[at * 2u] = vec4<f32>(direct, 0.0);
     lighting[at * 2u + 1u] = vec4<f32>(indirect, 0.0);
