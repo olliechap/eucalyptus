@@ -14,7 +14,7 @@ use euc_io::{
     VerifyMode, Vfs,
 };
 use euc_memory::PressureLevel;
-use euc_renderer_vt::twin::{sample_lod, CpuAtlas};
+use euc_renderer_vt::twin::{footprint, sample_grad, sample_lod, CpuAtlas};
 use euc_renderer_vt::{
     analyse_feedback, pack_feedback, FeedbackTarget, IoPageSource, TestPlane, VirtualTextureId,
     VirtualTextureSystem, VtCookDesc, VtGpu, VtHeader, VtOpen, VtSettings, VtTestMaterial, VT_WGSL,
@@ -53,6 +53,20 @@ fn probe(
     id: VirtualTextureId,
     queries: &[[f32; 3]],
 ) -> Vec<[f32; 4]> {
+    let input: Vec<[f32; 4]> = queries.iter().map(|q| [q[0], q[1], q[2], 0.0]).collect();
+    run_probe(device, gpu, id, PROBE, &input, queries.len())
+}
+
+/// A compute probe over `VT_WGSL`: `body` reads `inputs` and writes `count` outputs, one an
+/// invocation.
+fn run_probe(
+    device: &Device,
+    gpu: &VtGpu,
+    id: VirtualTextureId,
+    body: &str,
+    inputs_vec4: &[[f32; 4]],
+    count: usize,
+) -> Vec<[f32; 4]> {
     let layout = device
         .create_bind_group_layout(&BindGroupLayoutDesc::new(
             "vt probe",
@@ -63,7 +77,7 @@ fn probe(
         ))
         .unwrap();
     let library = ShaderLibrary::new();
-    let source = format!("{VT_WGSL}\n{PROBE}");
+    let source = format!("{VT_WGSL}\n{body}");
     let pipeline = device.pipeline_cache().get_or_create_blocking(
         &PipelineDesc::Compute(ComputePipelineDesc {
             label: "vt probe".into(),
@@ -73,15 +87,15 @@ fn probe(
         }),
         &library,
     );
-    let input: Vec<u8> = queries
+    let input: Vec<u8> = inputs_vec4
         .iter()
-        .flat_map(|q| [q[0], q[1], q[2], 0.0])
-        .flat_map(f32::to_le_bytes)
+        .flatten()
+        .flat_map(|f| f.to_le_bytes())
         .collect();
-    let size = queries.len() as u64 * 16;
+    let size = count as u64 * 16;
     let inputs = device
         .create_buffer_init(
-            &BufferDesc::new("vt probe in", size, BufferUsage::STORAGE),
+            &BufferDesc::new("vt probe in", input.len() as u64, BufferUsage::STORAGE),
             &input,
         )
         .unwrap();
@@ -108,7 +122,7 @@ fn probe(
         encoder.set_pipeline(pipeline);
         encoder.set_bind_group(0, group);
         encoder.set_bind_group(1, vt);
-        encoder.dispatch(queries.len() as u32, 1, 1);
+        encoder.dispatch(count as u32, 1, 1);
         encoder.end_compute_pass();
     });
     device
@@ -538,6 +552,331 @@ fn gpu_atlas_resizes_match_the_twin() {
     }
     // 85 pages: critical keeps 7 a side (49 slots), hard 10 (100), and back to the full 2048.
     assert_eq!(sides, [2048, 7 * 136, 10 * 136, 2048]);
-    assert_eq!(gpu.memory_bytes(), 2048 * 2048 * 4 + 85 * 4 + 64);
+    assert_eq!(
+        gpu.memory_bytes(),
+        2048 * 2048 * 4 + 85 * 4 + euc_renderer_vt::VtParams::BYTES
+    );
+    assert!(device.take_validation_errors().is_empty());
+}
+
+/// REND-41: `vt_sample_footprint` through `vt_footprint`, two vec4s a query:
+/// `(u, v, ddx)` and `(ddy, 0, 0)`.
+const ANISO_PROBE: &str = r#"
+@group(0) @binding(0) var<storage, read> inputs: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> outputs: array<vec4<f32>>;
+@group(1) @binding(0) var<uniform> vt: VtParams;
+@group(1) @binding(1) var vt_table: texture_2d<u32>;
+@group(1) @binding(2) var vt_atlas: texture_2d<f32>;
+@group(1) @binding(3) var vt_samp: sampler;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let a = inputs[id.x * 2u];
+    let b = inputs[id.x * 2u + 1u];
+    let f = vt_footprint(vt, a.zw, b.xy);
+    outputs[id.x] = vt_sample_footprint(vt, vt_table, vt_atlas, vt_samp, a.xy, f);
+}
+"#;
+
+#[test]
+fn gpu_anisotropic_sampling_matches_the_twin() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    for desc in [unorm(), VtCookDesc::default()] {
+        let cooked = cook(1024, 1024, &desc);
+        let header = VtHeader::decode(&cooked).unwrap();
+        let mut system = VirtualTextureSystem::new(settings(), header.format);
+        let id = system.add(&header).unwrap();
+        let mut gpu = VtGpu::new(&device, settings(), header.format).unwrap();
+        gpu.add(&device, id, &header).unwrap();
+        let mut atlas = CpuAtlas::new(&settings(), header.format);
+        let mut source = ScriptedSource::new(0).with(0, cooked);
+        // The top-left quarter of mip 0: footprints across its edge span resident and missing
+        // pages.
+        let mut words = Vec::new();
+        for y in 0..4 {
+            for x in 0..4 {
+                words.extend(pack_feedback(id, 0, x, y));
+            }
+        }
+        for frame in 0..4 {
+            source.frame = frame;
+            system.submit_feedback(frame, &words);
+            let update = system.update(frame, &mut source);
+            gpu.apply(&device, update).unwrap();
+            atlas.apply(update);
+        }
+        let layout = system.layout(id).unwrap();
+        let t = 1.0 / 1024.0;
+        let derivatives = [
+            ([1.0 * t, 0.0], [0.0, 1.0 * t]),
+            ([1.3 * t, 0.0], [0.0, 7.6 * t]),
+            ([9.0 * t, 0.4 * t], [0.0, 1.1 * t]),
+            ([3.0 * t, 3.0 * t], [-0.5 * t, 0.5 * t]),
+            ([0.7 * t, 0.2 * t], [2.0 * t, 30.0 * t]),
+            ([20.0 * t, 0.0], [0.0, 2.5 * t]),
+        ];
+        let mut queries = Vec::new();
+        for j in 0..9 {
+            for i in 0..9 {
+                for (ddx, ddy) in derivatives {
+                    queries.push((
+                        [i as f32 / 8.0 * 1.1 - 0.05, j as f32 / 8.0 + 0.003],
+                        ddx,
+                        ddy,
+                    ));
+                }
+            }
+        }
+        let input: Vec<[f32; 4]> = queries
+            .iter()
+            .flat_map(|(uv, ddx, ddy)| [[uv[0], uv[1], ddx[0], ddx[1]], [ddy[0], ddy[1], 0.0, 0.0]])
+            .collect();
+        for anisotropy in [1, 4, 16] {
+            gpu.set_anisotropy(&device, anisotropy).unwrap();
+            assert_eq!(gpu.anisotropy(), anisotropy);
+            let got = run_probe(&device, &gpu, id, ANISO_PROBE, &input, queries.len());
+            let mut worst = 0.0f32;
+            let mut taps = 0u32;
+            for ((uv, ddx, ddy), g) in queries.iter().zip(&got) {
+                let want = sample_grad(&system, &atlas, id, *uv, *ddx, *ddy, anisotropy);
+                taps = taps.max(footprint(&layout, *ddx, *ddy, 0.0, anisotropy).taps);
+                for c in 0..4 {
+                    worst = worst.max((g[c] - want[c]).abs());
+                }
+            }
+            println!(
+                "{:?} anisotropy {anisotropy} (up to {taps} taps): largest GPU and twin difference {worst}",
+                header.format
+            );
+            assert_eq!(taps, anisotropy);
+            assert!(
+                worst <= 2.0 / 255.0,
+                "{:?} anisotropy {anisotropy}: the GPU differs from the twin by {worst}",
+                header.format
+            );
+        }
+    }
+    assert!(device.take_validation_errors().is_empty());
+}
+
+/// The first feedback that lands for the test material's plane: draws feedback frame by frame
+/// and collects without waiting.
+fn landed_feedback(
+    device: &Device,
+    gpu: &VtGpu,
+    id: VirtualTextureId,
+    material: &VtTestMaterial,
+    target: &mut FeedbackTarget,
+) -> Vec<u32> {
+    for frame in 0..200 {
+        device.submit_with("vt feedback", |encoder| {
+            material.draw_feedback(encoder, target, gpu.bind_group(id).unwrap());
+            target.record_readback(encoder, frame).unwrap();
+        });
+        if let Some((_, words)) = target.collect(device).into_iter().next() {
+            return words;
+        }
+    }
+    panic!("feedback did not land within 200 frames");
+}
+
+#[test]
+fn gpu_feedback_asks_for_the_minor_axis_level() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let cooked = cook(4096, 4096, &unorm());
+    let header = VtHeader::decode(&cooked).unwrap();
+    let mut system = VirtualTextureSystem::new(settings(), header.format);
+    let id = system.add(&header).unwrap();
+    let mut gpu = VtGpu::new(&device, settings(), header.format).unwrap();
+    gpu.add(&device, id, &header).unwrap();
+    let shaders = ShaderLibrary::new();
+    let material = VtTestMaterial::new(
+        &device,
+        &shaders,
+        gpu.bind_group_layout(),
+        Format::Rgba8Unorm,
+    )
+    .unwrap();
+    // A grazing view: 1 m up over a 64 m plane.
+    material
+        .set_plane(&device, &ground(1.0, 64.0, 1.0))
+        .unwrap();
+    let mut mean_mip = Vec::new();
+    let mut pages = Vec::new();
+    for anisotropy in [1, 8] {
+        gpu.set_anisotropy(&device, anisotropy).unwrap();
+        let mut target = FeedbackTarget::new(&device, 256, 256, 16).unwrap();
+        let words = landed_feedback(&device, &gpu, id, &material, &mut target);
+        let mips: Vec<f32> = words
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter_map(|w| euc_renderer_vt::unpack_feedback(*w))
+            .map(|k| f32::from(k.mip))
+            .collect();
+        assert!(!mips.is_empty());
+        let mut asked = Vec::new();
+        analyse_feedback(&words, &mut Vec::new(), &mut asked);
+        mean_mip.push(mips.iter().sum::<f32>() / mips.len() as f32);
+        pages.push(asked.len());
+    }
+    println!(
+        "grazing plane feedback: mean mip {:.2} at anisotropy 1, {:.2} at 8; pages asked {} and {}",
+        mean_mip[0], mean_mip[1], pages[0], pages[1]
+    );
+    assert!(
+        mean_mip[1] + 1.0 < mean_mip[0],
+        "anisotropy 8 asks for finer mips: {mean_mip:?}"
+    );
+    assert!(device.take_validation_errors().is_empty());
+}
+
+/// Mean taps a pixel of the test material's `ground(1, side, height)` plane in a `size`
+/// square target under `anisotropy`, from the rays through pixel centres and their
+/// neighbours (the derivatives the colour pass takes).
+fn mean_taps(
+    layout: &euc_renderer_vt::VtLayout,
+    side: f32,
+    height: f32,
+    size: u32,
+    anisotropy: u32,
+) -> (f64, f64) {
+    let h = side / 2.0;
+    let eye = [0.0f32, -h + 0.5, height];
+    let f = {
+        let d = [-eye[0], -eye[1], -eye[2]];
+        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        [d[0] / l, d[1] / l, d[2] / l]
+    };
+    let s = {
+        let c = [f[1], -f[0], 0.0f32];
+        let l = (c[0] * c[0] + c[1] * c[1]).sqrt();
+        [c[0] / l, c[1] / l, 0.0]
+    };
+    let u = [
+        s[1] * f[2] - s[2] * f[1],
+        s[2] * f[0] - s[0] * f[2],
+        s[0] * f[1] - s[1] * f[0],
+    ];
+    let tan = (0.5f32).tan();
+    let uv_at = |px: f32, py: f32| -> Option<[f32; 2]> {
+        let x = px / size as f32 * 2.0 - 1.0;
+        let y = 1.0 - py / size as f32 * 2.0;
+        let d: [f32; 3] = std::array::from_fn(|i| f[i] + s[i] * x * tan + u[i] * y * tan);
+        if d[2] >= 0.0 {
+            return None;
+        }
+        let t = -eye[2] / d[2];
+        let p = [eye[0] + d[0] * t, eye[1] + d[1] * t];
+        let uv = [(p[0] + h) / side, (p[1] + h) / side];
+        (uv[0] >= 0.0 && uv[0] <= 1.0 && uv[1] >= 0.0 && uv[1] <= 1.0).then_some(uv)
+    };
+    let (mut taps, mut pixels, mut grazing) = (0u64, 0u64, 0u64);
+    for py in 0..size {
+        for px in 0..size {
+            let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+            let (Some(c), Some(r), Some(d)) =
+                (uv_at(cx, cy), uv_at(cx + 1.0, cy), uv_at(cx, cy + 1.0))
+            else {
+                continue;
+            };
+            let ddx = [r[0] - c[0], r[1] - c[1]];
+            let ddy = [d[0] - c[0], d[1] - c[1]];
+            let fp = footprint(layout, ddx, ddy, 0.0, anisotropy);
+            taps += u64::from(fp.taps);
+            pixels += 1;
+            grazing += u64::from(fp.taps > 1);
+        }
+    }
+    (
+        taps as f64 / pixels.max(1) as f64,
+        grazing as f64 / pixels.max(1) as f64,
+    )
+}
+
+/// REND-41's cost on the test scene: the test material's grazing plane, all pages resident,
+/// drawn at anisotropy 1 and 8. Prints mean taps a pixel and the colour pass's time on this
+/// adapter (lavapipe in CI, so a CPU's cost, not a GPU's).
+#[test]
+fn measure_vt_anisotropy_cost() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let cooked = cook(4096, 4096, &unorm());
+    let header = VtHeader::decode(&cooked).unwrap();
+    let settings = VtSettings {
+        atlas_size: 8192,
+        ..VtSettings::default()
+    };
+    let mut system = VirtualTextureSystem::new(settings, header.format);
+    let id = system.add(&header).unwrap();
+    let mut gpu = VtGpu::new(&device, settings, header.format).unwrap();
+    gpu.add(&device, id, &header).unwrap();
+    let mut source = ScriptedSource::new(0).with(0, cooked);
+    let layout = header.layout;
+    for frame in 0..48 {
+        source.frame = frame;
+        for m in 0..layout.mips() {
+            system.submit_feedback(frame, &ask_mip(&layout, id.0, m));
+        }
+        let update = system.update(frame, &mut source);
+        gpu.apply(&device, update).unwrap();
+    }
+    assert_eq!(system.stats().resident as u32, layout.page_count());
+    let shaders = ShaderLibrary::new();
+    let material = VtTestMaterial::new(
+        &device,
+        &shaders,
+        gpu.bind_group_layout(),
+        Format::Rgba8Unorm,
+    )
+    .unwrap();
+    let (side, height, size) = (64.0, 1.0, 512);
+    material
+        .set_plane(&device, &ground(1.0, side, height))
+        .unwrap();
+    let color = device
+        .create_texture(&TextureDesc::d2(
+            "vt color",
+            size,
+            size,
+            Format::Rgba8Unorm,
+            TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+        ))
+        .unwrap();
+    let frames = 8;
+    let mut times = Vec::new();
+    for anisotropy in [1u32, 8] {
+        gpu.set_anisotropy(&device, anisotropy).unwrap();
+        // One frame to warm the pipeline, then the timed ones and a read that waits for them.
+        let draw = |n: u32| {
+            for _ in 0..n {
+                device.submit_with("vt cost", |encoder| {
+                    material.draw_color(encoder, color, [0.0; 4], gpu.bind_group(id).unwrap());
+                });
+            }
+            device.read_texture_rgba8(color).unwrap()
+        };
+        draw(1);
+        let start = std::time::Instant::now();
+        draw(frames);
+        let ms = start.elapsed().as_secs_f64() * 1e3 / f64::from(frames);
+        let (taps, grazing) = mean_taps(&layout, side, height, size, anisotropy);
+        println!(
+            "anisotropy {anisotropy}: {taps:.2} taps a plane pixel ({:.0}% take more than one), \
+             colour pass {ms:.2} ms a frame at {size}x{size}",
+            grazing * 100.0
+        );
+        times.push((taps, ms));
+    }
+    assert!((times[0].0 - 1.0).abs() < 1e-9);
+    assert!(
+        times[1].0 > 1.5,
+        "a grazing plane takes several taps: {times:?}"
+    );
     assert!(device.take_validation_errors().is_empty());
 }

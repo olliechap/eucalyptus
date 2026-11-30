@@ -15,9 +15,17 @@ use crate::system::VtSettings;
 ///   page table; a page that is not resident reads its nearest resident ancestor, and nothing
 ///   resident reads the fallback colour.
 /// - `vt_sample_lod(p, table, atlas, samp, uv, lod)`: trilinear, two mips blended.
-/// - `vt_sample(p, table, atlas, samp, uv, ddx, ddy)`: `vt_sample_lod` at `vt_lod`.
+/// - `vt_footprint(p, ddx, ddy)`: a pixel's footprint (REND-41): the tap axis (the major
+///   axis, in texture coordinates), the level of detail from the minor axis and the tap count,
+///   up to `p.anisotropy`. At anisotropy 1 it is one tap at `vt_lod`.
+/// - `vt_sample_footprint(p, table, atlas, samp, uv, f)`: the average of `f.taps` trilinear
+///   samples along the axis, each through the page table for its own uv, so no tap reads
+///   another page's slot.
+/// - `vt_sample(p, table, atlas, samp, uv, ddx, ddy)`: `vt_sample_footprint` at
+///   `vt_footprint`.
 /// - `vt_feedback(p, uv, ddx, ddy)`: the two feedback words for the page the finer trilinear
-///   level falls in, biased by `p.feedback_bias` for a target smaller than the view.
+///   level of the footprint falls in, biased by `p.feedback_bias` for a target smaller than
+///   the view.
 ///
 /// `table` is the texture's `R32Uint` indirection texture, `atlas` the physical atlas of its
 /// page format and `samp` a linear, clamping sampler with no mips.
@@ -35,6 +43,7 @@ struct VtParams {
     feedback_bias: f32,
     address: u32,
     fallback: vec4<f32>,
+    anisotropy: u32,
 };
 
 const VT_ENTRY_VALID: u32 = 16777216u;
@@ -112,6 +121,49 @@ fn vt_sample_lod(
     return mix(a, b, l - f0);
 }
 
+struct VtFootprint {
+    axis: vec2<f32>,
+    lod: f32,
+    taps: u32,
+};
+
+fn vt_footprint(p: VtParams, ddx: vec2<f32>, ddy: vec2<f32>) -> VtFootprint {
+    let s = vec2<f32>(p.size);
+    let a = ddx * s;
+    let b = ddy * s;
+    let la = dot(a, a);
+    let lb = dot(b, b);
+    let major2 = max(la, lb);
+    let area = abs(a.x * b.y - a.y * b.x);
+    let n = f32(max(p.anisotropy, 1u));
+    let ratio = clamp(major2 / max(area, 1e-30), 1.0, n);
+    var f: VtFootprint;
+    f.axis = select(ddy, ddx, la >= lb);
+    f.lod = vt_lod(p, ddx, ddy) - log2(ratio);
+    f.taps = u32(clamp(ceil(ratio - 0.0625), 1.0, n));
+    return f;
+}
+
+fn vt_sample_footprint(
+    p: VtParams,
+    table: texture_2d<u32>,
+    atlas: texture_2d<f32>,
+    samp: sampler,
+    uv: vec2<f32>,
+    f: VtFootprint,
+) -> vec4<f32> {
+    if (f.taps <= 1u) {
+        return vt_sample_lod(p, table, atlas, samp, uv, f.lod);
+    }
+    let n = f32(f.taps);
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i < f.taps; i = i + 1u) {
+        let t = (f32(i) + 0.5) / n - 0.5;
+        sum = sum + vt_sample_lod(p, table, atlas, samp, uv + f.axis * t, f.lod);
+    }
+    return sum / n;
+}
+
 fn vt_sample(
     p: VtParams,
     table: texture_2d<u32>,
@@ -121,12 +173,12 @@ fn vt_sample(
     ddx: vec2<f32>,
     ddy: vec2<f32>,
 ) -> vec4<f32> {
-    return vt_sample_lod(p, table, atlas, samp, uv, vt_lod(p, ddx, ddy));
+    return vt_sample_footprint(p, table, atlas, samp, uv, vt_footprint(p, ddx, ddy));
 }
 
 fn vt_feedback(p: VtParams, uv_in: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec2<u32> {
     let uv = vt_address(p, uv_in);
-    let l = clamp(vt_lod(p, ddx, ddy) + p.feedback_bias, 0.0, f32(p.mips - 1u));
+    let l = clamp(vt_footprint(p, ddx, ddy).lod + p.feedback_bias, 0.0, f32(p.mips - 1u));
     let m = u32(floor(l));
     let page = vt_page_of(p, uv, m);
     return vec2<u32>(p.vt_index, (m << 28u) | (page.y << 14u) | page.x);
@@ -327,7 +379,7 @@ impl VtFeedbackHeader {
     }
 }
 
-/// The `VtParams` uniform of one texture, 64 bytes.
+/// The `VtParams` uniform of one texture, 80 bytes (64 before REND-41 added `anisotropy`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct VtParams {
     pub size: [u32; 2],
@@ -345,10 +397,12 @@ pub struct VtParams {
     pub address: u32,
     /// Linear RGBA.
     pub fallback: [f32; 4],
+    /// `r.vt.anisotropy`: the most taps along a footprint's major axis; 1 is trilinear.
+    pub anisotropy: u32,
 }
 
 impl VtParams {
-    pub const BYTES: u64 = 64;
+    pub const BYTES: u64 = 80;
 
     pub fn new(id: VirtualTextureId, header: &VtHeader, settings: &VtSettings) -> Self {
         let l = header.layout;
@@ -375,6 +429,15 @@ impl VtParams {
                 VtAddress::Wrap => 1,
             },
             fallback,
+            anisotropy: settings.anisotropy.max(1),
+        }
+    }
+
+    /// The same parameters with another `r.vt.anisotropy` (REND-41).
+    pub fn with_anisotropy(self, anisotropy: u32) -> Self {
+        Self {
+            anisotropy: anisotropy.max(1),
+            ..self
         }
     }
 
@@ -388,9 +451,9 @@ impl VtParams {
         }
     }
 
-    pub fn to_bytes(&self) -> [u8; 64] {
-        let mut out = [0u8; 64];
-        let words: [u32; 16] = [
+    pub fn to_bytes(&self) -> [u8; 80] {
+        let mut out = [0u8; 80];
+        let words: [u32; 17] = [
             self.size[0],
             self.size[1],
             self.page_texels,
@@ -407,6 +470,7 @@ impl VtParams {
             self.fallback[1].to_bits(),
             self.fallback[2].to_bits(),
             self.fallback[3].to_bits(),
+            self.anisotropy,
         ];
         for (i, w) in words.iter().enumerate() {
             out[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());

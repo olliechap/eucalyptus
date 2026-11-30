@@ -346,6 +346,28 @@ impl VtGpu {
         Ok(())
     }
 
+    /// `r.vt.anisotropy` of the textures added from now on and of every texture already
+    /// added: their `VtParams` are written again (REND-41). No pipeline or group changes.
+    pub fn set_anisotropy(&mut self, device: &Device, anisotropy: u32) -> Result<(), VtError> {
+        let anisotropy = anisotropy.clamp(1, 16);
+        self.settings.anisotropy = anisotropy;
+        for t in self.textures.values_mut() {
+            if t.values.anisotropy == anisotropy {
+                continue;
+            }
+            t.values = t.values.with_anisotropy(anisotropy);
+            device
+                .write_buffer(t.params, 0, &t.values.to_bytes())
+                .map_err(rhi)?;
+        }
+        Ok(())
+    }
+
+    /// The `r.vt.anisotropy` the textures sample with.
+    pub fn anisotropy(&self) -> u32 {
+        self.settings.anisotropy.max(1)
+    }
+
     /// Writes every texture's whole table: after [`VtGpu::add`] of a texture that already has
     /// resident pages.
     pub fn write_tables(

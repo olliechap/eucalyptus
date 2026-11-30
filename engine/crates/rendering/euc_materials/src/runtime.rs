@@ -4094,6 +4094,8 @@ impl MaterialRuntime {
                 feedback_bias: 0.0,
                 address: 0,
                 fallback: VT_PLACEHOLDER_COLOR,
+                // Every tap reads the placeholder colour: one is enough.
+                anisotropy: 1,
             };
             let params = device.create_buffer_init(
                 &BufferDesc::new(

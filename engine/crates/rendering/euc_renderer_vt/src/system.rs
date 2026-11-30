@@ -43,6 +43,7 @@ pub const PRESSURE_SOFT_PCT: &str = "r.vt.pressure_soft_pct";
 pub const PRESSURE_HARD_PCT: &str = "r.vt.pressure_hard_pct";
 pub const PRESSURE_CRITICAL_PCT: &str = "r.vt.pressure_critical_pct";
 pub const PRESSURE_RECOVER_FRAMES: &str = "r.vt.pressure_recover_frames";
+pub const ANISOTROPY: &str = "r.vt.anisotropy";
 
 /// Mips 0 and 1 are "near": their requests are `Visible` and due in 2 frames, and the page
 /// latency budget row is measured on them.
@@ -94,6 +95,9 @@ pub struct VtSettings {
     pub pressure_critical_pct: u32,
     /// `r.vt.pressure_recover_frames`: frames pressure must stay lower before the atlas grows.
     pub pressure_recover_frames: u32,
+    /// `r.vt.anisotropy`: the most taps a sample takes along its footprint's major axis
+    /// (REND-41); 1 is trilinear.
+    pub anisotropy: u32,
 }
 
 impl Default for VtSettings {
@@ -111,6 +115,7 @@ impl Default for VtSettings {
             pressure_hard_pct: 50,
             pressure_critical_pct: 25,
             pressure_recover_frames: 120,
+            anisotropy: 8,
         }
     }
 }
@@ -161,6 +166,9 @@ impl VtSettings {
         }
         if let Some(v) = int(PRESSURE_RECOVER_FRAMES, 0.0, 3600.0) {
             s.pressure_recover_frames = v;
+        }
+        if let Some(v) = int(ANISOTROPY, 1.0, 16.0) {
+            s.anisotropy = v;
         }
         s
     }
