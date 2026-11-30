@@ -38,6 +38,8 @@ mod radiance_cache_gpu;
 pub mod reference;
 mod reflections;
 mod runtime_captures;
+pub mod screen_probes;
+mod screen_probes_gpu;
 pub mod sdf_clipmap;
 pub mod settings;
 pub mod shaders;
@@ -86,6 +88,15 @@ pub use radiance_cache_gpu::{RadianceCacheGpu, RADIANCE_CACHE_PROBES, RADIANCE_C
 #[doc(hidden)]
 pub use runtime_captures::gpu_bc6h_encode;
 pub use runtime_captures::{PREFILTER_SAMPLES, RUNTIME_CAPTURE_VIEW};
+pub use screen_probes::{
+    CpuScreenProbes, ScreenInputs, ScreenProbe, ScreenProbeLayout, ScreenProbeSettings,
+    ScreenProbeStats, ScreenView,
+};
+pub use screen_probes_gpu::{
+    ScreenProbesGpu, ScreenTextures, SCREEN_PROBE_DIFFUSE, SCREEN_PROBE_FILTER_PASS,
+    SCREEN_PROBE_GATHER_PASS, SCREEN_PROBE_HZB_PASS, SCREEN_PROBE_PASSES, SCREEN_PROBE_PLACE_PASS,
+    SCREEN_PROBE_SH, SCREEN_PROBE_TRACE_PASS,
+};
 pub use sdf_clipmap::{ClipmapSettings, ClipmapStats, SdfClipmap};
 pub use settings::{
     AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod,

@@ -313,6 +313,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Public API sketch",
         ),
         (
@@ -325,6 +326,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Public API sketch",
         ),
         (

@@ -329,6 +329,12 @@ impl Session {
     /// runs its schedule (stage 2), flushes the voxel server (stage 3), sends and flushes;
     /// clients poll, receive and run their schedules (the follow).
     pub fn step(&mut self) {
+        self.step_with(|_, _| {});
+    }
+
+    /// [`Session::step`], calling `before_flush` with the server's core and world just before
+    /// the voxel flush, where the sync pass reads what multicast reaches.
+    pub fn step_with(&mut self, mut before_flush: impl FnMut(&ReplicationServer, &mut World)) {
         self.now = self.now.add_micros(TICK_US);
         self.tick += 1;
         let now = self.now;
@@ -359,6 +365,7 @@ impl Session {
         if self.schedule {
             s.world.run_schedule();
         }
+        before_flush(&s.core, &mut s.world);
         if self.flush {
             flush_voxel_server(&mut s.core, &mut s.world, self.tick);
         }

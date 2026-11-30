@@ -50,10 +50,10 @@
   replicate but there is no catch-up or resync until VOX-08e, so it is not for sessions with
   late joiners (VOX-08d, review).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades,
-  catch-up and resync for replicated edits (VOX-08e), the sync pass's cost (VOX-12), the agent
-  surface (VOX-10).
+  catch-up and resync for replicated edits (VOX-08e), the sync pass's cost (VOX-12, review), the
+  connection prune (VOX-13), the agent surface (VOX-10).
 
-v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08e under P4m.
+v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08e, VOX-12 and VOX-13 under P4m.
 
 ## Work packages
 
@@ -1639,7 +1639,7 @@ section 4.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-08d | todo |
+| P4m | S | VOX-08d | review |
 
 **Goal.** Filed by VOX-08d under `reviews/p4m-b16d-vox08d-plan-ruling.md` R9. The server's sync
 pass, the first step of `flush_voxel_server`, asks `ReplicationServer::multicast_reaches` once
@@ -1660,6 +1660,49 @@ and `cargo run -p xtask -- ci` pass.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Performance budgets, Integration points:
 replication).
+
+**Built (review).** Plan `reviews/p4m-b17-vox12-plan.md`, approved with conditions 1 to 5.
+- **Replication: one read-only accessor.** `ReplicationServer::multicast_reached(conn)` yields
+  every entity a multicast queued now would reach on `conn`, in ascending `NetEntity` order: the
+  client's relevant list (grace included) filtered by the same `sendable` rule
+  `multicast_reaches` uses. `None` for a connection that is not a client; allocates nothing;
+  changes no state. `multicast_reached_is_the_set_multicast_reaches_is_true_for`
+  (`euc_replication/tests/relevancy.rs`) checks the set and the strict order over 200 ticks with
+  entities leaving past the grace, a held `Spawn` and a held `Despawn`.
+- **The sync pass.** `VoxelNetServer` keeps `by_net` (every region's net and its index, sorted by
+  net, rebuilt only when a region gains its net) and a bit a region for `edited`. Each client is
+  one merge-walk of `by_net` against `multicast_reached`, which holds pawns and other entities
+  between regions; the rules are VOX-08d's.
+- **Equivalence.** `the_sync_pass_matches_the_pairwise_model_after_every_send` (`edits_net.rs`):
+  two fields of 96 regions, the second added after 12 pawns so its nets sort after theirs, views
+  moving every 20 ticks, a join, a reconnect, pawns despawned and spawned, a held `Spawn` and a
+  held `Despawn`, and edits. Over 900 sends it checks every client's synced bit for every region
+  against an in-test model that asks `multicast_reaches` pair by pair, and asserts that some
+  reached list had a pawn between two regions. Two mutations of the walk (advancing past one
+  non-region only, and dropping the `edited` check) each fail it. `tests/alloc.rs` already
+  asserts that the idle flush, sync pass included, allocates nothing; it still passes.
+- **Measured** in a cloud container, optimised: the idle flush at 64 clients × 1,024 regions went
+  from 0.70 to 0.77 ms a send before to 0.110 to 0.114 ms after, under R9's 0.25 ms. The
+  reference-machine figure is carried to VER-20. `prune`, which is O(clients²), takes about
+  4 µs of that (0.107 ms with it removed), so it is filed as VOX-13 rather than changed here.
+
+### VOX-13 The voxel server's connection prune
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | VOX-12 | todo |
+
+**Goal.** Filed by VOX-12 (`reviews/p4m-b17-vox12-plan.md`, condition 3). `VoxelNetServer::prune`
+asks `core.clients().any(..)` for every key of five per-connection maps on every send, which is
+O(clients²): about 4 µs a send of VOX-12's 0.11 ms at 64 clients, measured in a cloud container.
+
+**Scope.** Check the keys against the clients in one merge-walk each, since both are in
+ascending `ConnectionId` order, allocating nothing; the rows kept and pruned stay the same.
+
+**Done when.** `stats_are_pruned_on_disconnect` and `tests/alloc.rs` pass; `cargo test -p
+euc_voxel_net` and `cargo run -p xtask -- ci` pass.
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md) (Memory).
 
 ### VOX-10 Voxel agent surface
 
