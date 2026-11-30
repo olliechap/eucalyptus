@@ -37,7 +37,21 @@ impl PacingClock for SystemClock {
         euc_platform::now_ns()
     }
 
+    /// In a browser build the page's one thread cannot sleep (`std::thread::sleep` panics on
+    /// wasm32), and nothing there should ask: the fallback provider cannot be turned on
+    /// (RHI-34). So a call is a bug, reported once, and returns at once.
     fn sleep_ns(&self, ns: u64) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::warn!(
+                    "euc_rhi: SystemClock::sleep_ns({ns}) on a page, which cannot sleep"
+                );
+            });
+            debug_assert!(false, "SystemClock::sleep_ns on a page (RHI-34)");
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::sleep(std::time::Duration::from_nanos(ns));
     }
 }
@@ -202,8 +216,9 @@ impl FallbackLatency {
     }
 
     /// Turns pacing on or off (`rhi.low_latency`). Off, sleeps return at once and GPU-done is
-    /// still reported.
+    /// still reported. In a browser build it stays off: the page cannot sleep (RHI-34).
     pub fn set_enabled(&self, on: bool) {
+        let on = on && !cfg!(target_arch = "wasm32");
         let mut state = self.state();
         state.enabled = on;
         state.report.enabled = on;
@@ -342,6 +357,38 @@ mod tests {
         fn sleep_ns(&self, ns: u64) {
             self.0.fetch_add(ns.max(1), Ordering::SeqCst);
         }
+    }
+
+    /// A GPU that never finishes anything: a pacer that waits on it would wait to its deadline.
+    #[cfg(target_family = "wasm")]
+    struct StuckGpu;
+
+    #[cfg(target_family = "wasm")]
+    impl GpuProgress for StuckGpu {
+        fn submitted(&self) -> u64 {
+            8
+        }
+        fn completed(&self) -> u64 {
+            0
+        }
+    }
+
+    /// RHI-34 C6: in a browser build pacing cannot be turned on, so `sleep` returns at once
+    /// even with frames stuck on the GPU, and never reaches `SystemClock::sleep_ns` (whose
+    /// `debug_assert` would fail the test).
+    #[cfg(target_family = "wasm")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn a_browser_never_paces() {
+        let provider = FallbackLatency::new(Arc::new(StuckGpu), Arc::new(SystemClock));
+        provider.set_enabled(true);
+        assert!(!provider.enabled());
+        for frame in 1..=4 {
+            provider.sleep(frame);
+        }
+        let report = provider.report();
+        assert_eq!(report.frames, 4);
+        assert_eq!(report.timeouts, 0);
+        assert!(report.last_sleep_ns < MAX_SLEEP_NS, "{report:?}");
     }
 
     /// A GPU that runs each submission after the one before it, for `gpu(index)` nanoseconds.

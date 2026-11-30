@@ -16,6 +16,17 @@ use crate::client::ClientDesc;
 /// What the loading line starts with when the game could not start; the browser smoke reads it.
 const COULD_NOT_START: &str = "The game could not start: ";
 
+/// Writes `message` to the browser's console as information; the browser smoke reads some.
+pub(crate) fn info(message: &str) {
+    web_sys::console::info_1(&message.into());
+}
+
+/// The console line naming the backend the page's device opened on (RHI-34); the browser
+/// smoke reads it to tell its WebGPU run from its WebGL2 one.
+pub(crate) fn backend_line(backend: euc_rhi::BackendKind) -> String {
+    format!("euc: gpu backend {}", backend.name())
+}
+
 /// Writes `message` to the browser's console as a warning: the client goes on after it.
 pub(crate) fn warn(message: &str) {
     web_sys::console::warn_1(&message.into());

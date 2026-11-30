@@ -309,6 +309,7 @@ impl OpenWindow {
     pub(crate) async fn open_on_page(self) -> Result<Client, String> {
         let (device, surface) =
             window_device_async(&self.program, &self.window, &|k| self.settings.value(k)).await?;
+        crate::web::info(&crate::web::backend_line(device.info().backend));
         self.open_on(device, surface)
     }
 }

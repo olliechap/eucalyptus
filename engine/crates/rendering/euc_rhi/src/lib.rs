@@ -37,6 +37,7 @@ mod device;
 mod handle;
 mod latency;
 mod lost;
+mod page;
 mod pass_timer;
 mod pipeline;
 mod pso_disk;
@@ -194,6 +195,10 @@ pub enum RhiError {
     Readback(String),
     #[error("timed out waiting for the GPU")]
     Timeout,
+    /// A blocking call on a page (a browser build), where nothing may wait; the text names the
+    /// call to use instead (RHI-34).
+    #[error("would block the page's thread; use {0}")]
+    WouldBlock(&'static str),
 }
 
 /// Every adapter on this machine with its caps, for a GPU probe. Empty without a GPU driver.
