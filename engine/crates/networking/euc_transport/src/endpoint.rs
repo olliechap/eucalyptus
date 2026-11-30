@@ -1046,7 +1046,7 @@ impl Endpoint {
             self.counters.handshakes_denied += 1;
             self.counters.layout_mismatch += 1;
             tracing::debug!(
-                %from,
+                peer_addr = %from,
                 "{}",
                 crate::TransportError::LayoutMismatch {
                     local: self.layout.layout_hash(),

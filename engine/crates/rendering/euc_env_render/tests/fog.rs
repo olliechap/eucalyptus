@@ -1752,3 +1752,71 @@ fn fog_smoke_off_is_unchanged() {
     rig.set("r.env.fog_smoke", SettingValue::Bool(true));
     assert_ne!(lit_volume(&mut rig, &view, 2), off);
 }
+
+/// The device's live textures and buffers once the GPU is idle and destroyed handles are
+/// retired.
+fn live(rig: &Rig) -> (u32, u32) {
+    let device = rig.r.device();
+    device.wait_idle().expect("idle");
+    device.collect_garbage();
+    let m = device.memory_report();
+    (m.textures, m.buffers)
+}
+
+#[test]
+fn fog_off_and_an_undrawn_view_free_their_fog() {
+    // ENV-29: turning the media off destroys every view's fog volumes and buffers, and a view
+    // no longer drawn destroys its own, so toggling never grows the device.
+    let Some(mut rig) = Rig::new(false, false) else {
+        return;
+    };
+    let view = camera(at(0.0, 2.0, 0.0), at(0.0, 2.0, -10.0));
+    let second = View::perspective(ViewId(7), at(0.0, 2.0, 0.0), 1.0, SIZE, SIZE)
+        .looking_at(at(10.0, 2.0, 0.0));
+    let one = std::slice::from_ref(&view);
+    // The first toggle makes what stays for the feature's life (the fog's pipelines and
+    // volume table); the counts after it are the baseline.
+    rig.env.set_fog_media(Some(test_media()));
+    rig.frame(one);
+    let on = live(&rig);
+    rig.env.set_fog_media(None);
+    rig.frame(one);
+    let off = live(&rig);
+    assert!(
+        off.0 + 2 <= on.0 && off.1 + 2 <= on.1,
+        "fog off destroys the view's volumes and buffers: on {on:?}, off {off:?}"
+    );
+    assert!(rig.env.fog_outputs(ViewId(0)).is_none());
+    for _ in 0..4 {
+        rig.env.set_fog_media(Some(test_media()));
+        rig.frame(one);
+        assert_eq!(live(&rig), on, "on again makes the same");
+        rig.env.set_fog_media(None);
+        rig.frame(one);
+        assert_eq!(live(&rig), off, "off again frees it all");
+    }
+    // Two views, then one: the view no longer drawn frees its fog.
+    rig.env.set_fog_media(Some(test_media()));
+    rig.frame(&[view.clone(), second.clone()]);
+    let both = live(&rig);
+    assert!(rig.env.fog_outputs(ViewId(7)).is_some());
+    assert!(both.0 > on.0 && both.1 > on.1, "{both:?} against {on:?}");
+    rig.frame(one);
+    // One view's fog is what fog off freed above. (The renderer's and the other features'
+    // own per-view state for the undrawn view is not the fog's.)
+    let fog = (on.0 - off.0, on.1 - off.1);
+    assert_eq!(
+        live(&rig),
+        (both.0 - fog.0, both.1 - fog.1),
+        "the undrawn view's fog is freed"
+    );
+    for _ in 0..3 {
+        rig.frame(&[view.clone(), second.clone()]);
+        assert_eq!(live(&rig), both, "drawing it again makes the same");
+        rig.frame(one);
+        assert_eq!(live(&rig), (both.0 - fog.0, both.1 - fog.1));
+    }
+    assert!(rig.env.fog_outputs(ViewId(7)).is_none());
+    assert!(rig.env.fog_outputs(ViewId(0)).is_some());
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}

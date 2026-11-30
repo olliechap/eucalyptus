@@ -984,6 +984,16 @@ in `engine/ci/det-math/allow.ron`. Write them as `x * x`, the same bits, and rem
 **Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md); VER-41 in
 [verification](../ai-tooling/verification.md).
 
+### ACHT-17 A policy for hits judged through a degraded rewind
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | NETC-52, ACHT-01 | todo |
+
+**Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, NETC-52). A removed static, such as a destroyed wall or door, that was dropped from physics' rewind window is missing from a view taken before its removal. A shot the victim saw as blocked can then be accepted through it. A player who removes many statics quickly can push older ones past `physics.rewind_max_colliders`. NETC-52 counts such views server-wide in `LagCompensationStats::degraded`, but a server-wide count cannot discount one verdict. Decide the policy per hit through `RewindBuffer::misses_dropped_static(view_time)`: reject the hit, re-check it against the present-time statics, or only discount it in the verdict signals. Have the ACHT soak report `degraded` beside its hit counts.
+
+**Done when.** A hit judged through a degraded view follows the chosen policy, an honest hit with no dropped static is unchanged, the soak reports `degraded`, and `cargo run -p xtask -- ci`. Detection changes get a person's review.
+
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.

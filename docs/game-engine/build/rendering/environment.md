@@ -3567,7 +3567,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | ENV-05 | todo |
+| P4m | XS | ENV-05 | review |
 
 **Goal.** Filed by the ENV-05 done ruling (`reviews/done-sweep/batch27-ruling-A.md`; `reviews/done-sweep/retro-ENV-05.md` S1). When `fog_media` is `None`,
 `EnvironmentFeature::prepare` calls `self.fog_views.clear()`, which drops each `FogView`'s `lit` and
@@ -3581,6 +3581,8 @@ absent from a frame.
 counts return to their starting values.
 
 **Spec.** [environment.md](../../modules/rendering/environment.md) (fog), ENV-05.
+
+**Built (review).** `FogView::destroy(device)` destroys the view's `lit` and `integrated` volumes and its `uniform`, `forward`, `media_acc` and smoke buffers. The grid-resize path uses it. After the fog is prepared each frame, it runs for every view when the media is off, and for each view id absent from `PrepareContext::views`; that view's `FogOutputs` entry goes too. The list of ids is collected only when there is one to free. Test: `fog_off_and_an_undrawn_view_free_their_fog` (`tests/fog.rs`, lavapipe). After the first on and off, four more toggles return the device's live textures and buffers to the same on and off counts. Off frees 2 textures and 4 buffers a view. Two views then one frees the second view's fog, and repeating that three times does not grow the device. With the fix reverted, the off assertion fails. Without the absent-view part, the two-view assertion fails. Seen while testing, not in scope: the second view also leaves 5 textures and 2 buffers of the renderer's and other features' own per-view state once it stops being drawn. That is filed as REND-46.
 
 ## Module rules for implementers
 

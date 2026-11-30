@@ -1,0 +1,17 @@
+# VER-30 mutations (2026-11-30), cargo test -p euc_verify --test determinism
+
+## 1. ran.sort_by_key removed in euc_ecs World::execute (not committed)
+thread 'a_packed_wave_order_holds_on_the_checkers_shuffled_jobs' (21420) panicked at crates/ai-tooling/euc_verify/tests/determinism.rs:346:5:
+fixtures.stampers: diverged at tick 1 between 1 and 4 workers in Paint (entities 0, 1, 2, 3)
+thread 'two_spawning_systems_hold_across_worker_counts' (21441) panicked at crates/ai-tooling/euc_verify/tests/determinism.rs:170:5:
+fixtures.spawners: diverged at tick 3 between 1 and 4 workers in (entities) (entities 8)
+test result: FAILED. 5 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.97s
+
+## 2. EcsSource::start_ecs sets no job system (not committed)
+thread 'a_packed_wave_order_holds_on_the_checkers_shuffled_jobs' (22397) panicked at crates/ai-tooling/euc_verify/tests/determinism.rs:325:28:
+no seed in 0..64 starts ["stamp_last", "stamp_early", "stamp_late"]
+thread 'a_start_order_dependence_fails_only_on_the_checkers_jobs' (22398) panicked at crates/ai-tooling/euc_verify/tests/determinism.rs:325:28:
+no seed in 0..64 starts ["racer_b", "racer_a"]
+thread 'the_checker_runs_a_parallel_world_on_threads' (22404) panicked at crates/ai-tooling/euc_verify/tests/determinism.rs:478:5:
+the 4-worker run ran every system on the checker's thread
+test result: FAILED. 4 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.99s
