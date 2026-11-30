@@ -185,6 +185,9 @@ impl Component for Paint {}
 struct Starts(Arc<Mutex<Vec<(&'static str, ThreadId)>>>);
 impl Resource for Starts {}
 
+/// Each run's [`Starts`], as `(workers, starts)`, in the order the runs began.
+type Runs = Mutex<Vec<(usize, Starts)>>;
+
 impl Starts {
     fn log(&self, name: &'static str) {
         self.0
@@ -234,7 +237,7 @@ fn paint_second(
 
 /// Four canvases, Parallel with more than one worker, and no systems. Each run's [`Starts`] is
 /// kept in `runs`, as `(workers, starts)`.
-fn canvases(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
+fn canvases(workers: usize, runs: &Runs) -> World {
     let mut world = World::new(WorldDesc::default());
     world.register_reflected::<Canvas>("Canvas");
     world.register_reflected::<Paint>("Paint");
@@ -252,7 +255,7 @@ fn canvases(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
 }
 
 /// The painters' world: the canvases with both painters.
-fn painters(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
+fn painters(workers: usize, runs: &Runs) -> World {
     let mut world = canvases(workers, runs);
     world.add_fn_system(paint_first).unwrap();
     world.add_fn_system(paint_second).unwrap();
@@ -300,7 +303,7 @@ fn stamp_last(
 }
 
 /// The stampers' world: the painters' canvases with the three stampers instead.
-fn stampers(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
+fn stampers(workers: usize, runs: &Runs) -> World {
     let mut world = canvases(workers, runs);
     world.insert_resource(Tally::default());
     world.add_fn_system(stamp_early).unwrap();
@@ -311,7 +314,7 @@ fn stampers(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
 
 /// The first Shuffle seed in `0..64` whose pool, on `build`'s world, starts the systems of the
 /// first tick in the order `want`.
-fn probe_seed(build: fn(usize, &Mutex<Vec<(usize, Starts)>>) -> World, want: &[&str]) -> u64 {
+fn probe_seed(build: fn(usize, &Runs) -> World, want: &[&str]) -> u64 {
     (0..64)
         .find(|&seed| {
             let runs = Mutex::new(Vec::new());
@@ -412,7 +415,7 @@ fn reset(grid: euc_ecs::ResMut<Grid>) {
 }
 
 /// The racers' world: the canvases with the two racers and the reset.
-fn racers(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
+fn racers(workers: usize, runs: &Runs) -> World {
     let mut world = canvases(workers, runs);
     world.insert_resource(Grid::default());
     world.add_fn_system(racer_a).unwrap();
