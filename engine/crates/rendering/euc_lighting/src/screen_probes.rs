@@ -373,6 +373,26 @@ pub(crate) fn texel_solid_angle(t: u32) -> f32 {
 const SH_Y0: f32 = 0.282_095;
 const SH_Y1: f32 = 0.488_603;
 
+/// L1 SH (`[c0, cx, cy, cz]` a channel) of radiance over a probe's 64 octahedral texels, each
+/// weighted by its solid angle.
+pub fn project_sh(radiance: &[[f32; 3]; SCREEN_PROBE_TEXELS]) -> [[f32; 4]; 3] {
+    let scale_sa = solid_angle_scale();
+    let mut sh = [[0.0f32; 4]; 3];
+    for (t, l) in radiance.iter().enumerate() {
+        let t = t as u32;
+        let d = octahedral_dir(t % PROBE_SIDE, t / PROBE_SIDE);
+        let sa = texel_solid_angle(t) * scale_sa;
+        for (c, coeffs) in sh.iter_mut().enumerate() {
+            let v = l[c] * sa;
+            coeffs[0] += v * SH_Y0;
+            coeffs[1] += v * SH_Y1 * d[0];
+            coeffs[2] += v * SH_Y1 * d[1];
+            coeffs[3] += v * SH_Y1 * d[2];
+        }
+    }
+    sh
+}
+
 /// Irradiance at normal `n` from L1 SH of radiance (`[c0, cx, cy, cz]` a channel), clamped at 0.
 pub fn sh_irradiance(sh: &[[f32; 4]; 3], n: [f32; 3]) -> [f32; 3] {
     let a0 = std::f32::consts::PI * SH_Y0;
@@ -914,7 +934,7 @@ impl CpuScreenProbes {
             let radiance = if n == 0 {
                 guide[t as usize]
             } else {
-                let h = hash(seed ^ (t * 0x9e37_79b9));
+                let h = hash(seed ^ t.wrapping_mul(0x9e37_79b9));
                 let j0 = unit(h);
                 let j1 = unit(hash(h));
                 let mut sum = [0.0f32; 3];
@@ -924,7 +944,7 @@ impl CpuScreenProbes {
                     let fx = ((t % PROBE_SIDE) as f32 + a) * 0.25 - 1.0;
                     let fy = ((t / PROBE_SIDE) as f32 + b) * 0.25 - 1.0;
                     let d = oct_point(fx, fy).0;
-                    let c = match self.screen_trace(view, inputs, o, d, world.near_field) {
+                    let c = match self.screen_trace(view, inputs, o, d, SURFACE_CACHE_TRACE_M) {
                         Screen::Hit(c) => c,
                         Screen::Free(ts) => world.radiance(o, d, (ts - SP_BACKOFF_M).max(0.0)),
                     };
@@ -945,28 +965,18 @@ impl CpuScreenProbes {
             return [[0.0; 4]; 3];
         }
         let neighbours = self.neighbours(slot);
-        let scale_sa = solid_angle_scale();
-        let mut sh = [[0.0f32; 4]; 3];
-        for t in 0..SCREEN_PROBE_TEXELS as u32 {
+        let mut filtered = [[0.0f32; 3]; SCREEN_PROBE_TEXELS];
+        for (t, out) in filtered.iter_mut().enumerate() {
             let mut sum = [0.0f32; 3];
             let mut wsum = 0.0f32;
             for &(n, w) in neighbours.iter().filter(|(_, w)| *w > 0.0) {
-                let c = unpack_rgb9e5(self.radiance[n as usize * SCREEN_PROBE_TEXELS + t as usize]);
+                let c = unpack_rgb9e5(self.radiance[n as usize * SCREEN_PROBE_TEXELS + t]);
                 sum = add(sum, scale(c, w));
                 wsum += w;
             }
-            let l = scale(sum, 1.0 / wsum);
-            let d = octahedral_dir(t % PROBE_SIDE, t / PROBE_SIDE);
-            let sa = texel_solid_angle(t) * scale_sa;
-            for (c, coeffs) in sh.iter_mut().enumerate() {
-                let v = l[c] * sa;
-                coeffs[0] += v * SH_Y0;
-                coeffs[1] += v * SH_Y1 * d[0];
-                coeffs[2] += v * SH_Y1 * d[1];
-                coeffs[3] += v * SH_Y1 * d[2];
-            }
+            *out = scale(sum, 1.0 / wsum);
         }
-        sh
+        project_sh(&filtered)
     }
 
     /// A slot's filter neighbours and weights, itself first (weight 1): a uniform probe's eight

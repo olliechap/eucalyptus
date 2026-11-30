@@ -646,8 +646,7 @@ fn sp_trace(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
         let fx = (f32(tex % 8u) + a) * 0.25 - 1.0;
         let fy = (f32(tex / 8u) + b) * 0.25 - 1.0;
         let d = sp_oct_point(fx, fy).xyz;
-        let near = sp_near_field();
-        let st = sp_screen_trace(o, d, near);
+        let st = sp_screen_trace(o, d, TRACE_M);
         if (st.w < 0.0) {
             wg_rays[r] = st.xyz;
         } else {
