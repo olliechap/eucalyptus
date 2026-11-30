@@ -8,10 +8,11 @@ use euc_weather::WindField;
 
 use crate::api::{Binding, HostBindings};
 use crate::compiled::rt;
+use crate::events::Queued;
 use crate::graph::{NodeId, PinType, Value};
 #[cfg(feature = "interpreter")]
 use crate::ir::{BinaryOp, Compound, IrLoc, IrOp, TernaryOp, UnaryOp};
-use crate::ir::{BlockId, EntryEvent, GateAction, GraphProgram, IrTerm, NodeStateKind, Reg};
+use crate::ir::{BlockId, GateAction, GraphProgram, IrTerm, NodeStateKind, Reg};
 
 /// What the host passes to one fixed tick.
 #[derive(Clone, Copy, Debug)]
@@ -55,32 +56,6 @@ pub enum ScriptEvent {
         other: Option<Entity>,
     },
     Custom(String),
-}
-
-impl ScriptEvent {
-    pub(crate) fn matches(&self, entry: &EntryEvent) -> bool {
-        match (self, entry) {
-            (
-                ScriptEvent::TriggerEnter { trigger, .. },
-                EntryEvent::TriggerEnter { trigger: want },
-            )
-            | (
-                ScriptEvent::TriggerExit { trigger, .. },
-                EntryEvent::TriggerExit { trigger: want },
-            ) => want.as_deref().is_none_or(|w| w == trigger),
-            (ScriptEvent::Custom(name), EntryEvent::Custom { name: want }) => name == want,
-            _ => false,
-        }
-    }
-
-    pub(crate) fn other(&self) -> Option<Entity> {
-        match self {
-            ScriptEvent::TriggerEnter { other, .. } | ScriptEvent::TriggerExit { other, .. } => {
-                *other
-            }
-            ScriptEvent::Custom(_) => None,
-        }
-    }
 }
 
 /// Runtime state of one stateful node.
@@ -238,7 +213,9 @@ pub struct Frame<'r, C> {
     pub(crate) bindings: &'r mut HostBindings<C>,
     pub(crate) ctx: &'r mut C,
     pub(crate) env: &'r TickEnv<'r>,
-    pub(crate) queue: &'r mut VecDeque<ScriptEvent>,
+    pub(crate) queue: &'r mut VecDeque<Queued>,
+    /// The host's name id of each of the program's event names (SCRIPT-28).
+    pub(crate) emits: &'r [u32],
     pub(crate) budget: &'r mut u64,
     pub(crate) counters: &'r mut Counters,
     /// Blocks with a breakpoint, by block index; empty when none is set.
@@ -530,12 +507,11 @@ impl<C> Frame<'_, C> {
 
     /// Raises the custom event at index `event` of [`GraphProgram::event_names`].
     pub fn emit(&mut self, event: u32) -> Result<(), String> {
-        let name = self
-            .program
-            .event_names
+        let id = self
+            .emits
             .get(event as usize)
             .ok_or("event name is missing")?;
-        self.queue.push_back(ScriptEvent::Custom(name.clone()));
+        self.queue.push_back(Queued::custom(*id));
         Ok(())
     }
 
@@ -1020,6 +996,7 @@ mod charge_tests {
             ctx: &mut (),
             env: &env,
             queue: &mut queue,
+            emits: &[],
             budget: &mut left,
             counters: &mut counters,
             breaks: &breaks,

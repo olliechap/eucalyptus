@@ -34,6 +34,7 @@ pub mod compile;
 pub mod compiled;
 pub mod debug;
 pub mod emit_rust;
+mod events;
 pub mod graph;
 mod host;
 pub mod interp;
@@ -235,7 +236,9 @@ pub struct ScriptHost {
     settings: ScriptSettings,
     next_id: u64,
     graphs: Vec<host::GraphModule>,
-    queue: VecDeque<ScriptEvent>,
+    queue: VecDeque<events::Queued>,
+    /// Every event name a loaded graph names, with its id (SCRIPT-28).
+    event_names: events::EventNames,
     debugger: debug::Debugger,
     in_play: bool,
     /// Which registers compiled graphs write back (SCRIPT-25).
@@ -270,6 +273,7 @@ impl ScriptHost {
             next_id: 0,
             graphs: Vec::new(),
             queue: VecDeque::new(),
+            event_names: events::EventNames::default(),
             debugger: debug::Debugger::default(),
             in_play: false,
             write_back: compiled::WriteBack::Live,
