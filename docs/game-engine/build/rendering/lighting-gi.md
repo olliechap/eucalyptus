@@ -75,8 +75,13 @@
   within an update budget by the sun and local lights shadowed through the mesh fields and one
   bounce read from the cards, a CPU twin and goldens at Medium and High; run under
   `r.gi.method = sdf` (or `hwrt`) for registered instances, read by nothing yet (LGT-09, review).
-- **Missing:** VSM and RT shadows, the radiance cache, screen probes and SDF GI in the resolve
-  (LGT-39 to LGT-42), HWRT GI, ReSTIR,
+- SDF GI's radiance cache and global distance-field clipmap: four levels of a lower-bound distance
+  clipmap composed from the mesh fields on the CPU, incremental within a budget, that every GI ray
+  traces (the surface cache's walk replaced), and four levels of 8×8 octahedral probes around the
+  camera, traced within a budget, kept across camera moves and origin shifts, read by the surface
+  cache's escaped bounce rays; a CPU twin, 56.5 MiB at most (LGT-39, review).
+- **Missing:** VSM and RT shadows, screen probes and SDF GI in the resolve
+  (LGT-40 to LGT-42), HWRT GI, ReSTIR,
   the path-traced reference, captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, most of the agent surface,
@@ -915,19 +920,347 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-09 | todo |
+| P4 | L | LGT-09 | review |
 
-**Scope.** The radiance cache of "Global illumination" item 4: four clipmap levels of probes
-around the camera, each 8×8 octahedral radiance, updated round-robin (about an eighth a frame)
-and where the surface cache's cards changed, translated by whole probes on `OriginShift`. Rays
-are traced through a global distance-field clipmap composed from the mesh fields (replacing the
-surface cache's per-instance walk, which then traces through it too) and lit at hits from the
-surface cache's radiance atlas (LGT-09's `SURFACE_CACHE_TRACE_WGSL`); misses read the sky. The
-surface cache's bounce reads the radiance cache where its own rays end beyond the clipmap. CPU
-twin and determinism as LGT-09; the spec's 64 MB.
+**Goal.** The second piece of the Medium tier's real-time GI (module spec, "Global
+illumination" item 4) and the tracing structure every SDF GI ray uses. A **global distance-field
+clipmap**, four levels around the camera composed deterministically from the mesh fields and kept
+up to date incrementally, replaces the surface cache's per-instance walk: rays skip empty space on
+its lower bound and, near a surface, read the exact fields of the instances its cell lists, so a
+hit still names its instance and LGT-09's card lookup lights it. A **radiance cache** of four
+clipmap levels of probes around the camera, 8×8 octahedral radiance each, traces its rays through
+the clipmap: hits read the surface cache's radiance atlas, misses the sky. Probes are updated
+within a budget (about an eighth a frame), new ones and those near changes first, and survive
+camera moves and `OriginShift` by sitting on an absolute lattice stored toroidally. The surface
+cache's bounce rays that leave the clipmap read the radiance cache instead of the sky. A CPU twin
+runs both for tests. GPU memory within the spec's 64 MB.
 
-**Spec.** Task slicing step 9; "Global illumination" items 2 and 4; "Threading and memory";
-LGT-09's Built paragraph.
+**Scope (from the outline).** The radiance cache of "Global illumination" item 4: four clipmap
+levels of probes around the camera, each 8×8 octahedral radiance, updated round-robin (about an
+eighth a frame) and where the surface cache's cards changed, translated by whole probes on
+`OriginShift`. Rays are traced through a global distance-field clipmap composed from the mesh
+fields (replacing the surface cache's per-instance walk, which then traces through it too) and lit
+at hits from the surface cache's radiance atlas (LGT-09's `SURFACE_CACHE_TRACE_WGSL`); misses read
+the sky. The surface cache's bounce reads the radiance cache where its own rays end beyond the
+clipmap. CPU twin and determinism as LGT-09; the spec's 64 MB.
+
+**Read first.** Module spec: "Global illumination" (items 2 to 4, and "Large-world handling"),
+"Threading and memory" (radiance cache 64 MB), "Performance budgets" ("Surface cache + radiance
+cache update"), invariants 1, 3 and 6. LGT-09's API and Built paragraph (the trace, the twin's
+arithmetic rule, `SURFACE_CACHE_TRACE_WGSL`, the frame uniform), LGT-08's (`MeshSdf::sample`) and
+LGT-29's. World partition's origin policy (`euc_world/src/origin.rs`: origins snap to whole
+metres) and the renderer's rebase (`Renderer::set_origin`). `euc_lighting/src/surface_cache.rs`,
+`surface_cache_gpu.rs`, `feature.rs` (`surface_cache_passes`), `settings.rs`.
+
+**Change.** `euc_lighting`: new `src/sdf_clipmap.rs` (the clipmap: settings, composition, the
+incremental update, the lists, and the trace both caches' twins use), `src/radiance_cache.rs` (the
+probe windows, the schedule, RGB9E5 and octahedral helpers, the twin `CpuRadianceCache`) and
+`src/radiance_cache_gpu.rs` (the probe buffer and the pass), exported from `lib.rs`.
+`surface_cache.rs`: the trace goes through the clipmap; `SurfaceCacheSettings` gains `clipmap`;
+`SurfaceCache` owns the clipmap and notes instance changes; `FramePlan` gains `changed` and
+`clip_dirty`; `CpuSurfaceCache::apply_with` reads the radiance cache for escaped bounce rays;
+`trace_ray` and `clipmap_bound` for tools. `surface_cache_gpu.rs`: the WGSL trace through the
+clipmap (`sdf_trace` keeps its name and meaning, plus `SC_ESCAPED`), `rc_sample`, three new
+bindings of the light pass (clipmap voxels, lists, probes), the frame uniform's clipmap and probe
+parameters, the scene buffer's instance record grown from 5 to 7 `vec4`s (its mesh bounds).
+`feature.rs`: plans the radiance cache with the surface cache, adds
+`lighting.radiance_cache_update` after the combine, imports the probes and the clipmap.
+`settings.rs`: six new live keys. **The surface cache's two pipelines (LGT-09's, run only under
+`r.gi.method = sdf` with registered instances) change: new bindings and a new trace. No other
+shader, pipeline, binding or material hash changes; no PSO re-cook.** No new crate, dependency or
+layer edge. Docs: the module spec's Implementation status, this build spec,
+`lighting-gi.settings.ron`, `progress.md`.
+
+**API.**
+
+```rust
+// euc_lighting::sdf_clipmap
+pub const CLIPMAP_LEVELS: usize = 4;
+pub const CLIPMAP_CELL: u32 = 8;                      // voxels a side of a cell
+pub const CLIPMAP_STEPS_PER_VOXEL: f32 = 32.0;        // a stored bound's quantisation
+pub const CLIPMAP_FAR_VOXELS: f32;                    // 255/32: farthest bound stored
+pub const CLIPMAP_REFINE_VOXELS: f32 = 1.0;           // read exact fields under this
+pub const CLIPMAP_LIST_MARGIN_VOXELS: f32 = 2.0;
+pub const CLIPMAP_MAX_CELL_INSTANCES: usize = 255;
+pub const CLIPMAP_TRACE_STEPS: u32 = 256;
+pub const CLIPMAP_MAX_RESOLUTION: u32 = 128;
+pub type WorldBounds = ([f64; 3], [f64; 3]);
+pub struct ClipmapSettings { pub resolution: u32, pub voxel_m: f32, pub update_cells: u32 }
+impl ClipmapSettings { pub fn clamped(self) -> Self; pub fn cells(self) -> u32;
+    pub fn voxel(self, level: usize) -> f64; pub fn voxel_bytes(self) -> u64;
+    pub fn max_list_bytes(self) -> u64 }
+pub struct ClipmapStats { pub composed_cells: u32, pub composed_total: u64,
+    pub pending_cells: u32, pub listed: u32, pub overflow: u32, pub bytes: u64 }
+pub struct ClipLevel { pub min: [f32; 3], pub voxel: f32, pub wrap: [u32; 3] }
+pub struct SdfClipmap;
+impl SdfClipmap { pub fn new(settings: ClipmapSettings) -> Self;
+    pub fn settings(&self) -> ClipmapSettings; pub fn set_update_cells(&mut self, cells: u32);
+    pub fn voxels(&self) -> &[u8]; pub fn lists(&self) -> &[u32]; pub fn lists_generation(&self) -> u64;
+    pub fn stats(&self) -> ClipmapStats; pub fn take_dirty(&mut self) -> Vec<u32>;
+    pub fn mark_all_dirty(&mut self); pub fn invalidate(&mut self, bounds: WorldBounds);
+    pub fn levels(&self, origin: WorldPos) -> [ClipLevel; CLIPMAP_LEVELS] }
+
+// euc_lighting::radiance_cache
+pub const RADIANCE_CACHE_LEVELS: usize = 4;
+pub const PROBE_SIDE: u32 = 8; pub const PROBE_TEXELS: usize = 64;
+pub const MAX_PROBES_PER_SIDE: u32 = 32;
+pub const RADIANCE_CACHE_BUDGET_BYTES: u64 = 64 << 20;
+pub const PROBE_VALID: u32 = 1; pub const PROBE_INSIDE: u32 = 2;
+pub struct RadianceCacheSettings { pub probes: u32, pub spacing_m: f32, pub update_probes: u32 }
+impl RadianceCacheSettings { pub fn from_lighting(s: &LightingSettings) -> Self;
+    pub fn clamped(self) -> Self; pub fn total(self) -> u32; pub fn spacing(self, level: usize) -> f64;
+    pub fn bytes(self) -> u64 }
+pub struct ProbeLevel { pub min: [f32; 3], pub spacing: f32, pub wrap: [u32; 3] }
+pub struct RadiancePlan { pub frame: u64, pub origin: WorldPos,
+    pub levels: [ProbeLevel; RADIANCE_CACHE_LEVELS],
+    pub probes: Vec<[u32; 2]>,                        // [x | y << 8 | z << 16 | level << 24, slot]
+    pub invalidated: Vec<u32>, pub priority: u32 }
+pub struct RadianceCacheStats { pub probes: u32, pub updated: u32, pub priority: u32,
+    pub stale: u32, pub frames: u64, pub bytes: u64 }
+pub struct RadianceCache;
+impl RadianceCache { pub fn new(settings: RadianceCacheSettings) -> Self;
+    pub fn settings(&self) -> RadianceCacheSettings;
+    pub fn set_settings(&mut self, settings: RadianceCacheSettings);
+    pub fn stats(&self) -> RadianceCacheStats;
+    pub fn invalidate(&mut self, bounds: WorldBounds);          // the spec's `invalidate`
+    pub fn window_min(&self, level: usize) -> Option<[i64; 3]>;
+    pub fn slot(&self, level: usize, g: [i64; 3]) -> u32;
+    pub fn levels(&self, origin: WorldPos) -> [ProbeLevel; RADIANCE_CACHE_LEVELS];
+    pub fn plan(&mut self, surface: &FramePlan) -> RadiancePlan }
+pub fn pack_rgb9e5(c: [f32; 3]) -> u32; pub fn unpack_rgb9e5(v: u32) -> [f32; 3];
+pub fn octahedral_dir(i: u32, j: u32) -> [f32; 3]; pub fn octahedral_texel(d: [f32; 3]) -> u32;
+pub struct CpuRadianceCache;
+impl CpuRadianceCache { pub fn new(cache: &RadianceCache) -> Self; pub fn words(&self) -> &[u32];
+    pub fn state(&self, slot: u32) -> u32; pub fn texel(&self, slot: u32, texel: u32) -> [f32; 3];
+    pub fn begin_frame(&mut self, plan: &RadiancePlan);
+    pub fn sample(&self, p: [f32; 3], d: [f32; 3]) -> Option<[f32; 3]>;
+    pub fn apply(&mut self, cache: &SurfaceCache, surface_plan: &FramePlan, plan: &RadiancePlan,
+        surface: &CpuSurfaceCache, lighting: &CacheLighting) }
+
+// euc_lighting::surface_cache (additions)
+pub struct SurfaceCacheSettings { /* LGT-09's, and */ pub clipmap: ClipmapSettings }
+pub struct FramePlan { /* LGT-09's, and */ pub changed: Vec<WorldBounds>, pub clip_dirty: Vec<u32> }
+pub enum RayHit { Hit { t: f32, instance: u64 }, Miss, Escaped { t: f32 } }
+impl SurfaceCache { pub fn clipmap(&self) -> &SdfClipmap;
+    pub fn trace_ray(&self, origin: WorldPos, o: [f32; 3], d: [f32; 3], tmax: f32) -> RayHit;
+    pub fn clipmap_bound(&self, origin: WorldPos, p: [f32; 3]) -> Option<f32> }
+impl CpuSurfaceCache { pub fn apply_with(&mut self, cache: &SurfaceCache, plan: &FramePlan,
+    lighting: &CacheLighting, radiance: Option<&CpuRadianceCache>) }
+
+// euc_lighting (graph names, the GPU side)
+pub const RADIANCE_CACHE_UPDATE_PASS: &str = "lighting.radiance_cache_update";
+pub const RADIANCE_CACHE_PROBES: &str = "lighting.radiance_cache.probes";
+pub const GI_SDF_CLIPMAP: &str = "lighting.gi.sdf_clipmap";
+pub const GI_SDF_CLIPMAP_LISTS: &str = "lighting.gi.sdf_clipmap_lists";
+pub struct RadianceCacheGpu;
+impl RadianceCacheGpu { pub fn new(device: &Device, shaders: &ShaderLibrary, cache: &RadianceCache)
+        -> Result<Self, LightingError>;
+    pub fn fits(&self, cache: &RadianceCache) -> bool; pub fn probes_buffer(&self) -> Buffer;
+    pub fn begin_frame(&mut self, device: &Device, plan: &RadiancePlan) -> Result<(), LightingError>;
+    pub fn update(&mut self, device: &Device, surface: &mut SurfaceCacheGpu, cache: &SurfaceCache,
+        surface_plan: &FramePlan, lighting: &CacheLighting, plan: &RadiancePlan,
+        timer: Option<&GpuTimer>) -> Result<(), LightingError>;
+    pub fn read(&self, device: &Device) -> Result<Vec<u32>, LightingError>;
+    pub fn destroy(self, device: &Device) }
+impl SurfaceCacheGpu { pub fn clipmap_buffers(&self) -> Option<(Buffer, Buffer)> }
+
+// LightingHandle
+pub fn radiance_cache_stats(&self) -> RadianceCacheStats;
+pub fn sdf_clipmap_stats(&self) -> ClipmapStats;
+pub fn read_radiance_cache(&self, device: &Device) -> Result<Vec<u32>, LightingError>;
+pub fn invalidate_gi(&self, bounds: WorldBounds);
+```
+
+**Steps.**
+1. The clipmap. Four levels, level `l`'s voxel `r.gi.sdf_clipmap_voxel_m × 2^l` (a power of two
+   metres), `r.gi.sdf_clipmap_resolution` voxels a side, cut into cells of 8³. Each level's window
+   is placed in whole cells around the camera; cells are stored by their absolute world cell
+   modulo the cells a side (toroidally), cell-major, 512 bytes a cell. A voxel stores a lower
+   bound of the distance from any point in it to any instance's surface: the lowest field
+   distance at its centre over the instances in reach, less half its diagonal and a 64th of a
+   voxel, rounded down to 32nds of a voxel, at most 255/32 voxels. An instance's reach is its mesh
+   bounds grown by a voxel of its field (every hit lies inside them, and beyond them the field is
+   no nearer than they are), plus the far distance.
+2. Incremental updates. A cell is dirty when it comes into its window or an instance's old or new
+   bounds reach it. A dirty cell with no instance in reach is far everywhere at once; the others
+   read 0 at once (always safe: rays there read the exact fields) and are composed within
+   `r.gi.sdf_clipmap_update_cells` a frame, finest level first and then nearest the window's
+   centre. Cells that leave a window leave the queue. The GPU uploads the cells written, in runs
+   of consecutive slots.
+3. The lists. Each window cell lists, in packed instance order, the instances whose bounds come
+   within two voxels of it (at most 255; more are counted as overflow), as a table of
+   `offset | count << 24` and the lists after it. They are rebuilt when a window moves or an
+   instance changes.
+4. The trace. From `t = 0`: find the finest level holding the point (none: escaped); read its
+   bound `c`; at or over one voxel, step the largest bound of every level holding the point; under
+   it, read the listed instances' exact fields (skipping one whose bounds are no nearer than the
+   best distance so far): a hit where one is under a quarter of its voxel, else step the nearest
+   (at most the two-voxel list margin, at least that instance's quarter voxel). At most 256 steps;
+   past `tmax` a miss. Shadow rays treat an escape as unshadowed.
+5. Probes. Level `l`'s spacing is `r.gi.radiance_cache_spacing_m × 2^l` (a power of two metres),
+   `r.gi.radiance_cache_probes` a side; probe `g` sits at `(g + ½) × spacing` on the world
+   lattice, the window placed in whole probes around the camera, stored by `g` modulo the probes
+   a side. A probe's 64 rays leave its centre through its octahedral texels' centres (y up);
+   a hit reads the surface cache's radiance (this frame's), a miss or an escape the hemisphere sky.
+   A probe inside an instance's field (a negative distance) is marked inside and holds nothing.
+   Radiance is stored RGB9E5, packed with integer operations; a state word a probe says traced
+   (1) or inside (2).
+6. The schedule. Each frame, after the surface cache's plan: probes whose window moved past them
+   are invalidated (their state cleared before the frame's passes); then up to
+   `r.gi.radiance_cache_update_probes` are traced: probes without data, finest level and nearest
+   the window's centre first; then probes near the plan's changes (instances placed, moved,
+   removed or newly resident, and `invalidate` regions), within a spacing; then the rest
+   round-robin.
+7. Reading the cache. `rc_sample(p, d)`: the finest level whose window holds the eight probes
+   around `p` (else the coarsest, clamped), trilinear over the traced probes outside geometry, the
+   texel holding `d`. The surface cache's bounce rays that escape the clipmap read it at their exit
+   point, else the sky.
+8. Feature. The radiance cache runs with the surface cache (`r.gi.method` `sdf` or `hwrt`,
+   instances registered), planned from the same camera; `lighting.radiance_cache_update` runs
+   after `lighting.surface_cache_combine`, and the probes and the clipmap are imported into every
+   view's scope under the names above.
+
+**Tests.** `tests/radiance_cache.rs`, GPU tests skipping without a GPU:
+`the_clipmap_bounds_the_surfaces_from_below` (no stored bound above the boxes' true distance by
+more than a quarter field voxel), `the_clipmap_is_deterministic_and_incremental` (two
+registration orders give the same bytes, a pinned hash; a camera walk with moving, removed and
+added instances ends as a clipmap made at the end in one go; a budget of 50 cells ends the same
+after `ceil(cells / 50)` frames), `clipmap_traces_match_the_instance_walk` (3,000 rays against
+LGT-09's walk: the same hit instance within 0.1 m, or both none, for 99%),
+`probes_see_the_floor_and_the_sky` (the twin: sky above as RGB9E5 stores it, the sunlit floor
+below within 3%, a probe inside the floor marked so, the cache's sample reading the floor),
+`origin_shifts_keep_probe_radiance` (the scene and camera 64 km, 4 km and 128 km away: every
+window moved by whole probes and every probe's radiance and the surface cache's atlas the same,
+bit for bit), `memory_stays_within_64_mb` (every tier and the settings' maxima, lists at their
+largest), `a_thin_wall_does_not_leak` (two closed rooms sharing a 10 cm wall, under one field
+voxel, a lamp in one: the dark room's probes and floor hold no light), `the_schedule_covers_every_probe_and_changes_come_first`,
+`the_gpu_matches_the_twin` (four frames of a moving camera: probe states exactly, texels within
+1% for 99%, the surface cache's atlas too), `the_feature_runs_the_radiance_cache_with_the_surface_cache`,
+and the benches `measure_radiance_cache_update`, `measure_sdf_clipmap_compose`,
+`measure_trace_with_many_instances` (printed, under the bench guard). Unit tests: RGB9E5, the
+octahedral map, the settings' clamps. LGT-09's `tests/surface_cache.rs` passes unchanged (its
+settings helper takes the new field's default).
+
+**Settings.** New, live, tiered Medium/High: `r.gi.sdf_clipmap_resolution` (64/128 voxels),
+`r.gi.sdf_clipmap_voxel_m` (0.5/0.25 m), `r.gi.sdf_clipmap_update_cells` (32/64 cells a frame),
+`r.gi.radiance_cache_probes` (16/32 a side), `r.gi.radiance_cache_spacing_m` (2/1 m) and
+`r.gi.radiance_cache_update_probes` (2,048/16,384 a frame, an eighth). Both tiers reach 256 m a
+side at their coarsest level.
+
+**Done when.** `cargo test -p euc_lighting --test radiance_cache`, `--test surface_cache` and
+`--lib`, `cargo run -p xtask -- check-settings`, `check-plan`, `check-deps`, `check-server` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** The twin and the WGSL do the same arithmetic in the same order (the trace, RGB9E5 with
+integer operations, the octahedral map, `rc_sample`); maps are `BTreeMap`/`BTreeSet` and ties
+broken by keys, so the clipmap, the lists and the schedule depend only on the scene, the camera
+and the order of changes. Every stored bound is a lower bound on the distance to a surface, and a
+cell waiting for composition reads 0, so no ray steps through a surface. No setting is read that
+the settings file does not declare live. The probes' memory and the clipmap's at their largest
+stay under 64 MB.
+
+**Built (review).** As above: `euc_lighting::sdf_clipmap` (`SdfClipmap`, composed on the CPU,
+incremental by cells, a budget a frame, cell lists), `euc_lighting::radiance_cache`
+(`RadianceCache`, `RadiancePlan`, `CpuRadianceCache`, RGB9E5 and the octahedral map) and
+`RadianceCacheGpu` with the pass `lighting.radiance_cache_update` and the buffers
+`lighting.radiance_cache.probes`, `lighting.gi.sdf_clipmap` and `lighting.gi.sdf_clipmap_lists`;
+the surface cache traces through the clipmap and its escaped bounce rays read the probes;
+`LightingHandle` gains `radiance_cache_stats`, `sdf_clipmap_stats`, `read_radiance_cache` and
+`invalidate_gi`. **Shaders and pipelines: only the surface cache's two (LGT-09, new in #868, run
+only under `r.gi.method = sdf` with registered instances) change, with three new bindings of the
+light pass, the frame uniform's new tail, the instance record's bounds and the new trace. No other
+shader, pipeline, binding or material hash changes; no PSO re-cook; with no GI instances (every
+game today) the frame's graph is the one before.** No new crate, dependency or layer edge.
+Provisional on: LGT-09 (review; this builds on its code as merged on `main`). Choices made here
+(the owner delegated design decisions; no Open section is marked Decided):
+- **Composed on the CPU, deterministic, incremental.** The clipmap is a product of the scene, not
+  of a frame's lighting, so it is composed where the twin can hold the same bytes: a minimum over
+  instances (order-free), quantised down. Cells are keyed by absolute world cells and stored
+  toroidally, so camera moves compose only the new slab and an origin shift composes nothing.
+  Composition runs on the render thread inside the feature's build; moving it to kernel jobs
+  needs a layer edge (Still open).
+- **A cell waiting its turn reads 0, so the budget never costs correctness.** A dirty cell is
+  zeroed at once and composed within `r.gi.sdf_clipmap_update_cells`; until then rays in it read
+  the exact listed fields (slower, never wrong). Cells with nothing in reach are far at once and
+  cost nothing. With 200 boxes and the camera at 300 km/h, the whole plan (residency, the lists
+  and composition) took 1.3 to 2.2 ms a frame at Medium (32 cells) and 1.8 to 2.8 ms at High (64
+  cells) in a release build on this container's CPU, about 20 µs a cell near geometry; nothing
+  when nothing moves.
+- **Exact fields near surfaces, through lists.** The trace refines against the instances its cell
+  lists (their mesh bounds within two voxels) instead of tracing the clipmap's own surface, so a
+  hit names its instance and the card lookup of LGT-09 is unchanged, thin walls stay as thick as
+  their fields, and the hits agree with the walk (all 3,000 test rays; hit distances within
+  0.044 m). A listed instance whose box is no nearer than the best distance so far is skipped,
+  which changes no result.
+- **Bounds by the mesh, not the lattice.** Fields' lattices are padded by five voxels a side;
+  listing and composing by the mesh's bounds grown by one field voxel cut field reads a ray from
+  27.7 to 9.6 (Medium) and from 21.8 to 6.0 (High), under the walk's 9.9. Fields far from their
+  surface hold only loose brick bounds, so the clipmap is a lower bound on the distance to the
+  surfaces (tested against the boxes' true distance: never above it), not on every field value.
+- **The cost.** On lavapipe the surface cache's light pass on LGT-09's five-instance room is about
+  3× the walk's on the same machine (Medium 7 to 11 ms against 1.6 to 2.2 ms; High 23 to 30 ms
+  against 8 to 11 ms): a clipmap step costs more than a field step, and a five-box room is the
+  walk's best case. On a 401-instance street the clipmap is already faster (Medium, 8,192 texels:
+  32 to 45 ms against 57 to 82 ms), and the walk grew linearly to its 4,096-instance cap. The
+  WGSL reads the levels with constant indices and no integer modulo, which halved its time on
+  lavapipe; real-GPU numbers are a Person check.
+- **LGT-09's goldens are kept, not re-blessed.** The new trace moves them slightly (FLIP mean
+  0.0023 at Medium and 0.0020 at High, from 0.0; p99 0.029 and 0.017), within POST-03's 0.01; the
+  GPU still matches the twin on all 5,728 lit texels (worst 0.17%).
+- **Probes on an absolute lattice.** Spacings and voxels are powers of two metres and origins
+  snap to whole metres (world partition), so an `OriginShift` is a whole number of probes and
+  cells at every level: nothing is translated or lost. GI positions are relative to the camera
+  each frame (as LGT-09's), so the shift reaches no float either; tested bit for bit over 64 to
+  128 km. Each level's window moves by whole probes as the camera does, keeping every probe it
+  still holds.
+- **RGB9E5 by integer operations.** 4 bytes a texel puts the spec's 4 × 32³ × 64 texels at 32 MiB,
+  leaving room for the clipmap within 64 MB, and packing by bits (the exponent from the float's
+  bits, powers of two built from bits) makes the twin store the GPU's bits from the same input.
+- **Texel-centre rays, overwritten.** A probe's update traces one ray a texel through its centre
+  and replaces the texel: deterministic, and a change reaches a probe in one update. Jittered
+  rays with a running mean (smoother, slower to respond) are Still open, for LGT-42's response
+  gate to weigh.
+- **Schedule: new, then changed, then round-robin.** New probes have no data and are read at
+  once, so they go first, finest and nearest first; probes within a spacing of a change next;
+  the rest in a cursor's order. Every probe is traced within `ceil(total / budget) + 1` frames
+  (tested).
+- **The bounce handoff where rays leave the clipmap.** A surface cache bounce ray that escapes
+  reads the probes at its exit point, else the sky (the spec's "misses beyond 200 m sample the
+  radiance cache"). The probes' own rays escape to the sky there, so today this mostly reads the
+  sky through the probes' texels; it becomes the far field when far content is injected into the
+  cache (night-city point clouds, LGT-11). With no radiance cache (the surface cache run alone,
+  as in LGT-09's tests) the sky is read as before.
+- **Memory.** High: probes 32.5 MiB, clipmap voxels 8 MiB, lists at most 16 MiB (255 a cell):
+  56.5 MiB at worst, which is also the settings' maximum; Medium 7.1 MiB. The cards beyond the
+  clipmap's reach (128 m from the camera at both tiers) are lit without occlusion; nothing reads
+  them (rays inside the clipmap escape before reaching them).
+
+Measured here (lavapipe, llvmpipe LLVM 20.1, GPU timestamps): `lighting.radiance_cache_update`
+13 to 28 ms for 1,024 probes (65,536 rays) at Medium and 24 to 29 ms at High; the light pass as
+above; the dark room's probes 0.0 nits against 338 in the lit room; the GPU against the twin:
+26 of 130,496 probe texels apart by more than 1%, all states equal.
+
+Still open:
+- Screen probes gathering from both caches (LGT-40); the resolve, the baked fallback, the
+  `radiance_probes` debug view and the budgets on a person's GPU (LGT-41); the response and
+  leaking gates over the whole GI (LGT-42).
+- Composition on kernel jobs (off the render thread; `euc_lighting` does not depend on
+  `euc_kernel`, a protected layer edge), or on the GPU for very large scenes.
+- Jittered probe rays with a running mean; probe interpolation weighted by visibility (readers
+  between probes on either side of a thin wall) for LGT-40's gather.
+- The probe buffer and the clipmap under `MemTag::Lighting` in the renderer's memory report (as
+  LGT-09's atlas).
+- The mesh field buffer is still rebuilt whole when a mesh is added or removed (LGT-09).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- The light pass and `lighting.radiance_cache_update` on the reference GPU at the Medium and High
+  budgets (`measure_radiance_cache_update`, `measure_trace_with_many_instances`), against the
+  spec's 1.0 ms for both caches.
+- The clipmap's CPU cost on a game's content (`measure_sdf_clipmap_compose`) against the render
+  thread's 0.3 ms, and whether `r.gi.sdf_clipmap_update_cells`' tiers suit it.
+- LGT-09's goldens moved within tolerance (FLIP mean 0.0023 / 0.0020) and were deliberately not
+  re-blessed.
 
 ### LGT-40 Screen probes
 
