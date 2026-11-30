@@ -27,8 +27,8 @@ use euc_rhi::{
 };
 
 use crate::compile::{
-    CompiledGraph, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_POST, FS_RESOLVE, FS_SHADOW,
-    FS_UI, VS_DECAL, VS_POST, VS_SKINNED, VS_STATIC, VS_TILE, VS_UI,
+    CompiledGraph, FS_CARD, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_POST, FS_RESOLVE,
+    FS_SHADOW, FS_UI, VS_CARD, VS_DECAL, VS_POST, VS_SKINNED, VS_STATIC, VS_TILE, VS_UI,
 };
 use crate::decal::decal_layout_desc;
 use crate::foliage::{foliage_module, FoliagePass, FoliageStage, FS_FOLIAGE, FS_FOLIAGE_DEPTH};
@@ -431,6 +431,97 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
     r.s = s;
     r.ok = true;
     return r;
+}
+"#;
+
+/// The card-capture variant (LGT-43): the mesh drawn orthographically along one of lighting's
+/// surface cards ([`euc_renderer::card_capture`]), the surface rebuilt in mesh space from its
+/// varyings, and the graph's outputs written as the card's attributes. It follows
+/// [`euc_renderer::card_capture::CARD_CAPTURE_WGSL`]. No view, scene or visible list: the
+/// module's private `u_view` is zero and only its time would read it, which the card's uniform
+/// replaces.
+pub const MATERIAL_CARD_WGSL: &str = r#"
+struct MatCardVsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) mesh: vec3<f32>,
+    @location(3) tangent: vec4<f32>,
+    @location(4) uv1: vec2<f32>,
+    @location(5) color: vec4<f32>,
+};
+
+struct MatCardOut {
+    @location(0) base: vec4<f32>,
+    @location(1) normal_depth: vec4<f32>,
+    @location(2) emissive: vec4<f32>,
+    @location(3) surface: vec4<f32>,
+};
+
+@vertex
+fn vs_material_card(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) tangent: vec4<f32>,
+    @location(4) uv1: vec2<f32>,
+    @location(5) color: vec4<f32>,
+) -> MatCardVsOut {
+    var out: MatCardVsOut;
+    out.clip = u_card.mesh_to_clip * vec4<f32>(position, 1.0);
+    out.normal = normal;
+    out.uv = uv;
+    out.mesh = position;
+    out.tangent = tangent;
+    out.uv1 = uv1;
+    out.color = color;
+    return out;
+}
+
+// Whether the rasteriser's facing means the surface faces the card: the card's projection may
+// mirror (`face.w` bit 1).
+fn mat_card_facing(front: bool) -> bool {
+    let flip = (u32(u_card.face.w) & 2u) != 0u;
+    return front != flip;
+}
+
+fn mat_card_two_sided() -> bool {
+    return (u32(u_card.face.w) & 1u) != 0u;
+}
+
+fn mat_card_surface(in: MatCardVsOut, facing: bool) -> SurfaceContext {
+    var s: SurfaceContext;
+    var n = normalize(in.normal);
+    if (!facing) {
+        n = -n;
+    }
+    s.uv = in.uv;
+    s.uv1 = in.uv1;
+    s.world_position = in.mesh;
+    s.normal = n;
+    s.view_dir = -u_card.look.xyz;
+    s.color = in.color;
+    s.particle = vec4<f32>(0.0);
+    s.frame_size = vec2<f32>(1.0);
+    s.time = u_card.params.x;
+    s.uv_dx = dpdx(in.uv);
+    s.uv_dy = dpdy(in.uv);
+    s.uv1_dx = dpdx(in.uv1);
+    s.uv1_dy = dpdy(in.uv1);
+    s.world_dx = dpdx(in.mesh);
+    s.world_dy = dpdy(in.mesh);
+    return s;
+}
+
+fn mat_card_out(in: MatCardVsOut, m: MaterialOutput, n: vec3<f32>, facing: bool) -> MatCardOut {
+    var out: MatCardOut;
+    let base = clamp(m.base_color * in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    out.base = vec4<f32>(base, 1.0);
+    out.normal_depth = vec4<f32>(n, card_depth(in.mesh));
+    out.emissive = vec4<f32>(max(m.emissive, vec3<f32>(0.0)), 0.0);
+    let occlusion = clamp(m.occlusion * in.color.a, 0.0, 1.0);
+    out.surface = vec4<f32>(clamp(m.roughness, 0.0, 1.0), clamp(m.metallic, 0.0, 1.0), occlusion, select(0.0, 1.0, facing || mat_card_two_sided()));
+    return out;
 }
 "#;
 
@@ -1609,6 +1700,52 @@ pub fn resolve_pipeline(label: &str, compiled: &CompiledGraph, scene: &SceneLayo
                 scene.view.clone(),
                 scene.scene.clone(),
                 scene.vis.clone(),
+                material_layout_desc(&compiled.layout),
+            ],
+            push_constant_bytes: 0,
+        },
+    )
+}
+
+/// The card-capture pipeline of one Surface or Masked module (LGT-43), labelled
+/// `materials.<label>.card`: the static vertex layout, no culling (one-sided back faces write
+/// that they are back faces; a two-sided material's count as front), the capture targets and
+/// depth of [`euc_renderer::card_capture`], nearest first. Group 0 is the card's uniform, groups 1
+/// and 2 are empty, group 3 is the material's.
+pub fn card_capture_pipeline(label: &str, compiled: &CompiledGraph) -> PsoRecord {
+    use euc_renderer::card_capture::{
+        card_capture_layout_desc, CARD_CAPTURE_DEPTH, CARD_CAPTURE_FORMATS,
+    };
+    let stage = |entry: &str| ShaderStageRef {
+        bytecode: compiled.hash,
+        entry: entry.to_string(),
+    };
+    PsoRecord::new(
+        format!("materials.{label}.card"),
+        PipelineSpec::Graphics {
+            vertex: stage(VS_CARD),
+            fragment: Some(stage(FS_CARD)),
+            vertex_buffers: vec![vertex_layout(VertexPath::Static)],
+            raster: RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            },
+            depth: Some(DepthState {
+                format: CARD_CAPTURE_DEPTH,
+                write: true,
+                compare: CompareFunction::Less,
+                bias: 0,
+                bias_slope_scale: 0.0,
+            }),
+            color_targets: CARD_CAPTURE_FORMATS
+                .iter()
+                .map(|f| ColorTarget::new(*f))
+                .collect(),
+            samples: 1,
+            layouts: vec![
+                card_capture_layout_desc(),
+                BindGroupLayoutDesc::new("materials.card.empty", Vec::new()),
+                BindGroupLayoutDesc::new("materials.card.empty", Vec::new()),
                 material_layout_desc(&compiled.layout),
             ],
             push_constant_bytes: 0,

@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use euc_renderer::card_capture::CARD_CAPTURE_WGSL;
 use euc_renderer::shaders::{
     FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, FORWARD_VOLUME_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL,
     VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL,
@@ -38,10 +39,10 @@ use crate::graph::{
 };
 use crate::params::{ParamSlot, ParamType, ParameterLayout};
 use crate::shader::{
-    DECAL_TEMPLATE_WGSL, FOLIAGE_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL,
-    MATERIAL_FORWARD_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL,
-    PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL,
-    UI_TEMPLATE_WGSL, VOLUME_TEMPLATE_WGSL,
+    DECAL_TEMPLATE_WGSL, FOLIAGE_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_CARD_WGSL,
+    MATERIAL_COMMON_WGSL, MATERIAL_FORWARD_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL,
+    MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL,
+    TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL, VOLUME_TEMPLATE_WGSL,
 };
 
 /// The view prelude of a UI module: the renderer's `ViewUniforms` with `u_view` a private
@@ -216,6 +217,10 @@ pub enum ShaderVariant {
     /// The visibility-buffer resolve: [`VS_TILE`] over a bin's tiles and [`FS_RESOLVE`], which
     /// rebuilds the surface from `vis.ids` and writes the G-buffer. Surface domain only.
     Resolve,
+    /// Lighting's surface-card capture (LGT-43): [`VS_CARD`] draws the mesh along a card and
+    /// [`FS_CARD`] writes the graph's outputs as the card's attributes
+    /// ([`euc_renderer::card_capture`]). Surface and Masked domains only.
+    CardCapture,
 }
 
 /// What to compile a graph for.
@@ -270,6 +275,9 @@ pub const FS_SHADOW: &str = "fs_material_shadow";
 pub const VS_TILE: &str = "vs_material_tile";
 /// The resolve variant's fragment entry: the G-buffer from the visibility buffer.
 pub const FS_RESOLVE: &str = "fs_material_resolve";
+/// The card-capture variant's entries (LGT-43).
+pub const VS_CARD: &str = "vs_material_card";
+pub const FS_CARD: &str = "fs_material_card";
 /// The decal domain's entries (MAT-07): the inside faces of each decal's box, and the fragment
 /// that writes the material's channels over the G-buffer.
 pub const VS_DECAL: &str = "vs_material_decal";
@@ -1820,6 +1828,11 @@ fn check_structure(
     }
 }
 
+/// The domains a card-capture variant compiles for: the opaque ones lighting's cards hold.
+pub fn card_capture_domain(domain: MaterialDomain) -> bool {
+    matches!(domain, MaterialDomain::Surface | MaterialDomain::Masked)
+}
+
 /// Compiles one permutation of `graph`.
 pub fn compile(
     graph: &MaterialGraph,
@@ -1837,6 +1850,12 @@ pub fn compile(
     if options.variant == ShaderVariant::Resolve && graph.domain != MaterialDomain::Surface {
         diagnostics.push(ShaderDiagnostic::error(format!(
             "the {} domain has no visibility-buffer resolve (surface only)",
+            graph.domain.name()
+        )));
+    }
+    if options.variant == ShaderVariant::CardCapture && !card_capture_domain(graph.domain) {
+        diagnostics.push(ShaderDiagnostic::error(format!(
+            "the {} domain has no card capture (surface and masked only)",
             graph.domain.name()
         )));
     }
@@ -1944,11 +1963,12 @@ pub fn compile(
             match variant {
                 ShaderVariant::Raster => "",
                 ShaderVariant::Resolve => " (visibility-buffer resolve)",
+                ShaderVariant::CardCapture => " (surface-card capture)",
             }
         ),
         LineOrigin::Generated,
     );
-    if graph.domain == MaterialDomain::Ui {
+    if graph.domain == MaterialDomain::Ui || variant == ShaderVariant::CardCapture {
         // A UI pipeline binds the UI's own groups 0 to 2, and no view: `u_view` is private and
         // zero, so helpers that name it still compile.
         module.push_text(&ui_view_wgsl(), LineOrigin::Generated);
@@ -1957,7 +1977,8 @@ pub fn compile(
     }
     // Group 1 of a particle or terrain module belongs to the caller's stage, and a post
     // module's to its inputs.
-    if !graph.domain.is_caller_drawn() {
+    // A card capture binds the card's uniform at group 0 and nothing at 1 and 2.
+    if !graph.domain.is_caller_drawn() && variant != ShaderVariant::CardCapture {
         module.push_text(SCENE_WGSL, LineOrigin::Generated);
     }
     if variant == ShaderVariant::Resolve {
@@ -1991,6 +2012,10 @@ pub fn compile(
             module.push_text(GBUFFER_MODEL_WGSL, LineOrigin::Generated);
             module.push_text(FOLIAGE_TEMPLATE_WGSL, LineOrigin::Generated);
         }
+        _ if variant == ShaderVariant::CardCapture => {
+            module.push_text(CARD_CAPTURE_WGSL, LineOrigin::Generated);
+            module.push_text(MATERIAL_CARD_WGSL, LineOrigin::Generated);
+        }
         _ => {
             module.push_text(MATERIAL_GBUFFER_WGSL, LineOrigin::Generated);
             // Standard modules stay as they were: only another model writes the model word.
@@ -1999,8 +2024,8 @@ pub fn compile(
             }
             module.push_text(
                 match variant {
-                    ShaderVariant::Raster => MATERIAL_RASTER_WGSL,
                     ShaderVariant::Resolve => MATERIAL_RESOLVE_WGSL,
+                    _ => MATERIAL_RASTER_WGSL,
                 },
                 LineOrigin::Generated,
             );
@@ -2178,6 +2203,23 @@ fn fragment_entry(
             String::new()
         }
     };
+    if variant == ShaderVariant::CardCapture {
+        // Lighting's card: no pixel of a view, so no virtual texture feedback (as shadow
+        // entries).
+        let normal = if uses_normal {
+            "mat_perturb_normal(s, in.tangent, facing, m.normal)"
+        } else {
+            "s.normal"
+        };
+        let cut = if domain == MaterialDomain::Masked {
+            "    if (m.opacity_mask < m.alpha_cutoff) {\n        discard;\n    }\n"
+        } else {
+            ""
+        };
+        return format!(
+            "\n@fragment\nfn {FS_CARD}(in: MatCardVsOut, @builtin(front_facing) front: bool) -> MatCardOut {{\n    let facing = mat_card_facing(front);\n    let s = mat_card_surface(in, facing || !mat_card_two_sided());\n    let m = evaluate_material(s);\n{cut}    let n = {normal};\n    return mat_card_out(in, m, n, facing);\n}}\n"
+        );
+    }
     if variant == ShaderVariant::Resolve {
         let px = vt_pixel("pos");
         return format!(
@@ -2334,6 +2376,12 @@ impl MaterialGraph {
         if options.variant == ShaderVariant::Resolve && self.domain != MaterialDomain::Surface {
             return Err(crate::MaterialError::DomainNotBuilt(format!(
                 "{} resolve",
+                self.domain.name()
+            )));
+        }
+        if options.variant == ShaderVariant::CardCapture && !card_capture_domain(self.domain) {
+            return Err(crate::MaterialError::DomainNotBuilt(format!(
+                "{} card capture",
                 self.domain.name()
             )));
         }
