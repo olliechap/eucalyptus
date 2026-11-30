@@ -100,7 +100,9 @@ pub use screen_probes_gpu::{
     SCREEN_PROBE_TRACE_PASS,
 };
 pub use sdf_clipmap::{ClipmapSettings, ClipmapStats, SdfClipmap};
-pub use sdf_gi::{sdf_gi_diffuse, sdf_gi_reach_m, sdf_gi_weight, GiMemory, SdfGiPixel};
+pub use sdf_gi::{
+    sdf_gi_diffuse, sdf_gi_reach_m, sdf_gi_specular, sdf_gi_weight, GiMemory, SdfGiPixel,
+};
 pub use settings::{
     AoMethod, AreaShading, GiDebugView, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod,
 };

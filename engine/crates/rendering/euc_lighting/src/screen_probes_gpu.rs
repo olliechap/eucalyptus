@@ -116,6 +116,7 @@ const SP_ADAPTIVE: u32 = 2u;
 const SP_DISOCCLUDED: u32 = 4u;
 const SP_PLANE_TOLERANCE: f32 = 0.1;
 const SP_ADAPTIVE_MIN_WEIGHT: f32 = 0.25;
+const SP_FALLBACK_VALIDITY: f32 = 1.0 / 64.0;
 const SP_COS_CULL: f32 = -0.25;
 const SP_TRACE_NEAR: f32 = 0.05;
 const SP_BACKOFF_M: f32 = 0.1;
@@ -501,6 +502,8 @@ fn sp_screen_trace(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     var s = 1.5 / len;
+    // How far the ray is known in front of every surface (LGT-42).
+    var s_free = 0.0;
     var level = 0u;
     for (var step = 0u; step < SP_STEPS; step = step + 1u) {
         if (s >= 1.0) {
@@ -531,7 +534,8 @@ fn sp_screen_trace(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> vec4<f32> {
         let zb = 1.0 / (iz0 + (iz1 - iz0) * s_exit);
         let zmin = min(za, zb);
         let hz = sp_level_depth(level, cell);
-        if (zmin < hz) {
+        if (max(za, zb) < hz) {
+            s_free = s_exit;
             s = s_exit + 0.01 / len;
             level = min(level + 1u, 5u);
             continue;
@@ -541,14 +545,15 @@ fn sp_screen_trace(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> vec4<f32> {
             continue;
         }
         let thick = max(0.15, 0.03 * hz);
+        let t_free = t_end * (s_free * iz1) / (iz0 + (iz1 - iz0) * s_free);
         if (zmin > hz + thick) {
-            return vec4<f32>(0.0, 0.0, 0.0, t_s);
+            return vec4<f32>(0.0, 0.0, 0.0, t_free);
         }
         let m = textureLoad(motion_tex, vec2<i32>(cell), 0).xy;
         let u = (f32(cell.x) + 0.5) / f32(w) - m.x;
         let v = (f32(cell.y) + 0.5) / f32(h) - m.y;
         if (!(u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0)) {
-            return vec4<f32>(0.0, 0.0, 0.0, t_s);
+            return vec4<f32>(0.0, 0.0, 0.0, t_free);
         }
         let q = vec2<u32>(min(u32(u * f32(w)), w - 1u), min(u32(v * f32(h)), h - 1u));
         return vec4<f32>(textureLoad(hdr_tex, vec2<i32>(q), 0).xyz, -1.0);
@@ -966,7 +971,29 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
     var validity = 0.0;
     if (wsum > 1e-3) {
         e = sum * (1.0 / wsum);
-        validity = min(wsum, 1.0);
+        validity = min(wsum / SP_ADAPTIVE_MIN_WEIGHT, 1.0);
+    } else {
+        // No probe on the pixel's plane: the nearby ones by distance alone (LGT-42).
+        var bsum = 0.0;
+        var fsum = vec3<f32>(0.0);
+        for (var k = 0u; k < 5u; k = k + 1u) {
+            var slot = adaptive;
+            var bw = 1.0;
+            if (k < 4u) {
+                slot = c.slot[k];
+                bw = c.w[k];
+            }
+            let p = sp_read(slot);
+            if ((p.flags & SP_VALID) == 0u || bw <= 0.0) {
+                continue;
+            }
+            fsum = fsum + sp_irradiance(slot, bent) * vis * bw;
+            bsum = bsum + bw;
+        }
+        if (bsum > 1e-3) {
+            e = fsum * (1.0 / bsum);
+            validity = SP_FALLBACK_VALIDITY;
+        }
     }
     var out = e;
     var count = 1.0;

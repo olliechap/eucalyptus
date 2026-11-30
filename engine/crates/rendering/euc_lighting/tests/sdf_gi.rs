@@ -368,7 +368,8 @@ fn the_resolve_reads_the_screen_probes() {
         if y < H / 2 || x < W / 4 || p[3] <= 0.0 {
             continue;
         }
-        let w = sdf_gi_weight(p[3], 0.0, reach);
+        // The fallback is the sky alone: any probe serving the pixel is taken whole.
+        let w = sdf_gi_weight(p[3], 0.0, reach, false);
         let want = fallback * (1.0 - w) + p[1] * w;
         let got = c[1] * PI;
         checked += 1;

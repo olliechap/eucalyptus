@@ -13,6 +13,13 @@
 //!
 //! Radiance is stored as RGB9E5 in a `u32`, packed and unpacked with integer operations on both
 //! sides, so the twin ([`CpuRadianceCache`]) stores the bits the GPU does from the same input.
+//!
+//! Each texel also keeps how far its ray went before it hit something, four bits in eighths of
+//! the level's spacing (15 when it went 15/8 spacings or more, past the farthest probe a read
+//! uses, √3 spacings away), so a read weights each of the eight
+//! probes around a point by whether that point is in the probe's view (LGT-42): a probe on the
+//! far side of a wall, a floor or a roof sees that surface nearer than the point and drops out,
+//! as DDGI's visibility test does with one ray a texel.
 
 use std::collections::BTreeSet;
 
@@ -32,6 +39,16 @@ pub const PROBE_SIDE: u32 = 8;
 pub const PROBE_TEXELS: usize = 64;
 /// Most probes a side of a level.
 pub const MAX_PROBES_PER_SIDE: u32 = 32;
+/// Words of hit distances a probe: four bits a texel, eight a word, texel `t` in bits
+/// `4 (t % 8)` of word `t / 8` (LGT-42).
+pub const PROBE_DEPTH_WORDS: usize = PROBE_TEXELS / 8;
+/// Hit distance codes a spacing: a code is `min(t / spacing × 8, 15)`, truncated.
+pub const PROBE_DEPTH_SCALE: f32 = 8.0;
+/// The code of a ray that went 15/8 spacings or more without a hit: open past any read.
+pub const PROBE_DEPTH_OPEN: u32 = 15;
+/// Over how much of a spacing past a texel's hit distance a read point fades from seen to
+/// hidden.
+pub const PROBE_VISIBILITY_RAMP: f32 = 0.5;
 /// The spec's radiance cache memory, bytes.
 pub const RADIANCE_CACHE_BUDGET_BYTES: u64 = 64 << 20;
 
@@ -81,9 +98,10 @@ impl RadianceCacheSettings {
         f64::from(self.spacing_m) * f64::from(1u32 << level)
     }
 
-    /// Bytes of the probe buffer: a state word and 64 RGB9E5 texels a probe.
+    /// Bytes of the probe buffer: a state word, 64 RGB9E5 texels and 8 words of hit distances
+    /// a probe.
     pub fn bytes(self) -> u64 {
-        u64::from(self.total()) * (PROBE_TEXELS as u64 + 1) * 4
+        u64::from(self.total()) * (PROBE_TEXELS + 1 + PROBE_DEPTH_WORDS) as u64 * 4
     }
 }
 
@@ -440,7 +458,14 @@ pub fn octahedral_texel(d: [f32; 3]) -> u32 {
 pub const PROBE_VALID: u32 = 1;
 pub const PROBE_INSIDE: u32 = 2;
 
-/// The CPU twin of the GPU probe buffer: a state word a probe, then 64 RGB9E5 texels a probe.
+/// The hit distance code of a probe ray that hit at `t` metres, at a level of `spacing` metres
+/// (the WGSL's `rc_depth_code`).
+pub fn probe_depth_code(t: f32, spacing: f32) -> u32 {
+    (t / spacing * PROBE_DEPTH_SCALE).min(PROBE_DEPTH_OPEN as f32) as u32
+}
+
+/// The CPU twin of the GPU probe buffer: a state word a probe, then 64 RGB9E5 texels a probe,
+/// then 8 words of hit distance codes a probe.
 #[derive(Clone, Debug)]
 pub struct CpuRadianceCache {
     probes: u32,
@@ -453,7 +478,7 @@ impl CpuRadianceCache {
         let total = cache.settings().total() as usize;
         Self {
             probes: cache.settings().probes,
-            words: vec![0; total * (PROBE_TEXELS + 1)],
+            words: vec![0; total * (PROBE_TEXELS + 1 + PROBE_DEPTH_WORDS)],
             levels: [ProbeLevel::default(); RADIANCE_CACHE_LEVELS],
         }
     }
@@ -487,6 +512,14 @@ impl CpuRadianceCache {
         unpack_rgb9e5(self.words[self.total() + slot as usize * PROBE_TEXELS + texel as usize])
     }
 
+    /// A slot's hit distance code for texel `x + 8 y`.
+    pub fn depth_code(&self, slot: u32, texel: u32) -> u32 {
+        let w = self.words[self.total() * (PROBE_TEXELS + 1)
+            + slot as usize * PROBE_DEPTH_WORDS
+            + texel as usize / 8];
+        (w >> (4 * (texel % 8))) & 0xf
+    }
+
     /// Applies the plan's invalidations and takes its windows: what the frame's surface cache
     /// update reads.
     pub fn begin_frame(&mut self, plan: &RadiancePlan) {
@@ -498,7 +531,8 @@ impl CpuRadianceCache {
 
     /// Radiance arriving at camera-relative `p` from direction `d`: the probes of the finest
     /// level whose window holds the eight around `p` (else the coarsest, clamped), trilinear over
-    /// the traced ones outside geometry; `None` where none is.
+    /// the traced ones outside geometry, each weighted by whether `p` is in its view (its texel
+    /// toward `p` hit nothing nearer); `None` where none sees `p`.
     pub fn sample(&self, p: [f32; 3], d: [f32; 3]) -> Option<[f32; 3]> {
         sample_probes(self.probes, &self.levels, p, d, |i| self.words[i])
     }
@@ -521,8 +555,10 @@ impl CpuRadianceCache {
             let lv = &plan.levels[(packed >> 24) as usize];
             let pos = [0, 1, 2].map(|k| lv.min[k] + (local[k] as f32 + 0.5) * lv.spacing);
             let inside = crate::surface_cache::inside(cache, &scene, pos);
+            let mut codes = [0u32; PROBE_TEXELS];
             for j in 0..PROBE_SIDE {
                 for i in 0..PROBE_SIDE {
+                    let code = &mut codes[(i + PROBE_SIDE * j) as usize];
                     let radiance = if inside {
                         [0.0; 3]
                     } else {
@@ -534,15 +570,19 @@ impl CpuRadianceCache {
                             d,
                             SURFACE_CACHE_TRACE_M,
                         ) {
-                            Traced::Hit { t, instance } => surface.hit_radiance(
-                                cache,
-                                &scene,
-                                surface.radiance(),
-                                pos,
-                                d,
-                                TraceHit { t, instance },
-                            ),
+                            Traced::Hit { t, instance } => {
+                                *code = probe_depth_code(t, lv.spacing);
+                                surface.hit_radiance(
+                                    cache,
+                                    &scene,
+                                    surface.radiance(),
+                                    pos,
+                                    d,
+                                    TraceHit { t, instance },
+                                )
+                            }
                             Traced::Miss | Traced::Escaped { .. } => {
+                                *code = PROBE_DEPTH_OPEN;
                                 if d[1] >= 0.0 {
                                     frame.sky_up
                                 } else {
@@ -555,6 +595,10 @@ impl CpuRadianceCache {
                         [total + slot as usize * PROBE_TEXELS + (i + PROBE_SIDE * j) as usize] =
                         pack_rgb9e5(radiance);
                 }
+            }
+            let depths = total * (PROBE_TEXELS + 1) + slot as usize * PROBE_DEPTH_WORDS;
+            for (w, c) in codes.chunks(8).enumerate() {
+                self.words[depths + w] = c.iter().enumerate().fold(0, |a, (k, v)| a | v << (4 * k));
             }
             self.words[slot as usize] = if inside { PROBE_INSIDE } else { PROBE_VALID };
         }
@@ -606,6 +650,23 @@ pub(crate) fn sample_probes(
         let s = [0, 1, 2].map(|k| (base[k] + o[k] + lv.wrap[k]) % n);
         let slot = level * (n as usize).pow(3) + (s[0] + n * (s[1] + n * s[2])) as usize;
         if word(slot) != PROBE_VALID || w <= 0.0 {
+            continue;
+        }
+        // Visibility (LGT-42): the probe's ray toward `p` against `p`'s distance from it.
+        let q = [0, 1, 2].map(|k| lv.min[k] + ((base[k] + o[k]) as f32 + 0.5) * lv.spacing);
+        let v = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+        let dist = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if dist > 1e-4 {
+            let inv = 1.0 / dist;
+            let tq = octahedral_texel([v[0] * inv, v[1] * inv, v[2] * inv]) as usize;
+            let packed = word(total * (PROBE_TEXELS + 1) + slot * PROBE_DEPTH_WORDS + tq / 8);
+            let code = (packed >> (4 * (tq % 8))) & 0xf;
+            if code < PROBE_DEPTH_OPEN {
+                let hit = code as f32 * (1.0 / PROBE_DEPTH_SCALE) * lv.spacing;
+                w *= (1.0 - (dist - hit) / (PROBE_VISIBILITY_RAMP * lv.spacing)).clamp(0.0, 1.0);
+            }
+        }
+        if w <= 0.0 {
             continue;
         }
         let c = unpack_rgb9e5(word(total + slot * PROBE_TEXELS + texel));
@@ -676,6 +737,6 @@ mod tests {
         .clamped();
         assert_eq!((s.probes, s.spacing_m, s.update_probes), (32, 1.0, 1));
         assert_eq!(s.total(), 4 * 32 * 32 * 32);
-        assert_eq!(s.bytes(), 4 * 32768 * 65 * 4);
+        assert_eq!(s.bytes(), 4 * 32768 * (65 + 8) * 4);
     }
 }

@@ -45,6 +45,10 @@ pub(crate) const SP_FAR: f32 = 1.0e30;
 pub(crate) const SP_PLANE_TOLERANCE: f32 = 0.1;
 /// Sub-tiles served by less than this get an adaptive probe.
 pub(crate) const SP_ADAPTIVE_MIN_WEIGHT: f32 = 0.25;
+/// The validity of a pixel no probe on its plane serves, gathered by distance alone (LGT-42):
+/// above 0, so the resolve takes it over the bare sky, and small, so it takes baked light
+/// over it.
+pub(crate) const SP_FALLBACK_VALIDITY: f32 = 1.0 / 64.0;
 /// Texels whose centre is this far below a probe's horizon trace no ray.
 pub(crate) const SP_COS_CULL: f32 = -0.25;
 /// The near plane of the screen trace, metres.
@@ -835,6 +839,9 @@ impl CpuScreenProbes {
         }
         let t_at = |s: f32| t_end * (s * iz1) / (iz0 + (iz1 - iz0) * s);
         let mut s = 1.5 / len;
+        // How far the ray is known in front of every surface (LGT-42): where it goes behind one,
+        // or meets one, the world trace starts from here, not from past a thin wall.
+        let mut s_free = 0.0f32;
         let mut level = 0usize;
         let levels = self.layout.hzb_levels();
         for _ in 0..SCREEN_TRACE_STEPS {
@@ -863,7 +870,10 @@ impl CpuScreenProbes {
             let zb = 1.0 / (iz0 + (iz1 - iz0) * s_exit);
             let zmin = za.min(zb);
             let hz = self.depth_at(inputs, level, cell);
-            if zmin < hz {
+            // The whole segment in front of the cell's closest surface: skip it (LGT-42; its
+            // nearer end alone skipped rays that cross a surface inside the cell).
+            if za.max(zb) < hz {
+                s_free = s_exit;
                 s = s_exit + 0.01 / len;
                 level = (level + 1).min(SCREEN_HZB_LEVELS - 1);
                 continue;
@@ -875,14 +885,14 @@ impl CpuScreenProbes {
             let thick = 0.15f32.max(0.03 * hz);
             if zmin > hz + thick {
                 // Behind a surface: what is there is unknown.
-                return Screen::Free(t_at(s));
+                return Screen::Free(t_at(s_free));
             }
             // A hit: last frame's light there.
             let m = inputs.motion[(cell[1] * w + cell[0]) as usize];
             let u = (cell[0] as f32 + 0.5) / w as f32 - m[0];
             let v = (cell[1] as f32 + 0.5) / h as f32 - m[1];
             if !((0.0..1.0).contains(&u) && (0.0..1.0).contains(&v)) {
-                return Screen::Free(t_at(s));
+                return Screen::Free(t_at(s_free));
             }
             let q = [
                 ((u * w as f32) as u32).min(w - 1),
@@ -1122,9 +1132,27 @@ impl CpuScreenProbes {
                     wsum += pw;
                 }
                 let (e, validity) = if wsum > 1e-3 {
-                    (scale(sum, 1.0 / wsum), wsum.min(1.0))
+                    (scale(sum, 1.0 / wsum), (wsum / SP_ADAPTIVE_MIN_WEIGHT).min(1.0))
                 } else {
-                    ([0.0; 3], 0.0)
+                    // No probe on the pixel's plane (a crease, a sliver at the screen's edge):
+                    // the nearby probes by distance alone, at a token validity, rather than
+                    // nothing (LGT-42).
+                    let mut sum = [0.0f32; 3];
+                    let mut bsum = 0.0f32;
+                    for (slot, bw) in candidates {
+                        let p = self.probes[slot as usize];
+                        if p.flags & SP_VALID == 0 || bw <= 0.0 {
+                            continue;
+                        }
+                        let e = scale(sh_irradiance(&self.sh[slot as usize], bent), vis);
+                        sum = add(sum, scale(e, bw));
+                        bsum += bw;
+                    }
+                    if bsum > 1e-3 {
+                        (scale(sum, 1.0 / bsum), SP_FALLBACK_VALIDITY)
+                    } else {
+                        ([0.0; 3], 0.0)
+                    }
                 };
                 let (out, count) = match self.reprojected(inputs, [x, y], depth) {
                     Some(j) if wsum > 1e-3 => {
