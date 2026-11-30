@@ -915,7 +915,7 @@ same on any worker count.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-04 | todo |
+| P4 | M | REND-04 | in_progress |
 
 **Scope.** Filed by REND-04, whose sampling is trilinear. Sample along the major axis of the
 footprint (up to 8 taps within the 4-texel border, more with a wider border), pick the level
@@ -923,6 +923,125 @@ from the minor axis, and ask for that level in feedback, so a road seen at a gra
 not blurred. Measure the cost on the test scene.
 
 **Spec.** "Virtual texturing".
+
+**Goal.** A virtual texture seen at a grazing angle is as sharp as an ordinary texture under
+the material sampler's anisotropy (`r.mat.anisotropy`, MAT-22). The sampling functions take
+the pixel's footprint, choose the level from its minor axis and average taps along its major
+axis; feedback asks for the level the taps read, so the pages a grazing road needs are
+streamed. No tap reads outside its own page's slot. `r.vt.anisotropy` 1 is REND-04's trilinear
+sampling exactly, which is the fallback for the low tier and for any device where the taps cost
+too much. Materials that sample no virtual texture keep their modules, hashes and pipelines.
+
+**Read first.** Module spec: "Virtual texturing", "Frame flow", the VT budget rows, invariant
+5. REND-04's, REND-39's and REND-45's Built paragraphs. `euc_renderer_vt`: `src/shader.rs`
+(`VT_WGSL`, `VtParams`), `src/twin.rs`, `src/gpu.rs` (`VtGpu::add`, `resize`), `src/feature.rs`
+(`apply_setting`, `run_prepare`), `src/material.rs`, `src/system.rs` (`VtSettings`),
+`tests/gpu.rs`, `tests/residency.rs`, `tests/drive.rs`. `euc_materials`: `compile.rs`
+(`vt_decls`, the hash goldens `VT_HASHES_REND_39`, `STANDARD_HASHES_BEFORE_VT`). Materials
+spec: MAT-22 (`r.mat.anisotropy`) and MAT-23 (lavapipe does not filter `textureSampleGrad`
+anisotropically, which is one reason to do the taps in the shader).
+
+**Change.** `euc_renderer_vt`: `src/shader.rs` (new WGSL functions, `VtParams` grows to 80
+bytes with `anisotropy`), `src/twin.rs` (their twins), `src/system.rs` (`VtSettings::anisotropy`,
+the `ANISOTROPY` key), `src/gpu.rs` (`VtGpu::set_anisotropy`), `src/feature.rs` (the live key),
+`src/lib.rs`; new `tests/aniso.rs`; `tests/gpu.rs` and `tests/drive.rs` gain cases.
+`euc_materials`: `vt_decls` samples through the footprint, so **every module that samples a
+virtual texture changes hash** (a PSO re-cook of those modules only; the goldens of the
+standard materials stay). `renderer.settings.ron`: `r.vt.anisotropy`, new and live. No new
+crate or layer edge.
+
+**API.**
+
+```rust
+// euc_renderer_vt
+pub const ANISOTROPY: &str = "r.vt.anisotropy";
+pub struct VtSettings { /* .., */ pub anisotropy: u32 }          // 1..=16, default 8
+pub struct VtParams { /* .., */ pub anisotropy: u32 }            // BYTES 64 -> 80
+impl VtParams { pub fn with_anisotropy(self, n: u32) -> Self; }
+impl VtGpu { pub fn set_anisotropy(&mut self, device: &Device, n: u32) -> Result<(), VtError>;
+    pub fn anisotropy(&self) -> u32; }
+// VT_WGSL gains:
+//   struct VtFootprint { axis: vec2<f32>, lod: f32, taps: u32 }
+//   vt_footprint(p, ddx, ddy) -> VtFootprint
+//   vt_sample_footprint(p, table, atlas, samp, uv, f) -> vec4<f32>
+// and vt_sample and vt_feedback take the footprint's level. vt_lod and vt_sample_lod stay.
+pub mod twin {
+    pub struct Footprint { pub axis: [f32; 2], pub lod: f32, pub taps: u32 }
+    pub fn footprint(layout: &VtLayout, ddx: [f32; 2], ddy: [f32; 2], bias: f32,
+        anisotropy: u32) -> Footprint;
+    pub fn sample_footprint(system, atlas, id, uv: [f32; 2], f: &Footprint) -> [f32; 4];
+    pub fn sample_grad(system, atlas, id, uv, ddx, ddy, anisotropy: u32) -> [f32; 4];
+}
+```
+
+**Steps.**
+1. The footprint. In texels, the derivatives are `a = ddx · size` and `b = ddy · size`. The
+   major axis is the longer of the two (its texture-space vector is the tap axis); the
+   footprint's width across it is the parallelogram's area over the major length, so a sheared
+   footprint is not mistaken for a round one. The ratio `major² / area`, clamped to
+   `1..=r.vt.anisotropy`, gives the level: `lod = vt_lod − log2(ratio)`, continuous, so mips
+   do not band as the ratio crosses an integer. Taps are `ceil(ratio − 1/16)`: one tap a texel
+   of the chosen level along the axis, with a sixteenth of slack so a ratio a hair over an
+   integer does not add a tap and the GPU and twin agree at integers. At anisotropy 1 the ratio
+   is 1, `log2(1)` is 0 and there is one tap: exactly `vt_sample_lod` at `vt_lod`.
+2. The taps. `vt_sample_footprint` averages `taps` trilinear samples (`vt_sample_lod`) at
+   `uv + axis · ((i + ½) / taps − ½)`, all at the footprint's level. Each tap goes through the
+   page table for its own uv, so a footprint that spans pages reads each page from its own slot
+   (or its own resident ancestor) and never the texels of a neighbouring slot: the 4-texel border
+   only has to cover the bilinear half texel, whatever the tap count. That is why there is no
+   cap at 8 taps from the border; the cap is the setting. One tap skips the loop.
+3. Feedback. `vt_feedback` (the feedback target) and the materials' `mat_vt_write` ask for the
+   finer trilinear level of the footprint's level at the pixel's uv: the level the taps read.
+   The taps of one pixel can reach the next page along the axis; the neighbouring pixels and the
+   moving feedback phase ask for it.
+4. Materials. `mat_vt_sample_{k}` computes the footprint once, writes feedback and (in the
+   `vt_residency` variant) the class at its level, and returns `vt_sample_footprint`. Its text
+   changes, so virtual texture module hashes change; `VT_HASHES_REND_39` becomes
+   `VT_HASHES_REND_41`, and the standard materials' goldens must not move.
+5. The setting. `VtParams` carries `anisotropy` (a uniform, so the tier or a player can change
+   it without a pipeline): `r.vt.anisotropy` is live, and the feature rewrites every texture's
+   parameters in the next prepare. `tiers`: low 1 (trilinear, the fallback), medium 4, high 8,
+   ultra 16. The taps need no device feature (no hardware anisotropy, no `textureSampleGrad`),
+   so every backend and tier takes the same path, and lavapipe, which does not filter gradient
+   samples anisotropically (MAT-23), runs the real thing.
+6. The cost. Each tap is two table loads and two bilinear samples. The test scene (the test
+   material's plane at a grazing angle) reports mean taps a pixel and the GPU time of the colour
+   pass at anisotropy 1 and 8 on the adapter the tests run on; the drive test reports how many
+   more pages a grazing ground asks for and its latency and fallback rows at anisotropy 8.
+
+**Tests.** In `euc_renderer_vt`:
+- `twin` units: `footprint_of_a_round_pixel_is_trilinear`, `footprint_of_a_grazing_pixel`
+  (ratio, taps, level from the minor axis, the cap), `a_sheared_footprint_uses_its_width`.
+- `tests/aniso.rs`: `anisotropy_one_is_trilinear_exactly` (bit for bit against `sample_lod` at
+  `lod_from_derivatives`); `taps_never_read_past_a_page_border` (every slot not holding a page
+  is filled with a sentinel colour, all pages resident: every anisotropic sample equals the same
+  taps taken on the reference mips, so no tap read a neighbouring slot);
+  `a_grazing_sample_is_sharper_than_trilinear` (a stripe texture seen at 8:1 keeps its contrast
+  under anisotropy 8 and loses it under 1); `missing_pages_fall_back_per_tap` (with pages
+  missing, each tap equals the reference at its own resolved mip);
+  `feedback_asks_for_the_level_the_taps_read`.
+- `tests/gpu.rs` (lavapipe): `gpu_anisotropic_sampling_matches_the_twin` (a probe calls
+  `vt_sample_footprint` through `vt_footprint`; within 2/255 of `sample_grad`, with pages
+  missing, at anisotropy 1, 4 and 16), `gpu_feedback_asks_for_the_minor_axis_level`
+  (the test material's grazing plane asks for finer mips at anisotropy 8 than at 1),
+  `measure_vt_anisotropy_cost` (takes `bench::exclusive()`; prints mean taps a pixel and the
+  colour pass's time at 1 and 8).
+- `tests/drive.rs`: `drive_300_with_anisotropy` (the twin feedback at the footprint's level
+  under anisotropy 8: prints pages asked and the two rows, asserts the hard limits).
+- `euc_materials`: `virtual_texture_modules_sample_through_the_footprint`; the goldens as in
+  step 4.
+
+**Settings.** `r.vt.anisotropy` (Int 1..16, default 8, tiers low 1, medium 4, high 8, ultra
+16, live).
+
+**Done when.** `cargo test -p euc_renderer_vt -p euc_materials`; `cargo run -p xtask --
+check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.**
+- At anisotropy 1 the sampling is REND-04's bit for bit.
+- No tap reads another slot's texels; a miss falls back per tap.
+- Only virtual texture modules change hash, and the PR says so.
+- The setting is live and tiered, and needs no device feature.
 
 ### REND-42 Streaming priorities from gameplay and residency budgets
 
