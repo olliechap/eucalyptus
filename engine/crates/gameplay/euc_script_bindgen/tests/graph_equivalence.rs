@@ -627,63 +627,74 @@ fn a_graph_loaded_from_its_code_runs_compiled_on_either_setting() {
     assert_eq!(host.stats(id).ops_total, 0);
 }
 
-/// One host running every corpus graph: on the interpreter, or on compiled code with
-/// `write_back`.
-fn corpus_host(
-    programs: &[(String, GraphProgram)],
-    write_back: Option<WriteBack>,
-) -> (ScriptHost, HostBindings<Probe>, Probe) {
-    let mut host = ScriptHost::with_settings(ScriptSettings {
-        fault_policy: FaultPolicy::SkipThisTick,
-        ..ScriptSettings::default()
-    });
-    let mut b = bindings();
-    match write_back {
-        None => host.set_in_play(true),
-        Some(write_back) => {
-            compiled::add_all(&mut b);
-            host.set_write_back(write_back);
-        }
-    }
-    for (name, program) in programs {
-        host.load_graph_named(name, program).unwrap();
-    }
-    (host, b, Probe::default())
+/// A host per corpus graph, as the corpus runs them (so one graph's events do not run in the
+/// others): on the interpreter, or on compiled code with `write_back`.
+type Side = Vec<(ScriptHost, HostBindings<Probe>, Probe)>;
+
+fn corpus_hosts(programs: &[(String, GraphProgram)], write_back: Option<WriteBack>) -> Side {
+    programs
+        .iter()
+        .map(|(name, program)| {
+            let mut host = ScriptHost::with_settings(ScriptSettings {
+                fault_policy: FaultPolicy::SkipThisTick,
+                ..ScriptSettings::default()
+            });
+            let mut b = bindings();
+            match write_back {
+                None => host.set_in_play(true),
+                Some(write_back) => {
+                    compiled::add_all(&mut b);
+                    host.set_write_back(write_back);
+                }
+            }
+            host.load_graph_named(name, program).unwrap();
+            (host, b, Probe::default())
+        })
+        .collect()
 }
 
 /// Seconds for `ticks` ticks of every corpus graph, each tick raising the corpus's events.
-fn time_ticks(
-    (host, b, probe): &mut (ScriptHost, HostBindings<Probe>, Probe),
-    from: u64,
-    ticks: u64,
-) -> f64 {
+fn time_ticks(side: &mut Side, from: u64, ticks: u64) -> f64 {
     let started = std::time::Instant::now();
-    for t in from..from + ticks {
-        host.raise_custom(["e0", "e1", "e2"][(t % 3) as usize]);
-        host.trigger_enter("t1", Some(probe::entity(t as u32 % 4)));
-        std::hint::black_box(host.tick(probe, b, &TickEnv::fixed(t, 1.0 / 30.0)));
+    for (host, b, probe) in side.iter_mut() {
+        for t in from..from + ticks {
+            host.raise_custom(["e0", "e1", "e2"][(t % 3) as usize]);
+            host.trigger_enter("t1", Some(probe::entity(t as u32 % 4)));
+            std::hint::black_box(host.tick(probe, b, &TickEnv::fixed(t, 1.0 / 30.0)));
+            // The probe logs every host call: the same work on both sides, kept from growing.
+            probe.log.0.clear();
+        }
     }
-    let seconds = started.elapsed().as_secs_f64();
-    // The probe logs every host call; keep it from growing across samples.
-    probe.log.0.clear();
-    seconds
+    started.elapsed().as_secs_f64()
 }
 
 /// SCRIPT-25: the corpus's cost per tick on the interpreter against compiled code with only
 /// live registers written back (what a shipped build runs), as a ratio: the module spec's
-/// "Graph interpreter vs compiled Rust" budget. Also prints compiled code with every register
-/// written back (the debug switch). Run it in release:
+/// "Graph interpreter vs compiled Rust" budget. It times the graphs that run their warm-up
+/// without a fault (about 80 of the 200): a graph that runs out of its op budget every tick
+/// measures the fault path, which both back ends share. Also prints compiled code with every
+/// register written back (the debug switch). Run it in release:
 /// `cargo test --release -p euc_script_bindgen --test graph_equivalence
 /// bench_graph_compiled_vs_interpreted -- --ignored --nocapture`.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_graph_compiled_vs_interpreted() {
     let _alone = euc_verify_harness::bench::exclusive();
-    let programs = programs();
-    let mut interpreted = corpus_host(&programs, None);
-    let mut live = corpus_host(&programs, Some(WriteBack::Live));
-    let mut all = corpus_host(&programs, Some(WriteBack::All));
     const TICKS: u64 = 40;
+    // The graphs whose interpreted warm-up runs without a fault, in corpus order.
+    let all_programs = programs();
+    let mut probe_side = corpus_hosts(&all_programs, None);
+    time_ticks(&mut probe_side, 0, TICKS);
+    let programs: Vec<(String, GraphProgram)> = all_programs
+        .iter()
+        .zip(&probe_side)
+        .filter(|(_, (host, _, _))| host.modules().all(|m| host.stats(m.id).faults == 0))
+        .map(|(p, _)| p.clone())
+        .collect();
+    drop(probe_side);
+    let mut interpreted = corpus_hosts(&programs, None);
+    let mut live = corpus_hosts(&programs, Some(WriteBack::Live));
+    let mut all = corpus_hosts(&programs, Some(WriteBack::All));
     for side in [&mut interpreted, &mut live, &mut all] {
         time_ticks(side, 0, TICKS);
     }
@@ -707,10 +718,11 @@ fn bench_graph_compiled_vs_interpreted() {
         median(rows.iter().map(|r| r.2).collect()),
     );
     println!(
-        "{} graphs per tick: interpreted {:.1} us, compiled {:.1} us (live write-back), \
-         {:.1} us (every register written back); interpreted / compiled {:.2}x, \
+        "{} of {} graphs (no fault) per tick: interpreted {:.1} us, compiled {:.1} us (live \
+         write-back), {:.1} us (every register written back); interpreted / compiled {:.2}x, \
          full write-back / live {:.2}x",
         programs.len(),
+        all_programs.len(),
         per_tick(i),
         per_tick(l),
         per_tick(a),

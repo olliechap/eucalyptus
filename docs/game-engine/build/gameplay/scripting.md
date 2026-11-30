@@ -2082,7 +2082,16 @@ reads through the frame stay Rust locals: over the corpus 2,949 of its 5,423 reg
 breakpoint. The corpus agrees on the whole state with `All` and on everything observable with
 `Live`, with the compiled side loaded from its program or its code; the strict golden is
 unchanged. `bench_graph_compiled_vs_interpreted` (the budget row's bench, renamed from
-`bench_graph_interp`) measured BENCH_RESULT
+`bench_graph_interp`) times the 84 corpus graphs that run without a fault, one host each,
+over 40-tick samples in release on this container: interpreted 60.9 µs, compiled 53.1 µs with
+live write-back and 54.0 µs with every register written back, per tick for all 84, so
+interpreted / compiled is 1.15× (median of 15) and full write-back costs about 2%. Over the
+whole corpus it is 1.02×: eleven graphs run out of their op budget every tick (event and exec
+loops), and that cost (events, faults, host calls through the bindings) is the same on both
+back ends. The budget row (interpreter ≤ 20× slower, hard 40×) passes; the module spec's
+expectation of a 10 to 30× gap does not hold for this code, because compiled code still charges
+the budget and reads and writes `Value`s through the frame per op, which is most of the
+interpreter's cost too. SCRIPT-27 is filed for that.
 
 Provisional on: SCRIPT-06 and SCRIPT-24 (review), and through them SCRIPT-20, SCRIPT-21,
 SCRIPT-22 and MATH-15 (review); BUILD-24 and BUILD-34 for the shipping and no-default checks.
@@ -2105,10 +2114,11 @@ Choices:
   is stale and the shipping check (`graphs.lock`) and the host's version match refuse it.
 
 Still open:
-- The module spec's "≈ 10–30× slower" for the interpreter and the budget row (≤ 20×, hard 40×)
-  are about a speedup the corpus measures across many small graphs, most of whose cost is host
-  calls through the bindings; whether the budget means that corpus or a compute-heavy graph is
-  a person's reading.
+- Compiled graphs are only 1.15× faster than interpreted ones on the corpus (above); making them
+  fast (typed locals across a block's frame reads, the budget charged once per block where no
+  op can fault before its end, cheaper frame access) is SCRIPT-27. The module spec's "≈ 10–30×"
+  and the budget row are a person's reading against that number: the row bounds the
+  interpreter's slowness, so it passes however slow compiled code is.
 - Cooking `.mgraph` into a package entry (SCRIPT-24's open item) is no longer needed for shipped
   graphs; tools may still want it.
 - A studio workflow that turns `euc_script/interpreter` on through a game's `dev` feature is
@@ -2127,6 +2137,25 @@ Person check:
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) invariant 6, "Visual scripting",
 Performance budgets.
+
+### SCRIPT-27 Fast compiled graphs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | SCRIPT-25 | todo |
+
+**Scope.** Filed by SCRIPT-25, whose bench (`bench_graph_compiled_vs_interpreted`) measured
+compiled graphs at 1.15× the interpreter's speed over the corpus's fault-free graphs, against the
+module spec's 10 to 30×. Compiled code charges the op budget before every op and reads every
+operand a block did not compute through the frame as a `Value`. Charge the budget once per run
+of ops that cannot fault part way (keeping the same op counts and the same op at which a budget
+runs out, as the corpus checks), read registers a block reads more than once into typed locals
+once, and make the frame's typed reads and host calls cheaper; keep the corpus whole-state with
+`WriteBack::All` and observable with `Live`. Record the speedup with the same bench, and the
+module spec's budget row against it.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting", Performance
+budgets.
 
 ## Module rules for implementers
 
