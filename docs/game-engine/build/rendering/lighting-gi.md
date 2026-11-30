@@ -80,8 +80,14 @@
   traces (the surface cache's walk replaced), and four levels of 8×8 octahedral probes around the
   camera, traced within a budget, kept across camera moves and origin shifts, read by the surface
   cache's escaped bounce rays; a CPU twin, 56.5 MiB at most (LGT-39, review).
-- **Missing:** VSM and RT shadows, screen probes and SDF GI in the resolve
-  (LGT-40 to LGT-42), HWRT GI, ReSTIR,
+- SDF GI's screen probes: probes placed on the depth buffer a tile of `r.gi.probe_spacing` pixels
+  and adaptively at depth and normal edges, `r.gi.rays_per_probe` rays allotted by importance and
+  doubled at disocclusions, traced through a closest-depth pyramid, then the clipmap's near field,
+  then the radiance cache; filtered, projected to L1 SH and gathered at full resolution with
+  plane weights, a bent normal and a clamped history into `lighting.screen_probes.diffuse`, read by
+  nothing yet; a CPU twin, 148 MB at 1440p (LGT-40, review).
+- **Missing:** VSM and RT shadows, SDF GI in the resolve and its gates
+  (LGT-41 and LGT-42), HWRT GI, ReSTIR,
   the path-traced reference, captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, most of the agent surface,
@@ -1266,7 +1272,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-39 | doing |
+| P4 | L | LGT-39 | review |
 
 **Goal.** The third piece of the Medium tier's real-time GI (module spec, "Global illumination"
 items 1, 2 and 5): **screen probes**. Each frame, probes are placed on the view's depth buffer,
@@ -1299,7 +1305,7 @@ allotment, the HZB and screen trace, the filter, SH, the gather and history: the
 textures and the five passes), exported from `lib.rs`. `feature.rs`: plans the screen probes in
 the view the caches were planned from (perspective, not a capture) when the caches ran this
 frame, adds the five passes after `lighting.prepare`, imports the output; `LightingHandle` gains
-`screen_probe_stats` and `read_screen_probes`. `settings.rs`: `r.gi.probe_spacing` and
+`screen_probe_layout` and `read_screen_probes`. `settings.rs`: `r.gi.probe_spacing` and
 `r.gi.rays_per_probe` become live. **New pipelines only, run only under `r.gi.method` `sdf` or
 `hwrt` with registered GI instances: no existing shader, pipeline, binding or material hash
 changes; no PSO re-cook.** No new crate, dependency or layer edge. Docs: the module spec's
@@ -1342,6 +1348,7 @@ impl CpuScreenProbes { pub fn new(settings: ScreenProbeSettings, width: u32, hei
     pub fn sh(&self) -> &[[[f32; 4]; 3]]; pub fn diffuse(&self) -> &[[f32; 4]];
     pub fn stats(&self) -> ScreenProbeStats }
 pub fn sh_irradiance(sh: &[[f32; 4]; 3], n: [f32; 3]) -> [f32; 3];
+pub fn project_sh(radiance: &[[f32; 3]; SCREEN_PROBE_TEXELS]) -> [[f32; 4]; 3];
 pub fn oct_encode_normal(n: [f32; 3]) -> [f32; 2]; pub fn oct_decode_normal(e: [f32; 2]) -> [f32; 3];
 
 // euc_lighting (graph names, the GPU side)
@@ -1352,13 +1359,16 @@ pub const SCREEN_PROBE_FILTER_PASS: &str = "lighting.screen_probes.filter";
 pub const SCREEN_PROBE_GATHER_PASS: &str = "lighting.screen_probes.gather";
 pub const SCREEN_PROBE_DIFFUSE: &str = "lighting.screen_probes.diffuse";  // Rgba16Float
 pub const SCREEN_PROBE_SH: &str = "lighting.screen_probes.sh";
+pub const SCREEN_PROBE_PASSES: [&str; 5];               // the five, in order
 pub struct ScreenProbesGpu;
 impl ScreenProbesGpu { pub fn new(device: &Device, shaders: &ShaderLibrary,
         settings: ScreenProbeSettings, width: u32, height: u32) -> Result<Self, LightingError>;
     pub fn fits(&self, settings: ScreenProbeSettings, width: u32, height: u32) -> bool;
     pub fn reset_history(&mut self);
     pub fn update(&mut self, device: &Device, view: &ScreenView, inputs: &ScreenTextures,
-        surface: &SurfaceCacheGpu, radiance: &RadianceCacheGpu) -> Result<(), LightingError>;
+        surface: &SurfaceCacheGpu, radiance: &RadianceCacheGpu, timer: Option<&GpuTimer>)
+        -> Result<(), LightingError>;
+    pub fn layout(&self) -> ScreenProbeLayout; pub fn sh_buffer(&self) -> Buffer;
     pub fn read_probes(&self, device: &Device) -> Result<Vec<ScreenProbe>, LightingError>;
     pub fn read_radiance(&self, device: &Device) -> Result<Vec<u32>, LightingError>;
     pub fn read_sh(&self, device: &Device) -> Result<Vec<[[f32; 4]; 3]>, LightingError>;
@@ -1368,7 +1378,7 @@ pub struct ScreenTextures { pub depth: Texture, pub normal: Texture, pub motion:
     pub hdr_history: Option<Texture> }
 
 // LightingHandle
-pub fn screen_probe_stats(&self) -> ScreenProbeStats;
+pub fn screen_probe_layout(&self) -> Option<ScreenProbeLayout>;
 pub fn read_screen_probes(&self, device: &Device) -> Result<Vec<[f32; 4]>, LightingError>;
 ```
 
@@ -1419,15 +1429,15 @@ pub fn read_screen_probes(&self, device: &Device) -> Result<Vec<[f32; 4]>, Light
 ray-cast on the CPU against the same axis-aligned boxes the caches hold:
 `placement_adds_probes_at_depth_edges` (a flat floor gets uniform probes only; a box on it gets
 adaptive ones along its silhouette and none on its flat top's middle),
-`rays_follow_importance_and_disocclusions_get_more` (every probe's rays sum to its budget, more
-on the bright side, twice at a disocclusion, none below the horizon),
-`the_screen_trace_hits_what_the_depth_shows` (rays toward a wall in the depth buffer hit it at
-the analytic distance within a pixel's footprint and read the history there; rays to the sky
-leave the screen),
+`rays_follow_the_budget_and_disocclusions_get_more` (every probe's rays within its budget,
+twice where there is no history, only where the view moved uncovers the floor; the allotment's
+unit test: more on the heavier texels, none below the horizon),
+`the_screen_trace_reads_last_frames_light` (probes before a wall whose last frame was green see
+green toward it with the screen trace and not without),
 `a_floor_under_the_sky_gathers_the_sky` (an open floor under a uniform sky and no sun: the gather
 within 3% of `π L_sky` away from edges, validity 1), `the_history_converges_and_follows_changes`
 (a static view converges; a light switched off reaches 90% of its change within 4 frames: the
-clamp), `sh_projection_is_exact_for_a_constant_and_a_cosine`, `the_gpu_matches_the_twin` (three
+clamp), `sh_projection_is_exact_for_a_constant_and_a_hemisphere`, `the_gpu_matches_the_twin` (three
 frames of a moving camera on `props`-like boxes: placement flags exactly, probe texels and SH
 within 1% for 99%, the gather within 2% for 99% of pixels), `memory_fits_160_mb_at_1440p`,
 `the_feature_runs_screen_probes_with_the_caches` (the five passes under `sdf` with instances, none
@@ -1444,6 +1454,96 @@ the allotment, the screen trace, the filter, SH, the gather). Placement is deter
 uses no atomics. Nothing in an existing pass or pipeline changes; with no GI instances the
 frame's graph is the one before. No setting is read that the file does not declare live.
 Memory at 1440p within the spec's 160 MB.
+
+**Built (review).** As above: `euc_lighting::screen_probes` (settings, layout, `ScreenView`,
+`CpuScreenProbes`, SH helpers) and `ScreenProbesGpu` with the passes
+`lighting.screen_probes.hzb`, `.place`, `.trace`, `.filter` and `.gather`, the output
+`lighting.screen_probes.diffuse` (irradiance, validity) imported into the caches' view and the SH
+buffer `lighting.screen_probes.sh`; `LightingHandle` gains `screen_probe_layout` and
+`read_screen_probes`; `r.gi.probe_spacing` and `r.gi.rays_per_probe` are live. **Shaders and
+pipelines: five new compute pipelines, run only under `r.gi.method` `sdf` or `hwrt` with
+registered GI instances. No existing shader, pipeline, binding or material hash changes; no PSO
+re-cook; with no GI instances (every game today) the frame's graph is the one before.** No new
+crate, dependency or layer edge.
+Provisional on: LGT-39 and LGT-09 (review; this builds on their code as merged on `main`), and
+carries forward their Person checks on the reference GPU.
+Choices made here (the owner delegated design decisions; no Open section is marked Decided):
+- **Fixed probe slots, no atomics.** Uniform probes first, then four adaptive slots a tile (one a
+  sub-tile, most empty): placement is a pure function of the depth buffer, the frame and the
+  history, so the twin and the GPU place the same probes (all slots equal on lavapipe) and nothing
+  depends on thread order. The cost is empty workgroups in the trace and filter (they exit at
+  once) and the slots' memory, counted in the 148 MB at 1440p; compacting them with an indirect
+  dispatch is Still open.
+- **Adaptive probes where the uniform ones cannot serve.** A sub-tile gets one when the gather's
+  four uniform probes weigh under 1/4 at its centre by bilinear × plane × normal agreement, so
+  probes go to depth edges and creases (tested: every adaptive probe is within a tile of another
+  surface; none on a flat floor).
+- **Importance from the radiance cache, not the last frame's screen probes.** The weight a texel
+  is the cosine (plus 0.05) times the luminance the radiance cache holds there (plus a nit): a
+  world-stable guide that needs no reprojection, which fails exactly at the disocclusions where
+  guiding matters. Every live texel gets a ray before any gets two; texels wholly below the
+  horizon and any the budget cannot reach read the radiance cache instead of black, so the gather
+  can bend normals over a full sphere. Rays are jittered in their texel (hashed by frame, probe
+  and texel, then R2), so the history integrates each texel. A reprojected screen-probe guide is
+  Still open.
+- **Disocclusions trace twice the rays** (to 256): a probe whose pixel's history fails (off
+  screen or another depth) is flagged at placement, and its pixels' history restarts.
+- **The screen trace runs the whole ray, the world trace a near field.** A closest linear-depth
+  pyramid (level 0 the depth itself; levels 1 to 5 each reduce their block directly in one pass,
+  so no barriers between levels) is marched up while the ray is in front and down where it may
+  meet the depth; a hit within the thickness reads last frame's lit HDR at its reprojected pixel,
+  which holds every light, not only the caches'. Leaving the screen or passing behind a surface
+  ends it; the world trace goes on from there less 0.1 m through the clipmap for two of the
+  radiance cache's finest spacings, then reads the radiance cache at the ray's end, or traces on
+  to 200 m and the sky where the cache has nothing.
+- **Visibility-weighted radiance cache reads are not added here.** LGT-39 asked whether the
+  gather needs them. The screen probes read the cache only at a ray's end after it travelled
+  open space (or for untraced texels at the probe, offset off its surface), never to interpolate
+  pixels between probes, so a probe across a wall must lie within one spacing behind a point a
+  ray has shown to be open. Weighting each of eight corners by a trace would cost eight traces a
+  read. LGT-42's leak gate measures what is left; it is Still open there.
+- **Filter and SH.** Each texel is averaged with the same texel of the eight uniform neighbours
+  (an adaptive probe: its four), weighted by plane and normal agreement, then projected to L1 SH
+  with each octahedral texel's solid angle `(1/4)² / |n|³` normalised to 4π (exact for a constant;
+  a hemisphere within 8% at its pole on the 8 × 8 map). Lumen's angle-error test against parallax
+  is Still open.
+- **The gather.** Four uniform probes bilinear over tile centres and the pixel's sub-tile's
+  adaptive probe, each weighted by plane and normal agreement; the SH at a bent normal from four
+  screen directions within 0.5 m, scaled by their cosine-weighted visibility (`1 - sin²h`). The
+  output therefore already holds near-field occlusion: LGT-41 should not multiply GTAO onto it
+  again. Validity is the probes' summed weight (at most 1): LGT-41's hook for blending to the
+  baked probes.
+- **History: up to 8 frames, clamped to this frame's probes.** The history is reprojected by the
+  G-buffer's motion (depth within 10%), clamped to the range of this frame's probe irradiances at
+  the pixel, and blended by `1/n`; a static view converges and a sun switched off reaches 96.5% of
+  its change within 4 frames (the spec's response row: 90% in 4). It resets with a new size or
+  settings; the renderer has no camera-cut signal yet (Still open).
+- **The twin.** The same steps and arithmetic in the same order (an integer hash, RGB9E5 by bits,
+  the f16 the storage writes keep); on lavapipe, three frames of a moving camera: every slot's
+  placement, flags and rays equal, 2 of 3,584 probe texels apart by more than 1%, 1 of 56 probes'
+  SH, 0 of 3,013 gathered pixels apart by more than 2%.
+
+Measured here (lavapipe, llvmpipe LLVM 20.1, GPU timestamps, 320 × 180 at 16 px and 64 rays, the
+room scene): `hzb` 0.8 ms, `place` 0.2 ms, `trace` 13.7 to 15.2 ms, `filter` 1.5 to 1.6 ms,
+`gather` 2.9 to 4.6 ms. Memory: 148.2 MB at 2560 × 1440 and 16 px, 83.5 MB at 1080p.
+
+Still open:
+- The resolve reading `lighting.screen_probes.diffuse`, the baked fallback by validity, the
+  `radiance_probes` debug view (LGT-41); goldens, the response and leak gates (LGT-42).
+- Adaptive slot compaction (indirect dispatch); a reprojected screen-probe guide; the filter's
+  angle-error test; jittered probe pixels' temporal filtering of the probes themselves.
+- A camera-cut signal from the renderer to reset the history; screen probes in more than the one
+  view the caches follow (split screen); orthographic views.
+- The buffers under `MemTag::Lighting` in the renderer's memory report (as LGT-09's and LGT-39's).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- The five passes on the reference GPU at 1440p (`measure_screen_probes`, scaled) against the
+  spec's "Screen probes + integrate" 1.5 ms (hard limit 2.2 ms).
+- Whether the gather's bent-normal visibility replaces GTAO on SDF GI's indirect light in the
+  resolve (LGT-41), as chosen here.
+- LGT-39's and LGT-09's Person checks, carried forward.
+
 
 ### LGT-41 SDF GI in the resolve, the baked fallback and tier selection
 

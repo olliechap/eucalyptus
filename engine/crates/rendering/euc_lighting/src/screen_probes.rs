@@ -206,13 +206,13 @@ impl ScreenView {
     }
 
     /// View-space direction or point of a camera-relative world one.
-    pub(crate) fn to_view(&self, w: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn to_view(self, w: [f32; 3]) -> [f32; 3] {
         let r = &self.rotation;
         [dot(r[0], w), dot(r[1], w), dot(r[2], w)]
     }
 
     /// Camera-relative world point or direction of a view-space one.
-    pub(crate) fn to_world(&self, v: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn to_world(self, v: [f32; 3]) -> [f32; 3] {
         let r = &self.rotation;
         [
             r[0][0] * v[0] + r[1][0] * v[1] + r[2][0] * v[2],
@@ -704,7 +704,7 @@ impl CpuScreenProbes {
         let m = inputs.motion[(p[1] * w + p[0]) as usize];
         let u = (p[0] as f32 + 0.5) / w as f32 - m[0];
         let v = (p[1] as f32 + 0.5) / h as f32 - m[1];
-        if !(u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0) {
+        if !((0.0..1.0).contains(&u) && (0.0..1.0).contains(&v)) {
             return None;
         }
         let q = [
@@ -881,7 +881,7 @@ impl CpuScreenProbes {
             let m = inputs.motion[(cell[1] * w + cell[0]) as usize];
             let u = (cell[0] as f32 + 0.5) / w as f32 - m[0];
             let v = (cell[1] as f32 + 0.5) / h as f32 - m[1];
-            if !(u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0) {
+            if !((0.0..1.0).contains(&u) && (0.0..1.0).contains(&v)) {
                 return Screen::Free(t_at(s));
             }
             let q = [
@@ -1193,7 +1193,7 @@ mod tests {
         }
         let c = allot(&w, 64);
         let total: u32 = c.iter().sum();
-        assert!(total <= 64 && total >= 64 - 40, "{total}");
+        assert!((64 - 40..=64).contains(&total), "{total}");
         assert!(c[39] >= c[0]);
         assert!(c[40..].iter().all(|&n| n == 0));
         // Fewer rays than live texels: the heaviest get one each.
