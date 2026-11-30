@@ -330,6 +330,19 @@
             spec: "Public API sketch",
         ),
         (
+            key: "r.gi.screen_probe_gtao",
+            name: "GTAO on software-traced GI",
+            help: "Also darkens software-traced global illumination by screen-space ambient occlusion. Off, its probes' own occlusion is used alone, so corners are not darkened twice.",
+            section: "Global illumination",
+            kind: Toggle,
+            default: false,
+            scope: Game,
+            cost: [Gpu],
+            phase: 4,
+            live: true,
+            spec: "Global illumination",
+        ),
+        (
             // The spec sizes the surface-cache atlas at 256 MB on High and names this cvar. The
             // atlas stops at 2048² (about 240 MB) until its irradiance buffer is split (LGT-09).
             key: "r.gi.surface_cache_budget",
@@ -1104,6 +1117,7 @@
             default: "off",
             scope: Session,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
     ],
@@ -1167,6 +1181,31 @@
             when: On("gameplay.competitive"),
             then: AtMost("r.shadow.contact_steps", 8),
             why: "Competitive modes keep contact shadows at the Medium preset's cost or less, inside the 2.5 ms lighting budget.",
+        ),
+        (
+            when: On("gameplay.competitive"),
+            then: AtLeast("r.gi.probe_spacing", 16),
+            why: "Competitive modes keep software-traced GI at the Medium preset's probe density or coarser, inside the 2.5 ms lighting budget.",
+        ),
+        (
+            when: On("gameplay.competitive"),
+            then: AtMost("r.gi.rays_per_probe", 64),
+            why: "Competitive modes keep software-traced GI at the Medium preset's rays or fewer, inside the 2.5 ms lighting budget.",
+        ),
+        (
+            when: On("gameplay.competitive"),
+            then: AtMost("r.gi.surface_cache_update_texels", 131072),
+            why: "Competitive modes keep the surface cache's update at the Medium preset's cost or less, inside the 2.5 ms lighting budget.",
+        ),
+        (
+            when: On("gameplay.competitive"),
+            then: AtMost("r.gi.radiance_cache_update_probes", 2048),
+            why: "Competitive modes keep the radiance cache's update at the Medium preset's cost or less, inside the 2.5 ms lighting budget.",
+        ),
+        (
+            when: On("gameplay.competitive"),
+            then: Off("r.gi.screen_probe_gtao"),
+            why: "Competitive modes use one fixed lighting tier, so ambient occlusion darkens corners the same on every machine.",
         ),
         (
             when: On("gameplay.competitive"),

@@ -95,11 +95,14 @@ use crate::runtime_captures::{
 };
 use crate::screen_probes::{ScreenProbeLayout, ScreenProbeSettings, ScreenView};
 use crate::screen_probes_gpu::{
-    ScreenProbesGpu, ScreenTextures, SCREEN_PROBE_DIFFUSE, SCREEN_PROBE_PASSES,
+    ScreenProbeDebug, ScreenProbesGpu, ScreenTextures, SCREEN_PROBE_DEBUG_PASS,
+    SCREEN_PROBE_DIFFUSE, SCREEN_PROBE_PASSES,
 };
+use crate::sdf_gi::{sdf_gi_reach_m, GiMemory};
 use crate::sdf_clipmap::ClipmapStats;
 use crate::settings::{
-    AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod, KEYS,
+    AoMethod, AreaShading, GiDebugView, GiMethod, LightingSettings, ReflectionMethod,
+    ShadowMethod, KEYS,
 };
 use crate::shaders::{
     shading_models_wgsl, AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LTC_WGSL,
@@ -184,6 +187,12 @@ pub enum LightingDebug {
     Reflections,
     /// The sun's contact shadow alone (1 with contact shadows off or no sun).
     ContactShadows,
+    /// The surface cache's radiance at each pixel's surface, magenta where no resident card
+    /// sees it or outside the SDF GI view (LGT-41).
+    SurfaceCache,
+    /// The radiance cache's light at each pixel in its normal's direction, magenta outside it
+    /// or outside the SDF GI view (LGT-41).
+    RadianceProbes,
 }
 
 impl LightingDebug {
@@ -197,6 +206,17 @@ impl LightingDebug {
             LightingDebug::SunShadow => 5,
             LightingDebug::Reflections => 6,
             LightingDebug::ContactShadows => 7,
+            LightingDebug::SurfaceCache => 8,
+            LightingDebug::RadianceProbes => 9,
+        }
+    }
+
+    /// What the screen probes' debug pass shows for this view.
+    fn screen_probe_debug(self) -> ScreenProbeDebug {
+        match self {
+            LightingDebug::SurfaceCache => ScreenProbeDebug::SurfaceCache,
+            LightingDebug::RadianceProbes => ScreenProbeDebug::RadianceProbes,
+            _ => ScreenProbeDebug::Off,
         }
     }
 }
@@ -383,9 +403,36 @@ struct Shared {
     /// SDF GI's screen probes (LGT-40) in the view the caches follow, made the first frame
     /// they run.
     screen_probes_gpu: Option<ScreenProbesGpu>,
+    /// The last frame the screen probes ran: a frame that follows another resets their
+    /// history (LGT-41).
+    screen_probe_frame: Option<u64>,
+    /// Views whose resolve read SDF GI in the last frame built (LGT-41).
+    sdf_views: u32,
+    /// The frame `sdf_views` counts.
+    sdf_views_frame: u64,
+    /// SDF GI's GPU memory, measured each frame the caches are planned.
+    gi_memory: GiMemory,
 }
 
 impl Shared {
+    /// Measures SDF GI's GPU memory into `gi_memory` (LGT-41).
+    fn measure_gi(&mut self, device: &Device) {
+        self.gi_memory = GiMemory {
+            surface_cache: self
+                .surface_cache_gpu
+                .as_ref()
+                .map_or(0, |g| g.gpu_bytes(device)),
+            radiance_cache: self
+                .radiance_cache_gpu
+                .as_ref()
+                .map_or(0, |g| g.gpu_bytes(device)),
+            screen_probes: self
+                .screen_probes_gpu
+                .as_ref()
+                .map_or(0, |g| g.gpu_bytes(device)),
+        };
+    }
+
     /// Places `id` with a new generation, once its face size matches the other captures'.
     fn place_capture(
         &mut self,
@@ -470,6 +517,10 @@ impl Default for Shared {
             radiance_cache: RadianceCache::new(RadianceCacheSettings::default()),
             radiance_cache_gpu: None,
             screen_probes_gpu: None,
+            screen_probe_frame: None,
+            sdf_views: 0,
+            sdf_views_frame: 0,
+            gi_memory: GiMemory::default(),
         }
     }
 }
@@ -1190,6 +1241,26 @@ impl LightingHandle {
             Some(gpu) => gpu.read_diffuse(device),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// Frames the screen probes ran without a history: the first, and each after a camera
+    /// cut (the renderer's `reset_history`, a resize, a frame they skipped; LGT-41).
+    pub fn screen_probe_history_resets(&self) -> u64 {
+        self.lock()
+            .screen_probes_gpu
+            .as_ref()
+            .map_or(0, |g| g.history_resets())
+    }
+
+    /// SDF GI's GPU memory as of the last frame built (LGT-41): the surface cache, the
+    /// radiance cache and the screen probes, 0 for each not made.
+    pub fn gi_memory(&self) -> GiMemory {
+        self.lock().gi_memory
+    }
+
+    /// Views whose resolve read SDF GI's screen probes in the last frame built (LGT-41).
+    pub fn sdf_gi_views(&self) -> u32 {
+        self.lock().sdf_views
     }
 
     /// The surface cache's resident cards as of the last frame it ran.
@@ -3187,7 +3258,10 @@ impl RenderFeature for LightingFeature {
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
-        let s = self.shared.lock().stats;
+        let (s, sdf_views, gi_bytes) = {
+            let shared = self.shared.lock();
+            (shared.stats, shared.sdf_views, shared.gi_memory.total())
+        };
         vec![
             ("lights.local", s.local_lights as u64),
             ("lights.directional", s.directional_lights as u64),
@@ -3202,6 +3276,9 @@ impl RenderFeature for LightingFeature {
             ("froxels", s.froxels as u64),
             ("lights.area", s.area_lights as u64),
             ("lights.emitter_parts", s.emitter_parts as u64),
+            // SDF GI (LGT-41): views whose resolve read it, and its GPU memory.
+            ("gi.sdf_views", u64::from(sdf_views)),
+            ("gi.memory_bytes", gi_bytes),
         ]
     }
 }
@@ -3231,6 +3308,7 @@ impl LightingFeature {
                 if let Some(old) = s.screen_probes_gpu.take() {
                     old.destroy(device);
                 }
+                s.gi_memory = GiMemory::default();
             }
             return Ok(());
         }
@@ -3320,6 +3398,7 @@ impl LightingFeature {
                     );
                 }
             }
+            shared.measure_gi(device);
             if let Some(rc) = rc_dispatch {
                 let timer = self.timer.clone();
                 graph.add_pass(
@@ -3361,8 +3440,11 @@ impl LightingFeature {
     }
 
     /// Adds the screen probes' five passes after `lighting.prepare` in the view the GI caches
-    /// were planned from this frame, and imports their output as [`SCREEN_PROBE_DIFFUSE`]. Any
-    /// other view, an orthographic one, or a frame the caches did not run adds nothing.
+    /// were planned from this frame (and the debug pass while `debug` shows one), and imports
+    /// their output as [`SCREEN_PROBE_DIFFUSE`]. Any other view, an orthographic one, or a
+    /// frame the caches did not run adds nothing. Returns whether the passes were added. The
+    /// probes' history resets when they did not run the frame before, and at record time when
+    /// the graph dropped the view's history (`hdr_history` invalid: a camera cut, LGT-41).
     #[allow(clippy::too_many_arguments)]
     fn screen_probe_passes(
         gi_view: Option<(ViewId, u64)>,
@@ -3374,17 +3456,18 @@ impl LightingFeature {
         view: &View,
         frame: u64,
         hdr_history: Option<GraphTexture>,
-    ) -> Result<(), RenderError> {
+        debug: ScreenProbeDebug,
+    ) -> Result<bool, RenderError> {
         if gi_view != Some((view.id, frame)) {
-            return Ok(());
+            return Ok(false);
         }
         let Some(screen_view) = ScreenView::new(view, frame) else {
-            return Ok(());
+            return Ok(false);
         };
         let lighting_err = |e: LightingError| RenderError::BadTexture(e.to_string());
         let mut s = shared.lock();
         if !s.settings.surface_cache {
-            return Ok(());
+            return Ok(false);
         }
         let settings = ScreenProbeSettings::from_lighting(&s.settings);
         let shared = &mut *s;
@@ -3392,7 +3475,7 @@ impl LightingFeature {
             shared.surface_cache_gpu.as_ref(),
             shared.radiance_cache_gpu.as_ref(),
         ) else {
-            return Ok(());
+            return Ok(false);
         };
         let (w, h) = (screen_view.width, screen_view.height);
         if shared
@@ -3403,11 +3486,16 @@ impl LightingFeature {
         {
             old.destroy(device);
         }
-        if shared.screen_probes_gpu.is_none() {
+        let made = shared.screen_probes_gpu.is_none();
+        if made {
             shared.screen_probes_gpu =
                 Some(ScreenProbesGpu::new(device, shaders, settings, w, h).map_err(lighting_err)?);
         }
         let gpu = shared.screen_probes_gpu.as_mut().expect("made above");
+        // A frame that does not follow the last one the probes ran starts over.
+        if shared.screen_probe_frame.is_some_and(|f| f + 1 != frame) {
+            gpu.reset_history();
+        }
         let Some(dispatch) = gpu
             .prepare(
                 device,
@@ -3415,19 +3503,25 @@ impl LightingFeature {
                 hdr_history.is_some(),
                 surface,
                 radiance,
+                debug,
             )
             .map_err(lighting_err)?
         else {
-            return Ok(());
+            return Ok(false);
         };
+        shared.screen_probe_frame = Some(frame);
         let diffuse = graph.import_texture(
             SCREEN_PROBE_DIFFUSE,
             gpu.diffuse_texture(),
             TextureState::Undefined,
         );
+        if made {
+            shared.measure_gi(device);
+        }
         drop(s);
         let dispatch = Arc::new(dispatch);
-        for (stage, name) in SCREEN_PROBE_PASSES.into_iter().enumerate() {
+        let debug_pass = dispatch.has_debug().then_some(SCREEN_PROBE_DEBUG_PASS);
+        for (stage, name) in SCREEN_PROBE_PASSES.into_iter().chain(debug_pass).enumerate() {
             let dispatch = dispatch.clone();
             let timer = timer.clone();
             graph.add_pass(
@@ -3438,7 +3532,7 @@ impl LightingFeature {
                     pass.side_effect();
                     let inputs = sampled(pass, &[LINEAR_DEPTH, GBUFFER_NORMAL, GBUFFER_MOTION]);
                     let hdr = hdr_history.map(|t| pass.read_texture(t, TextureRead::Sampled));
-                    if stage == SCREEN_PROBE_PASSES.len() - 1 {
+                    if stage >= SCREEN_PROBE_PASSES.len() - 1 {
                         pass.write_texture(diffuse, TextureWrite::Storage);
                     }
                     Box::new(move |ctx| {
@@ -3449,18 +3543,27 @@ impl LightingFeature {
                         ) else {
                             return;
                         };
+                        // The view's graph history was dropped (a camera cut, a resize):
+                        // no probe history, no last frame's HDR.
+                        if stage == 0 && hdr.is_some_and(|t| !ctx.resources.history_valid(t)) {
+                            dispatch.record_cut(ctx.encoder);
+                        }
                         let textures = ScreenTextures {
                             depth,
                             normal,
                             motion,
                             hdr_history: hdr.and_then(|t| ctx.texture(t)),
                         };
-                        dispatch.record_stage(stage, ctx.encoder, &textures, timer.pass(name));
+                        if stage < SCREEN_PROBE_PASSES.len() {
+                            dispatch.record_stage(stage, ctx.encoder, &textures, timer.pass(name));
+                        } else {
+                            dispatch.record_debug(ctx.encoder, &textures, timer.pass(name));
+                        }
                     })
                 },
             );
         }
-        Ok(())
+        Ok(true)
     }
 
     fn build_view(
@@ -3594,6 +3697,25 @@ impl LightingFeature {
                 probes.buffer,
                 self.timer.clone(),
             )?;
+        }
+        // SDF GI (LGT-41): the screen probes in the view the caches follow this frame; any
+        // other view, or a frame the caches hold nothing, runs as `screen`.
+        let debug = match settings.debug_view {
+            GiDebugView::Off => debug,
+            GiDebugView::LightComplexity => LightingDebug::LightComplexity,
+            GiDebugView::SurfaceCache => LightingDebug::SurfaceCache,
+            GiDebugView::RadianceProbes => LightingDebug::RadianceProbes,
+        };
+        let sdf_view = settings.gi_method == GiMethod::Sdf
+            && settings.surface_cache
+            && self.gi_view == Some((view.id, ctx.frame))
+            && matches!(view.projection, Projection::Perspective { .. })
+            && {
+                let s = self.shared.lock();
+                s.surface_cache_gpu.is_some() && s.radiance_cache_gpu.is_some()
+            };
+        if settings.gi_method == GiMethod::Sdf && !sdf_view {
+            settings.gi_method = GiMethod::Screen;
         }
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
@@ -4016,6 +4138,12 @@ impl LightingFeature {
         if gi_screen {
             flags |= 2;
         }
+        if sdf_view {
+            flags |= 262_144;
+            if settings.screen_probe_gtao {
+                flags |= 524_288;
+            }
+        }
         if probes.is_some() {
             flags |= 4;
         }
@@ -4050,7 +4178,9 @@ impl LightingFeature {
         if sky_cubemap.is_some() {
             flags |= 4096;
         }
-        if lightmap_drawn.is_some() && settings.gi_method == GiMethod::Baked {
+        // A lightmapped pixel's indirect light is its lightmap's under `baked`, and SDF GI's
+        // fallback there (LGT-41).
+        if lightmap_drawn.is_some() && (settings.gi_method == GiMethod::Baked || sdf_view) {
             flags |= 8192;
         }
         if lightmap_drawn.is_some() && settings.shadow_method == ShadowMethod::Baked {
@@ -4113,7 +4243,12 @@ impl LightingFeature {
             ctx.frame as f32,
             settings.ssr_steps as f32,
             settings.ssr_max_roughness,
-            0.0,
+            // SDF GI's reach, metres (LGT-41): it fades to the fallback over its last fifth.
+            if sdf_view {
+                sdf_gi_reach_m(&settings)
+            } else {
+                0.0
+            },
         ]);
         match probes {
             Some((p_origin, spacing, dims, count)) => {
@@ -4506,13 +4641,13 @@ impl LightingFeature {
             );
         }
 
-        // Last frame's lit HDR, which SSGI and SSR read.
-        let hdr_history = (gi_screen || ssr_on).then(|| {
+        // Last frame's lit HDR, which SSGI, SSR and SDF GI's screen probes read.
+        let hdr_history = (gi_screen || ssr_on || sdf_view).then(|| {
             graph.history_texture(view.id, HDR_HISTORY, view.render_desc(Format::Rgba16Float))
         });
 
         // SDF GI's screen probes (LGT-40), in the view the caches follow.
-        Self::screen_probe_passes(
+        let probes_ran = Self::screen_probe_passes(
             self.gi_view,
             &self.shared,
             &self.timer,
@@ -4522,7 +4657,28 @@ impl LightingFeature {
             view,
             ctx.frame,
             hdr_history.map(|h| h.previous),
+            if sdf_view {
+                debug.screen_probe_debug()
+            } else {
+                ScreenProbeDebug::Off
+            },
         )?;
+        // The resolve reads the probes' output; a frame they could not run (no scene on the
+        // GPU yet) takes the fallback alone.
+        let sdf_read = sdf_view && probes_ran;
+        if sdf_view && !probes_ran {
+            // The flags are the uniform's fourth word.
+            let fallback = flags & !(262_144 | 524_288);
+            device.write_buffer(uniform, 12, &fallback.to_le_bytes())?;
+        }
+        {
+            let mut s = self.shared.lock();
+            if s.sdf_views_frame != ctx.frame {
+                s.sdf_views_frame = ctx.frame;
+                s.sdf_views = 0;
+            }
+            s.sdf_views += u32::from(sdf_read);
+        }
 
         // 5. Screen-space GI.
         if let Some(hdr_history) = hdr_history.filter(|_| gi_screen) {
@@ -4657,6 +4813,8 @@ impl LightingFeature {
                 let ao = if ao_on { sampled(pass, &[AO])[0] } else { None };
                 let gi = if gi_screen {
                     sampled(pass, &[DIFFUSE_INDIRECT])[0]
+                } else if sdf_read {
+                    sampled(pass, &[SCREEN_PROBE_DIFFUSE])[0]
                 } else {
                     None
                 };
@@ -4701,7 +4859,11 @@ impl LightingFeature {
                     else {
                         return;
                     };
-                    for (wanted, t) in [(ao_on, ao), (gi_screen, gi), (ssr_on, reflections)] {
+                    for (wanted, t) in [
+                        (ao_on, ao),
+                        (gi_screen || sdf_read, gi),
+                        (ssr_on, reflections),
+                    ] {
                         let texture = if wanted {
                             t.and_then(|t| ctx.texture(t))
                         } else {

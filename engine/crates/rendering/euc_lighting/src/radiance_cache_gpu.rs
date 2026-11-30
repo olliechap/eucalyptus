@@ -306,6 +306,11 @@ impl RadianceCacheGpu {
             .collect())
     }
 
+    /// GPU bytes held: the probes and the update list (LGT-41's memory report).
+    pub fn gpu_bytes(&self, device: &Device) -> u64 {
+        crate::sdf_gi::buffer_bytes(device, self.probes) + self.list.bytes()
+    }
+
     pub fn destroy(mut self, device: &Device) {
         device.destroy_buffer(self.probes);
         self.list.destroy(device);

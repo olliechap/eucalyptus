@@ -60,6 +60,8 @@ pub const RADIANCE_CACHE_SPACING: &str = "r.gi.radiance_cache_spacing_m";
 pub const RADIANCE_CACHE_UPDATE_PROBES: &str = "r.gi.radiance_cache_update_probes";
 pub const PROBE_SPACING: &str = "r.gi.probe_spacing";
 pub const RAYS_PER_PROBE: &str = "r.gi.rays_per_probe";
+pub const SCREEN_PROBE_GTAO: &str = "r.gi.screen_probe_gtao";
+pub const GI_DEBUG_VIEW: &str = "r.gi.debug_view";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -120,6 +122,8 @@ pub const KEYS: &[&str] = &[
     RADIANCE_CACHE_UPDATE_PROBES,
     PROBE_SPACING,
     RAYS_PER_PROBE,
+    SCREEN_PROBE_GTAO,
+    GI_DEBUG_VIEW,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -130,15 +134,47 @@ pub enum GiMethod {
     /// Screen-space rays, falling back to the probes on a miss.
     #[default]
     Screen,
+    /// SDF GI (LGT-41): the screen probes' diffuse indirect light in the view the GI caches
+    /// follow, blended to the baked fallback where they do not serve a pixel. Any other view,
+    /// and a frame with no GI instances, runs as [`GiMethod::Screen`].
+    Sdf,
 }
 
 impl GiMethod {
-    /// Parses `r.gi.method`. Methods not built yet (`sdf`, `hwrt`, `path_traced`) run as
-    /// [`GiMethod::Screen`].
+    /// Parses `r.gi.method`. `hwrt` runs as [`GiMethod::Sdf`] until LGT-10 builds hardware
+    /// tracing; `path_traced`, not built yet, runs as [`GiMethod::Screen`].
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "baked" => Some(GiMethod::Baked),
-            "screen" | "sdf" | "hwrt" | "path_traced" => Some(GiMethod::Screen),
+            "screen" | "path_traced" => Some(GiMethod::Screen),
+            "sdf" | "hwrt" => Some(GiMethod::Sdf),
+            _ => None,
+        }
+    }
+}
+
+/// A lighting debug view chosen by setting (`r.gi.debug_view`). [`GiDebugView::Off`] leaves the
+/// view to [`crate::LightingHandle::set_debug`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GiDebugView {
+    #[default]
+    Off,
+    LightComplexity,
+    /// The surface cache's radiance at each pixel (LGT-41).
+    SurfaceCache,
+    /// The radiance cache's light at each pixel in its normal's direction (LGT-41).
+    RadianceProbes,
+}
+
+impl GiDebugView {
+    /// Parses `r.gi.debug_view`. Views not built yet (`shadow_pages`, `hit_types`,
+    /// `denoiser_history`) show nothing.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "off" | "shadow_pages" | "hit_types" | "denoiser_history" => Some(GiDebugView::Off),
+            "light_complexity" => Some(GiDebugView::LightComplexity),
+            "surface_cache" => Some(GiDebugView::SurfaceCache),
+            "radiance_probes" => Some(GiDebugView::RadianceProbes),
             _ => None,
         }
     }
@@ -312,8 +348,8 @@ pub struct LightingSettings {
     /// two captures back and forth.
     pub capture_stream_hysteresis_m: f32,
     /// `r.gi.method` is `sdf`, or `hwrt` (which falls back to software tracing until LGT-10):
-    /// the surface cache runs for registered GI instances (LGT-09). The resolve still reads
-    /// [`GiMethod::Screen`] until LGT-41.
+    /// the surface cache runs for registered GI instances (LGT-09). The resolve reads
+    /// [`GiMethod::Sdf`] in the view the caches follow (LGT-41).
     pub surface_cache: bool,
     /// GPU memory for the surface cache's atlas, MB (`r.gi.surface_cache_budget`).
     pub surface_cache_budget_mb: u32,
@@ -343,6 +379,11 @@ pub struct LightingSettings {
     pub probe_spacing: u32,
     /// Rays each screen probe traces a frame (`r.gi.rays_per_probe`).
     pub rays_per_probe: u32,
+    /// GTAO also darkens SDF GI's diffuse light (`r.gi.screen_probe_gtao`, LGT-41). Off, the
+    /// screen probes' own bent-normal visibility is their only occlusion.
+    pub screen_probe_gtao: bool,
+    /// The debug view the settings choose (`r.gi.debug_view`).
+    pub debug_view: GiDebugView,
 }
 
 impl Default for LightingSettings {
@@ -362,10 +403,11 @@ impl LightingSettings {
             QualityTier::Ultra | QualityTier::Cinematic => values[3],
         };
         Self {
+            // Medium is `sdf`; High and Ultra are `hwrt`, which runs as `sdf` until LGT-10.
             gi_method: if tier == QualityTier::Low {
                 GiMethod::Baked
             } else {
-                GiMethod::Screen
+                GiMethod::Sdf
             },
             // Every tier's method (VSM, ray traced) runs as cascades until it is built.
             shadow_method: ShadowMethod::Cascaded,
@@ -432,6 +474,8 @@ impl LightingSettings {
             radiance_cache_update_probes: pick([2048, 2048, 16_384, 16_384]),
             probe_spacing: pick([32, 16, 16, 16]),
             rays_per_probe: 64,
+            screen_probe_gtao: false,
+            debug_view: GiDebugView::Off,
         }
     }
 
@@ -507,6 +551,15 @@ impl LightingSettings {
                 .is_some(),
             SCREEN_RAYS => set(&mut self.screen_rays, int(1, 16)),
             PROBE_SPACING => set(&mut self.probe_spacing, int(8, 64)),
+            SCREEN_PROBE_GTAO => value
+                .as_bool()
+                .map(|v| self.screen_probe_gtao = v)
+                .is_some(),
+            GI_DEBUG_VIEW => value
+                .as_str()
+                .and_then(GiDebugView::parse)
+                .map(|v| self.debug_view = v)
+                .is_some(),
             RAYS_PER_PROBE => set(&mut self.rays_per_probe, int(8, 256)),
             SCREEN_STEPS => set(&mut self.screen_steps, int(4, 64)),
             DENOISE_PASSES => set(&mut self.denoise_passes, int(0, 5)),
@@ -638,7 +691,11 @@ mod tests {
     fn methods_not_built_fall_back_and_bad_values_are_ignored() {
         let mut s = LightingSettings::default();
         assert!(s.apply(GI_METHOD, &SettingValue::Text("hwrt".into())));
+        assert_eq!(s.gi_method, GiMethod::Sdf);
+        assert!(s.surface_cache);
+        assert!(s.apply(GI_METHOD, &SettingValue::Text("path_traced".into())));
         assert_eq!(s.gi_method, GiMethod::Screen);
+        assert!(!s.surface_cache);
         assert!(s.apply(GI_METHOD, &SettingValue::Text("baked".into())));
         assert_eq!(s.gi_method, GiMethod::Baked);
         assert!(!s.apply(GI_METHOD, &SettingValue::Text("nonsense".into())));
@@ -761,6 +818,13 @@ mod tests {
             SSR_STEPS,
             CONTACT_STEPS,
             AREA_SHADING,
+            // SDF GI at the Medium preset (LGT-41).
+            GI_METHOD,
+            PROBE_SPACING,
+            RAYS_PER_PROBE,
+            SURFACE_CACHE_UPDATE_TEXELS,
+            RADIANCE_CACHE_UPDATE_PROBES,
+            SCREEN_PROBE_GTAO,
         ];
         for key in screen_keys {
             let rule = module

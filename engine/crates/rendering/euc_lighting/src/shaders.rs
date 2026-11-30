@@ -2377,6 +2377,13 @@ fn heat(t: f32) -> vec3<f32> {
     return clamp(vec3<f32>(x * 3.0, x * 3.0 - 1.0, x * 3.0 - 2.0), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// SDF GI (LGT-41): `gi_tex` is the screen probes' gather (irradiance, validity), blended to the
+// baked fallback by validity and by distance over the last SDF_GI_FADE of `lighting.frame.w`.
+// Kept here, not in `COMMON_WGSL`, which forward materials include.
+const FLAG_SDF_GI: u32 = 262144u;
+// GTAO also darkens the screen probes' light (`r.gi.screen_probe_gtao`).
+const FLAG_SDF_GI_GTAO: u32 = 524288u;
+const SDF_GI_FADE: f32 = 0.2;
 // A drawn emitter part's own pixels: within this of its plane, or this share of view depth.
 const EMITTER_TOLERANCE_M: f32 = 0.01;
 const EMITTER_TOLERANCE_SCALE: f32 = 0.005;
@@ -2567,13 +2574,32 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     } else {
         irradiance = ambient_irradiance(p, n);
     }
-    // `r.gi.method = baked`: a lightmapped pixel's indirect light is its lightmap's.
+    // `r.gi.method = baked`, and SDF GI's fallback: a lightmapped pixel's indirect light is its
+    // lightmap's.
     if ((flags & FLAG_LIGHTMAP_GI) != 0u && lm_index > 0u) {
         irradiance = lm_irradiance;
     }
+    var diffuse_indirect = irradiance * base * (1.0 - metallic) / PI * ao;
+    var gi_debug = vec3<f32>(1.0, 0.0, 1.0);
+    if ((flags & FLAG_SDF_GI) != 0u) {
+        let sp = textureLoad(gi_tex, pixel, 0);
+        gi_debug = sp.rgb;
+        var w = clamp(sp.a, 0.0, 1.0);
+        let reach = lighting.frame.w;
+        if (reach > 0.0) {
+            w = w * clamp((reach - length(pv)) / (SDF_GI_FADE * reach), 0.0, 1.0);
+        }
+        var ao_p = albedo.a;
+        if ((flags & FLAG_SDF_GI_GTAO) != 0u) {
+            ao_p = ao;
+        }
+        // Occluded irradiance as `sdf_gi_diffuse` in euc_lighting::sdf_gi has it.
+        let occluded = irradiance * (1.0 - w) * ao + sp.rgb * w * ao_p;
+        diffuse_indirect = occluded * base * (1.0 - metallic) / PI;
+        irradiance = irradiance * (1.0 - w) + sp.rgb * w;
+    }
     let nv = max(dot(n, v), 1e-4);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
-    let diffuse_indirect = irradiance * base * (1.0 - metallic) / PI * ao;
     let r = reflect(-v, n);
     let spec_occlusion = clamp(pow(nv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
     var spec_radiance = ambient_specular(p, r, roughness);
@@ -2596,6 +2622,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         case 5u: { color = vec3<f32>(sun_visibility); }
         case 6u: { color = spec_radiance; }
         case 7u: { color = vec3<f32>(sun_contact); }
+        case 8u, 9u: { color = gi_debug; }
         default: {}
     }
     // GI and reflections see a drawn emitter's light through its parts, so they read its

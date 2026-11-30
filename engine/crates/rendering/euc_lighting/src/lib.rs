@@ -41,6 +41,7 @@ mod runtime_captures;
 pub mod screen_probes;
 mod screen_probes_gpu;
 pub mod sdf_clipmap;
+pub mod sdf_gi;
 pub mod settings;
 pub mod shaders;
 pub mod shadow;
@@ -93,13 +94,16 @@ pub use screen_probes::{
     ScreenProbeStats, ScreenView,
 };
 pub use screen_probes_gpu::{
-    ScreenProbesGpu, ScreenTextures, SCREEN_PROBE_DIFFUSE, SCREEN_PROBE_FILTER_PASS,
+    ScreenProbeDebug, ScreenProbesGpu, ScreenTextures, SCREEN_PROBE_DEBUG_PASS,
+    SCREEN_PROBE_DIFFUSE, SCREEN_PROBE_FILTER_PASS,
     SCREEN_PROBE_GATHER_PASS, SCREEN_PROBE_HZB_PASS, SCREEN_PROBE_PASSES, SCREEN_PROBE_PLACE_PASS,
     SCREEN_PROBE_SH, SCREEN_PROBE_TRACE_PASS,
 };
 pub use sdf_clipmap::{ClipmapSettings, ClipmapStats, SdfClipmap};
+pub use sdf_gi::{sdf_gi_diffuse, sdf_gi_reach_m, sdf_gi_weight, GiMemory, SdfGiPixel};
 pub use settings::{
-    AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod,
+    AoMethod, AreaShading, GiDebugView, GiMethod, LightingSettings, ReflectionMethod,
+    ShadowMethod,
 };
 pub use shadow::cascade_splits;
 pub use streamed_captures::{
