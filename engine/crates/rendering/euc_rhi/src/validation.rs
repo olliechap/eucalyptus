@@ -26,8 +26,12 @@ pub enum ValidationKind {
     PipelineNotReady,
     /// The backend (`wgpu`) rejected a call.
     Backend,
-    /// A feature the adapter does not have was used.
+    /// A feature the adapter does not have was used, or a blocking call was made on a page
+    /// (RHI-34).
     Unsupported,
+    /// The GPU ran out of memory: on a page, where creation pushes no error scope, the
+    /// uncaptured-error handler reports it so (RHI-34).
+    OutOfMemory,
 }
 
 impl ValidationKind {
@@ -42,6 +46,7 @@ impl ValidationKind {
             ValidationKind::PipelineNotReady => 6,
             ValidationKind::Backend => 7,
             ValidationKind::Unsupported => 8,
+            ValidationKind::OutOfMemory => 9,
         }
     }
 }

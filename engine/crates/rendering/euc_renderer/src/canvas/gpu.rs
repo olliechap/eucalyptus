@@ -306,7 +306,9 @@ pub(super) fn pipeline(
     let pipeline = device
         .pipeline_cache()
         .get_or_create_blocking(&PipelineDesc::Graphics(desc), library);
-    if device.pipeline_cache().status(pipeline) != PipelineStatus::Ready {
+    // On a WebGPU page a new pipeline is `Pending` until a later poll reads its error scopes
+    // (RHI-34); only `Failed` is an error here.
+    if device.pipeline_cache().status(pipeline) == PipelineStatus::Failed {
         return Err(RenderError::Rhi(euc_rhi::RhiError::Pipeline(
             device
                 .pipeline_cache()

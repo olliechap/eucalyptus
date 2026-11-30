@@ -83,7 +83,7 @@
         (
             key: "rhi.low_latency",
             name: "Low-latency mode",
-            help: "Holds the start of each frame so the GPU never has a frame waiting (Reflex, Anti-Lag or XeLL when present, a CPU limiter otherwise). Automatic turns it on in competitive modes.",
+            help: "Holds the start of each frame so the GPU never has a frame waiting (Reflex, Anti-Lag or XeLL when present, a CPU limiter otherwise). Automatic turns it on in competitive modes. Off in a browser build, where the page's animation frames pace the loop.",
             section: "Present and latency",
             kind: Choice([
                 (value: "auto", name: "Automatic"),
