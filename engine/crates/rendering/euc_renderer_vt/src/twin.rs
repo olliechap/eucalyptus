@@ -3,18 +3,24 @@
 //! texture with it.
 
 use crate::cook::srgb_to_linear;
-use crate::format::{VtAddress, VtPageFormat};
+use euc_asset_format::f16_to_f32;
+
+use crate::format::{decode_page, VtAddress, VtPageFormat};
 use crate::layout::{VirtualTextureId, VtLayout};
 use crate::system::{VirtualTextureSystem, VtFrame, VtSettings};
 use crate::table::{PageTable, TableEntry};
 
-/// A CPU copy of the physical atlas, filled from each frame's uploads.
+/// A CPU copy of the physical atlas, filled from each frame's uploads. It holds texels of
+/// `format.uncompressed()` and decodes block pages as they land ([`decode_page`]), so it
+/// samples what the GPU samples from a block atlas, and what a device without BC holds.
 #[derive(Clone, Debug)]
 pub struct CpuAtlas {
     pub side: u32,
     pub slot_texels: u32,
     pub slots_per_side: u32,
+    /// The page format of the uploads.
     pub format: VtPageFormat,
+    /// Texels of `format.uncompressed()`, rows in order.
     pub texels: Vec<u8>,
 }
 
@@ -26,23 +32,25 @@ impl CpuAtlas {
             slot_texels: settings.slot_texels(),
             slots_per_side: settings.slots_per_side(),
             format,
-            texels: vec![0; side as usize * side as usize * 4],
+            texels: vec![0; side as usize * side as usize * format.texel_bytes()],
         }
     }
 
     /// Writes a frame's uploads into their slots, after resizing as the frame does: the
-    /// twin of [`crate::VtGpu::resize`].
+    /// twin of [`crate::VtGpu::resize`]. A block page is decoded first; a page of the wrong
+    /// length (which the system never places) is skipped.
     pub fn apply(&mut self, frame: &VtFrame) {
         let s = self.slot_texels as usize;
+        let tb = self.format.texel_bytes();
         if let Some(r) = &frame.resize {
-            let mut texels = vec![0u8; r.side as usize * r.side as usize * 4];
+            let mut texels = vec![0u8; r.side as usize * r.side as usize * tb];
             for &(from, to) in &r.moves {
                 let (fx, fy) = slot_origin(from, self.slots_per_side, self.slot_texels);
                 let (tx, ty) = slot_origin(to, r.slots_per_side, self.slot_texels);
                 for row in 0..s {
-                    let src = ((fy as usize + row) * self.side as usize + fx as usize) * 4;
-                    let dst = ((ty as usize + row) * r.side as usize + tx as usize) * 4;
-                    texels[dst..dst + s * 4].copy_from_slice(&self.texels[src..src + s * 4]);
+                    let src = ((fy as usize + row) * self.side as usize + fx as usize) * tb;
+                    let dst = ((ty as usize + row) * r.side as usize + tx as usize) * tb;
+                    texels[dst..dst + s * tb].copy_from_slice(&self.texels[src..src + s * tb]);
                 }
             }
             self.texels = texels;
@@ -50,22 +58,25 @@ impl CpuAtlas {
             self.slots_per_side = r.slots_per_side;
         }
         for upload in &frame.uploads {
+            let Ok(page) = decode_page(self.format, self.slot_texels, &upload.bytes) else {
+                continue;
+            };
             let (sx, sy) = slot_origin(upload.slot, self.slots_per_side, self.slot_texels);
             for row in 0..s {
-                let dst = ((sy as usize + row) * self.side as usize + sx as usize) * 4;
-                self.texels[dst..dst + s * 4]
-                    .copy_from_slice(&upload.bytes[row * s * 4..(row + 1) * s * 4]);
+                let dst = ((sy as usize + row) * self.side as usize + sx as usize) * tb;
+                self.texels[dst..dst + s * tb]
+                    .copy_from_slice(&page[row * s * tb..(row + 1) * s * tb]);
             }
         }
     }
 
     /// One texel as linear floats, clamped to the atlas.
     fn texel(&self, x: i64, y: i64) -> [f32; 4] {
+        let tb = self.format.texel_bytes();
         let x = x.clamp(0, i64::from(self.side) - 1) as usize;
         let y = y.clamp(0, i64::from(self.side) - 1) as usize;
-        let at = (y * self.side as usize + x) * 4;
-        let t = &self.texels[at..at + 4];
-        decode(self.format, t)
+        let at = (y * self.side as usize + x) * tb;
+        decode(self.format.uncompressed(), &self.texels[at..at + tb])
     }
 
     /// A bilinear sample at `(x, y)` in texels (texel centres at `.5`), clamped to the atlas,
@@ -75,11 +86,15 @@ impl CpuAtlas {
     }
 }
 
-/// A texel as linear floats.
+/// A texel of an uncompressed format (`t` holds its [`VtPageFormat::texel_bytes`]) as linear
+/// floats: RGBA16F's halves as they are, sRGB colour through the cook's table.
 pub fn decode(format: VtPageFormat, t: &[u8]) -> [f32; 4] {
+    if format == VtPageFormat::Rgba16Float {
+        return std::array::from_fn(|c| f16_to_f32(u16::from_le_bytes([t[c * 2], t[c * 2 + 1]])));
+    }
     let mut out = [0.0; 4];
     for c in 0..4 {
-        out[c] = if format == VtPageFormat::Rgba8Srgb && c < 3 {
+        out[c] = if format.is_srgb() && c < 3 {
             srgb_to_linear(t[c])
         } else {
             f32::from(t[c]) / 255.0
@@ -141,7 +156,7 @@ pub fn sample_mip(
     let px = ((uv[0] * mw as f32 / page as f32).floor() as u32).min(pw - 1);
     let py = ((uv[1] * mh as f32 / page as f32).floor() as u32).min(ph - 1);
     let Some(entry) = table.entry(mip, px, py) else {
-        return decode(header.format, &header.fallback);
+        return decode(header.format.uncompressed(), &header.fallback);
     };
     let shift = entry.mip - mip;
     let (rx, ry) = (px >> shift, py >> shift);

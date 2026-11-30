@@ -2106,6 +2106,9 @@ name = "euc_renderer_vt"
 version = "0.1.0"
 dependencies = [
  "euc_asset_db",
+ "euc_asset_format",
+ "euc_asset_pipeline",
+ "euc_compress",
  "euc_io",
  "euc_kernel",
  "euc_memory",

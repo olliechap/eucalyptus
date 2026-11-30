@@ -2,11 +2,15 @@
 //!
 //! Mips are 2 × 2 box filters. sRGB colour is averaged in linear light through a fixed
 //! 16-bit table and rounded back to the nearest sRGB code, all in integers, so a cook gives the
-//! same bytes on every machine. Mips are filtered in bands of rows and pages are cut one job a
-//! page, each into its own place, so the bytes do not depend on the worker count either.
+//! same bytes on every machine; HDR mips average halves in f32 in a fixed order and round back
+//! to halves. Mips are filtered in bands of rows and pages are cut, and encoded to a block
+//! format (REND-40), one job a page, each into its own place, so the bytes do not depend on the
+//! worker count either.
 
 use std::sync::{Mutex, OnceLock};
 
+use euc_asset_format::{f16_to_f32, f32_to_f16};
+use euc_asset_pipeline::{bc4_encode_block, bc6h_encode_block, bc7_encode_block_with, Bc7Quality};
 use euc_kernel::JobSystem;
 
 use crate::format::{VtAddress, VtHeader, VtIndex, VtPageFormat};
@@ -20,6 +24,9 @@ pub struct VtCookDesc {
     pub page_texels: u32,
     pub format: VtPageFormat,
     pub address: VtAddress,
+    /// How hard the BC7 encoder searches (the texture cook's `cook.bc7_quality`); read only
+    /// for the BC7 formats.
+    pub bc7_quality: Bc7Quality,
 }
 
 impl Default for VtCookDesc {
@@ -28,6 +35,7 @@ impl Default for VtCookDesc {
             page_texels: 128,
             format: VtPageFormat::Rgba8Srgb,
             address: VtAddress::Clamp,
+            bc7_quality: Bc7Quality::Balanced,
         }
     }
 }
@@ -77,11 +85,11 @@ fn linear16_to_srgb(value: u32) -> u8 {
     }
 }
 
-/// The mean of four texels.
-fn average(format: VtPageFormat, t: [&[u8]; 4]) -> [u8; 4] {
+/// The mean of four texels; sRGB colour in linear light.
+fn average(srgb: bool, t: [[u8; 4]; 4]) -> [u8; 4] {
     let mut out = [0u8; 4];
     for c in 0..4 {
-        out[c] = if format == VtPageFormat::Rgba8Srgb && c < 3 {
+        out[c] = if srgb && c < 3 {
             let sum: u32 = t
                 .iter()
                 .map(|p| u32::from(SRGB_TO_LINEAR16[usize::from(p[c])]))
@@ -95,33 +103,46 @@ fn average(format: VtPageFormat, t: [&[u8]; 4]) -> [u8; 4] {
     out
 }
 
+/// The mean of four half-float texels, in f32 in a fixed order, rounded back to halves.
+fn average_hdr(t: [[u16; 4]; 4]) -> [u16; 4] {
+    std::array::from_fn(|c| {
+        let [a, b, d, e] = t.map(|p| f16_to_f32(p[c]));
+        f32_to_f16(((a + b) + (d + e)) * 0.25)
+    })
+}
+
 /// Rows of a mip filtered in one job.
 const BAND_ROWS: usize = 32;
 
 /// The next mip down of a `w` × `h` image.
-fn half(jobs: &JobSystem, format: VtPageFormat, src: &[u8], w: u32, h: u32) -> Vec<u8> {
+fn half<T: Copy + Send + Sync>(
+    jobs: &JobSystem,
+    src: &[T],
+    w: u32,
+    h: u32,
+    mean: &(impl Fn([T; 4]) -> T + Sync),
+) -> Vec<T> {
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
     let (w, nw) = (w as usize, nw as usize);
-    let bands: Vec<OnceLock<Vec<u8>>> = (0..(nh as usize).div_ceil(BAND_ROWS))
+    let bands: Vec<OnceLock<Vec<T>>> = (0..(nh as usize).div_ceil(BAND_ROWS))
         .map(|_| OnceLock::new())
         .collect();
     jobs.parallel_for(0..bands.len(), 1, |band| {
         let rows = band * BAND_ROWS..((band + 1) * BAND_ROWS).min(nh as usize);
-        let mut out = Vec::with_capacity(rows.len() * nw * 4);
+        let mut out = Vec::with_capacity(rows.len() * nw);
         for y in rows {
             let y0 = (2 * y).min(h as usize - 1);
             let y1 = (2 * y + 1).min(h as usize - 1);
             for x in 0..nw {
                 let x0 = (2 * x).min(w - 1);
                 let x1 = (2 * x + 1).min(w - 1);
-                let at = |x: usize, y: usize| &src[(y * w + x) * 4..(y * w + x) * 4 + 4];
-                out.extend_from_slice(&average(
-                    format,
-                    [at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)],
-                ));
+                let at = |x: usize, y: usize| src[y * w + x];
+                out.push(mean([at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)]));
             }
         }
-        bands[band].set(out).expect("each band is filtered once");
+        if bands[band].set(out).is_err() {
+            unreachable!("each band is filtered once");
+        }
     });
     bands
         .into_iter()
@@ -129,39 +150,44 @@ fn half(jobs: &JobSystem, format: VtPageFormat, src: &[u8], w: u32, h: u32) -> V
         .collect()
 }
 
-/// Cooks `rgba` (`width` × `height` RGBA8 texels, rows in order) into an `MVTX` file.
-pub fn cook_virtual_texture(
-    width: u32,
-    height: u32,
-    rgba: &[u8],
-    desc: &VtCookDesc,
+/// Every mip of `top` and the one-texel mean of the last.
+fn mips<T: Copy + Send + Sync>(
     jobs: &JobSystem,
-) -> Result<Vec<u8>, VtError> {
-    let layout = VtLayout::new(width, height, desc.page_texels, VT_BORDER)?;
-    let expected = width as usize * height as usize * 4;
-    if rgba.len() != expected {
-        return Err(VtError::Layout(format!(
-            "{width}x{height} needs {expected} bytes of RGBA8, got {}",
-            rgba.len()
-        )));
-    }
-
-    // Every mip, then the fallback: the top mip filtered down to one texel.
-    let mut mips = vec![rgba.to_vec()];
+    layout: &VtLayout,
+    top: Vec<T>,
+    mean: &(impl Fn([T; 4]) -> T + Sync),
+) -> (Vec<Vec<T>>, T) {
+    let mut mips = vec![top];
     for m in 1..layout.mips() {
         let (w, h) = layout.mip_size(m - 1);
-        let next = half(jobs, desc.format, &mips[m as usize - 1], w, h);
+        let next = half(jobs, &mips[m as usize - 1], w, h, mean);
         mips.push(next);
     }
     let (mut w, mut h) = layout.mip_size(layout.top_mip());
-    let mut top = mips.last().expect("at least one mip").clone();
+    let mut last = mips.last().expect("at least one mip").clone();
     while w > 1 || h > 1 {
-        top = half(jobs, desc.format, &top, w, h);
+        last = half(jobs, &last, w, h, mean);
         (w, h) = ((w / 2).max(1), (h / 2).max(1));
     }
-    let fallback = [top[0], top[1], top[2], top[3]];
+    (mips, last[0])
+}
 
-    let page_bytes = layout.page_bytes();
+/// The 16 texels of the 4 × 4 block at `(bx, by)` (in blocks) of a `side`-wide image.
+fn block<T: Copy>(texels: &[T], side: usize, bx: usize, by: usize) -> [T; 16] {
+    std::array::from_fn(|i| texels[(by * 4 + i / 4) * side + bx * 4 + i % 4])
+}
+
+/// The header, index and pages: each page cut from its mip with its border by its own job,
+/// then written by `encode` (its slot's texels, rows in order) into its own place.
+fn assemble<T: Copy + Default + Send + Sync>(
+    layout: VtLayout,
+    desc: &VtCookDesc,
+    mips: &[Vec<T>],
+    fallback: [u8; 8],
+    jobs: &JobSystem,
+    encode: &(impl Fn(&[T], &mut [u8]) + Sync),
+) -> Vec<u8> {
+    let page_bytes = desc.format.page_bytes(layout.slot_texels());
     let count = layout.page_count() as usize;
     let prefix = VtIndex::HEADER_BYTES as u64 + count as u64 * 12;
     let total_bytes = prefix + (count * page_bytes) as u64;
@@ -178,7 +204,6 @@ pub fn cook_virtual_texture(
     let mut out = VtIndex::from_parts(header, ranges).encode();
     debug_assert_eq!(out.len() as u64, prefix);
 
-    // Pages, in index order, each cut by its own job into its own place.
     let mut pages = vec![0u8; count * page_bytes];
     let mut keys = Vec::with_capacity(count);
     for m in 0..layout.mips() {
@@ -197,7 +222,7 @@ pub fn cook_virtual_texture(
         let (m, x, y) = keys[i];
         let (w, h) = layout.mip_size(m);
         let src = &mips[m as usize];
-        let mut slot = slots[i].lock().unwrap_or_else(|p| p.into_inner());
+        let mut texels = vec![T::default(); side * side];
         for j in 0..side {
             let sy = desc
                 .address
@@ -207,16 +232,144 @@ pub fn cook_virtual_texture(
                     .address
                     .apply(i64::from(x) * page + k as i64 - border, w)
                     as usize;
-                let from = (sy * w as usize + sx) * 4;
-                let to = (j * side + k) * 4;
-                slot[to..to + 4].copy_from_slice(&src[from..from + 4]);
+                texels[j * side + k] = src[sy * w as usize + sx];
             }
         }
+        let mut slot = slots[i].lock().unwrap_or_else(|p| p.into_inner());
+        encode(&texels, &mut slot);
     });
     drop(slots);
     out.extend_from_slice(&pages);
     debug_assert_eq!(out.len() as u64, total_bytes);
-    Ok(out)
+    out
+}
+
+/// Cooks `rgba` (`width` × `height` RGBA8 texels, rows in order) into an `MVTX` file of
+/// `desc.format`: RGBA8, BC7 (from the RGBA8 pages, at `desc.bc7_quality`) or BC5 (from their
+/// red and green). HDR formats take [`cook_virtual_texture_hdr`].
+pub fn cook_virtual_texture(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    desc: &VtCookDesc,
+    jobs: &JobSystem,
+) -> Result<Vec<u8>, VtError> {
+    if desc.format.is_hdr() {
+        return Err(VtError::Layout(format!(
+            "{:?} pages cook from half floats: cook_virtual_texture_hdr",
+            desc.format
+        )));
+    }
+    let layout = VtLayout::new(width, height, desc.page_texels, VT_BORDER)?;
+    let expected = width as usize * height as usize * 4;
+    if rgba.len() != expected {
+        return Err(VtError::Layout(format!(
+            "{width}x{height} needs {expected} bytes of RGBA8, got {}",
+            rgba.len()
+        )));
+    }
+    let srgb = desc.format.is_srgb();
+    let top: Vec<[u8; 4]> = rgba.as_chunks::<4>().0.to_vec();
+    let (mips, mean) = mips(jobs, &layout, top, &|t| average(srgb, t));
+    let mut fallback = [0u8; 8];
+    fallback[..4].copy_from_slice(&mean);
+    if desc.format == VtPageFormat::Bc5Unorm {
+        fallback[2..4].copy_from_slice(&[0, 255]);
+    }
+    let side = layout.slot_texels() as usize;
+    let (format, quality) = (desc.format, desc.bc7_quality);
+    Ok(assemble(
+        layout,
+        desc,
+        &mips,
+        fallback,
+        jobs,
+        &|texels, out| match format {
+            VtPageFormat::Bc7Unorm | VtPageFormat::Bc7Srgb => {
+                for (b, dst) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                    let t = block(texels, side, b % (side / 4), b / (side / 4));
+                    *dst = bc7_encode_block_with(&t, quality);
+                }
+            }
+            VtPageFormat::Bc5Unorm => {
+                for (b, dst) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                    let t = block(texels, side, b % (side / 4), b / (side / 4));
+                    dst[..8].copy_from_slice(&bc4_encode_block(&t.map(|p| p[0])));
+                    dst[8..].copy_from_slice(&bc4_encode_block(&t.map(|p| p[1])));
+                }
+            }
+            _ => {
+                for (dst, t) in out.as_chunks_mut::<4>().0.iter_mut().zip(texels) {
+                    *dst = *t;
+                }
+            }
+        },
+    ))
+}
+
+/// Cooks `rgba` (`width` × `height` RGBA16F texels as half-float bit patterns, rows in order)
+/// into an `MVTX` file of RGBA16F or BC6H (REND-40). BC6H holds no alpha and no negative
+/// values: alpha samples as 1, and negative and NaN values become 0, as in the texture cook.
+pub fn cook_virtual_texture_hdr(
+    width: u32,
+    height: u32,
+    rgba: &[u16],
+    desc: &VtCookDesc,
+    jobs: &JobSystem,
+) -> Result<Vec<u8>, VtError> {
+    if !desc.format.is_hdr() {
+        return Err(VtError::Layout(format!(
+            "{:?} pages cook from RGBA8: cook_virtual_texture",
+            desc.format
+        )));
+    }
+    let layout = VtLayout::new(width, height, desc.page_texels, VT_BORDER)?;
+    let expected = width as usize * height as usize * 4;
+    if rgba.len() != expected {
+        return Err(VtError::Layout(format!(
+            "{width}x{height} needs {expected} halves of RGBA16F, got {}",
+            rgba.len()
+        )));
+    }
+    let top: Vec<[u16; 4]> = rgba.as_chunks::<4>().0.to_vec();
+    let (mips, mut mean) = mips(jobs, &layout, top, &average_hdr);
+    let format = desc.format;
+    if format == VtPageFormat::Bc6hUfloat {
+        // What BC6H can hold: no negative or NaN value (they encode as 0), and alpha 1.
+        for c in &mut mean[..3] {
+            let v = f16_to_f32(*c);
+            if v.is_nan() || v < 0.0 {
+                *c = 0;
+            }
+        }
+        mean[3] = 0x3c00;
+    }
+    let mut fallback = [0u8; 8];
+    for (c, v) in mean.iter().enumerate() {
+        fallback[c * 2..c * 2 + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    let side = layout.slot_texels() as usize;
+    Ok(assemble(
+        layout,
+        desc,
+        &mips,
+        fallback,
+        jobs,
+        &|texels, out| {
+            if format == VtPageFormat::Bc6hUfloat {
+                for (b, dst) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                    let t = block(texels, side, b % (side / 4), b / (side / 4));
+                    *dst = bc6h_encode_block(&t.map(|p| [0, 1, 2].map(|c| f16_to_f32(p[c]))));
+                }
+            } else {
+                for (dst, t) in out.as_chunks_mut::<8>().0.iter_mut().zip(texels) {
+                    for c in 0..4 {
+                        dst[c * 2..c * 2 + 2].copy_from_slice(&t[c].to_le_bytes());
+                    }
+                }
+            }
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -236,13 +389,26 @@ mod tests {
     }
 
     #[test]
+    fn hdr_mips_average_halves() {
+        let h = |v: f32| f32_to_f16(v);
+        let t = [
+            [h(1.0), h(0.0), h(-2.0), h(1.0)],
+            [h(3.0), h(0.0), h(2.0), h(1.0)],
+            [h(1000.0), h(0.5), h(0.0), h(1.0)],
+            [h(0.0), h(0.5), h(0.0), h(1.0)],
+        ];
+        let m = average_hdr(t).map(f16_to_f32);
+        assert_eq!(m, [251.0, 0.25, 0.0, 1.0]);
+    }
+
+    #[test]
     fn srgb_is_averaged_in_linear_light() {
         let black = [0u8, 0, 0, 0];
         let white = [255u8, 255, 255, 255];
-        let mixed = average(VtPageFormat::Rgba8Srgb, [&black, &white, &black, &white]);
+        let mixed = average(true, [black, white, black, white]);
         // Half of full linear light is sRGB 188, not 128; alpha averages as it is.
         assert_eq!(mixed, [188, 188, 188, 128]);
-        let plain = average(VtPageFormat::Rgba8Unorm, [&black, &white, &black, &white]);
+        let plain = average(false, [black, white, black, white]);
         assert_eq!(plain, [128, 128, 128, 128]);
     }
 }

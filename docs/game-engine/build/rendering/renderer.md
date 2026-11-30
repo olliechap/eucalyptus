@@ -55,6 +55,9 @@
 - Anisotropic filtering of virtual textures (REND-41, review): `vt_footprint` and
   `vt_sample_footprint` take up to `r.vt.anisotropy` taps along the major axis, each through
   the page table, at the minor axis's level; feedback asks for that level.
+- Compressed virtual texture pages (REND-40, review): pages cook to BC7, BC5, BC6H or RGBA16F
+  (`MVTX` version 2) and stream into an atlas of that format, one per format in one feature; a
+  device without BC transcodes each page as it lands.
 - **Missing:** `forward3d`, particles in the translucency queue (VFX-26), async compute, shaders
   reading compact instances in place, the cluster IDs debug view, the `render.*` agent surface, tangents on skinned vertices, the game
   client handing the renderer the kernel's job pool and world partition's origin. Settings: 16 keys, 10 live.
@@ -904,7 +907,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-04, APIPE-14 | todo |
+| P4 | L | REND-04, APIPE-14 | review |
 
 **Scope.** Filed by REND-04, whose pages are RGBA8. Pages cook to BC7 (colour), BC5 (normals)
 and BC6H (HDR) with the asset pipeline's encoders, one atlas per format as the spec says, a
@@ -913,6 +916,231 @@ into BC as pages land, if the cook-side BC pages are too large on disk. Cooked b
 same on any worker count.
 
 **Spec.** "Virtual texturing" (BC7/BC5/BC6H physical pages); the cooked format row.
+
+**Goal.** A virtual texture cooks to BC7 (sRGB or linear colour), BC5 (two-channel data such
+as normal maps) or BC6H (HDR), each page encoded with its border by the encoders the texture
+cook already uses, and streams into an atlas of that block format: a quarter of RGBA8's GPU
+memory and bytes read (an eighth of RGBA16F's for HDR), so under the same budget the atlas
+holds four times the pages. One feature holds one atlas per page format, so a terrain samples
+BC7 albedo and BC5 normals side by side through the same feedback, request queue and page
+source. A device without BC (`DeviceCaps::texture_compression_bc` false, or the RHI asked for
+none) keeps working: its atlas holds the uncompressed format and each page is transcoded as it
+lands, to exactly the texels the GPU's own decoder gives. Cooked bytes are the same on any
+worker count; the sampling functions do not change, so no material module or hash moves.
+
+**Read first.** Module spec: "Virtual texturing", the cooked format row, "Memory" (VT physical
+caches), the VT budget rows. REND-04's, REND-39's, REND-42's, REND-45's and REND-41's Built
+paragraphs. Asset pipeline spec: APIPE-06, APIPE-14, APIPE-39 and LGT-33's paragraphs (the BC7,
+BC5 and BC6H encoders and their decoders in `euc_asset_format::bc`, checked bit for bit against
+the GPU). `euc_renderer_vt`: `src/format.rs`, `src/cook.rs`, `src/system.rs` (arrivals, the
+atlas's bytes), `src/budget.rs`, `src/gpu.rs`, `src/twin.rs`, `src/shader.rs` (`VtParams::new`'s
+fallback), `src/feature.rs`, `tests/cook.rs`, `tests/gpu.rs`, `tests/fuzz.rs`. `euc_renderer`:
+`texture.rs` (`upload_cooked_texture`'s CPU decode without BC). `euc_rhi`: `DeviceDesc::
+compressed_textures`, `Format::block_size`.
+
+**Change.** `euc_renderer_vt`: `src/format.rs` (`MVTX` version 2: five page formats more, an
+8-byte fallback, page lengths by format; `decode_page`), `src/cook.rs` (block encoding of each
+page, `VtCookDesc::bc7_quality`, `cook_virtual_texture_hdr`), `src/system.rs` (page lengths and
+the atlas's bytes by format, the format the atlas holds, `add_as`), `src/budget.rs` (slots by
+the format's bytes), `src/gpu.rs` (the atlas's format from the device, the transcode on upload,
+memory by format), `src/twin.rs` (`CpuAtlas` holds the transcoded texels), `src/shader.rs`
+(`VtParams::new` decodes every format's fallback), `src/feature.rs` (an atlas per format),
+`src/lib.rs`; `tests/cook.rs`, `tests/gpu.rs`, `tests/fuzz.rs` gain cases, new
+`tests/compressed.rs`. `euc_materials/tests/vt.rs`: a feature with two formats. New
+dependencies of `euc_renderer_vt`: `euc_asset_pipeline` (L1, `default-features = false`: the
+encoders) and `euc_asset_format` (L0: the decoders), both below it, so no `layers.ron` edge. No
+new third-party crate, no new setting.
+
+**API.**
+
+```rust
+pub enum VtPageFormat { Rgba8Unorm, Rgba8Srgb, Rgba16Float, Bc7Unorm, Bc7Srgb, Bc5Unorm, Bc6hUfloat }
+impl VtPageFormat {
+    pub fn is_block(self) -> bool;
+    pub fn is_hdr(self) -> bool;
+    /// What a device without BC holds this format's pages as.
+    pub fn uncompressed(self) -> VtPageFormat;
+    pub fn image_bytes(self, width: u32, height: u32) -> u64;
+}
+pub struct VtHeader { pub layout, pub format, pub address, pub fallback: [u8; 8], pub total_bytes }
+impl VtHeader { pub fn page_bytes(&self) -> usize; }
+/// A cooked page in `format` as `format.uncompressed()` texels; refuses a page of the wrong length.
+pub fn decode_page(format: VtPageFormat, slot_texels: u32, bytes: &[u8]) -> Result<Vec<u8>, VtError>;
+pub struct VtCookDesc { pub page_texels, pub format, pub address, pub bc7_quality: Bc7Quality }
+pub fn cook_virtual_texture(width, height, rgba: &[u8], desc, jobs) -> Result<Vec<u8>, VtError>;
+pub fn cook_virtual_texture_hdr(width, height, rgba_f16: &[u16], desc, jobs) -> Result<Vec<u8>, VtError>;
+impl VirtualTextureSystem {
+    pub fn add_as(&mut self, id: VirtualTextureId, header: &VtHeader) -> Result<(), VtError>;
+    pub fn set_atlas_format(&mut self, format: VtPageFormat);   // the format slots hold
+    pub fn atlas_format(&self) -> VtPageFormat;
+}
+impl VtGpu { pub fn atlas_page_format(&self) -> VtPageFormat; pub fn transcodes(&self) -> bool; }
+impl VirtualTextures {
+    pub fn formats(&self) -> Vec<VtPageFormat>;
+    pub fn with_format<R>(&self, format: VtPageFormat, f: impl FnOnce(&VirtualTextureSystem) -> R) -> Option<R>;
+}
+```
+
+**Steps.**
+1. The formats. BC7 unorm and sRGB, BC5 unorm and BC6H unsigned float are block formats of 16
+   bytes a 4 × 4 block; a slot (`page + 2 × border`, a multiple of 8 for every legal page size)
+   is whole blocks, so a page encodes on its own with its border and lands in its slot with a
+   block-aligned copy, and a resize copies slots between block atlases as before. RGBA16F is the
+   uncompressed HDR format: the cook's intermediate for BC6H and the atlas a device without BC
+   holds BC6H pages in. A block atlas's side is rounded down to whole blocks.
+2. `MVTX` version 2. The header is 44 bytes: version 1's fields with the fallback widened to 8
+   bytes (four halves for RGBA16F and BC6H, four bytes and zeros otherwise). A page's length is
+   its format's: 18,496 bytes for any block format at 128-texel pages (73,984 RGBA8, 147,968
+   RGBA16F). Version 1 files are refused with the version in the message: they re-cook.
+3. The cook. Mips are filtered as REND-04 does (RGBA8; sRGB in linear light) or, for HDR, in
+   f32 from halves rounded back to halves (`cook_virtual_texture_hdr`), one band a job; each page
+   is cut with its border and encoded by its own job: BC7 with `bc7_encode_block_with` at
+   `bc7_quality` (the texture cook's `cook.bc7_quality`, `balanced` by default), BC5 as two BC4
+   blocks of red and green, BC6H with `bc6h_encode_block` (negative and NaN values become 0, as
+   in the texture cook; alpha is dropped). Each job writes only its own page, so the bytes are
+   the same on any worker count. The fallback is the top mip's mean in the page format.
+4. The transcode. `decode_page` turns a block page into the uncompressed format's texels with
+   `euc_asset_format`'s decoders (BC5 decodes to red, green, 0, 255, what the GPU samples), the
+   decoders the asset pipeline holds to the GPU bit for bit. `VtGpu` picks its atlas's format
+   from the device: the block format when the adapter has BC, else `uncompressed()`, and then
+   decodes each upload before it writes it (`transcodes()`). The system charges the atlas at the
+   bytes of the format it holds (`set_atlas_format`), so a budget buys four times the slots of
+   a block atlas and the transcoding device's atlas is charged as what it is.
+5. The twin. `CpuAtlas` holds texels of the format the atlas holds (4 or 8 bytes a texel) and
+   decodes block uploads through `decode_page`, so the twin samples what the GPU samples either
+   way. `VtParams::new` decodes the header's fallback for every format.
+6. An atlas per format. `VirtualTextureFeature` holds one `VirtualTextureSystem` and one `VtGpu`
+   per page format: the one it is made with up front, any other when a texture of that format is
+   added. Ids come from the feature (`add_as`), so the feedback words name a texture in exactly
+   one system; every system reads the same landed feedback and ignores ids it does not hold. The
+   page source is shared: the feature polls it once a frame and hands each system its own
+   arrivals. Each texture's binding carries its own format's atlas. A budget (set directly or a
+   share of `ResidencyManager`'s texture budget) is split evenly between the atlases, each
+   charged under its own `atlas_asset_id`. The `vt.*` counters sum over the atlases, plus
+   `vt.formats` and `vt.transcoded` (pages decoded on upload).
+7. The transfer format. The scope's compact transfer format is built only if block pages are too
+   large on disk. They are not: a block page is a quarter of an RGBA8 page, and pages already
+   read through the package's zstd blocks (REND-04). The measurement reports what zstd makes of
+   block pages, as the evidence for leaving a GPU transcode from a smaller format undone.
+8. The cost. A measurement reports, per format, a page's bytes and the atlas's bytes at the
+   default size against RGBA8 or RGBA16F, slots under a fixed budget, the cook's encode time a
+   page and the transcode time a page on a device without BC.
+
+**Tests.** In `euc_renderer_vt`:
+- `format` units: `every_format_round_trips_in_the_header`, `block_pages_are_a_quarter`,
+  `version_one_is_refused`; `cook` units on the HDR mips.
+- `tests/cook.rs`: `block_cooks_are_the_same_on_any_worker_count` (BC7, BC5, BC6H at 0, 1, 3
+  and 8 workers), `block_pages_decode_close_to_their_rgba8_pages` (each page's decode against the
+  RGBA8 cook's page: PSNR bounds per format), `hdr_cook_keeps_hdr` (RGBA16F mips are box filters
+  of halves; BC6H pages decode within the encoder's log-space bound).
+- `tests/compressed.rs` (CPU): `a_block_atlas_holds_four_times_the_slots_under_a_budget`,
+  `the_twin_samples_block_pages_as_decoded`, `arrivals_of_the_wrong_length_fail`,
+  `measure_vt_compressed_pages` (takes `bench::exclusive()`: the numbers of step 8 and the zstd
+  ratio of step 7).
+- `tests/gpu.rs` (lavapipe): `gpu_block_pages_match_the_twin` (BC7 sRGB, BC5 and BC6H atlases
+  sampled through `vt_sample_lod` with pages missing, within 2/255 of the twin, half-float
+  tolerance for BC6H), `gpu_without_bc_transcodes_to_the_same_image` (a device made with
+  `compressed_textures: false`: the atlas is uncompressed, the samples equal the BC device's and
+  the twin's to within 2/255).
+- `tests/fuzz.rs`: a VER-07 target `vt_page_decode` (`decode_page` on hostile bytes and lengths,
+  every format) and the version 2 seeds for `vt_index_mvtx`.
+- `euc_materials/tests/vt.rs`: `one_feature_streams_two_formats` (BC7 sRGB colour and BC5 in
+  one feature: two atlases, each binding's atlas its own, both converge).
+
+**Settings.** None new. The cook takes the texture cook's `cook.bc7_quality` through
+`VtCookDesc`; a device without BC is the RHI's (`DeviceDesc::compressed_textures`).
+
+**Done when.** `cargo test -p euc_renderer_vt -p euc_materials`; `cargo run -p xtask --
+check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.**
+- Block cooks are the same bytes on any worker count, and decode close to the RGBA8 pages.
+- The GPU samples block atlases as the twin does, and a device without BC samples the same.
+- Two formats stream through one feature, each into its own atlas.
+- No material module or hash changed; no `layers.ron` edge or third-party crate is new.
+
+**Built (review).** As the steps above. Provisional on: REND-04, REND-39, REND-42, REND-45 and
+REND-41 (all review); APIPE-14 is done. Changed: `euc_renderer_vt` (`format`, `cook`, `system`,
+`budget`, `gpu`, `twin`, `shader`, `feature`, `lib`; new `tests/compressed.rs`; cases in
+`tests/cook.rs`, `tests/gpu.rs`, `tests/fuzz.rs`; `tests/drive.rs`'s header), `euc_materials`
+(`tests/vt.rs` only). New dependencies of `euc_renderer_vt`: `euc_asset_pipeline` (L1, no default
+features) and `euc_asset_format` (L0), downward, so `layers.ron` is unchanged; `euc_compress` as
+a dev-dependency for the measurement. No third-party crate, no setting, no shader text: **no
+material module or hash changes**, and `VT_HASHES_REND_41` stays as it is. Choices made here:
+- **Encode each page with its border.** A slot is a multiple of 8 texels for every legal page
+  size, so a page is whole BC blocks and lands in its slot by a block-aligned copy; the atlas's
+  resize copies slots as before. Pages are cut from RGBA8 (or half-float) mips filtered as
+  REND-04 does and then encoded by the texture cook's own encoders (`bc7_encode_block_with`,
+  `bc4_encode_block` twice for BC5, `bc6h_encode_block`), one job a page: the same bytes on any
+  worker count, and the encoders the asset pipeline already holds to the GPU bit for bit. Block
+  formats filter their mips as the RGBA8 format they decode to, so a BC7 cook's pages are the
+  RGBA8 cook's pages encoded.
+- **RGBA16F is a page format too.** It is BC6H's intermediate and the atlas a device without BC
+  holds BC6H in (BC6H decoded to RGBA8 would clamp HDR, as `upload_cooked_texture` also avoids).
+  HDR mips average halves in f32 in a fixed order; `cook_virtual_texture_hdr` takes halves so
+  the input is the same bits on every platform.
+- **`MVTX` version 2 refuses version 1.** The fallback grew to 8 bytes (four halves for HDR),
+  which moved the header to 44 bytes; nothing cooks virtual textures into a package yet (the
+  asset-pipeline processor is still to come), so there is nothing to migrate, and a version 1
+  file is refused with its version in the message.
+- **The transcode is the CPU's, on upload.** A device without BC (no adapter feature, or the RHI
+  asked for none) holds the uncompressed format and `VtGpu::apply` decodes each page through
+  `euc_asset_format`'s decoders before writing it: the texels the GPU's own decoder gives (the
+  test compares a BC device and a transcoding one), no shader variant, no new code path in
+  materials. Its cost is up to `r.vt.max_uploads_per_frame` decodes a frame on the render
+  thread (below). The system charges its atlas at the bytes of what it holds
+  (`set_atlas_format`), so a budget buys four times the slots of a block atlas, and a
+  transcoding device's atlas is charged as the RGBA8 it is.
+- **An atlas per format inside one feature, not a feature per format.** Materials bind one
+  binding table and write one feedback buffer, and a binding already carries its texture's
+  atlas, so the feature keeps a system and a `VtGpu` per format and the ids, feedback and page
+  source are shared: ids are the feature's (`add_as`); each system is handed only its own
+  textures' feedback cells and its own arrivals from one poll of the source. Systems are left
+  as they were (one atlas each), so REND-42's budget, pressure and resize logic runs per atlas
+  unchanged; the feature's budget, direct or `r.vt.texture_budget_pct` of the manager's, is
+  split evenly between its atlases, each its own `ResidencyManager` entry. The format the
+  feature is made with keeps its atlas from the first frame (as before); another format's atlas
+  is made when its first texture is added. `with_system` is that first format's; `with_format`
+  and `formats` reach the others; `stats` sums them (`VtStats::merge`); hints keep one handle
+  across formats.
+- **No compact transfer format.** Block pages are a quarter of RGBA8's bytes before the package
+  compresses them, and pages already read through the package's zstd blocks. Measured at
+  `io.zstd_level`'s default (9) on the generated test images: RGBA8 pages pack to 40%, BC7 to
+  50%, BC5 to 10% and BC6H to 64%, so a BC7 page costs about 9.3 KB on disk against RGBA8's
+  30 KB. A GPU transcode from a smaller format (into BC as pages land) would trade a new image
+  codec and its encoder for perhaps another half of that; it is not built.
+- Measured (release, this container's 4 cores): a page is 18,496 bytes in every block format
+  (73,984 RGBA8, 147,968 RGBA16F); the default 8192² atlas is 64 MiB as BC against 256 MiB
+  (512 MiB RGBA16F); under a 64 MiB budget an atlas holds 3,600 slots as BC against 900 RGBA8
+  and 441 RGBA16F. Cook encode, wall time a page on 4 workers (512² smooth image, `balanced`):
+  BC7 1.4 to 1.9 ms, BC5 0.33 ms, BC6H 36 ms (RGBA8 0.3 ms). Transcode on one thread a page:
+  BC7 220 to 230 µs, BC5 160 µs, BC6H 320 µs. Quality against the RGBA8 cook's pages on the
+  smooth test image: BC7 50.5 dB (`fast` 50.3), BC5 60.5 dB on red and green; BC6H against the
+  RGBA16F pages a mean of 0.018 stops and a worst of 0.35. On lavapipe the GPU samples block
+  atlases within 1/255 of the twin (BC6H and RGBA16F within 2e-7 relative), and the transcoding
+  device within 1/255 of the BC device. In the materials test one feature streams a BC7 ground
+  beside an RGBA8 texture: 41 pages resident in a 4 MiB atlas beside the RGBA8 atlas's 16 MiB,
+  the drawn ground a mean of 0.31 and a worst of 11 of 255 from the RGBA8 ground's.
+
+Still open:
+- The transcode runs on the render thread in `prepare`: at the default 32 uploads a frame it can
+  take about 7 ms of BC7 (10 ms of BC6H) on a device without BC. Decoding in the IO completion
+  or a kernel job as pages land, or lowering the upload cap on such devices, is the fix if a
+  real device needs it; desktop and console GPUs all have BC.
+- The cook is a function: the asset-pipeline processor that cooks a texture asset to `MVTX` (and
+  takes `cook.bc7_quality` from the settings) is still to come, as the cooked format row says.
+- Mobile formats (ASTC, ETC2) are not page formats; a mobile target would add them as formats
+  with their own atlas, or transcode BC on upload as here.
+- The budget is split evenly between a feature's atlases, whatever each holds; weighting by the
+  pages each format's feedback asks for would serve a scene that is mostly one format better.
+- BC6H's encode is slow (about 36 ms a page on 4 workers), so large HDR virtual textures cook
+  slowly; HDR virtual textures are rare (skies and probes are ordinary textures).
+- A format's atlas, once made, stays allocated after its last texture is removed, until the
+  feature is dropped; freeing it would need the bindings rebuilt.
+- Person check: that BC5 virtual textures sampling as red, green, 0, 1 (the material rebuilds
+  Z) is what normal-map materials expect.
+- Person check: the `MVTX` version 2 header and refusing version 1.
+- Person check: the measured quality and costs above on reference hardware (REND-43's gate).
 
 ### REND-41 Anisotropic filtering of virtual textures
 

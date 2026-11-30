@@ -3,7 +3,7 @@
 //! drawn by the `visbuffer` pipeline with a `VirtualTextureFeature` and the material feature.
 //! Each test returns early when there is no adapter or it cannot run the visibility buffer.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use euc_io::IoPriority;
@@ -20,10 +20,10 @@ use euc_renderer::{
 };
 use euc_renderer_vt::twin::VtResidency;
 use euc_renderer_vt::{
-    analyse_feedback, cook_virtual_texture, unpack_feedback, FeedbackTarget, PageArrival, PageKey,
-    PageSource, TestPlane, VirtualTextureFeature, VirtualTextureSystem, VirtualTextures, VtAddress,
-    VtCookDesc, VtFeedbackHeader, VtGpu, VtIndex, VtPageFormat, VtPages, VtSettings,
-    VtTestMaterial, VT_FEATURE,
+    analyse_feedback, cook_virtual_texture, unpack_feedback, Bc7Quality, FeedbackTarget,
+    PageArrival, PageKey, PageSource, TestPlane, VirtualTextureFeature, VirtualTextureSystem,
+    VirtualTextures, VtAddress, VtCookDesc, VtFeedbackHeader, VtGpu, VtIndex, VtPageFormat,
+    VtPages, VtSettings, VtTestMaterial, VT_FEATURE,
 };
 use euc_rhi::{Device, Format, ShaderLibrary};
 
@@ -63,25 +63,32 @@ fn pattern(width: u32, height: u32) -> Vec<u8> {
 }
 
 fn cooked() -> Vec<u8> {
+    cooked_as(VtPageFormat::Rgba8Srgb)
+}
+
+fn cooked_as(format: VtPageFormat) -> Vec<u8> {
     cook_virtual_texture(
         TEXELS,
         TEXELS,
         &pattern(TEXELS, TEXELS),
         &VtCookDesc {
             page_texels: 128,
-            format: VtPageFormat::Rgba8Srgb,
+            format,
             address: VtAddress::Clamp,
+            bc7_quality: Bc7Quality::Fast,
         },
-        &JobSystem::new(2),
+        &JobSystem::new(4),
     )
     .expect("the pattern cooks")
 }
 
 /// Pages from memory, each handed over the frame after it is asked for; pages finer than
-/// `min_mip` never arrive (REND-45's known residency).
+/// `min_mip` never arrive (REND-45's known residency). `others` holds more textures' cooks by
+/// id (REND-40's second format).
 struct MemorySource {
     cooked: Vec<u8>,
     index: VtIndex,
+    others: BTreeMap<u32, (Vec<u8>, VtIndex)>,
     pending: BTreeSet<PageKey>,
     min_mip: u8,
 }
@@ -102,15 +109,16 @@ impl PageSource for MemorySource {
                 .partition(|k| k.mip < self.min_mip);
         self.pending = held;
         for key in ready {
-            let (offset, len) = self
-                .index
+            let (cooked, index) = self
+                .others
+                .get(&key.vt.0)
+                .map_or((&self.cooked, &self.index), |(c, i)| (c, i));
+            let (offset, len) = index
                 .page_range(key.mip, key.x.into(), key.y.into())
                 .expect("a page of the texture");
             out.push(PageArrival {
                 key,
-                bytes: Ok(
-                    self.cooked[offset as usize..(offset + u64::from(len)) as usize].to_vec(),
-                ),
+                bytes: Ok(cooked[offset as usize..(offset + u64::from(len)) as usize].to_vec()),
             });
         }
     }
@@ -160,6 +168,18 @@ impl Rig {
         timed: bool,
         min_mip: u8,
     ) -> Option<Self> {
+        Self::built(feedback_scale, instance_texture, timed, min_mip, None)
+    }
+
+    /// [`Rig::gated`], with `second` (a cook in another page format) added as `ground.second`
+    /// after `ground.vt` (REND-40).
+    fn built(
+        feedback_scale: u32,
+        instance_texture: &str,
+        timed: bool,
+        min_mip: u8,
+        second: Option<Vec<u8>>,
+    ) -> Option<Self> {
         let device = Device::headless_for_test()?;
         if !device.caps().gpu_driven() {
             return None;
@@ -177,9 +197,19 @@ impl Rig {
         .expect("renderer");
         let cooked = cooked();
         let index = VtIndex::decode(&cooked).expect("the cook's index");
+        let second = second.map(|c| {
+            let i = VtIndex::decode(&c).expect("the second cook's index");
+            (c, i)
+        });
+        let mut others = BTreeMap::new();
+        if let Some(second) = &second {
+            // `ground.vt` is id 0 and `ground.second` id 1: ids are the feature's, in order.
+            others.insert(1, second.clone());
+        }
         let source = MemorySource {
             cooked,
             index: index.clone(),
+            others,
             pending: BTreeSet::new(),
             min_mip,
         };
@@ -190,6 +220,9 @@ impl Rig {
         );
         let vt = feature.handle();
         vt.add("ground.vt", &index.header).expect("added");
+        if let Some((_, i)) = &second {
+            vt.add("ground.second", &i.header).expect("added");
+        }
         let runtime = MaterialRuntime::new(
             &device,
             MaterialSettings {
@@ -627,6 +660,90 @@ fn a_streamed_ground_converges_to_what_it_asks_for() {
     assert!(distinct > 500, "{distinct}");
     assert!(last == again, "the converged image changed");
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// REND-40: one feature streams textures of two page formats, each into its own atlas: the
+/// ground drawn from its BC7 cook (`ground.second`) converges like the RGBA8 one beside it in
+/// the same feature, and looks the same to within BC7's error.
+#[test]
+fn one_feature_streams_two_formats() {
+    let bc7 = cooked_as(VtPageFormat::Bc7Srgb);
+    let Some(mut rig) = Rig::built(4, "ground.second", false, 0, Some(bc7)) else {
+        return;
+    };
+    assert_eq!(
+        rig.vt.formats(),
+        vec![VtPageFormat::Rgba8Srgb, VtPageFormat::Bc7Srgb]
+    );
+    rig.until_resolved();
+    for _ in 0..60 {
+        rig.frame();
+        rig.r.device().wait_idle().unwrap();
+    }
+    let counter = |name| rig.counter(VT_FEATURE, name);
+    assert_eq!(counter("formats"), 2);
+    assert_eq!(counter("textures"), 2);
+    assert_eq!(counter("failed") + counter("error") + counter("dropped"), 0);
+    assert_eq!(counter("uploaded"), counter("requested"));
+    // Each binding carries its own format's atlas.
+    let table = rig.vt.bindings();
+    let table = table.lock().unwrap();
+    let (a, b) = (
+        &table.textures["ground.vt"],
+        &table.textures["ground.second"],
+    );
+    assert_ne!(a.atlas, b.atlas);
+    drop(table);
+    // The BC7 system holds the drawn texture's pages, beyond its top mip; the RGBA8 system
+    // only `ground.vt`'s pinned top mip (nothing draws it).
+    let (bc7_resident, bc7_bytes) = rig
+        .vt
+        .with_format(VtPageFormat::Bc7Srgb, |s| {
+            (s.stats().resident, s.atlas_bytes())
+        })
+        .unwrap();
+    let (rgba_resident, rgba_bytes) = rig
+        .vt
+        .with_system(|s| (s.stats().resident, s.atlas_bytes()));
+    println!(
+        "two formats: BC7 {bc7_resident} resident in {bc7_bytes} bytes, RGBA8 {rgba_resident} in \
+         {rgba_bytes}"
+    );
+    assert!(bc7_resident > 1, "{bc7_resident}");
+    assert_eq!(rgba_resident, 1);
+    assert_eq!(bc7_bytes * 4, rgba_bytes);
+    let stats = rig.vt.stats();
+    assert_eq!(stats.in_flight + stats.waiting, 0);
+    assert_eq!(
+        stats.fallback[1..].iter().sum::<u64>(),
+        0,
+        "{:?}",
+        stats.fallback
+    );
+    let block = rig.capture.read(rig.r.device());
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+    // The same ground drawn from the RGBA8 cook.
+    let Some(mut plain) = Rig::new(4, "ground.vt") else {
+        return;
+    };
+    plain.until_resolved();
+    for _ in 0..60 {
+        plain.frame();
+        plain.r.device().wait_idle().unwrap();
+    }
+    let reference = plain.capture.read(plain.r.device());
+    let (mut sum, mut n, mut worst) = (0u64, 0u64, 0u8);
+    for (p, q) in block.iter().zip(&reference) {
+        for c in 0..3 {
+            let d = p[c].abs_diff(q[c]);
+            sum += u64::from(d);
+            n += 1;
+            worst = worst.max(d);
+        }
+    }
+    let mean = sum as f64 / n as f64;
+    println!("BC7 against RGBA8 ground: mean {mean:.3}, worst {worst} of 255");
+    assert!(mean < 1.0, "{mean}");
 }
 
 #[test]
