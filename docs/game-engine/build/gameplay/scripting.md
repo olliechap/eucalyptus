@@ -49,6 +49,10 @@
   loaded from their compiled code alone (`load_compiled`, `GraphLayout`); registers no other
   block reads kept in Rust locals, `WriteBack::All` as the development switch; the
   compiled-against-interpreted bench.
+- SCRIPT-27 (review): back end version 3: the budget charged once per group of quiet ops,
+  variable and host reads as typed locals, frame reads once per block, a path's blocks in one
+  call; cheaper host bookkeeping; op-bound logic graphs beside the corpus. 1.3× on the corpus
+  (host-bound) and 5.3 to 5.5× on op-bound graphs; SCRIPT-28 is filed for the rest.
 
 ## Work packages
 
@@ -2142,7 +2146,7 @@ Performance budgets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-25 | in_progress |
+| P4 | M | SCRIPT-25 | review |
 
 **Scope.** Filed by SCRIPT-25, whose bench (`bench_graph_compiled_vs_interpreted`) measured
 compiled graphs at 1.15× the interpreter's speed over the corpus's fault-free graphs, against the
@@ -2258,6 +2262,97 @@ ops), the ignored bench. `graph_equivalence_strict.rs` unchanged and passing.
 **Review.** No quiet op has an effect anyone can see before its group ends; the shortfall path
 counts the ops the interpreter would; typed results only for stable registers; the corpus passes
 with tight budgets in both modes; the emitted text is the same twice.
+
+**Built (review).** As above, with two more changes found by profiling: generated `run`
+functions run a path's blocks in turn instead of returning to the host after each (`BlockFn`'s
+contract allows either), and the ops a module ran in a tick are now the budget it used, so a
+charge touches one counter; a variable store of the variable's own type skips the conversion
+(both back ends). Generated code is back end version 3; the corpus, the logic graphs, the
+engine graphs with `graphs.lock` and `compiled_only` are emitted again. The corpus passes on
+both back ends whole-state under `All` and observable under `Live`, tight budgets included;
+the logic graphs pass at every budget from 1 to 40 in both modes, so a budget runs out inside
+every charge group and at every terminator; the strict golden is unchanged. Shipped code
+charges 4,103 times for the corpus's 6,279 ops and terminators, and 39 times for the logic
+graphs' 125.
+
+Measured in release on this container (`bench_graph_compiled_vs_interpreted`, median of 15
+samples of 40 ticks, three runs): the corpus's 84 fault-free graphs take 34.8 to 43.5 µs per
+tick interpreted and 26.7 to 32.9 µs compiled, 1.31 to 1.32× (SCRIPT-25 measured 57.2 µs
+against 50.5 µs, 1.13×, at the start of this WP on the same container; compiled code is about
+1.9× faster, and the interpreter about 1.6× faster from the shared changes). The four
+op-bound logic graphs take 17.8 to 21.6 µs interpreted and 3.3 to 4.1 µs compiled, 5.3 to
+5.5×. Instruction counts (callgrind, 400 ticks) agree: corpus 143.0 M against 93.2 M
+(SCRIPT-25's code: 165.3 M against 129.5 M), logic graphs 113.9 M against 17.2 M (6.6×).
+
+Why the corpus cannot show 10×: of the 93.2 M instructions a compiled corpus run takes, the
+generated code is 6.3 M (7%). The rest is the same on both back ends: the host's per-module
+and per-event work in `tick` and `drain` (28.7 M), allocation for event names and the probe's
+call log (about 29 M), stopwatches (about 6 M), host calls through the bindings and the probe's
+closures (about 8 M) and the bench's own loop (about 7.5 M). With generated code at zero cost
+the corpus ratio would be at most 1.6×. On op-bound graphs the remaining cost is per block:
+each block checks its breakpoint, charges, returns a `Step` and writes back every register
+another block reads, about 40 instructions with three to five ops in it, against about 100
+instructions per op on the interpreter. SCRIPT-28 is filed for both.
+
+Provisional on: SCRIPT-25 (review) and through it SCRIPT-06 and SCRIPT-24 (review).
+
+Choices:
+- **Charge groups, not a cheaper charge.** A charge is a compare and a subtract; grouping
+  removes most of them and is exact because only quiet ops are grouped ahead of the op that
+  can fault or be seen, and the shortfall path charges what is left. `run::<true>` keeps a
+  charge per op, which keeps the debug switch's whole state exact op by op.
+- **Typed results only for stable registers**, from a fixed-point pass over copies, variable
+  loads and entry outputs, because a host value converts to the register's current type and a
+  copy or load of another type would change it.
+- **Cached reads per block and accessor**, dropped when the register is written through the
+  frame: the simplest rule that is exact, and the compiler can keep them in registers.
+- **Shared rules moved, not copied.** `rt`'s value readers back the frame's reads, and the
+  interpreter's `host_get`/`host_call` are the new value methods plus a write, so a conversion
+  or message cannot differ between back ends.
+- **The host's cheaper bookkeeping** (no stopwatch or program clone for a module with nothing
+  to run, matchers inlined, ops from the budget) is in scope because the bench's ratio is
+  bounded by it, and it is a pure cost with no behaviour.
+- **The corpus ratio stays the recorded number**, with the logic graphs printed beside it, so
+  the budget row keeps reading what SCRIPT-25 recorded; the row and its baseline file are
+  unchanged (`budgets-sync --check`).
+
+Still open:
+- The module spec's "≈ 10–30×" is not met: 1.3× on the corpus (host-bound, above) and 5.3 to
+  5.5× on op-bound graphs. SCRIPT-28 holds the next steps; the spec is unchanged.
+- The bench's host cost is partly the probe's (a `String` and a `Vec` per call logged); a
+  game's bindings would cost less, so a game's ratio sits between the two numbers.
+
+Person check:
+- `EMIT_VERSION` 3 and the generated file shape (`if !ALL { f.charge_n(..)?; }` group charges,
+  `f.var`/`f.host_value`/`f.host_call_value` typed results, `let f<reg>_<type>` reads, the `run`
+  loop); every checked-in generated module changed, and the new
+  `euc_script_bindgen/tests/graph_equivalence/logic/`.
+- The public API above, and `BlockFn` now allowed to run a whole path.
+- The module spec's 10–30× against these numbers (the expectation is a person check; the
+  budget row bounds the interpreter's slowness, so it passes).
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting", Performance
+budgets.
+
+### SCRIPT-28 Compiled graphs across blocks and a lighter host tick
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | SCRIPT-27 | todo |
+
+**Scope.** Filed by SCRIPT-27, which measured compiled graphs at 1.3× the interpreter over the
+corpus (where generated code is 7% of a compiled tick; the host's event dispatch, allocation
+and bookkeeping are the rest) and 5.3 to 5.5× on op-bound graphs (where each block's fixed
+cost, about 40 instructions, dominates). Two parts. Compiled code: keep registers in Rust
+locals across the blocks of one path where no other path or later tick reads them (a liveness
+analysis across blocks, in the emitter, still exact under `WriteBack::All`), and inline a
+block's single successor where the path cannot loop, so block boundaries cost nothing. The
+host: dispatch events to modules by an index built at load (event kind and custom name to the
+entries that take it) instead of a scan of every module's entries per event, keep event names
+without a `String` per raise, and time a module once per tick rather than per run. Keep the
+corpus, the logic graphs and the strict golden as SCRIPT-27 left them, and measure with the
+same bench; the module spec's 10 to 30× is a person's reading against the result.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting", Performance
 budgets.

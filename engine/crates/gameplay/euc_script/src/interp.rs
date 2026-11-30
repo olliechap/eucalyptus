@@ -986,3 +986,75 @@ pub(crate) fn delay_targets(program: &GraphProgram) -> Vec<Option<BlockId>> {
     }
     targets
 }
+
+#[cfg(test)]
+mod charge_tests {
+    use super::*;
+    use crate::api::ApiVersion;
+    use crate::compiled::GraphLayout;
+
+    /// Runs `body` on a frame over a one-block program from node 5, with `budget` ops left and
+    /// a breakpoint on the block when `brk`. Gives the budget left, the result and the hit.
+    fn on_frame(
+        budget: u64,
+        brk: bool,
+        body: impl FnOnce(&mut Frame<'_, ()>) -> Result<(), String>,
+    ) -> (u64, Result<(), String>, Option<RawHit>) {
+        let program = GraphLayout::new(0, 1, 0)
+            .registers(&[Value::Int(7)])
+            .block(5)
+            .into_program();
+        let mut state = GraphState::new(&program);
+        let mut scratch = Scratch::for_program(&program);
+        let mut bindings = HostBindings::<()>::new(ApiVersion::new(1, 0));
+        let env = TickEnv::fixed(0, 1.0 / 30.0);
+        let mut queue = VecDeque::new();
+        let (mut left, mut counters, mut hit) = (budget, Counters::default(), None);
+        let breaks = if brk { vec![true] } else { Vec::new() };
+        let result = body(&mut Frame {
+            program: &program,
+            state: &mut state,
+            scratch: &mut scratch,
+            resolved: &[],
+            bindings: &mut bindings,
+            ctx: &mut (),
+            env: &env,
+            queue: &mut queue,
+            budget: &mut left,
+            counters: &mut counters,
+            breaks: &breaks,
+            hit: &mut hit,
+        });
+        (left, result, hit)
+    }
+
+    const OVERRUN: &str = "ran over its op budget for this tick";
+
+    #[test]
+    fn charge_n_takes_a_group_or_runs_the_budget_out() {
+        let (left, result, _) = on_frame(10, false, |f| f.charge_n(4));
+        assert_eq!((left, result), (6, Ok(())));
+        // Short: what is left counts as run (the interpreter would have run that many quiet
+        // ops), and the fault is the one charging per op gives.
+        let (left, result, _) = on_frame(3, false, |f| f.charge_n(4));
+        assert_eq!((left, result), (0, Err(OVERRUN.to_string())));
+        let (left, result, _) = on_frame(0, false, |f| f.charge());
+        assert_eq!((left, result), (0, Err(OVERRUN.to_string())));
+    }
+
+    #[test]
+    fn charge_end_hits_a_breakpoint_only_when_the_terminator_is_short() {
+        // Every op but the terminator's charge fits: the block's ops ran, so it hits.
+        let (left, result, hit) = on_frame(3, true, |f| f.charge_end(4, BlockId(0)));
+        assert_eq!((left, result), (0, Err(OVERRUN.to_string())));
+        let hit = hit.expect("the breakpoint hits");
+        assert_eq!((hit.node, hit.registers), (NodeId(5), vec![Value::Int(7)]));
+        // Short sooner: an op inside the block faults first, so it does not.
+        let (_, result, hit) = on_frame(2, true, |f| f.charge_end(4, BlockId(0)));
+        assert!(result.is_err() && hit.is_none());
+        // Enough: the charge records nothing; the block's own `end_block` does.
+        let (left, result, hit) = on_frame(4, true, |f| f.charge_end(4, BlockId(0)));
+        assert_eq!((left, result), (0, Ok(())));
+        assert!(hit.is_none());
+    }
+}
