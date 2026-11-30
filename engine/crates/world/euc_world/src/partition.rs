@@ -157,6 +157,12 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         self.activation.cell_memory(out);
     }
 
+    /// Each live cell's arena with what each payload kind staged in it, and the world's totals
+    /// by kind in registration order (TERR-33): memory by cell and by kind.
+    pub fn memory_report(&self) -> crate::WorldMemory {
+        self.activation.memory_report()
+    }
+
     /// The same partition with these HLOD ranges and timings. Call it before the first
     /// `update`.
     pub fn with_hlod(mut self, config: HlodConfig) -> Self {

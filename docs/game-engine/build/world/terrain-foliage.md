@@ -3872,24 +3872,152 @@ lane graphs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-29 | todo |
+| P4 | S | TERR-29 | review |
 
-**Goal.** Filed by the TERR-29 done ruling (`reviews/done-sweep/batch33-ruling.md` F1, P10). The terrain spec names `MemTag::Terrain`
-in Threading and memory, Integration points ("`euc_memory`: add `MemTag::Terrain`") and the budget
-row "CPU memory (`MemTag::Terrain`, resident) ≤ 300 MB / 450 MB". No such tag exists in
-`euc_memory`, and since TERR-29 streamed terrain is charged to `MemTag::World` through the cell
-arena, so the row cannot be measured. Count the bytes each payload kind stages in a cell's arena
-(`CellStaging::stage` knows its kind) and report them by kind in the cell's memory row and the world
-report. Charge terrain data that lives outside cells (a layer switched on later,
-`CellStaging::heap`, the non-streamed path) to a `Terrain` tag registered as a child of `World`.
-Then restate the row's "How measured" as terrain's staged bytes plus that tag.
+**Goal.** Filed by the TERR-29 done ruling (`reviews/done-sweep/batch33-ruling.md` F1, P10). The
+terrain spec names `MemTag::Terrain` in Threading and memory, Integration points ("`euc_memory`:
+add `MemTag::Terrain`") and the budget row "CPU memory (`MemTag::Terrain`, resident) ≤ 300 MB /
+450 MB". No such tag exists in `euc_memory`, and since TERR-29 streamed terrain is charged to
+`MemTag::World` through the cell arena, so the row cannot be measured. After this WP a host reads
+terrain's resident CPU bytes in one call: what terrain's three payload kinds staged in their
+cells' arenas, by kind, plus what terrain keeps on the heap, charged to a `World.Terrain` tag
+under `World`. A test records the row.
 
-**Tests.** A streamed world's terrain staged bytes equal the sizes of its tiles, far tiles and
-foliage lists; they fall to 0 when the cells unload; the report lists kinds in a stable order; a
-heap-staged tile is charged to the child tag. A new tag in `euc_memory` (`tags.rs`) is a protected
-path: the architect approves it at the WP's review.
+**Read first.** Terrain spec: Threading and memory, Integration points, Performance budgets;
+TERR-29 above (its Built paragraph); memory spec: Cell arenas, tags (MEM-13); world partition
+spec: Threading and memory, WPART-22 and WPART-30.
 
-**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (budgets, Integration points), TERR-29.
+**Change.** `euc_memory`: `src/tags.rs` (one fixed tag). `euc_diagnostics`: `src/adapters.rs`
+(its gauge). `euc_world`: `src/activate.rs` (counting in `CellStaging`, the per-kind totals of a
+live cell, the report), `src/partition.rs`, `src/lib.rs`. `euc_terrain`: `src/payload.rs` (heap
+charges, the row), `src/lib.rs`. `euc_terrain_cook`: `tests/arena_memory.rs`.
+
+**API.**
+
+```rust
+// euc_memory
+impl MemTag {
+    /// `World.Terrain`, under `World`: terrain's CPU data kept outside cell arenas.
+    pub const WorldTerrain: MemTag; // id 23
+}
+
+// euc_world
+pub struct KindBytes { pub kind: &'static str, pub bytes: u64 }
+pub struct CellMemoryRow { pub arena: euc_memory::CellMemory, pub kinds: Vec<KindBytes> }
+pub struct WorldMemory { pub cells: Vec<CellMemoryRow>, pub kinds: Vec<KindBytes> }
+impl WorldMemory {
+    pub fn staged_bytes(&self, kind: &str) -> u64;
+}
+impl Activation { pub fn memory_report(&self) -> WorldMemory; }
+impl WorldPartition { pub fn memory_report(&self) -> WorldMemory; }
+
+// euc_terrain
+pub struct TerrainMemory { pub arena_bytes: u64, pub heap_bytes: u64 }
+impl TerrainMemory {
+    pub fn read(report: &WorldMemory) -> TerrainMemory;
+    pub fn total_bytes(&self) -> u64;
+}
+```
+
+**Steps.**
+1. `CellStaging` counts what it stores: the activation hands each kind a staging that adds the
+   bytes of every value it stores in the arena (`store` and `stage`) to that kind's total for the
+   cell. Padding and the activation's own layouts are not a kind's; they are the rest of the
+   arena's used bytes.
+2. A live cell keeps its totals by kind; they go with the cell's live state, so they are 0 once
+   the cell unloads or fails. `memory_report` gives a row per live arena (ascending by cell, the
+   `CellMemory` and the kinds with bytes, in registration order) and the world's totals for every
+   registered kind, in registration order.
+3. `MemTag::WorldTerrain` (`World.Terrain`, id 23) is a fixed tag under `World`, with its
+   diagnostics gauge. Terrain's kinds charge it for what they keep on the heap: a payload staged
+   with no arena (a data layer switched on later, `on_loaded` called outside a partition). A
+   refused charge fails the load with a budget error, as a refused arena store does. The charge
+   is given back when the kind lets the data go (`on_deactivate`, `on_unloaded`, a replaced
+   payload, the kind dropped).
+4. `TerrainMemory::read` sums the `terrain`, `terrain_hlod` and `foliage` kinds' staged bytes and
+   reads the tag. The terrain spec's row is restated in those terms.
+
+**Tests.** `euc_terrain_cook` `tests/arena_memory.rs`: a streamed world's terrain staged bytes
+equal the sizes of its tiles, far tiles and foliage lists, cell by cell and in total; they fall
+to 0 when the cells unload; the report lists kinds in registration order, the same on two runs;
+a heap-staged tile and foliage list are charged to `World.Terrain` and given back at unload; a
+`World` budget refuses a heap charge past it; `measure_terrain_cpu_memory` records the row for the
+streamed town. `euc_world` `tests/staging.rs`: a kind's stored bytes are counted to it and not to
+another kind. `euc_memory`: the tag's name, parent and id. `euc_diagnostics`: every fixed tag
+still has a gauge.
+
+**Settings.** None: the arenas' settings are memory's, read by world partition.
+
+**Done when.** `cargo test -p euc_memory -p euc_diagnostics -p euc_world -p euc_terrain -p
+euc_terrain_cook` and `cargo run -p xtask -- ci` pass.
+
+**Review.** A kind's count is exactly the bytes it stored; nothing counted outlives the cell; the
+order of the report is stable; every heap charge is given back once; a new fixed tag in
+`euc_memory` (`tags.rs`) is a protected path: the architect approves it at review.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (budgets, Integration points), TERR-29;
+[memory.md](../../modules/core/memory.md) (tags); [world-partition.md](../../modules/world/world-partition.md) (Threading and memory).
+
+**Built (review).** As above. Provisional on: TERR-29 (done), and through it WPART-30, WPART-22,
+MEM-06 and MEM-13 (done). Choices made here:
+- **Both: the per-kind breakdown for what is in arenas, and a terrain tag for what is not.** A
+  `MemTag::Terrain` beside `World` for everything would mean terrain arenas of its own (one more
+  address reservation per cell, a second release, a second pressure scope world partition does
+  not shed by), which TERR-29 and its ruling (P10) chose against. Charging a slice of one arena
+  to two tags cannot be done: an arena commits pages, not values. So what terrain stages in a
+  cell's arena stays under the arena's tag (`World`), counted by kind, and only what terrain
+  keeps on the heap goes to a tag of its own. The row is the sum (`TerrainMemory`).
+- **The tag is a fixed child of `World`, `World.Terrain` (id 23), not a dynamic one.** Terrain
+  is an engine module: a fixed id is stable in reports and gauges and lets a budget profile name
+  it before any plugin runs, where a registered tag fails after `MemorySystem::seal`. Under
+  `World`, `World`'s budget and pressure still cover all of terrain, as TERR-29 set; no built-in
+  profile budgets the child. It has a diagnostics gauge (`euc.mem.world_terrain.reserved_bytes`).
+- **Counted in `CellStaging`, kept on the live cell.** The activation hands each kind's
+  `on_loaded_staged` and `on_activate_staged` a staging that adds the bytes of each stored slice
+  (`size_of_val`, no padding) to a counter, then adds that to the cell's total for that kind. The
+  totals live in the cell's `LiveCell`, so a failed or unloaded cell leaves nothing counted, and
+  the counting is a `Cell<u64>` on the stack: no allocation, no lock, no new state in
+  `euc_memory`. Padding and the activation's own layouts are the arena's used bytes less the
+  kinds'.
+- **A new report, not a changed `cell_memory`.** `memory_report` returns a `WorldMemory` with a
+  `CellMemoryRow` (the arena's `CellMemory` plus kinds) per cell and every registered kind's
+  total, in registration order (deterministic, and the same shape whatever streamed). The old
+  `cell_memory` keeps its callers.
+- **The kinds charge their heap data, `Terrain` does not.** The heap cases the WP names (a data
+  layer switched on later, `on_loaded` outside a partition) all go through the kinds, which know
+  when a payload arrives and when it goes; a charge per cell is set when a payload is staged
+  (the new one reserved before the old is given back) and released at `on_deactivate`,
+  `on_unloaded` and when the kind is dropped. Charging in `Terrain` itself would have to charge
+  `Clone`, which cannot fail, and would change `insert_tile`'s and `FoliageInstances`' errors
+  for every tool. A refused charge fails the load with `WorldError::Budget`, as a refused arena
+  store does.
+- **The bench is a `measure_` test over the streamed test town** (`MB` and bytes per leaf cell),
+  since no flagship-sized cooked world is in the repository; the row's 300 MB is asserted only
+  as a ceiling there.
+- No settings.
+
+Tests: `euc_terrain_cook` `tests/arena_memory.rs`
+(`the_report_gives_each_kinds_staged_bytes_by_cell_and_in_total`,
+`terrain_kept_on_the_heap_is_charged_to_the_terrain_tag`, `measure_terrain_cpu_memory`);
+`euc_world` `tests/staging.rs` (`the_report_counts_what_each_kind_stored_in_each_cell`);
+`euc_memory` `tags.rs` (the tag's id, name and parent); `euc_diagnostics` (every fixed tag has a
+gauge).
+
+Still open:
+- Terrain built outside the kinds (a cook, the editor's document, a test inserting tiles into
+  `Terrain` directly) is not charged to any tag.
+- The report is not on an agent tool or the overlay yet: a follow-up for world partition's
+  `world_stats` (MCP, another owner's crates) to show `memory_report`'s kinds.
+- A flagship-sized measurement of the row waits for the P4 game's world.
+- Person check: architect approval of the new fixed tag in `euc_memory` (`src/tags.rs`, a
+  protected path): `MemTag::WorldTerrain`, id 23, `World.Terrain` under `World`, and
+  `MemTag::FIXED` growing to 24.
+- Person check: the new crate edge `euc_terrain` -> `euc_memory` (was a dev-dependency); both
+  are allowed by layer, `layers.ron` is unchanged.
+- Person check: the terrain spec's Integration points and Threading and memory now name the
+  built tag (`MemTag::WorldTerrain`) where they named `MemTag::Terrain`, and the budget row's
+  "How measured" is restated; confirm the restatement.
+- The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
 ## Module rules for implementers
 

@@ -12,6 +12,7 @@
 //! happens inside [`crate::WorldPartition::update`], which holds the world exclusively at a
 //! point the caller chooses, so streaming changes the ECS only there (module invariant 3).
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use euc_ecs::{Entity, World};
@@ -123,21 +124,38 @@ pub trait CellPayloadKind: Send + Sync + 'static {
 /// arena cannot give back what a layer switched off again would leave (WPART-22). What a kind
 /// stores is a `Copy` handle ([`ArenaSlice`]) that reads back only through the same cell's
 /// arena, and only while it lives: the arena is released after the kind's `on_unloaded`.
+///
+/// What a kind stores in the arena through a staging [`Activation`] made is counted to that
+/// kind (TERR-33), and shows in the cell's [`CellMemoryRow`].
 #[derive(Clone, Copy, Debug)]
 pub struct CellStaging<'a> {
     cell: CellId,
     arena: Option<&'a CellArena>,
+    /// The bytes of the values stored in the arena through this staging, when counted.
+    counted: Option<&'a Cell<u64>>,
 }
 
 impl<'a> CellStaging<'a> {
     /// Staging in `arena`, or on the heap when there is none.
     pub fn new(cell: CellId, arena: Option<&'a CellArena>) -> Self {
-        Self { cell, arena }
+        Self {
+            cell,
+            arena,
+            counted: None,
+        }
     }
 
     /// Staging with no arena: keep the data on the heap.
     pub fn heap(cell: CellId) -> Self {
-        Self { cell, arena: None }
+        Self::new(cell, None)
+    }
+
+    /// The same staging, adding the bytes of every value it stores in the arena to `counted`.
+    fn counting(self, counted: &'a Cell<u64>) -> Self {
+        Self {
+            counted: Some(counted),
+            ..self
+        }
     }
 
     pub fn cell(&self) -> CellId {
@@ -156,13 +174,17 @@ impl<'a> CellStaging<'a> {
         let Some(arena) = self.arena else {
             return Ok(None);
         };
-        arena.store_slice(values).map(Some).map_err(|err| {
+        let stored = arena.store_slice(values).map_err(|err| {
             WorldError::Budget(format!(
                 "cell {} could not stage {} bytes in its arena: {err}",
                 self.cell,
                 std::mem::size_of_val(values)
             ))
-        })
+        })?;
+        if let Some(counted) = self.counted {
+            counted.set(counted.get() + std::mem::size_of_val(values) as u64);
+        }
+        Ok(Some(stored))
     }
 
     /// What `at` was stored from, or `None` when another arena made it (another cell's, or
@@ -256,6 +278,62 @@ impl<T: std::fmt::Debug> std::fmt::Debug for StagedSlice<T> {
     }
 }
 
+/// The bytes one payload kind staged in cell arenas (TERR-33): the values it stored, without
+/// the arena's padding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KindBytes {
+    /// The kind's [`CellPayloadKind::name`].
+    pub kind: &'static str,
+    pub bytes: u64,
+}
+
+/// One live cell's memory: its arena, and what each payload kind staged there (TERR-33). The
+/// arena's used bytes less the kinds' is the activation's own (entity layouts, level
+/// instances) and padding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellMemoryRow {
+    pub arena: CellMemory,
+    /// The kinds that staged something in the cell, in registration order.
+    pub kinds: Vec<KindBytes>,
+}
+
+impl CellMemoryRow {
+    /// What `kind` staged in this cell; 0 for a kind that staged nothing.
+    pub fn staged_bytes(&self, kind: &str) -> u64 {
+        staged_bytes(&self.kinds, kind)
+    }
+}
+
+/// The world's cell memory: a row per live cell arena, ascending by cell id, and each
+/// registered kind's total over them, in registration order (TERR-33).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorldMemory {
+    pub cells: Vec<CellMemoryRow>,
+    /// Every registered kind, in registration order, with 0 for one that staged nothing.
+    pub kinds: Vec<KindBytes>,
+}
+
+impl WorldMemory {
+    /// What `kind` staged over every live cell; 0 for a kind that staged nothing or is not
+    /// registered.
+    pub fn staged_bytes(&self, kind: &str) -> u64 {
+        staged_bytes(&self.kinds, kind)
+    }
+
+    /// Bytes committed over every live cell arena: what the arenas charge their tag.
+    pub fn committed_bytes(&self) -> u64 {
+        self.cells.iter().map(|row| row.arena.committed_bytes).sum()
+    }
+}
+
+fn staged_bytes(kinds: &[KindBytes], kind: &str) -> u64 {
+    kinds
+        .iter()
+        .filter(|k| k.kind == kind)
+        .map(|k| k.bytes)
+        .sum()
+}
+
 /// Counters since the [`Activation`] was made.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ActivationCounters {
@@ -309,6 +387,18 @@ struct LiveCell {
     parsed: Parsed,
     /// The cell's delta and the entities persistence follows (WPART-13).
     persist: CellPersist,
+    /// The bytes each kind stored in the cell's arena, by index into the registry, ascending
+    /// (TERR-33). Only kinds that stored something have an entry.
+    staged_bytes: BTreeMap<usize, u64>,
+}
+
+impl LiveCell {
+    fn count_staged(&mut self, kind: usize, counted: &Cell<u64>) {
+        let bytes = counted.take();
+        if bytes > 0 {
+            *self.staged_bytes.entry(kind).or_default() += bytes;
+        }
+    }
 }
 
 /// The state of the activation pipeline: the payload kinds and what each cell has live.
@@ -460,6 +550,46 @@ impl Activation {
         self.arenas.0.report(out);
     }
 
+    /// Each live cell's arena with what each payload kind staged in it, and the world's totals
+    /// by kind (TERR-33). Kinds are in registration order, so two reports of the same world
+    /// list them alike.
+    pub fn memory_report(&self) -> WorldMemory {
+        let mut arenas = Vec::new();
+        self.arenas.0.report(&mut arenas);
+        let mut totals = vec![0u64; self.kinds.len()];
+        let cells = arenas
+            .into_iter()
+            .map(|arena| {
+                let staged = self
+                    .cells
+                    .get(&CellId::from_bits(arena.cell))
+                    .map(|live| &live.staged_bytes);
+                let kinds = staged
+                    .into_iter()
+                    .flatten()
+                    .map(|(&index, &bytes)| {
+                        totals[index] += bytes;
+                        KindBytes {
+                            kind: self.kinds[index].1.name(),
+                            bytes,
+                        }
+                    })
+                    .collect();
+                CellMemoryRow { arena, kinds }
+            })
+            .collect();
+        let kinds = self
+            .kinds
+            .iter()
+            .zip(totals)
+            .map(|((_, kind), bytes)| KindBytes {
+                kind: kind.name(),
+                bytes,
+            })
+            .collect();
+        WorldMemory { cells, kinds }
+    }
+
     /// The [`CellActivator`] for this tick: the pipeline with the world it works on.
     pub fn with_world<'a>(&'a mut self, world: &'a mut World) -> WorldActivator<'a> {
         WorldActivator {
@@ -532,9 +662,17 @@ impl Activation {
                     kinds.push(index);
                 }
             }
-            // WPART-30: the kind may stage in the cell's arena, as the layouts above are.
-            let staging = CellStaging::new(cell, self.arenas.0.get(cell.to_bits()));
-            kind.on_loaded_staged(cell, payload.record.layer, &payload.bytes, &staging, world)?;
+            // WPART-30: the kind may stage in the cell's arena, as the layouts above are;
+            // TERR-33: what it stores there is counted to it.
+            let counted = Cell::new(0);
+            let staging =
+                CellStaging::new(cell, self.arenas.0.get(cell.to_bits())).counting(&counted);
+            let loaded =
+                kind.on_loaded_staged(cell, payload.record.layer, &payload.bytes, &staging, world);
+            if let Some(live) = self.cells.get_mut(&cell) {
+                live.count_staged(index, &counted);
+            }
+            loaded?;
         }
         self.cells.entry(cell).or_default().parsed = parsed;
         Ok(())
@@ -671,11 +809,13 @@ impl Activation {
                 layer.activated = true;
             }
             let loaded = live.loaded_kinds.clone();
-            let staging = CellStaging::new(cell, arena);
             for index in loaded {
+                let counted = Cell::new(0);
+                let staging = CellStaging::new(cell, arena).counting(&counted);
                 self.kinds[index]
                     .1
                     .on_activate_staged(cell, &staging, world);
+                live.count_staged(index, &counted);
             }
             world.send_event(CellActivated { cell });
         }

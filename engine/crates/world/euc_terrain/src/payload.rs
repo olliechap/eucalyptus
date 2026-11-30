@@ -12,13 +12,20 @@
 //! is charged to the arena's tag (`MemTag::World`), shows in the cell's `CellMemory` row and
 //! goes with the arena when the cell unloads. A store the arena refuses fails the cell. A data
 //! layer switched on after its cell is active has no arena, so its payloads stay on the heap.
+//!
+//! Terrain's CPU memory row (TERR-33) is what the three kinds staged in arenas, which world
+//! partition's report gives by kind, plus what they keep on the heap, which they charge to
+//! `MemTag::WorldTerrain` (`World.Terrain`, under `World`) while they keep it: a payload loaded
+//! with no arena. A charge the budget refuses fails the load, as a refused arena store does.
+//! [`TerrainMemory`] reads both.
 
 use std::collections::BTreeMap;
 
 use euc_ecs::World;
+use euc_memory::{MemTag, MemorySystem};
 use euc_world::{
     Activation, CellId, CellPayloadKind, CellStaging, DataLayerId, GridDesc, StagedSlice,
-    WorldError,
+    WorldError, WorldMemory,
 };
 
 use crate::foliage::{FoliageCellData, FoliageInstance, FoliageInstances};
@@ -37,6 +44,78 @@ fn decode_error(cell: CellId, kind: &'static str, reason: impl Into<String>) -> 
         cell,
         kind,
         reason: reason.into(),
+    }
+}
+
+/// Terrain's resident CPU memory (TERR-33): the terrain spec's "CPU memory" budget row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TerrainMemory {
+    /// What the `terrain`, `terrain_hlod` and `foliage` kinds staged in live cells' arenas,
+    /// charged to the arenas' tag (`MemTag::World`).
+    pub arena_bytes: u64,
+    /// What terrain keeps on the heap, charged to `MemTag::WorldTerrain`.
+    pub heap_bytes: u64,
+}
+
+impl TerrainMemory {
+    /// The row now, from a world's memory report (`WorldPartition::memory_report`) and the
+    /// tag's reservation.
+    pub fn read(report: &WorldMemory) -> TerrainMemory {
+        TerrainMemory {
+            arena_bytes: [TERRAIN_KIND, TERRAIN_HLOD_KIND, FOLIAGE_KIND]
+                .iter()
+                .map(|kind| report.staged_bytes(kind))
+                .sum(),
+            heap_bytes: MemorySystem::reserved_bytes(MemTag::WorldTerrain),
+        }
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.arena_bytes + self.heap_bytes
+    }
+}
+
+/// What one of terrain's kinds keeps on the heap, by cell, charged to `MemTag::WorldTerrain`
+/// for as long as the kind keeps it (TERR-33). Given back when the cell's data goes, and all
+/// of it when the kind is dropped.
+#[derive(Debug, Default)]
+struct HeapCharges(BTreeMap<CellId, u64>);
+
+impl HeapCharges {
+    /// Makes `cell`'s charge `bytes`, the new one reserved before the old one is given back,
+    /// since the kind holds both until it drops the old. A refusal is a budget error and
+    /// leaves the old charge as it was.
+    fn set(&mut self, cell: CellId, kind: &str, bytes: u64) -> Result<(), WorldError> {
+        if bytes > 0 {
+            MemorySystem::try_reserve(MemTag::WorldTerrain, bytes).map_err(|err| {
+                WorldError::Budget(format!(
+                    "cell {cell} could not keep {bytes} bytes of {kind} on the heap: {err}"
+                ))
+            })?;
+        }
+        let old = if bytes > 0 {
+            self.0.insert(cell, bytes)
+        } else {
+            self.0.remove(&cell)
+        };
+        if let Some(old) = old {
+            MemorySystem::release(MemTag::WorldTerrain, old);
+        }
+        Ok(())
+    }
+
+    fn release(&mut self, cell: CellId) {
+        if let Some(bytes) = self.0.remove(&cell) {
+            MemorySystem::release(MemTag::WorldTerrain, bytes);
+        }
+    }
+}
+
+impl Drop for HeapCharges {
+    fn drop(&mut self) {
+        for bytes in std::mem::take(&mut self.0).into_values() {
+            MemorySystem::release(MemTag::WorldTerrain, bytes);
+        }
     }
 }
 
@@ -62,6 +141,8 @@ pub struct TerrainTileKind {
     far: bool,
     /// Decoded tiles of cells that are loaded and not yet active.
     staged: BTreeMap<CellId, HeightfieldTile>,
+    /// The heap bytes of each cell's tile, staged or resident (TERR-33).
+    charges: HeapCharges,
 }
 
 impl TerrainTileKind {
@@ -71,6 +152,7 @@ impl TerrainTileKind {
             grid,
             far: false,
             staged: BTreeMap::new(),
+            charges: HeapCharges::default(),
         }
     }
 
@@ -80,6 +162,7 @@ impl TerrainTileKind {
             grid,
             far: true,
             staged: BTreeMap::new(),
+            charges: HeapCharges::default(),
         }
     }
 
@@ -135,6 +218,8 @@ impl CellPayloadKind for TerrainTileKind {
         }
         // TERR-29: the arrays go into the cell's arena; `Terrain` reads them there.
         let tile = tile.staged(staging)?;
+        // TERR-33: what stays on the heap is charged until the kind lets the tile go.
+        self.charges.set(cell, kind, tile.heap_bytes())?;
         // A cell with the payload in more than one data layer keeps the last one loaded.
         self.staged.insert(cell, tile);
         Ok(())
@@ -162,10 +247,12 @@ impl CellPayloadKind for TerrainTileKind {
                 terrain.remove_tile(cell);
             }
         }
+        self.charges.release(cell);
     }
 
     fn on_unloaded(&mut self, cell: CellId, _world: &mut World) {
         self.staged.remove(&cell);
+        self.charges.release(cell);
     }
 }
 
@@ -175,6 +262,8 @@ impl CellPayloadKind for TerrainTileKind {
 #[derive(Debug, Default)]
 pub struct FoliageKind {
     staged: BTreeMap<CellId, StagedSlice<FoliageInstance>>,
+    /// The heap bytes of each cell's list, staged or resident (TERR-33).
+    charges: HeapCharges,
 }
 
 impl FoliageKind {
@@ -228,6 +317,13 @@ impl CellPayloadKind for FoliageKind {
         }
         // TERR-29: the list goes into the cell's arena; `FoliageInstances` reads it there.
         let instances = staging.stage(data.instances)?;
+        // TERR-33: a list left on the heap is charged until the kind lets it go.
+        let heap = if instances.in_arena() {
+            0
+        } else {
+            std::mem::size_of_val::<[FoliageInstance]>(&instances) as u64
+        };
+        self.charges.set(cell, FOLIAGE_KIND, heap)?;
         self.staged.insert(cell, instances);
         Ok(())
     }
@@ -250,10 +346,12 @@ impl CellPayloadKind for FoliageKind {
         if let Some(instances) = world.resource_mut::<FoliageInstances>() {
             instances.remove(cell);
         }
+        self.charges.release(cell);
     }
 
     fn on_unloaded(&mut self, cell: CellId, _world: &mut World) {
         self.staged.remove(&cell);
+        self.charges.release(cell);
     }
 }
 
