@@ -90,9 +90,14 @@
   response to a door opened and a lamp switched on, a sealed room beside a sunlit one with thin
   walls; and the leaks and lag they found fixed (the screen trace's hand-off, card selection on
   thin walls, visibility-weighted radiance cache reads, validity and the sky fallback, the
-  specular without captures, the cache's schedule) (LGT-42, review).
-- **Missing:** VSM and RT shadows, SDF GI to the spec's golden, response and stability rows
-  (LGT-44), HWRT GI, ReSTIR,
+  specular without captures, the cache's schedule) (LGT-42, review); SDF GI brought to the
+  spec's Medium golden (FLIP 0.095), the door's 4-frame response and the white furnace (within
+  1.7%), with a 300-frame stability gate: probes' SH fitted to their exact irradiance, cards
+  capturing the BRDF's reflectance, no double occlusion in the gather, the room's own specular,
+  trusted cache reads, a tighter card ray origin and a bounce blend that follows large changes
+  (LGT-44, review).
+- **Missing:** VSM and RT shadows, SDF GI's High golden, light-switch response and temporal
+  stability (LGT-45), HWRT GI, ReSTIR,
   the path-traced reference, captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, most of the agent surface,
@@ -1962,20 +1967,188 @@ LGT-41.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-42 | todo |
+| P4 | M | LGT-42 | review |
 
-**Scope.** Bring the integrated SDF GI to the module spec's rows where LGT-42's gates measure it
-short: goldens at FLIP 0.10 (Medium) and 0.05 (High) against the path-traced reference (the
-window room's walls and ceiling 20% to 35% dark, the floor under the window about half), the
-response target of 4 frames (light switched on: 8 frames at Medium, 7 at High; a frame of
-screen-trace lag and one surface-cache bounce a frame), the gather's frame-to-frame noise (about
-±10% of the view's mean; the temporal row's ≤ 1% variance over 300 frames as a test), and the
-white furnace within 2% (2.1% and 2.9% under). Find where the window room's light is lost
-(bounce rays that find no card, the near field's length, the bent-normal visibility on top of the
-probes' own occlusion), then tighten LGT-42's bounds to what is reached.
+**Goal.** Bring the integrated SDF GI to the module spec's rows where LGT-42's gates measure it
+short, by finding where the window room's light is lost and fixing the GI, never the threshold:
+goldens at FLIP 0.10 (Medium) and 0.05 (High) against the path-traced reference (LGT-42: 0.164
+and 0.150, the mean light 16% under), the response target of 4 frames (LGT-42: light switched on
+8 frames at Medium, 7 at High), the white furnace within 2% (2.1% and 2.9% under, not a test
+yet), and the temporal row (≤ 1% variance over 300 frames, not measured). Then tighten LGT-42's
+gates to what is reached. A row out of reach on this architecture keeps its gate at what is
+measured, with the measurements, a Person check and a follow-up WP.
 
-**Spec.** "Testing and acceptance criteria" (Golden, Energy, Temporal, Response); "Performance
-budgets" ("GI lag"); LGT-42's Built paragraph ("Still open").
+**Read first.** Module spec: "Global illumination" (items 1 to 5), "Performance budgets" ("GI
+lag"), "Testing and acceptance criteria" (Golden, Energy, Temporal), "Known traps" (a fudge factor
+caught by the furnace). LGT-42's Built paragraph ("Still open") and `tests/sdf_gi_gates.rs`;
+LGT-09's (the card update), LGT-39's (the radiance cache) and LGT-40's (the screen probes) Built
+paragraphs. `units::brdf_cos` (the BRDF the reference and the resolve share).
+
+**Change.** `euc_lighting`: `screen_probes.rs` and `screen_probes_gpu.rs` (the probes' SH, the
+gather, a radiance cache read's trust), `surface_cache.rs` and `surface_cache_gpu.rs` (the card
+albedo for the engine's BRDF, a texel's ray origin, the bounce's blend, `rc_sample`'s weight),
+`radiance_cache.rs` (the weighted sample), `sdf_gi.rs` and `shaders.rs` (`RESOLVE_WGSL` only:
+the specular without captures). Tests: `tests/sdf_gi_gates.rs` (new energy and stability gates,
+the bounds), `tests/common/gi.rs` (cards capture `card_albedo`); goldens reblessed where the
+image changes. **Lighting's own pipelines only: no material's source, hash or PSO changes; no
+PSO re-cook.** No new crate, dependency, layer edge or setting. Docs: this build spec, the
+module spec's Implementation status, `progress.md`.
+
+**API.**
+
+```rust
+// euc_lighting::surface_cache (new)
+pub fn specular_albedo(roughness: f32, f0: f32) -> f32;   // white-sky albedo of the GGX lobe
+pub fn card_albedo(base: [f32; 3], roughness: f32, metallic: f32) -> [f32; 3];
+pub fn bounce_blend(estimate: [f32; 3], old: [f32; 3]) -> f32;
+
+// euc_lighting::screen_probes (new)
+pub const SP_SH_FIT_MAX: f32 = 4.0;
+pub fn project_sh_at(radiance: &[[f32; 3]; SCREEN_PROBE_TEXELS], n: [f32; 3]) -> [[f32; 4]; 3];
+
+// euc_lighting::sdf_gi (changed): the factor on the environment, and radiance added
+pub fn sdf_gi_specular(probes: [f32; 4], ambient: [f32; 3], w: f32) -> ([f32; 3], [f32; 3]);
+```
+
+**Steps.**
+1. Measure where the light goes: the window room's lit image, the screen probes' gathered
+   irradiance and the surface cache's card radiance at each pixel (LGT-41's debug view), each
+   against the reference in 8 × 8 blocks; the same against a reference traced with Lambertian
+   surfaces, to split off the BRDF's specular lobe (LGT-43's question: the boxes have flat
+   colours, so card colours being per-triangle explain none of this scene's error).
+2. Fix what the measurements find, each in the twin and the WGSL alike, and keep every
+   GPU-against-twin test passing.
+3. The white furnace as a test: a closed room whose every surface emits 100 nits; the gathered
+   irradiance over π against `E / (1 − ρ)`, ρ the cards' albedo as stored.
+4. The temporal row as a test: the window room, a static camera, 300 frames after 32; each
+   pixel's σ / μ of the lit image, and the view's mean's.
+5. Tighten LGT-42's bounds: the golden bounds to the spec's ceilings where they are reached
+   (else measured × 1.3), the response to the target where it is reached (else the measured
+   frames), the leaking bounds kept.
+
+**Tests.** `tests/sdf_gi_gates.rs`: `medium_and_high_match_the_path_traced_reference`,
+`test_gi_response`, `the_sealed_room_stays_dark` (bounds tightened or kept),
+`the_white_furnace_keeps_its_energy` and `the_gi_is_stable_over_300_frames` (new). Unit tests
+`card_albedo_matches_the_brdf` (the table against `brdf_cos` integrated numerically) and
+`the_specular_reflects_the_room_s_light` (was `the_specular_is_only_ever_darkened`). The twins'
+tests (`tests/screen_probes.rs`, `tests/surface_cache.rs`, `tests/radiance_cache.rs`,
+`tests/sdf_gi.rs`) pass unchanged in their bounds.
+
+**Settings.** None new or changed.
+
+**Done when.** `cargo test -p euc_lighting --test sdf_gi_gates`, `--test sdf_gi`,
+`--test screen_probes`, `--test radiance_cache`, `--test surface_cache`, `--test screen_space`,
+`--test gpu` and `--lib`, `cargo run -p xtask -- check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** Every fix is the GI's, not a scale on the result (the furnace holds); the twin and
+the WGSL do the same arithmetic (the GPU-against-twin tests pass); no material hash changes; the
+bounds follow the spec's numbers where reached and POST-03's rule where not, with the measured
+values beside them; GPU memory and pass time unchanged or reported.
+
+**Built (review).** As above. **Shaders and pipelines: lighting's own only (`RESOLVE_WGSL`'s
+specular without captures, the screen probes' trace, filter and gather, the surface cache's light
+pass and its trace include's `rc_sample`). No material's source, hash or PSO changes; no PSO
+re-cook.** No new crate, dependency, layer edge or setting; GPU memory unchanged (no buffer or
+format grows). Pass times on lavapipe within its run-to-run noise of `main`'s (screen probes'
+trace 22 to 36 ms against 25 to 37, filter 1.8 to 2.1 against 1.8 to 2.0, gather about 5 ms in
+both; the cards' light pass at Medium 8.4 to 9.4 ms against 9.9 to 21.6); no real-GPU sample.
+Provisional on: LGT-42, LGT-41, LGT-40, LGT-39 and LGT-09 (review; this changes their code as
+merged on `main`), and carries forward their Person checks.
+Measured on lavapipe (llvmpipe, LLVM 20.1), LGT-42's numbers in brackets:
+- Goldens: FLIP against the reference Medium 0.0950 (0.1637), High 0.0802 (0.1504); mean light
+  4.6% under and 0.9% over the reference's (16.5% and 15.7% under).
+- Response (frames to 90%): door 4 and 4 (4 and 7), lamp 6 and 6 (8 and 7) at Medium and High.
+- White furnace (new test; every surface of a closed room emits 100 nits, expected 209.0 nits of
+  incoming radiance): Medium 206.4 (−1.26%), High 205.5 (−1.67%).
+- Temporal (new test; 300 frames of a static camera, lit HDR, no TAA): each pixel's σ/μ 19.3%
+  at Medium and 11.2% at High on average; the view's mean σ/μ 1.86% and 1.64%.
+- Leaking: the sealed room's mean 0.010% to 0.013% of the exterior's at both tiers (0% to
+  0.079%), the brightest 8 × 8 block 1.16% at Medium beside the 40 cm wall (0.98%), under the
+  1.3% bound.
+Where the light went (step 1, High, 8 × 8 blocks against the reference): the cards were roughly
+right (walls 70% to 110%) but the screen probes' gather read walls and ceiling at 50% to 80%;
+and a reference traced with Lambertian surfaces came out 10% darker everywhere, the rough GGX
+lobe of the engine's BRDF, which the cards relit as Lambertian. Card colours are flat in every
+gate scene, so per-triangle card capture (LGT-43) explains none of this error.
+Choices made here (the owner delegated design decisions; no Open section is marked Decided):
+- **Each probe's L1 SH is fitted to its exact irradiance at its own normal.** L1 reads a bright
+  source in front of a surface up to a quarter dark (`E = Φ/4 + Φ/2 · cos θ` against `Φ cos θ`),
+  which is the sunlit patch seen from the walls and ceiling. The filter now also sums the 64
+  texels' cosine-weighted radiance at the probe's normal and scales the SH per channel to give
+  it (at most 4×), so L1 keeps the interpolation and the bent normal's variation and the probe's
+  own plane is exact (`project_sh_at`). The gather's format is unchanged. This was the largest
+  fix (the view's indirect light from 111 to 143 nits against the reference's 152).
+- **Cards capture the BRDF's reflectance, not the base colour** (`card_albedo`): the diffuse
+  albedo plus the GGX lobe's white-sky albedo, from a 17-entry table checked against `brdf_cos`
+  integrated numerically (`specular_albedo`; 0.019 for a fully rough dielectric, 0.086 for a
+  smooth one). The cache relights cards as Lambertian, so the lobe's view dependence is not kept,
+  only its energy. Callers that build `GiMeshDesc` pass it (the gate scenes do).
+- **The gather no longer darkens the probes by its screen-space visibility.** The bent normal is
+  kept as the direction the SH is read at; the visibility factor counted the occluders the probes'
+  own rays already see, lit (a white furnace lost 5% to 8% to it near corners).
+- **The specular without captures takes the room's own light.** LGT-42's factor (the sky's or
+  probes' reflection darkened by the GI, never brightened) is kept and the probes' irradiance
+  beyond that source's is added as even radiance (`sdf_gi_specular` now returns both). A room lit
+  by its lamps or a furnace reflects that light; the screen probes read the lit image, so its
+  missing specular had fed back into the GI.
+- **A radiance cache read past the near field is trusted only where it is seen.** `rc_sample`
+  now returns the share of the trilinear weight its probes keep after LGT-42's visibility test;
+  a screen-probe ray takes the cache only where that is at least half (`SP_RC_TRUST`) and traces
+  on to the cards elsewhere (beside walls, where probes beyond the wall fade over half a spacing).
+  A tighter fade instead (a quarter spacing) brought back the dark patches LGT-42 saw (FLIP
+  0.116). The furnace went from −4.2% to −1.5%.
+- **A card texel's shadow and bounce rays start one field voxel off the surface, not two.** The
+  hit threshold is a quarter voxel; two voxels of a 16 m ground slab (25 cm voxels) moved the
+  sunlit patch on the floor's cards 0.87 m toward the window under a 30° sun. Half a voxel scored
+  better (Medium 0.0925) but drew thin dark lines at some card edges where blocks meet.
+- **The cards' bounce blend follows large changes** (`bounce_blend`): half the new estimate as
+  before, or its relative change in luminance where larger. A door opened now reaches 90% in 4
+  frames at both tiers. Taking every estimate whole changed the image's noise by under 3% of
+  itself (the screen probes dominate it) and gave the lamp 5 frames; the half floor is kept for
+  the radiance cache, which reads the cards.
+- **Gates.** Medium's golden at the spec's 0.10; High's by POST-03's rule at 0.105 (measured
+  × 1.3; LGT-42's were 0.213 and 0.196); the mean light within 8% (was 20%); the door at the
+  4-frame target, the lamp at 6 (both were 8); the furnace at the spec's 2%; the temporal row at
+  measured × 1.3 (per-pixel σ/μ 0.251 and 0.146, the view's 0.025); the leaking bounds kept.
+Still open:
+- High's golden is over the spec's 0.05 (0.0802): the window's reveals and the wall above it
+  are 20% to 80% bright, the box's and the walls' far corners 10% to 20% dark (block ratios in
+  the PR). Filed as LGT-45.
+- The lamp takes 6 frames against the 4-frame target: the screen probes' gather keeps 8 frames
+  of history, clamped to its probes' spread, and a light's later bounces arrive within that
+  spread; a frame of screen-trace lag and a bounce a frame remain by design. LGT-45.
+- The temporal row: each pixel's σ/μ is 11% (High) to 19% (Medium) frame to frame without TAA
+  (probes move within their tile each frame and trace 64 rays). Read as relative variance
+  (σ²/μ²) that is 1.26% and 3.7% against the spec's 1%; read as σ/μ it is ten to twenty times
+  over. LGT-45.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: High's golden bound (0.105) over the spec's ceiling (0.05), the lamp's response
+  bound (6) over the target (4), and the temporal bounds, until LGT-45.
+- Person check: the reading of the temporal row's "≤ 1% variance" (relative variance σ²/μ², or
+  σ/μ), and whether it applies before or after TAA.
+- Person check: the reblessed goldens `sdf_gi_medium.png`, `sdf_gi_high.png`,
+  `surface_cache_medium.png` and `surface_cache_high.png` (the atlas's shadows moved with the
+  ray origin).
+- Person check: LGT-42's, LGT-41's, LGT-40's, LGT-39's and LGT-09's Person checks, carried
+  forward.
+
+### LGT-45 SDF GI's High golden, light-switch response and temporal stability
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-44 | todo |
+
+**Scope.** The rows LGT-44 left short: High's golden at FLIP 0.05 (0.0802: the window's
+reveals and the wall above it bright, far corners dark), the light-switch response at 4 frames
+(6: the gather's 8-frame clamped history against a light's later bounces), and the temporal row
+(each pixel's σ/μ 11% to 19% without TAA: probe placement jitter and 64 rays a probe). Candidate
+work: a temporal accumulation of probe radiance in world space or by reprojection before the
+SH, so the gather's history can shorten; a history that resets on a change of the probes'
+mean rather than per pixel; and the reveals' over-bright cards (texels on surfaces thinner
+than two voxels). Settle the temporal row's reading with a person first.
+
+**Spec.** "Testing and acceptance criteria" (Golden, Temporal); "Performance budgets" ("GI
+lag"); LGT-44's Built paragraph ("Still open").
 
 ### LGT-10 Hardware RT GI and hit lighting
 
