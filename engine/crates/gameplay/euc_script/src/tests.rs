@@ -1,3 +1,7 @@
+// Most of these tests run graphs on the interpreter, a development feature (SCRIPT-25); a build
+// without it runs the rest.
+#![cfg_attr(not(feature = "interpreter"), allow(dead_code, unused_imports))]
+
 use super::*;
 use euc_ecs::{Component, Entity, WorldDesc};
 use euc_math::{DVec3, Vec3, WorldPos};
@@ -113,6 +117,7 @@ fn gate_graph() -> ScriptGraph {
     g
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn gates_delays_and_flow_run_deterministically() {
     let run = || {
@@ -135,6 +140,7 @@ fn gates_delays_and_flow_run_deterministically() {
     assert_eq!(run().0, log, "same inputs, same trace");
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn branch_math_variables_and_pure_host_calls() {
     let mut g = ScriptGraph::new(API);
@@ -288,6 +294,7 @@ fn wind_graph() -> ScriptGraph {
     g
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn wind_node_matches_wind_field_samples() {
     let field = WindField::default();
@@ -343,6 +350,7 @@ fn counter_graph(step: i64, ratio_ty: PinType, flag_ty: PinType) -> ScriptGraph 
     g
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn hot_reload_keeps_matching_state() {
     let mut b = bindings();
@@ -418,6 +426,7 @@ fn endless_graph() -> ScriptGraph {
     g
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn budgets_and_fault_policies() {
     let mut b = bindings();
@@ -469,6 +478,7 @@ fn budgets_and_fault_policies() {
     ));
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn host_faults_and_missing_bindings() {
     let mut b = bindings();
@@ -491,6 +501,7 @@ fn host_faults_and_missing_bindings() {
     assert!(host.unload(id).is_err());
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn trigger_events_carry_the_other_entity() {
     let mut b = bindings();
@@ -522,6 +533,7 @@ fn trigger_events_carry_the_other_entity() {
     assert!(!game.door_open);
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn custom_events_raised_by_graphs_run_the_same_tick() {
     let mut b = bindings();
@@ -1354,6 +1366,7 @@ fn debugged_gate_run(
     (game.log, host.graph_state(id).unwrap().clone(), hits)
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn breakpoint_pauses_at_node() {
     let mut b = bindings();
@@ -1415,6 +1428,7 @@ fn breakpoint_pauses_at_node() {
     assert_eq!(game.log, vec![3, 100, 4, 5, 6, 7]);
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn debugging_never_changes_results() {
     let (log, state, hits) = debugged_gate_run(&[], &|_, _| unreachable!());
@@ -1440,6 +1454,7 @@ fn debugging_never_changes_results() {
     );
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn debug_protocol_round_trips() {
     let mut b = bindings();

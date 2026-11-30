@@ -6,7 +6,7 @@ use std::sync::Arc;
 use euc_ecs::Entity;
 
 use crate::api::{ApiVersion, HostBindings};
-use crate::compiled::EMIT_VERSION;
+use crate::compiled::{CompiledGraph, WriteBack, EMIT_VERSION};
 use crate::debug::BreakpointHit;
 use crate::graph::{NodeId, PinType, Value};
 use crate::interp::{
@@ -100,13 +100,19 @@ pub(crate) struct GraphModule {
     pub(crate) state: GraphState,
     scratch: Scratch,
     delays: Vec<Option<BlockId>>,
-    last_good: Option<(Arc<GraphProgram>, GraphState)>,
+    last_good: Option<LastGood>,
     resolved: Vec<usize>,
     /// The bindings `resolved` and `compiled` were resolved against, and whether compiled code
     /// was asked for.
     resolved_for: Option<(u64, bool)>,
-    /// [`GraphProgram::fingerprint`] of `program`.
+    /// [`GraphProgram::fingerprint`] of the program the module runs: of `program`, or, for a
+    /// module loaded from compiled code, of the program the code was emitted from.
     fingerprint: u64,
+    /// Loaded from compiled code (SCRIPT-25): `program` is the code's layout, with no ops, so
+    /// only compiled code with `fingerprint` can run it.
+    from_code: bool,
+    /// The registers compiled code writes back this tick.
+    write_back: WriteBack,
     /// The index of the program's compiled code in the bindings' `compiled_graphs`, when the
     /// back end asks for compiled graphs and the bindings hold code for this program (SCRIPT-06).
     compiled: Option<usize>,
@@ -123,12 +129,27 @@ pub(crate) struct GraphModule {
     hit: Option<RawHit>,
 }
 
+/// A module's program and state from before a reload, which `reload_last_good` rolls back to.
+struct LastGood {
+    program: Arc<GraphProgram>,
+    state: GraphState,
+    fingerprint: u64,
+    from_code: bool,
+}
+
 impl GraphModule {
-    fn new(id: ScriptModuleId, name: String, program: GraphProgram) -> Self {
+    /// A module running `program`, or, with `code_fingerprint`, the layout of compiled code
+    /// emitted from a program with that fingerprint.
+    fn new(
+        id: ScriptModuleId,
+        name: String,
+        program: GraphProgram,
+        code_fingerprint: Option<u64>,
+    ) -> Self {
         let state = GraphState::new(&program);
         let scratch = Scratch::for_program(&program);
         let delays = delay_targets(&program);
-        let fingerprint = program.fingerprint();
+        let fingerprint = code_fingerprint.unwrap_or_else(|| program.fingerprint());
         Self {
             info: ModuleInfo {
                 id,
@@ -148,6 +169,8 @@ impl GraphModule {
             resolved: Vec::new(),
             resolved_for: None,
             fingerprint,
+            from_code: code_fingerprint.is_some(),
+            write_back: WriteBack::Live,
             compiled: None,
             stats: ModuleStats::default(),
             enabled: true,
@@ -186,13 +209,20 @@ impl GraphModule {
         self.enabled && !self.skip && !matches!(self.info.status, ModuleStatus::Disabled { .. })
     }
 
-    fn swap(&mut self, program: Arc<GraphProgram>, state: GraphState) {
+    fn swap(&mut self, to: LastGood) {
+        let LastGood {
+            program,
+            state,
+            fingerprint,
+            from_code,
+        } = to;
         self.scratch = Scratch::for_program(&program);
         self.delays = delay_targets(&program);
         self.info.api = program.api;
         self.info.capabilities = program.capabilities.clone();
         self.info.version = self.info.version.saturating_add(1);
-        self.fingerprint = program.fingerprint();
+        self.fingerprint = fingerprint;
+        self.from_code = from_code;
         self.compiled = None;
         self.program = program;
         self.state = state;
@@ -247,10 +277,11 @@ impl GraphModule {
         if start.is_none() {
             return Ok(());
         }
+        let write_back = self.write_back;
         let code = self
             .compiled
             .and_then(|index| bindings.compiled_graphs().get(index))
-            .map(|code| code.run());
+            .map(|code| code.run(write_back));
         let mut frame = Frame {
             program,
             state: &mut self.state,
@@ -267,7 +298,11 @@ impl GraphModule {
         };
         match code {
             Some(run) => frame.run_with(start, run),
+            #[cfg(feature = "interpreter")]
             None => frame.run(start),
+            // The tick refuses a module with no code before it runs (SCRIPT-25).
+            #[cfg(not(feature = "interpreter"))]
+            None => Err(no_interpreter(&self.info.name, self.fingerprint)),
         }
     }
 
@@ -309,6 +344,26 @@ fn compiled_index<C>(bindings: &HostBindings<C>, fingerprint: u64) -> Option<usi
         .compiled_graphs()
         .iter()
         .position(|code| code.fingerprint() == fingerprint && code.version() == EMIT_VERSION)
+}
+
+/// Why a module with no compiled code does not run in a build without the interpreter.
+#[cfg_attr(feature = "interpreter", allow(dead_code))]
+fn no_interpreter(name: &str, fingerprint: u64) -> String {
+    format!(
+        "{name} has no compiled code for program fingerprint {fingerprint:#018x} (back end \
+         version {EMIT_VERSION}), and this build has no graph interpreter (euc_script's \
+         `interpreter` feature is off): emit the graph's Rust again and add its GRAPH to the \
+         bindings (`xtask check-graphs` names stale graphs)"
+    )
+}
+
+/// Why a module loaded from compiled code does not run: the bindings hold no code for it.
+fn code_missing(name: &str, fingerprint: u64) -> String {
+    format!(
+        "{name} was loaded from compiled code with program fingerprint {fingerprint:#018x}, but \
+         the bindings hold no code with that fingerprint at back end version {EMIT_VERSION}: add \
+         its GRAPH with HostBindings::add_compiled"
+    )
 }
 
 /// Carries variables and node state from a running program to a new one.
@@ -419,8 +474,31 @@ impl ScriptHost {
         program: &GraphProgram,
     ) -> Result<ScriptModuleId, ScriptError> {
         let id = self.next_module_id();
-        self.graphs
-            .push(GraphModule::new(id, name.to_string(), program.clone()));
+        self.graphs.push(GraphModule::new(
+            id,
+            name.to_string(),
+            program.clone(),
+            None,
+        ));
+        Ok(id)
+    }
+
+    /// Loads a graph from its compiled code alone (SCRIPT-25), under the code's name: the module
+    /// keeps the code's [`GraphLayout`](crate::compiled::GraphLayout), not a program, and runs
+    /// the code the bindings hold with its fingerprint, on either back end setting. It starts on
+    /// the next tick with begin-play. This is how a shipped game, which has no interpreter,
+    /// loads its graphs; the bindings must hold the code too (`HostBindings::add_compiled`).
+    pub fn load_compiled<C>(
+        &mut self,
+        code: &CompiledGraph<C>,
+    ) -> Result<ScriptModuleId, ScriptError> {
+        let id = self.next_module_id();
+        self.graphs.push(GraphModule::new(
+            id,
+            code.name().to_string(),
+            code.layout().into_program(),
+            Some(code.fingerprint()),
+        ));
         Ok(id)
     }
 
@@ -441,9 +519,19 @@ impl ScriptHost {
         let started = euc_kernel::Stopwatch::start();
         let (state, mut report) = carry_state(&module.program, &module.state, program, policy)?;
         if module.clean_ticks > 0 {
-            module.last_good = Some((Arc::clone(&module.program), module.state.clone()));
+            module.last_good = Some(LastGood {
+                program: Arc::clone(&module.program),
+                state: module.state.clone(),
+                fingerprint: module.fingerprint,
+                from_code: module.from_code,
+            });
         }
-        module.swap(Arc::new(program.clone()), state);
+        module.swap(LastGood {
+            program: Arc::new(program.clone()),
+            state,
+            fingerprint: program.fingerprint(),
+            from_code: false,
+        });
         if matches!(module.info.status, ModuleStatus::Disabled { .. }) {
             module.info.status = ModuleStatus::Loaded;
         }
@@ -600,25 +688,44 @@ impl ScriptHost {
         let stepping = std::mem::take(&mut self.debugger.step);
         let budget = self.settings.max_ops_per_tick;
         let want_compiled = self.settings.graph_backend(self.in_play) == GraphBackend::Compiled;
+        let write_back = self.write_back;
         for i in 0..self.graphs.len() {
             let module = &mut self.graphs[i];
             module.skip = false;
             module.budget = budget;
             module.counters = Counters::default();
             module.cpu_us = 0;
+            // Breakpoints read pin values, so a module with one keeps every register.
+            module.write_back = if module.breakpoints.is_empty() {
+                write_back
+            } else {
+                WriteBack::All
+            };
             if !module.runnable() {
                 continue;
             }
             if module.resolved_for != Some((bindings.id(), want_compiled)) {
-                match resolve(&module.program, bindings) {
-                    Ok(resolved) => {
+                let resolved = resolve(&module.program, bindings).and_then(|resolved| {
+                    let code = compiled_index(bindings, module.fingerprint);
+                    // Without an interpreter, or without a program to interpret, only compiled
+                    // code runs a module, whatever the back end setting asks (SCRIPT-25).
+                    let code_only = module.from_code || !cfg!(feature = "interpreter");
+                    match code {
+                        None if module.from_code => {
+                            Err(code_missing(&module.info.name, module.fingerprint))
+                        }
+                        None if code_only => {
+                            Err(no_interpreter(&module.info.name, module.fingerprint))
+                        }
+                        _ if want_compiled || code_only => Ok((resolved, code)),
+                        _ => Ok((resolved, None)),
+                    }
+                });
+                match resolved {
+                    Ok((resolved, code)) => {
                         module.resolved = resolved;
                         module.resolved_for = Some((bindings.id(), want_compiled));
-                        module.compiled = if want_compiled {
-                            compiled_index(bindings, module.fingerprint)
-                        } else {
-                            None
-                        };
+                        module.compiled = code;
                     }
                     Err(message) => {
                         self.fault(i, message, &mut report);
@@ -752,7 +859,7 @@ impl ScriptHost {
             FaultPolicy::SkipThisTick => {}
             FaultPolicy::ReloadLastGood => match module.last_good.take() {
                 // Roll back to the version and state from before the reload.
-                Some((good, state)) => module.swap(good, state),
+                Some(good) => module.swap(good),
                 None => {
                     module.info.status = ModuleStatus::Disabled { reason: message };
                 }

@@ -14,6 +14,14 @@
 //! ([`HostBindings::add_compiled`]); the host runs that code in place of the interpreter when
 //! [`ScriptSettings::graph_backend`] asks for compiled graphs, with the same results. The WASM
 //! back end and sandbox are later phases.
+//!
+//! **Shipping (SCRIPT-25).** The interpreter is the `interpreter` feature, on by default for
+//! development and refused in a shipped build by the shipping feature check. Without it a graph
+//! runs only as compiled code: [`ScriptHost::load_compiled`] loads one from its code alone (its
+//! [`compiled::GraphLayout`], no program), and a module with no matching code faults with a
+//! message naming its fingerprint instead of being interpreted. Compiled code keeps a register
+//! no other block reads in a Rust local ([`WriteBack::Live`]); development builds can write
+//! every register back ([`ScriptHost::set_write_back`]), as a module with a breakpoint does.
 
 // README §7.3 allows `unsafe` here at the host boundary: one `#[allow(unsafe_code)]`, where a
 // loaded plugin's library is unmapped (`PluginInstance::unload`, SCRIPT-14). Nothing else.
@@ -47,7 +55,7 @@ use euc_reflect::settings::SettingValue;
 pub use agent_surface::ScriptSurface;
 pub use api::{ApiItem, ApiItemKind, ApiVersion, CompatReport, HostBindings, ScriptApi, Stability};
 pub use compile::{DiagnosticSite, GraphCompiler, GraphDiagnostic, Severity};
-pub use compiled::{CompiledGraph, Frame, Lend, EMIT_VERSION};
+pub use compiled::{CompiledGraph, Frame, GraphLayout, Lend, WriteBack, EMIT_VERSION};
 pub use debug::{BreakpointHit, DebugRequest, DebugResponse, DebugValue, PinValue, VariableValue};
 pub use emit_rust::RustEmit;
 pub use graph::{
@@ -230,6 +238,8 @@ pub struct ScriptHost {
     queue: VecDeque<ScriptEvent>,
     debugger: debug::Debugger,
     in_play: bool,
+    /// Which registers compiled graphs write back (SCRIPT-25).
+    write_back: compiled::WriteBack,
     /// The running game plugin, with the library that holds its code.
     plugin: Option<plugin::LoadedPlugin>,
     world_setup: Option<WorldSetup>,
@@ -262,6 +272,7 @@ impl ScriptHost {
             queue: VecDeque::new(),
             debugger: debug::Debugger::default(),
             in_play: false,
+            write_back: compiled::WriteBack::Live,
             plugin: None,
             world_setup: None,
         }
@@ -273,6 +284,21 @@ impl ScriptHost {
 
     pub fn set_settings(&mut self, settings: ScriptSettings) {
         self.settings = settings;
+    }
+
+    /// Which registers compiled graphs write back to their state. A module with a breakpoint
+    /// writes back every register whatever this says.
+    pub fn write_back(&self) -> WriteBack {
+        self.write_back
+    }
+
+    /// Makes compiled graphs write back every register ([`WriteBack::All`]), so their whole
+    /// state matches the interpreter's after every tick, or only the registers another block
+    /// reads ([`WriteBack::Live`], the default and what a shipped build runs). The debug switch
+    /// of SCRIPT-25: development builds only.
+    #[cfg(feature = "interpreter")]
+    pub fn set_write_back(&mut self, write_back: WriteBack) {
+        self.write_back = write_back;
     }
 
     /// Whether the host runs inside the studio's Play.
