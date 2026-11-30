@@ -24,12 +24,17 @@ mod command;
 mod device;
 mod instance;
 mod log;
+mod memory;
+mod pool;
 mod queue;
+mod resources;
+mod tlsf;
 
 pub use caps::{plan_queues, QueueFamily, QueuePlan, QueueSlot, MIN_API_VERSION};
 pub use command::{CommandEncoder, CommandList};
 pub use device::{Device, MemoryHeap};
 pub use instance::{Instance, VALIDATION_LAYER};
+pub use memory::MemoryStats;
 pub use queue::{Fence, Queue};
 
 /// Every Vulkan adapter on the machine with its caps, for a settings page's GPU probe; empty

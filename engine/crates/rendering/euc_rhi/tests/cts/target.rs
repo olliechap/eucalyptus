@@ -8,7 +8,8 @@
 //!   (one queue, no adapter memory);
 //! - `needs!(areas; ...)` holds tests that need an area a native backend may not have built yet:
 //!   `memory` (buffers and textures), `staging` (uploads), `readback`, `commands` (recording and
-//!   its checks) and `pipelines`. A backend's target drops the items of areas it lacks.
+//!   its checks) and `pipelines` (pipelines, bind groups, views and samplers). A backend's
+//!   target drops the items of areas it lacks.
 
 pub use euc_rhi::*;
 

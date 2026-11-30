@@ -416,11 +416,11 @@ fn buffer_global_and_aliasing_barriers_are_counted() {
         },
         Barrier::Aliasing {
             before: None,
-            after: a,
+            after: a.into(),
         },
         Barrier::Aliasing {
-            before: Some(a),
-            after: b,
+            before: Some(a.into()),
+            after: b.into(),
         },
     ]);
     let list = encoder.finish();

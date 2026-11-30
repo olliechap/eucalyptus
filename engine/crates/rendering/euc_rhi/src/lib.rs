@@ -40,6 +40,7 @@ mod lost;
 mod page;
 mod pass_timer;
 mod pipeline;
+mod placed;
 mod pso_disk;
 mod query;
 mod queue;
@@ -105,6 +106,10 @@ pub use pipeline::{
     PipelineDesc, PipelineHandle, PipelineKey, PipelineStatus, PolygonMode, PrimitiveTopology,
     RasterState, ShaderLibrary, ShaderStageRef, StableHasher, VertexAttribute, VertexBufferLayout,
     VertexFormat, VertexStepMode,
+};
+pub use placed::{
+    check_placement, AliasEvent, AliasTracker, Placed, Placement, RhiMemoryBudget, TransientHeap,
+    PLACEMENT_ALIGNMENT,
 };
 pub use pso_disk::{PsoCacheDrop, PsoDiskReport};
 pub use query::{GpuTimestamp, TimestampPool};

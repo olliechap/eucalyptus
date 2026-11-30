@@ -5,7 +5,7 @@
 //! them (`DeviceCaps::bindless`). Identical layout descriptions share one layout handle, so
 //! pipeline keys built from layouts stay stable.
 
-use crate::handle::{handle_type, RawHandle};
+use crate::handle::handle_type;
 use crate::types::{Format, ShaderStages, ViewDimension};
 use crate::{Buffer, Sampler, Texture};
 
@@ -24,12 +24,6 @@ handle_type!(
     /// A view of some mips and layers of a texture.
     TextureView
 );
-
-impl BindGroupLayout {
-    pub(crate) fn from_raw(raw: RawHandle) -> Self {
-        Self(raw)
-    }
-}
 
 /// How a sampled texture's texels read in a shader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
