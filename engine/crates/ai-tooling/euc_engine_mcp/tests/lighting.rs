@@ -103,7 +103,7 @@ fn settings_follow_the_tier_and_report_both_biases() {
         high["shadow"]["raster_bias"]["slope_scale"],
         f64::from(SHADOW_SLOPE_BIAS)
     );
-    assert_eq!(high["gi"]["method"], "screen");
+    assert_eq!(high["gi"]["method"], "sdf");
     let low = call(
         &mut registry,
         "light_get_settings",

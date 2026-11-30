@@ -5,6 +5,9 @@
 //!
 //! [`CpuScreenProbes`]: crate::screen_probes::CpuScreenProbes
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::RenderError;
 use euc_rhi::{
@@ -40,6 +43,32 @@ pub const SCREEN_PROBE_GATHER_PASS: &str = "lighting.screen_probes.gather";
 pub const SCREEN_PROBE_DIFFUSE: &str = "lighting.screen_probes.diffuse";
 /// The probes' L1 SH (`array<vec4<f32>>`, three a slot: `[c0, cx, cy, cz]` of r, g, b).
 pub const SCREEN_PROBE_SH: &str = "lighting.screen_probes.sh";
+/// The GI debug views (LGT-41), after the gather and only while one is shown: overwrites
+/// [`SCREEN_PROBE_DIFFUSE`] with what the surface cache or the radiance cache holds at each
+/// pixel.
+pub const SCREEN_PROBE_DEBUG_PASS: &str = "lighting.screen_probes.debug";
+
+/// What [`SCREEN_PROBE_DEBUG_PASS`] shows (LGT-41).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScreenProbeDebug {
+    /// No debug pass.
+    #[default]
+    Off,
+    /// The cached radiance of the card under each pixel; magenta where none is resident.
+    SurfaceCache,
+    /// The radiance cache's light at each pixel in its normal's direction; magenta outside it.
+    RadianceProbes,
+}
+
+impl ScreenProbeDebug {
+    fn code(self) -> u32 {
+        match self {
+            ScreenProbeDebug::Off => 0,
+            ScreenProbeDebug::SurfaceCache => 1,
+            ScreenProbeDebug::RadianceProbes => 2,
+        }
+    }
+}
 
 /// The five passes in order.
 pub const SCREEN_PROBE_PASSES: [&str; 5] = [
@@ -75,7 +104,7 @@ struct SpFrame {
     rot0: vec4<f32>,
     rot1: vec4<f32>,
     rot2: vec4<f32>,
-    // Solid angle scale.
+    // Solid angle scale, the debug view (0 off, 1 surface cache, 2 radiance probes).
     params: vec4<f32>,
     // Pyramid levels: width, height, offset.
     hzb: array<vec4<u32>, 6>,
@@ -964,6 +993,91 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+// The GI debug views (LGT-41). `card_radiance` as in `SURFACE_CACHE_TRACE_WGSL`, but with w 0
+// where no resident card sees the hit, so the view can mark it.
+const DEBUG_WGSL: &str = r#"
+@group(0) @binding(0) var<uniform> frame: ScFrame;
+@group(0) @binding(1) var<storage, read> scene: array<vec4<u32>>;
+@group(0) @binding(2) var<storage, read> sdf: array<u32>;
+@group(0) @binding(3) var<storage, read> gsdf: array<u32>;
+@group(0) @binding(4) var<storage, read> gsdf_cells: array<u32>;
+@group(0) @binding(5) var albedo_tex: texture_2d<f32>;
+@group(0) @binding(6) var normal_depth_tex: texture_2d<f32>;
+@group(0) @binding(7) var radiance_tex: texture_2d<f32>;
+@group(0) @binding(8) var<storage, read> probes: array<u32>;
+@group(0) @binding(9) var<uniform> spf: SpFrame;
+@group(0) @binding(10) var depth_tex: texture_2d<f32>;
+@group(0) @binding(11) var normal_tex: texture_2d<f32>;
+@group(0) @binding(12) var diffuse_out: texture_storage_2d<rgba16float, write>;
+
+const SP_DEBUG_MISS: vec3<f32> = vec3<f32>(1.0, 0.0, 1.0);
+
+fn sp_debug_card(o: vec3<f32>, d: vec3<f32>, hit: ScHit) -> vec4<f32> {
+    let inst = sc_instance(hit.instance);
+    let pm = sc_to_mesh(inst, o + d * hit.t);
+    let nm = sc_field_normal(inst.field, pm);
+    let voxel = sc_field_voxel(inst.field);
+    var best = -1.0;
+    var best_at = SC_NONE;
+    for (var c = inst.card_first; c < inst.card_first + inst.card_count; c = c + 1u) {
+        let card = sc_card(c);
+        if (!card.lit) {
+            continue;
+        }
+        let facing = sc_dot(nm, sc_axis_dir(card.axis));
+        if (facing <= 0.1 || (best_at != SC_NONE && facing <= best)) {
+            continue;
+        }
+        let at = sc_card_texel(card, pm, voxel);
+        if (at == SC_NONE) {
+            continue;
+        }
+        best = facing;
+        best_at = at;
+    }
+    if (best_at == SC_NONE) {
+        return vec4<f32>(0.0);
+    }
+    let w = frame.misc.y;
+    let r = textureLoad(radiance_tex, vec2<i32>(i32(best_at % w), i32(best_at / w)), 0).rgb;
+    return vec4<f32>(r, 1.0);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn sp_debug(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= spf.size.x || gid.y >= spf.size.y) {
+        return;
+    }
+    let ip = vec2<i32>(gid.xy);
+    let depth = textureLoad(depth_tex, ip, 0).x;
+    if (depth <= 0.0) {
+        textureStore(diffuse_out, ip, vec4<f32>(0.0));
+        return;
+    }
+    let pos = sp_to_world(sp_view_pos(vec2<f32>(f32(gid.x) + 0.5, f32(gid.y) + 0.5), depth));
+    let n = sp_oct_decode(textureLoad(normal_tex, ip, 0).xy);
+    // Two of the clipmap's finest voxels off the surface, back into it.
+    let off = max(2.0 * frame.clip_min[0].w, 0.05);
+    var c = SP_DEBUG_MISS;
+    if (u32(spf.params.y) == 1u) {
+        let o = pos + n * off;
+        let hit = sdf_trace(o, -n, 2.0 * off);
+        if (sc_is_hit(hit)) {
+            let r = sp_debug_card(o, -n, hit);
+            if (r.w > 0.0) {
+                c = r.xyz;
+            }
+        }
+    } else {
+        let rc = rc_sample(pos + n * off, n);
+        if (rc.w > 0.0) {
+            c = rc.xyz;
+        }
+    }
+    textureStore(diffuse_out, ip, vec4<f32>(c, 1.0));
+}
+"#;
+
 type Pipeline = (PipelineHandle, BindGroupLayout);
 
 struct Pipelines {
@@ -972,6 +1086,7 @@ struct Pipelines {
     trace: Pipeline,
     filter: Pipeline,
     gather: Pipeline,
+    debug: Pipeline,
 }
 
 /// The screen probes' GPU resources for one view size.
@@ -990,6 +1105,8 @@ pub struct ScreenProbesGpu {
     /// The history written this frame: the other is last frame's.
     parity: usize,
     history_valid: bool,
+    /// Frames run without a history: the first, and each after a reset (a camera cut).
+    history_resets: Arc<AtomicU64>,
     pipelines: Pipelines,
 }
 
@@ -1011,6 +1128,11 @@ pub(crate) struct ScreenProbeDispatch {
     surface: Vec<BindingResource>,
     pipelines: [Pipeline; 5],
     groups: [[u32; 2]; 5],
+    /// The debug pass, when a debug view is shown.
+    debug: Option<Pipeline>,
+    /// The uniform's flags word as prepared, and the reset counter, for [`Self::record_cut`].
+    flags: u32,
+    resets: Arc<AtomicU64>,
 }
 
 fn groups_for(n: u32) -> [u32; 2] {
@@ -1028,6 +1150,57 @@ impl ScreenProbeDispatch {
         for (stage, name) in SCREEN_PROBE_PASSES.into_iter().enumerate() {
             self.record_stage(stage, encoder, inputs, timer.and_then(|t| t.pass(name)));
         }
+        self.record_debug(
+            encoder,
+            inputs,
+            timer.and_then(|t| t.pass(SCREEN_PROBE_DEBUG_PASS)),
+        );
+    }
+
+    /// A camera cut found at record time (the graph's history of the view was dropped: the
+    /// renderer's `reset_history`, a resize): this frame runs without the probes' history or
+    /// last frame's lit HDR. Recorded before the first pass.
+    pub(crate) fn record_cut(&self, encoder: &mut CommandEncoder) {
+        if self.flags & 1 != 0 {
+            self.resets.fetch_add(1, Ordering::Relaxed);
+        }
+        // The flags are the eighth word: `misc.w`.
+        encoder.update_buffer(self.uniform, 28, &(self.flags & !3).to_le_bytes());
+    }
+
+    /// Whether this frame runs [`SCREEN_PROBE_DEBUG_PASS`].
+    pub(crate) fn has_debug(&self) -> bool {
+        self.debug.is_some()
+    }
+
+    /// Records [`SCREEN_PROBE_DEBUG_PASS`], after the gather, when a debug view is shown.
+    pub(crate) fn record_debug(
+        &self,
+        encoder: &mut CommandEncoder,
+        inputs: &ScreenTextures,
+        stamps: Option<PassTimestamps>,
+    ) {
+        let Some(pipeline) = self.debug else {
+            return;
+        };
+        let mut bindings = self.surface.clone();
+        bindings.extend([
+            BindingResource::buffer(self.uniform),
+            BindingResource::Texture(inputs.depth),
+            BindingResource::Texture(inputs.normal),
+            BindingResource::TextureMip {
+                texture: self.diffuse,
+                mip: 0,
+            },
+        ]);
+        SurfaceCacheDispatch::record(
+            encoder,
+            SCREEN_PROBE_DEBUG_PASS,
+            pipeline,
+            &bindings,
+            self.groups[4],
+            stamps,
+        );
     }
 
     /// Records pass `stage` of [`SCREEN_PROBE_PASSES`].
@@ -1178,6 +1351,7 @@ impl ScreenProbesGpu {
             dummy,
             parity: 0,
             history_valid: false,
+            history_resets: Arc::new(AtomicU64::new(0)),
             pipelines: pipelines(device, shaders)?,
         })
     }
@@ -1191,6 +1365,28 @@ impl ScreenProbesGpu {
     /// Forgets the history (a camera cut).
     pub fn reset_history(&mut self) {
         self.history_valid = false;
+    }
+
+    /// Frames prepared without a history: the first, and each after
+    /// [`ScreenProbesGpu::reset_history`].
+    pub fn history_resets(&self) -> u64 {
+        self.history_resets.load(Ordering::Relaxed)
+    }
+
+    /// GPU bytes held: buffers and textures (LGT-41's memory report).
+    pub fn gpu_bytes(&self, device: &Device) -> u64 {
+        let buffers: u64 = [self.uniform, self.hzb, self.records, self.radiance, self.sh]
+            .into_iter()
+            .map(|b| crate::sdf_gi::buffer_bytes(device, b))
+            .sum();
+        let textures: u64 = self
+            .history
+            .into_iter()
+            .chain(self.depth)
+            .chain([self.diffuse, self.dummy])
+            .map(|t| crate::sdf_gi::texture_bytes(device, t))
+            .sum();
+        buffers + textures
     }
 
     /// The gather's output ([`SCREEN_PROBE_DIFFUSE`]), written by the last frame recorded.
@@ -1216,6 +1412,7 @@ impl ScreenProbesGpu {
         hdr_history: bool,
         surface: &SurfaceCacheGpu,
         radiance: &RadianceCacheGpu,
+        debug: ScreenProbeDebug,
     ) -> Result<Option<ScreenProbeDispatch>, LightingError> {
         let (Some(scene), Some(sdf), Some((gsdf, gsdf_cells))) = (
             surface.scene_buffer(),
@@ -1228,6 +1425,8 @@ impl ScreenProbesGpu {
         let mut flags = 0u32;
         if self.history_valid {
             flags |= 1;
+        } else {
+            self.history_resets.fetch_add(1, Ordering::Relaxed);
         }
         if hdr_history {
             flags |= 2;
@@ -1247,7 +1446,7 @@ impl ScreenProbesGpu {
         for r in view.rotation {
             words.extend([f(r[0]), f(r[1]), f(r[2]), 0]);
         }
-        words.extend([f(solid_angle_scale()), 0, 0, 0]);
+        words.extend([f(solid_angle_scale()), f(debug.code() as f32), 0, 0]);
         for (size, offset) in l.hzb_levels() {
             words.extend([size[0], size[1], offset, 0]);
         }
@@ -1292,6 +1491,9 @@ impl ScreenProbesGpu {
                 groups_for(total),
                 [l.width.div_ceil(8), l.height.div_ceil(8)],
             ],
+            debug: (debug != ScreenProbeDebug::Off).then_some(self.pipelines.debug),
+            flags,
+            resets: self.history_resets.clone(),
         };
         self.parity = prev;
         self.history_valid = true;
@@ -1310,12 +1512,36 @@ impl ScreenProbesGpu {
         radiance: &RadianceCacheGpu,
         timer: Option<&GpuTimer>,
     ) -> Result<(), LightingError> {
+        self.update_with_debug(
+            device,
+            view,
+            inputs,
+            surface,
+            radiance,
+            ScreenProbeDebug::Off,
+            timer,
+        )
+    }
+
+    /// [`ScreenProbesGpu::update`] with a debug view's pass after the gather (LGT-41).
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_with_debug(
+        &mut self,
+        device: &Device,
+        view: &ScreenView,
+        inputs: &ScreenTextures,
+        surface: &SurfaceCacheGpu,
+        radiance: &RadianceCacheGpu,
+        debug: ScreenProbeDebug,
+        timer: Option<&GpuTimer>,
+    ) -> Result<(), LightingError> {
         let Some(dispatch) = self.prepare(
             device,
             view,
             inputs.hdr_history.is_some(),
             surface,
             radiance,
+            debug,
         )?
         else {
             return Ok(());
@@ -1501,11 +1727,34 @@ fn pipelines(device: &Device, shaders: &ShaderLibrary) -> Result<Pipelines, Rend
         format!("{COMMON_WGSL}{GATHER_WGSL}{RECORD_WGSL}"),
         "sp_gather",
     )?;
+    let debug = make(
+        SCREEN_PROBE_DEBUG_PASS,
+        &[
+            (c, u),
+            (c, ro),
+            (c, ro),
+            (c, ro),
+            (c, ro),
+            (c, tex),
+            (c, tex),
+            (c, tex),
+            (c, ro),
+            (c, u),
+            (c, tex),
+            (c, tex),
+            (c, store(Format::Rgba16Float)),
+        ],
+        format!(
+            "const TRACE_M: f32 = {SURFACE_CACHE_TRACE_M:?};\n{COMMON_WGSL}{DEBUG_WGSL}{SURFACE_CACHE_TRACE_WGSL}"
+        ),
+        "sp_debug",
+    )?;
     Ok(Pipelines {
         hzb,
         place,
         trace,
         filter,
         gather,
+        debug,
     })
 }
