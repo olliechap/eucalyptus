@@ -104,7 +104,7 @@ pub fn biped_with_arms() -> SkeletonIr {
 
 fn x_rotation(angle: f32) -> [f32; 4] {
     let h = angle * 0.5;
-    [h.sin(), 0.0, 0.0, h.cos()]
+    [euc_math::det::sin(h), 0.0, 0.0, euc_math::det::cos(h)]
 }
 
 fn keyed(node: u32, path: AnimPath, times: &[f32], values: Vec<f32>) -> AnimChannelIr {
@@ -127,8 +127,10 @@ pub fn biped_cycle(name: &str, duration: f32, swing: f32, travel: f32) -> Animat
         .map(|i| duration * i as f32 / frames as f32)
         .collect();
     let phase = |t: f32| std::f32::consts::TAU * t / duration.max(1e-6);
-    let thigh = |t: f32, side: f32| x_rotation(side * swing * phase(t).sin());
-    let calf = |t: f32, side: f32| x_rotation(swing.abs() * (side * phase(t).sin()).max(0.0));
+    let thigh = |t: f32, side: f32| x_rotation(side * swing * euc_math::det::sin(phase(t)));
+    let calf = |t: f32, side: f32| {
+        x_rotation(swing.abs() * (side * euc_math::det::sin(phase(t))).max(0.0))
+    };
     let rot =
         |f: &dyn Fn(f32) -> [f32; 4]| -> Vec<f32> { times.iter().flat_map(|t| f(*t)).collect() };
     let mut channels = vec![

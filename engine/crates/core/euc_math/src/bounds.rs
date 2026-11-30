@@ -59,6 +59,9 @@ const fn metres(function: &'static str, domain: &'static str, bound: f64) -> Err
 const BOUNDS: &[ErrorBound] = &[
     ulp("det::sin", "strict mode, |x| <= 1000"),
     ulp("det::cos", "strict mode, |x| <= 1000"),
+    ulp("det::tan", "strict mode, |x| <= 1000"),
+    ulp("det::asin", "strict mode, |x| <= 1"),
+    ulp("det::acos", "strict mode, |x| <= 1"),
     ulp("det::atan2", "strict mode, |x|, |y| <= 1000"),
     ulp("det::exp", "strict mode, every finite f32"),
     ulp("det::ln", "strict mode, every positive finite f32"),
@@ -210,6 +213,18 @@ mod tests {
                 "det::cos" => {
                     let x = range(&mut rng, 1000.0);
                     ulps(soft::cos(x), f64::from(x).cos() as f32)
+                }
+                "det::tan" => {
+                    let x = range(&mut rng, 1000.0);
+                    ulps(soft::tan(x), f64::from(x).tan() as f32)
+                }
+                "det::asin" => {
+                    let x = range(&mut rng, 1.0);
+                    ulps(soft::asin(x), f64::from(x).asin() as f32)
+                }
+                "det::acos" => {
+                    let x = range(&mut rng, 1.0);
+                    ulps(soft::acos(x), f64::from(x).acos() as f32)
                 }
                 "det::atan2" => {
                     let (y, x) = (range(&mut rng, 1000.0), range(&mut rng, 1000.0));

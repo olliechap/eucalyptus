@@ -1,6 +1,6 @@
 //! Quaternion and affine helpers the runtime needs that `euc_math` does not have yet.
 
-use euc_math::{Quat, Transform, Vec3};
+use euc_math::{det, Quat, Transform, Vec3};
 
 pub(crate) fn qdot(a: Quat, b: Quat) -> f32 {
     a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
@@ -64,18 +64,18 @@ pub(crate) fn nlerp(a: Quat, b: Quat, t: f32) -> Quat {
 /// Not `euc_math`'s `Quat::slerp` (MATH-11), on purpose: this runs on the fixed tick (clip
 /// sampling, aim and foot IK on servers and in prediction), and `Quat::slerp` takes the angle
 /// with `det::atan2` where this takes `acos`, and normalises differently, so moving to it changes
-/// every pose's bits. It stays until a WP moves animation onto the `det` functions as a
-/// deliberate simulation change.
+/// every pose's bits. Its `acos` and `sin` are `det`'s (VER-41): the platform's bits with strict
+/// mode off, the same bits on every platform with it on.
 pub(crate) fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
     let b = qalign(a, b);
     let dot = qdot(a, b).min(1.0);
     if dot > 0.9995 {
         return nlerp(a, b, t);
     }
-    let theta = dot.acos();
-    let sin = theta.sin();
-    let wa = ((1.0 - t) * theta).sin() / sin;
-    let wb = (t * theta).sin() / sin;
+    let theta = det::acos(dot);
+    let sin = det::sin(theta);
+    let wa = det::sin((1.0 - t) * theta) / sin;
+    let wb = det::sin(t * theta) / sin;
     qnorm(Quat {
         x: a.x * wa + b.x * wb,
         y: a.y * wa + b.y * wb,
@@ -110,7 +110,7 @@ pub(crate) fn yaw_of(q: Quat) -> f32 {
     if q.y.abs() < 1e-12 && q.w.abs() < 1e-12 {
         return 0.0;
     }
-    2.0 * q.y.atan2(q.w)
+    2.0 * det::atan2(q.y, q.w)
 }
 
 /// `a` wrapped into `-PI..=PI`.

@@ -85,6 +85,9 @@
         (name: "miri", step: Xtask(["miri"])),
         (name: "layer check", step: Xtask(["check-deps"])),
         (name: "server check", step: Xtask(["check-server"])),
+        // Shared and server crates call euc_math::det, not platform transcendentals: a clippy pass
+        // of its own over them (VER-41; ci/det-math/).
+        (name: "det math check", step: Xtask(["check-det-math"])),
         // No session host's normal build has the test-hooks tap (MCP-23 L7).
         (name: "test-hooks check", step: Xtask(["check-test-hooks"])),
         // The checked-in protobuf code and field lock match the protos (ONLN-01).

@@ -42,7 +42,7 @@ impl FollowCamera2d {
         );
         // Frame clock and cosmetic, so the platform's `exp` is fine here.
         let t = if self.smoothing.is_finite() && self.smoothing > 0.0 {
-            (1.0 - (-f64::from(self.smoothing) * dt).exp()) as f32
+            (1.0 - euc_math::det::exp_f64(-f64::from(self.smoothing) * dt)) as f32
         } else {
             1.0
         };

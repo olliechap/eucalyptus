@@ -134,7 +134,8 @@ impl HeightfieldTile {
         if parts.quad_material.iter().any(|slot| *slot >= slot_limit) {
             return Err(bad("a quad material names a layer slot the tile lacks"));
         }
-        let scale_m = 2f64.powi(i32::from(parts.height_scale_log2));
+        // 2^n built from its exponent bits: exact, and the same as the cook's `step_m`.
+        let scale_m = f64::from_bits(((i64::from(parts.height_scale_log2) + 1023) as u64) << 52);
         Ok(HeightfieldTile {
             cell: parts.cell,
             resolution: parts.resolution,

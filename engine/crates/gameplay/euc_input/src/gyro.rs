@@ -230,7 +230,7 @@ fn blend(from: Vec3, to: Vec3, alpha: f32) -> Vec3 {
 
 /// The share of the way an average with time constant `tau` moves in `dt` seconds.
 fn smoothing(dt: f32, tau: f32) -> f32 {
-    1.0 - (-dt / tau).exp()
+    1.0 - euc_math::det::exp(-dt / tau)
 }
 
 /// One pad's gyro bias, learned while it is still or by hand.
@@ -481,7 +481,7 @@ impl FlickStick {
         };
         let [x, y] = self.stick;
         let magnitude = (x * x + y * y).sqrt();
-        let angle = x.atan2(y);
+        let angle = euc_math::det::atan2(x, y);
         if !self.held {
             if magnitude < FLICK_THRESHOLD {
                 return 0.0;

@@ -968,6 +968,22 @@ tick, kept as for a confirmed hit), and its share of the sampling budget.
 **Done when.** A client that sends no claims has its hits sampled, an honest client's sampling
 is unchanged, and `cargo run -p xtask -- ci`. Detection changes get a person's review.
 
+### ACHT-16 Anti-cheat calls `euc_math::det` for its transcendentals
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | VER-41 | todo |
+
+**Goal.** Filed by VER-41. `xtask check-det-math` counts two `powi(2)` in
+`euc_anticheat/src/visibility.rs` (the server's hearing and sight ranges, on the tick) as pending
+in `engine/ci/det-math/allow.ron`. Write them as `x * x`, the same bits, and remove the entry.
+
+**Tests.** `cargo run -p xtask -- check-det-math` passes with no `euc_anticheat` entry;
+`cargo test -p euc_anticheat`.
+
+**Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md); VER-41 in
+[verification](../ai-tooling/verification.md).
+
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.

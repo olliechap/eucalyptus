@@ -84,7 +84,7 @@ impl ResponseCurve {
         let m = x.abs().min(1.0);
         let out = match self {
             ResponseCurve::Linear => m,
-            ResponseCurve::Power(exponent) => m.powf(exponent.max(0.01)),
+            ResponseCurve::Power(exponent) => euc_math::det::pow(m, exponent.max(0.01)),
             ResponseCurve::Points(points) => piecewise(points, m),
         };
         if x == 0.0 {
@@ -207,7 +207,7 @@ impl AxisCurve {
             return 0.0;
         }
         let scaled = ((mag - self.deadzone) / (1.0 - self.deadzone)).clamp(0.0, 1.0);
-        sign * scaled.powf(self.exponent.max(0.01))
+        sign * euc_math::det::pow(scaled, self.exponent.max(0.01))
     }
 }
 

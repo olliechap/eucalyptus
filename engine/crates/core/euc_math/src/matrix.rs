@@ -315,7 +315,7 @@ impl Mat4 {
     /// Reverse-Z perspective with an infinite far plane: view-space `z = -near` maps to depth 1
     /// and depth falls towards 0 with distance. `fov_y` is the vertical field of view in radians.
     pub fn perspective_rh_reverse_z(fov_y: f32, aspect: f32, near: f32) -> Self {
-        let f = 1.0 / (fov_y.max(1e-4) * 0.5).tan();
+        let f = 1.0 / crate::det::tan(fov_y.max(1e-4) * 0.5);
         let aspect = aspect.max(1e-6);
         let near = near.max(1e-6);
         Self::from_cols(

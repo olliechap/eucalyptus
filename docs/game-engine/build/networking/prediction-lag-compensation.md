@@ -2015,6 +2015,25 @@ ACHT-01 can discount verdicts taken then.
 **Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md)
 (lag compensation), NETC-07, NETC-18.
 
+### NETC-53 Netcode calls `euc_math::det` for its transcendentals
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | VER-41 | todo |
+
+**Goal.** Filed by VER-41. `xtask check-det-math` counts two platform transcendentals in
+`euc_netcode` as pending in `engine/ci/det-math/allow.ron`: `powi(2)` in the server's
+shot-origin tolerance (`src/lagcomp.rs`, on the tick) and `0.5f32.powf` in the client's error
+decay (`src/smooth.rs`, render time, but in a shared crate). Make the first `x * x` (the same
+bits) and the second `det::pow`, or move the decay behind an item allow with its reason if it
+never feeds simulation state. Remove both entries.
+
+**Tests.** `cargo run -p xtask -- check-det-math` passes with no `euc_netcode` entry;
+`cargo test -p euc_netcode`.
+
+**Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md);
+VER-41 in [verification](../ai-tooling/verification.md).
+
 ## Module rules for implementers
 
 1. The server decides every outcome; the client predicts and is corrected.

@@ -307,7 +307,7 @@ pub fn quat_angle_degrees(a: Quat, b: Quat) -> f32 {
             .sqrt()
     };
     let d = chord(1.0).min(chord(-1.0));
-    (4.0 * (d / 2.0).min(1.0).asin()).to_degrees() as f32
+    (4.0 * crate::det::soft::asin64((d / 2.0).min(1.0))).to_degrees() as f32
 }
 
 #[cfg(test)]
