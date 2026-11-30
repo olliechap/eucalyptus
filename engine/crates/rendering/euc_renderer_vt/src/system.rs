@@ -899,7 +899,7 @@ impl VirtualTextureSystem {
             analyse_feedback(words, &mut self.scratch_words, &mut self.scratch_asked);
             for &(key, count) in &self.scratch_asked {
                 match self.textures.get(&key.vt) {
-                    Some(t) if t.header.layout.contains(key) => {
+                    Some(t) if crate::layout::layout_contains(&t.header.layout, key) => {
                         *asked.entry(key).or_insert(0) += count;
                     }
                     _ => self.stats.dropped_total += u64::from(count),

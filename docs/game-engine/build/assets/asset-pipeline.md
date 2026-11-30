@@ -31,6 +31,8 @@
   lookups, write-back off the cook workers, credentials from the environment only.
 - APIPE-42 (review): `eucalyptus-cook ddc prune --shared` (a dry run unless `--apply`) prunes a
   folder share or an S3 bucket by age and size; `ddc lifecycle` prints the bucket rule.
+- APIPE-43 (review): textures marked `virtual: true` cook to `MVTX` pages (a sub-asset) and a
+  small fallback texture; the VT format lives in `euc_asset_format::vt`, the page cook here.
 - **Missing:** ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, a REAPI remote cache, cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
@@ -2997,6 +2999,225 @@ Person check:
   write policy (it changes metadata only, never entry bytes).
 - That printing the S3 lifecycle rule, rather than applying it through the API, is the wanted
   route (applying replaces the bucket's whole lifecycle configuration).
+
+### APIPE-43 Cook virtual textures to `MVTX` pages
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-40, APIPE-14 | review |
+
+**Goal.** A texture asset marked virtual cooks to a streamed virtual texture: `MVTX` version 2
+pages in the block format its usage asks for (sRGB colour to BC7 sRGB, linear data to BC7,
+normal maps to BC5, HDR to BC6H, RGBA8 or RGBA16F where the target does not block-compress or
+BC6H cannot hold the image), at the page size the runtime reads (`r.vt.page_size`), with the BC7
+search `cook.bc7_quality` sets, through the derived-data cache and with every page encoded on the
+cook's kernel jobs. The pages are a sub-asset of the texture in the package, which the renderer's
+VT runtime streams by byte range; the texture's main artifact becomes a small ordinary texture
+(at most `cook.vt_fallback_px` a side) for previews and for anything that does not sample
+virtual textures. REND-04 and REND-40 built the format, the page cook and the runtime, but the
+cook is a function nothing in the pipeline calls (REND-40's Still open).
+
+**Read first.** Module spec: "Cook graph and cache keys" (how a texture's usage resolves),
+"Processor plugins", "Determinism rules", the settings table, Implementation status (APIPE-14,
+APIPE-35, APIPE-41). Renderer module spec: "Virtual texturing", the cooked format row (pages
+"produced by asset-pipeline processors registered by this crate"). Renderer build spec: REND-04
+(steps 2 and 3, the format and the cook), REND-40 (Built, Still open). This build spec's APIPE-14
+and APIPE-35. `euc_renderer_vt/src/{layout,format,cook,lib}.rs` and `tests/{cook,io}.rs`;
+`euc_asset_pipeline/src/{cook,texture,settings,content}.rs`; `euc_asset_format/src/{lib,
+texture}.rs`; `euc_asset_db/src/record.rs` (`types`); `asset-pipeline.settings.ron`,
+`renderer.settings.ron` (`r.vt.page_size`); `engine/layers.ron`.
+
+**Change.**
+- The format and the cook move below the pipeline, because the pipeline (L1) cannot call
+  `euc_renderer_vt` (L3) and the cook binary links only the pipeline. `euc_asset_format` (L0,
+  which already holds the runtime texture formats and the BC decoders) gains `src/vt.rs`: the
+  layout (`VtLayout`, `VT_BORDER`, `VT_MAX_MIPS`, `VT_MAX_PAGES_PER_SIDE`), the `MVTX` format
+  (`VtPageFormat`, `VtAddress`, `VtHeader`, `VtIndex`, `decode_page`, `VT_MAGIC`,
+  `VT_VERSION`), `srgb_to_linear` and its table, and `VtFormatError`. `euc_asset_pipeline` gains
+  `src/vt_cook.rs`: `VtCookDesc`, `cook_virtual_texture`, `cook_virtual_texture_hdr` (moved as
+  they are) and the processor. `euc_renderer_vt` keeps its public paths by re-exporting them
+  (`format`, `cook`, `layout`), keeps `PageKey` and `VirtualTextureId`, and maps
+  `VtFormatError` into `VtError` (`From`); its runtime does not change. No bytes change: the
+  same functions, the same `MVTX` version 2.
+- `euc_asset_pipeline`: `src/cook.rs` (the virtual-texture branch of the texture step and its
+  key inputs), `src/settings.rs` (`cook.vt_fallback_px`; `VtCookSettings` reads `r.vt.page_size`
+  from `config/renderer.ron`), `src/content.rs` (`Content::virtual_texture`), `src/lib.rs`;
+  tests in `src/cook_tests.rs`.
+- `euc_asset_db`: `types::VIRTUAL_TEXTURE` (`euc.virtual_texture`).
+- `euc_renderer_vt`: dev-dependency on `euc_asset_pipeline` with `import`, and
+  `tests/pipeline.rs`, which cooks a texture end to end and streams it.
+- `asset-pipeline.settings.ron`: `cook.vt_fallback_px` (live).
+- Docs: the module spec (texture usage paragraph, settings table, Implementation status), the
+  renderer build spec's REND-40 Still open line and the renderer module spec's cooked format row
+  (who produces the pages), `progress.md`.
+
+**API.**
+
+```rust
+// euc_asset_format::vt (moved from euc_renderer_vt; re-exported there at the old paths)
+pub struct VtLayout { pub width: u32, pub height: u32, pub page_texels: u32, pub border: u32 }
+pub enum VtPageFormat { Rgba8Unorm, Rgba8Srgb, Rgba16Float, Bc7Unorm, Bc7Srgb, Bc5Unorm, Bc6hUfloat }
+pub enum VtAddress { Clamp, Wrap }
+pub struct VtHeader { /* as REND-40 */ }
+pub struct VtIndex { /* as REND-40 */ }
+pub fn decode_page(format: VtPageFormat, slot_texels: u32, bytes: &[u8]) -> Result<Vec<u8>, VtFormatError>;
+pub fn srgb_to_linear(code: u8) -> f32;
+pub enum VtFormatError { Layout(String), Format(String) }
+
+// euc_asset_pipeline
+pub use vt_cook::{cook_virtual_texture, cook_virtual_texture_hdr, VtCookDesc};
+/// The sub-asset path of a virtual texture's pages under its texture.
+pub const VIRTUAL_TEXTURE_SUB_PATH: &str = "virtual";
+pub fn virtual_texture_id(texture: AssetId) -> AssetId;
+/// The page format a texture of `usage` cooks to for `compression`; HDR when `hdr`.
+pub fn vt_page_format(usage: TextureUsage, hdr: bool, bc6h_safe: bool, compression: Compression)
+    -> VtPageFormat;
+/// The renderer's `r.vt.page_size`, from `config/renderer.ron`; `cook.vt_fallback_px` is
+/// `PipelineSettings::vt_fallback_px`.
+pub struct VtCookSettings { pub page_texels: u32 }
+impl VtCookSettings { pub fn load(project_root: &Path) -> Result<Self, AssetError>; }
+/// `.meta`: `None` unless `virtual: true`; the border from `virtual_address`.
+pub fn virtual_address(importer: Option<&ImporterMeta>) -> Result<Option<VtAddress>, AssetError>;
+pub use euc_asset_format::vt;
+impl Cooker { pub fn set_vt_settings(&mut self, vt: VtCookSettings); }
+impl Content { pub fn virtual_texture(&self, path: &str) -> Result<AssetId, AssetError>; }
+```
+
+**Steps.**
+1. Opting in. A standalone image (PNG, JPEG or EXR) is virtual when its `.meta` importer
+   settings hold `virtual: true`; `virtual_address: "wrap"` cooks wrapped borders (a tiling
+   texture), and the default is `"clamp"`. The decision is the author's, per asset, beside
+   `usage`, because only the material that samples it knows whether it samples virtually; there
+   is no size threshold, which would silently change what a material can bind. A `virtual` or
+   `virtual_address` value of the wrong kind is a cook error, as an unknown `usage` is
+   (APIPE-35). Refused with a reason: a KTX2 (its levels are already made), `usage` `data` or
+   `pixel` (exact texels, which box mips and borders do not keep), and sides that are not powers
+   of two or are smaller than a page (the layout's own rule). Images embedded in scenes are not
+   virtual.
+2. Format. The usage resolves as for any texture. A block target cooks colour to `Bc7Srgb`,
+   linear to `Bc7Unorm`, normal maps to `Bc5Unorm` and HDR to `Bc6hUfloat` when BC6H can hold it
+   (no alpha below 1, no negative values, not a normal map: the texture cook's rule), else
+   `Rgba16Float`; an uncompressed target cooks to `Rgba8Srgb`, `Rgba8Unorm` or `Rgba16Float`.
+   HDR halves are rounded from the image's floats with `f32_to_f16`.
+3. The cook. The page cook runs on the cooker's kernel job system (one job a page, as REND-40),
+   with `cook.bc7_quality` and the page size of `r.vt.page_size`, read from the project's
+   `config/renderer.ron` because the runtime refuses a texture cooked at another size. The pages
+   are a sub-asset at `virtual` (`AssetId::derive(texture, "virtual")`, independent of the
+   sub-asset policy) of type `euc.virtual_texture`. The main artifact is an ordinary texture of
+   the image box-halved until its larger side is at most `cook.vt_fallback_px`, cooked by the
+   texture cook as its usage asks.
+4. Keys. A virtual texture's source key adds one input, `virtual-texture`, holding the VT cook's
+   version, the `MVTX` version, the page size, the fallback size, the address mode and the BC7
+   quality; other textures keep their keys. The texture processor version already covers the
+   encoders (APIPE-14 bumps it when their bytes change), and it is in every texture's key.
+5. Loading. `Content::virtual_texture(path)` gives the pages' asset id in a cooked package, after
+   checking the registry holds it as a virtual texture; a content folder is not cooked, so it says
+   to cook. The renderer streams it with `VtOpen` and `VirtualTextures::add_streamed`.
+
+**Tests.** `euc_asset_pipeline` (`cook_tests.rs`, with `import`): a virtual colour PNG cooks to
+BC7 sRGB pages equal to `cook_virtual_texture` of its texels and a fallback no larger than
+`cook.vt_fallback_px`; a normal map cooks to BC5, an EXR to BC6H and an EXR with alpha to
+RGBA16F; an uncompressed target cooks RGBA8; `virtual_address: "wrap"`; the refusals (KTX2, data,
+pixel, a side that is not a power of two, a wrong-kind setting); keys: a second cook is a cache
+hit with the same bytes, and the page size, fallback size, address and BC7 quality each move the
+key of a virtual texture and of no other texture; the cook is the same bytes on 1 and 4 workers;
+the settings read. `euc_asset_format`: the moved unit tests. `euc_renderer_vt/tests/pipeline.rs`:
+a release cook of a project holding a virtual colour texture and a virtual normal map, opened as a
+package through `Content`, streamed with `VtOpen` and `IoPageSource` into a
+`VirtualTextureSystem` until every page of a mip is resident, each landed page equal to the same
+page of the direct cook; `Content::virtual_texture` refuses a texture that is not virtual. Every
+existing `euc_renderer_vt` test passes unchanged.
+
+**Settings.** `cook.vt_fallback_px` (Int 16 to 4096, default 256, Project, live): the larger side
+of a virtual texture's ordinary fallback texture. `cook.bc7_quality` (live already) is now read by
+the virtual-texture cook too. `r.vt.page_size` (the renderer's, live already) is read by the cook
+as well; its help already says virtual textures are cooked at that size. The `.meta` keys
+`virtual` and `virtual_address` are per-asset importer settings, not project settings.
+
+**Done when.** `cargo test -p euc_asset_format -p euc_asset_pipeline -p euc_renderer_vt
+-p euc_materials`; `cargo run -p xtask -- check-deps`, `check-server`, `check-settings`,
+`check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** No cooked byte of an existing texture or virtual texture changes (the moved code is
+the same functions; existing keys are unchanged); the runtime's behaviour is unchanged; no new
+crate, layer edge or third-party dependency; the virtual-texture key holds every setting the cook
+reads.
+
+**Spec.** [Cook graph and cache keys](../../modules/assets/asset-pipeline.md#cook-graph-and-cache-keys);
+renderer "Virtual texturing".
+
+**Built (review).** As the steps above. `euc_asset_format`: new `src/vt.rs` (the layout, `MVTX`
+version 2, `decode_page`, `srgb_to_linear` and `SRGB_TO_LINEAR16`, `VtFormatError`; the moved
+unit tests). `euc_asset_pipeline`: new `src/vt_cook.rs` (the moved page cook and its unit tests;
+`VT_COOK_VERSION`, `VIRTUAL_TEXTURE_SUB_PATH`, `virtual_texture_id`, `virtual_address`,
+`vt_page_format`, `VtCookSettings`, and the crate's `cook_virtual`, which cooks the pages and
+box-halves the fallback on the cooker's `JobSystem`), the texture step's virtual branch and key
+input in `src/cook.rs`, `cook.vt_fallback_px` in `src/settings.rs`, `Content::virtual_texture`,
+`Cooker::set_vt_settings`, and `src/vt_cook_tests.rs` (6 tests, `import` only: the colour cook
+against `cook_virtual_texture` with its fallback, each usage's page format on a block and an
+uncompressed target, seven refusals, the keys and cache hits, 1 against 4 workers with the
+verify sample at 100%, the settings). `euc_asset_db`: `types::VIRTUAL_TEXTURE`.
+`euc_renderer_vt`: `layout.rs`, `format.rs` and `cook.rs` re-export what moved (every public path
+is kept), `layout_contains` replaces `VtLayout::contains` (the layout no longer knows `PageKey`),
+`From<VtFormatError> for VtError`; `tests/gpu.rs` calls `layout_contains`; new
+`tests/pipeline.rs` (a playtest cook of a project with a virtual colour texture, a virtual normal
+map and an ordinary icon, opened through `Content`, every mip-0 page of each streamed through
+`VtOpen` and `IoPageSource` from the package into a `VirtualTextureSystem`, each landed page the
+cooked page's bytes and decodable; BC7 sRGB and BC5; the icon refused; the fallback loads by the
+texture's path). Every existing `euc_renderer_vt` and `euc_materials` test passes unchanged in
+behaviour. `check-deps`, `check-server`, `check-settings` and `check-plan` pass.
+
+Provisional on: REND-04 and REND-40 (review). No new crate, no `layers.ron` edge (the moved code
+sits in crates `euc_renderer_vt` already depended on), no third-party crate, no shader or
+material change: **no material hash moves**, and no cooked byte of an existing asset changes.
+
+Choices made here (the owner delegated design decisions; none marks an Open section Decided):
+- **Move the format and the cook down rather than register a processor from the renderer.** The
+  renderer spec says the pages are made by processors the renderer registers, but the reflected
+  `Processor` registry is not built, and `eucalyptus-cook` links only the pipeline (L1), which
+  cannot depend on `euc_renderer_vt` (L3). The built-in steps that other modules own (colliders,
+  impostors, clusters) already work this way: their builders sit below the pipeline. The format
+  is a cooked runtime format like `CookedTexture`, so it joins them in `euc_asset_format` (L0,
+  which already held the BC decoders `decode_page` uses), and the cook joins the encoders it
+  calls. The renderer keeps every public path by re-exporting, so no caller changed.
+- **Opt in per asset with `virtual: true` in the `.meta`, beside `usage`.** Whether a texture is
+  sampled virtually is a material decision, so a size threshold would change what a material can
+  bind without anyone choosing it. `virtual_address` picks clamp or wrap, since the border is
+  baked into each page.
+- **Pages as a sub-asset, a small ordinary texture as the main artifact.** The runtime streams by
+  byte range from an asset id, so the pages are their own package entry
+  (`AssetId::derive(texture, "virtual")`, stable under either sub-asset policy). The texture's
+  own id and path keep loading something: previews, the CPU raster, a 2D view or any material
+  that does not sample virtually get a texture of at most `cook.vt_fallback_px`, not the full
+  image, which would double the package.
+- **The page size is the renderer's `r.vt.page_size`, read from `config/renderer.ron`.** The
+  runtime refuses a texture cooked at another size, and the setting's help already says virtual
+  textures cook at it, so a second pipeline setting would only be a way to get them out of step.
+  It is read with the runtime's clamp and power-of-two rounding.
+- **Keyed in the source key, not a nested `CookStep`.** The source record already caches the
+  artifacts; a nested step would store every page twice in the cache. The `virtual-texture`
+  input holds every setting the cook reads, and the cooker's verify sample (cooked again with
+  the other worker count) covers determinism.
+- **Fallback by box halving.** The fallback is made from the full image with the VT cook's own
+  2 × 2 filters (sRGB in linear light), then cooked by the texture cook, so it matches the pages'
+  top mips.
+
+Still open:
+- The memory estimate (`cook_memory_estimate`) is still by the source file's bytes; a large PNG
+  marked virtual holds its decoded image, every mip and the pages at once (about 2.5 times the
+  decoded image). Estimating by the decoded size needs the image's dimensions before it decodes.
+- Normal-map mips are plain box filters in the VT cook (as REND-40 built), while the texture cook
+  renormalises them; a virtual normal map's far mips are slightly short.
+- Virtual images inside scenes (glTF, FBX) and per-folder defaults are not built.
+- Not measured: the cook time of a large virtual texture through the cooker (REND-40 measured the
+  page encode: BC7 1.4 to 1.9 ms a page on 4 workers, BC6H 36 ms).
+
+Person check:
+- Moving the `MVTX` format and the page cook out of `euc_renderer_vt` (re-exported there), and
+  the cook reading the renderer's `r.vt.page_size` from `config/renderer.ron`.
+- The `.meta` keys `virtual` and `virtual_address`, the sub-asset path `virtual` and the type
+  `euc.virtual_texture`.
+- `cook.vt_fallback_px` and its default of 256.
 
 ## Module rules for implementers
 

@@ -1129,6 +1129,7 @@ Still open:
   real device needs it; desktop and console GPUs all have BC.
 - The cook is a function: the asset-pipeline processor that cooks a texture asset to `MVTX` (and
   takes `cook.bc7_quality` from the settings) is still to come, as the cooked format row says.
+  (Since built: APIPE-43.)
 - Mobile formats (ASTC, ETC2) are not page formats; a mobile target would add them as formats
   with their own atlas, or transcode BC on upload as here.
 - The budget is split evenly between a feature's atlases, whatever each holds; weighting by the

@@ -1302,6 +1302,62 @@ fn a_catch_up_converges_under_a_full_edit_stream() {
     assert_eq!(c.buffer_overflows, 0, "{c:?}");
 }
 
+#[test]
+fn the_server_warns_once_when_the_catch_up_buffer_cannot_cover_the_rates() {
+    // VOX-14 (#878 review N2): a catch-up of B bytes at c overlaps B × e / c of batches plus one
+    // tick group, which MAX_ASSEMBLY_BUFFER_BYTES must hold.
+    let big = |params: VoxelNetParams| {
+        let mut config = ReplicationConfig::default();
+        config.budget_kbps_avg = 256;
+        config.budget_kbps_peak = 256;
+        let mut setup = Setup {
+            params,
+            config,
+            ..Setup::default()
+        };
+        setup.chunks = big_chunks;
+        setup.desc = euc_voxel_net::VoxelNetDesc {
+            region_chunks: (256 / CHUNK) as u8,
+            region_radius_m: 200.0,
+        };
+        Session::with(1, setup)
+    };
+    // The defaults give none, at the default region and at MAX_REGION_PIXELS.
+    let s = Session::with(1, Setup::default());
+    assert_eq!(s.server.voxel().stats().catchup_buffer_warnings, 0);
+    let s = big(VoxelNetParams::default());
+    assert_eq!(s.server.voxel().stats().catchup_buffer_warnings, 0);
+    // The settings' widest ratio, 127 to 1, at a budget of 256: one warning.
+    let mut s = big(VoxelNetParams {
+        edits_kbps: 127,
+        catchup_kbps: 1,
+        ..VoxelNetParams::default()
+    });
+    let v = s.server.voxel();
+    assert_eq!((v.edits_kbps(), v.catchup_kbps()), (127, 1));
+    assert_eq!(v.stats().catchup_buffer_warnings, 1);
+    // Once, however often the rates are set again.
+    let p = s.server.voxel().params();
+    s.server.voxel_mut().set_params(p);
+    s.server.voxel_mut().set_budget_kbps_avg(256);
+    s.run(10);
+    assert_eq!(s.server.voxel().stats().catchup_buffer_warnings, 1);
+    // At MAX_REGION_PIXELS with texels a catch-up is about 811 KB of messages: a ratio of 5
+    // overlaps about 4.07 MB with the tick group, within the 4 MiB; 6 is past it.
+    for (e, warned) in [(5, 0), (6, 1)] {
+        let s = big(VoxelNetParams {
+            edits_kbps: 16 * e,
+            catchup_kbps: 16,
+            ..VoxelNetParams::default()
+        });
+        assert_eq!(
+            s.server.voxel().stats().catchup_buffer_warnings,
+            warned,
+            "ratio {e}"
+        );
+    }
+}
+
 /// One 256 × 256 region ([`euc_voxel_net::MAX_REGION_PIXELS`]) with texels, so the cap binds.
 fn big_chunks() -> VoxelChunks {
     let side = 256u32;
