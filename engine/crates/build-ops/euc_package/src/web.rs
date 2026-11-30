@@ -163,12 +163,20 @@ impl WebRelease {
                  wasm-opt -Oz shrinks it further: install binaryen and put wasm-opt on PATH, or \
                  name it in {WASM_OPT_ENV}\n"
             ),
-            WasmOptOutcome::TooOld { version } => format!(
-                "wasm-opt: not run, since the one found ({version}) is older than binaryen \
-                 {WASM_OPT_MIN_VERSION}, whose output is the oldest known to start; the wasm is \
-                 as wasm-bindgen wrote it. Install binaryen {WASM_OPT_MIN_VERSION} or newer, or \
-                 name it in {WASM_OPT_ENV}\n"
-            ),
+            WasmOptOutcome::TooOld { version } => {
+                let found = match wasm_opt_version(version) {
+                    Some(_) => format!("the one found ({version}) is older than"),
+                    None => format!(
+                        "the version of the one found ({version}) could not be read as at least"
+                    ),
+                };
+                format!(
+                    "wasm-opt: not run, since {found} binaryen {WASM_OPT_MIN_VERSION}, whose \
+                     output is the oldest known to start; the wasm is as wasm-bindgen wrote it. \
+                     Install binaryen {WASM_OPT_MIN_VERSION} or newer, or name it in \
+                     {WASM_OPT_ENV}\n"
+                )
+            }
             WasmOptOutcome::Skipped => "wasm-opt: skipped (--no-wasm-opt)\n".to_string(),
         });
         out.push_str(&format!(
@@ -479,8 +487,9 @@ fn replace_once(text: &[u8], file: &str, from: &str, to: &str) -> Result<String,
     Ok(text.replacen(from, to, 1))
 }
 
-/// Runs `program -Oz` on `wasm` when it can be started, keeping its output when it is a wasm
-/// module no larger than the input.
+/// Runs `program -Oz` on `wasm` when it can be started and is binaryen
+/// [`WASM_OPT_MIN_VERSION`] or newer, keeping its output when it is a wasm module no larger than
+/// the input.
 fn optimise_wasm(
     program: &std::ffi::OsStr,
     wasm: Vec<u8>,
@@ -942,5 +951,17 @@ mod tests {
             "{report}"
         );
         assert!(out.join(PAGE_FILE).is_file());
+        // A version that cannot be read is not called old.
+        let unread = WebRelease {
+            wasm_opt: WasmOptOutcome::TooOld {
+                version: "wasm-opt (custom)".into(),
+            },
+            ..release
+        }
+        .report();
+        assert!(
+            unread.contains("the version of the one found (wasm-opt (custom)) could not be read"),
+            "{unread}"
+        );
     }
 }
