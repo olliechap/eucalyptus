@@ -1,7 +1,7 @@
 // Graphs compiled to Rust (SCRIPT-24): what each module was emitted from. Generated: do not edit.
 (
     format: 1,
-    emit_version: 2,
+    emit_version: 4,
     context: "euc_ecs::World",
     mod_hash: "061056e122bd2847c585715868726e06b179f1954bcf8556f6e2c33788f476e8",
     graphs: [
@@ -10,21 +10,21 @@
             source: "clock.mgraph",
             source_hash: "5efe48eb8849f9344462f94a756c64ffb61fb1d67422d115a1a17aee36a64a54",
             fingerprint: "0xd475bffc41965d55",
-            module_hash: "9d0fcb51483e2c33e5e6ebdcab27316a745af227c877d914baa6958b545de312",
+            module_hash: "84c5d6efd21486caaefe01d75296236ef2c810565ffd501609b1c2e06d485ec3",
         ),
         (
             name: "damage",
             source: "damage.mgraph",
             source_hash: "c362fde9019547ab839a22ec49960f0761b21e2772910f7b9bbd6e8abd5df899",
             fingerprint: "0x2832f1cf3424a6e2",
-            module_hash: "fc95001f56b392e5bafa6b959d7e85b9a615bef520920fd5c5886b628e0b5a18",
+            module_hash: "af969ddf00f7c9b16b002872f588ae2780a2ad6506b17239f422e0f47c8a271e",
         ),
         (
             name: "wind",
             source: "wind.mgraph",
             source_hash: "974118d2cf050326caa575edcbe20d81b5e1ab7c37d4ad8818d058a47b0458d7",
             fingerprint: "0xa75b076dd8dc4401",
-            module_hash: "75c4738cb3f637e2529381c803fe4cac453aa19bd2524c30294fec9560e27abb",
+            module_hash: "fa650b92e987eb81134b548080229c134549116229d097ddf93b5519aae003ec",
         ),
     ],
 )

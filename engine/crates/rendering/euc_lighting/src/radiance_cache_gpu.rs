@@ -43,6 +43,14 @@ const UPDATE_WGSL: &str = r#"
 @group(0) @binding(8) var radiance_tex: texture_2d<f32>;
 @group(0) @binding(9) var<storage, read_write> probes: array<u32>;
 
+// The texels' hit distance codes, packed eight a word once every texel has traced.
+var<workgroup> rc_depths: array<u32, 64>;
+
+// `probe_depth_code` in euc_lighting::radiance_cache.
+fn rc_depth_code(t: f32, spacing: f32) -> u32 {
+    return u32(min(t / spacing * 8.0, 15.0));
+}
+
 // RGB9E5 with integer operations, as `pack_rgb9e5`.
 fn rc_pack(c0: vec3<f32>) -> u32 {
     let c = vec3<f32>(select(0.0, min(c0.x, 65408.0), c0.x > 0.0),
@@ -93,18 +101,33 @@ fn radiance_cache_update(@builtin(workgroup_id) wg: vec3<u32>,
     let n = frame.gi.y;
     let total = 4u * n * n * n;
     var radiance = vec3<f32>(0.0);
+    var code = 0u;
     if (!inside) {
         let d = rc_dir(lid.x, lid.y);
         let hit = sdf_trace(pos, d, TRACE_M);
         if (sc_is_hit(hit)) {
             radiance = card_radiance(pos, d, hit);
-        } else if (d.y >= 0.0) {
-            radiance = frame.sky_up.xyz;
+            code = rc_depth_code(hit.t, lv.w);
         } else {
-            radiance = frame.sky_down.xyz;
+            code = 15u;
+            if (d.y >= 0.0) {
+                radiance = frame.sky_up.xyz;
+            } else {
+                radiance = frame.sky_down.xyz;
+            }
         }
     }
-    probes[total + e.y * 64u + lid.x + 8u * lid.y] = rc_pack(radiance);
+    let t = lid.x + 8u * lid.y;
+    probes[total + e.y * 64u + t] = rc_pack(radiance);
+    rc_depths[t] = code;
+    workgroupBarrier();
+    if (t < 8u) {
+        var packed = 0u;
+        for (var k = 0u; k < 8u; k = k + 1u) {
+            packed = packed | (rc_depths[8u * t + k] << (4u * k));
+        }
+        probes[total * 65u + e.y * 8u + t] = packed;
+    }
     if (lid.x == 0u && lid.y == 0u) {
         probes[e.y] = select(1u, 2u, inside);
     }

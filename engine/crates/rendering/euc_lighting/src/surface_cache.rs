@@ -1769,6 +1769,9 @@ impl CpuSurfaceCache {
         let inst = &scene.instances[hit.instance];
         let field = cache.field(scene, inst.field);
         let pm = inst.mesh_point(add(o, scale(d, hit.t)));
+        // The ray in mesh space: a card facing along it is the far side of a surface thinner
+        // than the field resolves, never what the ray hit (LGT-42).
+        let dm = sub(pm, inst.mesh_point(add(o, scale(d, hit.t - 1.0))));
         let nm = field_normal(field, pm);
         let mesh = &cache.meshes[&scene.fields[inst.field as usize]];
         let w = self.size[0] as usize;
@@ -1780,7 +1783,10 @@ impl CpuSurfaceCache {
             }
             let mc = mesh.cards.card(card.axis).expect("its mesh's card");
             let facing = dot(nm, mc.axis.dir());
-            if facing <= 0.1 || best.is_some_and(|(f, _)| facing <= f) {
+            if facing <= 0.1
+                || best.is_some_and(|(f, _)| facing <= f)
+                || dot(dm, mc.axis.dir()) >= 0.0
+            {
                 continue;
             }
             let Some(at) = card_texel(

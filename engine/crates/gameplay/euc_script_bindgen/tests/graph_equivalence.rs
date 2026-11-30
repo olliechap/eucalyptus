@@ -8,7 +8,12 @@
 //! observable must match; `run.rs` says what that is), and loads the graph either from its
 //! program or from its code alone.
 //!
-//! The compiled code is kept fresh by `compiled_code_is_fresh`: `EUC_BLESS=1` rewrites it.
+//! SCRIPT-27: op-bound logic graphs (`graph_equivalence/logic.rs`, code under
+//! `graph_equivalence/logic/`) run the same way, with budgets that run out inside a charge
+//! group, and the bench times them beside the corpus.
+//!
+//! The compiled code is kept fresh by `compiled_code_is_fresh` and `logic_code_is_fresh`:
+//! `EUC_BLESS=1` rewrites it.
 
 use std::path::{Path, PathBuf};
 
@@ -27,6 +32,10 @@ static GLOBAL: CountingAllocator = CountingAllocator::new();
 mod compiled;
 #[path = "graph_equivalence/corpus.rs"]
 mod corpus;
+#[path = "graph_equivalence/logic.rs"]
+mod logic;
+#[path = "graph_equivalence/logic/mod.rs"]
+mod logic_code;
 #[path = "graph_equivalence/probe.rs"]
 mod probe;
 #[path = "graph_equivalence/run.rs"]
@@ -41,8 +50,17 @@ fn compiled_dir() -> PathBuf {
 
 /// Every corpus graph, compiled against the probe's bindings.
 fn programs() -> Vec<(String, GraphProgram)> {
+    compile_all(corpus::corpus())
+}
+
+/// Every logic graph, compiled against the probe's bindings.
+fn logic_programs() -> Vec<(String, GraphProgram)> {
+    compile_all(logic::graphs())
+}
+
+fn compile_all(graphs: Vec<(String, euc_script::ScriptGraph)>) -> Vec<(String, GraphProgram)> {
     let api = bindings().api().clone();
-    corpus::corpus()
+    graphs
         .into_iter()
         .map(|(name, graph)| {
             let program = GraphCompiler::compile(&graph, &api)
@@ -85,6 +103,14 @@ fn compiled_code_is_fresh() {
     let programs = programs();
     assert_eq!(programs.len(), corpus::SIZE);
     if let Err(stale) = generate(&programs).sync(&compiled_dir()) {
+        panic!("{stale}");
+    }
+}
+
+#[test]
+fn logic_code_is_fresh() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/graph_equivalence/logic");
+    if let Err(stale) = generate(&logic_programs()).sync(&dir) {
         panic!("{stale}");
     }
 }
@@ -154,6 +180,162 @@ fn every_graph_runs_the_same_on_both_back_ends() {
         corpus::SIZE,
         failures.join("\n")
     );
+}
+
+/// SCRIPT-27: the logic graphs agree on both back ends, with budgets that run out at every op
+/// of a loop's first pass, so inside every charge group and at every terminator.
+#[test]
+fn logic_graphs_run_the_same_on_both_back_ends() {
+    let mut failures = Vec::new();
+    for (name, program) in logic_programs() {
+        let locals = locals(&name, &program);
+        for max_ops in (1..=40).chain([100_000]) {
+            for write_back in [WriteBack::All, WriteBack::Live] {
+                let setup = Setup {
+                    seed: 0,
+                    ticks: 6,
+                    policy: FaultPolicy::SkipThisTick,
+                    max_ops,
+                    wind: false,
+                    write_back,
+                    from_code: max_ops % 2 == 0,
+                };
+                if let Err(why) = run_both(&name, &program, setup, logic_code::add_all, &locals) {
+                    failures.push(format!("{why} (budget {max_ops}, {write_back:?})"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Ops and terminators of `programs`, and the charges their shipped code makes.
+fn ops_and_charges(programs: &[(String, GraphProgram)]) -> (usize, usize) {
+    let (mut ops, mut charges) = (0, 0);
+    for (name, program) in programs {
+        ops += program
+            .blocks
+            .iter()
+            .map(|b| b.ops.len() + 1)
+            .sum::<usize>();
+        let text = GraphCompiler::emit_rust(program, &emit_options(name));
+        // `f.charge()?` outside `if ALL` charges one op in both modes; an `if !ALL` charge is
+        // a group's in shipped code.
+        charges += text
+            .lines()
+            .map(str::trim)
+            .filter(|l| *l == "f.charge()?;" || l.starts_with("if !ALL { f.charge_"))
+            .count();
+    }
+    (ops, charges)
+}
+
+/// SCRIPT-27: shipped code charges the budget once per group of ops, not once per op. The
+/// corpus's random graphs call the host often, and each call ends a group; the logic graphs
+/// are mostly maths.
+#[test]
+fn charges_are_grouped() {
+    let (ops, charges) = ops_and_charges(&programs());
+    println!("corpus: {charges} charges for {ops} ops and terminators");
+    assert!(charges * 4 < ops * 3, "corpus: {charges} charges for {ops}");
+    let (ops, charges) = ops_and_charges(&logic_programs());
+    println!("logic: {charges} charges for {ops} ops and terminators");
+    assert!(charges * 3 < ops, "logic: {charges} charges for {ops}");
+}
+
+/// Each block's text in `text`, by block: what follows its `// Block <n>,` comment up to the
+/// next one.
+fn block_texts(text: &str) -> Vec<(u32, String)> {
+    let mut blocks: Vec<(u32, String)> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("// Block ") {
+            let n = rest.split(',').next().and_then(|n| n.parse().ok()).unwrap();
+            blocks.push((n, String::new()));
+        } else if let Some((_, body)) = blocks.last_mut() {
+            body.push_str(trimmed);
+            body.push('\n');
+        }
+    }
+    blocks
+}
+
+/// Whether `text` uses `name` as a whole word.
+fn uses(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        !word(text[..at].chars().next_back()) && !word(text[at + name.len()..].chars().next())
+    })
+}
+
+/// SCRIPT-28: a register one block computes and a later block of the same run reads stays a
+/// Rust local (it is not written back under `Live`), and the logic graphs' loops keep theirs.
+#[test]
+fn registers_cross_blocks_in_locals() {
+    let mut crossing = 0;
+    for (name, program) in logic_programs().into_iter().chain(programs()) {
+        let text = GraphCompiler::emit_rust(&program, &emit_options(&name));
+        let blocks = block_texts(&text);
+        for reg in locals(&name, &program) {
+            let local = format!("r{}", reg.0);
+            let bound = |body: &str| {
+                body.contains(&format!("let {local}:")) || body.contains(&format!("{local} = "))
+            };
+            let writers: Vec<u32> = blocks
+                .iter()
+                .filter(|(_, b)| bound(b))
+                .map(|(n, _)| *n)
+                .collect();
+            if blocks
+                .iter()
+                .any(|(n, b)| !writers.contains(n) && uses(b, &local))
+            {
+                crossing += 1;
+            }
+        }
+    }
+    println!("{crossing} registers stay in locals across blocks");
+    assert!(crossing > 0, "no register stays in a local across blocks");
+    // `logic_float_loop`'s counter, computed in its first block and read by the next two.
+    let program = logic_programs()
+        .into_iter()
+        .find(|(n, _)| n == "logic_float_loop")
+        .unwrap()
+        .1;
+    let kept = locals("logic_float_loop", &program);
+    let text = GraphCompiler::emit_rust(&program, &emit_options("logic_float_loop"));
+    let blocks = block_texts(&text);
+    let counter = kept
+        .iter()
+        .map(|r| format!("r{}", r.0))
+        .find(|r| uses(&blocks[1].1, r) && blocks[0].1.contains(&format!("let {r}:")));
+    assert!(
+        counter.is_some(),
+        "the loop counter is written back:\n{text}"
+    );
+}
+
+/// SCRIPT-28: a block only a goto from one other block leads into is emitted inline after it,
+/// so `run` has fewer arms than the program has blocks.
+#[test]
+fn successors_are_inlined() {
+    for (label, set) in [("logic", logic_programs()), ("corpus", programs())] {
+        let (mut blocks, mut arms) = (0, 0);
+        for (name, program) in &set {
+            let text = GraphCompiler::emit_rust(program, &emit_options(name));
+            blocks += program.blocks.len();
+            arms += text
+                .lines()
+                .map(str::trim)
+                .filter(|l| {
+                    l.strip_suffix(" => {")
+                        .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+                })
+                .count();
+        }
+        println!("{label}: {arms} arms for {blocks} blocks");
+        assert!(arms < blocks, "{label}: {arms} arms for {blocks} blocks");
+    }
 }
 
 #[test]
@@ -632,6 +814,15 @@ fn a_graph_loaded_from_its_code_runs_compiled_on_either_setting() {
 type Side = Vec<(ScriptHost, HostBindings<Probe>, Probe)>;
 
 fn corpus_hosts(programs: &[(String, GraphProgram)], write_back: Option<WriteBack>) -> Side {
+    hosts(programs, write_back, compiled::add_all)
+}
+
+/// One host per graph, interpreted (`None`) or compiled with `add` giving the code.
+fn hosts(
+    programs: &[(String, GraphProgram)],
+    write_back: Option<WriteBack>,
+    add: fn(&mut HostBindings<Probe>),
+) -> Side {
     programs
         .iter()
         .map(|(name, program)| {
@@ -643,7 +834,7 @@ fn corpus_hosts(programs: &[(String, GraphProgram)], write_back: Option<WriteBac
             match write_back {
                 None => host.set_in_play(true),
                 Some(write_back) => {
-                    compiled::add_all(&mut b);
+                    add(&mut b);
                     host.set_write_back(write_back);
                 }
             }
@@ -673,7 +864,9 @@ fn time_ticks(side: &mut Side, from: u64, ticks: u64) -> f64 {
 /// "Graph interpreter vs compiled Rust" budget. It times the graphs that run their warm-up
 /// without a fault (about 80 of the 200): a graph that runs out of its op budget every tick
 /// measures the fault path, which both back ends share. Also prints compiled code with every
-/// register written back (the debug switch). Run it in release:
+/// register written back (the debug switch). SCRIPT-27: also times the op-bound logic graphs
+/// (`graph_equivalence/logic.rs`), where a tick is the graph's own ops, and prints their ratio;
+/// the recorded ratio stays the corpus's. Run it in release:
 /// `cargo test --release -p euc_script_bindgen --test graph_equivalence
 /// bench_graph_compiled_vs_interpreted -- --ignored --nocapture`.
 #[test]
@@ -692,42 +885,58 @@ fn bench_graph_compiled_vs_interpreted() {
         .map(|(p, _)| p.clone())
         .collect();
     drop(probe_side);
-    let mut interpreted = corpus_hosts(&programs, None);
-    let mut live = corpus_hosts(&programs, Some(WriteBack::Live));
-    let mut all = corpus_hosts(&programs, Some(WriteBack::All));
-    for side in [&mut interpreted, &mut live, &mut all] {
+    let logic = logic_programs();
+    let mut sides = [
+        corpus_hosts(&programs, None),
+        corpus_hosts(&programs, Some(WriteBack::Live)),
+        corpus_hosts(&programs, Some(WriteBack::All)),
+        hosts(&logic, None, logic_code::add_all),
+        hosts(&logic, Some(WriteBack::Live), logic_code::add_all),
+    ];
+    for side in &mut sides {
         time_ticks(side, 0, TICKS);
+        assert!(
+            side.iter()
+                .all(|(host, _, _)| host.modules().all(|m| host.stats(m.id).faults == 0)),
+            "a timed graph faulted"
+        );
     }
     let (mut ratios, mut rows) = (Vec::new(), Vec::new());
     for sample in 0..euc_verify_harness::bench::sample_count() as u64 {
         let from = TICKS * (sample + 1);
-        let i = time_ticks(&mut interpreted, from, TICKS);
-        let l = time_ticks(&mut live, from, TICKS);
-        let a = time_ticks(&mut all, from, TICKS);
-        ratios.push(i / l);
-        rows.push((i, l, a));
+        let row: Vec<f64> = sides
+            .iter_mut()
+            .map(|side| time_ticks(side, from, TICKS))
+            .collect();
+        ratios.push(row[0] / row[1]);
+        rows.push(row);
     }
     let median = |mut v: Vec<f64>| {
         v.sort_by(f64::total_cmp);
         v[v.len() / 2]
     };
     let per_tick = |s: f64| s * 1e6 / TICKS as f64;
-    let (i, l, a) = (
-        median(rows.iter().map(|r| r.0).collect()),
-        median(rows.iter().map(|r| r.1).collect()),
-        median(rows.iter().map(|r| r.2).collect()),
-    );
+    let column = |i: usize| median(rows.iter().map(|r| r[i]).collect());
+    let logic_ratio = median(rows.iter().map(|r| r[3] / r[4]).collect());
     println!(
         "{} of {} graphs (no fault) per tick: interpreted {:.1} us, compiled {:.1} us (live \
          write-back), {:.1} us (every register written back); interpreted / compiled {:.2}x, \
          full write-back / live {:.2}x",
         programs.len(),
         all_programs.len(),
-        per_tick(i),
-        per_tick(l),
-        per_tick(a),
+        per_tick(column(0)),
+        per_tick(column(1)),
+        per_tick(column(2)),
         median(ratios.clone()),
-        a / l
+        column(2) / column(1)
+    );
+    println!(
+        "{} op-bound logic graphs per tick: interpreted {:.1} us, compiled {:.1} us (live \
+         write-back); interpreted / compiled {:.2}x",
+        logic.len(),
+        per_tick(column(3)),
+        per_tick(column(4)),
+        logic_ratio
     );
     euc_verify_harness::bench::record(
         "euc_script::bench_graph_compiled_vs_interpreted",

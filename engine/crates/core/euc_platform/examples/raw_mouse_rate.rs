@@ -22,7 +22,10 @@
 //! pauses, counted but kept out of the gap figures.
 
 use std::fmt::Write as _;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+// winit's clock: std's on native, the page's in a browser build.
+use web_time::Instant;
 
 use euc_platform::{
     now_ns, raw_from_device_event, raw_from_window_event, MouseBackend, MouseButton, RawInput,

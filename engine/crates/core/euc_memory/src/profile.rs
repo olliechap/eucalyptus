@@ -485,7 +485,9 @@ mod tests {
     use crate::budget::test_budgets;
     use crate::{MemoryError, PressureScope};
 
-    #[test]
+    // Natively and, in node, on wasm32 by `xtask wasm-test` (BUILD-33).
+    #[cfg_attr(not(target_family = "wasm"), test)]
+    #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
     fn every_builtin_profile_validates() {
         for name in BUILTIN_PROFILES {
             let profile = BudgetProfile::builtin(name).unwrap();
@@ -509,7 +511,9 @@ mod tests {
         assert!(server.budget(MemTag::Audio).is_none());
     }
 
-    #[test]
+    // Natively and, in node, on wasm32 by `xtask wasm-test` (BUILD-33).
+    #[cfg_attr(not(target_family = "wasm"), test)]
+    #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
     fn builtin_hard_budgets_fit_the_limit_less_headroom() {
         for name in BUILTIN_PROFILES {
             let profile = BudgetProfile::builtin(name).unwrap();
@@ -660,7 +664,9 @@ mod tests {
         assert!(physical_memory_bytes().is_some_and(|b| b >= 64 * MIB));
     }
 
-    #[test]
+    // Natively and, in node, on wasm32 by `xtask wasm-test` (BUILD-33).
+    #[cfg_attr(not(target_family = "wasm"), test)]
+    #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
     fn the_web_profile_fits_a_tab() {
         let web = BudgetProfile::builtin("web").unwrap();
         assert_eq!(web.platform_limit_bytes, 2 * GIB);
@@ -682,7 +688,9 @@ mod tests {
         }
     }
 
-    #[test]
+    // Natively and, in node, on wasm32 by `xtask wasm-test` (BUILD-33).
+    #[cfg_attr(not(target_family = "wasm"), test)]
+    #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
     fn auto_picks_web_in_a_browser() {
         assert_eq!(auto_profile_for(true, false, None), "web");
         assert_eq!(auto_profile_for(true, false, Some(64 * GIB)), "web");
@@ -698,7 +706,9 @@ mod tests {
         }
     }
 
-    #[test]
+    // Natively and, in node, on wasm32 by `xtask wasm-test` (BUILD-33).
+    #[cfg_attr(not(target_family = "wasm"), test)]
+    #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
     fn linear_memory_is_known_only_on_wasm32() {
         let bytes = linear_memory_bytes();
         if cfg!(target_arch = "wasm32") {

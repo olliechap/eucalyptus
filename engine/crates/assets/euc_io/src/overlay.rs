@@ -133,7 +133,8 @@ mod tests {
     use crate::{Deadline, IoConfig, IoRequest, LoadingScope, MemoryMount, ResidencyManager, Vfs};
     use euc_asset_db::AssetId;
     use std::sync::Arc;
-    use std::time::Instant;
+    // The crate's clock, which a browser build also has (`Deadline` takes it).
+    use web_time::Instant;
 
     #[test]
     fn overlay_model_lists_categories() {

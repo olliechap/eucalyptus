@@ -88,13 +88,13 @@ mod thread_clock {
     }
 }
 
-#[cfg(test)]
+// The one test needs a native thread clock; a browser build has none.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod tests {
     use super::*;
 
     /// The thread clock moves while the thread works and never goes back, on this thread and
     /// on another.
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn the_thread_clock_counts_this_threads_work() {
         let before = thread_cpu_ns().expect("this platform has a thread clock");

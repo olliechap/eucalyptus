@@ -2378,8 +2378,10 @@ fn heat(t: f32) -> vec3<f32> {
 }
 
 // SDF GI (LGT-41): `gi_tex` is the screen probes' gather (irradiance, validity), blended to the
-// baked fallback by validity and by distance over the last SDF_GI_FADE of `lighting.frame.w`.
-// Kept here, not in `COMMON_WGSL`, which forward materials include.
+// baked fallback by validity where there is baked light (LGT-42: with only the sky behind them
+// the probes are taken wherever any serves the pixel, as `sdf_gi_weight` has it) and by distance
+// over the last SDF_GI_FADE of `lighting.frame.w`. Kept here, not in `COMMON_WGSL`, which forward
+// materials include.
 const FLAG_SDF_GI: u32 = 262144u;
 // GTAO also darkens the screen probes' light (`r.gi.screen_probe_gtao`).
 const FLAG_SDF_GI_GTAO: u32 = 524288u;
@@ -2581,10 +2583,18 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     }
     var diffuse_indirect = irradiance * base * (1.0 - metallic) / PI * ao;
     var gi_debug = vec3<f32>(1.0, 0.0, 1.0);
+    var gi_spec = vec3<f32>(1.0);
     if ((flags & FLAG_SDF_GI) != 0u) {
         let sp = textureLoad(gi_tex, pixel, 0);
         gi_debug = sp.rgb;
         var w = clamp(sp.a, 0.0, 1.0);
+        var baked = (flags & FLAG_LIGHTMAP_GI) != 0u && lm_index > 0u;
+        if (!baked && (lighting.counts.w & FLAG_PROBES) != 0u) {
+            baked = probe_sh(p)[0].w > 0.0;
+        }
+        if (!baked) {
+            w = select(0.0, 1.0, w > 0.0);
+        }
         let reach = lighting.frame.w;
         if (reach > 0.0) {
             w = w * clamp((reach - length(pv)) / (SDF_GI_FADE * reach), 0.0, 1.0);
@@ -2597,12 +2607,20 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         let occluded = irradiance * (1.0 - w) * ao + sp.rgb * w * ao_p;
         diffuse_indirect = occluded * base * (1.0 - metallic) / PI;
         irradiance = irradiance * (1.0 - w) + sp.rgb * w;
+        // Without captures the specular's environment is the probe volume or the sky, which a
+        // closed room does not see (LGT-42): scaled by the screen probes' irradiance over that
+        // source's own, never brightened, as `sdf_gi_specular` has it.
+        if ((lighting.counts.w & FLAG_CAPTURES) == 0u) {
+            let amb = ambient_irradiance(p, n);
+            let ratio = clamp(sp.rgb / max(amb, vec3<f32>(1e-4)), vec3<f32>(0.0), vec3<f32>(1.0));
+            gi_spec = mix(vec3<f32>(1.0), ratio, w);
+        }
     }
     let nv = max(dot(n, v), 1e-4);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let r = reflect(-v, n);
     let spec_occlusion = clamp(pow(nv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
-    var spec_radiance = ambient_specular(p, r, roughness);
+    var spec_radiance = ambient_specular(p, r, roughness) * gi_spec;
     if ((flags & FLAG_SSR) != 0u && roughness < lighting.frame.z) {
         spec_radiance = textureLoad(reflections_tex, pixel, 0).rgb;
     }
