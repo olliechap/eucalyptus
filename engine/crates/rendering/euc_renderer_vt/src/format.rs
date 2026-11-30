@@ -131,7 +131,11 @@ impl VtPageFormat {
 /// samples it; BC6H to halves with alpha 1. A block in a reserved mode decodes to zeros (black,
 /// alpha 1 for BC6H), as GPUs decode it. An uncompressed page comes back as it is. Refuses a
 /// page of the wrong length or a side that is not whole blocks; never panics.
-pub fn decode_page(format: VtPageFormat, slot_texels: u32, bytes: &[u8]) -> Result<Vec<u8>, VtError> {
+pub fn decode_page(
+    format: VtPageFormat,
+    slot_texels: u32,
+    bytes: &[u8],
+) -> Result<Vec<u8>, VtError> {
     let expected = format.page_bytes(slot_texels);
     if bytes.len() != expected {
         return Err(VtError::Format(format!(

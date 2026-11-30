@@ -900,7 +900,8 @@ impl VirtualTextureFeature {
         // texture of a new format arrives.
         for (format, system) in &mut state.systems {
             if !self.gpus.contains_key(format) {
-                let gpu = VtGpu::with_slots(device, self.settings, *format, system.slots_per_side())?;
+                let gpu =
+                    VtGpu::with_slots(device, self.settings, *format, system.slots_per_side())?;
                 // A device without BC transcodes: the system charges what the atlas holds.
                 system.set_atlas_format(gpu.atlas_page_format());
                 let mut table = self.bindings();

@@ -278,8 +278,13 @@ pub fn cook_virtual_texture(
     }
     let side = layout.slot_texels() as usize;
     let (format, quality) = (desc.format, desc.bc7_quality);
-    Ok(assemble(layout, desc, &mips, fallback, jobs, &|texels, out| {
-        match format {
+    Ok(assemble(
+        layout,
+        desc,
+        &mips,
+        fallback,
+        jobs,
+        &|texels, out| match format {
             VtPageFormat::Bc7Unorm | VtPageFormat::Bc7Srgb => {
                 for (b, dst) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
                     let t = block(texels, side, b % (side / 4), b / (side / 4));
@@ -298,8 +303,8 @@ pub fn cook_virtual_texture(
                     *dst = *t;
                 }
             }
-        }
-    }))
+        },
+    ))
 }
 
 /// Cooks `rgba` (`width` × `height` RGBA16F texels as half-float bit patterns, rows in order)
@@ -344,20 +349,27 @@ pub fn cook_virtual_texture_hdr(
         fallback[c * 2..c * 2 + 2].copy_from_slice(&v.to_le_bytes());
     }
     let side = layout.slot_texels() as usize;
-    Ok(assemble(layout, desc, &mips, fallback, jobs, &|texels, out| {
-        if format == VtPageFormat::Bc6hUfloat {
-            for (b, dst) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-                let t = block(texels, side, b % (side / 4), b / (side / 4));
-                *dst = bc6h_encode_block(&t.map(|p| [0, 1, 2].map(|c| f16_to_f32(p[c]))));
-            }
-        } else {
-            for (dst, t) in out.as_chunks_mut::<8>().0.iter_mut().zip(texels) {
-                for c in 0..4 {
-                    dst[c * 2..c * 2 + 2].copy_from_slice(&t[c].to_le_bytes());
+    Ok(assemble(
+        layout,
+        desc,
+        &mips,
+        fallback,
+        jobs,
+        &|texels, out| {
+            if format == VtPageFormat::Bc6hUfloat {
+                for (b, dst) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                    let t = block(texels, side, b % (side / 4), b / (side / 4));
+                    *dst = bc6h_encode_block(&t.map(|p| [0, 1, 2].map(|c| f16_to_f32(p[c]))));
+                }
+            } else {
+                for (dst, t) in out.as_chunks_mut::<8>().0.iter_mut().zip(texels) {
+                    for c in 0..4 {
+                        dst[c * 2..c * 2 + 2].copy_from_slice(&t[c].to_le_bytes());
+                    }
                 }
             }
-        }
-    }))
+        },
+    ))
 }
 
 #[cfg(test)]

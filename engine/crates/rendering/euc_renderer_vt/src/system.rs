@@ -775,13 +775,11 @@ impl VirtualTextureSystem {
     fn follow_budget(&mut self, frame: u64) {
         self.budget
             .step(frame, u64::from(self.settings.pressure_recover_frames));
-        let side = self
-            .budget
-            .slots_per_side_for(
-                &self.settings,
-                self.settings.slot_bytes_for(self.atlas_format),
-                self.cache.pinned_len() as u32,
-            );
+        let side = self.budget.slots_per_side_for(
+            &self.settings,
+            self.settings.slot_bytes_for(self.atlas_format),
+            self.cache.pinned_len() as u32,
+        );
         if side == self.slots_per_side {
             return;
         }

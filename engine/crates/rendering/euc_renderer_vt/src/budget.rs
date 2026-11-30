@@ -170,7 +170,12 @@ impl VtBudget {
     /// [`Self::slots_per_side`] for an atlas whose slots take `slot_bytes` each
     /// ([`VtSettings::slot_bytes_for`]): a block atlas buys four times the slots of a budget
     /// (REND-40).
-    pub fn slots_per_side_for(&self, settings: &VtSettings, slot_bytes: u64, floor_slots: u32) -> u32 {
+    pub fn slots_per_side_for(
+        &self,
+        settings: &VtSettings,
+        slot_bytes: u64,
+        floor_slots: u32,
+    ) -> u32 {
         let max_side = settings.slots_per_side();
         let slot_bytes = slot_bytes.max(1);
         let budget_slots = self
