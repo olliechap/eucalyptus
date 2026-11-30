@@ -1,7 +1,7 @@
 //! Graph `clock` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `ad7eda00f63dc1fa8a465176c201490d`, program fingerprint `0xd475bffc41965d55`, back end version 2.
+//! Source asset `ad7eda00f63dc1fa8a465176c201490d`, program fingerprint `0xd475bffc41965d55`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `clock`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<euc_ecs::World> = CompiledGraph::new("clock", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<euc_ecs::World> = CompiledGraph::new("clock", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0xd475bffc41965d55;
@@ -48,14 +48,21 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("euc_weather::time::year".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -71,14 +78,15 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 6: set variable "seconds"
     f.charge()?;
     f.store_var(0, Value::Float(r0)).map_err(|e| rt::at_node(6, e))?;
+    if !ALL { f.charge_end(2, BlockId(0))?; }
     // node 6: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r6: f64 = r0;
     if ALL {
         f.set(Reg(6), Value::Float(r6));
     }
     f.end_block(BlockId(0));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(Some(BlockId(1)))
 }
 
@@ -94,14 +102,15 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 7: set variable "hour"
     f.charge()?;
     f.store_var(1, Value::Float(r1)).map_err(|e| rt::at_node(7, e))?;
+    if !ALL { f.charge_end(2, BlockId(1))?; }
     // node 7: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r7: f64 = r1;
     if ALL {
         f.set(Reg(7), Value::Float(r7));
     }
     f.end_block(BlockId(1));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(Some(BlockId(2)))
 }
 
@@ -117,14 +126,15 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 8: set variable "day_of_year"
     f.charge()?;
     f.store_var(2, Value::Int(r2)).map_err(|e| rt::at_node(8, e))?;
+    if !ALL { f.charge_end(2, BlockId(2))?; }
     // node 8: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r8: i64 = r2;
     if ALL {
         f.set(Reg(8), Value::Int(r8));
     }
     f.end_block(BlockId(2));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(Some(BlockId(3)))
 }
 
@@ -140,13 +150,14 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 9: set variable "year"
     f.charge()?;
     f.store_var(3, Value::Int(r3)).map_err(|e| rt::at_node(9, e))?;
+    if !ALL { f.charge_end(2, BlockId(3))?; }
     // node 9: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r9: i64 = r3;
     if ALL {
         f.set(Reg(9), Value::Int(r9));
     }
     f.end_block(BlockId(3));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(None)
 }

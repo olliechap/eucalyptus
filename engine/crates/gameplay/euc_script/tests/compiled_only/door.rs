@@ -1,7 +1,7 @@
 //! Graph `door` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x639b2c1557eac080`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x639b2c1557eac080`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `door`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::Game> = CompiledGraph::new("door", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::Game> = CompiledGraph::new("door", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x639b2c1557eac080;
@@ -51,16 +51,23 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("log".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -90,26 +97,31 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 3, from node 8.
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(3)?; }
     // node 6: variable "count"
-    f.charge()?;
-    f.load_var(0, Reg(2)).map_err(|e| rt::at_node(6, e))?;
+    if ALL { f.charge()?; }
+    let r2: i64 = rt::int_of(&f.var(0).map_err(|e| rt::at_node(6, e))?);
+    if ALL {
+        f.set(Reg(2), Value::Int(r2));
+    }
     // node 7: IntAdd
-    f.charge()?;
-    let r3: i64 = i64::wrapping_add(f.int(Reg(2)), 1);
+    if ALL { f.charge()?; }
+    let r3: i64 = i64::wrapping_add(r2, 1);
     if ALL {
         f.set(Reg(3), Value::Int(r3));
     }
     // node 8: set variable "count"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.store_var(0, Value::Int(r3)).map_err(|e| rt::at_node(8, e))?;
+    if !ALL { f.charge_end(2, BlockId(3))?; }
     // node 8: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r4: i64 = r3;
     if ALL {
         f.set(Reg(4), Value::Int(r4));
     }
     f.end_block(BlockId(3));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(None)
 }
 
@@ -117,21 +129,25 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 9: get "pawn.height"
     f.charge()?;
-    f.host_get(1, Reg(5)).map_err(|e| rt::at_node(9, e))?;
+    let r5: f64 = rt::float_of(&f.host_value(1, PinType::Float).map_err(|e| rt::at_node(9, e))?);
+    if ALL {
+        f.set(Reg(5), Value::Float(r5));
+    }
+    if !ALL { f.charge_end(3, BlockId(4))?; }
     // node 10: FloatMul
-    f.charge()?;
-    let r6: f64 = rt::float_mul(f.float(Reg(5)), 2.0);
+    if ALL { f.charge()?; }
+    let r6: f64 = rt::float_mul(r5, 2.0);
     if ALL {
         f.set(Reg(6), Value::Float(r6));
     }
     // node 11: Gt
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r7: bool = r6 > 1.0;
     if ALL {
         f.set(Reg(7), Value::Bool(r7));
     }
     f.end_block(BlockId(4));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(if r7 { Some(BlockId(5)) } else { None })
 }
 
@@ -139,7 +155,8 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 13: call "log"
     f.charge()?;
-    f.host_call(2, &[f.get(Reg(1))], None).map_err(|e| rt::at_node(13, e))?;
+    let f1_v = f.get(Reg(1));
+    f.host_call(2, &[f1_v], None).map_err(|e| rt::at_node(13, e))?;
     f.end_block(BlockId(5));
     f.charge()?;
     Ok(None)

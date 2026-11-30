@@ -1,12 +1,19 @@
 //! The Rust back end for graphs (SCRIPT-06): [`GraphCompiler::emit_rust`] writes a
 //! [`GraphProgram`] as a Rust module that runs on [`crate::compiled`]'s runtime.
 //!
-//! The module has one function per block. Each op is preceded by the op budget's charge and a
+//! The module has one function per block, and `run` runs a path's blocks in turn. Each op has a
 //! `// node <id>` comment naming the graph node it came from, reads its operands (a constant
 //! register as a literal with the same bits, a register the block computed as a typed local,
-//! any other through the frame), and computes with the same [`rt`](crate::compiled::rt) rules the
-//! interpreter uses. A block ends as the interpreter's does: the breakpoint check, the
-//! terminator's charge, then the terminator.
+//! any other through the frame, once per block and accessor), and computes with the same
+//! [`rt`](crate::compiled::rt) rules the interpreter uses. A block ends as the interpreter's
+//! does: the breakpoint check, then the terminator.
+//!
+//! **Charges (SCRIPT-27).** `run::<true>` charges the op budget before every op and terminator,
+//! as the interpreter does. `run::<false>` charges once per group: a run of quiet ops (no fault,
+//! no effect another block, a later tick or the host sees) and the op or terminator after them.
+//! A budget that runs out inside a group runs out on the interpreter's op, with its op count
+//! (`Frame::charge_n`, `Frame::charge_end`). Variable and host reads bind typed locals for
+//! registers that always hold their own type.
 //!
 //! **Write-back (SCRIPT-25).** A result is written back to its register only when some block
 //! reads that register through the frame: another block computed it, or the block reads it
@@ -261,7 +268,7 @@ impl GraphCompiler {
 }
 
 /// How an op reads a register: which frame accessor the interpreter uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Want {
     Bool,
     Int,
@@ -344,6 +351,18 @@ struct Emitter<'a> {
     live: Option<BTreeSet<u32>>,
     /// What this pass found.
     usage: RefCell<Usage>,
+    /// Registers whose value always has their start value's type, whatever writes them, so a
+    /// typed read of the value is the value (SCRIPT-27).
+    stable: Vec<bool>,
+    /// The current block's reads through the frame, by register and accessor: the local each
+    /// was read into.
+    reads: RefCell<BTreeMap<(u32, Want), String>>,
+    /// Lines an operand needs before the line that uses it: its read through the frame.
+    pre: RefCell<Vec<String>>,
+    /// Whether the op being emitted can fault or has an effect another block, a later tick or
+    /// the host can see under [`WriteBack::Live`](crate::compiled::WriteBack): it ends a charge
+    /// group.
+    effect: bool,
     out: String,
 }
 
@@ -370,6 +389,10 @@ impl<'a> Emitter<'a> {
             locals: BTreeSet::new(),
             live,
             usage: RefCell::new(Usage::default()),
+            stable: stable_registers(program),
+            reads: RefCell::new(BTreeMap::new()),
+            pre: RefCell::new(Vec::new()),
+            effect: false,
             out: String::new(),
         }
     }
@@ -381,6 +404,11 @@ impl<'a> Emitter<'a> {
     }
 
     fn line(&mut self, indent: usize, text: &str) {
+        for pre in std::mem::take(&mut *self.pre.borrow_mut()) {
+            self.out.push_str("    ");
+            self.out.push_str(&pre);
+            self.out.push('\n');
+        }
         for _ in 0..indent {
             self.out.push_str("    ");
         }
@@ -449,7 +477,8 @@ impl<'a> Emitter<'a> {
         self.line(0, "");
         self.line(
             0,
-            "/// Runs a block; `ALL` writes every result back, as the interpreter does.",
+            "/// Runs from a block to the end of its path; `ALL` writes every result back, as the \
+             interpreter does.",
         );
         if p.blocks.is_empty() {
             self.line(
@@ -463,11 +492,20 @@ impl<'a> Emitter<'a> {
                 0,
                 "fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {",
             );
-            self.line(1, "match block.0 {");
+            // The path's blocks run here, one after another, rather than each returning to the
+            // host's loop (SCRIPT-27).
+            self.line(1, "let mut block = block;");
+            self.line(1, "loop {");
+            self.line(2, "let next = match block.0 {");
             for index in 0..p.blocks.len() {
-                self.line(2, &format!("{index} => b{index}::<ALL>(f),"));
+                self.line(3, &format!("{index} => b{index}::<ALL>(f)?,"));
             }
-            self.line(2, "_ => Err(rt::missing_block(block)),");
+            self.line(3, "_ => return Err(rt::missing_block(block)),");
+            self.line(2, "};");
+            self.line(2, "match next {");
+            self.line(3, "Some(next) => block = next,");
+            self.line(3, "None => return Ok(None),");
+            self.line(2, "}");
             self.line(1, "}");
             self.line(0, "}");
         }
@@ -594,8 +632,15 @@ impl<'a> Emitter<'a> {
         self.line(0, "}");
     }
 
+    /// A block: its ops, the breakpoint check and the terminator. `run::<true>` charges the
+    /// budget before every op and the terminator, as the interpreter does. `run::<false>`
+    /// charges once per group: a run of quiet ops (no fault, no effect anyone sees under
+    /// `Live`) and the op or terminator after them (SCRIPT-27). A budget that runs out part way
+    /// through a group runs out on the same op as the interpreter's, since the quiet ops it
+    /// would have run first change nothing anyone sees, and `charge_n` counts them.
     fn block(&mut self, id: BlockId, block: &IrBlock) {
         self.locals.clear();
+        self.reads.borrow_mut().clear();
         self.line(
             0,
             &format!("/// Block {}, from node {}.", id.0, block.node.0),
@@ -604,6 +649,7 @@ impl<'a> Emitter<'a> {
             0,
             &format!("fn b{}<const ALL: bool>(f: &mut F<'_>) -> Step {{", id.0),
         );
+        let mut ops = Vec::new();
         for (index, op) in block.ops.iter().enumerate() {
             let node = self
                 .program
@@ -612,13 +658,57 @@ impl<'a> Emitter<'a> {
                     op: index as u32,
                 })
                 .map(|n| n.0);
+            let start = self.out.len();
+            self.effect = false;
             self.op(op, node);
+            ops.push((self.out.split_off(start), self.effect));
         }
-        self.line(1, &format!("f.end_block(BlockId({}));", id.0));
-        self.line(1, "f.charge()?;");
+        let mut group = 0u64;
+        let mut text = String::new();
+        for (op, effect) in ops {
+            text.push_str(&op);
+            group += 1;
+            if effect {
+                let text = std::mem::take(&mut text);
+                if group == 1 {
+                    // One op charges alike either way.
+                    let text = text.replacen(Self::ALL_CHARGE, "    f.charge()?;\n", 1);
+                    self.out.push_str(&text);
+                } else {
+                    self.line(1, &format!("if !ALL {{ f.charge_n({group})?; }}"));
+                    self.out.push_str(&text);
+                }
+                group = 0;
+            }
+        }
+        // The last group ends with the terminator.
+        if group == 0 {
+            self.line(1, &format!("f.end_block(BlockId({}));", id.0));
+            self.line(1, "f.charge()?;");
+        } else {
+            self.line(
+                1,
+                &format!(
+                    "if !ALL {{ f.charge_end({}, BlockId({}))?; }}",
+                    group + 1,
+                    id.0
+                ),
+            );
+            self.out.push_str(&text);
+            self.line(1, &format!("f.end_block(BlockId({}));", id.0));
+            self.line(1, "if ALL { f.charge()?; }");
+        }
         let term = self.term(&block.term);
         self.line(1, &term);
         self.line(0, "}");
+    }
+
+    /// An op's charge under `run::<true>`, as [`Self::charge`] writes it.
+    const ALL_CHARGE: &str = "    if ALL { f.charge()?; }\n";
+
+    /// An op's charge under `run::<true>`; `block` adds `run::<false>`'s group charges.
+    fn charge(&mut self) {
+        self.line(1, "if ALL { f.charge()?; }");
     }
 
     /// The `.map_err` that prefixes an op's fault with its node, as the interpreter does.
@@ -708,18 +798,54 @@ impl<'a> Emitter<'a> {
         }
         let r = reg.0;
         self.usage.borrow_mut().read.insert(r);
-        match want {
-            Want::Bool => format!("f.boolean(Reg({r}))"),
-            Want::Int => format!("f.int(Reg({r}))"),
-            Want::Float => format!("f.float(Reg({r}))"),
-            Want::Part => format!("f.float(Reg({r})) as f32"),
-            Want::Vec2 => format!("f.vec2(Reg({r}))"),
-            Want::Vec3 => format!("f.vec3(Reg({r}))"),
-            Want::Vec4 => format!("f.vec4(Reg({r}))"),
-            Want::Quat => format!("f.quat(Reg({r}))"),
-            Want::Transform => format!("f.transform(Reg({r}))"),
-            Want::Entity => format!("f.entity(Reg({r}))"),
-            Want::Raw => format!("f.get(Reg({r}))"),
+        // Each register is read through the frame once per block and accessor (SCRIPT-27): the
+        // first read goes into a local, which later reads use until an op writes the register
+        // through the frame. Reads have no effect, so reading at the first use is the same.
+        let (key, suffix) = match want {
+            Want::Part => (Want::Float, " as f32"),
+            want => (want, ""),
+        };
+        if let Some(name) = self.reads.borrow().get(&(r, key)) {
+            return format!("{name}{suffix}");
+        }
+        let (read, tag) = match key {
+            Want::Bool => ("boolean", "b"),
+            Want::Int => ("int", "i"),
+            Want::Float | Want::Part => ("float", "f"),
+            Want::Vec2 => ("vec2", "v2"),
+            Want::Vec3 => ("vec3", "v3"),
+            Want::Vec4 => ("vec4", "v4"),
+            Want::Quat => ("quat", "q"),
+            Want::Transform => ("transform", "t"),
+            Want::Entity => ("entity", "e"),
+            Want::Raw => ("get", "v"),
+        };
+        let name = format!("f{r}_{tag}");
+        self.pre
+            .borrow_mut()
+            .push(format!("let {name} = f.{read}(Reg({r}));"));
+        self.reads.borrow_mut().insert((r, key), name.clone());
+        format!("{name}{suffix}")
+    }
+
+    /// Whether an op's result in `dst`, read with `dst`'s own accessor, is the value the op
+    /// writes: `dst` always holds its start value's type (SCRIPT-27).
+    fn typed(&self, dst: Reg) -> bool {
+        self.stable.get(dst.0 as usize).copied().unwrap_or(false)
+    }
+
+    /// `rt`'s reader for a register of `dst`'s type.
+    fn reader(&self, dst: Reg) -> &'static str {
+        match self.ty(dst) {
+            PinType::Exec | PinType::Bool => "rt::bool_of",
+            PinType::Int => "rt::int_of",
+            PinType::Float => "rt::float_of",
+            PinType::Vec2 => "rt::vec2_of",
+            PinType::Vec3 => "rt::vec3_of",
+            PinType::Vec4 => "rt::vec4_of",
+            PinType::Quat => "rt::quat_of",
+            PinType::Transform => "rt::transform_of",
+            PinType::Entity => "rt::entity_of",
         }
     }
 
@@ -733,6 +859,7 @@ impl<'a> Emitter<'a> {
         let live = self.live.as_ref().is_none_or(|live| live.contains(&dst.0));
         if live {
             self.line(1, &set);
+            self.effect = true;
         } else {
             self.line(1, "if ALL {");
             self.line(2, &set);
@@ -742,9 +869,12 @@ impl<'a> Emitter<'a> {
         self.locals.insert(dst.0);
     }
 
-    /// A register written through the frame: the block no longer holds a local for it.
+    /// A register written through the frame: the block no longer holds a local for it, nor an
+    /// earlier read of it.
     fn forget(&mut self, reg: Reg) {
         self.locals.remove(&reg.0);
+        self.reads.borrow_mut().retain(|(r, _), _| *r != reg.0);
+        self.effect = true;
     }
 
     fn comment(&mut self, node: Option<u64>, what: &str) {
@@ -759,19 +889,19 @@ impl<'a> Emitter<'a> {
         match op {
             IrOp::Unary { op, dst, a } => {
                 self.comment(node, &format!("{op:?}"));
-                self.line(1, "f.charge()?;");
+                self.charge();
                 let expr = self.unary(*op, *a);
                 self.bind(*dst, &expr);
             }
             IrOp::Binary { op, dst, a, b } => {
                 self.comment(node, &format!("{op:?}"));
-                self.line(1, "f.charge()?;");
+                self.charge();
                 let expr = self.binary(*op, *a, *b);
                 self.bind(*dst, &expr);
             }
             IrOp::Ternary { op, dst, a, b, c } => {
                 self.comment(node, &format!("{op:?}"));
-                self.line(1, "f.charge()?;");
+                self.charge();
                 let (fa, fb, fc) = (
                     self.operand(*a, Want::Float),
                     self.operand(*b, Want::Float),
@@ -791,7 +921,7 @@ impl<'a> Emitter<'a> {
             }
             IrOp::MakeVec3 { dst, x, y, z } => {
                 self.comment(node, "MakeVec3");
-                self.line(1, "f.charge()?;");
+                self.charge();
                 let expr = format!(
                     "Vec3::new({}, {}, {})",
                     self.operand(*x, Want::Part),
@@ -802,7 +932,7 @@ impl<'a> Emitter<'a> {
             }
             IrOp::BreakVec3 { src, x, y, z } => {
                 self.comment(node, "BreakVec3");
-                self.line(1, "f.charge()?;");
+                self.charge();
                 let v = self.operand(*src, Want::Vec3);
                 for (reg, field) in [(*x, "x"), (*y, "y"), (*z, "z")] {
                     self.bind(reg, &format!("f64::from({v}.{field})"));
@@ -810,7 +940,7 @@ impl<'a> Emitter<'a> {
             }
             IrOp::Make { what, dst, parts } => {
                 self.comment(node, &format!("Make {what:?}"));
-                self.line(1, "f.charge()?;");
+                self.charge();
                 let part = |e: &Self, i: usize| e.operand(parts[i], Want::Part);
                 let expr = match what {
                     Compound::Vec2 => format!("Vec2::new({}, {})", part(self, 0), part(self, 1)),
@@ -839,7 +969,7 @@ impl<'a> Emitter<'a> {
             }
             IrOp::Break { what, src, parts } => {
                 self.comment(node, &format!("Break {what:?}"));
-                self.line(1, "f.charge()?;");
+                self.charge();
                 match what {
                     Compound::Vec2 | Compound::Vec4 | Compound::Quat => {
                         let (v, fields): (String, &[&str]) = match what {
@@ -863,20 +993,23 @@ impl<'a> Emitter<'a> {
             }
             IrOp::Widen { dst, src } => {
                 self.comment(node, "Int to Float");
-                self.line(1, "f.charge()?;");
+                self.charge();
                 let expr = self.operand(*src, Want::Float);
                 self.bind(*dst, &expr);
             }
             IrOp::Copy { dst, src } => {
                 self.comment(node, "Copy");
-                self.line(1, "f.charge()?;");
-                if self.constant.get(src.0 as usize) == Some(&true) || self.locals.contains(&src.0)
+                self.charge();
+                // A constant, a local, or a register that always holds its own type: its typed
+                // read is the value copied.
+                if (self.constant.get(src.0 as usize) == Some(&true)
+                    || self.locals.contains(&src.0)
+                    || self.typed(*src))
+                    && self.ty(*src) == self.ty(*dst)
                 {
                     let expr = self.operand(*src, Want::of(self.ty(*src)));
-                    if self.ty(*src) == self.ty(*dst) {
-                        self.bind(*dst, &expr);
-                        return;
-                    }
+                    self.bind(*dst, &expr);
+                    return;
                 }
                 let value = self.operand(*src, Want::Raw);
                 self.line(1, &format!("f.set(Reg({}), {value});", dst.0));
@@ -890,9 +1023,18 @@ impl<'a> Emitter<'a> {
                     .get(*var as usize)
                     .map_or("?", |v| v.name.as_str());
                 self.comment(node, &format!("variable {name:?}"));
-                self.line(1, "f.charge()?;");
-                self.line(1, &format!("f.load_var({var}, Reg({})){at}?;", dst.0));
-                self.forget(*dst);
+                self.charge();
+                if self.typed(*dst) {
+                    // A variable the layout has is in the state the code runs on, so reading
+                    // it cannot fault: the load is quiet unless its result is live.
+                    let missing = *var as usize >= self.program.state_layout.variables.len();
+                    let read = self.reader(*dst);
+                    self.bind(*dst, &format!("{read}(&f.var({var}){at}?)"));
+                    self.effect |= missing;
+                } else {
+                    self.line(1, &format!("f.load_var({var}, Reg({})){at}?;", dst.0));
+                    self.forget(*dst);
+                }
             }
             IrOp::StoreVar { var, src } => {
                 let name = self
@@ -902,19 +1044,31 @@ impl<'a> Emitter<'a> {
                     .get(*var as usize)
                     .map_or("?", |v| v.name.as_str());
                 self.comment(node, &format!("set variable {name:?}"));
-                self.line(1, "f.charge()?;");
+                self.charge();
+                self.effect = true;
                 let value = self.operand(*src, Want::Raw);
                 self.line(1, &format!("f.store_var({var}, {value}){at}?;"));
             }
             IrOp::HostGet { dst, item } => {
                 self.comment(node, &format!("get {:?}", self.item_name(*item)));
-                self.line(1, "f.charge()?;");
-                self.line(1, &format!("f.host_get({item}, Reg({})){at}?;", dst.0));
-                self.forget(*dst);
+                self.charge();
+                self.effect = true;
+                if self.typed(*dst) {
+                    let read = self.reader(*dst);
+                    let ty = self.ty(*dst);
+                    self.bind(
+                        *dst,
+                        &format!("{read}(&f.host_value({item}, PinType::{ty:?}){at}?)"),
+                    );
+                } else {
+                    self.line(1, &format!("f.host_get({item}, Reg({})){at}?;", dst.0));
+                    self.forget(*dst);
+                }
             }
             IrOp::HostSet { item, src } => {
                 self.comment(node, &format!("set {:?}", self.item_name(*item)));
-                self.line(1, "f.charge()?;");
+                self.charge();
+                self.effect = true;
                 let value = self.operand(*src, Want::Raw);
                 self.line(1, &format!("f.host_set({item}, {value}){at}?;"));
             }
@@ -923,27 +1077,45 @@ impl<'a> Emitter<'a> {
                 match self.options.direct(&name) {
                     Some(direct) if direct.params.len() == args.len() => {
                         self.comment(node, &format!("call {name:?}, directly"));
-                        self.line(1, "f.charge()?;");
+                        self.charge();
+                        self.effect = true;
                         self.direct_call(&direct, &name, args, *dst, node);
                     }
                     _ => {
                         self.comment(node, &format!("call {name:?}"));
-                        self.line(1, "f.charge()?;");
+                        self.charge();
+                        self.effect = true;
                         let values: Vec<String> =
                             args.iter().map(|a| self.operand(*a, Want::Raw)).collect();
-                        let dst_text = match dst {
-                            Some(d) => format!("Some(Reg({}))", d.0),
-                            None => "None".to_string(),
-                        };
-                        self.line(
-                            1,
-                            &format!(
-                                "f.host_call({item}, &[{}], {dst_text}){at}?;",
-                                values.join(", ")
-                            ),
-                        );
-                        if let Some(d) = dst {
-                            self.forget(*d);
+                        let values = values.join(", ");
+                        match dst {
+                            Some(d) if self.typed(*d) => {
+                                let read = self.reader(*d);
+                                let ty = self.ty(*d);
+                                self.bind(
+                                    *d,
+                                    &format!(
+                                        "{read}(&f.host_call_value({item}, &[{values}], \
+                                         PinType::{ty:?}){at}?)"
+                                    ),
+                                );
+                            }
+                            Some(d) => {
+                                self.line(
+                                    1,
+                                    &format!(
+                                        "f.host_call({item}, &[{values}], Some(Reg({}))){at}?;",
+                                        d.0
+                                    ),
+                                );
+                                self.forget(*d);
+                            }
+                            None => {
+                                self.line(
+                                    1,
+                                    &format!("f.host_call({item}, &[{values}], None){at}?;"),
+                                );
+                            }
                         }
                     }
                 }
@@ -956,7 +1128,7 @@ impl<'a> Emitter<'a> {
                 gust,
             } => {
                 self.comment(node, "wind");
-                self.line(1, "f.charge()?;");
+                self.charge();
                 let p = self.operand(*position, Want::Vec3);
                 let a = self.operand(*altitude, Want::Part);
                 self.line(1, &format!("let wind = f.wind({p}, {a});"));
@@ -966,7 +1138,7 @@ impl<'a> Emitter<'a> {
             }
             IrOp::Time { seconds, tick } => {
                 self.comment(node, "time");
-                self.line(1, "f.charge()?;");
+                self.charge();
                 self.bind(*seconds, "f.game_seconds()");
                 self.bind(*tick, "f.tick()");
             }
@@ -977,7 +1149,8 @@ impl<'a> Emitter<'a> {
                     .get(*event as usize)
                     .map_or("?", String::as_str);
                 self.comment(node, &format!("emit {name:?}"));
-                self.line(1, "f.charge()?;");
+                self.charge();
+                self.effect = true;
                 self.line(1, &format!("f.emit({event}){at}?;"));
             }
         }
@@ -1252,6 +1425,70 @@ fn conv_want(conv: Conv) -> Want {
         Conv::Quat => Want::Quat,
         Conv::Transform => Want::Transform,
         Conv::Entity | Conv::OptionEntity => Want::Entity,
+    }
+}
+
+/// For each register, whether every value it can hold has its start value's type (SCRIPT-27).
+/// Ops that compute a result write the result's type, and host reads and calls through the
+/// bindings convert to the register's current type, so only a copy from a register of another
+/// type (or one that is not stable), a variable of another type and an entry's event output of
+/// another type can change it.
+fn stable_registers(program: &GraphProgram) -> Vec<bool> {
+    let ty = |reg: Reg| program.registers.get(reg.0 as usize).map(Value::ty);
+    let mut stable = vec![true; program.registers.len()];
+    let unstable = |stable: &mut Vec<bool>, reg: Reg| {
+        if let Some(s) = stable.get_mut(reg.0 as usize) {
+            *s = false;
+        }
+    };
+    for entry in &program.entries {
+        for (index, reg) in entry.outputs.iter().enumerate() {
+            // What the host writes: `dt` and the tick for a tick, the other entity otherwise.
+            let payload = match entry.event {
+                EntryEvent::BeginPlay => None,
+                EntryEvent::Tick if index == 0 => Some(PinType::Float),
+                EntryEvent::Tick => Some(PinType::Int),
+                _ => Some(PinType::Entity),
+            };
+            if payload.is_some() && payload != ty(*reg) {
+                unstable(&mut stable, *reg);
+            }
+        }
+    }
+    for block in &program.blocks {
+        for op in &block.ops {
+            if let IrOp::LoadVar { dst, var } = op {
+                // A variable holds values of its type (stores and the host's writes convert to
+                // it), and starts with its default.
+                let var_ty = program
+                    .state_layout
+                    .variables
+                    .get(*var as usize)
+                    .filter(|v| v.default.ty() == v.ty)
+                    .map(|v| v.ty);
+                if var_ty != ty(*dst) {
+                    unstable(&mut stable, *dst);
+                }
+            }
+        }
+    }
+    loop {
+        let mut changed = false;
+        for block in &program.blocks {
+            for op in &block.ops {
+                if let IrOp::Copy { dst, src } = op {
+                    let src_ok = ty(*src) == ty(*dst)
+                        && stable.get(src.0 as usize).copied().unwrap_or(false);
+                    if !src_ok && stable.get(dst.0 as usize) == Some(&true) {
+                        unstable(&mut stable, *dst);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            return stable;
+        }
     }
 }
 

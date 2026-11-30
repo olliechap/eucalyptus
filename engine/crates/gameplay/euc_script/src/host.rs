@@ -234,18 +234,23 @@ impl GraphModule {
     /// Runs every entry `matches` accepts, writing `payload` into the entry's outputs first.
     fn run_entries<C>(
         &mut self,
-        matches: &dyn Fn(&EntryEvent) -> bool,
-        payload: &dyn Fn(&EntryEvent, usize) -> Option<Value>,
+        matches: impl Fn(&EntryEvent) -> bool,
+        payload: impl Fn(&EntryEvent, usize) -> Option<Value>,
         ctx: &mut C,
         bindings: &mut HostBindings<C>,
         env: &TickEnv,
         queue: &mut std::collections::VecDeque<ScriptEvent>,
     ) -> Result<(), String> {
+        // Most events match no entry of most modules: those cost one scan, no stopwatch and
+        // no program clone (SCRIPT-27).
+        let Some(first) = self.program.entries.iter().position(|e| matches(&e.event)) else {
+            return Ok(());
+        };
         let started = euc_kernel::Stopwatch::start();
         let program = Arc::clone(&self.program);
         let mut result = Ok(());
-        for entry in &program.entries {
-            if !matches(&entry.event) {
+        for (index, entry) in program.entries.iter().enumerate().skip(first) {
+            if index != first && !matches(&entry.event) {
                 continue;
             }
             for (index, reg) in entry.outputs.iter().enumerate() {
@@ -314,15 +319,17 @@ impl GraphModule {
         env: &TickEnv,
         queue: &mut std::collections::VecDeque<ScriptEvent>,
     ) -> Result<(), String> {
+        let due = |slot: &SlotState| matches!(slot, SlotState::Delay { due: Some(due) } if *due <= env.tick);
+        let Some(first) = self.state.slots.iter().position(due) else {
+            return Ok(());
+        };
         let started = euc_kernel::Stopwatch::start();
         let program = Arc::clone(&self.program);
         let mut result = Ok(());
-        for slot in 0..self.state.slots.len() {
-            let fire = matches!(
-                self.state.slots[slot],
-                SlotState::Delay { due: Some(due) } if due <= env.tick
-            );
-            if !fire {
+        for slot in first..self.state.slots.len() {
+            // A block run here cannot make a delay due this tick: a delay of no ticks continues
+            // at once and any other is due later.
+            if !due(&self.state.slots[slot]) {
                 continue;
             }
             self.state.slots[slot] = SlotState::Delay { due: None };
@@ -743,8 +750,8 @@ impl ScriptHost {
             }
             self.graphs[i].state.begun = true;
             let result = self.graphs[i].run_entries(
-                &|e| *e == EntryEvent::BeginPlay,
-                &|_, _| None,
+                |e| *e == EntryEvent::BeginPlay,
+                |_, _| None,
                 ctx,
                 bindings,
                 env,
@@ -767,8 +774,8 @@ impl ScriptHost {
             }
             let (dt, tick) = (env.dt, env.tick as i64);
             let result = self.graphs[i].run_entries(
-                &|e| *e == EntryEvent::Tick,
-                &|_, index| match index {
+                |e| *e == EntryEvent::Tick,
+                |_, index| match index {
                     0 => Some(Value::Float(dt)),
                     _ => Some(Value::Int(tick)),
                 },
@@ -789,8 +796,10 @@ impl ScriptHost {
             }
             let stats = &mut module.stats;
             stats.ticks += 1;
-            stats.ops_last_tick = module.counters.ops;
-            stats.ops_total += module.counters.ops;
+            // The ops a module ran are the budget it used.
+            let ops = budget - module.budget;
+            stats.ops_last_tick = ops;
+            stats.ops_total += ops;
             stats.host_calls += module.counters.host_calls;
             stats.cpu_us_last_tick = module.cpu_us;
             stats.cpu_us_max = stats.cpu_us_max.max(module.cpu_us);
@@ -831,8 +840,8 @@ impl ScriptHost {
                     continue;
                 }
                 let result = self.graphs[i].run_entries(
-                    &|e| event.matches(e),
-                    &|_, _| Some(Value::Entity(other)),
+                    |e| event.matches(e),
+                    |_, _| Some(Value::Entity(other)),
                     ctx,
                     bindings,
                     env,

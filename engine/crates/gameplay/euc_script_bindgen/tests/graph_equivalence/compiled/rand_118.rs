@@ -1,7 +1,7 @@
 //! Graph `rand_118` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x8036a6efecb5c0a4`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x8036a6efecb5c0a4`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_118`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_118", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_118", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x8036a6efecb5c0a4;
@@ -56,14 +56,21 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::WriteProperty("p.quat".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -72,45 +79,54 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 3: set variable "v2"
     f.charge()?;
     f.store_var(2, Value::Vec3(Vec3::ZERO)).map_err(|e| rt::at_node(3, e))?;
+    if !ALL { f.charge_end(2, BlockId(0))?; }
     // node 3: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r2: Vec3 = Vec3::ZERO;
     if ALL {
         f.set(Reg(2), Value::Vec3(r2));
     }
     f.end_block(BlockId(0));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(Some(BlockId(1)))
 }
 
 /// Block 1, from node 4.
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(3)?; }
     // node 6: IntMul
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r4: i64 = i64::wrapping_mul(7, 2);
     if ALL {
         f.set(Reg(4), Value::Int(r4));
     }
     // node 5: Int to Float
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r17: f64 = rt::widen(r4);
     if ALL {
         f.set(Reg(17), Value::Float(r17));
     }
     // node 9: get "p.vec4"
-    f.charge()?;
-    f.host_get(1, Reg(10)).map_err(|e| rt::at_node(9, e))?;
+    if ALL { f.charge()?; }
+    let r10: Vec4 = rt::vec4_of(&f.host_value(1, PinType::Vec4).map_err(|e| rt::at_node(9, e))?);
+    if ALL {
+        f.set(Reg(10), Value::Vec4(r10));
+    }
     // node 10: get "p.vec4"
     f.charge()?;
-    f.host_get(1, Reg(11)).map_err(|e| rt::at_node(10, e))?;
+    let r11: Vec4 = rt::vec4_of(&f.host_value(1, PinType::Vec4).map_err(|e| rt::at_node(10, e))?);
+    if ALL {
+        f.set(Reg(11), Value::Vec4(r11));
+    }
+    if !ALL { f.charge_n(5)?; }
     // node 8: Vec4Add
-    f.charge()?;
-    let r9: Vec4 = f.vec4(Reg(10)) + f.vec4(Reg(11));
+    if ALL { f.charge()?; }
+    let r9: Vec4 = r10 + r11;
     if ALL {
         f.set(Reg(9), Value::Vec4(r9));
     }
     // node 7: Break Vec4
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r5: f64 = f64::from(r9.x);
     if ALL {
         f.set(Reg(5), Value::Float(r5));
@@ -128,7 +144,7 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(8), Value::Float(r8));
     }
     // node 11: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r12: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(12), Value::Float(r12));
@@ -138,13 +154,13 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(13), Value::Int(r13));
     }
     // node 5: Make Quat
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r3: Quat = rt::quat_make(r17 as f32, 0.0, r6 as f32, r12 as f32);
     if ALL {
         f.set(Reg(3), Value::Quat(r3));
     }
     // node 4: set "p.quat"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.host_set(0, Value::Quat(r3)).map_err(|e| rt::at_node(4, e))?;
     f.end_block(BlockId(1));
     f.charge()?;
