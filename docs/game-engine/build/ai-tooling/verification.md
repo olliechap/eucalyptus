@@ -2530,11 +2530,51 @@ elsewhere, and replication's "the writer fell behind" stays (VER-26).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | todo |
+| P4 | XS | — | in_progress |
 
 **Goal.** Filed by the PR #706 review (`reviews/p4m-b6a-pr706-review-ecs.md`, S2). `euc_verify`'s `EcsSource` never gives a world a job system, so its worker-count comparison runs a Parallel-mode world's waves inline, in wave order, for every ECS world: the comparison runs no threads. Give a Parallel build a job system with the given worker count (or a probed Shuffle seed), as ECS-26's T5 now does by hand.
 
-**Tests.** A fixture whose wave order matters, with the checker's own job system, diverges when the executor's sort is removed.
+**Read first.** Module spec: "Determinism checker" (What to build item 10) and its procedure (run with worker counts 1 and N). ECS spec, deterministic mode and parallel execution; ECS-04 (`World::set_job_system`: without one, `ExecutorMode::Parallel` runs a wave inline), ECS-26 (the sort in `World::execute` that applies a wave's commands in schedule order, T5). Kernel spec item 16 and `euc_kernel::JobMode` (`Normal`, `Shuffle { seed }`). `euc_verify/src/determinism.rs` (`EcsSource`, `EcsRun`), `euc_verify/tests/determinism.rs`, `euc_ecs/tests/headless.rs` (the `xtask determinism` step's own `SimSource`, which already builds its pools).
+
+**Change.** `euc_verify` only: `src/determinism.rs` (`EcsJobs`, `EcsSource::jobs`, the constructors, `start`), `tests/determinism.rs` (T5 moves to the checker's Shuffle; the new wave-order fixture), `Cargo.toml` (`euc_kernel` from a dev-dependency to a dependency; `euc_ecs` already links it, so the lock does not change). `euc_ecs` and `euc_kernel` are used as they are.
+
+**API.**
+
+```rust
+/// The job system an [`EcsSource`] gives a world built in `ExecutorMode::Parallel`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EcsJobs {
+    /// A pool of the run's worker count (`JobSystem::new(workers)`): real threads.
+    #[default]
+    Threads,
+    /// A shuffling pool (`JobMode::Shuffle { seed }`): a seeded legal wave order, the same on
+    /// every machine; for a seed probed to start a wave's later system first.
+    Shuffle { seed: u64 },
+    /// The build closure sets its own (or none); the checker leaves the world as built.
+    FromBuild,
+}
+pub struct EcsSource<F> { pub name: String, pub build: F, pub jobs: EcsJobs }
+impl<F: Fn(usize) -> euc_ecs::World> EcsSource<F> {
+    pub fn new(name: impl Into<String>, build: F) -> Self;   // jobs: Threads
+    pub fn with_jobs(self, jobs: EcsJobs) -> Self;
+}
+```
+
+`start(workers)` builds the world; when its executor is `Parallel` it sets the job system `jobs` names, replacing one the build set, except for `FromBuild`. A world in `Deterministic` mode is left alone, so the serial run stays serial.
+
+**Steps.** 1. The enum, the field and the constructors; `start` sets the pool. 2. Move T5 onto `EcsJobs::Shuffle { seed: 1 }`. 3. The wave-order fixture and its tests. 4. Remove the sort in `World::execute` locally, see the Shuffle test fail, restore it (nothing of it is committed). 5. Time the `euc_verify` determinism tests and the `xtask determinism` step before and after.
+
+**Tests** (`euc_verify/tests/determinism.rs`).
+- A fixture whose wave order matters: two function systems in one wave each push a `Commands` insert of the same component on the same entity, the later one's value wins at the sync point. With the checker's `EcsJobs::Shuffle` at a seed the test probes to start the later system first (the systems log their start order), the checker holds over 60 ticks, and the run's plan has the two systems in one wave.
+- The same fixture on the default `EcsJobs::Threads` holds, and its systems ran on threads other than the checker's (the systems record their thread ids), so the comparison ran threads.
+- A Deterministic build gets no pool: its systems run on the caller's thread.
+- Mutation: with the sort in `World::execute` removed, the Shuffle test diverges (logged in the Built paragraph, not committed).
+
+**Settings.** None.
+
+**Done when.** An `EcsSource` comparison of a Parallel world runs its waves as jobs on a pool, the tests above pass, the mutation fails them, and the `xtask determinism` step's time is reported before and after.
+
+**Review.** The default replaces a pool the build set: a caller that wants its own uses `FromBuild`. The `xtask determinism` step does not use `EcsSource` (its `SimSource` in `euc_ecs/tests/headless.rs` already builds pools), so its time should not move.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (determinism); [ecs.md](../../modules/core/ecs.md) (deterministic mode).
 
