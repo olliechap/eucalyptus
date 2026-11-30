@@ -1020,3 +1020,40 @@ fn measure_surface_cache_update() {
         gpu.destroy(&device);
     }
 }
+
+/// LGT-43: the flat-material twin is the per-triangle capture with each part's card albedo and
+/// emissive, and refuses triangles outside every part.
+#[test]
+fn capture_cards_flat_matches_capture_cards() {
+    use euc_lighting::surface_cache::{capture_cards_flat, card_albedo, CardMaterial};
+    let h = [1.0, 0.5, 0.75];
+    let (p, idx) = box_mesh(h);
+    let cards = box_cards(h, 4.0);
+    let a = CardMaterial {
+        base_color: [0.9, 0.7, 0.3],
+        roughness: 0.3,
+        metallic: 1.0,
+        emissive: [0.0; 3],
+    };
+    let b = CardMaterial {
+        base_color: [0.8, 0.3, 0.2],
+        roughness: 0.6,
+        metallic: 0.0,
+        emissive: [0.0, 2.0, 4.0],
+    };
+    let flat = capture_cards_flat(&p, &idx, &[(0..12, a), (12..36, b)], &cards).unwrap();
+    let albedo: Vec<[f32; 3]> = (0..12)
+        .map(|t| {
+            let m = if t < 4 { a } else { b };
+            card_albedo(m.base_color, m.roughness, m.metallic)
+        })
+        .collect();
+    let emissive: Vec<[f32; 3]> = (0..12)
+        .map(|t| if t < 4 { a.emissive } else { b.emissive })
+        .collect();
+    assert_eq!(
+        flat,
+        capture_cards(&p, &idx, &albedo, &emissive, &cards).unwrap()
+    );
+    assert!(capture_cards_flat(&p, &idx, &[(0..12, a)], &cards).is_err());
+}

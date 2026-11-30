@@ -417,7 +417,10 @@ fn card_capture_records_enter_the_manifest_only_when_on() {
         .collect();
     assert_eq!(
         cards,
-        ["materials.standard.masked.card", "materials.standard.opaque.card"]
+        [
+            "materials.standard.masked.card",
+            "materials.standard.opaque.card"
+        ]
     );
     let rest: Vec<_> = on
         .records

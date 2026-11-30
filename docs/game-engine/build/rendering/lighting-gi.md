@@ -1949,7 +1949,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-41 | doing |
+| P4 | M | LGT-41 | review |
 
 **Goal.** The surface cache's cards (LGT-09) hold each texel's albedo, emissive, normal and depth,
 captured on the CPU from per-triangle colours a game passes (`capture_cards`). A textured,
@@ -2113,6 +2113,84 @@ keeps its CPU capture. No per-frame GPU allocation beyond the scratch grown to t
 
 **Spec.** "Global illumination" item 3; LGT-09's Built paragraph ("Still open"); split from
 LGT-41.
+
+**Built (review).** As above. **A new material shader variant, `ShaderVariant::CardCapture`:
+its modules and pipelines (`materials.<m>.card`) are new, so a project that turns SDF GI on with
+GI meshes that name their materials, and cooks PSOs with `PsoCook::set_card_capture(true)`, must
+re-cook its PSO payload to prewarm them.** No existing material module's text or hash changes
+(the pinned `STANDARD_OPAQUE_HASH` and `standard_modules_hash_as_before_virtual_textures` pass
+unchanged, so no golden was reblessed), and no existing pipeline, binding or graph pass changes:
+the variant compiles only for materials a GI mesh's `gpu` names, and a cook without
+`set_card_capture` writes the manifest it wrote before (tested). The surface cache's albedo,
+normal and depth, and emissive atlas layers gain `STORAGE` usage (the capture writes them);
+their formats, sizes and the light and combine passes are unchanged. No new crate, dependency
+or layer edge. Provisional on: LGT-41, LGT-44 and LGT-09 (review), and carries forward their
+Person checks.
+Measured on lavapipe (llvmpipe, LLVM 20.1):
+- The GPU capture against the cook's (`capture_cards_flat`) on a two-material box at levels 0,
+  1 and 2 (18 cards, 2,600 texels): every texel's validity equal, albedo within two 8-bit steps
+  (the scratch stores the base colour in 8 bits before the BRDF's albedo), depth within 1e-3,
+  emissive within 1e-3 relative, normals within 0.004 (the standard material's flat normal map
+  is 8-bit: its 128 is 0.0039 off 0.5, as in the G-buffer).
+- The textured gate scene: the floor's red-over-green ratio in front of the wall's left half
+  against its right, `(R/G left) / (R/G right)`: 1.327 captured through the material, 1.332 for
+  the twin built of a red and a green box (0.4% apart), 1.000 for the per-triangle capture of
+  the wall's one colour.
+Choices made here (the owner delegated design decisions; no Open section is marked Decided):
+- **A separate variant, not an entry in every module.** An entry added to the raster module
+  would change every Surface and Masked module's text and hash and re-cook every shipped PSO;
+  a module of its own (as the resolve variant is) leaves them as they are, and is compiled only
+  where it is used. The spec's hit-lighting permutation (albedo, normal, emissive) is the same
+  shape and can reuse it.
+- **The contract lives in the renderer** (`euc_renderer::card_capture`, `CardCaptureDraw`),
+  as masked shadows' `MaskedShadowDraw` does: lighting never depends on the material crate
+  (no new layer edge). Lighting names the materials it wants
+  (`GpuScene::request_card_captures`), the material feature compiles their variant and
+  publishes a draw with the instance's group 3 and a revision that moves with every write of
+  its parameters, and lighting draws it.
+- **The variant writes the graph's outputs; lighting makes them card attributes.** Four
+  targets (base colour, normal and depth, emissive, roughness/metallic/occlusion/facing), then
+  lighting's own compute pass box-filters them to the card's level as `downsample_capture`
+  does and applies LGT-44's `card_albedo`, from the same table. The material system knows
+  nothing of the surface cache's formats or BRDF fit, and the twin stays exact.
+- **Mesh space, no view.** The capture draws the cooked mesh in its own space (a GI mesh's cards
+  and field are per mesh, shared by its instances), so instance overrides (tint, emission) and
+  world-position-driven graphs see the mesh's space and are not captured per instance; time is
+  0. Virtual textures sample what is resident and write no feedback (no pixel of a view), as
+  shadow entries.
+- **Facing from the rasteriser.** No culling; a one-sided material's back faces write that they
+  are back faces (an invalid texel, as the CPU capture's), a two-sided one's count as front with
+  their normals flipped. The card's projection mirrors on positive cards, which the uniform
+  tells the shader.
+- **Supersampled to the cooked resolution.** A card is rasterised at its resident size times
+  `2^min(level, 2)` (at most 1,024 a side), so at levels 0 to 2 the GPU filters the same texels
+  the CPU capture does; farther cards filter a 4 × 4 block. Scratch targets grow to the largest
+  capture and are kept.
+- **When.** A card is captured when its rectangle does not hold its current capture: it became
+  resident or changed level, or a part's draw revision moved; the plan's new cards first, at
+  most `r.gi.surface_cache_captures` a frame (Low and Medium 16, High and Ultra 64). Until its
+  materials are published, or past the frame's budget, a new card gets its CPU capture, so
+  nothing is ever black; the GPU capture replaces it a frame or two later.
+- **The CPU capture stays.** `GiMeshDesc::captures` is the fallback and the only capture of a
+  mesh without `gpu`; `capture_cards_flat` is the twin for flat materials and what a cook step
+  can run without a GPU.
+Still open:
+- The capture's GPU time on a real GPU: each card is a render pass and a compute dispatch; a
+  camera cut over hundreds of new cards spreads them over frames by the budget. Batching cards
+  into one pass (a scratch atlas) if a person's measurement asks for it.
+- Skinned and world-position-offset meshes: the capture draws the static vertex layout only
+  (GI meshes are static). Instance overrides and per-instance materials of one mesh are not
+  captured (cards are per mesh).
+- The asset cook does not yet fill `GiMeshDesc::gpu` (games pass it with the mesh they upload);
+  wiring cooked GI meshes to their renderer mesh and material instances is the cook's next step
+  with LGT-30's `MeshGiProcessor`.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: PSO payloads of projects that turn SDF GI on are cooked again with
+  `PsoCook::set_card_capture(true)`; the payload gains one `materials.<m>.card` record a Surface
+  and Masked permutation. No existing record changes.
+- Person check: the textured gate's bounds (within 5% of the twin, three times closer than the
+  per-triangle capture) as the gate for this WP.
+- Person check: LGT-44's, LGT-42's, LGT-41's and LGT-09's Person checks, carried forward.
 
 ### LGT-44 SDF GI to the spec's goldens, response and stability
 

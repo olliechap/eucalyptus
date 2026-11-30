@@ -3312,7 +3312,12 @@ mod tests {
             // The card's uniform at group 0, no view, scene or visible list; the material at 3.
             assert!(wgsl.contains("@group(0) @binding(0) var<uniform> u_card: CardCapture;"));
             assert!(wgsl.contains("var<private> u_view: ViewUniforms;"));
-            for absent in ["@group(1)", "@group(2)", "fn mat_gbuffer", "fn instance_tint"] {
+            for absent in [
+                "@group(1)",
+                "@group(2)",
+                "fn mat_gbuffer",
+                "fn instance_tint",
+            ] {
                 assert!(!wgsl.contains(absent), "{absent}");
             }
             assert!(wgsl.contains(&format!("fn {VS_CARD}(")));
@@ -3365,8 +3370,14 @@ mod tests {
             &options(ShaderVariant::CardCapture),
         )
         .unwrap();
-        assert!(!card.wgsl.contains("mat_vt_px = "), "no pixel to write feedback for");
-        assert!(card.wgsl.contains("dpdx("), "implicit derivatives, as the raster");
+        assert!(
+            !card.wgsl.contains("mat_vt_px = "),
+            "no pixel to write feedback for"
+        );
+        assert!(
+            card.wgsl.contains("dpdx("),
+            "implicit derivatives, as the raster"
+        );
     }
 
     #[test]
