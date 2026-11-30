@@ -147,10 +147,10 @@ mod tests {
         assert_eq!(half, [60.0, 45.0, 35.0]);
         for v in [0.0, 0.1, 0.3, 0.7, 1.0] {
             let out = sdf_gi_diffuse(&px(v), 100.0, false);
-            for c in 0..3 {
+            for (c, o) in out.iter().enumerate() {
                 let hi = px(v).probes[c].max(px(v).fallback[c]);
                 let lo = px(v).probes[c].min(px(v).fallback[c]);
-                assert!(out[c] <= hi + 1e-4 && out[c] >= lo - 1e-4, "{v} {c}");
+                assert!(*o <= hi + 1e-4 && *o >= lo - 1e-4, "{v} {c}");
             }
         }
         // GTAO darkens the fallback, and the probes only when asked.
