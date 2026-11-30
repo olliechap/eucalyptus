@@ -646,7 +646,10 @@ impl Queue {
             // below); each signalled value is above the semaphore's current and pending values
             // (serials rise under the submit lock; fence signals were checked to raise their
             // fence, VUID-VkSubmitInfo2-semaphore-03882); each wait is on a value a submit
-            // already made signals, so no wait precedes its signal.
+            // already made signals (a fence's promised value, or the serial of the submit that
+            // carried the newest uploads), so no wait precedes its signal. The staging ring's
+            // pending list, first in the batch, was just recorded from a pool of this queue's
+            // family, and every chunk it reads was closed with no fill still writing it.
             unsafe {
                 shared
                     .raw
