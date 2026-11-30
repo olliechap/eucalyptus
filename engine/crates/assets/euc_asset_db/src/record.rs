@@ -24,6 +24,9 @@ pub mod types {
     pub const COLLIDER: &str = "euc.collider";
     /// A cooked sprite sheet: a regridded RGBA8 texture and its clips (APIPE-17).
     pub const SPRITE_SHEET: &str = "euc.sprite_sheet";
+    /// A cooked virtual texture (`MVTX` pages), a sub-asset of a texture marked virtual
+    /// (APIPE-43).
+    pub const VIRTUAL_TEXTURE: &str = "euc.virtual_texture";
     /// A file the database tracks without knowing its type, such as a glTF's `.bin` buffer.
     pub const FILE: &str = "euc.file";
 }

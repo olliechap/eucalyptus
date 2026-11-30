@@ -373,6 +373,33 @@ impl Content {
         Ok(bytes)
     }
 
+    /// The asset id of the `MVTX` pages a texture marked virtual cooked to (APIPE-43): what the
+    /// renderer's VT runtime streams by byte range (`VtOpen`, `VirtualTextures::add_streamed`).
+    /// Only a package holds them: a content folder is not cooked, and a texture that is not
+    /// virtual has none.
+    pub fn virtual_texture(&self, path: &str) -> Result<AssetId, AssetError> {
+        let id = match self.locate(path, &[types::TEXTURE], "virtual_texture")? {
+            Found::Asset(id) => id,
+            Found::Folder => {
+                return Err(AssetError::Format(format!(
+                    "{path}: a virtual texture streams from a cooked package; cook the content"
+                )))
+            }
+        };
+        let pages = crate::virtual_texture_id(id);
+        let registry = self.registry.as_ref().map(|(registry, _)| registry);
+        let entry = registry.and_then(|registry| {
+            let entry = registry.resolve(pages)?;
+            (registry.type_name(entry.type_index) == Some(types::VIRTUAL_TEXTURE)).then_some(entry)
+        });
+        match entry {
+            Some(entry) => Ok(entry.id),
+            None => Err(AssetError::Format(format!(
+                "{path} has no virtual texture; set virtual: true in its .meta and cook again"
+            ))),
+        }
+    }
+
     /// The bytes of a data file or a plain file (see the module notes).
     pub fn read(&self, path: &str) -> Result<Vec<u8>, AssetError> {
         let scope = LoadingScope::begin(format!("content {path}"));
