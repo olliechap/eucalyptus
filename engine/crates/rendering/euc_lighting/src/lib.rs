@@ -14,6 +14,7 @@ mod agent_surface;
 pub mod baked_cells;
 pub mod bench;
 pub mod captures;
+pub mod card_capture_gpu;
 pub mod cluster;
 pub mod components;
 pub mod denoise;
@@ -63,6 +64,10 @@ pub use captures::{
     CaptureBox, CaptureDesc, CaptureEncoding, CaptureId, CaptureLight, CaptureRefresh,
     CaptureTerms, ReflectionCapture,
 };
+pub use card_capture_gpu::{
+    CaptureSources, CardCaptureStats, CARD_CAPTURE_MAX_SIDE, CARD_CAPTURE_SUPERSAMPLE_LOG2,
+    SURFACE_CACHE_CAPTURE_PASS,
+};
 pub use cluster::{assign_lights, ClusterConfig, ClusterGrid, ClusterView};
 pub use components::{
     AreaLight, AreaShape, CelestialBody, DirectionalLight, EmissiveMeshLight, LightCommon,
@@ -111,14 +116,15 @@ pub use streamed_captures::{
     StreamedCapture, StreamedCaptures, REFLECTION_CAPTURES_NAME, REFLECTION_CAPTURE_NAME,
 };
 pub use surface_cache::{
-    capture_cards, card_albedo, specular_albedo, CacheLighting, CardAtlas, CardCapture, CardTexel,
-    CpuSurfaceCache, FramePlan, GiInstance, GiMeshDesc, GiMeshId, RayHit, ResidentCard,
-    SurfaceCache, SurfaceCacheSettings, SurfaceCacheStats,
+    capture_cards, capture_cards_flat, card_albedo, specular_albedo, CacheLighting, CardAtlas,
+    CardCapture, CardMaterial, CardTexel, CpuSurfaceCache, FramePlan, GiInstance, GiMeshDesc,
+    GiMeshGpu, GiMeshId, RayHit, ResidentCard, SurfaceCache, SurfaceCacheSettings,
+    SurfaceCacheStats,
 };
 pub use surface_cache_gpu::{
-    SurfaceCacheGpu, GI_SDF_CLIPMAP, GI_SDF_CLIPMAP_LISTS, SURFACE_CACHE_COMBINE_PASS,
-    SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_RADIANCE, SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF,
-    SURFACE_CACHE_TRACE_WGSL,
+    CardAttributes, SurfaceCacheGpu, GI_SDF_CLIPMAP, GI_SDF_CLIPMAP_LISTS,
+    SURFACE_CACHE_COMBINE_PASS, SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_RADIANCE,
+    SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF, SURFACE_CACHE_TRACE_WGSL,
 };
 pub use time_keys::{KeyBlend, TimeKeyStats};
 pub use volume::{ShL1, VolumeData, VolumeGrid, VOLUME_PASS};

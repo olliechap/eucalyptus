@@ -161,6 +161,7 @@ pub fn block_desc(block: &Block) -> GiMeshDesc {
         cards,
         sdf: box_sdf(h, cooked_voxel(h)),
         captures,
+        gpu: None,
     }
 }
 

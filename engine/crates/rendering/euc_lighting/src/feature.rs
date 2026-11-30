@@ -64,6 +64,7 @@ use crate::captures::{
     CaptureRefresh, CaptureResidency, PlacedCapture, ReflectionCapture, RuntimeCaptures,
     ScheduledFace, CAPTURE_FACES,
 };
+use crate::card_capture_gpu::{CaptureSources, CardCaptureStats, SURFACE_CACHE_CAPTURE_PASS};
 use crate::cluster::{ClusterConfig, ClusterGrid};
 use crate::components::{
     AreaLight, DirectionalLight, EmissiveMeshLight, LightCommon, LightDesc, LightKind, PointLight,
@@ -119,8 +120,9 @@ use crate::surface_cache::{
     SurfaceCacheSettings, SurfaceCacheStats,
 };
 use crate::surface_cache_gpu::{
-    SurfaceCacheGpu, GI_SDF_CLIPMAP, GI_SDF_CLIPMAP_LISTS, SURFACE_CACHE_COMBINE_PASS,
-    SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_RADIANCE, SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF,
+    CardAttributes, SurfaceCacheGpu, GI_SDF_CLIPMAP, GI_SDF_CLIPMAP_LISTS,
+    SURFACE_CACHE_COMBINE_PASS, SURFACE_CACHE_LIGHT_PASS, SURFACE_CACHE_RADIANCE,
+    SURFACE_CACHE_SCENE, SURFACE_CACHE_SDF,
 };
 use crate::time_keys::TimeKeyStats;
 use crate::timing::GpuTimer;
@@ -1202,6 +1204,30 @@ impl LightingHandle {
     /// What the surface cache held and did as of the last frame it ran.
     pub fn surface_cache_stats(&self) -> SurfaceCacheStats {
         self.lock().surface_cache.stats()
+    }
+
+    /// The card capture's counts (LGT-43): cards captured through their materials on the GPU,
+    /// CPU captures uploaded while waiting, and cards still waiting.
+    pub fn surface_cache_capture_stats(&self) -> CardCaptureStats {
+        self.lock()
+            .surface_cache_gpu
+            .as_ref()
+            .map(|g| g.capture_stats())
+            .unwrap_or_default()
+    }
+
+    /// The surface cache's card attributes (albedo, normal and depth, emissive), once it ran
+    /// (tests and tools).
+    pub fn read_surface_cache_attributes(
+        &self,
+        device: &Device,
+    ) -> Result<CardAttributes, LightingError> {
+        match &self.lock().surface_cache_gpu {
+            Some(gpu) => gpu.read_attributes(device),
+            None => Err(LightingError::BadMeshCards(
+                "the surface cache has not run".into(),
+            )),
+        }
     }
 
     /// What the radiance cache held and did as of the last frame it ran (LGT-39).
@@ -2914,6 +2940,19 @@ impl RenderFeature for LightingFeature {
         self.timer.begin_frame();
         let device = ctx.device;
         let origin = ctx.scene.origin();
+        // The materials whose card captures the surface cache wants (LGT-43); the material
+        // feature compiles and publishes them.
+        let wanted = {
+            let s = self.shared.lock();
+            if s.settings.surface_cache {
+                s.surface_cache.gpu_materials()
+            } else {
+                Default::default()
+            }
+        };
+        if *ctx.scene.card_capture_requests() != wanted {
+            ctx.scene.request_card_captures(wanted);
+        }
         let (lights, probes, emitter_parts) = {
             let mut s = self.shared.lock();
             // The ECS lights and sky from this frame's extract; none without one.
@@ -3291,6 +3330,7 @@ impl LightingFeature {
         &mut self,
         device: &Device,
         shaders: &ShaderLibrary,
+        scene: &euc_renderer::GpuScene,
         graph: &mut RenderGraph,
         view: &View,
         frame: u64,
@@ -3361,15 +3401,36 @@ impl LightingFeature {
             let gpu = shared.surface_cache_gpu.as_mut().expect("made above");
             let rc_gpu = shared.radiance_cache_gpu.as_mut().expect("made above");
             rc_gpu.begin_frame(device, &rc_plan).map_err(lighting_err)?;
-            let dispatch = gpu
+            let sources = CaptureSources {
+                draws: scene.card_capture_draws(),
+                meshes: scene.meshes(),
+                limit: shared.settings.surface_cache_captures,
+            };
+            let (capture, dispatch) = gpu
                 .prepare(
                     device,
                     &shared.surface_cache,
                     &plan,
                     &lighting,
                     Some(rc_gpu.binding(&rc_plan)),
+                    Some(&sources),
                 )
                 .map_err(lighting_err)?;
+            // Cards captured through their materials (LGT-43), before they are lit.
+            if let Some(capture) = capture {
+                let timer = self.timer.clone();
+                graph.add_pass(
+                    SURFACE_CACHE_CAPTURE_PASS,
+                    InsertionPoint::PreDepth,
+                    PassKind::Compute { async_ok: false },
+                    move |pass| {
+                        pass.side_effect();
+                        Box::new(move |ctx| {
+                            capture.record(ctx.encoder, timer.pass(SURFACE_CACHE_CAPTURE_PASS));
+                        })
+                    },
+                );
+            }
             let rc_dispatch = rc_gpu
                 .prepare(device, gpu, &rc_plan)
                 .map_err(lighting_err)?;
@@ -3608,7 +3669,7 @@ impl LightingFeature {
         }
         let model_names = self.models.1.clone();
         // SDF GI's surface cache (LGT-09), once a frame, before any view's passes.
-        self.surface_cache_passes(device, ctx.shaders, graph, view, ctx.frame)?;
+        self.surface_cache_passes(device, ctx.shaders, ctx.scene, graph, view, ctx.frame)?;
         let origin = ctx.scene.origin();
         let (w, h) = (view.width, view.height);
         let paged = self.paged;

@@ -11,14 +11,16 @@
 //! `surface_cache_gpu.rs`. Both do the same arithmetic in the same order: no transcendental
 //! functions, the bounce directions a fixed table, the field read by [`MeshSdf::sample`]'s rule.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use euc_math::{Quat, Vec3, WorldPos};
+use euc_renderer::{MaterialId, MeshHandle};
 
 use crate::components::{LightDesc, LightKind};
 use crate::feature::SunState;
 use crate::lights::GpuLight;
-use crate::mesh_cards::{CardAxis, MeshCards};
+use crate::mesh_cards::{CardAxis, MeshCard, MeshCards};
 use crate::mesh_sdf::MeshSdf;
 use crate::radiance_cache::CpuRadianceCache;
 use crate::sdf_clipmap::{
@@ -77,6 +79,12 @@ const SPECULAR_ALBEDO_B: [f32; 17] = [
     0.0476, 0.0475, 0.0465, 0.0439, 0.0396, 0.0343, 0.0287, 0.0234, 0.0187, 0.0147, 0.0115, 0.0090,
     0.0070, 0.0055, 0.0044, 0.0035, 0.0028,
 ];
+
+/// The tables behind [`specular_albedo`] (`ρ = F0 · A + B` at sixteenths of roughness), for
+/// the GPU capture's copy of it (LGT-43).
+pub(crate) fn specular_albedo_tables() -> (&'static [f32; 17], &'static [f32; 17]) {
+    (&SPECULAR_ALBEDO_A, &SPECULAR_ALBEDO_B)
+}
 
 /// The white-sky albedo of the engine BRDF's specular lobe at perceptual `roughness` (clamped
 /// to 0..1) and normal-incidence reflectance `f0`, interpolated from a table at sixteenths.
@@ -288,6 +296,32 @@ pub fn capture_cards(
         });
     }
     Ok(out)
+}
+
+/// [`capture_cards`] with a flat material for each range of `indices` (LGT-43): each triangle
+/// takes its part's [`card_albedo`] and emissive. It is the CPU twin of the GPU capture for
+/// materials whose outputs are constants, on meshes whose vertex normals are their faces'.
+/// Triangles outside every range are refused.
+pub fn capture_cards_flat(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    parts: &[(Range<u32>, CardMaterial)],
+    cards: &MeshCards,
+) -> Result<Vec<CardCapture>, LightingError> {
+    let triangles = indices.len() / 3;
+    let mut albedo = Vec::with_capacity(triangles);
+    let mut emissive = Vec::with_capacity(triangles);
+    for t in 0..triangles {
+        let first = (t * 3) as u32;
+        let Some((_, m)) = parts.iter().find(|(r, _)| r.contains(&first)) else {
+            return Err(LightingError::BadMeshCards(format!(
+                "triangle {t} is in no part"
+            )));
+        };
+        albedo.push(card_albedo(m.base_color, m.roughness, m.metallic));
+        emissive.push(m.emissive);
+    }
+    capture_cards(positions, indices, &albedo, &emissive, cards)
 }
 
 /// Möller–Trumbore, both faces: the distance along `d` to the triangle, if hit at or past 0.
@@ -608,7 +642,35 @@ impl Default for SurfaceCacheSettings {
 pub struct GiMeshDesc {
     pub cards: MeshCards,
     pub sdf: MeshSdf,
+    /// The cards' CPU captures (per-triangle colours, [`capture_cards`] or
+    /// [`capture_cards_flat`]): what a card holds until its GPU capture is drawn, and always
+    /// when `gpu` is `None`.
     pub captures: Vec<CardCapture>,
+    /// The mesh as the renderer draws it, to capture the cards through each part's material
+    /// graph on the GPU (LGT-43).
+    pub gpu: Option<GiMeshGpu>,
+}
+
+/// A GI mesh's renderer mesh and its materials (LGT-43): the static mesh in the renderer's
+/// [`euc_renderer::MeshPool`], and each range of its indices with the renderer material (an
+/// instance of the material system) that shades it. The mesh must be the one the cards and the
+/// field were cooked from, in the same space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GiMeshGpu {
+    pub mesh: MeshHandle,
+    pub parts: Vec<(Range<u32>, MaterialId)>,
+}
+
+/// A material's flat outputs, for [`capture_cards_flat`]: what a material graph with constant
+/// outputs gives everywhere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CardMaterial {
+    /// Linear base colour.
+    pub base_color: [f32; 3],
+    pub roughness: f32,
+    pub metallic: f32,
+    /// Emitted radiance, nits.
+    pub emissive: [f32; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1177,6 +1239,28 @@ impl SurfaceCache {
 
     pub fn stats(&self) -> SurfaceCacheStats {
         self.stats
+    }
+
+    /// The renderer materials of every registered mesh with a GPU source that has an instance:
+    /// what the material feature compiles card captures for (LGT-43).
+    pub fn gpu_materials(&self) -> BTreeSet<MaterialId> {
+        let mut used = BTreeSet::new();
+        for p in self.instances.values() {
+            if let Some(gpu) = &self.meshes[&p.instance.mesh.0].gpu {
+                used.extend(gpu.parts.iter().map(|(_, m)| *m));
+            }
+        }
+        used
+    }
+
+    /// Card `index` of [`Self::cards`]'s mesh and its cooked card, for a GPU capture: the GPU
+    /// source, the card, and the mesh's bounds (mesh space). `None` without a GPU source.
+    pub fn card_source(&self, index: usize) -> Option<(&GiMeshGpu, &MeshCard, [f32; 3], [f32; 3])> {
+        let card = self.cards.get(index)?;
+        let mesh = &self.meshes[&self.instances[&card.instance].instance.mesh.0];
+        let gpu = mesh.gpu.as_ref()?;
+        let cooked = mesh.cards.cards.iter().find(|c| c.axis == card.axis)?;
+        Some((gpu, cooked, mesh.sdf.mesh_min, mesh.sdf.mesh_max))
     }
 
     /// The attributes card `index` of [`Self::cards`] uploads: its capture at its level.

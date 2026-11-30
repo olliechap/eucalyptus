@@ -51,6 +51,7 @@ pub const SURFACE_CACHE_BUDGET: &str = "r.gi.surface_cache_budget";
 pub const SURFACE_CACHE_UPDATE_TEXELS: &str = "r.gi.surface_cache_update_texels";
 pub const SURFACE_CACHE_LOD_BIAS: &str = "r.gi.surface_cache_lod_bias";
 pub const SURFACE_CACHE_BOUNCE_RAYS: &str = "r.gi.surface_cache_bounce_rays";
+pub const SURFACE_CACHE_CAPTURES: &str = "r.gi.surface_cache_captures";
 pub const SURFACE_CACHE_LOD_DISTANCE: &str = "r.gi.surface_cache_lod_distance_m";
 pub const SDF_CLIPMAP_RESOLUTION: &str = "r.gi.sdf_clipmap_resolution";
 pub const SDF_CLIPMAP_VOXEL: &str = "r.gi.sdf_clipmap_voxel_m";
@@ -113,6 +114,7 @@ pub const KEYS: &[&str] = &[
     SURFACE_CACHE_UPDATE_TEXELS,
     SURFACE_CACHE_LOD_BIAS,
     SURFACE_CACHE_BOUNCE_RAYS,
+    SURFACE_CACHE_CAPTURES,
     SURFACE_CACHE_LOD_DISTANCE,
     SDF_CLIPMAP_RESOLUTION,
     SDF_CLIPMAP_VOXEL,
@@ -359,6 +361,9 @@ pub struct LightingSettings {
     pub surface_cache_lod_bias: u32,
     /// Bounce rays a card texel traces each time it is lit (`r.gi.surface_cache_bounce_rays`).
     pub surface_cache_bounce_rays: u32,
+    /// Cards captured through their materials' graphs on the GPU a frame
+    /// (`r.gi.surface_cache_captures`, LGT-43).
+    pub surface_cache_captures: u32,
     /// Distance at which cards drop to half resolution, a level a doubling past it
     /// (`r.gi.surface_cache_lod_distance_m`).
     pub surface_cache_lod_distance_m: f32,
@@ -463,6 +468,7 @@ impl LightingSettings {
             surface_cache_update_texels: pick([131_072, 131_072, 524_288, 524_288]),
             surface_cache_lod_bias: pick([1, 1, 0, 0]),
             surface_cache_bounce_rays: pick([4, 4, 8, 8]),
+            surface_cache_captures: pick([16, 16, 64, 64]),
             surface_cache_lod_distance_m: 16.0,
             // Both tiers' clipmaps and probe windows reach 256 m a side at their coarsest.
             sdf_clipmap_resolution: pick([64, 64, 128, 128]),
@@ -503,6 +509,7 @@ impl LightingSettings {
             }
             SURFACE_CACHE_LOD_BIAS => set(&mut self.surface_cache_lod_bias, int(0, 3)),
             SURFACE_CACHE_BOUNCE_RAYS => set(&mut self.surface_cache_bounce_rays, int(1, 16)),
+            SURFACE_CACHE_CAPTURES => set(&mut self.surface_cache_captures, int(1, 1024)),
             SURFACE_CACHE_LOD_DISTANCE => value
                 .as_f64()
                 .filter(|v| v.is_finite())

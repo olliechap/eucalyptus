@@ -3301,6 +3301,75 @@ mod tests {
     }
 
     #[test]
+    fn card_capture_compiles_for_surface_and_masked_only() {
+        for domain in [MaterialDomain::Surface, MaterialDomain::Masked] {
+            let graph = crate::standard_material(domain).graph;
+            let card = compile(&graph, &options(ShaderVariant::CardCapture)).unwrap();
+            let raster = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert_eq!(card.variant, ShaderVariant::CardCapture);
+            assert_ne!(card.hash, raster.hash);
+            let wgsl = &card.wgsl;
+            // The card's uniform at group 0, no view, scene or visible list; the material at 3.
+            assert!(wgsl.contains("@group(0) @binding(0) var<uniform> u_card: CardCapture;"));
+            assert!(wgsl.contains("var<private> u_view: ViewUniforms;"));
+            for absent in ["@group(1)", "@group(2)", "fn mat_gbuffer", "fn instance_tint"] {
+                assert!(!wgsl.contains(absent), "{absent}");
+            }
+            assert!(wgsl.contains(&format!("fn {VS_CARD}(")));
+            assert!(wgsl.contains(&format!("fn {FS_CARD}(")));
+            assert_eq!(
+                wgsl.contains("discard"),
+                domain == MaterialDomain::Masked,
+                "{domain:?}"
+            );
+            // The same graph walk as the raster variant.
+            let body = |w: &str| {
+                let start = w.find("fn evaluate_material").unwrap();
+                w[start..start + w[start..].find("\n}").unwrap()].to_string()
+            };
+            assert_eq!(body(wgsl), body(&raster.wgsl));
+        }
+        for domain in [
+            MaterialDomain::Translucent,
+            MaterialDomain::Decal,
+            MaterialDomain::Particle,
+            MaterialDomain::PostProcess,
+        ] {
+            let graph = MaterialGraph::new(domain);
+            let errors = compile(&graph, &options(ShaderVariant::CardCapture)).unwrap_err();
+            assert!(
+                errors.iter().any(|d| d.message.contains("no card capture")),
+                "{domain:?}: {errors:?}"
+            );
+            assert!(matches!(
+                graph.compile(&options(ShaderVariant::CardCapture)),
+                Err(crate::MaterialError::DomainNotBuilt(_))
+            ));
+        }
+    }
+
+    /// The card-capture variant (LGT-43) is a module of its own: every standard module's raster
+    /// and resolve text and hash are what they were (`STANDARD_OPAQUE_HASH` and
+    /// `standard_modules_hash_as_before_virtual_textures` pin them), and a graph sampling a
+    /// virtual texture writes no feedback from a card (no pixel of a view).
+    #[test]
+    fn the_card_variant_leaves_every_raster_and_resolve_module_unchanged() {
+        let compiled = crate::standard_material(MaterialDomain::Surface)
+            .graph
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert_eq!(format!("{:?}", compiled.hash), STANDARD_OPAQUE_HASH);
+        assert!(!compiled.wgsl.contains("u_card"));
+        let card = compile(
+            &vt_graph(MaterialDomain::Surface),
+            &options(ShaderVariant::CardCapture),
+        )
+        .unwrap();
+        assert!(!card.wgsl.contains("mat_vt_px = "), "no pixel to write feedback for");
+        assert!(card.wgsl.contains("dpdx("), "implicit derivatives, as the raster");
+    }
+
+    #[test]
     fn virtual_texture_graphs_bind_after_the_samplers_and_write_feedback_from_the_entry() {
         let graph = vt_graph(MaterialDomain::Surface);
         let raster = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
