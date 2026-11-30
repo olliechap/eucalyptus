@@ -232,9 +232,9 @@ fn paint_second(
     }
 }
 
-/// The painters' world: four canvases, Parallel with more than one worker. Each run's
-/// [`Starts`] is kept in `runs`, as `(workers, starts)`.
-fn painters(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
+/// Four canvases, Parallel with more than one worker, and no systems. Each run's [`Starts`] is
+/// kept in `runs`, as `(workers, starts)`.
+fn canvases(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
     let mut world = World::new(WorldDesc::default());
     world.register_reflected::<Canvas>("Canvas");
     world.register_reflected::<Paint>("Paint");
@@ -248,36 +248,94 @@ fn painters(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
     let starts = Starts::default();
     world.insert_resource(starts.clone());
     runs.lock().unwrap().push((workers, starts));
+    world
+}
+
+/// The painters' world: the canvases with both painters.
+fn painters(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
+    let mut world = canvases(workers, runs);
     world.add_fn_system(paint_first).unwrap();
     world.add_fn_system(paint_second).unwrap();
     world
 }
 
-/// The first Shuffle seed whose pool starts `paint_second` before `paint_first`.
-fn later_first_seed() -> u64 {
+/// Counts ticks. Two systems that write it cannot share a wave.
+#[derive(Default)]
+struct Tally(u64);
+impl Resource for Tally {}
+
+/// First in the schedule: writes the tally, so `stamp_late` waits a wave for it.
+fn stamp_early(mut tally: euc_ecs::ResMut<Tally>, starts: euc_ecs::Res<Starts>) {
+    starts.log("stamp_early");
+    tally.0 += 1;
+}
+
+/// Second: writes the tally after `stamp_early`, so the Parallel executor packs it into the
+/// second wave, and paints every canvas 2.
+fn stamp_late(
+    mut commands: euc_ecs::Commands,
+    mut tally: euc_ecs::ResMut<Tally>,
+    canvases: euc_ecs::Query<(euc_ecs::Entity, &Canvas)>,
+    starts: euc_ecs::Res<Starts>,
+) {
+    starts.log("stamp_late");
+    tally.0 += 1;
+    for (entity, _) in canvases.iter() {
+        commands.insert(entity, Paint(2));
+    }
+}
+
+/// Third: conflicts with neither, so the Parallel executor packs it into the first wave beside
+/// `stamp_early`, ahead of `stamp_late`, and paints every canvas 3. In schedule order its
+/// paint lands last.
+fn stamp_last(
+    mut commands: euc_ecs::Commands,
+    canvases: euc_ecs::Query<(euc_ecs::Entity, &Canvas)>,
+    starts: euc_ecs::Res<Starts>,
+) {
+    starts.log("stamp_last");
+    for (entity, _) in canvases.iter() {
+        commands.insert(entity, Paint(3));
+    }
+}
+
+/// The stampers' world: the painters' canvases with the three stampers instead.
+fn stampers(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
+    let mut world = canvases(workers, runs);
+    world.insert_resource(Tally::default());
+    world.add_fn_system(stamp_early).unwrap();
+    world.add_fn_system(stamp_late).unwrap();
+    world.add_fn_system(stamp_last).unwrap();
+    world
+}
+
+/// The first Shuffle seed in `0..64` whose pool, on `build`'s world, starts the systems of the
+/// first tick in the order `want`.
+fn probe_seed(build: fn(usize, &Mutex<Vec<(usize, Starts)>>) -> World, want: &[&str]) -> u64 {
     (0..64)
         .find(|&seed| {
             let runs = Mutex::new(Vec::new());
-            let source = EcsSource::new("probe", |workers| painters(workers, &runs))
+            let source = EcsSource::new("probe", |workers| build(workers, &runs))
                 .with_jobs(EcsJobs::Shuffle { seed });
             let mut run = source.start_ecs(2);
             run.step().unwrap();
-            let starts = runs.lock().unwrap()[0].1.names();
-            starts == ["paint_second", "paint_first"]
+            let names = runs.lock().unwrap()[0].1.names();
+            names == want
         })
-        .expect("a seed in 0..64 starts the later painter first")
+        .unwrap_or_else(|| panic!("no seed in 0..64 starts {want:?}"))
 }
 
-/// VER-30: the checker gives a Parallel world a shuffling pool that starts the wave's later
-/// painter first, so the two painters' commands reach the sync point in the wrong order every
-/// tick, and only the schedule-order sort in `World::execute` keeps the result the serial
-/// run's. With that sort removed this diverges at tick 1 in `Paint` (the mutation in VER-30's
-/// Built paragraph).
+/// VER-30: a wave order that matters. The Parallel executor packs `stamp_last` into the first
+/// wave, ahead of `stamp_late`, and runs that wave on the checker's shuffling pool with a seed
+/// probed to start `stamp_last` before `stamp_early`. Only the schedule-order sort in
+/// `World::execute` makes `stamp_last`'s paint land after `stamp_late`'s, as in the serial run;
+/// with that sort removed this diverges at tick 1 in `Paint` (the mutation in VER-30's Built
+/// paragraph).
 #[euc_test(tags = ["determinism"])]
-fn a_wave_order_dependence_holds_on_the_checkers_shuffled_jobs() {
-    let seed = later_first_seed();
+fn a_packed_wave_order_holds_on_the_checkers_shuffled_jobs() {
+    let seed = probe_seed(stampers, &["stamp_last", "stamp_early", "stamp_late"]);
     let runs = Mutex::new(Vec::new());
-    let source = EcsSource::new("fixtures.painters", |workers| painters(workers, &runs))
+    let source = EcsSource::new("fixtures.stampers", |workers| stampers(workers, &runs))
         .with_jobs(EcsJobs::Shuffle { seed });
     let check = DeterminismCheck {
         ticks: 60,
@@ -291,45 +349,106 @@ fn a_wave_order_dependence_holds_on_the_checkers_shuffled_jobs() {
     let started = runs.lock().unwrap().clone();
     assert_eq!(started.len(), 2, "one run per worker count");
     let (serial, shuffled) = (started[0].1.names(), started[1].1.names());
-    assert_eq!(serial.len(), 120);
-    assert!(
-        serial
-            .chunks(2)
-            .all(|tick| tick == ["paint_first", "paint_second"]),
-        "the serial run paints in schedule order"
-    );
-    // The pool draws each wave's order from its seeded stream, so the probed seed fixes the
-    // first tick's order; later ticks take later draws, the same on every run.
+    assert_eq!(serial[..3], ["stamp_early", "stamp_late", "stamp_last"]);
     assert_eq!(
-        shuffled[..2],
-        ["paint_second", "paint_first"],
-        "the shuffled run starts the later painter first on the first tick"
+        shuffled[..3],
+        ["stamp_last", "stamp_early", "stamp_late"],
+        "the shuffled run starts the packed later system first on the first tick"
     );
-    let later_first = shuffled
-        .chunks(2)
-        .filter(|tick| *tick == ["paint_second", "paint_first"])
-        .count();
-    assert!(
-        (1..60).contains(&later_first),
-        "the shuffle draws both orders over 60 ticks: {later_first} later-first"
-    );
-    let run = source.start_ecs(4);
-    assert!(
-        run.jobs.is_some(),
-        "a Parallel build gets the checker's pool"
-    );
-    assert_eq!(
-        run.jobs.as_ref().unwrap().mode(),
-        euc_kernel::JobMode::Shuffle { seed }
-    );
-    let mut run = run;
+
+    let mut run = source.start_ecs(4);
+    let jobs = run
+        .jobs
+        .clone()
+        .expect("a Parallel build gets the checker's pool");
+    assert_eq!(jobs.mode(), euc_kernel::JobMode::Shuffle { seed });
     run.step().unwrap();
     assert_eq!(
         run.world.last_plan(),
-        [vec!["paint_first", "paint_second"]],
-        "the painters share one wave"
+        [vec!["stamp_early", "stamp_last"], vec!["stamp_late"]],
+        "the executor packs the last system ahead of the second"
     );
-    assert_eq!(run.jobs.as_ref().unwrap().stats().completed, 2);
+    assert_eq!(jobs.stats().completed, 2, "the two-system wave ran as jobs");
+    let mut query = run.world.query::<&Paint>();
+    let paint: Vec<Paint> = query.iter(&run.world).cloned().collect();
+    assert_eq!(
+        paint,
+        vec![Paint(3); 4],
+        "schedule order: the last paint wins"
+    );
+}
+
+/// Who went first in this tick's race; `reset` empties it between ticks.
+#[derive(Clone, Default)]
+struct Grid(Arc<Mutex<Vec<&'static str>>>);
+impl Resource for Grid {}
+
+/// Paints every canvas with how many racers started ahead of it this tick: a dependence on
+/// start order that no declared access shows, so it shares a wave with `racer_b`.
+fn racer_a(
+    mut commands: euc_ecs::Commands,
+    canvases: euc_ecs::Query<(euc_ecs::Entity, &Canvas)>,
+    grid: euc_ecs::Res<Grid>,
+    starts: euc_ecs::Res<Starts>,
+) {
+    starts.log("racer_a");
+    let ahead = {
+        let mut grid = grid.0.lock().unwrap();
+        grid.push("racer_a");
+        grid.len() as u8 - 1
+    };
+    for (entity, _) in canvases.iter() {
+        commands.insert(entity, Paint(ahead));
+    }
+}
+
+fn racer_b(grid: euc_ecs::Res<Grid>, starts: euc_ecs::Res<Starts>) {
+    starts.log("racer_b");
+    grid.0.lock().unwrap().push("racer_b");
+}
+
+fn reset(grid: euc_ecs::ResMut<Grid>) {
+    grid.0.lock().unwrap().clear();
+}
+
+/// The racers' world: the canvases with the two racers and the reset.
+fn racers(workers: usize, runs: &Mutex<Vec<(usize, Starts)>>) -> World {
+    let mut world = canvases(workers, runs);
+    world.insert_resource(Grid::default());
+    world.add_fn_system(racer_a).unwrap();
+    world.add_fn_system(racer_b).unwrap();
+    world.add_fn_system(reset).unwrap();
+    world
+}
+
+/// VER-30: a hidden start-order dependence is caught because the checker runs the Parallel
+/// world's waves as jobs. On its shuffling pool, at a seed probed to start `racer_b` first,
+/// the comparison diverges at tick 1 in `Paint`; with the world left as built (no pool, so the
+/// wave runs inline in wave order, as every `EcsSource` world did before VER-30) it holds.
+#[euc_test(tags = ["determinism"])]
+fn a_start_order_dependence_fails_only_on_the_checkers_jobs() {
+    let seed = probe_seed(racers, &["racer_b", "racer_a"]);
+    let check = DeterminismCheck {
+        ticks: 60,
+        workers: [1, 4],
+        ignore: Vec::new(),
+    };
+    let runs = Mutex::new(Vec::new());
+    let shuffled = EcsSource::new("fixtures.racers", |workers| racers(workers, &runs))
+        .with_jobs(EcsJobs::Shuffle { seed });
+    let report = check_determinism(&shuffled, &check).unwrap();
+    let divergence = report
+        .divergence
+        .clone()
+        .expect("the shuffled run diverges");
+    assert_eq!(divergence.tick, 1, "{}", report.summary());
+    assert_eq!(divergence.components.len(), 1);
+    assert_eq!(divergence.components[0].component, "Paint");
+
+    let inline = EcsSource::new("fixtures.racers", |workers| racers(workers, &runs))
+        .with_jobs(EcsJobs::FromBuild);
+    let report = check_determinism(&inline, &check).unwrap();
+    assert!(report.passed(), "{}", report.summary());
 }
 
 /// VER-30: by default the checker gives a Parallel world a pool of the run's worker count, so
