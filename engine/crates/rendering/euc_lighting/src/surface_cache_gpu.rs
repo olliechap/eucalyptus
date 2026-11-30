@@ -828,6 +828,11 @@ impl Grown {
         self.buffer.map(|(b, _)| b)
     }
 
+    /// Bytes allocated, 0 before the first `ensure`.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.buffer.map_or(0, |(_, size)| size)
+    }
+
     pub(crate) fn destroy(&mut self, device: &Device) {
         if let Some((b, _)) = self.buffer.take() {
             device.destroy_buffer(b);
@@ -1402,6 +1407,29 @@ impl SurfaceCacheGpu {
             }
         }
         Ok((direct, indirect))
+    }
+
+    /// GPU bytes held: the atlas layers and every buffer (LGT-41's memory report).
+    pub fn gpu_bytes(&self, device: &Device) -> u64 {
+        let textures: u64 = [self.albedo, self.normal_depth, self.emissive, self.radiance]
+            .into_iter()
+            .map(|t| crate::sdf_gi::texture_bytes(device, t))
+            .sum();
+        let buffers: u64 = [self.lighting, self.frame, self.no_probes]
+            .into_iter()
+            .map(|b| crate::sdf_gi::buffer_bytes(device, b))
+            .sum();
+        let grown: u64 = [
+            &self.lights,
+            &self.scene,
+            &self.sdf,
+            &self.tiles,
+            &self.gsdf_cells,
+        ]
+        .iter()
+        .map(|g| g.bytes())
+        .sum();
+        textures + buffers + grown + self.gsdf.map_or(0, |(_, size)| size)
     }
 
     pub fn destroy(mut self, device: &Device) {

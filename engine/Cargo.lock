@@ -2106,6 +2106,9 @@ name = "euc_renderer_vt"
 version = "0.1.0"
 dependencies = [
  "euc_asset_db",
+ "euc_asset_format",
+ "euc_asset_pipeline",
+ "euc_compress",
  "euc_io",
  "euc_kernel",
  "euc_memory",
@@ -2656,7 +2659,6 @@ dependencies = [
  "euc_replication",
  "euc_transport",
  "euc_voxel_data",
- "euc_voxel_net",
  "thiserror 2.0.21",
  "tracing",
 ]

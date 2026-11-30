@@ -7,22 +7,24 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{ask_mip, cook, unorm, ScriptedSource};
+use common::{ask_mip, cook, hdr, smooth, unorm, ScriptedSource};
 use euc_asset_db::AssetId;
 use euc_io::{
     Io, IoConfig, PackageAsset, PackageMount, PackageReader, PackageWriter, ResidencyManager,
     VerifyMode, Vfs,
 };
+use euc_kernel::JobSystem;
 use euc_memory::PressureLevel;
 use euc_renderer_vt::twin::{footprint, sample_grad, sample_lod, CpuAtlas};
 use euc_renderer_vt::{
-    analyse_feedback, pack_feedback, FeedbackTarget, IoPageSource, TestPlane, VirtualTextureId,
-    VirtualTextureSystem, VtCookDesc, VtGpu, VtHeader, VtOpen, VtSettings, VtTestMaterial, VT_WGSL,
+    analyse_feedback, cook_virtual_texture, cook_virtual_texture_hdr, pack_feedback, Bc7Quality,
+    FeedbackTarget, IoPageSource, TestPlane, VirtualTextureId, VirtualTextureSystem, VtCookDesc,
+    VtGpu, VtHeader, VtOpen, VtPageFormat, VtSettings, VtTestMaterial, VT_WGSL,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
-    BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device, Format, PipelineDesc,
-    ShaderLibrary, ShaderStages, TextureDesc, TextureUsage,
+    BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device, DeviceDesc, Format,
+    PipelineDesc, ShaderLibrary, ShaderStages, TextureDesc, TextureUsage,
 };
 
 fn settings() -> VtSettings {
@@ -879,4 +881,177 @@ fn measure_vt_anisotropy_cost() {
         "a grazing plane takes several taps: {times:?}"
     );
     assert!(device.take_validation_errors().is_empty());
+}
+
+/// Streams the top-left quarter of mip 0 of `cooked` (and the chain above it) into a system,
+/// a GPU atlas on `device` and the twin's atlas, as `gpu_sampling_matches_the_twin` does.
+fn stream_quarter(
+    device: &Device,
+    settings: VtSettings,
+    cooked: Vec<u8>,
+) -> (VirtualTextureSystem, VtGpu, CpuAtlas, VirtualTextureId) {
+    let header = VtHeader::decode(&cooked).unwrap();
+    let mut system = VirtualTextureSystem::new(settings, header.format);
+    let id = system.add(&header).unwrap();
+    let mut gpu = VtGpu::new(device, settings, header.format).unwrap();
+    system.set_atlas_format(gpu.atlas_page_format());
+    gpu.add(device, id, &header).unwrap();
+    let mut atlas = CpuAtlas::new(&settings, header.format);
+    let mut source = ScriptedSource::new(0).with(0, cooked);
+    let (px, py) = header.layout.pages(0);
+    let mut words = Vec::new();
+    for y in 0..py.div_ceil(2) {
+        for x in 0..px.div_ceil(2) {
+            words.extend(pack_feedback(id, 0, x, y));
+        }
+    }
+    for frame in 0..4 {
+        source.frame = frame;
+        system.submit_feedback(frame, &words);
+        let update = system.update(frame, &mut source);
+        gpu.apply(device, update).unwrap();
+        atlas.apply(update);
+    }
+    (system, gpu, atlas, id)
+}
+
+/// Sample points across the texture and past its edges, at levels from 0 past the top.
+fn block_queries() -> Vec<[f32; 3]> {
+    let mut queries = Vec::new();
+    for j in 0..9 {
+        for i in 0..9 {
+            for lod in [0.0, 0.4, 1.0, 2.7, 9.0] {
+                queries.push([i as f32 / 8.0 * 1.1 - 0.05, j as f32 / 8.0 + 0.003, lod]);
+            }
+        }
+    }
+    queries
+}
+
+/// The worst difference of `got` from `want`: absolute for 8-bit formats, relative to the
+/// value (plus 1/1024) for HDR.
+fn worst_difference(format: VtPageFormat, got: &[[f32; 4]], want: &[[f32; 4]]) -> f32 {
+    let mut worst = 0.0f32;
+    for (g, w) in got.iter().zip(want) {
+        for c in 0..4 {
+            let d = (g[c] - w[c]).abs();
+            worst = worst.max(if format.is_hdr() {
+                d / (w[c].abs() + 1.0 / 1024.0)
+            } else {
+                d
+            });
+        }
+    }
+    worst
+}
+
+fn block_cook(format: VtPageFormat) -> Vec<u8> {
+    let desc = VtCookDesc {
+        format,
+        bc7_quality: Bc7Quality::Fast,
+        ..VtCookDesc::default()
+    };
+    let jobs = JobSystem::new(4);
+    if format.is_hdr() {
+        cook_virtual_texture_hdr(256, 256, &hdr(256, 256), &desc, &jobs).unwrap()
+    } else {
+        cook_virtual_texture(512, 512, &smooth(512, 512), &desc, &jobs).unwrap()
+    }
+}
+
+/// REND-40: block atlases on the GPU sample as the twin samples the decoded pages, with pages
+/// missing (falling back along the chain), for every block format and RGBA16F. On an adapter
+/// with BC the atlas holds the block format itself.
+#[test]
+fn gpu_block_pages_match_the_twin() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let bc = device.caps().texture_compression_bc;
+    for format in [
+        VtPageFormat::Bc7Srgb,
+        VtPageFormat::Bc7Unorm,
+        VtPageFormat::Bc5Unorm,
+        VtPageFormat::Bc6hUfloat,
+        VtPageFormat::Rgba16Float,
+    ] {
+        let (system, gpu, atlas, id) = stream_quarter(&device, settings(), block_cook(format));
+        assert_eq!(gpu.transcodes(), format.is_block() && !bc);
+        assert!(system.stats().resident > 1);
+        let queries = block_queries();
+        let got = probe(&device, &gpu, id, &queries);
+        let want: Vec<[f32; 4]> = queries
+            .iter()
+            .map(|q| sample_lod(&system, &atlas, id, [q[0], q[1]], q[2]))
+            .collect();
+        let worst = worst_difference(format, &got, &want);
+        println!("{format:?} (BC on the adapter: {bc}): largest GPU and twin difference {worst}");
+        let bound = if format.is_hdr() {
+            1.0 / 256.0
+        } else {
+            2.0 / 255.0
+        };
+        assert!(
+            worst <= bound,
+            "{format:?}: the GPU differs from the twin by {worst}"
+        );
+    }
+    assert!(device.take_validation_errors().is_empty());
+}
+
+/// REND-40: a device without BC holds block pages uncompressed, transcoding each as it lands,
+/// and samples the same as a device with BC and as the twin.
+#[test]
+fn gpu_without_bc_transcodes_to_the_same_image() {
+    let Some(with) = Device::headless_for_test() else {
+        return;
+    };
+    let Some(without) = Device::for_test(Device::headless_with(&DeviceDesc {
+        compressed_textures: false,
+        ..DeviceDesc::default()
+    })) else {
+        return;
+    };
+    assert!(!without.caps().texture_compression_bc);
+    for format in [
+        VtPageFormat::Bc7Srgb,
+        VtPageFormat::Bc5Unorm,
+        VtPageFormat::Bc6hUfloat,
+    ] {
+        let cooked = block_cook(format);
+        let (system, gpu, atlas, id) = stream_quarter(&without, settings(), cooked.clone());
+        assert!(gpu.transcodes());
+        assert_eq!(gpu.atlas_page_format(), format.uncompressed());
+        assert_eq!(system.atlas_format(), format.uncompressed());
+        assert_eq!(gpu.transcoded(), system.stats().uploaded_total);
+        // Charged as the uncompressed atlas it holds.
+        let side = system.atlas_side();
+        assert_eq!(
+            system.atlas_bytes(),
+            format.uncompressed().image_bytes(side, side)
+        );
+        assert!(gpu.memory_bytes() > system.atlas_bytes());
+        let queries = block_queries();
+        let got = probe(&without, &gpu, id, &queries);
+        let want: Vec<[f32; 4]> = queries
+            .iter()
+            .map(|q| sample_lod(&system, &atlas, id, [q[0], q[1]], q[2]))
+            .collect();
+        let twin = worst_difference(format, &got, &want);
+        let (_, bc_gpu, _, bc_id) = stream_quarter(&with, settings(), cooked);
+        let native = probe(&with, &bc_gpu, bc_id, &queries);
+        let devices = worst_difference(format, &got, &native);
+        println!("{format:?} transcoded: {twin} from the twin, {devices} from the BC device");
+        let bound = if format.is_hdr() {
+            1.0 / 256.0
+        } else {
+            2.0 / 255.0
+        };
+        assert!(
+            twin <= bound && devices <= bound,
+            "{format:?}: {twin} {devices}"
+        );
+    }
+    assert!(with.take_validation_errors().is_empty());
+    assert!(without.take_validation_errors().is_empty());
 }

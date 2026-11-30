@@ -4,10 +4,10 @@
 //! **What VOX-08d and VOX-08e each do with them.** Every field is defined here once, and VOX-08e
 //! changes no type, no hash and no meaning (R5):
 //! - [`VoxelEditRequest`] and [`VoxelEditBatch`] are the live edit stream, built in VOX-08d.
-//! - [`VoxelRegionPage`] and [`VoxelResync`] are the catch-up, which VOX-08e builds. In VOX-08d
-//!   the server's validator already refuses a resync for an unknown field or region (the stable
-//!   reasons are set from the first build), its handler only counts, and a client drops every
-//!   page it gets, counted.
+//! - [`VoxelRegionPage`] and [`VoxelResync`] are the catch-up, built in VOX-08e. The server's
+//!   validator refuses a resync only for an unknown field or region (the stable reasons are set
+//!   from the first build); the server honours or ignores the rest, and a client assembles one
+//!   catch-up at a time.
 //!
 //! An end built with VOX-08d and one built with VOX-08e share a Hello and interoperate safely:
 //! a VOX-08d client drops pages and leaves edited regions `Unsynced`; a VOX-08e client against
@@ -123,8 +123,8 @@ pub struct VoxelEditBatch {
 /// - `bytes` is the page's slice of one `MVCE` encoding of the region (`encode_chunk_edits`), in
 ///   page order. The pages' bytes joined, decoded against the region, are its absolute state at
 ///   `S`; the client loads them with `load_region_edits` and applies batches after `S`.
-///
-/// A VOX-08d client drops every page (counted) and leaves the region `Unsynced`.
+/// - After an abandon (the region left the client's reach, or the catch-up stalled), a catch-up
+///   may restart from page 0 at the same `seq`; the client takes page 0 as a fresh start.
 #[euc_replication::rpc(to_client, reliable)]
 #[derive(NetCodec, Clone, Debug, PartialEq)]
 pub struct VoxelRegionPage {
@@ -141,7 +141,8 @@ pub struct VoxelRegionPage {
 /// [`crate::RESYNC_PER_SECOND`] a second. `have` is the client's last applied seq for the region,
 /// 0 for none. The server may ignore it; it is never a refusal of anything. The validator
 /// refuses only a field or region coordinate the server does not have ("voxel: unknown field",
-/// "voxel: unknown region"); in VOX-08d the server only counts the rest.
+/// "voxel: unknown region"); the server honours the rest only for a region synced for the sender
+/// and not its catch-up in flight, and ignores and counts every other.
 #[euc_replication::rpc(to_server, reliable, max_per_second = 2)]
 #[derive(NetCodec, Clone, Debug, PartialEq)]
 pub struct VoxelResync {
@@ -169,8 +170,9 @@ pub struct NetVoxelRegion {
     /// True once a batch has closed for the region. Set after the sync pass of the send that
     /// carries it, so a client that sees it `false` on a spawn sent on `events` has missed no
     /// batch. A REPL-10 join batch is encoded before its ack, so its `false` can be stale: an edit
-    /// that closes in flight leaves that client `Synced` at the base until VOX-08e's catch-up
-    /// (reviews/p4m-b16d-pr864-review.md C4).
+    /// that closes in flight leaves that client `Synced` at the base for a moment, and the
+    /// server's catch-up, whose page is above the client's seq, brings it to the server's state
+    /// (reviews/p4m-b16d-pr864-review.md C4, VOX-08e).
     pub edited: bool,
 }
 

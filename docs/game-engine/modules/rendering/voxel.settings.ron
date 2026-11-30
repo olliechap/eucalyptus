@@ -113,11 +113,27 @@
             spec: "Integration points",
             live: true,
         ),
+        (
+            key: "voxel.net_catchup_kbps",
+            name: "Catch-up rate",
+            help: "The bytes a second (in KB, as the replication budget counts) the server spends on each client's catch-up pages, one region at a time. With the edit stream it is held to half the replication average budget at run time, and never below 1 KB/s.",
+            section: "Voxels (network)",
+            kind: Int(min: 1, max: 256),
+            default: 16,
+            scope: Game,
+            phase: 4,
+            spec: "Integration points",
+            live: true,
+        ),
     ],
     rules: [
         (
             then: NoMoreThan("voxel.net_edits_kbps", "repl.budget_kbps_avg"),
             why: "The voxel edit stream rides each client's replication budget, so it cannot pass the average budget; at run time it is also held to half of it.",
+        ),
+        (
+            then: NoMoreThan("voxel.net_catchup_kbps", "repl.budget_kbps_avg"),
+            why: "Catch-up pages ride each client's replication budget, so they cannot pass the average budget; at run time the catch-up and the edit stream together are held to half of it.",
         ),
     ],
 )
