@@ -1,7 +1,7 @@
 //! Memory tags: the engine's fixed tags, and the dynamic tags plugins and games register at
 //! startup, each with a name and an optional parent (MEM-13).
 //!
-//! A tag is one byte. Ids 0 to 63 are the engine's ([`MemTag::FIXED`] uses 0 to 22), and 64 to
+//! A tag is one byte. Ids 0 to 63 are the engine's ([`MemTag::FIXED`] uses 0 to 23), and 64 to
 //! 255 are dynamic, handed out by [`MemTag::register`] until [`MemorySystem::seal`]. A dynamic
 //! tag's name and parent sit in a `OnceLock` per id, so reading them takes no lock and never
 //! allocates; registering takes the registry's mutex, which is never held with the budget lock.
@@ -45,7 +45,7 @@ impl std::fmt::Display for TagError {
 impl std::error::Error for TagError {}
 
 /// The fixed tags' names and parents, by id.
-const FIXED: [(&str, Option<MemTag>); 23] = [
+const FIXED: [(&str, Option<MemTag>); 24] = [
     ("Untagged", None),
     ("Kernel", None),
     ("Ecs", None),
@@ -69,6 +69,7 @@ const FIXED: [(&str, Option<MemTag>); 23] = [
     ("Gameplay", None),
     ("Script", None),
     ("Ui", None),
+    ("World.Terrain", Some(MemTag::World)),
 ];
 
 #[derive(Clone, Copy)]
@@ -116,12 +117,16 @@ impl MemTag {
     pub const Gameplay: Self = Self(20);
     pub const Script: Self = Self(21);
     pub const Ui: Self = Self(22);
+    /// `World.Terrain`, under [`MemTag::World`]: terrain's CPU data kept outside cell arenas
+    /// (TERR-33). What terrain stages in a cell's arena is charged to the arena's tag and
+    /// reported by payload kind; this tag holds the rest, so its budget row reads both.
+    pub const WorldTerrain: Self = Self(23);
 
     /// Every fixed tag, by id.
-    pub const FIXED: [MemTag; 23] = {
-        let mut tags = [MemTag(0); 23];
+    pub const FIXED: [MemTag; 24] = {
+        let mut tags = [MemTag(0); 24];
         let mut id = 0;
-        while id < 23 {
+        while id < 24 {
             tags[id] = MemTag(id as u8);
             id += 1;
         }
@@ -251,6 +256,10 @@ mod tests {
         assert_eq!(MemTag::RendererTextures.name(), "Renderer.Textures");
         assert_eq!(MemTag::RendererTextures.parent(), Some(MemTag::Renderer));
         assert_eq!(MemTag::RendererGeometry.parent(), Some(MemTag::Renderer));
+        assert_eq!(MemTag::WorldTerrain.id(), 23);
+        assert_eq!(MemTag::WorldTerrain.name(), "World.Terrain");
+        assert_eq!(MemTag::WorldTerrain.parent(), Some(MemTag::World));
+        assert_eq!(MemTag::by_name("World.Terrain"), Some(MemTag::WorldTerrain));
         assert_eq!(MemTag::Renderer.parent(), None);
         assert_eq!(MemTag(40).name(), "Dynamic");
         assert_eq!(MemTag(250).parent(), None);
