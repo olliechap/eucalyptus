@@ -22,6 +22,7 @@ members = [
     "crates/assets/euc_ddc_remote",
     "crates/assets/euc_asset_pipeline",
     "crates/rendering/euc_rhi",
+    "crates/rendering/euc_rhi_vulkan",
     "crates/rendering/euc_renderer",
     "crates/rendering/euc_renderer_vt",
     "crates/rendering/euc_materials",
@@ -143,6 +144,7 @@ euc_ddc_remote = { path = "crates/assets/euc_ddc_remote" }
 # crate names the features it needs, so a game that turns Opus off is not overruled here.
 euc_asset_pipeline = { path = "crates/assets/euc_asset_pipeline", default-features = false }
 euc_rhi = { path = "crates/rendering/euc_rhi" }
+euc_rhi_vulkan = { path = "crates/rendering/euc_rhi_vulkan" }
 euc_renderer = { path = "crates/rendering/euc_renderer" }
 euc_renderer_vt = { path = "crates/rendering/euc_renderer_vt" }
 euc_materials = { path = "crates/rendering/euc_materials" }
@@ -268,6 +270,9 @@ windows-sys = "0.61"
 # on itself and carries the advisory in its own deny.toml.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 wgpu = "30"
+# The native Vulkan backend's bindings (RHI-10a), loading the Vulkan library at run time; the same
+# minor line wgpu 30 builds on, so the lock gains no crate.
+ash = "0.38"
 raw-window-handle = "0.6"
 pollster = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

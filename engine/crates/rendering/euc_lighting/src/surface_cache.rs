@@ -11,14 +11,16 @@
 //! `surface_cache_gpu.rs`. Both do the same arithmetic in the same order: no transcendental
 //! functions, the bounce directions a fixed table, the field read by [`MeshSdf::sample`]'s rule.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use euc_math::{Quat, Vec3, WorldPos};
+use euc_renderer::{MaterialId, MeshHandle};
 
 use crate::components::{LightDesc, LightKind};
 use crate::feature::SunState;
 use crate::lights::GpuLight;
-use crate::mesh_cards::{CardAxis, MeshCards};
+use crate::mesh_cards::{CardAxis, MeshCard, MeshCards};
 use crate::mesh_sdf::MeshSdf;
 use crate::radiance_cache::CpuRadianceCache;
 use crate::sdf_clipmap::{
@@ -45,17 +47,75 @@ pub const BOUNCE_DIRECTIONS: usize = 64;
 pub const MIN_CARD_TEXELS: u32 = 4;
 /// Most levels a card's resolution is halved by distance and bias together.
 pub const MAX_CARD_LEVEL: u32 = 8;
-/// Share of the new estimate a later update of a texel's indirect light takes.
+/// Least share of the new estimate a later update of a texel's indirect light takes; it takes
+/// more where the estimate moved further than noise does ([`bounce_blend`], LGT-44).
 pub const BOUNCE_BLEND: f32 = 0.5;
+
+/// The share of a texel's new indirect estimate an update takes (LGT-44): [`BOUNCE_BLEND`], or
+/// the estimate's relative change in luminance `|e − o| / (e + o)` where that is larger, so a
+/// light switched on reaches the cards' bounces in a frame or two while a frame's noise (a few
+/// tens of percent) is still halved.
+pub fn bounce_blend(estimate: [f32; 3], old: [f32; 3]) -> f32 {
+    let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let (e, o) = (lum(estimate), lum(old));
+    let change = (e - o).abs() / (e + o).max(1e-4);
+    change.clamp(BOUNCE_BLEND, 1.0)
+}
 
 const PI: f32 = std::f32::consts::PI;
 
 // ----- capture -----
 
+/// The white-sky albedo of the engine BRDF's GGX lobe (`units::brdf_cos`: GGX, height-correlated
+/// Smith, Schlick Fresnel) at perceptual roughness `i / 16`, split by Fresnel as
+/// `ρ = F0 · A + B`: the lobe's light reflected over the hemisphere under uniform light,
+/// averaged over the hemisphere of views. Integrated numerically (importance sampled, 256 views
+/// and 65,536 half vectors each); `card_albedo_matches_the_brdf` checks it against the BRDF.
+const SPECULAR_ALBEDO_A: [f32; 17] = [
+    0.9524, 0.9524, 0.9524, 0.9514, 0.9478, 0.9390, 0.9229, 0.8981, 0.8638, 0.8203, 0.7688, 0.7110,
+    0.6492, 0.5857, 0.5229, 0.4627, 0.4064,
+];
+const SPECULAR_ALBEDO_B: [f32; 17] = [
+    0.0476, 0.0475, 0.0465, 0.0439, 0.0396, 0.0343, 0.0287, 0.0234, 0.0187, 0.0147, 0.0115, 0.0090,
+    0.0070, 0.0055, 0.0044, 0.0035, 0.0028,
+];
+
+/// The tables behind [`specular_albedo`] (`ρ = F0 · A + B` at sixteenths of roughness), for
+/// the GPU capture's copy of it (LGT-43).
+pub(crate) fn specular_albedo_tables() -> (&'static [f32; 17], &'static [f32; 17]) {
+    (&SPECULAR_ALBEDO_A, &SPECULAR_ALBEDO_B)
+}
+
+/// The white-sky albedo of the engine BRDF's specular lobe at perceptual `roughness` (clamped
+/// to 0..1) and normal-incidence reflectance `f0`, interpolated from a table at sixteenths.
+pub fn specular_albedo(roughness: f32, f0: f32) -> f32 {
+    let x = roughness.clamp(0.0, 1.0) * 16.0;
+    let i = (x as usize).min(15);
+    let t = x - i as f32;
+    let a = SPECULAR_ALBEDO_A[i] + (SPECULAR_ALBEDO_A[i + 1] - SPECULAR_ALBEDO_A[i]) * t;
+    let b = SPECULAR_ALBEDO_B[i] + (SPECULAR_ALBEDO_B[i + 1] - SPECULAR_ALBEDO_B[i]) * t;
+    f0 * a + b
+}
+
+/// The albedo a card captures for a surface of the engine's BRDF (LGT-44): the light it
+/// reflects under diffuse light, its diffuse albedo `base × (1 − metallic)` plus its GGX lobe's
+/// white-sky albedo with `F0 = mix(0.04, base, metallic)`, at most 1. The surface cache relights
+/// cards as Lambertian, so this keeps the lobe's energy in the bounces (a rough dielectric
+/// reflects about 2% to 8% more than its base colour); the view-dependent shape of the lobe is
+/// not kept. `base` is linear.
+pub fn card_albedo(base: [f32; 3], roughness: f32, metallic: f32) -> [f32; 3] {
+    let m = metallic.clamp(0.0, 1.0);
+    base.map(|b| {
+        let f0 = 0.04 + (b - 0.04) * m;
+        (b * (1.0 - m) + specular_albedo(roughness, f0)).clamp(0.0, 1.0)
+    })
+}
+
 /// One texel of a captured card, in the mesh's own space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CardTexel {
-    /// Linear diffuse albedo.
+    /// The surface's linear reflectance under diffuse light: for the engine's BRDF the
+    /// diffuse albedo and the specular lobe's share, [`card_albedo`].
     pub albedo: [f32; 3],
     /// Emitted radiance, nits.
     pub emissive: [f32; 3],
@@ -236,6 +296,32 @@ pub fn capture_cards(
         });
     }
     Ok(out)
+}
+
+/// [`capture_cards`] with a flat material for each range of `indices` (LGT-43): each triangle
+/// takes its part's [`card_albedo`] and emissive. It is the CPU twin of the GPU capture for
+/// materials whose outputs are constants, on meshes whose vertex normals are their faces'.
+/// Triangles outside every range are refused.
+pub fn capture_cards_flat(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    parts: &[(Range<u32>, CardMaterial)],
+    cards: &MeshCards,
+) -> Result<Vec<CardCapture>, LightingError> {
+    let triangles = indices.len() / 3;
+    let mut albedo = Vec::with_capacity(triangles);
+    let mut emissive = Vec::with_capacity(triangles);
+    for t in 0..triangles {
+        let first = (t * 3) as u32;
+        let Some((_, m)) = parts.iter().find(|(r, _)| r.contains(&first)) else {
+            return Err(LightingError::BadMeshCards(format!(
+                "triangle {t} is in no part"
+            )));
+        };
+        albedo.push(card_albedo(m.base_color, m.roughness, m.metallic));
+        emissive.push(m.emissive);
+    }
+    capture_cards(positions, indices, &albedo, &emissive, cards)
 }
 
 /// Möller–Trumbore, both faces: the distance along `d` to the triangle, if hit at or past 0.
@@ -556,7 +642,35 @@ impl Default for SurfaceCacheSettings {
 pub struct GiMeshDesc {
     pub cards: MeshCards,
     pub sdf: MeshSdf,
+    /// The cards' CPU captures (per-triangle colours, [`capture_cards`] or
+    /// [`capture_cards_flat`]): what a card holds until its GPU capture is drawn, and always
+    /// when `gpu` is `None`.
     pub captures: Vec<CardCapture>,
+    /// The mesh as the renderer draws it, to capture the cards through each part's material
+    /// graph on the GPU (LGT-43).
+    pub gpu: Option<GiMeshGpu>,
+}
+
+/// A GI mesh's renderer mesh and its materials (LGT-43): the static mesh in the renderer's
+/// [`euc_renderer::MeshPool`], and each range of its indices with the renderer material (an
+/// instance of the material system) that shades it. The mesh must be the one the cards and the
+/// field were cooked from, in the same space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GiMeshGpu {
+    pub mesh: MeshHandle,
+    pub parts: Vec<(Range<u32>, MaterialId)>,
+}
+
+/// A material's flat outputs, for [`capture_cards_flat`]: what a material graph with constant
+/// outputs gives everywhere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CardMaterial {
+    /// Linear base colour.
+    pub base_color: [f32; 3],
+    pub roughness: f32,
+    pub metallic: f32,
+    /// Emitted radiance, nits.
+    pub emissive: [f32; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1127,6 +1241,28 @@ impl SurfaceCache {
         self.stats
     }
 
+    /// The renderer materials of every registered mesh with a GPU source that has an instance:
+    /// what the material feature compiles card captures for (LGT-43).
+    pub fn gpu_materials(&self) -> BTreeSet<MaterialId> {
+        let mut used = BTreeSet::new();
+        for p in self.instances.values() {
+            if let Some(gpu) = &self.meshes[&p.instance.mesh.0].gpu {
+                used.extend(gpu.parts.iter().map(|(_, m)| *m));
+            }
+        }
+        used
+    }
+
+    /// Card `index` of [`Self::cards`]'s mesh and its cooked card, for a GPU capture: the GPU
+    /// source, the card, and the mesh's bounds (mesh space). `None` without a GPU source.
+    pub fn card_source(&self, index: usize) -> Option<(&GiMeshGpu, &MeshCard, [f32; 3], [f32; 3])> {
+        let card = self.cards.get(index)?;
+        let mesh = &self.meshes[&self.instances[&card.instance].instance.mesh.0];
+        let gpu = mesh.gpu.as_ref()?;
+        let cooked = mesh.cards.cards.iter().find(|c| c.axis == card.axis)?;
+        Some((gpu, cooked, mesh.sdf.mesh_min, mesh.sdf.mesh_max))
+    }
+
     /// The attributes card `index` of [`Self::cards`] uploads: its capture at its level.
     pub fn card_attributes(&self, index: usize) -> CardCapture {
         let card = self.cards[index];
@@ -1650,7 +1786,7 @@ impl CpuSurfaceCache {
         let pm = card_point(mesh_card, card.size, x - card.at[0], y - card.at[1], nd[3]);
         let p = inst.world_point(pm);
         let n = normalize(inst.world_dir([nd[0], nd[1], nd[2]]));
-        let bias = 2.0 * inst.voxel;
+        let bias = inst.voxel;
         let o = add(p, scale(n, bias));
         let mut direct = [0.0f32; 3];
         // The sun.
@@ -1746,7 +1882,7 @@ impl CpuSurfaceCache {
             estimate
         } else {
             let o3 = [old[0], old[1], old[2]];
-            add(o3, scale(sub(estimate, o3), BOUNCE_BLEND))
+            add(o3, scale(sub(estimate, o3), bounce_blend(estimate, o3)))
         };
         Some((
             at,
@@ -1886,6 +2022,53 @@ impl FrameInputs {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn card_albedo_matches_the_brdf() {
+        use crate::units::{brdf_cos, SurfaceParams};
+        // The white-sky albedo of `brdf_cos` by midpoint quadrature over both hemispheres in
+        // cosine-weighted coordinates, against the table, at roughness where the lobe is broad
+        // enough for the grid.
+        let n = Vec3::new(0.0, 0.0, 1.0);
+        let dir = |u: f32, phi: f32| {
+            let s = u.sqrt();
+            Vec3::new(s * phi.cos(), s * phi.sin(), (1.0 - u).sqrt())
+        };
+        for (roughness, metallic, base) in [(1.0, 0.0, 0.5), (0.75, 0.0, 0.5), (0.6, 1.0, 0.8)] {
+            let surface = SurfaceParams {
+                base_color: [base; 3],
+                roughness,
+                metallic,
+            };
+            let k = 24;
+            let mut sum = 0.0f64;
+            for i in 0..k {
+                let v = dir((i as f32 + 0.5) / k as f32, 0.0);
+                for j in 0..k {
+                    for a in 0..2 * k {
+                        let l = dir(
+                            (j as f32 + 0.5) / k as f32,
+                            PI * (a as f32 + 0.5) / k as f32,
+                        );
+                        // brdf × n·l over the cosine-weighted density of l (n·l / π).
+                        sum += f64::from(brdf_cos(n, v, l, &surface)[0] * PI / l.z);
+                    }
+                }
+            }
+            let measured = (sum / f64::from(2 * k * k * k)) as f32;
+            let table = card_albedo([base; 3], roughness, metallic)[0];
+            assert!(
+                (measured - table).abs() <= 0.02 * table + 0.002,
+                "roughness {roughness}, metallic {metallic}: {measured} against {table}"
+            );
+        }
+        // A rough dielectric reflects a little more than its base colour; a mirror-smooth one
+        // its Fresnel's white-sky average; never over 1.
+        let c = card_albedo([0.5; 3], 1.0, 0.0)[0];
+        assert!(c > 0.515 && c < 0.525, "{c}");
+        assert!((specular_albedo(0.0, 0.04) - 0.0857).abs() < 1e-3);
+        assert_eq!(card_albedo([1.0; 3], 0.3, 0.0), [1.0; 3]);
+    }
     use super::*;
 
     #[test]

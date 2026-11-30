@@ -399,3 +399,34 @@ fn a_registered_model_validates_compiles_and_cooks_off_the_runtime() {
     cook.set_shading_models(models);
     assert!(!cook.manifest().unwrap().records.is_empty());
 }
+
+/// LGT-43: a cook with card capture on adds one `materials.<m>.card` record a Surface and
+/// Masked permutation and changes no other record; off, the manifest is the one it was.
+#[test]
+fn card_capture_records_enter_the_manifest_only_when_on() {
+    let off = cook().manifest().unwrap();
+    let mut on_cook = cook();
+    on_cook.set_card_capture(true);
+    let on = on_cook.manifest().unwrap();
+    assert!(off.records.iter().all(|r| !r.label.ends_with(".card")));
+    let cards: Vec<String> = on
+        .records
+        .iter()
+        .map(|r| r.label.clone())
+        .filter(|l| l.ends_with(".card"))
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            "materials.standard.masked.card",
+            "materials.standard.opaque.card"
+        ]
+    );
+    let rest: Vec<_> = on
+        .records
+        .iter()
+        .filter(|r| !r.label.ends_with(".card"))
+        .cloned()
+        .collect();
+    assert_eq!(rest, off.records);
+}

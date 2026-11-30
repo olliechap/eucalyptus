@@ -125,6 +125,8 @@ const SP_BENT_RADIUS_M: f32 = 0.5;
 const SP_MAX_HISTORY: f32 = 8.0;
 const SP_MAX_RAYS: u32 = 256u;
 const SP_STEPS: u32 = 64u;
+const SP_SH_FIT_MAX: f32 = 4.0;
+const SP_RC_TRUST: f32 = 0.5;
 
 struct SpProbe {
     pos: vec3<f32>,
@@ -580,12 +582,15 @@ fn sp_world(o: vec3<f32>, d: vec3<f32>, t0: f32) -> vec3<f32> {
     }
     let end = o + d * max(near, t0);
     let rc = rc_sample(end, d);
-    if (rc.w > 0.0) {
+    if (rc.w >= SP_RC_TRUST) {
         return rc.xyz;
     }
     let far = sdf_trace(end, d, TRACE_M - near);
     if (sc_is_hit(far)) {
         return card_radiance(end, d, far);
+    }
+    if (rc.w > 0.0) {
+        return rc.xyz;
     }
     return sp_sky(d);
 }
@@ -730,6 +735,7 @@ const FILTER_WGSL: &str = r#"
 @group(0) @binding(3) var<storage, read_write> sp_sh: array<vec4<f32>>;
 
 var<workgroup> wg_flags: u32;
+var<workgroup> wg_exact: array<vec3<f32>, 64>;
 var<workgroup> wg_contrib: array<vec4<f32>, 192>;
 
 fn sp_exp2(e: i32) -> f32 {
@@ -830,12 +836,22 @@ fn sp_filter(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
         wg_contrib[3u * t + ch] = vec4<f32>(v * 0.282095, v * 0.488603 * d.x, v * 0.488603 * d.y,
             v * 0.488603 * d.z);
     }
+    wg_exact[t] = l * (sa * max(sp_dot(d, p.normal), 0.0));
     workgroupBarrier();
     if (t < 3u) {
         var acc = vec4<f32>(0.0);
+        var ex = 0.0;
         for (var u = 0u; u < 64u; u = u + 1u) {
             let c = wg_contrib[3u * u + t];
             acc = vec4<f32>(acc.x + c.x, acc.y + c.y, acc.z + c.z, acc.w + c.w);
+            ex = ex + wg_exact[u][t];
+        }
+        // Fitted to the exact irradiance at the probe's normal (`project_sh_at` in the twin).
+        let a0 = 3.14159265 * 0.282095;
+        let a1 = 2.0 * 3.14159265 / 3.0 * 0.488603;
+        let el1 = a0 * acc.x + a1 * (acc.y * p.normal.x + acc.z * p.normal.y + acc.w * p.normal.z);
+        if (el1 > 1e-4) {
+            acc = acc * clamp(ex / el1, 0.0, SP_SH_FIT_MAX);
         }
         sp_sh[3u * slot + t] = acc;
     }
@@ -891,7 +907,6 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
     // The bent normal (`bent_normal` in the twin).
     let r_px = clamp(SP_BENT_RADIUS_M * spf.proj.x * f32(w) * 0.5 / depth, 2.0, 32.0);
     var tilt = vec3<f32>(0.0);
-    var vis = 0.0;
     let cc = 0.70710677;
     for (var k = 0u; k < 4u; k = k + 1u) {
         var dir = vec2<f32>(cc, cc);
@@ -934,10 +949,8 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
                 tilt = tilt + t * (best / tl);
             }
         }
-        vis = vis + (1.0 - best * best);
     }
     let bent = sp_normalize(n - tilt * 0.5);
-    vis = vis * 0.25;
     // The probes.
     let c = sp_corners(px);
     let half = spf.size.z / 2u;
@@ -961,7 +974,7 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (pw <= 0.0) {
             continue;
         }
-        let e = sp_irradiance(slot, bent) * vis;
+        let e = sp_irradiance(slot, bent);
         lo = min(lo, e);
         hi = max(hi, e);
         sum = sum + e * pw;
@@ -987,7 +1000,7 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
             if ((p.flags & SP_VALID) == 0u || bw <= 0.0) {
                 continue;
             }
-            fsum = fsum + sp_irradiance(slot, bent) * vis * bw;
+            fsum = fsum + sp_irradiance(slot, bent) * bw;
             bsum = bsum + bw;
         }
         if (bsum > 1e-3) {

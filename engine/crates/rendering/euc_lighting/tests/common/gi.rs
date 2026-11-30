@@ -3,7 +3,7 @@
 //! side, at most 64 cells; LGT-29's 16 card texels a metre, each side a power of two in 4..128),
 //! from the analytic box instead of a mesh, as `tests/sdf_gi.rs` does.
 
-use euc_lighting::surface_cache::{capture_cards, GiInstance, GiMeshDesc};
+use euc_lighting::surface_cache::{capture_cards, card_albedo, GiInstance, GiMeshDesc};
 use euc_lighting::{CardAxis, LightingHandle, MeshCard, MeshCards, MeshSdf};
 use euc_math::Quat;
 
@@ -145,20 +145,23 @@ pub fn box_cards(h: [f32; 3]) -> MeshCards {
     }
 }
 
-/// Block `block` as a GI mesh: its albedo as the G-buffer stores it, its emission.
+/// Block `block` as a GI mesh: its card albedo ([`card_albedo`]), its emission.
 pub fn block_desc(block: &Block) -> GiMeshDesc {
     let h = [block.size.x * 0.5, block.size.y * 0.5, block.size.z * 0.5];
     let (p, idx) = box_mesh(h);
     let cards = box_cards(h);
     let n = idx.len() / 3;
     let s = block.surface;
-    let albedo = [stored(s.base) * (1.0 - s.metallic); 3];
+    // The albedo a card captures for the engine's BRDF: the base colour as the G-buffer stores
+    // it, and the specular lobe's share (LGT-44).
+    let albedo = card_albedo([stored(s.base); 3], s.roughness, s.metallic);
     let captures =
         capture_cards(&p, &idx, &vec![albedo; n], &vec![s.emissive; n], &cards).expect("capture");
     GiMeshDesc {
         cards,
         sdf: box_sdf(h, cooked_voxel(h)),
         captures,
+        gpu: None,
     }
 }
 

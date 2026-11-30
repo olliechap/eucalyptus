@@ -161,6 +161,7 @@ fn box_desc(h: [f32; 3], albedo: [f32; 3], emissive: [f32; 3]) -> GiMeshDesc {
         cards,
         sdf: box_sdf(h, 0.125),
         captures,
+        gpu: None,
     }
 }
 

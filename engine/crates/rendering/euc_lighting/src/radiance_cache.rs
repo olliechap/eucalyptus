@@ -635,6 +635,18 @@ pub(crate) fn sample_probes(
     d: [f32; 3],
     word: impl Fn(usize) -> u32,
 ) -> Option<[f32; 3]> {
+    sample_probes_weighted(n, levels, p, d, word).map(|(c, _)| c)
+}
+
+/// [`sample_probes`] and the share of the trilinear weight its probes kept after the
+/// visibility test (0 to 1): how much of the cache around `p` sees it (LGT-44).
+pub(crate) fn sample_probes_weighted(
+    n: u32,
+    levels: &[ProbeLevel; RADIANCE_CACHE_LEVELS],
+    p: [f32; 3],
+    d: [f32; 3],
+    word: impl Fn(usize) -> u32,
+) -> Option<([f32; 3], f32)> {
     let nf = n as f32;
     let mut level = RADIANCE_CACHE_LEVELS - 1;
     for (l, lv) in levels.iter().enumerate() {
@@ -697,7 +709,7 @@ pub(crate) fn sample_probes(
         }
         weight += w;
     }
-    (weight > 1e-4).then(|| sum.map(|v| v * (1.0 / weight)))
+    (weight > 1e-4).then(|| (sum.map(|v| v * (1.0 / weight)), weight))
 }
 
 /// The bounds of a region in world space, from its centre and half extent (tests and tools).

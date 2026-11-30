@@ -90,9 +90,14 @@
   response to a door opened and a lamp switched on, a sealed room beside a sunlit one with thin
   walls; and the leaks and lag they found fixed (the screen trace's hand-off, card selection on
   thin walls, visibility-weighted radiance cache reads, validity and the sky fallback, the
-  specular without captures, the cache's schedule) (LGT-42, review).
-- **Missing:** VSM and RT shadows, SDF GI to the spec's golden, response and stability rows
-  (LGT-44), HWRT GI, ReSTIR,
+  specular without captures, the cache's schedule) (LGT-42, review); SDF GI brought to the
+  spec's Medium golden (FLIP 0.095), the door's 4-frame response and the white furnace (within
+  1.7%), with a 300-frame stability gate: probes' SH fitted to their exact irradiance, cards
+  capturing the BRDF's reflectance, no double occlusion in the gather, the room's own specular,
+  trusted cache reads, a tighter card ray origin and a bounce blend that follows large changes
+  (LGT-44, review).
+- **Missing:** VSM and RT shadows, SDF GI's High golden, light-switch response and temporal
+  stability (LGT-45), HWRT GI, ReSTIR,
   the path-traced reference, captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, most of the agent surface,
@@ -1944,38 +1949,435 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-41 | todo |
+| P4 | M | LGT-41 | review |
 
-**Scope.** The surface cache's card capture (albedo, emissive, normal and depth a card texel)
-moves from the cook's per-triangle colours to each material's own graph evaluated on the GPU:
-a card-capture shader variant of the material system (an orthographic raster of the mesh into
-the card's atlas rectangle, the graph's outputs written as the card's attributes), run when a
-card becomes resident and when its material instance's parameters change, so textured,
-masked and parameter-driven materials bounce their own colour. **A new material shader variant:
-material hashes change and PSOs re-cook.** A CPU twin of the capture for flat-parameter
-materials; the GPU matches the cook's capture on untextured meshes on lavapipe.
+**Goal.** The surface cache's cards (LGT-09) hold each texel's albedo, emissive, normal and depth,
+captured on the CPU from per-triangle colours a game passes (`capture_cards`). A textured,
+masked or parameter-driven material bounces one flat colour, or whatever colour its caller
+averaged. This WP captures cards through each material's own graph on the GPU: a card-capture
+shader variant of the material system (an orthographic raster of the mesh into a card's
+rectangle, the graph's outputs written as the card's attributes), drawn by lighting when a
+card becomes resident and again when its material instance's parameters change, so a red and
+green wall bounces red in front of its red half and green in front of its green half. The
+per-triangle capture stays as the CPU twin for flat-parameter materials and as the fallback
+while a material's capture pipeline compiles.
+
+**Read first.** Lighting module spec: "Global illumination" item 3, "Data formats and schemas"
+(surface cards), Integration points (materials: "a hit-lighting permutation (albedo, normal,
+emissive)"). Materials module spec: "Shader modules and permutations", "PSO pipeline", the
+Implementation status paragraphs on the resolve variant (MAT-03, `ShaderVariant::Resolve`),
+masked shadows (`MaskedShadowDraw`, the pattern this WP follows) and the `vt_residency`
+variant (REND-45, a variant compiled only on demand). LGT-09's Built paragraph (capture,
+`downsample_capture`, the atlas formats), LGT-44's (`card_albedo`) and LGT-42's
+(`tests/sdf_gi_gates.rs`). `euc_materials`: `compile.rs` (`compile`, `fragment_entry`),
+`shader.rs` (`resolve_pipeline`, `vertex_layout`), `runtime.rs` (`ResolvePart`, `add_resolve`,
+`update_instance`), `pso.rs` (`PsoCook::set_resolve`). `euc_renderer`: `scene.rs`
+(`MaskedShadowDraw`, `GpuScene::set_masked_shadow_draws`), `mesh.rs` (`MeshPool`,
+`MeshHandle`). `euc_lighting`: `surface_cache.rs`, `surface_cache_gpu.rs`, `feature.rs`
+(`surface_cache_passes`).
+
+**Change.** `euc_renderer`: new `card_capture.rs` (the contract both sides share: the uniform,
+its WGSL, the target formats, the group 0 layout) and `CardCaptureDraw` with
+`GpuScene::{set_card_capture_draws, card_capture_draws, request_card_captures,
+card_capture_requests}`. `euc_materials`: `ShaderVariant::CardCapture` (Surface and Masked),
+`MATERIAL_CARD_WGSL` and the entries `vs_material_card` and `fs_material_card`,
+`card_capture_pipeline`, the runtime's capture parts compiled for the materials lighting
+requests, `PsoCook::set_card_capture`. `euc_lighting`: `GiMeshDesc::gpu` (the renderer mesh and
+the material of each index range), `surface_cache.rs` (`capture_cards_flat`, the twin for
+flat-parameter materials, and `CardMaterial`), `surface_cache_gpu.rs` (the capture: a raster a
+card into scratch targets, then `lighting.surface_cache_capture` box-filters it into the atlas
+and applies `card_albedo`), `feature.rs` (requests and draws captures), `settings.rs`
+(`r.gi.surface_cache_captures`). **No existing material module's text or hash changes, and no
+existing pipeline changes: the variant is a separate module compiled only for materials whose
+meshes the surface cache holds with a GPU source. Its pipelines are new PSO records: a PSO
+cook with card capture on (`PsoCook::set_card_capture`) cooks them, so a project that turns
+SDF GI on must re-cook its PSOs.** No new crate, dependency or layer edge (`euc_materials`
+already dev-depends on `euc_lighting`). Docs: both module specs' Implementation status, this
+build spec, the materials build spec's note, `lighting-gi.settings.ron`, `progress.md`.
+
+**API.**
+
+```rust
+// euc_renderer::card_capture (new)
+pub const CARD_CAPTURE_FORMATS: [Format; 4];  // base+valid, normal+depth, emissive, rough/metal/occl/front
+pub const CARD_CAPTURE_DEPTH: Format;         // Depth32Float, nearest wins (Less)
+pub const CARD_CAPTURE_UNIFORM_BYTES: u64;
+pub const CARD_CAPTURE_WGSL: &str;            // struct CardCapture, @group(0) u_card
+pub struct CardCaptureUniform { pub mesh_to_clip: [[f32; 4]; 4], pub axis: [f32; 3],
+    pub extent: f32, pub two_sided: bool }
+impl CardCaptureUniform { pub fn for_card(lo: [f32; 3], hi: [f32; 3], axis: CardAxis-like
+    (component, positive), mesh_min: [f32; 3], mesh_max: [f32; 3]) -> Self;
+    pub fn to_bytes(&self) -> [u8; CARD_CAPTURE_UNIFORM_BYTES as usize] }
+pub fn card_capture_layout_desc() -> BindGroupLayoutDesc;   // group 0
+// euc_renderer (scene.rs)
+pub struct CardCaptureDraw { pub material: MaterialId, pub bind_group: BindGroup,
+    pub pipeline: PipelineHandle, pub two_sided: bool, pub revision: u64 }
+impl GpuScene { pub fn request_card_captures(&mut self, materials: BTreeSet<MaterialId>);
+    pub fn card_capture_requests(&self) -> &BTreeSet<MaterialId>;
+    pub fn set_card_capture_draws(&mut self, draws: Vec<CardCaptureDraw>);
+    pub fn card_capture_draws(&self) -> &[CardCaptureDraw] }
+
+// euc_materials
+pub enum ShaderVariant { Raster, Resolve, CardCapture }
+pub const VS_CARD: &str = "vs_material_card"; pub const FS_CARD: &str = "fs_material_card";
+pub fn card_capture_pipeline(label: &str, compiled: &CompiledGraph) -> PsoRecord;
+impl MaterialRuntime { pub fn card_capture_status(&self, instance: &str) -> Option<InstanceStatus>;
+    pub fn card_capture_wgsl(&self, material: &str, switches: &BTreeMap<String, bool>) -> Option<String> }
+impl PsoCook { pub fn set_card_capture(&mut self, on: bool) }
+
+// euc_lighting::surface_cache
+pub struct GiMeshGpu { pub mesh: MeshHandle, pub parts: Vec<(Range<u32>, MaterialId)> }
+pub struct GiMeshDesc { pub cards: MeshCards, pub sdf: MeshSdf, pub captures: Vec<CardCapture>,
+    pub gpu: Option<GiMeshGpu> }
+pub struct CardMaterial { pub base_color: [f32; 3], pub roughness: f32, pub metallic: f32,
+    pub emissive: [f32; 3] }
+pub fn capture_cards_flat(positions: &[[f32; 3]], indices: &[u32],
+    parts: &[(Range<u32>, CardMaterial)], cards: &MeshCards) -> Result<Vec<CardCapture>, LightingError>;
+pub const CARD_CAPTURE_SUPERSAMPLE_LOG2: u32 = 2;
+// LightingHandle
+pub fn read_surface_cache_attributes(&self, device: &Device) -> Result<CardAttributes, LightingError>;
+pub fn surface_cache_capture_stats(&self) -> CardCaptureStats;   // gpu captures, cpu uploads, pending
+```
+
+**Steps.**
+1. The variant. `ShaderVariant::CardCapture` compiles a Surface or Masked graph (others are an
+   error, as Resolve's) to its own module: the view prelude made private (as the UI domain's: no
+   group 0 view), `CARD_CAPTURE_WGSL` at group 0, `MATERIAL_CARD_WGSL`, the generated
+   `evaluate_material` (the same graph walk; implicit derivatives, as the raster variant), and
+   two entries. `vs_material_card` takes the renderer's static vertex layout and maps a mesh-space
+   position through the card's `mesh_to_clip`: x and y the card's uv axes over its box, z the
+   distance in from the card's face over the mesh's extent along its axis. `fs_material_card`
+   builds the surface in mesh space (the view direction the card's look direction, time 0),
+   evaluates the graph, discards a Masked graph's cut-out texels, and writes four targets: the
+   base colour times the vertex colour with alpha 1, the shading normal (normal maps included)
+   in mesh space with the depth in the box (0 at the face, 1 at the far side), the emissive,
+   and roughness, metallic, occlusion and whether the texel sees a front face (always for a
+   two-sided instance, whose back faces' normals are flipped). Instance overrides (tint,
+   emission) are per instance and cards are per mesh, so they are not captured.
+2. The runtime. `GpuScene::card_capture_requests` names the renderer materials (instances)
+   lighting needs captured. For each, the runtime compiles its module's capture part on demand
+   (`add_card_capture`, as `add_resolve`; kept on the module and swept with it, a failure kept),
+   requests its pipeline (`materials.<m>.card`, cull none, `CARD_CAPTURE_FORMATS`, depth `Less`),
+   and once it is ready publishes a `CardCaptureDraw` with the instance's group 3 and a revision
+   that moves whenever the instance's parameter block or bindings are written. Materials
+   lighting does not request compile nothing.
+3. Lighting asks and draws. A `GiMeshDesc` with `gpu` names a renderer mesh (`MeshHandle`) and
+   the material of each of its index ranges. Each frame the feature requests the materials of
+   resident cards with a GPU source. A resident card is captured on the GPU when every part's
+   draw is published and its signature (rectangle, level, the parts' revisions) differs from
+   what its rectangle holds: when it became resident, when it moved level, and when a part's
+   parameters changed. Until then its CPU capture is uploaded as before (the fallback). At most
+   `r.gi.surface_cache_captures` cards a frame, nearest first; the rest wait a frame.
+4. The capture. A card is rasterised at its resident size times `2^s` (`s = min(level, 2)`, so
+   the scratch stays at most 1024 a side) into scratch targets, every part drawn with its
+   material's pipeline and group 3; then `lighting.surface_cache_capture` (compute) box-filters
+   each `2^s × 2^s` block as `downsample_capture` does (valid where at least half the block is),
+   applies `card_albedo` to the base colour, roughness and metallic, and writes the atlas's
+   albedo, normal and depth, and emissive at the card's rectangle. Both are one graph pass
+   before the light pass, so the card is lit with its new attributes the same frame.
+5. The twin. `capture_cards_flat` is `capture_cards` with per-part flat materials, through
+   `card_albedo`: what the GPU captures for a material whose outputs are constants on a mesh
+   with face normals, at levels up to 2. `read_surface_cache_attributes` reads the atlas back for
+   tests.
+6. The cook. `PsoCook::set_card_capture(true)` adds one `materials.<m>.card` record a Surface
+   and Masked permutation to the manifest; off (the default) the manifest is unchanged.
+
+**Tests.** `euc_materials`: unit tests `card_capture_compiles_for_surface_and_masked_only`,
+`the_card_variant_leaves_every_raster_and_resolve_module_unchanged` (the standard modules'
+hashes against `main`'s, pinned), `card_capture_records_enter_the_manifest_only_when_on`;
+`tests/card_capture.rs` on lavapipe: `the_gpu_capture_matches_the_cook_on_untextured_meshes`
+(a box and an L of flat standard materials at levels 0 to 2: every texel's validity equal, albedo
+within one 8-bit step, normal within 1e-3, depth within a half-float step, against
+`capture_cards_flat` quantised as the atlas stores it), `a_textured_wall_bounces_its_own_colours`
+(the textured gate scene below), `changing_a_parameter_recaptures_the_card`,
+`a_masked_material_captures_its_holes`, `only_requested_materials_compile_a_capture`.
+The textured gate scene: a sunlit floor beside a wall whose material samples a texture that
+is red on its left half and green on its right; after the caches converge, the floor's cards in
+front of each half against the twin of the same wall split into a red and a green box (within
+5%), and against the per-triangle capture of the wall's mean colour (the red-to-green ratio of
+the floor's bounce at least 3 times closer to the twin's). `euc_lighting`: `tests/surface_cache.rs`
+`capture_cards_flat_matches_capture_cards`, and LGT-44's gates (`tests/sdf_gi_gates.rs`) pass
+unchanged.
+
+**Settings.** New, live: `r.gi.surface_cache_captures` (cards captured through the material
+graph a frame; Low and Medium 16, High and Ultra 64).
+
+**Done when.** `cargo test -p euc_materials`, `cargo test -p euc_lighting --test surface_cache
+--test sdf_gi_gates --lib`, `cargo test -p euc_renderer --lib`, `cargo run -p xtask --
+check-settings`, `check-plan`, `check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No existing module's WGSL or hash changes (pinned); the capture variant compiles only
+on request, so a game without GI cards makes no new module or pipeline. The capture's resolve
+and `downsample_capture` agree (the twin test). A card whose material is compiling or failed
+keeps its CPU capture. No per-frame GPU allocation beyond the scratch grown to the largest card.
 
 **Spec.** "Global illumination" item 3; LGT-09's Built paragraph ("Still open"); split from
 LGT-41.
+
+**Built (review).** As above. **A new material shader variant, `ShaderVariant::CardCapture`:
+its modules and pipelines (`materials.<m>.card`) are new, so a project that turns SDF GI on with
+GI meshes that name their materials, and cooks PSOs with `PsoCook::set_card_capture(true)`, must
+re-cook its PSO payload to prewarm them.** No existing material module's text or hash changes
+(the pinned `STANDARD_OPAQUE_HASH` and `standard_modules_hash_as_before_virtual_textures` pass
+unchanged, so no golden was reblessed), and no existing pipeline, binding or graph pass changes:
+the variant compiles only for materials a GI mesh's `gpu` names, and a cook without
+`set_card_capture` writes the manifest it wrote before (tested). The surface cache's albedo,
+normal and depth, and emissive atlas layers gain `STORAGE` usage (the capture writes them);
+their formats, sizes and the light and combine passes are unchanged. No new crate, dependency
+or layer edge. Provisional on: LGT-41, LGT-44 and LGT-09 (review), and carries forward their
+Person checks.
+Measured on lavapipe (llvmpipe, LLVM 20.1):
+- The GPU capture against the cook's (`capture_cards_flat`) on a two-material box at levels 0,
+  1 and 2 (18 cards, 2,600 texels): every texel's validity equal, albedo within two 8-bit steps
+  (the scratch stores the base colour in 8 bits before the BRDF's albedo), depth within 1e-3,
+  emissive within 1e-3 relative, normals within 0.004 (the standard material's flat normal map
+  is 8-bit: its 128 is 0.0039 off 0.5, as in the G-buffer).
+- The textured gate scene: the floor's red-over-green ratio in front of the wall's left half
+  against its right, `(R/G left) / (R/G right)`: 1.327 captured through the material, 1.332 for
+  the twin built of a red and a green box (0.4% apart), 1.000 for the per-triangle capture of
+  the wall's one colour.
+Choices made here (the owner delegated design decisions; no Open section is marked Decided):
+- **A separate variant, not an entry in every module.** An entry added to the raster module
+  would change every Surface and Masked module's text and hash and re-cook every shipped PSO;
+  a module of its own (as the resolve variant is) leaves them as they are, and is compiled only
+  where it is used. The spec's hit-lighting permutation (albedo, normal, emissive) is the same
+  shape and can reuse it.
+- **The contract lives in the renderer** (`euc_renderer::card_capture`, `CardCaptureDraw`),
+  as masked shadows' `MaskedShadowDraw` does: lighting never depends on the material crate
+  (no new layer edge). Lighting names the materials it wants
+  (`GpuScene::request_card_captures`), the material feature compiles their variant and
+  publishes a draw with the instance's group 3 and a revision that moves with every write of
+  its parameters, and lighting draws it.
+- **The variant writes the graph's outputs; lighting makes them card attributes.** Four
+  targets (base colour, normal and depth, emissive, roughness/metallic/occlusion/facing), then
+  lighting's own compute pass box-filters them to the card's level as `downsample_capture`
+  does and applies LGT-44's `card_albedo`, from the same table. The material system knows
+  nothing of the surface cache's formats or BRDF fit, and the twin stays exact.
+- **Mesh space, no view.** The capture draws the cooked mesh in its own space (a GI mesh's cards
+  and field are per mesh, shared by its instances), so instance overrides (tint, emission) and
+  world-position-driven graphs see the mesh's space and are not captured per instance; time is
+  0. Virtual textures sample what is resident and write no feedback (no pixel of a view), as
+  shadow entries.
+- **Facing from the rasteriser.** No culling; a one-sided material's back faces write that they
+  are back faces (an invalid texel, as the CPU capture's), a two-sided one's count as front with
+  their normals flipped. The card's projection mirrors on positive cards, which the uniform
+  tells the shader.
+- **Supersampled to the cooked resolution.** A card is rasterised at its resident size times
+  `2^min(level, 2)` (at most 1,024 a side), so at levels 0 to 2 the GPU filters the same texels
+  the CPU capture does; farther cards filter a 4 × 4 block. Scratch targets grow to the largest
+  capture and are kept.
+- **When.** A card is captured when its rectangle does not hold its current capture: it became
+  resident or changed level, or a part's draw revision moved; the plan's new cards first, at
+  most `r.gi.surface_cache_captures` a frame (Low and Medium 16, High and Ultra 64). Until its
+  materials are published, or past the frame's budget, a new card gets its CPU capture, so
+  nothing is ever black; the GPU capture replaces it a frame or two later.
+- **The CPU capture stays.** `GiMeshDesc::captures` is the fallback and the only capture of a
+  mesh without `gpu`; `capture_cards_flat` is the twin for flat materials and what a cook step
+  can run without a GPU.
+Still open:
+- The capture's GPU time on a real GPU: each card is a render pass and a compute dispatch; a
+  camera cut over hundreds of new cards spreads them over frames by the budget. Batching cards
+  into one pass (a scratch atlas) if a person's measurement asks for it.
+- Skinned and world-position-offset meshes: the capture draws the static vertex layout only
+  (GI meshes are static). Instance overrides and per-instance materials of one mesh are not
+  captured (cards are per mesh).
+- The asset cook does not yet fill `GiMeshDesc::gpu` (games pass it with the mesh they upload);
+  wiring cooked GI meshes to their renderer mesh and material instances is the cook's next step
+  with LGT-30's `MeshGiProcessor`.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: PSO payloads of projects that turn SDF GI on are cooked again with
+  `PsoCook::set_card_capture(true)`; the payload gains one `materials.<m>.card` record a Surface
+  and Masked permutation. No existing record changes.
+- Person check: the textured gate's bounds (within 5% of the twin, three times closer than the
+  per-triangle capture) as the gate for this WP.
+- Person check: LGT-44's, LGT-42's, LGT-41's and LGT-09's Person checks, carried forward.
 
 ### LGT-44 SDF GI to the spec's goldens, response and stability
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-42 | todo |
+| P4 | M | LGT-42 | review |
 
-**Scope.** Bring the integrated SDF GI to the module spec's rows where LGT-42's gates measure it
-short: goldens at FLIP 0.10 (Medium) and 0.05 (High) against the path-traced reference (the
-window room's walls and ceiling 20% to 35% dark, the floor under the window about half), the
-response target of 4 frames (light switched on: 8 frames at Medium, 7 at High; a frame of
-screen-trace lag and one surface-cache bounce a frame), the gather's frame-to-frame noise (about
-±10% of the view's mean; the temporal row's ≤ 1% variance over 300 frames as a test), and the
-white furnace within 2% (2.1% and 2.9% under). Find where the window room's light is lost
-(bounce rays that find no card, the near field's length, the bent-normal visibility on top of the
-probes' own occlusion), then tighten LGT-42's bounds to what is reached.
+**Goal.** Bring the integrated SDF GI to the module spec's rows where LGT-42's gates measure it
+short, by finding where the window room's light is lost and fixing the GI, never the threshold:
+goldens at FLIP 0.10 (Medium) and 0.05 (High) against the path-traced reference (LGT-42: 0.164
+and 0.150, the mean light 16% under), the response target of 4 frames (LGT-42: light switched on
+8 frames at Medium, 7 at High), the white furnace within 2% (2.1% and 2.9% under, not a test
+yet), and the temporal row (≤ 1% variance over 300 frames, not measured). Then tighten LGT-42's
+gates to what is reached. A row out of reach on this architecture keeps its gate at what is
+measured, with the measurements, a Person check and a follow-up WP.
 
-**Spec.** "Testing and acceptance criteria" (Golden, Energy, Temporal, Response); "Performance
-budgets" ("GI lag"); LGT-42's Built paragraph ("Still open").
+**Read first.** Module spec: "Global illumination" (items 1 to 5), "Performance budgets" ("GI
+lag"), "Testing and acceptance criteria" (Golden, Energy, Temporal), "Known traps" (a fudge factor
+caught by the furnace). LGT-42's Built paragraph ("Still open") and `tests/sdf_gi_gates.rs`;
+LGT-09's (the card update), LGT-39's (the radiance cache) and LGT-40's (the screen probes) Built
+paragraphs. `units::brdf_cos` (the BRDF the reference and the resolve share).
+
+**Change.** `euc_lighting`: `screen_probes.rs` and `screen_probes_gpu.rs` (the probes' SH, the
+gather, a radiance cache read's trust), `surface_cache.rs` and `surface_cache_gpu.rs` (the card
+albedo for the engine's BRDF, a texel's ray origin, the bounce's blend, `rc_sample`'s weight),
+`radiance_cache.rs` (the weighted sample), `sdf_gi.rs` and `shaders.rs` (`RESOLVE_WGSL` only:
+the specular without captures). Tests: `tests/sdf_gi_gates.rs` (new energy and stability gates,
+the bounds), `tests/common/gi.rs` (cards capture `card_albedo`); goldens reblessed where the
+image changes. **Lighting's own pipelines only: no material's source, hash or PSO changes; no
+PSO re-cook.** No new crate, dependency, layer edge or setting. Docs: this build spec, the
+module spec's Implementation status, `progress.md`.
+
+**API.**
+
+```rust
+// euc_lighting::surface_cache (new)
+pub fn specular_albedo(roughness: f32, f0: f32) -> f32;   // white-sky albedo of the GGX lobe
+pub fn card_albedo(base: [f32; 3], roughness: f32, metallic: f32) -> [f32; 3];
+pub fn bounce_blend(estimate: [f32; 3], old: [f32; 3]) -> f32;
+
+// euc_lighting::screen_probes (new)
+pub const SP_SH_FIT_MAX: f32 = 4.0;
+pub fn project_sh_at(radiance: &[[f32; 3]; SCREEN_PROBE_TEXELS], n: [f32; 3]) -> [[f32; 4]; 3];
+
+// euc_lighting::sdf_gi (changed): the factor on the environment, and radiance added
+pub fn sdf_gi_specular(probes: [f32; 4], ambient: [f32; 3], w: f32) -> ([f32; 3], [f32; 3]);
+```
+
+**Steps.**
+1. Measure where the light goes: the window room's lit image, the screen probes' gathered
+   irradiance and the surface cache's card radiance at each pixel (LGT-41's debug view), each
+   against the reference in 8 × 8 blocks; the same against a reference traced with Lambertian
+   surfaces, to split off the BRDF's specular lobe (LGT-43's question: the boxes have flat
+   colours, so card colours being per-triangle explain none of this scene's error).
+2. Fix what the measurements find, each in the twin and the WGSL alike, and keep every
+   GPU-against-twin test passing.
+3. The white furnace as a test: a closed room whose every surface emits 100 nits; the gathered
+   irradiance over π against `E / (1 − ρ)`, ρ the cards' albedo as stored.
+4. The temporal row as a test: the window room, a static camera, 300 frames after 32; each
+   pixel's σ / μ of the lit image, and the view's mean's.
+5. Tighten LGT-42's bounds: the golden bounds to the spec's ceilings where they are reached
+   (else measured × 1.3), the response to the target where it is reached (else the measured
+   frames), the leaking bounds kept.
+
+**Tests.** `tests/sdf_gi_gates.rs`: `medium_and_high_match_the_path_traced_reference`,
+`test_gi_response`, `the_sealed_room_stays_dark` (bounds tightened or kept),
+`the_white_furnace_keeps_its_energy` and `the_gi_is_stable_over_300_frames` (new). Unit tests
+`card_albedo_matches_the_brdf` (the table against `brdf_cos` integrated numerically) and
+`the_specular_reflects_the_room_s_light` (was `the_specular_is_only_ever_darkened`). The twins'
+tests (`tests/screen_probes.rs`, `tests/surface_cache.rs`, `tests/radiance_cache.rs`,
+`tests/sdf_gi.rs`) pass unchanged in their bounds.
+
+**Settings.** None new or changed.
+
+**Done when.** `cargo test -p euc_lighting --test sdf_gi_gates`, `--test sdf_gi`,
+`--test screen_probes`, `--test radiance_cache`, `--test surface_cache`, `--test screen_space`,
+`--test gpu` and `--lib`, `cargo run -p xtask -- check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** Every fix is the GI's, not a scale on the result (the furnace holds); the twin and
+the WGSL do the same arithmetic (the GPU-against-twin tests pass); no material hash changes; the
+bounds follow the spec's numbers where reached and POST-03's rule where not, with the measured
+values beside them; GPU memory and pass time unchanged or reported.
+
+**Built (review).** As above. **Shaders and pipelines: lighting's own only (`RESOLVE_WGSL`'s
+specular without captures, the screen probes' trace, filter and gather, the surface cache's light
+pass and its trace include's `rc_sample`). No material's source, hash or PSO changes; no PSO
+re-cook.** No new crate, dependency, layer edge or setting; GPU memory unchanged (no buffer or
+format grows). Pass times on lavapipe within its run-to-run noise of `main`'s (screen probes'
+trace 22 to 36 ms against 25 to 37, filter 1.8 to 2.1 against 1.8 to 2.0, gather about 5 ms in
+both; the cards' light pass at Medium 8.4 to 9.4 ms against 9.9 to 21.6); no real-GPU sample.
+Provisional on: LGT-42, LGT-41, LGT-40, LGT-39 and LGT-09 (review; this changes their code as
+merged on `main`), and carries forward their Person checks.
+Measured on lavapipe (llvmpipe, LLVM 20.1), LGT-42's numbers in brackets:
+- Goldens: FLIP against the reference Medium 0.0950 (0.1637), High 0.0802 (0.1504); mean light
+  4.6% under and 0.9% over the reference's (16.5% and 15.7% under).
+- Response (frames to 90%): door 4 and 4 (4 and 7), lamp 6 and 6 (8 and 7) at Medium and High.
+- White furnace (new test; every surface of a closed room emits 100 nits, expected 209.0 nits of
+  incoming radiance): Medium 206.4 (−1.26%), High 205.5 (−1.67%).
+- Temporal (new test; 300 frames of a static camera, lit HDR, no TAA): each pixel's σ/μ 19.3%
+  at Medium and 11.2% at High on average; the view's mean σ/μ 1.86% and 1.64%.
+- Leaking: the sealed room's mean 0.010% to 0.013% of the exterior's at both tiers (0% to
+  0.079%), the brightest 8 × 8 block 1.16% at Medium beside the 40 cm wall (0.98%), under the
+  1.3% bound.
+Where the light went (step 1, High, 8 × 8 blocks against the reference): the cards were roughly
+right (walls 70% to 110%) but the screen probes' gather read walls and ceiling at 50% to 80%;
+and a reference traced with Lambertian surfaces came out 10% darker everywhere, the rough GGX
+lobe of the engine's BRDF, which the cards relit as Lambertian. Card colours are flat in every
+gate scene, so per-triangle card capture (LGT-43) explains none of this error.
+Choices made here (the owner delegated design decisions; no Open section is marked Decided):
+- **Each probe's L1 SH is fitted to its exact irradiance at its own normal.** L1 reads a bright
+  source in front of a surface up to a quarter dark (`E = Φ/4 + Φ/2 · cos θ` against `Φ cos θ`),
+  which is the sunlit patch seen from the walls and ceiling. The filter now also sums the 64
+  texels' cosine-weighted radiance at the probe's normal and scales the SH per channel to give
+  it (at most 4×), so L1 keeps the interpolation and the bent normal's variation and the probe's
+  own plane is exact (`project_sh_at`). The gather's format is unchanged. This was the largest
+  fix (the view's indirect light from 111 to 143 nits against the reference's 152).
+- **Cards capture the BRDF's reflectance, not the base colour** (`card_albedo`): the diffuse
+  albedo plus the GGX lobe's white-sky albedo, from a 17-entry table checked against `brdf_cos`
+  integrated numerically (`specular_albedo`; 0.019 for a fully rough dielectric, 0.086 for a
+  smooth one). The cache relights cards as Lambertian, so the lobe's view dependence is not kept,
+  only its energy. Callers that build `GiMeshDesc` pass it (the gate scenes do).
+- **The gather no longer darkens the probes by its screen-space visibility.** The bent normal is
+  kept as the direction the SH is read at; the visibility factor counted the occluders the probes'
+  own rays already see, lit (a white furnace lost 5% to 8% to it near corners).
+- **The specular without captures takes the room's own light.** LGT-42's factor (the sky's or
+  probes' reflection darkened by the GI, never brightened) is kept and the probes' irradiance
+  beyond that source's is added as even radiance (`sdf_gi_specular` now returns both). A room lit
+  by its lamps or a furnace reflects that light; the screen probes read the lit image, so its
+  missing specular had fed back into the GI.
+- **A radiance cache read past the near field is trusted only where it is seen.** `rc_sample`
+  now returns the share of the trilinear weight its probes keep after LGT-42's visibility test;
+  a screen-probe ray takes the cache only where that is at least half (`SP_RC_TRUST`) and traces
+  on to the cards elsewhere (beside walls, where probes beyond the wall fade over half a spacing).
+  A tighter fade instead (a quarter spacing) brought back the dark patches LGT-42 saw (FLIP
+  0.116). The furnace went from −4.2% to −1.5%.
+- **A card texel's shadow and bounce rays start one field voxel off the surface, not two.** The
+  hit threshold is a quarter voxel; two voxels of a 16 m ground slab (25 cm voxels) moved the
+  sunlit patch on the floor's cards 0.87 m toward the window under a 30° sun. Half a voxel scored
+  better (Medium 0.0925) but drew thin dark lines at some card edges where blocks meet.
+- **The cards' bounce blend follows large changes** (`bounce_blend`): half the new estimate as
+  before, or its relative change in luminance where larger. A door opened now reaches 90% in 4
+  frames at both tiers. Taking every estimate whole changed the image's noise by under 3% of
+  itself (the screen probes dominate it) and gave the lamp 5 frames; the half floor is kept for
+  the radiance cache, which reads the cards.
+- **Gates.** Medium's golden at the spec's 0.10; High's by POST-03's rule at 0.105 (measured
+  × 1.3; LGT-42's were 0.213 and 0.196); the mean light within 8% (was 20%); the door at the
+  4-frame target, the lamp at 6 (both were 8); the furnace at the spec's 2%; the temporal row at
+  measured × 1.3 (per-pixel σ/μ 0.251 and 0.146, the view's 0.025); the leaking bounds kept.
+Still open:
+- High's golden is over the spec's 0.05 (0.0802): the window's reveals and the wall above it
+  are 20% to 80% bright, the box's and the walls' far corners 10% to 20% dark (block ratios in
+  the PR). Filed as LGT-45.
+- The lamp takes 6 frames against the 4-frame target: the screen probes' gather keeps 8 frames
+  of history, clamped to its probes' spread, and a light's later bounces arrive within that
+  spread; a frame of screen-trace lag and a bounce a frame remain by design. LGT-45.
+- The temporal row: each pixel's σ/μ is 11% (High) to 19% (Medium) frame to frame without TAA
+  (probes move within their tile each frame and trace 64 rays). Read as relative variance
+  (σ²/μ²) that is 1.26% and 3.7% against the spec's 1%; read as σ/μ it is ten to twenty times
+  over. LGT-45.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: High's golden bound (0.105) over the spec's ceiling (0.05), the lamp's response
+  bound (6) over the target (4), and the temporal bounds, until LGT-45.
+- Person check: the reading of the temporal row's "≤ 1% variance" (relative variance σ²/μ², or
+  σ/μ), and whether it applies before or after TAA.
+- Person check: the reblessed goldens `sdf_gi_medium.png`, `sdf_gi_high.png`,
+  `surface_cache_medium.png` and `surface_cache_high.png` (the atlas's shadows moved with the
+  ray origin).
+- Person check: LGT-42's, LGT-41's, LGT-40's, LGT-39's and LGT-09's Person checks, carried
+  forward.
+
+### LGT-45 SDF GI's High golden, light-switch response and temporal stability
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-44 | todo |
+
+**Scope.** The rows LGT-44 left short: High's golden at FLIP 0.05 (0.0802: the window's
+reveals and the wall above it bright, far corners dark), the light-switch response at 4 frames
+(6: the gather's 8-frame clamped history against a light's later bounces), and the temporal row
+(each pixel's σ/μ 11% to 19% without TAA: probe placement jitter and 64 rays a probe). Candidate
+work: a temporal accumulation of probe radiance in world space or by reprojection before the
+SH, so the gather's history can shorten; a history that resets on a change of the probes'
+mean rather than per pixel; and the reveals' over-bright cards (texels on surfaces thinner
+than two voxels). Settle the temporal row's reading with a person first.
+
+**Spec.** "Testing and acceptance criteria" (Golden, Temporal); "Performance budgets" ("GI
+lag"); LGT-44's Built paragraph ("Still open").
 
 ### LGT-10 Hardware RT GI and hit lighting
 

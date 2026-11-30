@@ -97,6 +97,22 @@ pub struct MaskedShadowDraw {
     pub pipelines: [PipelineHandle; 2],
 }
 
+/// A material's card-capture pipeline and group 3 (LGT-43), published by the material feature
+/// for each material lighting asked for ([`GpuScene::request_card_captures`]) once it is ready.
+/// The pipeline follows [`crate::card_capture`]'s contract: the static vertex layout,
+/// [`crate::card_capture::CARD_CAPTURE_FORMATS`] and its depth, group 0 the capture uniform,
+/// groups 1 and 2 empty, `bind_group` at group 3. `revision` moves whenever the material's
+/// parameters or bindings are written, so a capture of it is redone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardCaptureDraw {
+    pub material: MaterialId,
+    pub bind_group: BindGroup,
+    pub pipeline: PipelineHandle,
+    /// Back faces are captured as front faces (normals flipped).
+    pub two_sided: bool,
+    pub revision: u64,
+}
+
 /// Pipelines and group 3 a material feature registers for one translucent material this frame
 /// (REND-07). Each pipeline takes groups 0 (view), 1 (scene), 2
 /// ([`crate::translucency::translucent_layout_desc`]) and 3 (`bind_group`), the renderer's
@@ -449,6 +465,9 @@ pub struct GpuScene {
     bind_group: Option<BindGroup>,
     bound: Option<(u64, u64)>,
     masked_shadow: Vec<MaskedShadowDraw>,
+    /// The materials lighting wants card captures of, and the draws published for them.
+    card_capture_requests: std::collections::BTreeSet<MaterialId>,
+    card_capture: Vec<CardCaptureDraw>,
     /// Sorted by material.
     translucent: Vec<TranslucentDraw>,
     forward_light: ForwardLight,
@@ -557,6 +576,8 @@ impl GpuScene {
             bind_group: None,
             bound: None,
             masked_shadow: Vec::new(),
+            card_capture_requests: std::collections::BTreeSet::new(),
+            card_capture: Vec::new(),
             translucent: Vec::new(),
             forward_light: ForwardLight::default(),
             forward_light_buffer,
@@ -1461,6 +1482,30 @@ impl GpuScene {
     /// The alpha-tested shadow casters [`Self::set_masked_shadow_draws`] gave.
     pub fn masked_shadow_draws(&self) -> &[MaskedShadowDraw] {
         &self.masked_shadow
+    }
+
+    /// Replaces the materials lighting wants card captures of (LGT-43). Lighting sets them in
+    /// `prepare` or `build`; the material feature compiles their capture variant and publishes
+    /// [`CardCaptureDraw`]s for them from its next `prepare`.
+    pub fn request_card_captures(&mut self, materials: std::collections::BTreeSet<MaterialId>) {
+        self.card_capture_requests = materials;
+    }
+
+    /// The materials [`Self::request_card_captures`] named.
+    pub fn card_capture_requests(&self) -> &std::collections::BTreeSet<MaterialId> {
+        &self.card_capture_requests
+    }
+
+    /// Replaces this frame's card-capture draws. A material feature sets them in `prepare`,
+    /// at most one per material, sorted by material.
+    pub fn set_card_capture_draws(&mut self, mut draws: Vec<CardCaptureDraw>) {
+        draws.sort_by_key(|d| d.material);
+        self.card_capture = draws;
+    }
+
+    /// The card-capture draws [`Self::set_card_capture_draws`] gave.
+    pub fn card_capture_draws(&self) -> &[CardCaptureDraw] {
+        &self.card_capture
     }
 
     /// World bounding sphere of the instance in `slot` (as [`Self::draw_items`] numbers them),

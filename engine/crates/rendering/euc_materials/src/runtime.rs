@@ -32,10 +32,10 @@ use std::time::{Duration, SystemTime};
 use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
-    bin_is_mirrored, either_side, BinPipelines, GpuScene, MaskedShadowDraw, MaterialId,
-    MaterialParams, ShadingModelDesc, TranslucentDraw, DRAW_BINS, MATERIAL_FLAG_FEATURE_DRAWN,
-    MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED,
-    MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, WINDING_BINS,
+    bin_is_mirrored, either_side, BinPipelines, CardCaptureDraw, GpuScene, MaskedShadowDraw,
+    MaterialId, MaterialParams, ShadingModelDesc, TranslucentDraw, DRAW_BINS,
+    MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS,
+    MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, WINDING_BINS,
 };
 use euc_renderer_vt::{SharedVtBindings, VtFeedbackHeader, VtParams};
 use euc_rhi::{
@@ -46,7 +46,8 @@ use euc_rhi::{
 };
 
 use crate::compile::{
-    switch_permutations, CompileOptions, CompiledGraph, ShaderDiagnostic, ShaderVariant,
+    card_capture_domain, switch_permutations, CompileOptions, CompiledGraph, ShaderDiagnostic,
+    ShaderVariant,
 };
 use crate::decal::{DecalTable, Decals, DECAL_RECORD_BYTES};
 use crate::foliage::{
@@ -72,9 +73,10 @@ use crate::post::PostDraw;
 use crate::pso::{write_payload, PsoManifest, PsoRecord};
 use crate::settings::MaterialSettings;
 use crate::shader::{
-    decal_pipeline, foliage_pipeline, material_layout_desc, material_pipeline, particle_pipeline,
-    post_pipeline, resolve_pipeline, terrain_pipeline, ui_pipeline, volume_material_layout_desc,
-    volume_pipeline, MaterialPass, SceneLayouts, VertexPath,
+    card_capture_pipeline, decal_pipeline, foliage_pipeline, material_layout_desc,
+    material_pipeline, particle_pipeline, post_pipeline, resolve_pipeline, terrain_pipeline,
+    ui_pipeline, volume_material_layout_desc, volume_pipeline, MaterialPass, SceneLayouts,
+    VertexPath,
 };
 use crate::shading::ShadingModelRegistry;
 use crate::terrain::{self, terrain_module, TerrainDraw, TerrainStage, TerrainStageId};
@@ -367,6 +369,9 @@ struct Module {
     resolve: Option<ResolvePart>,
     /// The `vt_residency` debug variant, once that view is on (REND-45).
     residency: Option<ResidencyPart>,
+    /// The card-capture variant (LGT-43), once lighting asked for one of its instances
+    /// (Surface and Masked only).
+    card: Option<ResolvePart>,
     /// Decal domain.
     decal: Option<PipelineHandle>,
     /// Particle domain: one pipeline per registered stage.
@@ -449,6 +454,8 @@ struct Bound {
     /// A two-sided translucent instance's back-face pipelines.
     back: Option<BinPipelines>,
     shadow: Option<[PipelineHandle; 2]>,
+    /// Moves each time the block or the group is written: a card captured from it is stale.
+    written: u64,
 }
 
 /// A registered particle stage and the `standard.particle` fallback compiled for it: unlit,
@@ -786,6 +793,10 @@ pub struct MaterialRuntime {
     frame_draws: Vec<MaterialDraw>,
     frame_shadow: Vec<MaskedShadowDraw>,
     frame_translucent: Vec<TranslucentDraw>,
+    /// This frame's card-capture draws, for the materials lighting asked for (LGT-43).
+    frame_card: Vec<CardCaptureDraw>,
+    /// Counts parameter writes, for [`CardCaptureDraw::revision`].
+    next_write: u64,
     next_serial: u64,
     next_bin: u32,
     swaps: u64,
@@ -877,6 +888,8 @@ impl MaterialRuntime {
             frame_draws: Vec::new(),
             frame_shadow: Vec::new(),
             frame_translucent: Vec::new(),
+            frame_card: Vec::new(),
+            next_write: 0,
             next_serial: 1,
             next_bin: 0,
             swaps: 0,
@@ -1213,6 +1226,7 @@ impl MaterialRuntime {
             shadow: None,
             resolve: None,
             residency: None,
+            card: None,
             decal: None,
             particle: BTreeMap::new(),
             terrain: BTreeMap::new(),
@@ -1543,6 +1557,195 @@ impl MaterialRuntime {
                     .ok();
             }
         }
+    }
+
+    /// Compiles the module's card-capture variant and requests its pipeline (LGT-43), when it
+    /// is a Surface or Masked one without it. A failure is kept on the module.
+    fn add_card_capture(&mut self, material: &str, module: &mut Module) {
+        if module.card.is_some() || !card_capture_domain(module.compiled.domain) {
+            return;
+        }
+        let Some(entry) = self.materials.get(material) else {
+            return;
+        };
+        let options = CompileOptions {
+            variant: ShaderVariant::CardCapture,
+            ..self.compile_options(&module.compiled.switches)
+        };
+        let part = match entry.material.graph.compile(&options) {
+            Ok(compiled) => {
+                self.store.add(&compiled);
+                let record = card_capture_pipeline(material, &compiled);
+                let blocking = !self.settings.uber_fallback;
+                match self.pso.get(&self.device, &self.store, &record, blocking) {
+                    Ok(pipeline) => ResolvePart::Built {
+                        compiled: Arc::new(compiled),
+                        pipeline,
+                    },
+                    Err(err) => ResolvePart::Failed(vec![ShaderDiagnostic::error(err.to_string())]),
+                }
+            }
+            Err(err) => {
+                let mut diagnostics = err.diagnostics().to_vec();
+                if diagnostics.is_empty() {
+                    diagnostics.push(ShaderDiagnostic::error(err.to_string()));
+                }
+                ResolvePart::Failed(diagnostics)
+            }
+        };
+        module.card = Some(part);
+    }
+
+    /// Publishes a [`CardCaptureDraw`] for each material the scene's card-capture requests name
+    /// whose bound module's capture pipeline is ready, compiling the variant of those that have
+    /// none yet. Nothing is compiled for a material nobody asked for.
+    fn update_card_captures(&mut self, scene: &mut GpuScene) {
+        self.frame_card.clear();
+        let wanted = scene.card_capture_requests();
+        if wanted.is_empty() {
+            if !scene.card_capture_draws().is_empty() {
+                scene.set_card_capture_draws(Vec::new());
+            }
+            return;
+        }
+        let mut targets: Vec<(String, MaterialId)> = Vec::new();
+        for (name, entry) in &self.instances {
+            if let Some(id) = entry.id.filter(|id| wanted.contains(id)) {
+                targets.push((name.clone(), id));
+            }
+        }
+        for (name, id) in targets {
+            let entry = &self.instances[&name];
+            let Some(bound) = &entry.bound else {
+                continue;
+            };
+            let (serial, bind_group, written, two_sided) = (
+                bound.serial,
+                bound.bind_group,
+                bound.written,
+                entry.two_sided,
+            );
+            let (material, switches) = (entry.material.clone(), entry.switches.clone());
+            // The bound module, active or pending.
+            let Some(slot) = self
+                .materials
+                .get_mut(&material)
+                .and_then(|m| m.slots.get_mut(&switches))
+            else {
+                continue;
+            };
+            let pending = slot.pending.as_ref().is_some_and(|m| m.serial == serial);
+            let taken = if pending {
+                slot.pending.take()
+            } else if slot.active.as_ref().is_some_and(|m| m.serial == serial) {
+                slot.active.take()
+            } else {
+                None
+            };
+            let Some(mut module) = taken else {
+                continue;
+            };
+            if module.card.is_none() {
+                self.add_card_capture(&material, &mut module);
+                self.pso.touch();
+            }
+            let cache = self.device.pipeline_cache();
+            let pipeline = match &module.card {
+                Some(ResolvePart::Built { compiled, pipeline }) => match cache.status(*pipeline) {
+                    PipelineStatus::Ready => Some(*pipeline),
+                    PipelineStatus::Pending => None,
+                    PipelineStatus::Failed => {
+                        let message = cache
+                            .error(*pipeline)
+                            .unwrap_or_else(|| "pipeline failed".into());
+                        let mut diagnostic = compiled.source_map.locate(&message);
+                        if diagnostic.line.is_none() {
+                            diagnostic.message = message;
+                        }
+                        module.card = Some(ResolvePart::Failed(vec![diagnostic]));
+                        None
+                    }
+                },
+                _ => None,
+            };
+            if let Some(slot) = self
+                .materials
+                .get_mut(&material)
+                .and_then(|m| m.slots.get_mut(&switches))
+            {
+                if pending {
+                    slot.pending = Some(module);
+                } else {
+                    slot.active = Some(module);
+                }
+            }
+            if let Some(pipeline) = pipeline {
+                self.frame_card.push(CardCaptureDraw {
+                    material: id,
+                    bind_group,
+                    pipeline,
+                    two_sided,
+                    revision: written,
+                });
+            }
+        }
+        scene.set_card_capture_draws(self.frame_card.clone());
+    }
+
+    /// `Ready` when the instance's card-capture pipeline is ready (lighting asked for it),
+    /// `Pending` while it compiles or before anyone asked, `Failed(diagnostics)` when its
+    /// module or pipeline failed, `NoPass` for a domain without card capture (LGT-43).
+    pub fn card_capture_status(&self, instance: &str) -> Option<InstanceStatus> {
+        let entry = self.instances.get(instance)?;
+        let material = self.materials.get(&entry.material)?;
+        if !card_capture_domain(material.material.graph.domain) {
+            return Some(InstanceStatus::NoPass);
+        }
+        let Some(module) = self.instance_module(entry) else {
+            return Some(InstanceStatus::Pending);
+        };
+        Some(match &module.card {
+            Some(ResolvePart::Built { pipeline, .. }) => {
+                match self.device.pipeline_cache().status(*pipeline) {
+                    PipelineStatus::Ready => InstanceStatus::Ready,
+                    PipelineStatus::Pending => InstanceStatus::Pending,
+                    PipelineStatus::Failed => InstanceStatus::Failed(Vec::new()),
+                }
+            }
+            Some(ResolvePart::Failed(d)) => InstanceStatus::Failed(d.clone()),
+            None => InstanceStatus::Pending,
+        })
+    }
+
+    /// The card-capture module's WGSL for a permutation, once compiled (active first).
+    pub fn card_capture_wgsl(
+        &self,
+        material: &str,
+        switches: &BTreeMap<String, bool>,
+    ) -> Option<String> {
+        let slot = self.materials.get(material)?.slots.get(switches)?;
+        [slot.active.as_ref(), slot.pending.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|m| match &m.card {
+                Some(ResolvePart::Built { compiled, .. }) => Some(compiled.wgsl.clone()),
+                _ => None,
+            })
+    }
+
+    /// Whether any module compiled its card-capture variant: the manifest then lists one for
+    /// every Surface and Masked permutation, as [`PsoCook::set_card_capture`] does.
+    fn uses_card_capture(&self) -> bool {
+        self.materials
+            .values()
+            .flat_map(|m| m.slots.values())
+            .flat_map(|s| s.active.iter().chain(s.pending.iter()))
+            .any(|m| m.card.is_some())
+    }
+
+    /// This frame's card-capture draws (LGT-43).
+    pub fn frame_card_captures(&self) -> &[CardCaptureDraw] {
+        &self.frame_card
     }
 
     /// Turns the `vt_residency` debug variants on or off (REND-45). On, every module that
@@ -2352,6 +2555,9 @@ impl MaterialRuntime {
                 }
                 if let Some(part) = &module.residency {
                     keep.extend(part.all_pipes());
+                }
+                if let Some(ResolvePart::Built { pipeline, .. }) = &module.card {
+                    keep.insert(*pipeline);
                 }
             }
         }
@@ -3467,8 +3673,10 @@ impl MaterialRuntime {
                     for pipe in module.all_pipes() {
                         cache.wait(pipe, timeout);
                     }
-                    if let Some(ResolvePart::Built { pipeline, .. }) = &module.resolve {
-                        cache.wait(*pipeline, timeout);
+                    for part in [&module.resolve, &module.card] {
+                        if let Some(ResolvePart::Built { pipeline, .. }) = part {
+                            cache.wait(*pipeline, timeout);
+                        }
                     }
                 }
             }
@@ -3604,6 +3812,7 @@ impl MaterialRuntime {
         if record {
             scene.set_masked_shadow_draws(self.frame_shadow.clone());
             scene.set_translucent_draws(self.frame_translucent.clone());
+            self.update_card_captures(scene);
         }
         Ok(())
     }
@@ -3978,6 +4187,11 @@ impl MaterialRuntime {
         let bytes = self.block_bytes(id, bin, flags, compiled, &entry.values);
         self.device
             .write_buffer(self.param_buffer, bound.block.offset, &bytes)?;
+        self.next_write += 1;
+        let written = self.next_write;
+        if let Some(bound) = self.instances.get_mut(name).and_then(|e| e.bound.as_mut()) {
+            bound.written = written;
+        }
         Ok(())
     }
 
@@ -4031,6 +4245,8 @@ impl MaterialRuntime {
         if let Some((_, old_group)) = old {
             self.device.destroy_bind_group(old_group);
         }
+        self.next_write += 1;
+        let written = self.next_write;
         if let Some(entry) = self.instances.get_mut(name) {
             entry.bound = Some(Bound {
                 serial,
@@ -4039,6 +4255,7 @@ impl MaterialRuntime {
                 pipes,
                 back: None,
                 shadow: None,
+                written,
             });
             entry.rebind = false;
         }
@@ -4379,6 +4596,7 @@ impl MaterialRuntime {
             &self.shading_models.ids(),
             &self.layouts,
             self.resolve,
+            self.uses_card_capture(),
             &stages,
             &terrain_stages,
             &volume_stages,
@@ -4463,6 +4681,7 @@ pub struct PsoCook {
     layouts: SceneLayouts,
     materials: BTreeMap<String, (Material, BTreeSet<bool>)>,
     resolve: bool,
+    card_capture: bool,
     stages: Vec<ParticleVertexStage>,
     terrain_stages: Vec<TerrainStage>,
     volume_stages: Vec<VolumeStage>,
@@ -4483,6 +4702,14 @@ impl PsoCook {
     /// Cooks the resolve pipelines a runtime with [`MaterialRuntime::set_resolve`] on requests.
     pub fn set_resolve(&mut self, on: bool) {
         self.resolve = on;
+    }
+
+    /// Cooks the card-capture pipeline of every Surface and Masked permutation (LGT-43): what a
+    /// runtime requests once lighting's surface cache asks it to capture those materials. Off
+    /// by default, and the manifest is then unchanged. A project with SDF GI turns it on, which
+    /// adds one `materials.<m>.card` record a permutation to its payload.
+    pub fn set_card_capture(&mut self, on: bool) {
+        self.card_capture = on;
     }
 
     /// The same include text the runtime is given with `set_include`.
@@ -4623,6 +4850,7 @@ impl PsoCook {
             &self.shading_models,
             &self.layouts,
             self.resolve,
+            self.card_capture,
             &self.stages,
             &self.terrain_stages,
             &self.volume_stages,
@@ -4758,6 +4986,7 @@ fn manifest_for<'a>(
     shading_models: &BTreeSet<ShadingModelId>,
     layouts: &SceneLayouts,
     resolve: bool,
+    card_capture: bool,
     stages: &[ParticleVertexStage],
     terrain_stages: &[TerrainStage],
     volume_stages: &[VolumeStage],
@@ -4895,6 +5124,14 @@ fn manifest_for<'a>(
                 ))?;
                 store.add(&resolved);
                 manifest.add(resolve_pipeline(&material.name, &resolved, layouts));
+            }
+            if card_capture && card_capture_domain(compiled.domain) {
+                let card = material.graph.compile(&CompileOptions {
+                    variant: ShaderVariant::CardCapture,
+                    ..compile_options(settings, includes, shading_models, &switches)
+                })?;
+                store.add(&card);
+                manifest.add(card_capture_pipeline(&material.name, &card));
             }
         }
     }

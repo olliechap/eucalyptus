@@ -1,0 +1,304 @@
+//! Command encoders and lists. Each list records into a command buffer of its own pool, taken
+//! from the device's recycler: a pool goes back to the free list when its list is dropped
+//! unsubmitted, or when the submit that ran it has completed, and is reset whole then. One pool
+//! per list keeps recording free of locks and lets any thread record (a pool is externally
+//! synchronised, and a list is used by one thread at a time).
+//!
+//! RHI-10a records no commands yet: an encoder makes an empty list, which submits as a real
+//! command buffer. Copies (RHI-10c), barriers (RHI-11), and passes and draws (RHI-12) record
+//! into the same buffers.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use ash::vk;
+use euc_rhi::{EncoderStats, QueueKind, ValidationKind};
+
+use crate::device::{Device, Shared};
+
+/// Free pools the recycler keeps; more are destroyed as they come back.
+const MAX_FREE_POOLS: usize = 64;
+
+/// A command pool with its one primary command buffer.
+pub(crate) struct PoolEntry {
+    family: u32,
+    pool: vk::CommandPool,
+    buffer: vk::CommandBuffer,
+}
+
+/// The device's command pools: free ones by family, and ones a submit still runs, by serial.
+#[derive(Default)]
+pub(crate) struct PoolRecycler {
+    free: Mutex<Vec<PoolEntry>>,
+    in_flight: Mutex<VecDeque<(u64, PoolEntry)>>,
+}
+
+impl PoolRecycler {
+    /// A free pool of `family`, or a new one.
+    fn acquire(&self, raw: &ash::Device, family: u32) -> Result<PoolEntry, vk::Result> {
+        {
+            let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(at) = free.iter().rposition(|e| e.family == family) {
+                return Ok(free.swap_remove(at));
+            }
+        }
+        let info = vk::CommandPoolCreateInfo::default()
+            .flags(vk::CommandPoolCreateFlags::TRANSIENT)
+            .queue_family_index(family);
+        // SAFETY: `family` is the family of one of the device's queues (the queue plan's), so a
+        // valid index for it (VUID-vkCreateCommandPool-queueFamilyIndex-01937).
+        let pool = unsafe { raw.create_command_pool(&info, None) }?;
+        let alloc = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        // SAFETY: `pool` was just made on this device and no other thread has it.
+        match unsafe { raw.allocate_command_buffers(&alloc) } {
+            Ok(buffers) => Ok(PoolEntry {
+                family,
+                pool,
+                buffer: buffers[0],
+            }),
+            Err(err) => {
+                // SAFETY: the pool holds no buffers and was never used.
+                unsafe { raw.destroy_command_pool(pool, None) };
+                Err(err)
+            }
+        }
+    }
+
+    /// Returns a pool whose buffer was never submitted (or whose submit completed).
+    fn release(&self, raw: &ash::Device, entry: PoolEntry) {
+        // SAFETY: the pool's buffer is not pending on any queue: it was never submitted, or its
+        // submit has completed (VUID-vkResetCommandPool-commandPool-00040); the caller owns the
+        // pool exclusively.
+        let reset =
+            unsafe { raw.reset_command_pool(entry.pool, vk::CommandPoolResetFlags::empty()) };
+        let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        if reset.is_ok() && free.len() < MAX_FREE_POOLS {
+            free.push(entry);
+        } else {
+            drop(free);
+            // SAFETY: as above, nothing pending uses the pool or its buffer.
+            unsafe { raw.destroy_command_pool(entry.pool, None) };
+        }
+    }
+
+    fn retire(&self, serial: u64, entry: PoolEntry) {
+        self.in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back((serial, entry));
+    }
+
+    /// Frees the pools of submits that have completed.
+    pub(crate) fn collect(&self, raw: &ash::Device, completed: u64) {
+        let done: Vec<PoolEntry> = {
+            let mut in_flight = self
+                .in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut done = Vec::new();
+            // Serials enter in submit order, so the completed ones are at the front.
+            while in_flight.front().is_some_and(|(s, _)| *s <= completed) {
+                if let Some((_, entry)) = in_flight.pop_front() {
+                    done.push(entry);
+                }
+            }
+            done
+        };
+        for entry in done {
+            self.release(raw, entry);
+        }
+    }
+
+    /// Pools in flight and free, for tests.
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (
+            self.in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len(),
+            self.free
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len(),
+        )
+    }
+
+    /// # Safety
+    /// The device is idle or lost, and no list holds a pool.
+    pub(crate) unsafe fn destroy_all(&self, raw: &ash::Device) {
+        let free = std::mem::take(&mut *self.free.lock().unwrap_or_else(PoisonError::into_inner));
+        let in_flight = std::mem::take(
+            &mut *self
+                .in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for entry in free
+            .into_iter()
+            .chain(in_flight.into_iter().map(|(_, e)| e))
+        {
+            // SAFETY: the caller's contract: nothing pending uses any pool
+            // (VUID-vkDestroyCommandPool-commandPool-00041).
+            unsafe { raw.destroy_command_pool(entry.pool, None) };
+        }
+    }
+}
+
+/// Records commands for one queue kind.
+pub struct CommandEncoder {
+    device: Device,
+    queue: QueueKind,
+    entry: Option<PoolEntry>,
+    stats: EncoderStats,
+}
+
+impl CommandEncoder {
+    pub(crate) fn new(device: Device, queue: QueueKind, _label: &str) -> Self {
+        let entry = if device.is_lost() {
+            None
+        } else {
+            begin(&device.shared, queue)
+        };
+        Self {
+            device,
+            queue,
+            entry,
+            stats: EncoderStats::default(),
+        }
+    }
+
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> QueueKind {
+        self.queue
+    }
+
+    pub fn stats(&self) -> EncoderStats {
+        self.stats
+    }
+
+    /// Ends recording.
+    pub fn finish(mut self) -> CommandList {
+        let shared = &self.device.shared;
+        let mut entry = self.entry.take();
+        if let Some(recorded) = entry.take() {
+            // SAFETY: the buffer is in the recording state (begun in `begin`) and only this
+            // encoder has it (VUID-vkEndCommandBuffer-commandBuffer-00059).
+            match unsafe { shared.raw.end_command_buffer(recorded.buffer) } {
+                Ok(()) => entry = Some(recorded),
+                Err(err) => {
+                    shared.errors.report(
+                        ValidationKind::Backend,
+                        format!("vkEndCommandBuffer: {err}"),
+                    );
+                    shared.pools.release(&shared.raw, recorded);
+                }
+            }
+        }
+        CommandList {
+            device: self.device.clone(),
+            queue: self.queue,
+            entry,
+            stats: self.stats,
+        }
+    }
+}
+
+impl Drop for CommandEncoder {
+    fn drop(&mut self) {
+        // An encoder dropped while recording: resetting its pool resets the buffer.
+        if let Some(entry) = self.entry.take() {
+            self.device
+                .shared
+                .pools
+                .release(&self.device.shared.raw, entry);
+        }
+    }
+}
+
+/// A pool and a begun command buffer for `queue`'s family; `None`, with the error logged, when
+/// Vulkan refuses.
+fn begin(shared: &Arc<Shared>, queue: QueueKind) -> Option<PoolEntry> {
+    let family = shared.timeline.queues[shared.plan.for_kind(queue)].family;
+    let entry = match shared.pools.acquire(&shared.raw, family) {
+        Ok(entry) => entry,
+        Err(err) => {
+            shared
+                .errors
+                .report(ValidationKind::Backend, format!("command pool: {err}"));
+            return None;
+        }
+    };
+    let info =
+        vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+    // SAFETY: the buffer is in the initial state (new, or its pool was reset on release) and
+    // this thread alone holds its pool (VUID-vkBeginCommandBuffer-commandBuffer-00049).
+    match unsafe { shared.raw.begin_command_buffer(entry.buffer, &info) } {
+        Ok(()) => Some(entry),
+        Err(err) => {
+            shared.errors.report(
+                ValidationKind::Backend,
+                format!("vkBeginCommandBuffer: {err}"),
+            );
+            shared.pools.release(&shared.raw, entry);
+            None
+        }
+    }
+}
+
+/// A finished list, ready for [`crate::Queue::submit`]. Dropped unsubmitted, its pool goes back
+/// to the free list.
+pub struct CommandList {
+    device: Device,
+    queue: QueueKind,
+    entry: Option<PoolEntry>,
+    stats: EncoderStats,
+}
+
+impl CommandList {
+    pub fn queue(&self) -> QueueKind {
+        self.queue
+    }
+
+    pub fn stats(&self) -> EncoderStats {
+        self.stats
+    }
+
+    pub(crate) fn same_device(&self, shared: &Arc<Shared>) -> bool {
+        Arc::ptr_eq(&self.device.shared, shared)
+    }
+
+    pub(crate) fn raw(&self) -> Option<vk::CommandBuffer> {
+        self.entry.as_ref().map(|e| e.buffer)
+    }
+
+    /// The list was submitted at `serial`: its pool waits for that serial to complete.
+    pub(crate) fn retire(&mut self, serial: u64) {
+        if let Some(entry) = self.entry.take() {
+            self.device.shared.pools.retire(serial, entry);
+        }
+    }
+}
+
+impl Drop for CommandList {
+    fn drop(&mut self) {
+        if let Some(entry) = self.entry.take() {
+            self.device
+                .shared
+                .pools
+                .release(&self.device.shared.raw, entry);
+        }
+    }
+}
+
+impl Device {
+    /// Command pools a submit still runs, and free ones kept for the next encoders.
+    pub fn command_pools(&self) -> (usize, usize) {
+        self.shared.pools.counts()
+    }
+}
