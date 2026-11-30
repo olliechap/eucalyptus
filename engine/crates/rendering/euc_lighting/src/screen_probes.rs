@@ -1002,7 +1002,7 @@ impl CpuScreenProbes {
     }
 
     /// A slot's texels averaged with its neighbours' by plane agreement, as L1 SH fitted to their
-/// exact irradiance at the probe's normal ([`project_sh_at`]).
+    /// exact irradiance at the probe's normal ([`project_sh_at`]).
     fn filter_probe(&self, slot: u32) -> [[f32; 4]; 3] {
         let probe = self.probes[slot as usize];
         if probe.flags & SP_VALID == 0 {

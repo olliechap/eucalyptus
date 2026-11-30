@@ -52,10 +52,50 @@ const PI: f32 = std::f32::consts::PI;
 
 // ----- capture -----
 
+/// The white-sky albedo of the engine BRDF's GGX lobe (`units::brdf_cos`: GGX, height-correlated
+/// Smith, Schlick Fresnel) at perceptual roughness `i / 16`, split by Fresnel as
+/// `ρ = F0 · A + B`: the lobe's light reflected over the hemisphere under uniform light,
+/// averaged over the hemisphere of views. Integrated numerically (importance sampled, 256 views
+/// and 65,536 half vectors each); `card_albedo_matches_the_brdf` checks it against the BRDF.
+const SPECULAR_ALBEDO_A: [f32; 17] = [
+    0.9524, 0.9524, 0.9524, 0.9514, 0.9478, 0.9390, 0.9229, 0.8981, 0.8638, 0.8203, 0.7688, 0.7110,
+    0.6492, 0.5857, 0.5229, 0.4627, 0.4064,
+];
+const SPECULAR_ALBEDO_B: [f32; 17] = [
+    0.0476, 0.0475, 0.0465, 0.0439, 0.0396, 0.0343, 0.0287, 0.0234, 0.0187, 0.0147, 0.0115, 0.0090,
+    0.0070, 0.0055, 0.0044, 0.0035, 0.0028,
+];
+
+/// The white-sky albedo of the engine BRDF's specular lobe at perceptual `roughness` (clamped
+/// to 0..1) and normal-incidence reflectance `f0`, interpolated from a table at sixteenths.
+pub fn specular_albedo(roughness: f32, f0: f32) -> f32 {
+    let x = roughness.clamp(0.0, 1.0) * 16.0;
+    let i = (x as usize).min(15);
+    let t = x - i as f32;
+    let a = SPECULAR_ALBEDO_A[i] + (SPECULAR_ALBEDO_A[i + 1] - SPECULAR_ALBEDO_A[i]) * t;
+    let b = SPECULAR_ALBEDO_B[i] + (SPECULAR_ALBEDO_B[i + 1] - SPECULAR_ALBEDO_B[i]) * t;
+    f0 * a + b
+}
+
+/// The albedo a card captures for a surface of the engine's BRDF (LGT-44): the light it
+/// reflects under diffuse light, its diffuse albedo `base × (1 − metallic)` plus its GGX lobe's
+/// white-sky albedo with `F0 = mix(0.04, base, metallic)`, at most 1. The surface cache relights
+/// cards as Lambertian, so this keeps the lobe's energy in the bounces (a rough dielectric
+/// reflects about 2% to 8% more than its base colour); the view-dependent shape of the lobe is
+/// not kept. `base` is linear.
+pub fn card_albedo(base: [f32; 3], roughness: f32, metallic: f32) -> [f32; 3] {
+    let m = metallic.clamp(0.0, 1.0);
+    base.map(|b| {
+        let f0 = 0.04 + (b - 0.04) * m;
+        (b * (1.0 - m) + specular_albedo(roughness, f0)).clamp(0.0, 1.0)
+    })
+}
+
 /// One texel of a captured card, in the mesh's own space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CardTexel {
-    /// Linear diffuse albedo.
+    /// The surface's linear reflectance under diffuse light: for the engine's BRDF the
+    /// diffuse albedo and the specular lobe's share, [`card_albedo`].
     pub albedo: [f32; 3],
     /// Emitted radiance, nits.
     pub emissive: [f32; 3],
@@ -1886,6 +1926,53 @@ impl FrameInputs {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn card_albedo_matches_the_brdf() {
+        use crate::units::{brdf_cos, SurfaceParams};
+        // The white-sky albedo of `brdf_cos` by midpoint quadrature over both hemispheres in
+        // cosine-weighted coordinates, against the table, at roughness where the lobe is broad
+        // enough for the grid.
+        let n = Vec3::new(0.0, 0.0, 1.0);
+        let dir = |u: f32, phi: f32| {
+            let s = u.sqrt();
+            Vec3::new(s * phi.cos(), s * phi.sin(), (1.0 - u).sqrt())
+        };
+        for (roughness, metallic, base) in [(1.0, 0.0, 0.5), (0.75, 0.0, 0.5), (0.6, 1.0, 0.8)] {
+            let surface = SurfaceParams {
+                base_color: [base; 3],
+                roughness,
+                metallic,
+            };
+            let k = 24;
+            let mut sum = 0.0f64;
+            for i in 0..k {
+                let v = dir((i as f32 + 0.5) / k as f32, 0.0);
+                for j in 0..k {
+                    for a in 0..2 * k {
+                        let l = dir(
+                            (j as f32 + 0.5) / k as f32,
+                            PI * (a as f32 + 0.5) / k as f32,
+                        );
+                        // brdf × n·l over the cosine-weighted density of l (n·l / π).
+                        sum += f64::from(brdf_cos(n, v, l, &surface)[0] * PI / l.z);
+                    }
+                }
+            }
+            let measured = (sum / f64::from(2 * k * k * k)) as f32;
+            let table = card_albedo([base; 3], roughness, metallic)[0];
+            assert!(
+                (measured - table).abs() <= 0.02 * table + 0.002,
+                "roughness {roughness}, metallic {metallic}: {measured} against {table}"
+            );
+        }
+        // A rough dielectric reflects a little more than its base colour; a mirror-smooth one
+        // its Fresnel's white-sky average; never over 1.
+        let c = card_albedo([0.5; 3], 1.0, 0.0)[0];
+        assert!(c > 0.515 && c < 0.525, "{c}");
+        assert!((specular_albedo(0.0, 0.04) - 0.0857).abs() < 1e-3);
+        assert_eq!(card_albedo([1.0; 3], 0.3, 0.0), [1.0; 3]);
+    }
     use super::*;
 
     #[test]
