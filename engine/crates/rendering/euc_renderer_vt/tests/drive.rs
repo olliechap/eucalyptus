@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use euc_io::{IoPriority, SimulatedDevice};
 use euc_memory::PressureLevel;
-use euc_renderer_vt::twin::lod_from_derivatives;
+use euc_renderer_vt::twin::footprint;
 use euc_renderer_vt::{
     pack_feedback, resolve_feedback_phase, PageArrival, PageKey, PageSource, VirtualTextureId,
     VirtualTextureSystem, VtAddress, VtHeader, VtIndex, VtLayout, VtPageFormat, VtPrefetch,
@@ -144,9 +144,11 @@ fn feedback(
     size: (u32, u32),
     full: (u32, u32),
 ) -> Vec<u32> {
-    feedback_at(layout, id, t, size, full, Sampling::BlockCentre)
+    feedback_at(layout, id, t, size, full, Sampling::BlockCentre, 1)
 }
 
+/// One frame of feedback, asking for the level of the footprint under `anisotropy`
+/// (REND-41; 1 is trilinear's level, the major axis's).
 fn feedback_at(
     layout: &VtLayout,
     id: VirtualTextureId,
@@ -154,6 +156,7 @@ fn feedback_at(
     size: (u32, u32),
     full: (u32, u32),
     sampling: Sampling,
+    anisotropy: u32,
 ) -> Vec<u32> {
     let (pos, heading) = camera(t);
     let block = full.0 / size.0;
@@ -181,7 +184,7 @@ fn feedback_at(
             };
             let ddx = [ux[0] - uv[0], ux[1] - uv[1]];
             let ddy = [uy[0] - uv[0], uy[1] - uv[1]];
-            let lod = lod_from_derivatives(layout, ddx, ddy, 0.0);
+            let lod = footprint(layout, ddx, ddy, 0.0, anisotropy).lod;
             let mip = lod.clamp(0.0, f32::from(layout.top_mip())).floor() as u8;
             let (mw, mh) = layout.mip_size(mip);
             let (pw, ph) = layout.pages(mip);
@@ -231,6 +234,17 @@ fn drive_hinted(
     resolve: bool,
     each: &mut dyn FnMut(u64, f32, &mut VirtualTextureSystem, VirtualTextureId),
 ) -> DriveReport {
+    drive_full(device, seconds, resolve, 1, each)
+}
+
+/// The drive, its feedback asking for the footprint's level under `anisotropy` (REND-41).
+fn drive_full(
+    device: SimulatedDevice,
+    seconds: u32,
+    resolve: bool,
+    anisotropy: u32,
+    each: &mut dyn FnMut(u64, f32, &mut VirtualTextureSystem, VirtualTextureId),
+) -> DriveReport {
     let header = ground_texture();
     let layout = header.layout;
     let settings = VtSettings::default();
@@ -251,7 +265,10 @@ fn drive_hinted(
         } else {
             Sampling::BlockCentre
         };
-        readback.push_back((frame, feedback_at(&layout, id, t, FEEDBACK, FULL, sampling)));
+        readback.push_back((
+            frame,
+            feedback_at(&layout, id, t, FEEDBACK, FULL, sampling, anisotropy),
+        ));
         if readback.len() > READBACK_FRAMES {
             let (fb_frame, words) = readback.pop_front().expect("queued");
             system.submit_feedback(fb_frame, &words);
@@ -340,6 +357,49 @@ fn drive_300_with_resolve_feedback() {
     assert!(p95 <= 4, "near page latency p95 {p95} frames");
     assert!(pct <= 1.0, "{pct:.2}% of frames fell back more than 2 mips");
     assert_eq!(resolve.stats.failed_total, 0);
+}
+
+/// REND-41: the drive with the resolve's feedback asking for the anisotropic level (8, the
+/// high tier's) against trilinear's. A ground seen from 2 m is grazing almost everywhere, so
+/// it asks for finer mips and more pages; it must stay within the hard limits.
+#[test]
+fn drive_300_with_anisotropy() {
+    let device = SimulatedDevice::preset("console_baseline").unwrap();
+    let mut rows = Vec::new();
+    for anisotropy in [1, 8] {
+        let r = drive_full(device, 20, true, anisotropy, &mut |_, _, _, _| {});
+        let pct = 100.0 * r.fallback_frames as f64 / r.frames as f64;
+        println!(
+            "drive_300 at anisotropy {anisotropy} ({} frames): vt.page_latency_frames p95 {:?} \
+             (target 2, hard 4); vt.fallback_frames {} = {pct:.2}% (target 0.1%, hard 1%); \
+             worst fallback {} mips; requested {}, uploaded {}, evicted {}, atlas full {}, \
+             resident {}",
+            r.frames,
+            r.near_p95,
+            r.fallback_frames,
+            r.worst,
+            r.stats.requested_total,
+            r.stats.uploaded_total,
+            r.stats.evicted_total,
+            r.stats.atlas_full_total,
+            r.stats.resident,
+        );
+        let p95 = r.near_p95.expect("near pages were streamed");
+        assert!(
+            p95 <= 4,
+            "anisotropy {anisotropy}: near page latency p95 {p95}"
+        );
+        assert!(
+            pct <= 1.0,
+            "anisotropy {anisotropy}: {pct:.2}% of frames past 2 mips"
+        );
+        assert_eq!(r.stats.failed_total, 0);
+        rows.push(r.stats.requested_total);
+    }
+    assert!(
+        rows[1] > rows[0],
+        "the anisotropic level asks for more pages: {rows:?}"
+    );
 }
 
 /// REND-42: the drive with the resolve's feedback while gameplay hints the road ahead (every
