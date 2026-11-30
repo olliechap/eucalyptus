@@ -15,6 +15,9 @@ pub const NET_PIXELS_PER_S: &str = "voxel.net_pixels_per_s";
 /// `voxel.net_edits_kbps` (live): the KB a second (1,024 bytes) all voxel edit batches may take
 /// on each link.
 pub const NET_EDITS_KBPS: &str = "voxel.net_edits_kbps";
+/// `voxel.net_catchup_kbps` (live): the KB a second each client's catch-up pages may take
+/// (VOX-08e, V9).
+pub const NET_CATCHUP_KBPS: &str = "voxel.net_catchup_kbps";
 
 /// The server's caps, sent to clients in each field's descriptor so an honest client keeps
 /// within them. The defaults are the settings' defaults.
@@ -24,6 +27,7 @@ pub struct VoxelNetParams {
     pub max_edit_area: u32,
     pub pixels_per_s: u32,
     pub edits_kbps: u32,
+    pub catchup_kbps: u32,
 }
 
 impl Default for VoxelNetParams {
@@ -33,6 +37,7 @@ impl Default for VoxelNetParams {
             max_edit_area: 1024,
             pixels_per_s: 8192,
             edits_kbps: 16,
+            catchup_kbps: 16,
         }
     }
 }
@@ -51,6 +56,7 @@ impl VoxelNetParams {
             NET_MAX_EDIT_AREA => int(1, 65_536).map(|v| (&mut self.max_edit_area, v)),
             NET_PIXELS_PER_S => int(512, 1 << 20).map(|v| (&mut self.pixels_per_s, v)),
             NET_EDITS_KBPS => int(1, 256).map(|v| (&mut self.edits_kbps, v)),
+            NET_CATCHUP_KBPS => int(1, 256).map(|v| (&mut self.catchup_kbps, v)),
             _ => None,
         };
         match slot {

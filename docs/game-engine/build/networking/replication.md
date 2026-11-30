@@ -3344,3 +3344,34 @@ held it at that tick; `cargo test -p euc_replication` and `-p euc_voxel_net`; `c
 xtask -- ci`; `tests/golden/replay.txt` unchanged for replays without the hook.
 
 **Review.** Networking code gets a person's review; the replay format is a stable file format.
+
+### REPL-42 RPC burst headroom against loss stalls
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | VOX-08e | todo |
+
+**Goal.** Filed by the #878 review (`reviews/p4m-b17-pr878-review.md`, note 1). `Rpc::MAX_PER_SECOND`'s
+doc said an honest client that keeps to its limit is never rate-limited by the server, even under
+loss. VOX-08e's bad-link test disproved it: `events` is one reliable ordered stream, so a loss
+burst holds back everything behind it for `H` seconds while the client's limiter, refilled by the
+server ticks it still hears, keeps sending. When the stream clears the server gets up to the
+client's one-second burst plus the rate times `H` at once, against its bucket of
+`SERVER_BURST_SECONDS` (2), so a stall of over about a second refuses an honest client at its
+full rate (`two_clients_at_the_full_request_rate_converge_over_a_bad_link` in `euc_voxel_net`).
+A bucket of `W` seconds rides out a stall of about `W - 1` s, but lets a client that idles put
+`W` seconds' worth through at once, so flood resistance falls in step; no refill rule tells a
+delayed honest burst from a banked one. The capacity is a trade-off, and the right value is a
+measured one.
+
+**Scope.** Measure the longest head-of-line stall on `events` at the conditioner's worst
+supported link. Set `SERVER_BURST_SECONDS` to at least the client's burst plus the rate times
+that stall, or state why not, with the flood-resistance cost either way. Bring the
+`Rpc::MAX_PER_SECOND` doc to match.
+
+**Done when.** The measurement and the chosen value are in the replication spec; the full-rate
+bad-link test reports no `RateLimited` at the supported links, or the spec says why some remain;
+`cargo test -p euc_replication` and `-p euc_voxel_net`; `cargo run -p xtask -- ci`.
+
+**Review.** Owned by security: it is the RPC rate limiter's flood resistance. Networking code
+gets a person's review (module rule 4).

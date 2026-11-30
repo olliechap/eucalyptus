@@ -22,8 +22,9 @@ use euc_transport::{
 };
 use euc_voxel_data::{VoxelChunks, VoxelEdit};
 use euc_voxel_net::{
-    flush_voxel_server, follow_state, install_voxel_follow, request_edits, VoxelFollow,
-    VoxelFollowState, VoxelNetDesc, VoxelNetError, VoxelNetFields, VoxelNetParams, VoxelNetServer,
+    flush_voxel_server, follow_state, install_voxel_follow, request_edits, send_voxel_resyncs,
+    VoxelFollow, VoxelFollowState, VoxelNetDesc, VoxelNetError, VoxelNetFields, VoxelNetParams,
+    VoxelNetServer,
 };
 
 pub use fixture::*;
@@ -131,6 +132,9 @@ pub struct Client {
     pub registry: Arc<ReplicationRegistry>,
     pub last: Result<ApplyReport, ReplicationError>,
     pub view: Option<ViewPoint>,
+    /// A paused client neither sends, acks nor receives: the server's reliable stream to it
+    /// stalls and its RPC queue fills.
+    pub paused: bool,
 }
 
 impl Client {
@@ -208,6 +212,11 @@ pub struct Session {
     pub flush: bool,
     /// Runs the server world's schedule (the drain) each step.
     pub schedule: bool,
+    /// Sends each client's flagged resyncs before its send.
+    pub resyncs: bool,
+    /// The server drops this many received `VoxelResync`s before its drain, as replication
+    /// would refuse them as `RateLimited` (#878 review C3).
+    pub drop_resyncs: u32,
     pub channels: ReplicationChannels,
 }
 
@@ -266,6 +275,8 @@ impl Session {
             setup,
             flush: true,
             schedule: true,
+            resyncs: true,
+            drop_resyncs: 0,
             channels,
         };
         for _ in 0..clients {
@@ -278,7 +289,8 @@ impl Session {
     pub fn join(&mut self) -> usize {
         let builder = self.setup.builder.clone();
         let desc = self.setup.desc;
-        self.join_with(&builder, desc, chunks(), None)
+        let chunks = (self.setup.chunks)();
+        self.join_with(&builder, desc, chunks, None)
     }
 
     /// Adds a client with its own registry, follow description and chunks.
@@ -311,6 +323,7 @@ impl Session {
             registry,
             last: Ok(ApplyReport::default()),
             view: Some(centre()),
+            paused: false,
         });
         i
     }
@@ -338,8 +351,11 @@ impl Session {
         self.now = self.now.add_micros(TICK_US);
         self.tick += 1;
         let now = self.now;
-        for c in &mut self.clients {
+        for c in self.clients.iter_mut().filter(|c| !c.paused) {
             c.core.set_tick(self.tick, HZ);
+            if self.resyncs {
+                send_voxel_resyncs(&mut c.core, &mut c.world);
+            }
             c.core.send(&mut c.endpoint);
             let _ = c.endpoint.flush(now);
         }
@@ -355,6 +371,14 @@ impl Session {
             if let Some(conn) = conn {
                 s.core.set_view(conn, view);
             }
+        }
+        if self.drop_resyncs > 0
+            && let Some(inbox) = s
+                .world
+                .resource_mut::<euc_replication::RpcInbox<euc_voxel_net::VoxelResync>>()
+        {
+            let n = inbox.drain().count() as u32;
+            self.drop_resyncs = self.drop_resyncs.saturating_sub(n);
         }
         let _ = s.world.insert(
             s.mover,
@@ -373,7 +397,7 @@ impl Session {
             .send(&mut s.world, &mut s.endpoint, self.tick)
             .unwrap();
         s.endpoint.flush(now).unwrap();
-        for c in &mut self.clients {
+        for c in self.clients.iter_mut().filter(|c| !c.paused) {
             let _ = c.endpoint.poll(now, &mut c.events);
             c.last = c.core.receive(&mut c.world, &mut c.endpoint, &c.events);
             c.world.run_schedule();

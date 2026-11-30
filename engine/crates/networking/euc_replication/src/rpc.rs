@@ -37,9 +37,13 @@ pub trait Rpc: NetCodec + euc_transport::EntityRefs + Send + Sync + 'static {
     /// refills by the server ticks it has heard; the server's holds twice that
     /// ([`SERVER_BURST_SECONDS`]) and refills by its own tick. A burst the network delays and
     /// then delivers at once would otherwise leave the server's bucket short of the client's, so
-    /// an honest client that keeps to its own limit is never rate-limited by the server, even
-    /// under jitter and loss. A client that ignores its limit gets at most one extra second's
-    /// worth through, once.
+    /// an honest client that keeps to its own limit rides out jitter and a delay of up to about
+    /// a second. It is not proof against loss: a loss burst holds a reliable stream back, and
+    /// what lands at once when it clears (the client's burst plus its rate times the stall) can
+    /// pass the server's bucket, so an honest client at its full rate can be refused as
+    /// `RateLimited` (VOX-08e's full-rate bad-link test; REPL-42 measures the stall and sets the
+    /// burst). A client that ignores its limit gets at most one extra second's worth through,
+    /// once.
     const MAX_PER_SECOND: u16;
     /// The words the replay privacy check reads besides [`Rpc::NAME`] (REPL-29): each field's
     /// name and its type as written, and each variant's name, in source order. `#[rpc]` fills

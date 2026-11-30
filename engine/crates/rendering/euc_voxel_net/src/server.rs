@@ -1,28 +1,31 @@
-//! The server (behind `unfinished-sync`): stage 2, the drain that applies requests and closes
+//! The server: stage 2, the drain that applies requests and closes
 //! batches, and stage 3, the flush that syncs regions to clients and multicasts batches under the
 //! byte pacing.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::Bound;
 use std::sync::Arc;
 
 use euc_ecs::{Entity, SystemDesc, World};
 use euc_kernel::{App, FramePhase};
 use euc_replication::{
     NetClass, NetEntity, NetOrigin, NetReplicate, ReplicationError, ReplicationPlugin,
-    ReplicationRegistry, ReplicationServer, RpcInbox, RpcReceived,
+    ReplicationRegistry, ReplicationServer, RpcInbox, RpcReceived, MAX_QUEUED_RPCS,
 };
 use euc_transport::ConnectionId;
-use euc_voxel_data::{VoxelChunks, VoxelEdit};
+use euc_voxel_data::{encode_chunk_edits, VoxelChunks, VoxelEdit};
 
 use crate::desc::{entry, FieldGeometry};
 use crate::reasons::{BUDGET, BUSY};
 use crate::validate::{edit_len, request_cost, EditCaps};
 use crate::{
-    batch_message_bytes, NetEdits, NetVoxelField, NetVoxelRegion, VoxelEditBatch, VoxelEditRequest,
-    VoxelNetDesc, VoxelNetError, VoxelNetField, VoxelNetFields, VoxelNetParams, VoxelNetStats,
-    VoxelResync, EDITS_HEADER_BYTES, FIELD_CLASS, MAX_EDITS_PER_REQUEST, MAX_EDIT_BYTES,
-    MAX_PENDING_EDIT_BYTES, MAX_PENDING_EDIT_BYTES_PER_CONNECTION, MAX_TICK_BATCHES, REGION_CLASS,
-    SERVER_PIXEL_BURST_SECONDS,
+    batch_message_bytes, page_message_bytes, NetEdits, NetPage, NetVoxelField, NetVoxelRegion,
+    VoxelEditBatch, VoxelEditRequest, VoxelNetDesc, VoxelNetError, VoxelNetField, VoxelNetFields,
+    VoxelNetParams, VoxelNetStats, VoxelRegionPage, VoxelResync, CATCHUP_QUEUE_WATERMARK,
+    CATCHUP_SLOW_FACTOR, CATCHUP_STALL_SECONDS, EDITS_HEADER_BYTES, FIELD_CLASS,
+    MAX_CATCHUP_BYTES_HELD, MAX_CATCHUP_STARTS_PER_FLUSH, MAX_EDITS_PER_REQUEST, MAX_EDIT_BYTES,
+    MAX_PAGE_BYTES, MAX_PENDING_EDIT_BYTES, MAX_PENDING_EDIT_BYTES_PER_CONNECTION,
+    MAX_TICK_BATCHES, REGION_CLASS, SERVER_PIXEL_BURST_SECONDS,
 };
 
 /// The server's `Tick` system that drains requests and resyncs.
@@ -121,6 +124,37 @@ struct FieldNet {
     offset: usize,
 }
 
+/// One client's catch-up in flight: a region's chunk edits encoded once at `seq` (V15), paged in
+/// order.
+#[derive(Debug)]
+struct CatchUp {
+    /// The region's index among every field's.
+    g: u32,
+    field: u8,
+    coord: [u16; 2],
+    seq: u32,
+    bytes: Vec<u8>,
+    pages: u16,
+    next: u16,
+    /// What the shared cap was charged: the region's bound, before encoding (G1).
+    charged: u64,
+    /// The last tick a page was queued, or the start.
+    progress: u64,
+    /// The tick it started, for the slow-reader bound (C2).
+    started: u64,
+}
+
+/// A client's catch-up row: the one in flight, its byte bucket, the region cursor its next
+/// candidate is taken from, and this flush's candidate.
+#[derive(Debug)]
+struct ClientCatchUp {
+    active: Option<CatchUp>,
+    /// Bytes × the tick rate, as the edit pacing counts; holds at most one second.
+    credit: i64,
+    cursor: u32,
+    candidate: Option<u32>,
+}
+
 /// One request's projection onto one region, while the drain checks "busy".
 #[derive(Clone, Copy, Debug)]
 struct Projected {
@@ -129,7 +163,7 @@ struct Projected {
     closes: u64,
 }
 
-/// The server's voxel state, a world resource (behind `unfinished-sync`): every field's regions
+/// The server's voxel state, a world resource: every field's regions
 /// and their open, closed and waiting batches, the regions synced for each client, the
 /// senders' pixel buckets and backlog shares, the byte pacing and the stats. The validator reads
 /// it as the previous tick left it.
@@ -151,6 +185,15 @@ pub struct VoxelNetServer {
     by_net: Vec<(NetEntity, u32)>,
     /// One bit a region, by `offset`: [`RegionNet::edited`], for the sync pass.
     edited: Vec<u64>,
+    /// Each client's catch-up row (VOX-08e).
+    catchups: BTreeMap<ConnectionId, ClientCatchUp>,
+    /// The catch-up bytes charged over every client, at most [`MAX_CATCHUP_BYTES_HELD`].
+    held: u64,
+    /// The client whose turn it is to start a catch-up (G1's fair admission).
+    turn: Option<ConnectionId>,
+    /// The regions a batch was multicast for in the last flush (G3).
+    multicast_last: Vec<u32>,
+    warned_catchup_clamp: bool,
     buckets: BTreeMap<ConnectionId, PixelBucket>,
     conn_backlog: BTreeMap<ConnectionId, u64>,
     last_logged: BTreeMap<ConnectionId, u64>,
@@ -359,13 +402,55 @@ impl VoxelNetServer {
     }
 
     /// The edit pacing in force, in KB a second: `voxel.net_edits_kbps`, at most half of
-    /// `repl.budget_kbps_avg` (and at least 1).
+    /// `repl.budget_kbps_avg` less the catch-up's 1 KB/s floor (and at least 1).
     pub fn edits_kbps(&self) -> u32 {
-        self.params.edits_kbps.min(self.budget_kbps_avg / 2).max(1)
+        self.params
+            .edits_kbps
+            .min((self.budget_kbps_avg / 2).saturating_sub(1))
+            .max(1)
+    }
+
+    /// The catch-up pacing in force for each client, in KB a second: `voxel.net_catchup_kbps`,
+    /// at most what half of `repl.budget_kbps_avg` leaves after the edits, and at least 1 KB/s
+    /// (one page a second). The two sum to at most half the budget at every budget the setting
+    /// allows (8 and up; V-T13).
+    pub fn catchup_kbps(&self) -> u32 {
+        self.params
+            .catchup_kbps
+            .min((self.budget_kbps_avg / 2).saturating_sub(self.edits_kbps()))
+            .max(1)
+    }
+
+    /// The catch-up bytes charged now, over every client (G1).
+    pub fn catchup_bytes_held(&self) -> u64 {
+        self.held
+    }
+
+    /// `conn`'s catch-up in flight: its field, region, seq, next page and page count.
+    pub fn catch_up(&self, conn: ConnectionId) -> Option<(u8, [u16; 2], u32, u16, u16)> {
+        let c = self.catchups.get(&conn)?.active.as_ref()?;
+        Some((c.field, c.coord, c.seq, c.next, c.pages))
+    }
+
+    /// The bytes of `conn`'s catch-up in flight, encoded once at its seq: for the one-snapshot
+    /// test (V15).
+    #[doc(hidden)]
+    pub fn catch_up_bytes(&self, conn: ConnectionId) -> Option<&[u8]> {
+        Some(&self.catchups.get(&conn)?.active.as_ref()?.bytes)
     }
 
     fn check_rate(&mut self) {
-        if self.params.edits_kbps > self.budget_kbps_avg / 2 && !self.warned_clamp {
+        if self.params.catchup_kbps > self.catchup_kbps() && !self.warned_catchup_clamp {
+            self.warned_catchup_clamp = true;
+            tracing::warn!(
+                catchup_kbps = self.params.catchup_kbps,
+                budget_kbps_avg = self.budget_kbps_avg,
+                "voxel.net_catchup_kbps and the edits are over half of repl.budget_kbps_avg; \
+                 catch-ups are paced at {} KB/s",
+                self.catchup_kbps()
+            );
+        }
+        if self.params.edits_kbps > self.edits_kbps() && !self.warned_clamp {
             self.warned_clamp = true;
             tracing::warn!(
                 edits_kbps = self.params.edits_kbps,
@@ -453,6 +538,20 @@ impl VoxelNetServer {
             && let Some(i) = f.geom.index(region[0], region[1])
         {
             f.regions[i].seq = seq;
+        }
+    }
+
+    /// Holds every region of `field` synced for `conn`, as the sync pass would for a client that
+    /// reaches them all: the `server_rpc` fuzz target's fixture, so its inputs reach the drain.
+    #[doc(hidden)]
+    pub fn force_synced(&mut self, conn: ConnectionId, field: u8) {
+        let words = self.regions.div_ceil(64);
+        let Some(f) = self.fields.get(&field) else {
+            return;
+        };
+        let bits = self.synced.entry(conn).or_insert_with(|| vec![0; words]);
+        for i in 0..f.geom.region_count() {
+            set_bit(bits, f.offset + i, true);
         }
     }
 
@@ -607,6 +706,33 @@ impl VoxelNetServer {
         *self.conn_backlog.entry(from).or_insert(0) += added;
     }
 
+    /// A [`VoxelResync`] the validator passed (V3). Honoured only when the region is synced for
+    /// the sender at the drain and is not its catch-up in flight: the bit means the region was
+    /// reached at the last walk, and the next walk unsyncs it if it no longer is. Honouring
+    /// clears the bit, so the next flush's walk makes the region a catch-up candidate. Anything
+    /// else (not synced, the catch-up in flight, a region never sent) is ignored and counted,
+    /// never a refusal. `have` is the client's and is not read.
+    fn resync(&mut self, from: ConnectionId, rpc: &VoxelResync) {
+        self.stats.resyncs += 1;
+        let g = self.fields.get(&rpc.field).and_then(|f| {
+            f.geom
+                .index(rpc.region_x, rpc.region_y)
+                .map(|i| (f.offset + i) as u32)
+        });
+        let in_flight = self
+            .catchups
+            .get(&from)
+            .and_then(|r| r.active.as_ref())
+            .map(|a| a.g);
+        match (g, self.synced.get_mut(&from)) {
+            (Some(g), Some(bits)) if bit(bits, g as usize) && in_flight != Some(g) => {
+                set_bit(bits, g as usize, false);
+                self.stats.resyncs_honoured += 1;
+            }
+            _ => self.stats.resyncs_ignored += 1,
+        }
+    }
+
     /// Closes every open batch, at the end of the drain.
     fn close_open(&mut self, tick: u64) {
         for (id, i) in std::mem::take(&mut self.open) {
@@ -639,6 +765,7 @@ fn clamp_params(mut p: VoxelNetParams) -> VoxelNetParams {
     p.max_edit_area = p.max_edit_area.max(1);
     p.pixels_per_s = p.pixels_per_s.max(1);
     p.edits_kbps = p.edits_kbps.max(1);
+    p.catchup_kbps = p.catchup_kbps.max(1);
     p
 }
 
@@ -727,27 +854,60 @@ pub fn apply_requests(world: &mut World) {
     if let Some(inbox) = world.resource_mut::<RpcInbox<VoxelResync>>()
         && !inbox.is_empty()
     {
-        server.stats.resyncs += inbox.drain().count() as u64;
+        for r in inbox.drain() {
+            server.resync(r.from, &r.rpc);
+        }
     }
     if let Some(slot) = world.resource_mut::<VoxelNetServer>() {
         *slot = server;
     }
 }
 
+/// Gives the drain `requests` and then `resyncs` as one tick's arrivals, which the validator
+/// has already passed, and runs it: the `server_rpc` fuzz target's voxel entry, after
+/// `euc_replication::fuzz::server_rpc` has run the validator. Not for games.
+#[doc(hidden)]
+pub fn server_arrivals(
+    world: &mut World,
+    tick: u64,
+    requests: &[(ConnectionId, VoxelEditRequest)],
+    resyncs: &[(ConnectionId, VoxelResync)],
+) {
+    if let Some(server) = world.resource_mut::<VoxelNetServer>() {
+        server
+            .requests
+            .extend(requests.iter().cloned().map(|(from, rpc)| RpcReceived {
+                from,
+                rpc,
+                tick,
+                about: None,
+            }));
+    }
+    apply_requests(world);
+    if let Some(server) = world.resource_mut::<VoxelNetServer>() {
+        for (from, rpc) in resyncs {
+            server.resync(*from, rpc);
+        }
+    }
+}
+
 /// Stage 3, the flush, before replication's send of `tick` (a core driven directly calls it
 /// right before `ReplicationServer::send`; [`add_voxel_server`] runs it in `NetSend`). Does
 /// nothing for a tick already sent, as the send does. In order:
-/// 1. the sync pass: a region reached for a client ([`ReplicationServer::multicast_reaches`])
+/// 1. a client whose queue is full has every region the last flush multicast for unsynced (G3);
+/// 2. the sync pass: a region reached for a client ([`ReplicationServer::multicast_reached`])
 ///    and not synced becomes synced if it was never edited at the last send; one synced and no
-///    longer reached is unsynced (catch-up for the edited case is VOX-08e's);
-/// 2. the batches: from a round-robin cursor, each region's closed batches of one tick go out in
+///    longer reached is unsynced; one reached, unsynced and edited is a catch-up candidate;
+/// 3. the catch-ups: started under the shared cap with clients taking turns, then paged in
+///    order (VOX-08e);
+/// 4. the batches: from a round-robin cursor, each region's closed batches of one tick go out in
 ///    seq order through `multicast`, while the byte pacing is not in debt. A full multicast queue
 ///    makes them wait, in order (`RpcQueueFull` is never a drop);
-/// 3. `edited` is set on regions that closed their first batch, after the pass;
-/// 4. the chunks' dirty sets are cleared (a server never meshes), and the rows of connections
+/// 5. `edited` is set on regions that closed their first batch, after the pass;
+/// 6. the chunks' dirty sets are cleared (a server never meshes), and the rows of connections
 ///    that are gone are pruned.
 ///
-/// A flush with nothing to send allocates nothing.
+/// A flush with nothing to send, and one where every catch-up waits, allocates nothing.
 pub fn flush_voxel_server(core: &mut ReplicationServer, world: &mut World, tick: u64) {
     if core.last_send_tick().is_some_and(|t| tick <= t) {
         return;
@@ -755,7 +915,7 @@ pub fn flush_voxel_server(core: &mut ReplicationServer, world: &mut World, tick:
     let Some(mut server) = world.resource_mut::<VoxelNetServer>().map(std::mem::take) else {
         return;
     };
-    server.flush(core, tick);
+    server.flush(core, world.resource::<VoxelNetFields>(), tick);
     let mut writes = std::mem::take(&mut server.writes);
     for (entity, value) in writes.drain(..) {
         let _ = world.insert(entity, value);
@@ -782,7 +942,7 @@ pub fn flush_voxel_server(core: &mut ReplicationServer, world: &mut World, tick:
 }
 
 impl VoxelNetServer {
-    fn flush(&mut self, core: &mut ReplicationServer, tick: u64) {
+    fn flush(&mut self, core: &mut ReplicationServer, fields: Option<&VoxelNetFields>, tick: u64) {
         let mut gained = false;
         for f in self.fields.values_mut() {
             for r in f.regions.iter_mut().filter(|r| r.net.is_none()) {
@@ -794,7 +954,12 @@ impl VoxelNetServer {
             self.index_nets();
         }
         self.prune(core);
+        self.unsync_on_full_queue(core);
         self.sync_pass(core);
+        if let Some(fields) = fields {
+            self.start_catch_ups(core, fields, tick);
+        }
+        self.page_catch_ups(core, tick);
         self.send_batches(core, tick);
         for (&id, f) in self.fields.iter_mut() {
             for (i, r) in f.regions.iter_mut().enumerate() {
@@ -812,6 +977,7 @@ impl VoxelNetServer {
     fn prune(&mut self, core: &ReplicationServer) {
         let is_client = |c: &ConnectionId| core.clients().any(|x| x == *c);
         if self.synced.keys().all(is_client)
+            && self.catchups.keys().all(is_client)
             && self.buckets.keys().all(is_client)
             && self.conn_backlog.keys().all(is_client)
             && self.last_logged.keys().all(is_client)
@@ -820,6 +986,18 @@ impl VoxelNetServer {
             return;
         }
         self.synced.retain(|c, _| is_client(c));
+        let mut freed = 0;
+        self.catchups.retain(|c, row| {
+            let keep = is_client(c);
+            if !keep && let Some(a) = &row.active {
+                freed += a.charged;
+            }
+            keep
+        });
+        self.held -= freed;
+        if self.turn.is_some_and(|t| !is_client(&t)) {
+            self.turn = None;
+        }
         self.buckets.retain(|c, _| is_client(c));
         self.conn_backlog.retain(|c, _| is_client(c));
         self.last_logged.retain(|c, _| is_client(c));
@@ -839,33 +1017,336 @@ impl VoxelNetServer {
         self.by_net.sort_unstable();
     }
 
+    /// G3: replication drops a client's reliable multicast copy only when its queue is already
+    /// full, and nothing shrinks the queue before the next send. So a client whose queue is full
+    /// at this flush may have missed any batch the last flush multicast: those regions are
+    /// unsynced for it, and a catch-up follows once its queue drains. Conservative, and it needs
+    /// nothing from replication but `queued_rpcs`.
+    ///
+    /// The region a client is being caught up on is not synced, but its batches above the
+    /// catch-up's seq go to the client's buffer, so a dropped one would leave the client
+    /// `Synced` one batch behind once the catch-up loads (#878 review C1). That catch-up is
+    /// abandoned instead: its bytes are freed, the region stays unsynced, and a fresh catch-up
+    /// follows once the queue drains.
+    fn unsync_on_full_queue(&mut self, core: &ReplicationServer) {
+        if self.multicast_last.is_empty() {
+            return;
+        }
+        for (conn, bits) in self.synced.iter_mut() {
+            if core.queued_rpcs(*conn) != Some(MAX_QUEUED_RPCS) {
+                continue;
+            }
+            for &g in &self.multicast_last {
+                if bit(bits, g as usize) {
+                    set_bit(bits, g as usize, false);
+                    self.stats.unsynced_on_full_queue += 1;
+                }
+            }
+        }
+        for (conn, row) in self.catchups.iter_mut() {
+            let Some(a) = &row.active else {
+                continue;
+            };
+            if core.queued_rpcs(*conn) != Some(MAX_QUEUED_RPCS)
+                || !self.multicast_last.contains(&a.g)
+            {
+                continue;
+            }
+            self.held -= a.charged;
+            row.active = None;
+            self.stats.catchups_unsynced_on_full_queue += 1;
+        }
+    }
+
     /// Stage 3.1, keyed on what multicast reaches (V4): for each client, one merge-walk of the
     /// regions sorted by net against [`ReplicationServer::multicast_reached`], which is sorted
     /// too and holds other entities besides regions (VOX-12). A region with no net yet is never
-    /// reached, so it was never synced and is left alone. Allocates nothing but a new client's
-    /// set.
+    /// reached, so it was never synced and is left alone. Reached, not synced and never edited:
+    /// synced. Synced and not reached: unsynced. Reached, not synced and edited: a catch-up
+    /// candidate (VOX-08e), the first at or after the client's region cursor, wrapping. A
+    /// catch-up whose region is no longer reached is abandoned. Allocates nothing but a new
+    /// client's rows.
     fn sync_pass(&mut self, core: &ReplicationServer) {
         let words = self.regions.div_ceil(64);
+        let total = self.regions.max(1) as u32;
         for conn in core.clients() {
             let Some(mut reached) = core.multicast_reached(conn) else {
                 continue;
             };
             let bits = self.synced.entry(conn).or_insert_with(|| vec![0; words]);
+            let row = self.catchups.entry(conn).or_insert_with(|| ClientCatchUp {
+                active: None,
+                credit: i64::MAX,
+                cursor: 0,
+                candidate: None,
+            });
+            let active = row.active.as_ref().map(|a| a.g);
+            let mut active_reached = false;
+            let mut best: Option<(u32, u32)> = None;
             let mut next = reached.next();
             for &(net, g) in &self.by_net {
                 while next.is_some_and(|n| n < net) {
                     next = reached.next();
                 }
-                let g = g as usize;
                 let is_reached = next == Some(net);
-                let synced = bit(bits, g);
-                if is_reached && !synced && !bit(&self.edited, g) {
-                    set_bit(bits, g, true);
+                let gi = g as usize;
+                let synced = bit(bits, gi);
+                if Some(g) == active {
+                    active_reached = is_reached;
+                    continue;
+                }
+                if is_reached && !synced {
+                    if !bit(&self.edited, gi) {
+                        set_bit(bits, gi, true);
+                    } else {
+                        let d = (g + total - row.cursor % total) % total;
+                        if best.is_none_or(|(bd, _)| d < bd) {
+                            best = Some((d, g));
+                        }
+                    }
                 } else if !is_reached && synced {
-                    set_bit(bits, g, false);
+                    set_bit(bits, gi, false);
+                }
+            }
+            row.candidate = best.map(|(_, g)| g);
+            if active.is_some() && !active_reached {
+                if let Some(a) = row.active.take() {
+                    self.held -= a.charged;
+                }
+                self.stats.catchups_abandoned += 1;
+            }
+        }
+    }
+
+    /// Where global region `g` is: its field and index.
+    fn locate(&self, g: u32) -> Option<(u8, usize)> {
+        let g = g as usize;
+        self.fields
+            .iter()
+            .find(|(_, f)| g >= f.offset && g < f.offset + f.regions.len())
+            .map(|(&id, f)| (id, g - f.offset))
+    }
+
+    /// Stage 3.1b (VOX-08e, G1): starts catch-ups, clients taking turns from [`Self::turn`], at
+    /// most [`MAX_CATCHUP_STARTS_PER_FLUSH`]. A client starts one only when it has none, has a
+    /// candidate, its queue is under [`CATCHUP_QUEUE_WATERMARK`] and its bucket covers page 0,
+    /// so a stalled client never starts one. The region's bound is charged against
+    /// [`MAX_CATCHUP_BYTES_HELD`] before anything is encoded; when the client whose turn it is
+    /// does not fit, no client after it starts one this flush. The region is then encoded once,
+    /// at its seq (V15); the drain closed every open batch, so the chunks hold exactly that
+    /// state.
+    fn start_catch_ups(&mut self, core: &ReplicationServer, fields: &VoxelNetFields, tick: u64) {
+        let hz = i64::from(self.tick_rate);
+        let rate = i64::from(self.catchup_kbps()) * 1024;
+        for row in self.catchups.values_mut() {
+            row.credit = row.credit.saturating_add(rate).min(rate * hz);
+        }
+        if !self
+            .catchups
+            .values()
+            .any(|r| r.active.is_none() && r.candidate.is_some())
+        {
+            return;
+        }
+        let turn = self.turn;
+        let mut started = 0;
+        let mut blocked = None;
+        let mut last = None;
+        // Every row once, in ascending order from the turn, wrapping; with no allocation.
+        let first_row = |s: &Self| s.catchups.keys().next().copied();
+        let mut at = turn
+            .and_then(|t| self.catchups.range(t..).next().map(|(c, _)| *c))
+            .or_else(|| first_row(self));
+        let mut visited = 0;
+        while let Some(conn) = at {
+            if visited == self.catchups.len() || started == MAX_CATCHUP_STARTS_PER_FLUSH {
+                break;
+            }
+            visited += 1;
+            at = self
+                .catchups
+                .range((Bound::Excluded(conn), Bound::Unbounded))
+                .next()
+                .map(|(c, _)| *c)
+                .or_else(|| first_row(self));
+            let Some(row) = self.catchups.get(&conn) else {
+                continue;
+            };
+            let (None, Some(g)) = (&row.active, row.candidate) else {
+                continue;
+            };
+            if core
+                .queued_rpcs(conn)
+                .is_none_or(|q| q >= CATCHUP_QUEUE_WATERMARK)
+            {
+                continue;
+            }
+            let Some((id, i)) = self.locate(g) else {
+                continue;
+            };
+            let (Some(f), Some(chunks)) = (self.fields.get(&id), fields.chunks(id)) else {
+                continue;
+            };
+            let r = &f.regions[i];
+            let Ok(region) = chunks.region(r.rect) else {
+                continue;
+            };
+            let charge = region.max_encoded_len() as u64;
+            let page0 = page_message_bytes(region.max_encoded_len().min(MAX_PAGE_BYTES)) as i64;
+            if row.credit < page0 * hz {
+                continue;
+            }
+            if self.held + charge > MAX_CATCHUP_BYTES_HELD {
+                blocked = Some(conn);
+                break;
+            }
+            // Charged before anything is encoded (G1).
+            self.held += charge;
+            self.stats.peak_catchup_bytes = self.stats.peak_catchup_bytes.max(self.held);
+            let (coord, seq) = (r.coord, r.seq);
+            let bytes = match encode_chunk_edits(&region, &chunks.region_edits(&region)) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.held -= charge;
+                    tracing::warn!(field = id, "a voxel catch-up was not encoded: {e}");
+                    continue;
+                }
+            };
+            let pages = bytes.len().div_ceil(MAX_PAGE_BYTES).max(1) as u16;
+            if let Some(row) = self.catchups.get_mut(&conn) {
+                row.cursor = g.wrapping_add(1);
+                row.active = Some(CatchUp {
+                    g,
+                    field: id,
+                    coord,
+                    seq,
+                    bytes,
+                    pages,
+                    next: 0,
+                    charged: charge,
+                    progress: tick,
+                    started: tick,
+                });
+            }
+            self.stats.catchups_started += 1;
+            started += 1;
+            last = Some(conn);
+        }
+        if blocked.is_some() {
+            self.abandon_slow(tick);
+        }
+        self.turn = match (blocked, last) {
+            (Some(b), _) => Some(b),
+            (None, Some(l)) => self
+                .catchups
+                .range((Bound::Excluded(l), Bound::Unbounded))
+                .next()
+                .map(|(c, _)| *c),
+            (None, None) => turn,
+        };
+    }
+
+    /// C2 (#878 review): while a start waits on [`MAX_CATCHUP_BYTES_HELD`], every catch-up
+    /// that has run longer than [`CATCHUP_STALL_SECONDS`] plus [`CATCHUP_SLOW_FACTOR`] times
+    /// its pages' time at the clamped catch-up rate is abandoned and its bytes freed. The stall
+    /// rule catches only a catch-up that queues nothing; this catches one that queues a page
+    /// just often enough to dodge it. The waiting client keeps the turn, so it starts first.
+    fn abandon_slow(&mut self, tick: u64) {
+        let hz = u64::from(self.tick_rate.max(1));
+        let rate = u64::from(self.catchup_kbps()).max(1) * 1024;
+        for row in self.catchups.values_mut() {
+            let Some(a) = &row.active else {
+                continue;
+            };
+            let bytes = a.bytes.len() as u64 + u64::from(a.pages) * page_message_bytes(0);
+            let bound =
+                CATCHUP_STALL_SECONDS * hz + (CATCHUP_SLOW_FACTOR * bytes * hz).div_ceil(rate);
+            if tick.saturating_sub(a.started) > bound {
+                self.held -= a.charged;
+                row.active = None;
+                self.stats.catchups_slow += 1;
+            }
+        }
+    }
+
+    /// Stage 3.1c (VOX-08e, V9): each catch-up's pages in order through `send_rpc_to`, while the
+    /// client's queue is under the watermark and its bucket covers the page. `RpcQueueFull`
+    /// waits. The last page queued syncs the region and frees the bytes; no page for
+    /// [`CATCHUP_STALL_SECONDS`] abandons it. A flush where every catch-up waits allocates
+    /// nothing; a page queued allocates its bytes and replication's message.
+    fn page_catch_ups(&mut self, core: &mut ReplicationServer, tick: u64) {
+        let hz = i64::from(self.tick_rate);
+        let stall = CATCHUP_STALL_SECONDS * u64::from(self.tick_rate);
+        for (&conn, row) in self.catchups.iter_mut() {
+            let Some(a) = row.active.as_mut() else {
+                continue;
+            };
+            let mut failed = false;
+            while a.next < a.pages {
+                if core
+                    .queued_rpcs(conn)
+                    .is_none_or(|q| q >= CATCHUP_QUEUE_WATERMARK)
+                {
+                    break;
+                }
+                let from = usize::from(a.next) * MAX_PAGE_BYTES;
+                let to = (from + MAX_PAGE_BYTES).min(a.bytes.len());
+                let slice = a.bytes.get(from..to).unwrap_or(&[]);
+                let cost = page_message_bytes(slice.len());
+                if row.credit < cost as i64 * hz {
+                    break;
+                }
+                let page = VoxelRegionPage {
+                    field: a.field,
+                    region_x: a.coord[0],
+                    region_y: a.coord[1],
+                    seq: a.seq,
+                    page: a.next,
+                    pages: a.pages,
+                    bytes: NetPage(slice.to_vec()),
+                };
+                match core.send_rpc_to(conn, page) {
+                    Ok(()) => {
+                        a.next += 1;
+                        a.progress = tick;
+                        row.credit -= cost as i64 * hz;
+                        self.stats.pages_sent += 1;
+                        self.stats.page_bytes += cost;
+                    }
+                    Err(ReplicationError::RpcQueueFull) => break,
+                    Err(e) => {
+                        tracing::warn!(field = a.field, "a voxel catch-up was abandoned: {e}");
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if a.next == a.pages {
+                if let Some(bits) = self.synced.get_mut(&conn) {
+                    set_bit(bits, a.g as usize, true);
+                }
+                self.held -= a.charged;
+                row.active = None;
+                self.stats.catchups_completed += 1;
+            } else if failed || tick.saturating_sub(a.progress) > stall {
+                self.held -= a.charged;
+                row.active = None;
+                if failed {
+                    self.stats.catchups_abandoned += 1;
+                } else {
+                    self.stats.catchups_stalled += 1;
                 }
             }
         }
+        debug_assert_eq!(
+            self.held,
+            self.catchups
+                .values()
+                .filter_map(|r| r.active.as_ref())
+                .map(|a| a.charged)
+                .sum::<u64>(),
+            "the held catch-up bytes are the sum of the live catch-ups"
+        );
     }
 
     /// Stage 3.2 and 3.3: the batches, under the byte pacing.
@@ -874,6 +1355,7 @@ impl VoxelNetServer {
         // Bytes × hz: one tick's refill is the rate itself, and the credit never banks more.
         let rate = i64::from(self.edits_kbps()) * 1024;
         self.credit = (self.credit + rate).min(rate);
+        self.multicast_last.clear();
         if self.regions == 0 || self.credit <= 0 {
             return;
         }
@@ -906,6 +1388,9 @@ impl VoxelNetServer {
                         };
                         match core.multicast(net, rpc) {
                             Ok(()) => {
+                                if self.multicast_last.last() != Some(&(g as u32)) {
+                                    self.multicast_last.push(g as u32);
+                                }
                                 self.credit -= p.bytes as i64 * hz;
                                 self.stats.batches_sent += 1;
                                 self.stats.batch_bytes += p.bytes;
@@ -945,7 +1430,7 @@ impl VoxelNetServer {
     }
 }
 
-/// Adds the server to an app (behind `unfinished-sync`): [`VoxelNetServer::install`] on the
+/// Adds the server to an app: [`VoxelNetServer::install`] on the
 /// plugin's world, with every field already in its [`VoxelNetFields`], and the flush as a
 /// `NetSend` callback at [`FLUSH_ORDER`], before replication's send. The game runs the world's
 /// schedule in `Tick`, as replication expects. `plugin` must be a server's.

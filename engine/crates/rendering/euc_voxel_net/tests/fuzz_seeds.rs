@@ -1,9 +1,15 @@
-//! The voxel seeds of the `client_rpc` fuzz target in `engine/fuzz` (VOX-08d): one message of
-//! each server-to-client voxel RPC, decoded with the voxel registry (`common/fixture.rs`, which
-//! the fuzz crate compiles by path). A seed's first byte is the target's flags: bit 0 says the
-//! message came on the events channel, bit 1 picks the voxel registry. Each seed is checked
-//! against the entry the target calls, and the checked-in files must match what this file
-//! writes today. `EUC_FUZZ_BLESS=1` rewrites them; a plain run never writes into the repository.
+//! The voxel seeds of three fuzz targets in `engine/fuzz`, from the fixture in
+//! `common/fixture.rs`, which the fuzz crate compiles by path:
+//! - `client_rpc` (VOX-08d): one message of each server-to-client voxel RPC, decoded with the
+//!   voxel registry;
+//! - `server_rpc` (VOX-08e, G6): one message of each client-to-server voxel RPC, through the
+//!   receive and then the voxel server's drain and resync handler;
+//! - `voxel_page_assembly` (VOX-08e, E11): operation sequences for a client's follow.
+//!
+//! An RPC seed's first byte is the target's flags: bit 0 says the message came on the events
+//! channel, bit 1 picks the voxel registry. Each seed is checked against the entry the target
+//! calls, and the checked-in files must match what this file writes today. `EUC_FUZZ_BLESS=1`
+//! rewrites them; a plain run never writes into the repository.
 
 #[path = "common/fixture.rs"]
 mod fixture;
@@ -13,7 +19,10 @@ use std::path::{Path, PathBuf};
 use euc_replication::{fuzz, NetEntity, ReplicationRegistry, Rpc};
 use euc_transport::{BitWriter, NetCodec};
 use euc_voxel_data::{EditOp, EditShape, VoxelEdit};
-use euc_voxel_net::{NetEdits, NetPage, VoxelEditBatch, VoxelRegionPage};
+use euc_voxel_net::{
+    NetEdits, NetPage, VoxelEditBatch, VoxelEditRequest, VoxelNetServer, VoxelRegionPage,
+    VoxelResync,
+};
 
 const ON_EVENTS: u8 = 1;
 /// The flag that picks the voxel registry in the `client_rpc` target.
@@ -138,4 +147,108 @@ fn the_client_rpc_voxel_seeds_are_current() {
     }
     assert!(fuzz::client_rpc(&registry, &mut world, true, &seeds[1].1[1..]).is_ok());
     check_seeds("client_rpc", &seeds);
+}
+
+/// VOX-08e (G6): the server's receive of each client-to-server voxel RPC, then its drain: the
+/// request is accepted and applied, and the resync of a synced region is honoured.
+#[test]
+fn the_server_rpc_voxel_seeds_are_current() {
+    let (mut world, registry) = fixture::voxel_server_replication();
+    let seeds = vec![
+        (
+            "voxel_edit_request",
+            with_flags(
+                ON_EVENTS | VOXEL,
+                rpc_message(
+                    5,
+                    id::<VoxelEditRequest>(&registry),
+                    None,
+                    &VoxelEditRequest {
+                        field: fixture::ID,
+                        edits: NetEdits(vec![
+                            VoxelEdit::set(3, 4, Some(9)),
+                            VoxelEdit {
+                                shape: EditShape::Rect {
+                                    rect: [30, 30, 4, 4],
+                                },
+                                op: EditOp::Raise(2),
+                            },
+                        ]),
+                    },
+                ),
+            ),
+        ),
+        (
+            "voxel_resync",
+            with_flags(
+                ON_EVENTS | VOXEL,
+                rpc_message(
+                    6,
+                    id::<VoxelResync>(&registry),
+                    None,
+                    &VoxelResync {
+                        field: fixture::ID,
+                        region_x: 1,
+                        region_y: 0,
+                        have: 0,
+                    },
+                ),
+            ),
+        ),
+    ];
+    for (name, s) in &seeds {
+        assert!(s[0] & VOXEL != 0, "{name}");
+        let outcome =
+            fixture::voxel_server_rpc(&registry, &mut world, s[0] & ON_EVENTS != 0, &s[1..]);
+        assert!(outcome.is_ok(), "{name}: {outcome:?}");
+    }
+    let stats = world.resource::<VoxelNetServer>().unwrap().stats();
+    assert_eq!(stats.accepted, 1, "{stats:?}");
+    assert_eq!((stats.resyncs, stats.resyncs_honoured), (1, 1), "{stats:?}");
+    check_seeds("server_rpc", &seeds);
+}
+
+/// VOX-08e (E11): `voxel_page_assembly` inputs, each run through the target's entry.
+#[test]
+fn the_voxel_page_assembly_seeds_are_current() {
+    let seeds: Vec<(&str, Vec<u8>)> = vec![
+        // Three edits of region 0 whose batches are all lost, then its catch-up.
+        (
+            "a_catch_up",
+            vec![
+                1, 0, 3, 4, 9, 1, 1, 0, 5, 6, 7, 1, 1, 0, 8, 8, 8, 1, 2, 0, 255,
+            ],
+        ),
+        // Region 1: seq 1 arrives, seq 2 is lost, seq 3 shows the gap; then its catch-up.
+        (
+            "a_gap_then_a_catch_up",
+            vec![
+                1, 1, 1, 1, 5, 0, 1, 1, 2, 2, 6, 1, 1, 1, 3, 3, 7, 0, 2, 1, 255,
+            ],
+        ),
+        // Region 2 edited and lost, its proxy despawned and respawned edited, a catch-up, the
+        // field reset, and the catch-up again.
+        (
+            "proxy_changes",
+            vec![
+                1, 2, 1, 1, 4, 1, 3, 2, 4, 2, 1, 2, 2, 255, 7, 0, 2, 2, 255, 6, 0,
+            ],
+        ),
+        // Raw pages and a raw batch the follow must refuse or drop.
+        (
+            "raw_pages",
+            vec![
+                0, 0, 9, 0, 0, 2, 5, 1, 2, 3, 4, 5, 0, 0, 9, 0, 1, 2, 3, 9, 9, 9, 5, 0, 10, 0,
+            ],
+        ),
+    ];
+    let runs: Vec<_> = seeds
+        .iter()
+        .map(|(_, s)| fixture::page_assembly(s))
+        .collect();
+    for ((name, _), run) in seeds.iter().zip(&runs).take(3) {
+        assert!(run.checked >= 1, "{name}: {run:?}");
+    }
+    assert!(runs[3].refused >= 1, "{:?}", runs[3]);
+    check_seeds("voxel_page_assembly", &seeds);
 }

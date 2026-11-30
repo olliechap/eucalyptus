@@ -11,13 +11,6 @@ publish.workspace = true
 side = "shared"
 ships = true
 
-[features]
-# The server and the client follow (`add_voxel_server`, `add_voxel_follow`). Off by default:
-# without VOX-08e's catch-up and resync, a late joiner, a re-entered edited region or a dropped
-# multicast leaves a client at its base, so this is not for real sessions yet
-# (reviews/p4m-b16d-vox08d-plan-ruling.md R2). VOX-08e removes it. Turns on nothing else.
-unfinished-sync = []
-
 [dependencies]
 # Kernel apps and phase callbacks: the server's flush runs in `NetSend` before replication's send.
 euc_kernel = { workspace = true }
@@ -33,11 +26,6 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-# The tests build the gated server and follow, so the workspace's clippy and test steps check
-# them (R2) with no ci step of their own. The feature turns on no dependency, so this widens
-# no build (`xtask check-server`'s lean rule), and `xtask check-server` checks that no normal
-# edge turns it on.
-euc_voxel_net = { path = ".", features = ["unfinished-sync"] }
 euc_replication = { workspace = true, features = ["test-faults"] }
 # tests/alloc.rs counts allocations.
 euc_memory = { workspace = true }
