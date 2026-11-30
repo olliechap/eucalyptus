@@ -647,8 +647,8 @@ fn home_dir() -> Option<String> {
 }
 
 /// Field-name parts that mark a secret or personal data wherever they appear in the name, case
-/// aside (DIAG-07, widened by DIAG-12): `username`, `user_email`, `ipaddr`, `session_id` and
-/// `private_key_path` all match.
+/// aside (DIAG-07, widened by DIAG-12): `username`, `user_email`, `ipaddr`, `clientIPv4`,
+/// `session_id` and `private_key_path` all match.
 pub const PRIVATE_FIELD_PARTS: &[&str] = &[
     "token",
     "secret",
@@ -657,6 +657,10 @@ pub const PRIVATE_FIELD_PARTS: &[&str] = &[
     "auth",
     "cookie",
     "apikey",
+    "jwt",
+    "bearer",
+    "ipv4",
+    "ipv6",
     "email",
     "user",
     "account",
@@ -668,29 +672,106 @@ pub const PRIVATE_FIELD_PARTS: &[&str] = &[
     "signature",
 ];
 
-/// Field-name words that mark a secret or personal data only as a whole `_ . -` word, since
-/// they occur inside ordinary names (`keyframes`, `ship`): `api_key` and `peer_ip` match.
+/// Field-name words that mark a secret or personal data only as a whole word, since they occur
+/// inside ordinary names (`keyframes`, `ship`). Words split at `_ . -` and other punctuation and
+/// at camelCase boundaries: `api_key`, `peer_ip`, `clientIp`, `peerIP`, `accessKey` and
+/// `keyId` match. (`ipv4` and `ipv6` are parts, since `IPv4` splits as `i pv4`.)
 pub const PRIVATE_FIELD_WORDS: &[&str] = &["key", "ip"];
 
-/// Platform id prefixes: a field name that starts with one holds a player's id on that
-/// platform (`steam_id`, `xuid`, `epic_name`).
+/// Platform id prefixes: a word of the field name that starts with one holds a player's id on
+/// that platform (`steam_id`, `xuid`, `player_steam_id`, `ownerXuid`).
 pub const PRIVATE_FIELD_PREFIXES: &[&str] = &[
     "steam", "epic", "psn", "xbl", "xbox", "xuid", "gog", "nintendo", "discord", "oculus",
 ];
+
+/// The words of a field name, lower case: split at every character that is not a letter or
+/// digit, and before an upper-case letter that follows a lower-case letter or digit or that
+/// starts a word after an acronym (`peerIP` is `peer ip`, `IPAddr` is `ip addr`).
+fn name_words(name: &str) -> impl Iterator<Item = String> + '_ {
+    let chars: Vec<char> = name.chars().collect();
+    let mut words = Vec::new();
+    let mut word = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if !c.is_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            continue;
+        }
+        if c.is_uppercase() && !word.is_empty() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower) {
+                words.push(std::mem::take(&mut word));
+            }
+        }
+        word.extend(c.to_lowercase());
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words.into_iter()
+}
 
 /// Whether a field's value is written as `<redacted>`: its name says it holds a secret, or
 /// personal data the spec keeps out of logs. `extra` is the game's own parts, lower case,
 /// matched anywhere.
 fn is_private_field(name: &str, extra: &[String]) -> bool {
-    let name = name.to_ascii_lowercase();
-    PRIVATE_FIELD_PARTS.iter().any(|part| name.contains(part))
-        || extra.iter().any(|part| name.contains(part.as_str()))
-        || PRIVATE_FIELD_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-        || name
-            .split(['_', '.', '-'])
-            .any(|word| PRIVATE_FIELD_WORDS.contains(&word))
+    let lower = name.to_lowercase();
+    PRIVATE_FIELD_PARTS.iter().any(|part| lower.contains(part))
+        || extra.iter().any(|part| lower.contains(part.as_str()))
+        || name_words(name).any(|word| {
+            PRIVATE_FIELD_WORDS.contains(&word.as_str())
+                || PRIVATE_FIELD_PREFIXES
+                    .iter()
+                    .any(|prefix| word.starts_with(prefix))
+        })
+}
+
+/// Whether a value names a private member: an identifier or a quoted string followed by `:` or
+/// `=` (not `::` or `==`) whose name [`is_private_field`]. That is the shape of a
+/// Debug-formatted struct or map (`Req { token: "…" }`, `{"email": …}`) and of `key=value`
+/// text, so a field logged as `?request` does not carry its private members out (DIAG-12).
+fn value_names_private(value: &str, extra: &[String]) -> bool {
+    let b = value.as_bytes();
+    let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    // A key's separator at `j`: one `:` or `=`, not doubled, after optional spaces.
+    let separated = |mut j: usize| {
+        while j < b.len() && b[j] == b' ' {
+            j += 1;
+        }
+        j < b.len()
+            && (b[j] == b':' || b[j] == b'=')
+            && b.get(j + 1) != Some(&b[j])
+            && (j == 0 || b[j - 1] != b[j])
+    };
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' {
+            let mut k = i + 1;
+            while k < b.len() && b[k] != b'"' {
+                k += if b[k] == b'\\' { 2 } else { 1 };
+            }
+            let end = k.min(b.len());
+            if k < b.len() && separated(k + 1) && is_private_field(&value[i + 1..end], extra) {
+                return true;
+            }
+            i = k + 1;
+        } else if (c.is_ascii_alphabetic() || c == b'_') && (i == 0 || !is_ident(b[i - 1])) {
+            let mut k = i;
+            while k < b.len() && is_ident(b[k]) {
+                k += 1;
+            }
+            if separated(k) && is_private_field(&value[i..k], extra) {
+                return true;
+            }
+            i = k;
+        } else {
+            i += 1;
+        }
+    }
+    false
 }
 
 /// One record in the spec's log export form, on one line:
@@ -720,7 +801,7 @@ fn log_line(record: &CapturedRecord, home: Option<&str>, extra: &[String]) -> St
             .fields
             .iter()
             .map(|(name, value)| {
-                if is_private_field(name, extra) {
+                if is_private_field(name, extra) || value_names_private(value, extra) {
                     format!("{}=<redacted>", clean(name))
                 } else {
                     format!("{}={}", clean(name), clean(value))
@@ -958,6 +1039,96 @@ mod tests {
         let text = std::fs::read_to_string(info.path(CAPTURE_LOG)).unwrap();
         assert!(text.contains("line 8") && text.contains("line 9") && !text.contains("line 7"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn camel_case_words_ip_versions_and_inner_platform_prefixes_are_redacted() {
+        // #896 review C1.
+        for name in [
+            "clientIp",
+            "remoteIp",
+            "peerIP",
+            "IPAddr",
+            "accessKey",
+            "signingKey",
+            "keyId",
+            "apiKey",
+            "ipv4",
+            "peer_ipv6",
+            "clientIPv4",
+            "player_steam_id",
+            "owner_xuid",
+            "ownerXuid",
+            "linked.psn_id",
+            "friend_discord_id",
+            "jwt",
+            "bearerHeader",
+        ] {
+            assert!(is_private_field(name, &[]), "{name} should be redacted");
+        }
+        for name in [
+            "keyframeIndex",
+            "keyframes",
+            "shipId",
+            "tileX",
+            "stepCount",
+            "epochMs",
+            "scriptName",
+            "frameTimeUs",
+            "HTTPStatus",
+        ] {
+            assert!(!is_private_field(name, &[]), "{name} should be kept");
+        }
+        let words: Vec<String> = name_words("peerIPAddress_keyId.x2Y").collect();
+        assert_eq!(words, ["peer", "ip", "address", "key", "id", "x2", "y"]);
+    }
+
+    #[test]
+    fn a_value_that_names_a_private_member_is_redacted() {
+        // #896 review C2: a Debug-formatted struct or map, or key=value text, in a field whose
+        // own name is ordinary.
+        for value in [
+            r#"Req { id: 3, token: "abc" }"#,
+            r#"Req { id: 3, peer: Peer { ip: "10.0.0.1" } }"#,
+            r#"Hello { clientIp: "10.0.0.1" }"#,
+            r#"{"email": "a@b.c", "n": 1}"#,
+            r#"{"email" : "a@b.c"}"#,
+            "user=bob level=3",
+            "Login { steam_id: 7656 }",
+        ] {
+            assert!(
+                value_names_private(value, &[]),
+                "{value} should be redacted"
+            );
+        }
+        for value in [
+            "Frame { index: 4, time_ms: 16 }",
+            "loaded at 12:30",
+            "euc_net::session::open",
+            "a == b",
+            r#""token""#,
+            "token",
+            r#"Msg { text: "user: none" }"#,
+            "",
+        ] {
+            assert!(!value_names_private(value, &[]), "{value} should be kept");
+        }
+        assert!(value_names_private("Guild { tag: 3 }", &["tag".into()]));
+        let record = CapturedRecord {
+            seq: 1,
+            time_ms: 9,
+            level: LogLevel::Info,
+            target: "game.net".into(),
+            message: "hello".into(),
+            fields: vec![
+                ("request".into(), r#"Req { id: 3, token: "abc" }"#.into()),
+                ("frame".into(), "Frame { index: 4 }".into()),
+            ],
+        };
+        assert_eq!(
+            log_line(&record, None, &[]),
+            "9 info game.net hello {request=<redacted> frame=Frame { index: 4 }}"
+        );
     }
 
     #[test]
