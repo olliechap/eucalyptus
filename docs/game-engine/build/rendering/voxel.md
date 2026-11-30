@@ -50,9 +50,9 @@
   budget share, and resyncs on a gap, and the server and the follow are in every build
   (VOX-08e, review).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, the
-  connection prune (VOX-13), the agent surface (VOX-10).
+  connection prune (VOX-13), the catch-up buffer warning (VOX-14), the agent surface (VOX-10).
 
-v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08e, VOX-12 and VOX-13 under P4m.
+v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08e and VOX-12 to VOX-14 under P4m.
 
 ## Work packages
 
@@ -1790,6 +1790,30 @@ ascending `ConnectionId` order, allocating nothing; the rows kept and pruned sta
 euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Memory).
+
+### VOX-14 Warn when the catch-up buffer cannot cover the rates
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | VOX-08e | todo |
+
+**Goal.** Filed by the #878 review (`reviews/p4m-b17-pr878-review.md`, N2). A client buffers the
+batches above a catch-up's seq within `MAX_ASSEMBLY_BUFFER_BYTES` (4 MiB), a constant because a
+client cannot know the server's clamped rates. That covers an edit-to-catch-up rate ratio of up
+to about 5 at `MAX_REGION_PIXELS`, but the settings allow up to 127 (edits 127 KB/s, catch-up
+1 KB/s, at a budget of 256). Past the bound the buffer overflows, the catch-up loads and the
+region resyncs, so under a steady edit stream such a region may never converge.
+
+**Scope.** The server warns once, as it does for its other clamps, when its clamped
+`edits_kbps / catchup_kbps` passes what `MAX_ASSEMBLY_BUFFER_BYTES` covers for its largest
+region's `max_encoded_len()` (a catch-up of `B` bytes at `c` overlaps at most `B × e / c` of
+batches, plus one tick group). The warning names the two settings. No wire, rate or behaviour
+changes.
+
+**Done when.** A test sets a ratio past the bound and finds one warning, and the defaults give
+none; `cargo test -p euc_voxel_net` and `cargo run -p xtask -- ci` pass.
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md) (Catch-up and resync, Memory).
 
 ### VOX-10 Voxel agent surface
 
