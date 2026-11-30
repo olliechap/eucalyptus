@@ -38,6 +38,8 @@
   tools behind `NarrativeSurface::with_challenge_tools` (NARR-16, done).
 - `challenge` cylinder gates taken by a racer passing right through in one tick, and points
   standings that rank finishers not yet placed by score, then time (NARR-19, review).
+- `challenge` runs saved part way (`MCRS`) and the active challenge with them (`MCAC`,
+  `ActiveChallengeSaves`), resumed exactly in a fresh world (NARR-17, review).
 - **Missing:** game-defined tracks. Settings: 11 keys, 4 live.
 
 ## Work packages
@@ -854,15 +856,188 @@ bytes a tick (108 KB a minute at 60 Hz).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NARR-16 | todo |
+| P4 | S | NARR-16 | review |
 
-**Scope.** Split from NARR-16. A `ChallengeRun` saved part way and loaded again, for long
-open-world events: the run's whole state (phase, countdown, ticks, every racer's progress,
-route, score, pickups taken, leash grace and bonuses, and any ghost being recorded or raced) as
-versioned, checksummed bytes keyed by the course hash, refused on another course; and a
-`SaveParticipant` for `ActiveChallenge` beside `ChallengeRecordSaves`.
+**Goal.** A challenge run saved part way and loaded again carries on as if it had never
+stopped, for long open-world events a player saves in the middle of. Split from NARR-16. The
+run's whole state goes into the game's save through gameplay's `SaveParticipant`, as
+versioned, blake3-checked bytes keyed by the challenge and its course hash: the phase, the
+countdown, the ticks and frames, every racer's last position, progress (the gate it came
+from, laps, gates taken, splits, the route, pickups taken), score, status, time bonuses and
+leash grace, the places given so far and the outcome, events not yet drained, and every ghost
+being recorded or raced. A run loaded into a fresh world and ticked on gives the same events,
+the same result bytes and the same ghost bytes, tick by tick, as the run that never stopped.
+Single-player: a replicated run is P4m and needs nothing from this format.
 
-**Spec.** Evolution path S (P4); NARR-16's Built paragraph.
+**Read first.** Module spec: Implementation status (NARR-08, NARR-16, NARR-19), "Out of scope"
+(world persistence is gameplay's `SaveGame`), NAR-D1. NARR-08, NARR-16 and NARR-19 above (the
+Built paragraphs). Gameplay-framework spec: save/load and `SaveParticipant` (a participant
+blob carries its own version; `restore_save` calls `load` with it). The code:
+`src/challenge/run.rs` (`ChallengeRun`, `RacerState`, `Recording`), `src/challenge/system.rs`
+(`ActiveChallenge`: the last position of each slot and whether the end was reported),
+`src/challenge/result.rs` (the `MCHR` framing and `ChallengeRecordSaves`),
+`src/challenge/ghost.rs` (`MCGH`), `src/save.rs` (`JournalSaves`, the resolver pattern and
+`JournalLoaded`), `tests/fuzz.rs` (VER-07).
+
+**Change.** `euc_narrative` only: new `src/challenge/run/saving.rs` (the run's encoding, a
+child of the run so it reads the run's private state) and `src/challenge/saving.rs` (the active
+challenge's encoding, the participant, the load report); `pub(crate)` access to a ghost's
+frames in `ghost.rs`; `ActiveChallenge`'s positions and end flag `pub(super)`; exports
+in `src/challenge.rs`; `tests/challenge_save.rs` and its golden `tests/golden/slalom_part.mcrs`;
+a new fuzz target in `tests/fuzz.rs`. No other crate, no new dependency, no layer edge.
+
+**API.**
+
+```rust
+pub const CHALLENGE_RUN_VERSION: u16 = 1;          // MCRS: ChallengeRun bytes
+pub const ACTIVE_CHALLENGE_VERSION: u32 = 1;       // participant blob version
+pub const ACTIVE_CHALLENGE_SAVE_KEY: &str = "narrative.active_challenge";
+
+impl ChallengeRun {
+    pub fn to_save_bytes(&self) -> Vec<u8>;
+    /// Refuses damage, a newer version, another challenge or course, and state that does not
+    /// hold together on `challenge`. Never panics.
+    pub fn from_save_bytes(challenge: Arc<Challenge>, bytes: &[u8]) -> Result<Self, NarrativeError>;
+    /// The challenge and course hash a save names, read without loading it.
+    pub fn saved_course(bytes: &[u8]) -> Result<(ChallengeId, [u8; 32]), NarrativeError>;
+}
+impl ActiveChallenge {
+    pub fn to_save_bytes(&self) -> Vec<u8>;            // MCAC: the run, positions, reported
+    pub fn from_save_bytes(challenge: Arc<Challenge>, bytes: &[u8]) -> Result<Self, NarrativeError>;
+    pub fn saved_course(bytes: &[u8]) -> Result<(ChallengeId, [u8; 32]), NarrativeError>;
+}
+pub enum ActiveChallengeLoaded { Resumed(ChallengeId), ChallengeGone(ChallengeId),
+    CourseChanged(ChallengeId) }                     // a resource left by each load
+pub struct ActiveChallengeSaves { /* a resolver ChallengeId -> Arc<Challenge> */ }
+impl ActiveChallengeSaves {
+    pub fn new(resolve: impl Fn(ChallengeId) -> Option<Arc<Challenge>> + Send + Sync + 'static) -> Self;
+    pub fn from_challenges(c: impl IntoIterator<Item = Arc<Challenge>>) -> Self;
+}
+impl SaveParticipant for ActiveChallengeSaves { /* key ACTIVE_CHALLENGE_SAVE_KEY */ }
+```
+
+**Steps.**
+1. `MCRS` bytes: magic, `u16` version, the body little-endian in a fixed order, the blake3 of
+   the body (the framing of `MCHR` and `MCGH`). The header: challenge id, course hash, tick
+   rate, subject, racer count, phase, countdown ticks left, running ticks, frame, places given,
+   outcome. Each racer: its last position as the `f64` bit patterns (so a resume moves from the
+   exact point), the gate it came from, laps and gates done, bonus, lap start, lap times,
+   splits, the route (one gate a split), the gates taken in any order and the pickups taken as
+   bit sets whose length the cooked challenge gives, score, status and leash start. Then the
+   events not drained, every recording (slot, still live, frames as a ghost's bytes) and every
+   raced ghost (slot, the ghost's bytes, kept in the save so a resume does not depend on the
+   records still holding it). Derived values (the time limit, the leash in ticks) are
+   recomputed from the challenge and not saved; scratch lists are empty between calls.
+2. Loading refuses, without panicking: bytes that are not `MCRS`, damaged or trailing; a newer
+   version (`NarrativeError::BadVersion`); another challenge id or course hash; and state that
+   does not hold together on this challenge: racer count, grid and subject as `new` checks,
+   gate and pickup indices and bit-set lengths, a route as long as the splits, laps and gates
+   done that match the lists, times past the run's elapsed time, a leash start after now, a
+   phase that does not match the ticks, places and outcome, and recordings or ghosts on a slot
+   twice, out of range, or of another course or tick rate. Every list length is checked
+   against the bytes left before it allocates.
+3. `MCAC` bytes for `ActiveChallenge`: the same framing around the run's bytes, each slot's last
+   position given by the game (bits), and whether the end was reported, so a save made after the
+   end does not send the rewards twice.
+4. `ActiveChallengeSaves`: no active challenge saves as an empty blob, which loads as none (the
+   resource is removed). Otherwise it reads the saved course, resolves the challenge, and puts
+   the `ActiveChallenge` back. A challenge the game no longer has, or whose course has changed,
+   cannot resume: the run is dropped and the load goes on, reported in
+   `ActiveChallengeLoaded`, as `JournalSaves` drops a gone mission, so one patched course never
+   makes a whole save fail. Damaged bytes or a newer blob version fail the load with
+   `SaveError::Participant`.
+5. Versioning: version 1 of each. A later version adds what it needs and keeps reading
+   version 1; an older build refuses newer bytes rather than resume a run it cannot hold whole.
+
+**Tests** (`tests/challenge_save.rs`).
+- Resume equals the run that never stopped: for a sequential multi-lap course with a time
+  limit, bonuses and a leash, a branching points course with pickups, and an any-order course,
+  with several racers on generated paths (one recording a ghost, one racing a ghost), save at
+  many ticks (in the countdown, the first running tick, mid-lap, after a finish, during leash
+  grace, after the end), load into a fresh `ChallengeRun`, and tick both on: every tick's
+  events, the standings, and at the end the result and ghost bytes are equal.
+- Same state, same bytes: saving twice, and saving the loaded run, give the same bytes.
+- Through gameplay's saves: a world with the `narrative.challenge` system saved part way with
+  `Saves`, loaded into a fresh world, and run on, against a world that never stopped; a slot
+  with no `Racer` keeps its last position; a save made after the end does not send the rewards
+  again; no active challenge saves empty and loads as none.
+- Refusals: another course, another challenge, a newer version, damage (every byte flipped in
+  turn, truncation, trailing bytes), and state that does not hold together (resealed by the
+  test); a gone challenge or a changed course drops the run and reports it.
+- The golden `tests/golden/slalom_part.mcrs`: a slalom saved mid-run with a ghost recording,
+  written with `EUC_BLESS=1`; it loads and gives the same bytes.
+- VER-07: a `narrative_challenge_run` fuzz target over `ChallengeRun` and `ActiveChallenge`
+  save bytes (round trip, then the loaded run ticked on), in `tests/fuzz.rs`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_narrative --all-features`; `cargo run -p xtask -- ci`.
+
+**Review.** The resume tests compare every tick, not only the end; the decoder never panics
+or allocates past its input; nothing outside `euc_narrative` changes.
+
+**Built (review).** `ChallengeRun::to_save_bytes` writes the run's whole state as `MCRS`
+version 1 (magic, version, body, blake3 of the body) and `from_save_bytes` reads it back on the
+challenge the save names (`saved_course` reads which without loading); `ActiveChallenge` wraps
+it as `MCAC` with each slot's last position and whether the end was reported, and
+`ActiveChallengeSaves` (key `narrative.active_challenge`, version 1) is its `SaveParticipant`,
+leaving `ActiveChallengeLoaded` after a load. Tests: `tests/challenge_save.rs` (a seven-racer
+two-lap circuit with a recording, a raced ghost, the leash, the time limit, a game rule and a
+retirement; a branching points course with pickups; an any-order course the game ends; 40
+seeded runs; every one saved at dozens of ticks, loaded on a course cooked again and compared
+with the run that never stopped on every tick (events and standings each tick, the whole saved
+state every 16 ticks and at the end, then the result and ghost bytes); the same run through
+gameplay's `Saves` into a fresh world, records included; refusals; the golden
+`tests/golden/slalom_part.mcrs`) and the `narrative_challenge_run` and
+`narrative_active_challenge` fuzz targets in `tests/fuzz.rs`.
+
+Provisional on: nothing; NARR-16 is `done`.
+
+Choices:
+- The save is the whole state, not a replay. Re-simulating from the start would need every
+  position since the countdown (a ghost per racer) and would get slower the longer the event
+  runs; the state is a few hundred bytes a racer plus any ghost. Positions and the game's last
+  positions are kept as `f64` bit patterns, so a resume moves on from exactly the same point
+  and every later tick is the same bits (the tests compare bytes, not values with a tolerance).
+- Values the challenge gives (the time limit, the leash distance and grace in ticks) are not
+  saved but worked out again from the challenge, which the course hash pins, so the save
+  cannot disagree with the course it loads on. Scratch lists are empty between calls and not
+  saved. Events not yet drained are saved, so a save made between a tick and its drain loses
+  nothing.
+- A raced ghost is kept in the save whole (its own `MCGH` bytes) rather than by reference to
+  the records, so a resume does not depend on the records still holding that ghost (a better
+  run, another save slot). A recording is kept the same way, with whether it is still live.
+- A course that changed, or a challenge the game no longer has, cannot resume (the run's
+  progress means nothing on other gates). The participant drops the run and reports
+  `ActiveChallengeLoaded::CourseChanged` or `ChallengeGone` rather than failing the whole save,
+  as `JournalSaves` drops a gone mission; damaged bytes and a newer version do fail the load.
+  NARR-03's patching by id does not carry over: a mission's progress is a set of latched nodes,
+  a race's is positions on a course.
+- A newer version is refused, as every format in this crate refuses one; a later version adds
+  what it needs and keeps reading version 1. An older build that skipped unknown state could
+  not resume a run bit for bit, which is the point of the format.
+- The loader checks that the state holds together on the challenge (indices, bit-set lengths,
+  a route as long as the splits, laps and gates done against their lists, times no later than
+  the run's elapsed time, the phase against the counters, places and outcome, at most 2^40
+  ticks), so a loaded run can play on without panicking; the fuzz target plays every loaded run
+  on for 20 ticks and ends it.
+- The encoding helpers (`seal`, `unseal`, `Writer`, `Reader`) live with the run's encoding and
+  are crate-private; `MCHR` and `MCGH` keep their own readers, unchanged, so no existing golden
+  moves.
+
+- Still open: replication of a saved run (resuming a race several clients are in) is P4m and
+  needs nothing from this format beyond what it holds; not filed, as NARR-08 and NARR-16 left
+  replicated races to P4m.
+- Still open: saving and loading a run from the `narrative_run_challenge` tool (an MCP surface)
+  is not built; a follow-up if a tool needs it (NARR-18 owns serving the tools).
+- Still open: a save without the `narrative.active_challenge` blob (made before this
+  participant was added) leaves whatever challenge the world held; gameplay calls participants
+  only for blobs a save has, as for every participant.
+- Person check: the new formats `MCRS` (`CHALLENGE_RUN_VERSION` 1) and `MCAC`
+  (`ACTIVE_CHALLENGE_VERSION` 1), the save key `narrative.active_challenge`, and the golden
+  `tests/golden/slalom_part.mcrs`, written with `EUC_BLESS=1`.
+- Person check: the board was not updated: the `eucalyptus` MCP server does not connect in this
+  container.
 
 ### NARR-18 Serve the challenge tools
 
