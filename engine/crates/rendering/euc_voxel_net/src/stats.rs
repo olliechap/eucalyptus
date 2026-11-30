@@ -49,6 +49,9 @@ pub struct VoxelNetStats {
     /// Regions unsynced for a client whose queue was full at the flush after their batch went,
     /// since replication may have dropped it (G3).
     pub unsynced_on_full_queue: u64,
+    /// Warnings that the clamped edit and catch-up rates can overflow a client's catch-up
+    /// buffer for the largest region (VOX-14): at most one.
+    pub catchup_buffer_warnings: u64,
 }
 
 impl VoxelNetStats {

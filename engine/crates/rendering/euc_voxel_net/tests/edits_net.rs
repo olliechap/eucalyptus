@@ -1429,6 +1429,38 @@ fn stats_are_pruned_on_disconnect() {
 }
 
 #[test]
+fn a_middle_connection_is_pruned_and_the_others_kept() {
+    // VOX-13: the prune merge-walks each map against the clients, so a gone connection between
+    // two live ones goes and both neighbours keep every row.
+    let mut s = synced(3);
+    let conns: Vec<_> = (0..3).map(|i| s.conn(i).unwrap()).collect();
+    for i in 0..3 {
+        for by in 1..=4 {
+            raw_request(&mut s, i, ID, &four_squares(by));
+        }
+    }
+    s.step();
+    for &c in &conns {
+        assert_eq!(s.server.voxel().stats().rejected_for(c, BUDGET), 1);
+    }
+    let rows = s.server.voxel().connection_rows();
+    let c = &mut s.clients[1];
+    let id = c.endpoint.connections().next().unwrap().id();
+    c.endpoint
+        .disconnect(id, euc_transport::DisconnectReason::Closed);
+    s.run(30);
+    assert!(s.conn(1).is_none());
+    let v = s.server.voxel();
+    assert_eq!(v.stats().rejected_for(conns[1], BUDGET), 0);
+    assert!(!v.is_synced(conns[1], ID, [0, 0]));
+    for c in [conns[0], conns[2]] {
+        assert_eq!(v.stats().rejected_for(c, BUDGET), 1, "{c:?} kept its row");
+        assert!(v.is_synced(c, ID, [0, 0]), "{c:?} kept its synced set");
+    }
+    assert!(v.connection_rows() < rows);
+}
+
+#[test]
 fn the_voxel_types_pin_the_schema_hash() {
     let mut world = World::new(euc_ecs::WorldDesc::default());
     let empty = ReplicationRegistry::builder().finish(&mut world).unwrap();
