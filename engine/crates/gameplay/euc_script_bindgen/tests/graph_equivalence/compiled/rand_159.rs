@@ -1,7 +1,7 @@
 //! Graph `rand_159` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x2a85a3ebe81c7bd1`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x2a85a3ebe81c7bd1`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_159`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_159", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_159", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x2a85a3ebe81c7bd1;
@@ -153,7 +153,8 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 11: call "fx.count"
     f.charge()?;
-    f.host_call(0, &[], Some(Reg(3))).map_err(|e| rt::at_node(11, e))?;
+    let r3: i64 = rt::int_of(&f.host_call_value(0, &[], PinType::Int).map_err(|e| rt::at_node(11, e))?);
+    f.set(Reg(3), Value::Int(r3));
     f.end_block(BlockId(7));
     f.charge()?;
     Ok(None)
@@ -234,7 +235,8 @@ fn b18<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 16: call "probe::ratio", directly
     f.charge()?;
     let a0 = 1;
-    let a1 = f.int(Reg(3));
+    let f3_i = f.int(Reg(3));
+    let a1 = f3_i;
     f.direct_call();
     let r4: f64 = crate::probe::api::ratio(a0, a1).map_err(|e| rt::at_node(16, rt::failed("probe::ratio", e)))?;
     if ALL {

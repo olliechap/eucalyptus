@@ -1,7 +1,7 @@
 //! Graph `rand_187` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0xb535ee057ffae688`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0xb535ee057ffae688`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_187`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_187", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_187", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0xb535ee057ffae688;
@@ -101,14 +101,16 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 3, from node 8.
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_end(2, BlockId(3))?; }
     // node 9: IntMax
-    f.charge()?;
-    let r3: i64 = i64::max(f.int(Reg(1)), f.int(Reg(1)));
+    if ALL { f.charge()?; }
+    let f1_i = f.int(Reg(1));
+    let r3: i64 = i64::max(f1_i, f1_i);
     if ALL {
         f.set(Reg(3), Value::Int(r3));
     }
     f.end_block(BlockId(3));
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.delay(1, r3, None)
 }
 
@@ -116,7 +118,8 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 10: set "p.int"
     f.charge()?;
-    f.host_set(1, f.get(Reg(1))).map_err(|e| rt::at_node(10, e))?;
+    let f1_v = f.get(Reg(1));
+    f.host_set(1, f1_v).map_err(|e| rt::at_node(10, e))?;
     f.end_block(BlockId(4));
     f.charge()?;
     Ok(Some(BlockId(5)))
@@ -133,10 +136,13 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 13: get "p.transform"
     f.charge()?;
-    f.host_get(2, Reg(4)).map_err(|e| rt::at_node(13, e))?;
+    let r4: Transform = rt::transform_of(&f.host_value(2, PinType::Transform).map_err(|e| rt::at_node(13, e))?);
+    if ALL {
+        f.set(Reg(4), Value::Transform(r4));
+    }
     // node 12: set "p.transform"
     f.charge()?;
-    f.host_set(2, f.get(Reg(4))).map_err(|e| rt::at_node(12, e))?;
+    f.host_set(2, Value::Transform(r4)).map_err(|e| rt::at_node(12, e))?;
     f.end_block(BlockId(6));
     f.charge()?;
     Ok(None)
@@ -144,8 +150,9 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 7, from node 14.
 fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(3)?; }
     // node 16: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r6: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(6), Value::Float(r6));
@@ -155,13 +162,14 @@ fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(7), Value::Int(r7));
     }
     // node 15: IntMax
-    f.charge()?;
-    let r5: i64 = i64::max(f.int(Reg(1)), r7);
+    if ALL { f.charge()?; }
+    let f1_i = f.int(Reg(1));
+    let r5: i64 = i64::max(f1_i, r7);
     if ALL {
         f.set(Reg(5), Value::Int(r5));
     }
     // node 14: set "p.int"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.host_set(1, Value::Int(r5)).map_err(|e| rt::at_node(14, e))?;
     f.end_block(BlockId(7));
     f.charge()?;
@@ -172,10 +180,13 @@ fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 18: get "p.bool"
     f.charge()?;
-    f.host_get(3, Reg(8)).map_err(|e| rt::at_node(18, e))?;
+    let r8: bool = rt::bool_of(&f.host_value(3, PinType::Bool).map_err(|e| rt::at_node(18, e))?);
+    if ALL {
+        f.set(Reg(8), Value::Bool(r8));
+    }
     // node 17: set "p.bool"
     f.charge()?;
-    f.host_set(3, f.get(Reg(8))).map_err(|e| rt::at_node(17, e))?;
+    f.host_set(3, Value::Bool(r8)).map_err(|e| rt::at_node(17, e))?;
     f.end_block(BlockId(8));
     f.charge()?;
     Ok(None)

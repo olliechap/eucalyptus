@@ -1,7 +1,7 @@
 //! Graph `fx_latent_flow` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x58b2c2c5bdb7e962`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x58b2c2c5bdb7e962`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `fx_latent_flow`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("fx_latent_flow", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("fx_latent_flow", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x58b2c2c5bdb7e962;
@@ -115,15 +115,19 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 9: get "p.int"
     f.charge()?;
-    f.host_get(0, Reg(3)).map_err(|e| rt::at_node(9, e))?;
+    let r3: i64 = rt::int_of(&f.host_value(0, PinType::Int).map_err(|e| rt::at_node(9, e))?);
+    if ALL {
+        f.set(Reg(3), Value::Int(r3));
+    }
+    if !ALL { f.charge_end(2, BlockId(6))?; }
     // node 10: IntRem
-    f.charge()?;
-    let r4: i64 = rt::int_rem(f.int(Reg(3)), 4);
+    if ALL { f.charge()?; }
+    let r4: i64 = rt::int_rem(r3, 4);
     if ALL {
         f.set(Reg(4), Value::Int(r4));
     }
     f.end_block(BlockId(6));
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.delay(2, r4, Some(BlockId(7)))
 }
 
@@ -131,7 +135,10 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 11: call "fx.count"
     f.charge()?;
-    f.host_call(1, &[], Some(Reg(5))).map_err(|e| rt::at_node(11, e))?;
+    let r5: i64 = rt::int_of(&f.host_call_value(1, &[], PinType::Int).map_err(|e| rt::at_node(11, e))?);
+    if ALL {
+        f.set(Reg(5), Value::Int(r5));
+    }
     f.end_block(BlockId(7));
     f.charge()?;
     Ok(Some(BlockId(8)))

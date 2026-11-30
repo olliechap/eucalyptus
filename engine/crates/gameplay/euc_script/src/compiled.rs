@@ -27,8 +27,10 @@ pub use crate::interp::Frame;
 /// The version of the code [`crate::GraphCompiler::emit_rust`] writes. Generated code records
 /// the version it was written at, and the host runs only code of this version, so code emitted
 /// by an older back end is interpreted until it is emitted again. Version 2 (SCRIPT-25) keeps
-/// registers no other block reads in locals, and carries the graph's layout.
-pub const EMIT_VERSION: u32 = 2;
+/// registers no other block reads in locals, and carries the graph's layout. Version 3
+/// (SCRIPT-27) charges the op budget once per run of quiet ops, keeps variable and host reads in
+/// typed locals, and reads each register through the frame once per block.
+pub const EMIT_VERSION: u32 = 3;
 
 /// What one block of a compiled graph returns: the block to continue at, or `None` when this
 /// path ends; `Err` faults the module with the message.
@@ -303,12 +305,96 @@ impl<T> Lend<T> for T {
 /// what both back ends compute with. Generated code calls these by name.
 pub mod rt {
     use euc_ecs::Entity;
-    use euc_math::{Quat, Vec3};
+    use euc_math::{Quat, Transform, Vec2, Vec3, Vec4};
 
+    use crate::graph::Value;
     use crate::ir::BlockId;
     use crate::rotation;
 
     use super::Lend;
+
+    /// A `Bool` value; `false` for any other type. The frame's reads and compiled code's typed
+    /// locals both read values with these, so they agree on every type (SCRIPT-27).
+    #[inline]
+    pub fn bool_of(v: &Value) -> bool {
+        match v {
+            Value::Bool(b) => *b,
+            _ => false,
+        }
+    }
+
+    /// An `Int` value; 0 for any other type.
+    #[inline]
+    pub fn int_of(v: &Value) -> i64 {
+        match v {
+            Value::Int(n) => *n,
+            _ => 0,
+        }
+    }
+
+    /// A `Float` value, or an `Int` one widened; 0 for any other type.
+    #[inline]
+    pub fn float_of(v: &Value) -> f64 {
+        match v {
+            Value::Float(x) => *x,
+            Value::Int(n) => *n as f64,
+            _ => 0.0,
+        }
+    }
+
+    /// A `Vec2` value; zero for any other type.
+    #[inline]
+    pub fn vec2_of(v: &Value) -> Vec2 {
+        match v {
+            Value::Vec2(x) => *x,
+            _ => Vec2::ZERO,
+        }
+    }
+
+    /// A `Vec3` value; zero for any other type.
+    #[inline]
+    pub fn vec3_of(v: &Value) -> Vec3 {
+        match v {
+            Value::Vec3(x) => *x,
+            _ => Vec3::ZERO,
+        }
+    }
+
+    /// A `Vec4` value; zero for any other type.
+    #[inline]
+    pub fn vec4_of(v: &Value) -> Vec4 {
+        match v {
+            Value::Vec4(x) => *x,
+            _ => Vec4::ZERO,
+        }
+    }
+
+    /// A `Quat` value; the identity for any other type.
+    #[inline]
+    pub fn quat_of(v: &Value) -> Quat {
+        match v {
+            Value::Quat(x) => *x,
+            _ => Quat::IDENTITY,
+        }
+    }
+
+    /// A `Transform` value; the identity for any other type.
+    #[inline]
+    pub fn transform_of(v: &Value) -> Transform {
+        match v {
+            Value::Transform(x) => *x,
+            _ => Transform::IDENTITY,
+        }
+    }
+
+    /// An `Entity` value; no entity for any other type.
+    #[inline]
+    pub fn entity_of(v: &Value) -> Option<Entity> {
+        match v {
+            Value::Entity(e) => *e,
+            _ => None,
+        }
+    }
 
     /// A float result that is not a number reads as 0.
     #[inline]

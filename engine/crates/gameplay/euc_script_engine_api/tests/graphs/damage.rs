@@ -1,7 +1,7 @@
 //! Graph `damage` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `6c1c08d1482f6e4c1574d2504ad0622d`, program fingerprint `0x2832f1cf3424a6e2`, back end version 2.
+//! Source asset `6c1c08d1482f6e4c1574d2504ad0622d`, program fingerprint `0x2832f1cf3424a6e2`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `damage`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<euc_ecs::World> = CompiledGraph::new("damage", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<euc_ecs::World> = CompiledGraph::new("damage", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x2832f1cf3424a6e2;
@@ -83,10 +83,13 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
 fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 1: variable "target"
     f.charge()?;
-    f.load_var(0, Reg(0)).map_err(|e| rt::at_node(1, e))?;
+    let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+    if ALL {
+        f.set(Reg(0), Value::Entity(r0));
+    }
     // node 3: call "euc_gameplay::damage::is_alive", directly
     f.charge()?;
-    let a0 = f.entity(Reg(0));
+    let a0 = r0;
     let cx = f.direct_call();
     let a0 = rt::arg_entity(a0).map_err(|e| rt::at_node(3, rt::arg_failed("euc_gameplay::damage::is_alive", "target", e)))?;
     let r2: bool = euc_gameplay::script_api::damage::is_alive(rt::lend(&*cx), a0);
@@ -96,14 +99,15 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 8: set variable "alive"
     f.charge()?;
     f.store_var(3, Value::Bool(r2)).map_err(|e| rt::at_node(8, e))?;
+    if !ALL { f.charge_end(2, BlockId(0))?; }
     // node 8: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r8: bool = r2;
     if ALL {
         f.set(Reg(8), Value::Bool(r8));
     }
     f.end_block(BlockId(0));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(Some(BlockId(1)))
 }
 
@@ -111,10 +115,13 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 1: variable "target"
     f.charge()?;
-    f.load_var(0, Reg(0)).map_err(|e| rt::at_node(1, e))?;
+    let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+    if ALL {
+        f.set(Reg(0), Value::Entity(r0));
+    }
     // node 3: call "euc_gameplay::damage::is_alive", directly
     f.charge()?;
-    let a0 = f.entity(Reg(0));
+    let a0 = r0;
     let cx = f.direct_call();
     let a0 = rt::arg_entity(a0).map_err(|e| rt::at_node(3, rt::arg_failed("euc_gameplay::damage::is_alive", "target", e)))?;
     let r2: bool = euc_gameplay::script_api::damage::is_alive(rt::lend(&*cx), a0);
@@ -130,10 +137,13 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 1: variable "target"
     f.charge()?;
-    f.load_var(0, Reg(0)).map_err(|e| rt::at_node(1, e))?;
+    let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+    if ALL {
+        f.set(Reg(0), Value::Entity(r0));
+    }
     // node 10: call "euc_gameplay::damage::revive", directly
     f.charge()?;
-    let a0 = f.entity(Reg(0));
+    let a0 = r0;
     let a1 = 42.5;
     let cx = f.direct_call();
     let a0 = rt::arg_entity(a0).map_err(|e| rt::at_node(10, rt::arg_failed("euc_gameplay::damage::revive", "target", e)))?;
@@ -149,12 +159,18 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 11: set variable "revived"
     f.charge()?;
-    f.store_var(6, f.get(Reg(9))).map_err(|e| rt::at_node(11, e))?;
+    let f9_v = f.get(Reg(9));
+    f.store_var(6, f9_v).map_err(|e| rt::at_node(11, e))?;
+    if !ALL { f.charge_end(2, BlockId(3))?; }
     // node 11: Copy
-    f.charge()?;
-    f.set(Reg(10), f.get(Reg(9)));
+    if ALL { f.charge()?; }
+    let f9_b = f.boolean(Reg(9));
+    let r10: bool = f9_b;
+    if ALL {
+        f.set(Reg(10), Value::Bool(r10));
+    }
     f.end_block(BlockId(3));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(Some(BlockId(7)))
 }
 
@@ -162,10 +178,13 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 1: variable "target"
     f.charge()?;
-    f.load_var(0, Reg(0)).map_err(|e| rt::at_node(1, e))?;
+    let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+    if ALL {
+        f.set(Reg(0), Value::Entity(r0));
+    }
     // node 4: call "euc_gameplay::damage::health", directly
     f.charge()?;
-    let a0 = f.entity(Reg(0));
+    let a0 = r0;
     let cx = f.direct_call();
     let a0 = rt::arg_entity(a0).map_err(|e| rt::at_node(4, rt::arg_failed("euc_gameplay::damage::health", "target", e)))?;
     let r3: f64 = f64::from(euc_gameplay::script_api::damage::health(rt::lend(&*cx), a0).map_err(|e| rt::at_node(4, rt::failed("euc_gameplay::damage::health", e)))?);
@@ -175,14 +194,15 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 13: set variable "health"
     f.charge()?;
     f.store_var(2, Value::Float(r3)).map_err(|e| rt::at_node(13, e))?;
+    if !ALL { f.charge_end(2, BlockId(4))?; }
     // node 13: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r11: f64 = r3;
     if ALL {
         f.set(Reg(11), Value::Float(r11));
     }
     f.end_block(BlockId(4));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(Some(BlockId(5)))
 }
 
@@ -190,14 +210,20 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 1: variable "target"
     f.charge()?;
-    f.load_var(0, Reg(0)).map_err(|e| rt::at_node(1, e))?;
+    let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+    if ALL {
+        f.set(Reg(0), Value::Entity(r0));
+    }
     // node 2: variable "attribute"
     f.charge()?;
-    f.load_var(1, Reg(1)).map_err(|e| rt::at_node(2, e))?;
+    let r1: i64 = rt::int_of(&f.var(1).map_err(|e| rt::at_node(2, e))?);
+    if ALL {
+        f.set(Reg(1), Value::Int(r1));
+    }
     // node 5: call "euc_gameplay::attributes::current", directly
     f.charge()?;
-    let a0 = f.entity(Reg(0));
-    let a1 = f.int(Reg(1));
+    let a0 = r0;
+    let a1 = r1;
     let cx = f.direct_call();
     let a0 = rt::arg_entity(a0).map_err(|e| rt::at_node(5, rt::arg_failed("euc_gameplay::attributes::current", "entity", e)))?;
     let a1 = rt::arg_u16(a1).map_err(|e| rt::at_node(5, rt::arg_failed("euc_gameplay::attributes::current", "attribute", e)))?;
@@ -208,14 +234,15 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 14: set variable "current"
     f.charge()?;
     f.store_var(4, Value::Float(r4)).map_err(|e| rt::at_node(14, e))?;
+    if !ALL { f.charge_end(2, BlockId(5))?; }
     // node 14: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r12: f64 = r4;
     if ALL {
         f.set(Reg(12), Value::Float(r12));
     }
     f.end_block(BlockId(5));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(Some(BlockId(6)))
 }
 
@@ -223,14 +250,20 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 1: variable "target"
     f.charge()?;
-    f.load_var(0, Reg(0)).map_err(|e| rt::at_node(1, e))?;
+    let r0: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(1, e))?);
+    if ALL {
+        f.set(Reg(0), Value::Entity(r0));
+    }
     // node 2: variable "attribute"
     f.charge()?;
-    f.load_var(1, Reg(1)).map_err(|e| rt::at_node(2, e))?;
+    let r1: i64 = rt::int_of(&f.var(1).map_err(|e| rt::at_node(2, e))?);
+    if ALL {
+        f.set(Reg(1), Value::Int(r1));
+    }
     // node 6: call "euc_gameplay::attributes::base", directly
     f.charge()?;
-    let a0 = f.entity(Reg(0));
-    let a1 = f.int(Reg(1));
+    let a0 = r0;
+    let a1 = r1;
     let cx = f.direct_call();
     let a0 = rt::arg_entity(a0).map_err(|e| rt::at_node(6, rt::arg_failed("euc_gameplay::attributes::base", "entity", e)))?;
     let a1 = rt::arg_u16(a1).map_err(|e| rt::at_node(6, rt::arg_failed("euc_gameplay::attributes::base", "attribute", e)))?;
@@ -241,14 +274,15 @@ fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 15: set variable "base"
     f.charge()?;
     f.store_var(5, Value::Float(r5)).map_err(|e| rt::at_node(15, e))?;
+    if !ALL { f.charge_end(2, BlockId(6))?; }
     // node 15: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r13: f64 = r5;
     if ALL {
         f.set(Reg(13), Value::Float(r13));
     }
     f.end_block(BlockId(6));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(None)
 }
 

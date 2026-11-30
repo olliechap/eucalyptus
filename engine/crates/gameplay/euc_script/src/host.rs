@@ -241,11 +241,16 @@ impl GraphModule {
         env: &TickEnv,
         queue: &mut std::collections::VecDeque<ScriptEvent>,
     ) -> Result<(), String> {
+        // Most events match no entry of most modules: those cost one scan, no stopwatch and
+        // no program clone (SCRIPT-27).
+        let Some(first) = self.program.entries.iter().position(|e| matches(&e.event)) else {
+            return Ok(());
+        };
         let started = euc_kernel::Stopwatch::start();
         let program = Arc::clone(&self.program);
         let mut result = Ok(());
-        for entry in &program.entries {
-            if !matches(&entry.event) {
+        for (index, entry) in program.entries.iter().enumerate().skip(first) {
+            if index != first && !matches(&entry.event) {
                 continue;
             }
             for (index, reg) in entry.outputs.iter().enumerate() {
@@ -314,15 +319,17 @@ impl GraphModule {
         env: &TickEnv,
         queue: &mut std::collections::VecDeque<ScriptEvent>,
     ) -> Result<(), String> {
+        let due = |slot: &SlotState| matches!(slot, SlotState::Delay { due: Some(due) } if *due <= env.tick);
+        let Some(first) = self.state.slots.iter().position(due) else {
+            return Ok(());
+        };
         let started = euc_kernel::Stopwatch::start();
         let program = Arc::clone(&self.program);
         let mut result = Ok(());
-        for slot in 0..self.state.slots.len() {
-            let fire = matches!(
-                self.state.slots[slot],
-                SlotState::Delay { due: Some(due) } if due <= env.tick
-            );
-            if !fire {
+        for slot in first..self.state.slots.len() {
+            // A block run here cannot make a delay due this tick: a delay of no ticks continues
+            // at once and any other is due later.
+            if !due(&self.state.slots[slot]) {
                 continue;
             }
             self.state.slots[slot] = SlotState::Delay { due: None };

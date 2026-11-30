@@ -1,7 +1,7 @@
 //! Graph `rand_104` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x5b5e5f4873e6a9f0`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x5b5e5f4873e6a9f0`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_104`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_104", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_104", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x5b5e5f4873e6a9f0;
@@ -131,14 +131,16 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 4, from node 7.
 fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_end(2, BlockId(4))?; }
     // node 8: IntAdd
-    f.charge()?;
-    let r3: i64 = i64::wrapping_add(f.int(Reg(1)), -1);
+    if ALL { f.charge()?; }
+    let f1_i = f.int(Reg(1));
+    let r3: i64 = i64::wrapping_add(f1_i, -1);
     if ALL {
         f.set(Reg(3), Value::Int(r3));
     }
     f.end_block(BlockId(4));
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.delay(2, r3, None)
 }
 
@@ -207,26 +209,28 @@ fn b13<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 14, from node 13.
 fn b14<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(4)?; }
     // node 15: Int to Float
-    f.charge()?;
-    let r10: f64 = f.float(Reg(1));
+    if ALL { f.charge()?; }
+    let f1_f = f.float(Reg(1));
+    let r10: f64 = f1_f;
     if ALL {
         f.set(Reg(10), Value::Float(r10));
     }
     // node 15: Make Vec2
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r5: Vec2 = Vec2::new(r10 as f32, 0.0);
     if ALL {
         f.set(Reg(5), Value::Vec2(r5));
     }
     // node 14: Vec2Add
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r4: Vec2 = Vec2::ZERO + r5;
     if ALL {
         f.set(Reg(4), Value::Vec2(r4));
     }
     // node 13: set "p.vec2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.host_set(0, Value::Vec2(r4)).map_err(|e| rt::at_node(13, e))?;
     f.end_block(BlockId(14));
     f.charge()?;
@@ -237,10 +241,13 @@ fn b14<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b15<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 17: get "p.vec4"
     f.charge()?;
-    f.host_get(1, Reg(6)).map_err(|e| rt::at_node(17, e))?;
+    let r6: Vec4 = rt::vec4_of(&f.host_value(1, PinType::Vec4).map_err(|e| rt::at_node(17, e))?);
+    if ALL {
+        f.set(Reg(6), Value::Vec4(r6));
+    }
     // node 16: set "p.vec4"
     f.charge()?;
-    f.host_set(1, f.get(Reg(6))).map_err(|e| rt::at_node(16, e))?;
+    f.host_set(1, Value::Vec4(r6)).map_err(|e| rt::at_node(16, e))?;
     f.end_block(BlockId(15));
     f.charge()?;
     Ok(Some(BlockId(16)))
@@ -255,29 +262,32 @@ fn b16<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 17, from node 19.
 fn b17<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(3)?; }
     // node 8: IntAdd
-    f.charge()?;
-    let r3: i64 = i64::wrapping_add(f.int(Reg(1)), -1);
+    if ALL { f.charge()?; }
+    let f1_i = f.int(Reg(1));
+    let r3: i64 = i64::wrapping_add(f1_i, -1);
     if ALL {
         f.set(Reg(3), Value::Int(r3));
     }
     // node 19: Int to Float
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r13: f64 = rt::widen(r3);
     if ALL {
         f.set(Reg(13), Value::Float(r13));
     }
     // node 19: set variable "v0"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.store_var(0, Value::Float(r13)).map_err(|e| rt::at_node(19, e))?;
+    if !ALL { f.charge_end(2, BlockId(17))?; }
     // node 19: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r7: f64 = r13;
     if ALL {
         f.set(Reg(7), Value::Float(r7));
     }
     f.end_block(BlockId(17));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(None)
 }
 

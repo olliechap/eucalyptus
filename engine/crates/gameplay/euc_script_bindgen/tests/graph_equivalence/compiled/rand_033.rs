@@ -1,7 +1,7 @@
 //! Graph `rand_033` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x339c48f383b47f6f`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x339c48f383b47f6f`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_033`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_033", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_033", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x339c48f383b47f6f;
@@ -93,10 +93,13 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 6: get "p.entity"
     f.charge()?;
-    f.host_get(0, Reg(1)).map_err(|e| rt::at_node(6, e))?;
+    let r1: Option<Entity> = rt::entity_of(&f.host_value(0, PinType::Entity).map_err(|e| rt::at_node(6, e))?);
+    if ALL {
+        f.set(Reg(1), Value::Entity(r1));
+    }
     // node 5: set "p.entity"
     f.charge()?;
-    f.host_set(0, f.get(Reg(1))).map_err(|e| rt::at_node(5, e))?;
+    f.host_set(0, Value::Entity(r1)).map_err(|e| rt::at_node(5, e))?;
     f.end_block(BlockId(2));
     f.charge()?;
     Ok(Some(BlockId(3)))
@@ -121,14 +124,15 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 5, from node 9.
 fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_end(2, BlockId(5))?; }
     // node 10: EntityValid
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r2: bool = matches!(Value::Entity(None), Value::Entity(Some(_)));
     if ALL {
         f.set(Reg(2), Value::Bool(r2));
     }
     f.end_block(BlockId(5));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(if r2 { None } else { None })
 }
 
@@ -136,10 +140,13 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 12: variable "v1"
     f.charge()?;
-    f.load_var(1, Reg(3)).map_err(|e| rt::at_node(12, e))?;
+    let r3: i64 = rt::int_of(&f.var(1).map_err(|e| rt::at_node(12, e))?);
+    if ALL {
+        f.set(Reg(3), Value::Int(r3));
+    }
     f.end_block(BlockId(6));
     f.charge()?;
-    f.delay(1, f.int(Reg(3)), None)
+    f.delay(1, r3, None)
 }
 
 /// Block 7, from node 13.
@@ -147,14 +154,15 @@ fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 13: set variable "v0"
     f.charge()?;
     f.store_var(0, Value::Bool(false)).map_err(|e| rt::at_node(13, e))?;
+    if !ALL { f.charge_end(2, BlockId(7))?; }
     // node 13: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r4: bool = false;
     if ALL {
         f.set(Reg(4), Value::Bool(r4));
     }
     f.end_block(BlockId(7));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(None)
 }
 
@@ -162,7 +170,10 @@ fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 14: call "probe::twice"
     f.charge()?;
-    f.host_call(1, &[], Some(Reg(5))).map_err(|e| rt::at_node(14, e))?;
+    let r5: i64 = rt::int_of(&f.host_call_value(1, &[], PinType::Int).map_err(|e| rt::at_node(14, e))?);
+    if ALL {
+        f.set(Reg(5), Value::Int(r5));
+    }
     f.end_block(BlockId(8));
     f.charge()?;
     Ok(Some(BlockId(9)))

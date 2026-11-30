@@ -1,7 +1,7 @@
 //! Graph `rand_184` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x5ce1d78861e28714`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x5ce1d78861e28714`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_184`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_184", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_184", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x5ce1d78861e28714;
@@ -100,18 +100,26 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 10: get "p.int"
     f.charge()?;
-    f.host_get(1, Reg(4)).map_err(|e| rt::at_node(10, e))?;
+    let r4: i64 = rt::int_of(&f.host_value(1, PinType::Int).map_err(|e| rt::at_node(10, e))?);
+    if ALL {
+        f.set(Reg(4), Value::Int(r4));
+    }
+    if !ALL { f.charge_n(2)?; }
     // node 9: Int to Float
-    f.charge()?;
-    let r11: f64 = f.float(Reg(4));
+    if ALL { f.charge()?; }
+    let r11: f64 = rt::widen(r4);
     if ALL {
         f.set(Reg(11), Value::Float(r11));
     }
     // node 11: get "p.float"
-    f.charge()?;
-    f.host_get(2, Reg(5)).map_err(|e| rt::at_node(11, e))?;
+    if ALL { f.charge()?; }
+    let r5: f64 = rt::float_of(&f.host_value(2, PinType::Float).map_err(|e| rt::at_node(11, e))?);
+    if ALL {
+        f.set(Reg(5), Value::Float(r5));
+    }
+    if !ALL { f.charge_n(3)?; }
     // node 12: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r6: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(6), Value::Float(r6));
@@ -121,37 +129,45 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(7), Value::Int(r7));
     }
     // node 9: Make Vec4
-    f.charge()?;
-    let r3: Vec4 = Vec4::new(r11 as f32, -42.125, f.float(Reg(5)) as f32, r6 as f32);
+    if ALL { f.charge()?; }
+    let r3: Vec4 = Vec4::new(r11 as f32, -42.125, r5 as f32, r6 as f32);
     if ALL {
         f.set(Reg(3), Value::Vec4(r3));
     }
     // node 14: get "p.vec4"
-    f.charge()?;
-    f.host_get(0, Reg(9)).map_err(|e| rt::at_node(14, e))?;
+    if ALL { f.charge()?; }
+    let r9: Vec4 = rt::vec4_of(&f.host_value(0, PinType::Vec4).map_err(|e| rt::at_node(14, e))?);
+    if ALL {
+        f.set(Reg(9), Value::Vec4(r9));
+    }
+    if !ALL { f.charge_n(3)?; }
     // node 13: Vec4Sub
-    f.charge()?;
-    let r8: Vec4 = f.vec4(Reg(9)) - Vec4::new(0.0, 0.0, 0.125, 0.5);
+    if ALL { f.charge()?; }
+    let r8: Vec4 = r9 - Vec4::new(0.0, 0.0, 0.125, 0.5);
     if ALL {
         f.set(Reg(8), Value::Vec4(r8));
     }
     // node 8: Vec4Add
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r2: Vec4 = r3 + r8;
     if ALL {
         f.set(Reg(2), Value::Vec4(r2));
     }
     // node 15: get "p.vec4"
-    f.charge()?;
-    f.host_get(0, Reg(10)).map_err(|e| rt::at_node(15, e))?;
+    if ALL { f.charge()?; }
+    let r10: Vec4 = rt::vec4_of(&f.host_value(0, PinType::Vec4).map_err(|e| rt::at_node(15, e))?);
+    if ALL {
+        f.set(Reg(10), Value::Vec4(r10));
+    }
+    if !ALL { f.charge_n(2)?; }
     // node 7: Vec4Sub
-    f.charge()?;
-    let r1: Vec4 = r2 - f.vec4(Reg(10));
+    if ALL { f.charge()?; }
+    let r1: Vec4 = r2 - r10;
     if ALL {
         f.set(Reg(1), Value::Vec4(r1));
     }
     // node 6: set "p.vec4"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.host_set(0, Value::Vec4(r1)).map_err(|e| rt::at_node(6, e))?;
     f.end_block(BlockId(4));
     f.charge()?;

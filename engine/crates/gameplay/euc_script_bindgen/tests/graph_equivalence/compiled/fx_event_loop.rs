@@ -1,7 +1,7 @@
 //! Graph `fx_event_loop` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x474cf12913daf0e4`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x474cf12913daf0e4`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `fx_event_loop`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("fx_event_loop", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("fx_event_loop", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x474cf12913daf0e4;
@@ -58,7 +58,10 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 4: call "fx.count"
     f.charge()?;
-    f.host_call(0, &[], Some(Reg(0))).map_err(|e| rt::at_node(4, e))?;
+    let r0: i64 = rt::int_of(&f.host_call_value(0, &[], PinType::Int).map_err(|e| rt::at_node(4, e))?);
+    if ALL {
+        f.set(Reg(0), Value::Int(r0));
+    }
     f.end_block(BlockId(1));
     f.charge()?;
     Ok(Some(BlockId(2)))

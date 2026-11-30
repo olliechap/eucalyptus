@@ -1,7 +1,7 @@
 //! Graph `rand_178` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x3fe3f41a9c868ab6`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x3fe3f41a9c868ab6`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_178`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_178", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_178", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x3fe3f41a9c868ab6;
@@ -51,14 +51,16 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
 fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(0));
     f.charge()?;
-    f.delay(0, f.int(Reg(1)), Some(BlockId(1)))
+    let f1_i = f.int(Reg(1));
+    f.delay(0, f1_i, Some(BlockId(1)))
 }
 
 /// Block 1, from node 4.
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(1));
     f.charge()?;
-    f.delay(1, f.int(Reg(1)), Some(BlockId(2)))
+    let f1_i = f.int(Reg(1));
+    f.delay(1, f1_i, Some(BlockId(2)))
 }
 
 /// Block 2, from node 5.

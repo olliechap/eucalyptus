@@ -1,7 +1,7 @@
 //! Graph `fx_direct_calls` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0xb93a9435081502fb`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0xb93a9435081502fb`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `fx_direct_calls`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("fx_direct_calls", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("fx_direct_calls", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0xb93a9435081502fb;
@@ -74,13 +74,17 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
 fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 4: variable "t"
     f.charge()?;
-    f.load_var(0, Reg(4)).map_err(|e| rt::at_node(4, e))?;
+    let r4: Transform = rt::transform_of(&f.var(0).map_err(|e| rt::at_node(4, e))?);
+    if ALL {
+        f.set(Reg(4), Value::Transform(r4));
+    }
     // node 3: call "probe::place", directly
     f.charge()?;
-    let a0 = f.transform(Reg(4));
+    let a0 = r4;
     let a1 = Vec2::new(0.5, -0.25);
     let a2 = Vec4::new(0.0, 0.0, 1.0, 0.0);
-    let a3 = f.float(Reg(0));
+    let f0_f = f.float(Reg(0));
+    let a3 = f0_f;
     f.direct_call();
     let r3: Transform = crate::probe::api::place(a0, a1, a2, a3);
     if ALL {
@@ -89,14 +93,15 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 5: set variable "t"
     f.charge()?;
     f.store_var(0, Value::Transform(r3)).map_err(|e| rt::at_node(5, e))?;
+    if !ALL { f.charge_end(2, BlockId(0))?; }
     // node 5: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r5: Transform = r3;
     if ALL {
         f.set(Reg(5), Value::Transform(r5));
     }
     f.end_block(BlockId(0));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(Some(BlockId(1)))
 }
 
@@ -114,14 +119,15 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 6: set variable "v"
     f.charge()?;
     f.store_var(1, Value::Vec3(r2)).map_err(|e| rt::at_node(6, e))?;
+    if !ALL { f.charge_end(2, BlockId(1))?; }
     // node 6: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r6: Vec3 = r2;
     if ALL {
         f.set(Reg(6), Value::Vec3(r6));
     }
     f.end_block(BlockId(1));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(Some(BlockId(2)))
 }
 
@@ -130,7 +136,8 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 9: call "probe::scaled", directly
     f.charge()?;
     let a0 = 4;
-    let a1 = f.float(Reg(0));
+    let f0_f = f.float(Reg(0));
+    let a1 = f0_f;
     let cx = f.direct_call();
     let a0 = rt::arg_i32(a0).map_err(|e| rt::at_node(9, rt::arg_failed("probe::scaled", "n", e)))?;
     let a1 = a1 as f32;
@@ -151,14 +158,15 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 11: set variable "x"
     f.charge()?;
     f.store_var(2, Value::Float(r10)).map_err(|e| rt::at_node(11, e))?;
+    if !ALL { f.charge_end(2, BlockId(2))?; }
     // node 11: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r11: f64 = r10;
     if ALL {
         f.set(Reg(11), Value::Float(r11));
     }
     f.end_block(BlockId(2));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(Some(BlockId(3)))
 }
 
@@ -166,10 +174,13 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 7: variable "n"
     f.charge()?;
-    f.load_var(3, Reg(7)).map_err(|e| rt::at_node(7, e))?;
+    let r7: i64 = rt::int_of(&f.var(3).map_err(|e| rt::at_node(7, e))?);
+    if ALL {
+        f.set(Reg(7), Value::Int(r7));
+    }
     // node 8: call "probe::id", directly
     f.charge()?;
-    let a0 = f.int(Reg(7));
+    let a0 = r7;
     let a1 = false;
     f.direct_call();
     let r8: i64 = crate::probe::api::id(a0, a1);
@@ -179,13 +190,14 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 12: set variable "n"
     f.charge()?;
     f.store_var(3, Value::Int(r8)).map_err(|e| rt::at_node(12, e))?;
+    if !ALL { f.charge_end(2, BlockId(3))?; }
     // node 12: Copy
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r12: i64 = r8;
     if ALL {
         f.set(Reg(12), Value::Int(r12));
     }
     f.end_block(BlockId(3));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(None)
 }

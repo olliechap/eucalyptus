@@ -1,7 +1,7 @@
 //! Graph `rand_009` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x4c819d584348a64c`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x4c819d584348a64c`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_009`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_009", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_009", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x4c819d584348a64c;
@@ -170,40 +170,46 @@ fn b10<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b11<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 13: get "p.quat"
     f.charge()?;
-    f.host_get(3, Reg(10)).map_err(|e| rt::at_node(13, e))?;
+    let r10: Quat = rt::quat_of(&f.host_value(3, PinType::Quat).map_err(|e| rt::at_node(13, e))?);
+    if ALL {
+        f.set(Reg(10), Value::Quat(r10));
+    }
+    if !ALL { f.charge_n(4)?; }
     // node 12: Break Quat
-    f.charge()?;
-    let r6: f64 = f64::from(f.quat(Reg(10)).x);
+    if ALL { f.charge()?; }
+    let r6: f64 = f64::from(r10.x);
     if ALL {
         f.set(Reg(6), Value::Float(r6));
     }
-    let r7: f64 = f64::from(f.quat(Reg(10)).y);
+    let r7: f64 = f64::from(r10.y);
     if ALL {
         f.set(Reg(7), Value::Float(r7));
     }
-    let r8: f64 = f64::from(f.quat(Reg(10)).z);
+    let r8: f64 = f64::from(r10.z);
     if ALL {
         f.set(Reg(8), Value::Float(r8));
     }
-    let r9: f64 = f64::from(f.quat(Reg(10)).w);
+    let r9: f64 = f64::from(r10.w);
     if ALL {
         f.set(Reg(9), Value::Float(r9));
     }
     // node 11: Ne
-    f.charge()?;
-    let r5: bool = f.float(Reg(0)) != r9;
+    if ALL { f.charge()?; }
+    let f0_f = f.float(Reg(0));
+    let r5: bool = f0_f != r9;
     if ALL {
         f.set(Reg(5), Value::Bool(r5));
     }
     // node 10: BoolOr
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r4: bool = r5 || false;
     if ALL {
         f.set(Reg(4), Value::Bool(r4));
     }
     // node 9: call "probe::tag", directly
-    f.charge()?;
-    let a0 = f.entity(Reg(2));
+    if ALL { f.charge()?; }
+    let f2_e = f.entity(Reg(2));
+    let a0 = f2_e;
     let a1 = r4;
     let cx = f.direct_call();
     let a0 = rt::arg_entity(a0).map_err(|e| rt::at_node(9, rt::arg_failed("probe::tag", "e", e)))?;
@@ -220,5 +226,6 @@ fn b11<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b12<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(12));
     f.charge()?;
-    f.delay(2, f.int(Reg(1)), None)
+    let f1_i = f.int(Reg(1));
+    f.delay(2, f1_i, None)
 }

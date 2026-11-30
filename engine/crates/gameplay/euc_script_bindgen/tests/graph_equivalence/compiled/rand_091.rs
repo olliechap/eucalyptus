@@ -1,7 +1,7 @@
 //! Graph `rand_091` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x2415578fc239b13d`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x2415578fc239b13d`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_091`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_091", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_091", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x2415578fc239b13d;
@@ -70,14 +70,20 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
 fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 5: get "p.entity"
     f.charge()?;
-    f.host_get(0, Reg(2)).map_err(|e| rt::at_node(5, e))?;
+    let r2: Option<Entity> = rt::entity_of(&f.host_value(0, PinType::Entity).map_err(|e| rt::at_node(5, e))?);
+    if ALL {
+        f.set(Reg(2), Value::Entity(r2));
+    }
     // node 6: get "p.entity"
     f.charge()?;
-    f.host_get(0, Reg(3)).map_err(|e| rt::at_node(6, e))?;
+    let r3: Option<Entity> = rt::entity_of(&f.host_value(0, PinType::Entity).map_err(|e| rt::at_node(6, e))?);
+    if ALL {
+        f.set(Reg(3), Value::Entity(r3));
+    }
     // node 4: call "probe::pick", directly
     f.charge()?;
-    let a0 = f.entity(Reg(2));
-    let a1 = f.entity(Reg(3));
+    let a0 = r2;
+    let a1 = r3;
     f.direct_call();
     let a1 = rt::arg_entity(a1).map_err(|e| rt::at_node(4, rt::arg_failed("probe::pick", "b", e)))?;
     let r1: Option<Entity> = Some(crate::probe::api::pick(a0, a1));
@@ -114,8 +120,9 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 2, from node 8.
 fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(4)?; }
     // node 12: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r7: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(7), Value::Float(r7));
@@ -125,45 +132,52 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(8), Value::Int(r8));
     }
     // node 11: IntMul
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r6: i64 = i64::wrapping_mul(r8, 1);
     if ALL {
         f.set(Reg(6), Value::Int(r6));
     }
     // node 10: IntRem
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r5: i64 = rt::int_rem(r6, r6);
     if ALL {
         f.set(Reg(5), Value::Int(r5));
     }
     // node 15: get "p.int"
-    f.charge()?;
-    f.host_get(3, Reg(11)).map_err(|e| rt::at_node(15, e))?;
+    if ALL { f.charge()?; }
+    let r11: i64 = rt::int_of(&f.host_value(3, PinType::Int).map_err(|e| rt::at_node(15, e))?);
+    if ALL {
+        f.set(Reg(11), Value::Int(r11));
+    }
     // node 16: get "p.bool"
     f.charge()?;
-    f.host_get(4, Reg(12)).map_err(|e| rt::at_node(16, e))?;
+    let r12: bool = rt::bool_of(&f.host_value(4, PinType::Bool).map_err(|e| rt::at_node(16, e))?);
+    if ALL {
+        f.set(Reg(12), Value::Bool(r12));
+    }
     // node 14: call "probe::id", directly
     f.charge()?;
-    let a0 = f.int(Reg(11));
-    let a1 = f.boolean(Reg(12));
+    let a0 = r11;
+    let a1 = r12;
     f.direct_call();
     let r10: i64 = crate::probe::api::id(a0, a1);
     if ALL {
         f.set(Reg(10), Value::Int(r10));
     }
+    if !ALL { f.charge_end(3, BlockId(2))?; }
     // node 13: IntSub
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r9: i64 = i64::wrapping_sub(r10, 0);
     if ALL {
         f.set(Reg(9), Value::Int(r9));
     }
     // node 9: IntRem
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r4: i64 = rt::int_rem(r5, r9);
     if ALL {
         f.set(Reg(4), Value::Int(r4));
     }
     f.end_block(BlockId(2));
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.delay(0, r4, None)
 }

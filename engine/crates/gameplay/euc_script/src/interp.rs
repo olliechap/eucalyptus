@@ -7,9 +7,8 @@ use euc_math::{DVec3, Quat, Transform, Vec2, Vec3, Vec4, WorldPos};
 use euc_weather::WindField;
 
 use crate::api::{Binding, HostBindings};
-#[cfg(feature = "interpreter")]
 use crate::compiled::rt;
-use crate::graph::{NodeId, Value};
+use crate::graph::{NodeId, PinType, Value};
 #[cfg(feature = "interpreter")]
 use crate::ir::{BinaryOp, Compound, IrLoc, IrOp, TernaryOp, UnaryOp};
 use crate::ir::{BlockId, EntryEvent, GateAction, GraphProgram, IrTerm, NodeStateKind, Reg};
@@ -260,6 +259,7 @@ pub(crate) struct RawHit {
 /// register of another type, as the interpreter always has.
 impl<C> Frame<'_, C> {
     /// A register's value; `Bool(false)` past the end.
+    #[inline]
     pub fn get(&self, reg: Reg) -> Value {
         self.state
             .registers
@@ -269,47 +269,68 @@ impl<C> Frame<'_, C> {
     }
 
     /// Writes a register; a register past the end is ignored.
+    #[inline]
     pub fn set(&mut self, reg: Reg, value: Value) {
         if let Some(slot) = self.state.registers.get_mut(reg.0 as usize) {
             *slot = value;
         }
     }
 
+    /// A register read in place with one of [`rt`](crate::compiled::rt)'s value readers, which
+    /// give the type's zero for a value of another type; `Bool(false)` past the end.
+    #[inline]
+    fn read<T>(&self, reg: Reg, of: impl Fn(&Value) -> T) -> T {
+        of(self
+            .state
+            .registers
+            .get(reg.0 as usize)
+            .unwrap_or(&Value::Bool(false)))
+    }
+
     /// A `Float` register, or an `Int` one widened.
+    #[inline]
     pub fn float(&self, reg: Reg) -> f64 {
-        self.get(reg).as_float().unwrap_or(0.0)
+        self.read(reg, rt::float_of)
     }
 
+    #[inline]
     pub fn int(&self, reg: Reg) -> i64 {
-        self.get(reg).as_int().unwrap_or(0)
+        self.read(reg, rt::int_of)
     }
 
+    #[inline]
     pub fn boolean(&self, reg: Reg) -> bool {
-        self.get(reg).as_bool().unwrap_or(false)
+        self.read(reg, rt::bool_of)
     }
 
+    #[inline]
     pub fn vec3(&self, reg: Reg) -> Vec3 {
-        self.get(reg).as_vec3().unwrap_or(Vec3::ZERO)
+        self.read(reg, rt::vec3_of)
     }
 
+    #[inline]
     pub fn vec2(&self, reg: Reg) -> Vec2 {
-        self.get(reg).as_vec2().unwrap_or(Vec2::ZERO)
+        self.read(reg, rt::vec2_of)
     }
 
+    #[inline]
     pub fn vec4(&self, reg: Reg) -> Vec4 {
-        self.get(reg).as_vec4().unwrap_or(Vec4::ZERO)
+        self.read(reg, rt::vec4_of)
     }
 
+    #[inline]
     pub fn quat(&self, reg: Reg) -> Quat {
-        self.get(reg).as_quat().unwrap_or(Quat::IDENTITY)
+        self.read(reg, rt::quat_of)
     }
 
+    #[inline]
     pub fn transform(&self, reg: Reg) -> Transform {
-        self.get(reg).as_transform().unwrap_or(Transform::IDENTITY)
+        self.read(reg, rt::transform_of)
     }
 
+    #[inline]
     pub fn entity(&self, reg: Reg) -> Option<Entity> {
-        self.get(reg).as_entity().flatten()
+        self.read(reg, rt::entity_of)
     }
 
     /// A `Float` register as an `f32` part of a vector or quaternion.
@@ -320,25 +341,63 @@ impl<C> Frame<'_, C> {
 
     /// Takes one op from the module's budget for this tick; charged before every op and every
     /// terminator.
+    #[inline]
     pub fn charge(&mut self) -> Result<(), String> {
-        if *self.budget == 0 {
-            return Err("ran over its op budget for this tick".into());
+        self.charge_n(1)
+    }
+
+    /// Takes `n` ops from the budget at once, for a run of ops of which only the last can have
+    /// an effect anyone sees (SCRIPT-27). When fewer than `n` are left, the interpreter would
+    /// have run as many ops as are left and faulted charging the next: this takes and counts
+    /// what is left, and faults with the same message.
+    #[inline]
+    pub fn charge_n(&mut self, n: u64) -> Result<(), String> {
+        if *self.budget < n {
+            return Err(self.overrun());
         }
-        *self.budget -= 1;
-        self.counters.ops += 1;
+        *self.budget -= n;
+        self.counters.ops += n;
         Ok(())
+    }
+
+    /// [`Self::charge_n`] for a run that ends with block `block`'s terminator. When only the
+    /// terminator's charge is short, the interpreter would have finished the block's ops and
+    /// checked its breakpoint first, so this checks it too before faulting.
+    #[inline]
+    pub fn charge_end(&mut self, n: u64, block: BlockId) -> Result<(), String> {
+        if *self.budget < n {
+            if *self.budget + 1 == n {
+                self.end_block(block);
+            }
+            return Err(self.overrun());
+        }
+        *self.budget -= n;
+        self.counters.ops += n;
+        Ok(())
+    }
+
+    /// Runs the budget out: counts the ops that were left and gives the budget fault.
+    #[cold]
+    fn overrun(&mut self) -> String {
+        self.counters.ops += std::mem::take(self.budget);
+        "ran over its op budget for this tick".into()
     }
 
     /// Reads graph variable `var` into `dst`.
     pub fn load_var(&mut self, var: u32, dst: Reg) -> Result<(), String> {
-        let v = self
-            .state
+        let v = self.var(var)?;
+        self.set(dst, v);
+        Ok(())
+    }
+
+    /// Graph variable `var`'s value, always of its start value's type.
+    #[inline]
+    pub fn var(&self, var: u32) -> Result<Value, String> {
+        self.state
             .variables
             .get(var as usize)
             .copied()
-            .ok_or("variable is missing")?;
-        self.set(dst, v);
-        Ok(())
+            .ok_or_else(|| "variable is missing".to_string())
     }
 
     /// Writes graph variable `var`, converted to its type; a value that does not convert
@@ -357,17 +416,23 @@ impl<C> Frame<'_, C> {
     /// converted to `dst`'s type.
     pub fn host_get(&mut self, item: u32, dst: Reg) -> Result<(), String> {
         let want = self.get(dst).ty();
+        let value = self.host_value(item, want)?;
+        self.set(dst, value);
+        Ok(())
+    }
+
+    /// Host property `item`'s value converted to `want`: what [`Self::host_get`] writes, for
+    /// compiled code that keeps it in a typed local (SCRIPT-27).
+    pub fn host_value(&mut self, item: u32, want: PinType) -> Result<Value, String> {
         let index = self.resolved_index(item)?;
         self.counters.host_calls += 1;
         let value = match self.bindings.binding_mut(index) {
             Some(Binding::Property { get, .. }) => get(self.ctx),
             _ => return Err(self.item_error(item, "is not a property")),
         };
-        let value = value
+        value
             .convert(want)
-            .ok_or_else(|| self.item_error(item, "returned the wrong type"))?;
-        self.set(dst, value);
-        Ok(())
+            .ok_or_else(|| self.item_error(item, "returned the wrong type"))
     }
 
     /// Writes host property `item`.
@@ -384,6 +449,32 @@ impl<C> Frame<'_, C> {
     /// Calls host function `item` through the bindings (a closure, or a reflected function
     /// through `FnInfo::call`), writing its result into `dst` converted to `dst`'s type.
     pub fn host_call(&mut self, item: u32, args: &[Value], dst: Option<Reg>) -> Result<(), String> {
+        match dst {
+            Some(dst) => {
+                let want = self.get(dst).ty();
+                let value = self.host_call_value(item, args, want)?;
+                self.set(dst, value);
+                Ok(())
+            }
+            None => self.call_item(item, args).map(|_| ()),
+        }
+    }
+
+    /// Calls host function `item` through the bindings and gives its result converted to
+    /// `want`: what [`Self::host_call`] writes, for compiled code that keeps it in a typed local
+    /// (SCRIPT-27).
+    pub fn host_call_value(
+        &mut self,
+        item: u32,
+        args: &[Value],
+        want: PinType,
+    ) -> Result<Value, String> {
+        self.call_item(item, args)?
+            .and_then(|v| v.convert(want))
+            .ok_or_else(|| self.item_error(item, "returned the wrong type"))
+    }
+
+    fn call_item(&mut self, item: u32, args: &[Value]) -> Result<Option<Value>, String> {
         let index = self.resolved_index(item)?;
         self.counters.host_calls += 1;
         let scratch = &mut *self.scratch;
@@ -395,15 +486,7 @@ impl<C> Frame<'_, C> {
             }
             _ => return Err(self.item_error(item, "is not a function")),
         };
-        let result = result.map_err(|msg| self.item_error(item, &format!("failed: {msg}")))?;
-        if let Some(dst) = dst {
-            let want = self.get(dst).ty();
-            let value = result
-                .and_then(|v| v.convert(want))
-                .ok_or_else(|| self.item_error(item, "returned the wrong type"))?;
-            self.set(dst, value);
-        }
-        Ok(())
+        result.map_err(|msg| self.item_error(item, &format!("failed: {msg}")))
     }
 
     /// Counts a host call that generated code makes itself, by the function's Rust path, and
@@ -456,7 +539,16 @@ impl<C> Frame<'_, C> {
 
     /// A block finished its ops: records the module's first breakpoint hit of the tick when the
     /// block's node has one.
+    #[inline]
     pub fn end_block(&mut self, block: BlockId) {
+        if self.breaks.is_empty() {
+            return;
+        }
+        self.end_block_slow(block);
+    }
+
+    #[cold]
+    fn end_block_slow(&mut self, block: BlockId) {
         if self.hit.is_none() && self.breaks.get(block.0 as usize) == Some(&true) {
             let node = self
                 .program

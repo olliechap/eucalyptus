@@ -1,7 +1,7 @@
 //! Graph `rand_161` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x715718ad8871d60a`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x715718ad8871d60a`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_161`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_161", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_161", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x715718ad8871d60a;
@@ -120,8 +120,9 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 5, from node 10.
 fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 12: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r2: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(2), Value::Float(r2));
@@ -131,22 +132,26 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(3), Value::Int(r3));
     }
     // node 15: get "p.bool"
-    f.charge()?;
-    f.host_get(3, Reg(6)).map_err(|e| rt::at_node(15, e))?;
+    if ALL { f.charge()?; }
+    let r6: bool = rt::bool_of(&f.host_value(3, PinType::Bool).map_err(|e| rt::at_node(15, e))?);
+    if ALL {
+        f.set(Reg(6), Value::Bool(r6));
+    }
+    if !ALL { f.charge_n(3)?; }
     // node 14: BoolAnd
-    f.charge()?;
-    let r5: bool = f.boolean(Reg(6)) && false;
+    if ALL { f.charge()?; }
+    let r5: bool = r6 && false;
     if ALL {
         f.set(Reg(5), Value::Bool(r5));
     }
     // node 13: BoolNot
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r4: bool = !r5;
     if ALL {
         f.set(Reg(4), Value::Bool(r4));
     }
     // node 11: call "probe::id", directly
-    f.charge()?;
+    if ALL { f.charge()?; }
     let a0 = r3;
     let a1 = r4;
     f.direct_call();

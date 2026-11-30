@@ -1,7 +1,7 @@
 //! Graph `rand_090` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x4e2b56c24f493926`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x4e2b56c24f493926`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_090`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_090", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_090", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x4e2b56c24f493926;
@@ -111,20 +111,28 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 8: get "p.vec2"
     f.charge()?;
-    f.host_get(1, Reg(5)).map_err(|e| rt::at_node(8, e))?;
+    let r5: Vec2 = rt::vec2_of(&f.host_value(1, PinType::Vec2).map_err(|e| rt::at_node(8, e))?);
+    if ALL {
+        f.set(Reg(5), Value::Vec2(r5));
+    }
+    if !ALL { f.charge_n(2)?; }
     // node 7: Break Vec2
-    f.charge()?;
-    let r3: f64 = f64::from(f.vec2(Reg(5)).x);
+    if ALL { f.charge()?; }
+    let r3: f64 = f64::from(r5.x);
     if ALL {
         f.set(Reg(3), Value::Float(r3));
     }
-    let r4: f64 = f64::from(f.vec2(Reg(5)).y);
+    let r4: f64 = f64::from(r5.y);
     if ALL {
         f.set(Reg(4), Value::Float(r4));
     }
     // node 6: call "fx.mix"
-    f.charge()?;
-    f.host_call(0, &[f.get(Reg(1)), Value::Float(r4)], Some(Reg(2))).map_err(|e| rt::at_node(6, e))?;
+    if ALL { f.charge()?; }
+    let f1_v = f.get(Reg(1));
+    let r2: f64 = rt::float_of(&f.host_call_value(0, &[f1_v, Value::Float(r4)], PinType::Float).map_err(|e| rt::at_node(6, e))?);
+    if ALL {
+        f.set(Reg(2), Value::Float(r2));
+    }
     f.end_block(BlockId(5));
     f.charge()?;
     Ok(Some(BlockId(6)))
@@ -134,10 +142,13 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b6<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 10: variable "v1"
     f.charge()?;
-    f.load_var(1, Reg(6)).map_err(|e| rt::at_node(10, e))?;
+    let r6: i64 = rt::int_of(&f.var(1).map_err(|e| rt::at_node(10, e))?);
+    if ALL {
+        f.set(Reg(6), Value::Int(r6));
+    }
     // node 9: set "p.int"
     f.charge()?;
-    f.host_set(2, f.get(Reg(6))).map_err(|e| rt::at_node(9, e))?;
+    f.host_set(2, Value::Int(r6)).map_err(|e| rt::at_node(9, e))?;
     f.end_block(BlockId(6));
     f.charge()?;
     Ok(Some(BlockId(7)))

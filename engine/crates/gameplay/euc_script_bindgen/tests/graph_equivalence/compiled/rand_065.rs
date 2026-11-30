@@ -1,7 +1,7 @@
 //! Graph `rand_065` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x1a5dd9d93036a848`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x1a5dd9d93036a848`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_065`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_065", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_065", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x1a5dd9d93036a848;
@@ -98,8 +98,9 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 3, from node 5.
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 9: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r5: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(5), Value::Float(r5));
@@ -109,58 +110,69 @@ fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(6), Value::Int(r6));
     }
     // node 10: get "p.float"
-    f.charge()?;
-    f.host_get(0, Reg(7)).map_err(|e| rt::at_node(10, e))?;
+    if ALL { f.charge()?; }
+    let r7: f64 = rt::float_of(&f.host_value(0, PinType::Float).map_err(|e| rt::at_node(10, e))?);
+    if ALL {
+        f.set(Reg(7), Value::Float(r7));
+    }
+    if !ALL { f.charge_n(3)?; }
     // node 8: FloatMin
-    f.charge()?;
-    let r4: f64 = rt::float_min(r5, f.float(Reg(7)));
+    if ALL { f.charge()?; }
+    let r4: f64 = rt::float_min(r5, r7);
     if ALL {
         f.set(Reg(4), Value::Float(r4));
     }
     // node 7: FloatMax
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r3: f64 = rt::float_max(r4, 1.0);
     if ALL {
         f.set(Reg(3), Value::Float(r3));
     }
     // node 13: get "p.int"
-    f.charge()?;
-    f.host_get(1, Reg(10)).map_err(|e| rt::at_node(13, e))?;
+    if ALL { f.charge()?; }
+    let r10: i64 = rt::int_of(&f.host_value(1, PinType::Int).map_err(|e| rt::at_node(13, e))?);
+    if ALL {
+        f.set(Reg(10), Value::Int(r10));
+    }
     // node 14: get "p.int"
     f.charge()?;
-    f.host_get(1, Reg(11)).map_err(|e| rt::at_node(14, e))?;
+    let r11: i64 = rt::int_of(&f.host_value(1, PinType::Int).map_err(|e| rt::at_node(14, e))?);
+    if ALL {
+        f.set(Reg(11), Value::Int(r11));
+    }
+    if !ALL { f.charge_end(6, BlockId(3))?; }
     // node 12: IntAdd
-    f.charge()?;
-    let r9: i64 = i64::wrapping_add(f.int(Reg(10)), f.int(Reg(11)));
+    if ALL { f.charge()?; }
+    let r9: i64 = i64::wrapping_add(r10, r11);
     if ALL {
         f.set(Reg(9), Value::Int(r9));
     }
     // node 15: IntSub
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r12: i64 = i64::wrapping_sub(r6, r9);
     if ALL {
         f.set(Reg(12), Value::Int(r12));
     }
     // node 11: IntMax
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r8: i64 = i64::max(r9, r12);
     if ALL {
         f.set(Reg(8), Value::Int(r8));
     }
     // node 6: Int to Float
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r15: f64 = rt::widen(r8);
     if ALL {
         f.set(Reg(15), Value::Float(r15));
     }
     // node 6: Ne
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r2: bool = r3 != r15;
     if ALL {
         f.set(Reg(2), Value::Bool(r2));
     }
     f.end_block(BlockId(3));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(if r2 { None } else { None })
 }
 
@@ -196,7 +208,10 @@ fn b7<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 17: call "probe::twice"
     f.charge()?;
-    f.host_call(2, &[], Some(Reg(13))).map_err(|e| rt::at_node(17, e))?;
+    let r13: i64 = rt::int_of(&f.host_call_value(2, &[], PinType::Int).map_err(|e| rt::at_node(17, e))?);
+    if ALL {
+        f.set(Reg(13), Value::Int(r13));
+    }
     f.end_block(BlockId(8));
     f.charge()?;
     Ok(None)

@@ -1,7 +1,7 @@
 //! Graph `rand_027` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x8f49b7f592fd09ec`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x8f49b7f592fd09ec`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_027`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_027", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_027", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x8f49b7f592fd09ec;
@@ -114,14 +114,15 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 3, from node 7.
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 8: Vec2Scale
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r2: Vec2 = Vec2::new(10.0, 10.0) * 0.1;
     if ALL {
         f.set(Reg(2), Value::Vec2(r2));
     }
     // node 7: set "p.vec2"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.host_set(1, Value::Vec2(r2)).map_err(|e| rt::at_node(7, e))?;
     f.end_block(BlockId(3));
     f.charge()?;
@@ -142,19 +143,27 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 14: get "p.vec3"
     f.charge()?;
-    f.host_get(3, Reg(9)).map_err(|e| rt::at_node(14, e))?;
+    let r9: Vec3 = rt::vec3_of(&f.host_value(3, PinType::Vec3).map_err(|e| rt::at_node(14, e))?);
+    if ALL {
+        f.set(Reg(9), Value::Vec3(r9));
+    }
     // node 15: get "p.vec3"
     f.charge()?;
-    f.host_get(3, Reg(10)).map_err(|e| rt::at_node(15, e))?;
+    let r10: Vec3 = rt::vec3_of(&f.host_value(3, PinType::Vec3).map_err(|e| rt::at_node(15, e))?);
+    if ALL {
+        f.set(Reg(10), Value::Vec3(r10));
+    }
+    if !ALL { f.charge_n(7)?; }
     // node 13: Vec3Add
-    f.charge()?;
-    let r8: Vec3 = f.vec3(Reg(9)) + f.vec3(Reg(10));
+    if ALL { f.charge()?; }
+    let r8: Vec3 = r9 + r10;
     if ALL {
         f.set(Reg(8), Value::Vec3(r8));
     }
     // node 12: wind
-    f.charge()?;
-    let wind = f.wind(r8, f.float(Reg(0)) as f32);
+    if ALL { f.charge()?; }
+    let f0_f = f.float(Reg(0));
+    let wind = f.wind(r8, f0_f as f32);
     let r5: Vec3 = wind.0;
     if ALL {
         f.set(Reg(5), Value::Vec3(r5));
@@ -168,13 +177,13 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(7), Value::Float(r7));
     }
     // node 11: FloatRound
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r4: i64 = rt::round_to_int(r6);
     if ALL {
         f.set(Reg(4), Value::Int(r4));
     }
     // node 19: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r14: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(14), Value::Float(r14));
@@ -184,22 +193,26 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(15), Value::Int(r15));
     }
     // node 18: IntSub
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r13: i64 = i64::wrapping_sub(r15, 1);
     if ALL {
         f.set(Reg(13), Value::Int(r13));
     }
     // node 17: IntAdd
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r12: i64 = i64::wrapping_add(r4, r13);
     if ALL {
         f.set(Reg(12), Value::Int(r12));
     }
     // node 22: get "p.int"
-    f.charge()?;
-    f.host_get(5, Reg(18)).map_err(|e| rt::at_node(22, e))?;
+    if ALL { f.charge()?; }
+    let r18: i64 = rt::int_of(&f.host_value(5, PinType::Int).map_err(|e| rt::at_node(22, e))?);
+    if ALL {
+        f.set(Reg(18), Value::Int(r18));
+    }
+    if !ALL { f.charge_n(5)?; }
     // node 23: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r19: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(19), Value::Float(r19));
@@ -209,25 +222,25 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(20), Value::Int(r20));
     }
     // node 21: IntMul
-    f.charge()?;
-    let r17: i64 = i64::wrapping_mul(f.int(Reg(18)), r20);
+    if ALL { f.charge()?; }
+    let r17: i64 = i64::wrapping_mul(r18, r20);
     if ALL {
         f.set(Reg(17), Value::Int(r17));
     }
     // node 20: Int to Float
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r24: f64 = rt::widen(r17);
     if ALL {
         f.set(Reg(24), Value::Float(r24));
     }
     // node 20: Le
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r16: bool = r24 <= -0.0;
     if ALL {
         f.set(Reg(16), Value::Bool(r16));
     }
     // node 16: call "probe::id", directly
-    f.charge()?;
+    if ALL { f.charge()?; }
     let a0 = r12;
     let a1 = r16;
     f.direct_call();
