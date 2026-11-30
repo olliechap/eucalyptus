@@ -98,11 +98,11 @@ use crate::screen_probes_gpu::{
     ScreenProbeDebug, ScreenProbesGpu, ScreenTextures, SCREEN_PROBE_DEBUG_PASS,
     SCREEN_PROBE_DIFFUSE, SCREEN_PROBE_PASSES,
 };
-use crate::sdf_gi::{sdf_gi_reach_m, GiMemory};
 use crate::sdf_clipmap::ClipmapStats;
+use crate::sdf_gi::{sdf_gi_reach_m, GiMemory};
 use crate::settings::{
-    AoMethod, AreaShading, GiDebugView, GiMethod, LightingSettings, ReflectionMethod,
-    ShadowMethod, KEYS,
+    AoMethod, AreaShading, GiDebugView, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod,
+    KEYS,
 };
 use crate::shaders::{
     shading_models_wgsl, AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LTC_WGSL,
@@ -3521,7 +3521,11 @@ impl LightingFeature {
         drop(s);
         let dispatch = Arc::new(dispatch);
         let debug_pass = dispatch.has_debug().then_some(SCREEN_PROBE_DEBUG_PASS);
-        for (stage, name) in SCREEN_PROBE_PASSES.into_iter().chain(debug_pass).enumerate() {
+        for (stage, name) in SCREEN_PROBE_PASSES
+            .into_iter()
+            .chain(debug_pass)
+            .enumerate()
+        {
             let dispatch = dispatch.clone();
             let timer = timer.clone();
             graph.add_pass(

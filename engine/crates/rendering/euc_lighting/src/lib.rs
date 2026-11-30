@@ -95,15 +95,14 @@ pub use screen_probes::{
 };
 pub use screen_probes_gpu::{
     ScreenProbeDebug, ScreenProbesGpu, ScreenTextures, SCREEN_PROBE_DEBUG_PASS,
-    SCREEN_PROBE_DIFFUSE, SCREEN_PROBE_FILTER_PASS,
-    SCREEN_PROBE_GATHER_PASS, SCREEN_PROBE_HZB_PASS, SCREEN_PROBE_PASSES, SCREEN_PROBE_PLACE_PASS,
-    SCREEN_PROBE_SH, SCREEN_PROBE_TRACE_PASS,
+    SCREEN_PROBE_DIFFUSE, SCREEN_PROBE_FILTER_PASS, SCREEN_PROBE_GATHER_PASS,
+    SCREEN_PROBE_HZB_PASS, SCREEN_PROBE_PASSES, SCREEN_PROBE_PLACE_PASS, SCREEN_PROBE_SH,
+    SCREEN_PROBE_TRACE_PASS,
 };
 pub use sdf_clipmap::{ClipmapSettings, ClipmapStats, SdfClipmap};
 pub use sdf_gi::{sdf_gi_diffuse, sdf_gi_reach_m, sdf_gi_weight, GiMemory, SdfGiPixel};
 pub use settings::{
-    AoMethod, AreaShading, GiDebugView, GiMethod, LightingSettings, ReflectionMethod,
-    ShadowMethod,
+    AoMethod, AreaShading, GiDebugView, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod,
 };
 pub use shadow::cascade_splits;
 pub use streamed_captures::{

@@ -1549,7 +1549,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-40 | doing |
+| P4 | M | LGT-40 | review |
 
 **Goal.** Make SDF GI the Medium (and, until LGT-10, High and Ultra) tier's diffuse indirect
 light. Under `r.gi.method` `sdf` or `hwrt`, the view the GI caches follow reads LGT-40's
@@ -1687,6 +1687,82 @@ live.
 per-triangle colours) needs the material system's graph compiled to a card-capture variant, a
 new material shader variant, so it changes material hashes and re-cooks PSOs; it is its own WP,
 LGT-43, so this one changes none.
+
+**Built (review).** As above: `GiMethod::Sdf` (from `sdf` and `hwrt`, the Medium, High and Ultra
+preset), `euc_lighting::sdf_gi` (the blend's twin, the reach, `GiMemory`), the resolve reading
+`lighting.screen_probes.diffuse` in the SDF GI view, the camera-cut reset, the debug pass
+`lighting.screen_probes.debug` with `LightingDebug::SurfaceCache` and `RadianceProbes`,
+`r.gi.debug_view` and `r.gi.screen_probe_gtao` live, `LightingHandle::gi_memory`,
+`screen_probe_history_resets` and `sdf_gi_views`, the counters `gi.sdf_views` and
+`gi.memory_bytes`, and five competitive rules. **Shaders and pipelines: `RESOLVE_WGSL` changes
+(lighting's own resolve pipeline, rebuilt at run time; its new flags and constants live in it, not
+in `COMMON_WGSL`), and one new compute pipeline. No material's source, hash or PSO changes; no
+PSO re-cook. With no GI instances (every game today) the graph and the image are the ones before,
+bit for bit (`no_gi_instances_runs_as_screen`).** No new crate, dependency or layer edge.
+Provisional on: LGT-40, LGT-39 and LGT-09 (review; this builds on their code as merged on
+`main`), and carries forward their Person checks on the reference GPU.
+Choices made here (the owner delegated design decisions; no Open section is marked Decided):
+- **`Sdf` is its own method; other views run as `screen`.** The screen probes run in the one view
+  the caches follow (LGT-40). A second split-screen view, an orthographic view or a frame with no
+  GI instances keeps SSGI rather than dropping to baked light alone: closest to the image a game
+  had before, and what every scene without GI meshes still gets. A capture face keeps `baked`.
+- **The fallback is per pixel, by validity and reach, not by whether the surface has cards.**
+  The scope asked that surfaces without cards or fields blend to the baked GI. Screen probes are
+  placed on the G-buffer and light every receiver, a dynamic mesh or a validator-flagged mesh
+  included, so such a surface has valid probes; what it lacks is presence in the field as an
+  occluder and a bouncer, which a receiver-side blend cannot fix (LGT-42's leak gate measures
+  it). So the weight is where the probes cannot answer: their validity (no probe serves the pixel,
+  or only weakly at an edge) times a fade over the last fifth of the reach, past which rays find
+  neither field nor cache. The fallback is the lightmap where the lightmap pass drew one (so
+  baked static geometry keeps its baked bounce at a distance), else `ambient_irradiance`.
+- **GTAO is not applied to the probes by default** (LGT-40's Person check): the gather's
+  bent-normal visibility already darkens creases; GTAO still darkens the fallback's share and
+  specular. `r.gi.screen_probe_gtao` turns it on for a person to compare.
+- **The camera cut is the graph's history.** The renderer already drops every view history on
+  `Renderer::reset_history` (its camera-cut call) and on a resize; that is only known when a pass
+  records, so the probes' first pass clears the uniform's history and last-frame HDR bits then. A
+  frame the probes skipped (the GI view orthographic or absent) also resets them. No new renderer
+  API. The first frame after a cut is that frame's probes (tested lit, not black).
+- **Debug views in the probes' pipeline, shown by the resolve.** A sixth compute pass over the
+  gather's output, using the trace's own WGSL, writes what the surface cache (a two-voxel trace
+  back into the surface, its resident card's radiance) or the radiance cache (`rc_sample` along
+  the normal) holds; the resolve shows `gi_tex` for codes 8 and 9, so no binding changes.
+  Magenta marks nothing cached and any view without SDF GI.
+- **Memory from the RHI's descriptors.** `gi_memory` sums each buffer's and texture's bytes as
+  created (every mip, layer and sample), measured when the caches are planned and when the probes
+  are made, and reported as counters; the screen probes match LGT-40's layout estimate to within
+  its uniform and a 1 × 1 texture.
+- **Competitive: Medium's cost.** Beside the existing `r.gi.method = sdf`: probe spacing at least
+  16, rays at most 64, the surface cache's update at most 131,072 texels, the radiance cache's at
+  most 2,048 probes, `r.gi.screen_probe_gtao` off.
+- **Card capture through the material graph is LGT-43** (see "Split").
+
+Measured here (lavapipe, llvmpipe LLVM 20.1): the resolve against the twin, 1,152 floor pixels at
+64 × 48, 0 apart by more than 2%; `gi_memory` at that size and the High budget: surface cache
+251.9 MB (the 256 MB budget's atlas), radiance cache 0.5 MB, screen probes 0.19 MB.
+
+Still open:
+- Goldens at Medium and High against the path-traced reference, `test_gi_response` and the leak
+  test (LGT-42).
+- Card capture through the material graph on the GPU (LGT-43).
+- Rays that leave the field and the radiance cache read the sky; reading the baked probes there
+  instead (cells not yet streamed, interiors past the reach) belongs in the screen probes' trace.
+- Screen probes in more than one view (split screen), orthographic views; adaptive slot
+  compaction (LGT-40's list).
+- SDF GI's buffers under a `MemTag::Lighting` in the renderer's memory report: `euc_memory` has
+  no such tag, and adding a fixed tag to a core crate is a person's call; `gi.memory_bytes` reports
+  it meanwhile.
+- `r.gi.debug_view` values `shadow_pages`, `hit_types` and `denoiser_history` show nothing yet.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- The budgets on the reference GPU at 1440p: "Screen probes + integrate" (1.5 ms, hard 2.2 ms) and
+  "Total lighting GPU, competitive tier" (2.0 ms, hard 2.5 ms) with SDF GI on.
+- Whether GTAO stays off SDF GI's diffuse light by default (`r.gi.screen_probe_gtao`), comparing
+  corners both ways.
+- The fade over the last fifth of the reach (`SDF_GI_FADE`) and SSGI, not baked light, in views
+  without screen probes.
+- LGT-40's, LGT-39's and LGT-09's Person checks, carried forward.
 
 ### LGT-42 SDF GI gates: goldens, response and leaking
 
