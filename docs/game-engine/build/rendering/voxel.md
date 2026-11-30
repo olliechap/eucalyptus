@@ -48,9 +48,10 @@
   sent as ordered per-region batches to every client a region reaches, paced by bytes (VOX-08d,
   review); a client that missed a region's batches gets it as one snapshot, paged under its own
   budget share, and resyncs on a gap, and the server and the follow are in every build
-  (VOX-08e, review).
+  (VOX-08e, review). The connection prune is one merge-walk a map, and the server warns once
+  when its rates can overflow a client's catch-up buffer (VOX-13 and VOX-14, review).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, the
-  connection prune (VOX-13), the catch-up buffer warning (VOX-14), the agent surface (VOX-10).
+  agent surface (VOX-10).
 
 v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08e and VOX-12 to VOX-14 under P4m.
 
@@ -1777,7 +1778,7 @@ replication).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VOX-12 | todo |
+| P4m | XS | VOX-12 | review |
 
 **Goal.** Filed by VOX-12 (`reviews/p4m-b17-vox12-plan.md`, condition 3). `VoxelNetServer::prune`
 asks `core.clients().any(..)` for every key of five per-connection maps on every send, which is
@@ -1791,11 +1792,26 @@ euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Memory).
 
+**Built (review).** Provisional on: VOX-12 (review).
+- **The walk.** `prune` asks a `ClientWalk`, a peekable `ReplicationServer::clients()`, about
+  each map's keys in ascending order: the early check is one `all_clients` walk a map, and each
+  `retain` is one walk, since `BTreeMap::retain` visits keys in order. `stats.rejected`, keyed by
+  (connection, reason), asks the same connection more than once in a row, which the walk
+  answers the same. The `turn` check stays one scan of the clients. Allocates nothing.
+- **Tests.** `stats_are_pruned_on_disconnect` and `tests/alloc.rs` pass unchanged.
+  `a_middle_connection_is_pruned_and_the_others_kept` (`edits_net.rs`) drops the middle of three
+  clients and checks both neighbours keep their refusal rows and synced sets. A walk that answers
+  an equal key `false` fails both tests.
+- **Measured** in a cloud container, optimised, three runs each:
+  `the_sync_pass_cost_at_64_clients_and_1024_regions` gave 0.113 to 0.117 ms a send, against
+  0.122 to 0.139 ms on main at the same tree otherwise. The container is noisy, so this is a
+  direction, not a figure; the reference-machine figure stays with VER-20.
+
 ### VOX-14 Warn when the catch-up buffer cannot cover the rates
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VOX-08e | todo |
+| P4m | XS | VOX-08e | review |
 
 **Goal.** Filed by the #878 review (`reviews/p4m-b17-pr878-review.md`, N2). A client buffers the
 batches above a catch-up's seq within `MAX_ASSEMBLY_BUFFER_BYTES` (4 MiB), a constant because a
@@ -1814,6 +1830,22 @@ changes.
 none; `cargo test -p euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Catch-up and resync, Memory).
+
+**Built (review).** Provisional on: VOX-08e (review).
+- **The bound.** The server keeps its largest region's `max_encoded_len()` over every field,
+  updated as a field is added, and checks it with the rate clamps (install, `set_params`,
+  `set_budget_kbps_avg`, a field added). A catch-up's messages are `B` plus each page's header
+  (`page_message_bytes(0)` a page); with the clamped `e` and `c`, `ceil(that × e / c)` plus one
+  tick group (`MAX_TICK_BATCHES × batch_message_bytes(MAX_EDIT_BYTES)`, 15,776 bytes) must be at
+  most `MAX_ASSEMBLY_BUFFER_BYTES`. Past it the server warns once, naming
+  `voxel.net_edits_kbps` and `voxel.net_catchup_kbps`, and counts it in
+  `VoxelNetStats::catchup_buffer_warnings`. No wire, rate or behaviour changes.
+- **Test.** `the_server_warns_once_when_the_catch_up_buffer_cannot_cover_the_rates`
+  (`catch_up_net.rs`): none at the defaults, at the default region and at `MAX_REGION_PIXELS`
+  with texels; one at 127 to 1 at a budget of 256, still one after `set_params`,
+  `set_budget_kbps_avg` and 10 ticks; at `MAX_REGION_PIXELS` with texels (about 811 KB of
+  catch-up messages) none at a ratio of 5 and one at 6, which matches the "up to 5" in
+  `MAX_ASSEMBLY_BUFFER_BYTES`'s doc.
 
 ### VOX-10 Voxel agent surface
 
