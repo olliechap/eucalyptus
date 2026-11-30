@@ -565,10 +565,10 @@ impl World<'_> {
         }
         let end = add(o, scale(d, near.max(t0)));
         let rc = self.rc_weighted(end, d);
-        if let Some((c, w)) = rc {
-            if w >= SP_RC_TRUST {
-                return c;
-            }
+        if let Some((c, w)) = rc
+            && w >= SP_RC_TRUST
+        {
+            return c;
         }
         match self.trace(end, d, SURFACE_CACHE_TRACE_M - near) {
             Traced::Hit { t, instance } => self.card(end, d, t, instance),

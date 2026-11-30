@@ -57,7 +57,7 @@ pub fn bounce_blend(estimate: [f32; 3], old: [f32; 3]) -> f32 {
     let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     let (e, o) = (lum(estimate), lum(old));
     let change = (e - o).abs() / (e + o).max(1e-4);
-    change.max(BOUNCE_BLEND).min(1.0)
+    change.clamp(BOUNCE_BLEND, 1.0)
 }
 
 const PI: f32 = std::f32::consts::PI;
