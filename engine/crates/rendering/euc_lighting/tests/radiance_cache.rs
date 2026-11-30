@@ -1001,17 +1001,27 @@ fn the_schedule_covers_every_probe_and_changes_come_first() {
         }
     }
     assert_eq!(f + 1, u64::from(total.div_ceil(300)));
-    // Round-robin after: no probe waits more than ceil(total / budget) + 1 frames.
+    // Round-robin after: half the budget over every probe, so none waits more than
+    // ceil(total / (budget / 2)) + 1 frames, and half over the central half of the finest level
+    // (4³ = 64 probes here), every one of them traced each frame (LGT-42).
     let mut seen = vec![f; total as usize];
     let mut worst = 0;
+    let m0 = rc.window_min(0).unwrap();
+    let central = |p: &[u32; 2]| {
+        let local = [p[0] & 0xff, p[0] >> 8 & 0xff, p[0] >> 16 & 0xff];
+        p[0] >> 24 == 0 && local.iter().all(|&v| (2..6).contains(&v))
+    };
     for _ in 0..30 {
         f += 1;
-        for p in frame(&mut rc, Vec::new(), camera).probes {
+        let plan = frame(&mut rc, Vec::new(), camera);
+        assert_eq!(plan.probes.iter().filter(|p| central(p)).count(), 64);
+        for p in plan.probes {
             worst = worst.max(f - seen[p[1] as usize]);
             seen[p[1] as usize] = f;
         }
     }
-    assert!(worst <= u64::from(total.div_ceil(300)) + 1, "{worst}");
+    assert_eq!(rc.window_min(0).unwrap(), m0);
+    assert!(worst <= u64::from(total.div_ceil(150)) + 1, "{worst}");
     // A change: the probes near it come first.
     let near = ([2.0, 0.0, 2.0], [3.0, 1.0, 3.0]);
     let plan = frame(&mut rc, vec![near], camera);

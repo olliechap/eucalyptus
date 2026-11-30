@@ -9,7 +9,10 @@
 //! Probes sit on an absolute world lattice and are stored toroidally by it, so a window that
 //! follows the camera keeps every probe it still holds, and an origin shift (a whole number of
 //! metres, so whole probes) moves nothing. Each frame a budget of probes is traced: probes new
-//! to their window first, then those near where the scene changed, then round-robin.
+//! to their window first, then those near where the scene changed, then round-robin: half of
+//! what is left over the central half of the finest level, where the screen probes read, and
+//! half over every probe (LGT-42: a light switched on reaches the probes around the camera in a
+//! frame or two, not in a whole cycle of every level).
 //!
 //! Radiance is stored as RGB9E5 in a `u32`, packed and unpacked with integer operations on both
 //! sides, so the twin ([`CpuRadianceCache`]) stores the bits the GPU does from the same input.
@@ -166,6 +169,8 @@ pub struct RadianceCache {
     /// Regions to refresh at the next plan ([`Self::invalidate`]).
     invalidated: Vec<WorldBounds>,
     cursor: u32,
+    /// The round-robin over the central half of the finest level (LGT-42).
+    near_cursor: u32,
     frame: u64,
     stats: RadianceCacheStats,
 }
@@ -181,6 +186,7 @@ impl RadianceCache {
             near_change: BTreeSet::new(),
             invalidated: Vec::new(),
             cursor: 0,
+            near_cursor: 0,
             frame: 0,
             stats: RadianceCacheStats::default(),
         }
@@ -343,6 +349,22 @@ impl RadianceCache {
             }
         }
         let priority = chosen.len() as u32;
+        // The central half of the finest level, a side of n / 2 probes around the camera.
+        let near_budget = chosen.len() + (budget - chosen.len()) / 2;
+        let side = (n / 2).max(1);
+        let near_total = side * side * side;
+        let mp0 = self.min_probe[0].expect("placed above");
+        let mut scanned = 0;
+        while chosen.len() < near_budget && scanned < near_total {
+            let r = self.near_cursor % near_total;
+            self.near_cursor = (r + 1) % near_total;
+            scanned += 1;
+            let local = [r % side, r / side % side, r / (side * side)].map(|v| v + n / 4);
+            let slot = self.slot(0, [0, 1, 2].map(|k| mp0[k] + i64::from(local[k])));
+            if self.held[slot as usize].is_some() && taken.insert(slot) {
+                chosen.push(slot);
+            }
+        }
         let total = self.settings.total();
         let mut scanned = 0;
         while chosen.len() < budget && scanned < total {

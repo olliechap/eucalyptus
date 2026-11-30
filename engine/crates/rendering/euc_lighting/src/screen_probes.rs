@@ -1132,7 +1132,10 @@ impl CpuScreenProbes {
                     wsum += pw;
                 }
                 let (e, validity) = if wsum > 1e-3 {
-                    (scale(sum, 1.0 / wsum), (wsum / SP_ADAPTIVE_MIN_WEIGHT).min(1.0))
+                    (
+                        scale(sum, 1.0 / wsum),
+                        (wsum / SP_ADAPTIVE_MIN_WEIGHT).min(1.0),
+                    )
                 } else {
                     // No probe on the pixel's plane (a crease, a sliver at the screen's edge):
                     // the nearby probes by distance alone, at a token validity, rather than

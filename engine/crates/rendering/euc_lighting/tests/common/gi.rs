@@ -153,8 +153,8 @@ pub fn block_desc(block: &Block) -> GiMeshDesc {
     let n = idx.len() / 3;
     let s = block.surface;
     let albedo = [stored(s.base) * (1.0 - s.metallic); 3];
-    let captures = capture_cards(&p, &idx, &vec![albedo; n], &vec![s.emissive; n], &cards)
-        .expect("capture");
+    let captures =
+        capture_cards(&p, &idx, &vec![albedo; n], &vec![s.emissive; n], &cards).expect("capture");
     GiMeshDesc {
         cards,
         sdf: box_sdf(h, cooked_voxel(h)),
