@@ -32,6 +32,9 @@ pub enum ValidationKind {
     /// The GPU ran out of memory: on a page, where creation pushes no error scope, the
     /// uncaptured-error handler reports it so (RHI-34).
     OutOfMemory,
+    /// Placed resources whose memory overlaps were used in one submit without an aliasing
+    /// barrier between them, or a transient heap was misused (RHI-10b).
+    Aliasing,
 }
 
 impl ValidationKind {
@@ -47,6 +50,7 @@ impl ValidationKind {
             ValidationKind::Backend => 7,
             ValidationKind::Unsupported => 8,
             ValidationKind::OutOfMemory => 9,
+            ValidationKind::Aliasing => 10,
         }
     }
 }

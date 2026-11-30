@@ -44,6 +44,13 @@ macro_rules! handle_type {
             pub fn raw(self) -> $crate::handle::RawHandle {
                 self.0
             }
+
+            /// The handle naming `raw`'s slot and generation, for a native backend whose own
+            /// pools hand out `euc_rhi`'s handle types (RHI-10b). A made-up handle is harmless:
+            /// it fails every lookup unless the slot holds that generation.
+            pub fn from_raw(raw: $crate::handle::RawHandle) -> Self {
+                Self(raw)
+            }
         }
     };
 }
