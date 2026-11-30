@@ -7,12 +7,12 @@ use euc_math::{DVec3, Quat, Transform, Vec2, Vec3, Vec4, WorldPos};
 use euc_weather::WindField;
 
 use crate::api::{Binding, HostBindings};
+#[cfg(feature = "interpreter")]
 use crate::compiled::rt;
 use crate::graph::{NodeId, Value};
-use crate::ir::{
-    BinaryOp, BlockId, Compound, EntryEvent, GateAction, GraphProgram, IrLoc, IrOp, IrTerm,
-    NodeStateKind, Reg, TernaryOp, UnaryOp,
-};
+#[cfg(feature = "interpreter")]
+use crate::ir::{BinaryOp, Compound, IrLoc, IrOp, TernaryOp, UnaryOp};
+use crate::ir::{BlockId, EntryEvent, GateAction, GraphProgram, IrTerm, NodeStateKind, Reg};
 
 /// What the host passes to one fixed tick.
 #[derive(Clone, Copy, Debug)]
@@ -170,6 +170,8 @@ impl GraphState {
 #[derive(Debug, Default)]
 pub(crate) struct Scratch {
     pub stack: Vec<Option<BlockId>>,
+    /// The interpreter's host call arguments; compiled code passes its own.
+    #[cfg(feature = "interpreter")]
     pub args: Vec<Value>,
     /// Each host item's reflected-call arguments (SCRIPT-18) and result slot (REFL-19), by
     /// [`GraphProgram::host_items`] index. One pair per item, not one shared, so two functions
@@ -198,6 +200,7 @@ impl Scratch {
     pub fn for_program(program: &GraphProgram) -> Self {
         Self {
             stack: Vec::with_capacity(32),
+            #[cfg(feature = "interpreter")]
             args: Vec::with_capacity(program.max_args),
             reflected: (0..program.host_items.len())
                 .map(|_| ReflectSlots::default())
@@ -310,6 +313,7 @@ impl<C> Frame<'_, C> {
     }
 
     /// A `Float` register as an `f32` part of a vector or quaternion.
+    #[cfg(feature = "interpreter")]
     fn part(&self, reg: Reg) -> f32 {
         self.float(reg) as f32
     }
@@ -568,10 +572,9 @@ impl<C> Frame<'_, C> {
     }
 }
 
-/// The interpreter.
 impl<C> Frame<'_, C> {
     /// Runs from `start` until every path ends, a block at a time through `step`: the
-    /// interpreter's [`Frame::block`] or a compiled graph's block function.
+    /// interpreter's `Frame::block` or a compiled graph's block function.
     pub(crate) fn run_with(
         &mut self,
         start: Option<BlockId>,
@@ -587,7 +590,12 @@ impl<C> Frame<'_, C> {
         }
         Ok(())
     }
+}
 
+/// The interpreter: development builds only (`euc_script`'s `interpreter` feature, SCRIPT-25).
+/// A build without it runs graphs only as compiled code.
+#[cfg(feature = "interpreter")]
+impl<C> Frame<'_, C> {
     /// Runs from `start` on the interpreter.
     pub(crate) fn run(&mut self, start: Option<BlockId>) -> Result<(), String> {
         self.run_with(start, Self::block)

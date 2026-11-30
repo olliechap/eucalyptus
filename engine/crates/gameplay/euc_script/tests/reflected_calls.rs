@@ -169,6 +169,7 @@ fn add_and_record() -> ScriptGraph {
     g
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn a_reflected_function_runs_in_a_graph() {
     let mut b = HostBindings::<Game>::new(API);
@@ -224,6 +225,7 @@ fn pins_come_from_the_fn_info() {
     assert_eq!(sig.outputs, vec![("then".to_string(), PinType::Exec)]);
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn a_pure_reflected_function_has_no_exec_pins() {
     let mut b = HostBindings::<Game>::new(API);
@@ -333,6 +335,7 @@ fn unsupported_functions_are_refused_when_added() {
     assert_eq!(reflected_pin_type(<Counter as Reflect>::type_info()), None);
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn a_failed_call_faults_with_the_node() {
     let mut b = HostBindings::<Game>::new(API);
@@ -358,6 +361,7 @@ fn a_failed_call_faults_with_the_node() {
     );
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn an_int_out_of_range_faults_before_the_call() {
     let mut b = HostBindings::<Game>::new(API);
@@ -402,6 +406,7 @@ fn lend_parts(ctx: &mut Parts, call: &mut dyn FnMut(&mut [ContextSlot<'_>])) {
     call(&mut [ContextSlot::new(log), ContextSlot::shared(scale)]);
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn context_is_lent_by_the_host() {
     let mut b = HostBindings::<Parts>::new(API);
@@ -443,6 +448,7 @@ fn context_is_lent_by_the_host() {
     assert!(message.contains("did not supply"), "{message}");
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn entities_cross_the_call() {
     let mut b = HostBindings::<Game>::new(API);
@@ -491,6 +497,7 @@ fn entities_cross_the_call() {
     assert_eq!(game.seen.len(), 2);
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn a_saved_graph_loads_across_registration_orders() {
     let mut first = HostBindings::<Game>::new(API);
@@ -675,6 +682,7 @@ fn math_types_map_to_their_pins() {
     assert_eq!(sig.outputs, vec![("result".to_string(), PinType::Vec3)]);
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn a_vec3_function_runs_in_a_graph() {
     let mut b = vector_bindings();
@@ -710,6 +718,7 @@ fn a_world_pos_is_refused_as_host_side() {
     }
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn quat_and_transform_functions_run_in_a_graph() {
     let mut b = HostBindings::<Spots>::new(API);
@@ -774,6 +783,7 @@ fn quat_and_transform_functions_run_in_a_graph() {
     assert_eq!(scale, euc_math::Vec3::new(2.0, 2.0, 2.0));
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn a_saved_graph_with_vec3_defaults_round_trips() {
     // Values with no short decimal form, a negative zero, a subnormal and a large exponent.

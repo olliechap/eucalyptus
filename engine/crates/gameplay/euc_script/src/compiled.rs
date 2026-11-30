@@ -13,14 +13,22 @@
 //! back ends call. So the two back ends cannot disagree on a rule; the graph equivalence corpus
 //! (`euc_script_bindgen/tests/graph_equivalence.rs`) checks that they agree on everything else.
 
-use crate::ir::BlockId;
+use euc_asset_db::AssetId;
+
+use crate::api::ApiVersion;
+use crate::graph::{NodeId, PinType, Value};
+use crate::ir::{
+    BlockId, CapabilitySet, EntryEvent, GraphEntry, GraphProgram, HostCapability, IrBlock,
+    IrTerm, NodeStateKind, NodeStateSlot, Reg, StateLayout, StateVar,
+};
 
 pub use crate::interp::Frame;
 
 /// The version of the code [`crate::GraphCompiler::emit_rust`] writes. Generated code records
 /// the version it was written at, and the host runs only code of this version, so code emitted
-/// by an older back end is interpreted until it is emitted again.
-pub const EMIT_VERSION: u32 = 1;
+/// by an older back end is interpreted until it is emitted again. Version 2 (SCRIPT-25) keeps
+/// registers no other block reads in locals, and carries the graph's layout.
+pub const EMIT_VERSION: u32 = 2;
 
 /// What one block of a compiled graph returns: the block to continue at, or `None` when this
 /// path ends; `Err` faults the module with the message.
@@ -29,23 +37,57 @@ pub type Step = Result<Option<BlockId>, String>;
 /// A compiled graph's entry: runs block `block` against the frame.
 pub type BlockFn<C> = fn(&mut Frame<'_, C>, BlockId) -> Step;
 
+/// Which registers compiled code writes back to the module's [`crate::GraphState`]
+/// (SCRIPT-25).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WriteBack {
+    /// Only the registers some block reads through the frame: one another block computed, or
+    /// one an entry's event fills. A register only the block that computes it reads stays a
+    /// Rust local and keeps its start value in the state. What shipping builds run.
+    #[default]
+    Live,
+    /// Every result, as the interpreter writes it, so the whole state matches the interpreter's
+    /// after every tick and the debugger's pin values read every register. Development builds
+    /// only (`euc_script`'s `interpreter` feature).
+    All,
+}
+
 /// One graph compiled to Rust for host context type `C`: its name, the fingerprint of the
-/// program it was emitted from, the back end version that emitted it, and its block function.
+/// program it was emitted from, the back end version that emitted it, its layout (the state and
+/// names the host runs it with, so it needs no program, SCRIPT-25), and its block function.
+/// Development builds also keep a block function that writes every register back.
 pub struct CompiledGraph<C> {
     name: &'static str,
     fingerprint: u64,
     version: u32,
+    layout: fn() -> GraphLayout,
     run: BlockFn<C>,
+    #[cfg(feature = "interpreter")]
+    run_all: BlockFn<C>,
 }
 
 impl<C> CompiledGraph<C> {
-    /// What generated code writes as its `GRAPH` constant.
-    pub const fn new(name: &'static str, fingerprint: u64, version: u32, run: BlockFn<C>) -> Self {
+    /// What generated code writes as its `GRAPH` constant. `run` writes back only the registers
+    /// another block reads ([`WriteBack::Live`]); `run_all` writes back every one
+    /// ([`WriteBack::All`]), and a build without the `interpreter` feature drops it.
+    pub const fn new(
+        name: &'static str,
+        fingerprint: u64,
+        version: u32,
+        layout: fn() -> GraphLayout,
+        run: BlockFn<C>,
+        run_all: BlockFn<C>,
+    ) -> Self {
+        #[cfg(not(feature = "interpreter"))]
+        let _ = run_all;
         Self {
             name,
             fingerprint,
             version,
+            layout,
             run,
+            #[cfg(feature = "interpreter")]
+            run_all,
         }
     }
 
@@ -65,8 +107,19 @@ impl<C> CompiledGraph<C> {
         self.version
     }
 
-    pub(crate) fn run(&self) -> BlockFn<C> {
-        self.run
+    /// The graph's state layout and names, as the code carries them.
+    pub fn layout(&self) -> GraphLayout {
+        (self.layout)()
+    }
+
+    pub(crate) fn run(&self, write_back: WriteBack) -> BlockFn<C> {
+        match write_back {
+            WriteBack::Live => self.run,
+            #[cfg(feature = "interpreter")]
+            WriteBack::All => self.run_all,
+            #[cfg(not(feature = "interpreter"))]
+            WriteBack::All => self.run,
+        }
     }
 }
 
@@ -85,6 +138,144 @@ impl<C> std::fmt::Debug for CompiledGraph<C> {
             .field("fingerprint", &format_args!("{:#018x}", self.fingerprint))
             .field("version", &self.version)
             .finish()
+    }
+}
+
+/// What the host needs to run a compiled graph without its program (SCRIPT-25): the asset id
+/// and API version, the start registers, the state layout (variables and node slots), the host
+/// item and event names, the entries, each block's node, where each delay continues, and the
+/// capabilities. Generated code builds it in its `layout` function; no op, source map or pin
+/// table is in it. [`GraphProgram::layout_only`] is the same layout taken from a program.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphLayout {
+    program: GraphProgram,
+}
+
+impl GraphLayout {
+    /// The layout of a graph from asset `source` against API `major.minor`.
+    pub fn new(source: u128, major: u16, minor: u16) -> Self {
+        Self {
+            program: GraphProgram {
+                source: AssetId(source),
+                api: ApiVersion { major, minor },
+                entries: Vec::new(),
+                blocks: Vec::new(),
+                state_layout: StateLayout::default(),
+                source_map: Vec::new(),
+                capabilities: CapabilitySet::default(),
+                registers: Vec::new(),
+                host_items: Vec::new(),
+                event_names: Vec::new(),
+                max_args: 0,
+                pin_registers: Vec::new(),
+            },
+        }
+    }
+
+    /// The register file's start values.
+    pub fn registers(mut self, values: &[Value]) -> Self {
+        self.program.registers = values.to_vec();
+        self
+    }
+
+    /// A graph variable.
+    pub fn variable(mut self, name: &str, ty: PinType, default: Value) -> Self {
+        self.program.state_layout.variables.push(StateVar {
+            name: name.to_string(),
+            ty,
+            default,
+        });
+        self
+    }
+
+    fn slot(mut self, node: u64, kind: NodeStateKind) -> Self {
+        self.program.state_layout.nodes.push(NodeStateSlot {
+            node: NodeId(node),
+            kind,
+        });
+        self
+    }
+
+    /// A gate's state slot.
+    pub fn gate(self, node: u64, start_open: bool) -> Self {
+        self.slot(node, NodeStateKind::Gate { start_open })
+    }
+
+    /// A do-once's state slot.
+    pub fn do_once(self, node: u64, start_closed: bool) -> Self {
+        self.slot(node, NodeStateKind::DoOnce { start_closed })
+    }
+
+    /// A delay's state slot.
+    pub fn delay(self, node: u64) -> Self {
+        self.slot(node, NodeStateKind::Delay)
+    }
+
+    /// The host items the code names by index.
+    pub fn host_items(mut self, names: &[&str]) -> Self {
+        self.program.host_items = names.iter().map(|n| n.to_string()).collect();
+        self
+    }
+
+    /// The custom events the code raises by index.
+    pub fn events(mut self, names: &[&str]) -> Self {
+        self.program.event_names = names.iter().map(|n| n.to_string()).collect();
+        self
+    }
+
+    /// An event handler: the node it came from, its event, its first block and the registers
+    /// the event's outputs go to.
+    pub fn entry(
+        mut self,
+        node: u64,
+        event: EntryEvent,
+        block: Option<BlockId>,
+        outputs: &[Reg],
+    ) -> Self {
+        self.program.entries.push(GraphEntry {
+            node: NodeId(node),
+            event,
+            block,
+            outputs: outputs.to_vec(),
+        });
+        self
+    }
+
+    /// The next block, from `node`.
+    pub fn block(mut self, node: u64) -> Self {
+        self.program.blocks.push(IrBlock {
+            node: NodeId(node),
+            ops: Vec::new(),
+            term: IrTerm::Goto(None),
+        });
+        self
+    }
+
+    /// The next block, from `node`, ending in the delay of slot `slot` that continues at
+    /// `completed`.
+    pub fn delay_block(mut self, node: u64, slot: u32, completed: Option<BlockId>) -> Self {
+        self.program.blocks.push(IrBlock {
+            node: NodeId(node),
+            ops: Vec::new(),
+            term: IrTerm::Delay {
+                slot,
+                ticks: Reg(0),
+                completed,
+            },
+        });
+        self
+    }
+
+    /// A capability the program needs.
+    pub fn capability(mut self, capability: HostCapability) -> Self {
+        self.program.capabilities.0.insert(capability);
+        self
+    }
+
+    /// The layout as the program the host keeps for a module loaded from its code: no ops, no
+    /// source map, no pin table.
+    pub fn into_program(self) -> GraphProgram {
+        self.program
     }
 }
 
@@ -302,7 +493,7 @@ pub mod prelude {
     pub use euc_ecs::Entity;
     pub use euc_math::{Quat, Transform, Vec2, Vec3, Vec4};
 
-    pub use super::{rt, CompiledGraph, Frame, Step};
-    pub use crate::graph::Value;
-    pub use crate::ir::{BlockId, GateAction, Reg};
+    pub use super::{rt, CompiledGraph, Frame, GraphLayout, Step};
+    pub use crate::graph::{PinType, Value};
+    pub use crate::ir::{BlockId, EntryEvent, GateAction, HostCapability, Reg};
 }

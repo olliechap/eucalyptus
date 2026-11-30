@@ -4,10 +4,20 @@
 //! The module has one function per block. Each op is preceded by the op budget's charge and a
 //! `// node <id>` comment naming the graph node it came from, reads its operands (a constant
 //! register as a literal with the same bits, a register the block computed as a typed local,
-//! any other through the frame), computes with the same [`rt`](crate::compiled::rt) rules the
-//! interpreter uses, and writes its result back to the register, so a module's state is the same
-//! under either back end. A block ends as the interpreter's does: the breakpoint check, the
+//! any other through the frame), and computes with the same [`rt`](crate::compiled::rt) rules the
+//! interpreter uses. A block ends as the interpreter's does: the breakpoint check, the
 //! terminator's charge, then the terminator.
+//!
+//! **Write-back (SCRIPT-25).** A result is written back to its register only when some block
+//! reads that register through the frame: another block computed it, or the block reads it
+//! before computing it (a value from an earlier run). Every other result stays a Rust local. A
+//! first pass walks the program exactly as emission does and records each read through the
+//! frame, so the decision is the emitted code's own and the same for the same program. Block
+//! functions take `const ALL: bool`: `run::<true>` writes every result back as the interpreter
+//! does ([`WriteBack::All`](crate::compiled::WriteBack), the debug switch), `run::<false>` only
+//! the live ones. Either way every value another block or a later tick sees is in the state, so
+//! back ends still switch between ticks. The module also carries its layout (`layout`): what
+//! the host needs to run it without its program.
 //!
 //! A host item that [`RustEmit`] has a `&'static FnInfo` for, and that a direct call can reach
 //! (a free function marked `call` that `plan` accepts, whose context parameters record their
@@ -17,6 +27,7 @@
 //!
 //! The text depends only on the program and the options: emitting twice gives the same bytes.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use euc_ecs::Entity;
@@ -27,8 +38,8 @@ use crate::compile::GraphCompiler;
 use crate::compiled::EMIT_VERSION;
 use crate::graph::{PinType, Value};
 use crate::ir::{
-    BinaryOp, BlockId, Compound, GateAction, GraphProgram, IrBlock, IrLoc, IrOp, IrTerm, Reg,
-    TernaryOp, UnaryOp,
+    BinaryOp, BlockId, Compound, EntryEvent, GateAction, GraphProgram, HostCapability, IrBlock,
+    IrLoc, IrOp, IrTerm, NodeStateKind, Reg, TernaryOp, UnaryOp,
 };
 use crate::reflected::{self, Conv};
 
@@ -104,6 +115,21 @@ impl RustEmit {
             .iter()
             .filter(|item| self.direct(item).is_some())
             .cloned()
+            .collect()
+    }
+
+    /// The registers of `program` its compiled code keeps only in Rust locals under
+    /// [`WriteBack::Live`](crate::compiled::WriteBack) (SCRIPT-25): some op computes them into a
+    /// local, and no block reads them through the frame. Their values in the module's state are
+    /// not observable (they may hold a start value or an older result there); every other
+    /// register, every variable and node slot, and every host call, event, fault and op count
+    /// is the same on both back ends after every tick.
+    pub fn local_registers(&self, program: &GraphProgram) -> Vec<Reg> {
+        let usage = Emitter::new(program, self, None).usage();
+        usage
+            .bound
+            .difference(&usage.read)
+            .map(|r| Reg(*r))
             .collect()
     }
 
@@ -229,7 +255,8 @@ impl GraphCompiler {
     /// code in place of the interpreter, with the same results (SCRIPT-06). The same program and
     /// options give the same text.
     pub fn emit_rust(program: &GraphProgram, options: &RustEmit) -> String {
-        Emitter::new(program, options).run()
+        let usage = Emitter::new(program, options, None).usage();
+        Emitter::new(program, options, Some(usage.read)).run()
     }
 }
 
@@ -297,6 +324,14 @@ fn variant(ty: PinType) -> &'static str {
     }
 }
 
+/// What a first pass over the program found: the registers some block reads through the frame,
+/// and the registers some op computes into a local.
+#[derive(Default)]
+struct Usage {
+    read: BTreeSet<u32>,
+    bound: BTreeSet<u32>,
+}
+
 struct Emitter<'a> {
     program: &'a GraphProgram,
     options: &'a RustEmit,
@@ -304,11 +339,20 @@ struct Emitter<'a> {
     constant: Vec<bool>,
     /// Registers the current block holds in a typed local, `r<n>`.
     locals: BTreeSet<u32>,
+    /// The registers some block reads through the frame, which every result is written back
+    /// to; `None` on the first pass, which finds them.
+    live: Option<BTreeSet<u32>>,
+    /// What this pass found.
+    usage: RefCell<Usage>,
     out: String,
 }
 
 impl<'a> Emitter<'a> {
-    fn new(program: &'a GraphProgram, options: &'a RustEmit) -> Self {
+    fn new(
+        program: &'a GraphProgram,
+        options: &'a RustEmit,
+        live: Option<BTreeSet<u32>>,
+    ) -> Self {
         let mut written = vec![false; program.registers.len()];
         let mut mark = |reg: Reg| {
             if let Some(w) = written.get_mut(reg.0 as usize) {
@@ -328,8 +372,16 @@ impl<'a> Emitter<'a> {
             options,
             constant: written.iter().map(|w| !w).collect(),
             locals: BTreeSet::new(),
+            live,
+            usage: RefCell::new(Usage::default()),
             out: String::new(),
         }
+    }
+
+    /// The first pass: emits the program and keeps only what it read and bound.
+    fn usage(mut self) -> Usage {
+        self.walk();
+        self.usage.into_inner()
     }
 
     fn line(&mut self, indent: usize, text: &str) {
@@ -348,6 +400,11 @@ impl<'a> Emitter<'a> {
     }
 
     fn run(mut self) -> String {
+        self.walk();
+        self.out
+    }
+
+    fn walk(&mut self) {
         let p = self.program;
         let fingerprint = p.fingerprint();
         let name = self.options.name.clone();
@@ -379,7 +436,8 @@ impl<'a> Emitter<'a> {
             ),
             format!(
                 "pub const GRAPH: CompiledGraph<{context}> = \
-                 CompiledGraph::new({name:?}, FINGERPRINT, {EMIT_VERSION}, run);"
+                 CompiledGraph::new({name:?}, FINGERPRINT, {EMIT_VERSION}, layout, run::<false>, \
+                 run::<true>);"
             ),
             String::new(),
             "/// The fingerprint of the program this code was emitted from.".to_string(),
@@ -391,15 +449,27 @@ impl<'a> Emitter<'a> {
         for text in header {
             self.line(0, &text);
         }
+        self.layout();
+        self.line(0, "");
+        self.line(
+            0,
+            "/// Runs a block; `ALL` writes every result back, as the interpreter does.",
+        );
         if p.blocks.is_empty() {
-            self.line(0, "fn run(_f: &mut F<'_>, block: BlockId) -> Step {");
+            self.line(
+                0,
+                "fn run<const ALL: bool>(_f: &mut F<'_>, block: BlockId) -> Step {",
+            );
             self.line(1, "Err(rt::missing_block(block))");
             self.line(0, "}");
         } else {
-            self.line(0, "fn run(f: &mut F<'_>, block: BlockId) -> Step {");
+            self.line(
+                0,
+                "fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {",
+            );
             self.line(1, "match block.0 {");
             for index in 0..p.blocks.len() {
-                self.line(2, &format!("{index} => b{index}(f),"));
+                self.line(2, &format!("{index} => b{index}::<ALL>(f),"));
             }
             self.line(2, "_ => Err(rt::missing_block(block)),");
             self.line(1, "}");
@@ -409,7 +479,121 @@ impl<'a> Emitter<'a> {
             self.line(0, "");
             self.block(BlockId(index as u32), block);
         }
-        self.out
+    }
+
+    /// `fn layout() -> GraphLayout`: the state layout and names the host runs the code with when
+    /// it is loaded without its program (SCRIPT-25).
+    fn layout(&mut self) {
+        let p = self.program;
+        self.line(
+            0,
+            "/// The state layout and names the host runs this code with, without its program.",
+        );
+        self.line(0, "fn layout() -> GraphLayout {");
+        self.line(
+            1,
+            &format!(
+                "GraphLayout::new({:#034x}, {}, {})",
+                p.source.0, p.api.major, p.api.minor
+            ),
+        );
+        if !p.registers.is_empty() {
+            self.line(2, ".registers(&[");
+            for value in &p.registers {
+                self.line(3, &format!("{},", literal_for(Want::Raw, *value)));
+            }
+            self.line(2, "])");
+        }
+        for var in &p.state_layout.variables {
+            self.line(
+                2,
+                &format!(
+                    ".variable({:?}, PinType::{:?}, {})",
+                    var.name,
+                    var.ty,
+                    literal_for(Want::Raw, var.default)
+                ),
+            );
+        }
+        for slot in &p.state_layout.nodes {
+            let text = match slot.kind {
+                NodeStateKind::Gate { start_open } => format!(".gate({}, {start_open})", slot.node.0),
+                NodeStateKind::DoOnce { start_closed } => {
+                    format!(".do_once({}, {start_closed})", slot.node.0)
+                }
+                NodeStateKind::Delay => format!(".delay({})", slot.node.0),
+            };
+            self.line(2, &text);
+        }
+        if !p.host_items.is_empty() {
+            let names: Vec<String> = p.host_items.iter().map(|n| format!("{n:?}")).collect();
+            self.line(2, &format!(".host_items(&[{}])", names.join(", ")));
+        }
+        if !p.event_names.is_empty() {
+            let names: Vec<String> = p.event_names.iter().map(|n| format!("{n:?}")).collect();
+            self.line(2, &format!(".events(&[{}])", names.join(", ")));
+        }
+        for entry in &p.entries {
+            let event = match &entry.event {
+                EntryEvent::BeginPlay => "EntryEvent::BeginPlay".to_string(),
+                EntryEvent::Tick => "EntryEvent::Tick".to_string(),
+                EntryEvent::TriggerEnter { trigger } => format!(
+                    "EntryEvent::TriggerEnter {{ trigger: {} }}",
+                    opt_string(trigger.as_deref())
+                ),
+                EntryEvent::TriggerExit { trigger } => format!(
+                    "EntryEvent::TriggerExit {{ trigger: {} }}",
+                    opt_string(trigger.as_deref())
+                ),
+                EntryEvent::Custom { name } => {
+                    format!("EntryEvent::Custom {{ name: {name:?}.to_string() }}")
+                }
+            };
+            let outputs: Vec<String> = entry
+                .outputs
+                .iter()
+                .map(|r| format!("Reg({})", r.0))
+                .collect();
+            self.line(
+                2,
+                &format!(
+                    ".entry({}, {event}, {}, &[{}])",
+                    entry.node.0,
+                    Self::block_ref(entry.block),
+                    outputs.join(", ")
+                ),
+            );
+        }
+        for block in &p.blocks {
+            let text = match &block.term {
+                IrTerm::Delay {
+                    slot, completed, ..
+                } => format!(
+                    ".delay_block({}, {slot}, {})",
+                    block.node.0,
+                    Self::block_ref(*completed)
+                ),
+                _ => format!(".block({})", block.node.0),
+            };
+            self.line(2, &text);
+        }
+        for capability in &p.capabilities.0 {
+            let text = match capability {
+                HostCapability::ReadProperty(name) => {
+                    format!("HostCapability::ReadProperty({name:?}.to_string())")
+                }
+                HostCapability::WriteProperty(name) => {
+                    format!("HostCapability::WriteProperty({name:?}.to_string())")
+                }
+                HostCapability::CallFunction(name) => {
+                    format!("HostCapability::CallFunction({name:?}.to_string())")
+                }
+                HostCapability::EmitEvents => "HostCapability::EmitEvents".to_string(),
+                HostCapability::ReadWind => "HostCapability::ReadWind".to_string(),
+            };
+            self.line(2, &format!(".capability({text})"));
+        }
+        self.line(0, "}");
     }
 
     fn block(&mut self, id: BlockId, block: &IrBlock) {
@@ -418,7 +602,10 @@ impl<'a> Emitter<'a> {
             0,
             &format!("/// Block {}, from node {}.", id.0, block.node.0),
         );
-        self.line(0, &format!("fn b{}(f: &mut F<'_>) -> Step {{", id.0));
+        self.line(
+            0,
+            &format!("fn b{}<const ALL: bool>(f: &mut F<'_>) -> Step {{", id.0),
+        );
         for (index, op) in block.ops.iter().enumerate() {
             let node = self
                 .program
@@ -522,6 +709,7 @@ impl<'a> Emitter<'a> {
             };
         }
         let r = reg.0;
+        self.usage.borrow_mut().read.insert(r);
         match want {
             Want::Bool => format!("f.boolean(Reg({r}))"),
             Want::Int => format!("f.int(Reg({r}))"),
@@ -537,15 +725,22 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// `let r<dst>: <type> = <expr>;` and the write-back; the block holds the local from here.
+    /// `let r<dst>: <type> = <expr>;` and the write-back: always when some block reads `dst`
+    /// through the frame, else only under `ALL`. The block holds the local from here.
     fn bind(&mut self, dst: Reg, expr: &str) {
         let ty = self.ty(dst);
         let name = format!("r{}", dst.0);
         self.line(1, &format!("let {name}: {} = {expr};", rust_type(ty)));
-        self.line(
-            1,
-            &format!("f.set(Reg({}), Value::{}({name}));", dst.0, variant(ty)),
-        );
+        let set = format!("f.set(Reg({}), Value::{}({name}));", dst.0, variant(ty));
+        let live = self.live.as_ref().is_none_or(|live| live.contains(&dst.0));
+        if live {
+            self.line(1, &set);
+        } else {
+            self.line(1, "if ALL {");
+            self.line(2, &set);
+            self.line(1, "}");
+        }
+        self.usage.borrow_mut().bound.insert(dst.0);
         self.locals.insert(dst.0);
     }
 
@@ -1085,6 +1280,14 @@ fn writes(op: &IrOp) -> Vec<Reg> {
         } => vec![*velocity, *speed, *gust],
         IrOp::Time { seconds, tick } => vec![*seconds, *tick],
         IrOp::StoreVar { .. } | IrOp::HostSet { .. } | IrOp::Emit { .. } => Vec::new(),
+    }
+}
+
+/// An `Option<String>` as a Rust expression.
+fn opt_string(text: Option<&str>) -> String {
+    match text {
+        Some(t) => format!("Some({t:?}.to_string())"),
+        None => "None".to_string(),
     }
 }
 

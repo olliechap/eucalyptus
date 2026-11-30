@@ -244,6 +244,25 @@ euc_memory v0.1.0 (/engine/crates/core/euc_memory)|default,leak-sampling (*)
     }
 
     #[test]
+    fn a_shipped_game_that_keeps_the_graph_interpreter_is_refused() {
+        // A game that takes euc_script with its default features keeps the interpreter
+        // (SCRIPT-25): a shipped build runs graphs only as compiled code.
+        let listing = "\
+my_game v0.1.0 (/games/my_game)|default
+euc_script v0.1.0 (/engine/crates/gameplay/euc_script)|default,interpreter
+";
+        assert_eq!(
+            forbidden_features(listing),
+            [(
+                "euc_script@0.1.0".to_string(),
+                "euc_script/interpreter".to_string()
+            )]
+        );
+        assert!(forbidden_features("euc_script v0.1.0 (/engine/crates/gameplay/euc_script)|\n")
+            .is_empty());
+    }
+
+    #[test]
     fn a_refused_feature_names_what_turned_it_on() {
         let tree = ShipTree {
             packages: &["my_game".to_string()],

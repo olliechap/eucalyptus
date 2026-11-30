@@ -11,8 +11,13 @@ side = "shared"
 ships = true
 
 [features]
+default = ["interpreter"]
+# The graph interpreter, and compiled graphs' full register write-back (SCRIPT-25): development
+# only. A shipped game takes euc_script without default features, so its graphs run only as code
+# compiled into the game; the shipping feature check refuses `interpreter` (a dev-only feature).
+interpreter = []
 # The `script_*` agent surface (SCRIPT-12): tools builds only. `euc_engine_mcp` registers it.
-tools = ["dep:euc_agent_surface", "dep:serde_json"]
+tools = ["interpreter", "dep:euc_agent_surface", "dep:serde_json"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
