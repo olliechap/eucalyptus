@@ -758,6 +758,21 @@ impl PageGpu {
 
 /// The console line `euc_client` writes once the page's device lands, naming its backend.
 const BACKEND_LINE: &str = "euc: gpu backend ";
+/// The console line `euc_client` writes once the page's device lands, naming its adapter, its
+/// type and its driver (VER-40 C1). Its adapter retries share the prefix and are not it.
+const ADAPTER_LINE: &str = "euc: gpu adapter ";
+
+/// The page's adapter lines ([`ADAPTER_LINE`], not its retries).
+fn adapter_lines(lines: &[String]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| {
+            line.starts_with(ADAPTER_LINE) && !line.starts_with("euc: gpu adapter retry")
+        })
+        .collect()
+}
+
 /// The console line `euc_client` writes once a page has recovered from a lost device.
 const RECOVERED_LINE: &str = "euc: gpu device recovered";
 /// The fixture's validation-error count line, before its device loss and after the recovery.
@@ -898,6 +913,10 @@ fn smoke_on(
     }
     check_backend(&console_lines(&page.events), gpu)
         .map_err(|err| format!("web smoke failed: {err}"))?;
+    // Which adapter drew, for every run's log (VER-40 C1).
+    for line in adapter_lines(&console_lines(&page.events)) {
+        println!("web smoke ({}): {line}", gpu.backend());
+    }
     if fixture {
         // The fixture loses its device a few frames in; wait for the page to recover and the
         // fixture to count its errors again.
@@ -1142,7 +1161,18 @@ pub fn check_backend(lines: &[String], gpu: PageGpu) -> Result<(), String> {
         .filter_map(|line| line.strip_prefix(BACKEND_LINE))
         .collect();
     match named.as_slice() {
-        [backend] if *backend == gpu.backend() => Ok(()),
+        // VER-40 C1: a WebGPU run's log names the adapter that drew.
+        [backend] if *backend == gpu.backend() => {
+            let named = adapter_lines(lines)
+                .iter()
+                .any(|line| !line[ADAPTER_LINE.len()..].trim_start().starts_with('('));
+            if gpu == PageGpu::WebGpu && !named {
+                return Err(format!(
+                    "the page did not name its WebGPU adapter (no \"{ADAPTER_LINE}<name> ...\" line)"
+                ));
+            }
+            Ok(())
+        }
         [] => Err(format!(
             "the page did not name its GPU backend (no \"{BACKEND_LINE}...\" line)"
         )),
@@ -1935,7 +1965,19 @@ mod tests {
             console("warning", "euc: gpu backend gl"),
         ];
         assert_eq!(console_lines(&events), lines(&["euc: gpu backend webgpu"]));
-        assert!(check_backend(&lines(&["euc: gpu backend webgpu"]), PageGpu::WebGpu).is_ok());
+        let webgpu = lines(&[
+            "euc: gpu backend webgpu",
+            "euc: gpu adapter SwiftShader Device (Subzero) (cpu, 5.0.0)",
+        ]);
+        assert!(check_backend(&webgpu, PageGpu::WebGpu).is_ok());
+        assert_eq!(adapter_lines(&webgpu).len(), 1);
+        // VER-40 C1: a WebGPU run must name its adapter; a retry line is not that.
+        let unnamed = lines(&["euc: gpu backend webgpu", "euc: gpu adapter retry 1"]);
+        let err = check_backend(&unnamed, PageGpu::WebGpu).unwrap_err();
+        assert!(err.contains("did not name its WebGPU adapter"), "{err}");
+        let blank = lines(&["euc: gpu backend webgpu", "euc: gpu adapter  (cpu, )"]);
+        let err = check_backend(&blank, PageGpu::WebGpu).unwrap_err();
+        assert!(err.contains("did not name its WebGPU adapter"), "{err}");
         assert!(check_backend(&lines(&["x", "euc: gpu backend gl"]), PageGpu::Gl).is_ok());
         let err = check_backend(&lines(&["euc: gpu backend gl"]), PageGpu::WebGpu).unwrap_err();
         assert!(err.contains("--enable-unsafe-webgpu"), "{err}");

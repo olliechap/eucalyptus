@@ -2879,10 +2879,24 @@ logged colours match the screenshot.
   `32,64,160`). The swapchain now draws a surface without an sRGB format through an sRGB view of
   its linear one when no format is asked for, and an external texture is viewed in the format it
   was registered with.
+- **The review's conditions** (`reviews/p4w-pr892-review.md`):
+  - C1: once the page's device lands, the client logs `euc: gpu adapter <name> (<type>,
+    <driver>)`. Chrome gives `wgpu` an empty description, so on WebGPU the name is the vendor,
+    architecture and description of the browser's `GPUAdapterInfo` (`google swiftshader` here).
+    Every run prints the line, and `check_backend` fails a WebGPU run without a named one.
+  - C2: on a page `read_texture`, `read_buffer` and `read_timestamps` refuse with `WouldBlock`
+    before they allocate or submit; the page test asserts the submitted serial and the readback
+    ring's stats are unchanged.
+  - C3: `ClientDesc::frame_checks`, off by default and set by the fixture, makes a page's
+    swapchain readable; without it `Client::check_frame` logs `failed: frame checks are off`.
+  - N1 to N3: `TextureReadback` is a future; a layer the texture lacks is refused before the
+    copy; a surface with no format the RHI can name is refused with `RhiError::Surface`.
 - **Tests.** `the_frame_checks_want_a_red_then_a_green_marker` (the WebGPU run fails on a marker
   still red after the key, a marker not red before it, a wrong quadrant, a missing, failed or
   unread check), `the_screenshot_must_match_the_frame_check`,
   `a_check_line_names_each_point_and_its_colour`, `a_window_that_cannot_be_read_says_so`,
+  `frame_checks_are_off_unless_asked_for`, `a_page_on_the_wrong_backend_fails_the_smoke` (now
+  also a WebGPU run with no named adapter),
   `a_texture_reads_back_without_waiting` (native, against `read_texture`),
   `a_page_reads_a_texture_without_waiting` (page mode: the blocking read refuses, the async one
   lands) and `a_surface_without_srgb_draws_through_an_srgb_view`. `xtask web --smoke` passes on

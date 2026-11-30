@@ -25,15 +25,34 @@ struct Ask {
 }
 
 /// The client's frame checks: one asked for, and those whose reads are on their way.
-#[derive(Default)]
 pub(crate) struct FrameChecks {
+    /// [`crate::ClientDesc::frame_checks`].
+    enabled: bool,
     asked: Option<Ask>,
     reading: Vec<(Ask, TextureReadback)>,
 }
 
 impl FrameChecks {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            asked: None,
+            reading: Vec::new(),
+        }
+    }
+
+    /// Whether the game asked for frame checks ([`crate::ClientDesc::frame_checks`]).
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// Asks for the next frame drawn to the window; a second ask before it replaces the first.
+    /// Without [`crate::ClientDesc::frame_checks`] the check fails at once.
     pub(crate) fn ask(&mut self, label: &str, points: &[(&str, [u32; 2])]) {
+        if !self.enabled {
+            log_failed(label, "frame checks are off (ClientDesc::frame_checks)");
+            return;
+        }
         self.asked = Some(Ask {
             label: label.to_string(),
             points: points
@@ -154,10 +173,21 @@ mod tests {
     /// Off a page a window's frame is not checked: the check says so rather than vanishing.
     #[test]
     fn a_window_that_cannot_be_read_says_so() {
-        let mut checks = FrameChecks::default();
+        let mut checks = FrameChecks::new(true);
         checks.ask("key", &[("marker", [0, 0])]);
+        assert!(checks.asked.is_some());
         checks.after_present();
         assert!(checks.asked.is_none());
         assert!(checks.reading.is_empty());
+    }
+
+    /// A game that did not ask for frame checks gets none (C3).
+    #[test]
+    fn frame_checks_are_off_unless_asked_for() {
+        let mut checks = FrameChecks::new(false);
+        assert!(!checks.enabled());
+        checks.ask("key", &[("marker", [0, 0])]);
+        assert!(checks.asked.is_none());
+        assert!(!crate::ClientDesc::new("t", "t").frame_checks);
     }
 }

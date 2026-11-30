@@ -868,6 +868,20 @@ impl TextureReadback {
     }
 }
 
+impl std::future::Future for TextureReadback {
+    type Output = Result<TextureData, RhiError>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = self.get_mut();
+        std::pin::Pin::new(&mut this.readback)
+            .poll(cx)
+            .map(|result| result.map(|mapped| this.pack(&mapped)))
+    }
+}
+
 /// A texture copy's rows, `padded` bytes apart, packed to `unpadded` bytes each.
 fn pack_rows(
     mapped: &[u8],
@@ -2338,6 +2352,7 @@ impl Device {
         first: u32,
         count: u32,
     ) -> Result<Vec<f64>, RhiError> {
+        self.refuse_blocking_read("Device::read_timestamps", "Device::read_timestamps_async")?;
         self.read_timestamps_async(pool, first, count)?.wait(self)
     }
 
@@ -2378,7 +2393,7 @@ impl Device {
 
     /// Copies a buffer range to the CPU. Blocks until the GPU has finished all submitted work.
     pub fn read_buffer(&self, buffer: Buffer, offset: u64, size: u64) -> Result<Vec<u8>, RhiError> {
-        self.alive()?;
+        self.refuse_blocking_read("Device::read_buffer", "Device::read_buffer_async")?;
         let raw = self
             .buffer_raw(buffer)
             .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
@@ -2560,7 +2575,22 @@ impl Device {
         mip: u32,
         layer: u32,
     ) -> Result<TextureData, RhiError> {
+        self.refuse_blocking_read("Device::read_texture", "Device::read_texture_async")?;
         self.read_texture_async(texture, mip, layer)?.wait(self)
+    }
+
+    /// On a page, a blocking read refuses before it allocates or submits anything, so the
+    /// refusal has no side effect (VER-40 C2); a lost device answers `DeviceLost` first.
+    fn refuse_blocking_read(
+        &self,
+        call: &'static str,
+        instead: &'static str,
+    ) -> Result<(), RhiError> {
+        self.alive()?;
+        if self.page().on_page() {
+            return Err(self.page().refuse(call, instead));
+        }
+        Ok(())
     }
 
     /// Starts copying one mip and layer of a texture to the CPU without waiting (VER-40). The
@@ -2598,6 +2628,13 @@ impl Device {
         }
         if mip >= u32::from(desc.mip_levels.max(1)) {
             return Err(validation(format!("{} has no mip {mip}", desc.label)));
+        }
+        let layers = match desc.dimension {
+            TextureDimension::D3 => (desc.extent[2] >> mip).max(1),
+            _ => u32::from(desc.array_layers.max(1)),
+        };
+        if layer >= layers {
+            return Err(validation(format!("{} has no layer {layer}", desc.label)));
         }
         let [width, height] = desc.mip_extent(mip);
         let texel = desc.format.block_bytes();

@@ -146,6 +146,10 @@ pub struct ClientDesc {
     /// none, the built-in one applies. A game that registers memory tags does so before it
     /// opens the client.
     pub budget_profiles: Vec<(String, String)>,
+    /// Whether the game reads its own frames back with [`Client::check_frame`] (VER-40): a
+    /// browser smoke's fixture sets it. On a page it makes the WebGPU canvas copyable, which a
+    /// game that never checks its frames should not ask of the browser. Off by default.
+    pub frame_checks: bool,
 }
 
 impl ClientDesc {
@@ -182,6 +186,7 @@ impl ClientDesc {
                 ..AppDesc::default()
             },
             budget_profiles: Vec::new(),
+            frame_checks: false,
         }
     }
 
@@ -299,7 +304,13 @@ impl OpenWindow {
             report!("{program}: settings: {e}");
         }
         #[cfg_attr(not(feature = "world"), expect(unused_mut))]
-        let mut swapchain = window_swapchain(&device, surface, &window, &|k| settings.value(k))?;
+        let mut swapchain = window_swapchain(
+            &device,
+            surface,
+            &window,
+            &|k| settings.value(k),
+            desc.frame_checks,
+        )?;
         // A package warms its materials' PSO payload (`euc_package::prewarm`), its progress on
         // the swapchain on a first launch; a 2D client has no materials.
         #[cfg(feature = "world")]
@@ -324,6 +335,7 @@ impl OpenWindow {
         let (device, surface) =
             window_device_async(&self.program, &self.window, &|k| self.settings.value(k)).await?;
         crate::web::info(&crate::web::backend_line(device.info().backend));
+        crate::web::info(&crate::web::adapter_line(device.info()).await);
         self.open_on(device, surface)
     }
 }
@@ -692,7 +704,7 @@ impl Client {
             staging_telemetry: StagingTelemetry::new(),
             overlay: Overlay::new(&desc.overlay),
             capture: None,
-            frame_checks: Default::default(),
+            frame_checks: crate::frame_check::FrameChecks::new(desc.frame_checks),
             settings_listeners: Vec::new(),
             frames: 0,
             frame_shots: desc.offscreen && !desc.shots.is_empty(),
@@ -1453,7 +1465,8 @@ impl Client {
     /// `euc: frame check <label> <name>@<x>,<y>=<r>,<g>,<b> ...` (VER-40). Nothing waits, so a
     /// page checks its own frame where a screenshot of a WebGPU canvas is blank. Only a page's
     /// window is checked (its WebGPU canvas copied before the present, its WebGL2 canvas read
-    /// after it); elsewhere the check logs `euc: frame check <label> failed: ...`.
+    /// after it), and only with [`ClientDesc::frame_checks`]; otherwise the check logs
+    /// `euc: frame check <label> failed: ...`.
     /// Offscreen frames are not checked: capture them instead.
     pub fn check_frame(&mut self, label: &str, points: &[(&str, [u32; 2])]) {
         self.frame_checks.ask(label, points);
@@ -1508,7 +1521,8 @@ impl Client {
                 // The old surface goes before the new one is made from the same window.
                 drop(swapchain);
                 let (device, surface) = window_device(&self.program, &window, &lookup)?;
-                let swapchain = window_swapchain(&device, surface, &window, &lookup)?;
+                let readable = self.frame_checks.enabled();
+                let swapchain = window_swapchain(&device, surface, &window, &lookup, readable)?;
                 let format = swapchain.format();
                 self.window = Some(WindowParts { window, swapchain });
                 (device, format)
@@ -1602,7 +1616,8 @@ impl Client {
             landed.map_err(|e| format!("GPU device lost and not recreated: {e}"))?;
         let settings = &self.settings;
         let lookup = |k: &str| settings.value(k);
-        let swapchain = window_swapchain(&device, surface, &window, &lookup)?;
+        let readable = self.frame_checks.enabled();
+        let swapchain = window_swapchain(&device, surface, &window, &lookup, readable)?;
         let format = swapchain.format();
         self.window = Some(WindowParts { window, swapchain });
         self.finish_recovery(device, format, lost)?;
@@ -1915,18 +1930,20 @@ fn draw_boot_warmup(
     }
 }
 
-/// The window's swapchain at its drawing size ([`Client::size`]), in the player's present mode.
+/// The window's swapchain at its drawing size ([`Client::size`]), in the player's present mode,
+/// readable on a page when the game checks its frames (`frame_checks`, VER-40).
 fn window_swapchain(
     device: &Device,
     surface: euc_rhi::Surface,
     window: &Window,
     lookup: SettingLookup<'_>,
+    frame_checks: bool,
 ) -> Result<Swapchain, String> {
     let size = window_drawing_size(window, device.caps().max_texture_dimension_2d);
     let mut desc = SwapchainDesc::new(size);
     desc.present_mode = RhiSettings::from_lookup(lookup).present_mode;
     // A page reads its own frames back for the browser smoke's frame check (VER-40).
-    desc.readable = cfg!(target_arch = "wasm32");
+    desc.readable = frame_checks && cfg!(target_arch = "wasm32");
     device
         .create_swapchain(surface, &desc)
         .map_err(|e| e.to_string())

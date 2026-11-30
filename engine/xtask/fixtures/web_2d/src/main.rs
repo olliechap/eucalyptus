@@ -13,9 +13,10 @@
 //! no validation errors and the frame count rising from line to line, which shows frames are
 //! drawn on both sides of the loss where it cannot read a WebGPU canvas's pixels.
 //!
-//! It also checks its own frame (VER-40), since a screenshot of a WebGPU canvas is blank: the
-//! frame that logs its counts after the recovery, and the frame that draws the key, are read
-//! back and the colours at the marker and the middle of each quadrant logged
+//! It also checks its own frame (VER-40, `ClientDesc::frame_checks`), since a screenshot of a
+//! WebGPU canvas is blank: the frame that logs its counts after the recovery, and the frame that
+//! draws the key, are read back and the colours at the marker and the middle of each quadrant
+//! logged
 //! (`euc: frame check recovered ...` and `euc: frame check key ...`). The smoke wants the
 //! marker red, then green, and the quadrants their colours, and on WebGL2 the same colours in
 //! its screenshot.
@@ -222,6 +223,7 @@ fn log_frames(client: &Client, drawn: u32) {
 fn main() -> ExitCode {
     let mut desc = ClientDesc::new("Web smoke 2D", "web-smoke-2d").two_d();
     desc.input = Fixture::input();
+    desc.frame_checks = true;
     desc.content = Some(euc_client::content_source(
         "WEB_SMOKE_2D_CONTENT",
         concat!(env!("CARGO_MANIFEST_DIR"), "/content"),

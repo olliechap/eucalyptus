@@ -27,6 +27,55 @@ pub(crate) fn backend_line(backend: euc_rhi::BackendKind) -> String {
     format!("euc: gpu backend {}", backend.name())
 }
 
+/// The console line naming the adapter the page's device opened on, its type and driver
+/// (VER-40 C1), so the browser smoke's log shows which adapter drew. A browser's WebGPU gives
+/// `wgpu` only the adapter's description, which Chrome leaves empty, so on WebGPU the line
+/// names the vendor and architecture the browser's `GPUAdapterInfo` gives.
+pub(crate) async fn adapter_line(info: &euc_rhi::AdapterInfo) -> String {
+    let browser = if info.backend == euc_rhi::BackendKind::WebGpu {
+        browser_adapter().await
+    } else {
+        None
+    };
+    match browser {
+        Some(name) => format!(
+            "euc: gpu adapter {name} ({}, the browser's GPUAdapterInfo)",
+            info.device_type.name()
+        ),
+        None => format!(
+            "euc: gpu adapter {} ({}, {})",
+            info.name,
+            info.device_type.name(),
+            info.driver_version
+        ),
+    }
+}
+
+/// The vendor, architecture and description of the adapter `navigator.gpu` gives, when it
+/// gives one with any of them.
+async fn browser_adapter() -> Option<String> {
+    let navigator = web_sys::window()?.navigator();
+    let gpu = js_sys::Reflect::get(&navigator, &"gpu".into()).ok()?;
+    let request: js_sys::Function = js_sys::Reflect::get(&gpu, &"requestAdapter".into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let promise: js_sys::Promise = request.call0(&gpu).ok()?.dyn_into().ok()?;
+    let adapter = JsFuture::from(promise).await.ok()?;
+    let info = js_sys::Reflect::get(&adapter, &"info".into()).ok()?;
+    let field = |key: &str| {
+        js_sys::Reflect::get(&info, &key.into())
+            .ok()
+            .and_then(|v| v.as_string())
+            .filter(|v| !v.is_empty())
+    };
+    let parts: Vec<String> = ["vendor", "architecture", "description"]
+        .into_iter()
+        .filter_map(field)
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 /// Waits `ms` milliseconds on the page's timer, without blocking its thread.
 pub(crate) async fn sleep_ms(ms: i32) {
     let wait = js_sys::Promise::new(&mut |resolve, _| {

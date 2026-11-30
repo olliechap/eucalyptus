@@ -306,9 +306,35 @@ mod tests {
                 None,
             )
             .unwrap();
+        // A refused read allocates and submits nothing (C2), and neither does a refused read of
+        // a buffer.
+        let submitted = device.submitted_serial();
+        let stats = device.readback_stats();
         assert!(matches!(
             device.read_texture(texture, 0, 0),
             Err(RhiError::WouldBlock(_))
+        ));
+        let mut desc = BufferDesc::new("page.texture.buffer", 16, BufferUsage::COPY_SRC);
+        desc.memory = MemoryLocation::DeviceLocal;
+        let buffer = device.create_buffer(&desc).unwrap();
+        assert!(matches!(
+            device.read_buffer(buffer, 0, 16),
+            Err(RhiError::WouldBlock(_))
+        ));
+        assert_eq!(
+            device.submitted_serial(),
+            submitted,
+            "a refusal submits nothing"
+        );
+        assert_eq!(
+            device.readback_stats(),
+            stats,
+            "a refusal allocates nothing"
+        );
+        // A layer the texture does not have is refused before anything is copied (N2).
+        assert!(matches!(
+            device.read_texture_async(texture, 0, 1),
+            Err(RhiError::Validation(_))
         ));
         let mut read = device.read_texture_async(texture, 0, 0).unwrap();
         let mut data = None;

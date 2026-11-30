@@ -216,8 +216,14 @@ impl Swapchain {
         // view of its linear one when no format was asked for, so it shows what an sRGB
         // surface shows (VER-40 found a WebGPU page drawn too dark).
         let view_format = srgb_view(raw_format, desc.format.is_none(), &caps.formats);
-        let format =
-            Format::from_wgpu(view_format.unwrap_or(raw_format)).unwrap_or(Format::Bgra8UnormSrgb);
+        // Its views are made in this format, so a surface whose formats the RHI cannot name is
+        // refused rather than labelled with one it does not have.
+        let format = Format::from_wgpu(view_format.unwrap_or(raw_format)).ok_or_else(|| {
+            RhiError::Surface(format!(
+                "the surface offers no format the RHI can draw to ({:?})",
+                caps.formats
+            ))
+        })?;
         let mut config = surface_config(
             &caps,
             raw_format,
