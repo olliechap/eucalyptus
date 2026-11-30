@@ -1458,6 +1458,21 @@ fn a_middle_connection_is_pruned_and_the_others_kept() {
         assert!(v.is_synced(c, ID, [0, 0]), "{c:?} kept its synced set");
     }
     assert!(v.connection_rows() < rows);
+    // The neighbours kept their pixel buckets too: three more requests, which a fresh bucket
+    // would take whole (15,360 of 16,384), still meet the budget (#887 review N4).
+    for i in [0, 2] {
+        for by in 5..=7 {
+            raw_request(&mut s, i, ID, &four_squares(by));
+        }
+    }
+    s.step();
+    let v = s.server.voxel();
+    for c in [conns[0], conns[2]] {
+        assert!(
+            v.stats().rejected_for(c, BUDGET) >= 2,
+            "{c:?} kept its bucket"
+        );
+    }
 }
 
 #[test]

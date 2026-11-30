@@ -167,21 +167,39 @@ struct Projected {
 /// Whether each connection, asked in ascending order, is one of the clients it walks, which
 /// come in ascending order too: one merge-walk of the two (VOX-13). Asking the same connection
 /// twice in a row gives the same answer.
-struct ClientWalk<I: Iterator<Item = ConnectionId>>(std::iter::Peekable<I>);
+/// Both orders are debug-asserted: an unordered walk would drop live clients' rows.
+struct ClientWalk<I: Iterator<Item = ConnectionId>> {
+    clients: std::iter::Peekable<I>,
+    last: Option<ConnectionId>,
+}
 
 /// Whether every key, in ascending order, is a client: one merge-walk (VOX-13).
 fn all_clients(core: &ReplicationServer, mut keys: impl Iterator<Item = ConnectionId>) -> bool {
-    let mut w = ClientWalk(core.clients().peekable());
+    let mut w = client_walk(core);
     keys.all(|c| w.has(c))
+}
+
+/// A walk over `core`'s clients from the first.
+fn client_walk(core: &ReplicationServer) -> ClientWalk<impl Iterator<Item = ConnectionId> + '_> {
+    ClientWalk {
+        clients: core.clients().peekable(),
+        last: None,
+    }
 }
 
 impl<I: Iterator<Item = ConnectionId>> ClientWalk<I> {
     fn has(&mut self, c: ConnectionId) -> bool {
-        while let Some(&x) = self.0.peek() {
+        debug_assert!(self.last.is_none_or(|l| l <= c), "keys out of order");
+        self.last = Some(c);
+        while let Some(&x) = self.clients.peek() {
             if x >= c {
                 return x == c;
             }
-            self.0.next();
+            self.clients.next();
+            debug_assert!(
+                self.clients.peek().is_none_or(|&y| y > x),
+                "ReplicationServer::clients is out of order"
+            );
         }
         false
     }
@@ -1034,12 +1052,11 @@ impl VoxelNetServer {
         }
     }
 
-    /// The rows of connections that are no longer clients.
     /// Drops the rows of connections that are no longer clients. Every map is keyed in ascending
     /// `ConnectionId` order, as [`ReplicationServer::clients`] yields them, so each is one
     /// merge-walk against the clients, allocating nothing (VOX-13).
     fn prune(&mut self, core: &ReplicationServer) {
-        let walk = || ClientWalk(core.clients().peekable());
+        let walk = || client_walk(core);
         if all_clients(core, self.synced.keys().copied())
             && all_clients(core, self.catchups.keys().copied())
             && all_clients(core, self.buckets.keys().copied())
