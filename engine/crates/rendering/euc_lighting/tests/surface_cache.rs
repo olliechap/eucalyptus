@@ -195,6 +195,7 @@ fn settings(budget_mb: u32, update_texels: u32) -> SurfaceCacheSettings {
         lod_bias: 0,
         bounce_rays: 8,
         lod_distance_m: 16.0,
+        ..SurfaceCacheSettings::default()
     }
 }
 
