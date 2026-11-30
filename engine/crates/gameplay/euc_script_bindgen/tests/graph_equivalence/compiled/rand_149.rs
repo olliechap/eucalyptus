@@ -1,7 +1,7 @@
 //! Graph `rand_149` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x46acd0117b765d83`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x46acd0117b765d83`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_149`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_149", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_149", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x46acd0117b765d83;
@@ -50,15 +50,22 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::CallFunction("fx.mix".to_string()))
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -66,33 +73,43 @@ fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
 fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 6: get "p.int"
     f.charge()?;
-    f.host_get(1, Reg(5)).map_err(|e| rt::at_node(6, e))?;
+    let r5: i64 = rt::int_of(&f.host_value(1, PinType::Int).map_err(|e| rt::at_node(6, e))?);
+    if ALL {
+        f.set(Reg(5), Value::Int(r5));
+    }
     // node 9: get "p.transform"
     f.charge()?;
-    f.host_get(2, Reg(10)).map_err(|e| rt::at_node(9, e))?;
+    let r10: Transform = rt::transform_of(&f.host_value(2, PinType::Transform).map_err(|e| rt::at_node(9, e))?);
+    if ALL {
+        f.set(Reg(10), Value::Transform(r10));
+    }
+    if !ALL { f.charge_n(3)?; }
     // node 8: Break Transform
-    f.charge()?;
-    let r7: Vec3 = f.transform(Reg(10)).translation;
+    if ALL { f.charge()?; }
+    let r7: Vec3 = r10.translation;
     if ALL {
         f.set(Reg(7), Value::Vec3(r7));
     }
-    let r8: Quat = f.transform(Reg(10)).rotation;
+    let r8: Quat = r10.rotation;
     if ALL {
         f.set(Reg(8), Value::Quat(r8));
     }
-    let r9: Vec3 = f.transform(Reg(10)).scale;
+    let r9: Vec3 = r10.scale;
     if ALL {
         f.set(Reg(9), Value::Vec3(r9));
     }
     // node 7: Vec3Dot
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r6: f64 = f64::from(r7.dot(r7));
     if ALL {
         f.set(Reg(6), Value::Float(r6));
     }
     // node 5: call "fx.mix"
-    f.charge()?;
-    f.host_call(0, &[f.get(Reg(5)), Value::Float(r6)], Some(Reg(4))).map_err(|e| rt::at_node(5, e))?;
+    if ALL { f.charge()?; }
+    let r4: f64 = rt::float_of(&f.host_call_value(0, &[Value::Int(r5), Value::Float(r6)], PinType::Float).map_err(|e| rt::at_node(5, e))?);
+    if ALL {
+        f.set(Reg(4), Value::Float(r4));
+    }
     f.end_block(BlockId(0));
     f.charge()?;
     Ok(None)

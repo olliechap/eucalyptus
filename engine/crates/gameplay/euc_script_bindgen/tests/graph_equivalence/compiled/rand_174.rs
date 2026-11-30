@@ -1,7 +1,7 @@
 //! Graph `rand_174` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x0083d2e68380d612`, back end version 2.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x0083d2e68380d612`, back end version 3.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,7 +10,7 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_174`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_174", FINGERPRINT, 2, layout, run::<false>, run::<true>);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_174", FINGERPRINT, 3, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x0083d2e68380d612;
@@ -98,22 +98,29 @@ fn layout() -> GraphLayout {
         .capability(HostCapability::EmitEvents)
 }
 
-/// Runs a block; `ALL` writes every result back, as the interpreter does.
+/// Runs from a block to the end of its path; `ALL` writes every result back, as the interpreter does.
 fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
-    match block.0 {
-        0 => b0::<ALL>(f),
-        1 => b1::<ALL>(f),
-        2 => b2::<ALL>(f),
-        3 => b3::<ALL>(f),
-        4 => b4::<ALL>(f),
-        5 => b5::<ALL>(f),
-        6 => b6::<ALL>(f),
-        7 => b7::<ALL>(f),
-        8 => b8::<ALL>(f),
-        9 => b9::<ALL>(f),
-        10 => b10::<ALL>(f),
-        11 => b11::<ALL>(f),
-        _ => Err(rt::missing_block(block)),
+    let mut block = block;
+    loop {
+        let next = match block.0 {
+            0 => b0::<ALL>(f)?,
+            1 => b1::<ALL>(f)?,
+            2 => b2::<ALL>(f)?,
+            3 => b3::<ALL>(f)?,
+            4 => b4::<ALL>(f)?,
+            5 => b5::<ALL>(f)?,
+            6 => b6::<ALL>(f)?,
+            7 => b7::<ALL>(f)?,
+            8 => b8::<ALL>(f)?,
+            9 => b9::<ALL>(f)?,
+            10 => b10::<ALL>(f)?,
+            11 => b11::<ALL>(f)?,
+            _ => return Err(rt::missing_block(block)),
+        };
+        match next {
+            Some(next) => block = next,
+            None => return Ok(None),
+        }
     }
 }
 
@@ -131,15 +138,19 @@ fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 7: get "p.entity"
     f.charge()?;
-    f.host_get(0, Reg(3)).map_err(|e| rt::at_node(7, e))?;
+    let r3: Option<Entity> = rt::entity_of(&f.host_value(0, PinType::Entity).map_err(|e| rt::at_node(7, e))?);
+    if ALL {
+        f.set(Reg(3), Value::Entity(r3));
+    }
+    if !ALL { f.charge_end(2, BlockId(1))?; }
     // node 6: EntityEq
-    f.charge()?;
-    let r2: bool = f.get(Reg(3)) == Value::Entity(None);
+    if ALL { f.charge()?; }
+    let r2: bool = Value::Entity(r3) == Value::Entity(None);
     if ALL {
         f.set(Reg(2), Value::Bool(r2));
     }
     f.end_block(BlockId(1));
-    f.charge()?;
+    if ALL { f.charge()?; }
     Ok(if r2 { Some(BlockId(2)) } else { Some(BlockId(3)) })
 }
 
@@ -147,7 +158,10 @@ fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 8: call "fx.count"
     f.charge()?;
-    f.host_call(1, &[], Some(Reg(4))).map_err(|e| rt::at_node(8, e))?;
+    let r4: i64 = rt::int_of(&f.host_call_value(1, &[], PinType::Int).map_err(|e| rt::at_node(8, e))?);
+    if ALL {
+        f.set(Reg(4), Value::Int(r4));
+    }
     f.end_block(BlockId(2));
     f.charge()?;
     Ok(None)
@@ -157,11 +171,14 @@ fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 7: get "p.entity"
     f.charge()?;
-    f.host_get(0, Reg(3)).map_err(|e| rt::at_node(7, e))?;
+    let r3: Option<Entity> = rt::entity_of(&f.host_value(0, PinType::Entity).map_err(|e| rt::at_node(7, e))?);
+    if ALL {
+        f.set(Reg(3), Value::Entity(r3));
+    }
     // node 10: call "probe::pick", directly
     f.charge()?;
     let a0 = None;
-    let a1 = f.entity(Reg(3));
+    let a1 = r3;
     f.direct_call();
     let a1 = rt::arg_entity(a1).map_err(|e| rt::at_node(10, rt::arg_failed("probe::pick", "b", e)))?;
     let r5: Option<Entity> = Some(crate::probe::api::pick(a0, a1));
@@ -189,8 +206,9 @@ fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 5, from node 12.
 fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(2)?; }
     // node 16: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r9: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(9), Value::Float(r9));
@@ -200,28 +218,32 @@ fn b5<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(10), Value::Int(r10));
     }
     // node 17: get "p.float"
-    f.charge()?;
-    f.host_get(6, Reg(11)).map_err(|e| rt::at_node(17, e))?;
+    if ALL { f.charge()?; }
+    let r11: f64 = rt::float_of(&f.host_value(6, PinType::Float).map_err(|e| rt::at_node(17, e))?);
+    if ALL {
+        f.set(Reg(11), Value::Float(r11));
+    }
+    if !ALL { f.charge_n(4)?; }
     // node 15: FloatMin
-    f.charge()?;
-    let r8: f64 = rt::float_min(r9, f.float(Reg(11)));
+    if ALL { f.charge()?; }
+    let r8: f64 = rt::float_min(r9, r11);
     if ALL {
         f.set(Reg(8), Value::Float(r8));
     }
     // node 14: Gt
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r7: bool = 0.001 > r8;
     if ALL {
         f.set(Reg(7), Value::Bool(r7));
     }
     // node 13: BoolNot
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r6: bool = !r7;
     if ALL {
         f.set(Reg(6), Value::Bool(r6));
     }
     // node 12: set "p.bool"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.host_set(5, Value::Bool(r6)).map_err(|e| rt::at_node(12, e))?;
     f.end_block(BlockId(5));
     f.charge()?;
@@ -253,18 +275,25 @@ fn b8<const ALL: bool>(f: &mut F<'_>) -> Step {
 fn b9<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 21: get "p.entity"
     f.charge()?;
-    f.host_get(0, Reg(13)).map_err(|e| rt::at_node(21, e))?;
+    let r13: Option<Entity> = rt::entity_of(&f.host_value(0, PinType::Entity).map_err(|e| rt::at_node(21, e))?);
+    if ALL {
+        f.set(Reg(13), Value::Entity(r13));
+    }
+    if !ALL { f.charge_n(9)?; }
     // node 24: variable "v0"
-    f.charge()?;
-    f.load_var(0, Reg(16)).map_err(|e| rt::at_node(24, e))?;
+    if ALL { f.charge()?; }
+    let r16: Option<Entity> = rt::entity_of(&f.var(0).map_err(|e| rt::at_node(24, e))?);
+    if ALL {
+        f.set(Reg(16), Value::Entity(r16));
+    }
     // node 23: EntityValid
-    f.charge()?;
-    let r15: bool = matches!(f.get(Reg(16)), Value::Entity(Some(_)));
+    if ALL { f.charge()?; }
+    let r15: bool = matches!(Value::Entity(r16), Value::Entity(Some(_)));
     if ALL {
         f.set(Reg(15), Value::Bool(r15));
     }
     // node 27: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r19: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(19), Value::Float(r19));
@@ -274,13 +303,13 @@ fn b9<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(20), Value::Int(r20));
     }
     // node 26: Ne
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r18: bool = r19 != 100.0;
     if ALL {
         f.set(Reg(18), Value::Bool(r18));
     }
     // node 29: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r22: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(22), Value::Float(r22));
@@ -290,26 +319,26 @@ fn b9<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(23), Value::Int(r23));
     }
     // node 28: Le
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r21: bool = r22 <= 1234.5678;
     if ALL {
         f.set(Reg(21), Value::Bool(r21));
     }
     // node 25: BoolOr
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r17: bool = r18 || r21;
     if ALL {
         f.set(Reg(17), Value::Bool(r17));
     }
     // node 22: BoolOr
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r14: bool = r15 || r17;
     if ALL {
         f.set(Reg(14), Value::Bool(r14));
     }
     // node 20: call "probe::tag", directly
-    f.charge()?;
-    let a0 = f.entity(Reg(13));
+    if ALL { f.charge()?; }
+    let a0 = r13;
     let a1 = r14;
     let cx = f.direct_call();
     let a0 = rt::arg_entity(a0).map_err(|e| rt::at_node(20, rt::arg_failed("probe::tag", "e", e)))?;
@@ -324,8 +353,9 @@ fn b9<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 10, from node 30.
 fn b10<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(3)?; }
     // node 16: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r9: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(9), Value::Float(r9));
@@ -335,13 +365,13 @@ fn b10<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(10), Value::Int(r10));
     }
     // node 30: Int to Float
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r38: f64 = rt::widen(r10);
     if ALL {
         f.set(Reg(38), Value::Float(r38));
     }
     // node 30: set "p.float"
-    f.charge()?;
+    if ALL { f.charge()?; }
     f.host_set(6, Value::Float(r38)).map_err(|e| rt::at_node(30, e))?;
     f.end_block(BlockId(10));
     f.charge()?;
@@ -350,8 +380,9 @@ fn b10<const ALL: bool>(f: &mut F<'_>) -> Step {
 
 /// Block 11, from node 31.
 fn b11<const ALL: bool>(f: &mut F<'_>) -> Step {
+    if !ALL { f.charge_n(4)?; }
     // node 34: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r27: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(27), Value::Float(r27));
@@ -361,7 +392,7 @@ fn b11<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(28), Value::Int(r28));
     }
     // node 35: time
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r29: f64 = f.game_seconds();
     if ALL {
         f.set(Reg(29), Value::Float(r29));
@@ -371,18 +402,21 @@ fn b11<const ALL: bool>(f: &mut F<'_>) -> Step {
         f.set(Reg(30), Value::Int(r30));
     }
     // node 33: IntRem
-    f.charge()?;
+    if ALL { f.charge()?; }
     let r26: i64 = rt::int_rem(r28, r30);
     if ALL {
         f.set(Reg(26), Value::Int(r26));
     }
     // node 36: get "p.int"
-    f.charge()?;
-    f.host_get(10, Reg(31)).map_err(|e| rt::at_node(36, e))?;
+    if ALL { f.charge()?; }
+    let r31: i64 = rt::int_of(&f.host_value(10, PinType::Int).map_err(|e| rt::at_node(36, e))?);
+    if ALL {
+        f.set(Reg(31), Value::Int(r31));
+    }
     // node 32: call "probe::ratio", directly
     f.charge()?;
     let a0 = r26;
-    let a1 = f.int(Reg(31));
+    let a1 = r31;
     f.direct_call();
     let r25: f64 = crate::probe::api::ratio(a0, a1).map_err(|e| rt::at_node(32, rt::failed("probe::ratio", e)))?;
     if ALL {
@@ -390,7 +424,10 @@ fn b11<const ALL: bool>(f: &mut F<'_>) -> Step {
     }
     // node 31: call "fx.mix"
     f.charge()?;
-    f.host_call(8, &[Value::Int(0), Value::Float(r25)], Some(Reg(24))).map_err(|e| rt::at_node(31, e))?;
+    let r24: f64 = rt::float_of(&f.host_call_value(8, &[Value::Int(0), Value::Float(r25)], PinType::Float).map_err(|e| rt::at_node(31, e))?);
+    if ALL {
+        f.set(Reg(24), Value::Float(r24));
+    }
     f.end_block(BlockId(11));
     f.charge()?;
     Ok(None)
