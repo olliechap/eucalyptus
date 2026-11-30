@@ -85,7 +85,7 @@ fn index_round_trips() {
     let prefix = index.encode();
     assert_eq!(prefix.len() as u64, h.prefix_len());
     assert_eq!(&cooked[..prefix.len()], &prefix[..]);
-    assert_eq!(VtIndex::prefix_len(&cooked[..40]).unwrap(), h.prefix_len());
+    assert_eq!(VtIndex::prefix_len(&cooked[..44]).unwrap(), h.prefix_len());
     assert_eq!(VtIndex::decode(&prefix).unwrap(), index);
     // Pages follow the index, one after another, mip 0 first.
     let (first, len) = index.page_range(0, 0, 0).unwrap();
@@ -96,7 +96,7 @@ fn index_round_trips() {
     assert_eq!(index.page_range(4, 0, 0), None);
     // The fallback is the mean of the image: in the middle of its range.
     assert!(
-        h.fallback.iter().all(|&c| c > 20 && c < 250),
+        h.fallback[..4].iter().all(|&c| c > 20 && c < 250) && h.fallback[4..] == [0; 4],
         "{:?}",
         h.fallback
     );
@@ -107,7 +107,7 @@ fn hostile_headers_are_refused() {
     let cooked = cook(256, 256, &unorm());
     let prefix_len = VtHeader::decode(&cooked).unwrap().prefix_len() as usize;
     let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
-    cases.push(("short", cooked[..39].to_vec()));
+    cases.push(("short", cooked[..43].to_vec()));
     cases.push(("index cut", cooked[..prefix_len - 1].to_vec()));
     let mut edit = |name: &'static str, at: usize, value: u8| {
         let mut bytes = cooked[..prefix_len].to_vec();
@@ -123,12 +123,13 @@ fn hostile_headers_are_refused() {
     edit("mips", 11, 9);
     edit("width", 12, 3);
     edit("page count", 20, 99);
-    edit("total", 28, 1);
-    edit("reserved", 36, 1);
+    edit("fallback past four bytes", 30, 1);
+    edit("total", 32, 1);
+    edit("reserved", 40, 1);
     // A page offset into the index, and one past the end.
-    edit("offset low", 40, 0);
-    edit("offset high", 47, 0x40);
-    edit("page length", 48, 1);
+    edit("offset low", 44, 0);
+    edit("offset high", 51, 0x40);
+    edit("page length", 52, 1);
     for (name, bytes) in cases {
         assert!(VtIndex::decode(&bytes).is_err(), "{name} was accepted");
     }

@@ -212,7 +212,7 @@ fn ground_texture() -> VtHeader {
         layout,
         format: VtPageFormat::Rgba8Srgb,
         address: VtAddress::Clamp,
-        fallback: [90, 110, 70, 255],
+        fallback: [90, 110, 70, 255, 0, 0, 0, 0],
         total_bytes: prefix + pages,
     }
 }
