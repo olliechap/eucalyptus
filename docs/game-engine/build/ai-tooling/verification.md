@@ -3125,6 +3125,20 @@ pipelines over 8 storage buffers in a stage with a checked-in allow-list, starti
 shrank; each fix WP removes its entries. When the list is empty the step becomes the full profile
 run of the 3D crates' tests. Its ci time budget is set here, about 10 minutes. Its `pre-merge.ron`
 step and the allow-list are qa-lead paths: that sign-off goes through the PR's review file.
+- Before the allow-list is taken (K2, `reviews/p4w-pr901-review.md`): `euc_package/tests/pso_warmup.rs`,
+  `euc_materials/tests/gpu.rs` and `euc_materials/tests/pso_cook.rs` make devices with
+  `Device::headless()`, which the profile never reaches. They switch to
+  `Device::headless_for_test()`, keeping their `unwrap` or `expect` under `EUC_REQUIRE_GPU=1`, and
+  a check fails test code under `crates/rendering/**` and `euc_package` that makes a GPU device
+  any other way. `euc_lighting/tests/bench.rs` is excepted (it probes for a missing adapter on
+  purpose). `Renderer::headless()` stays on `Device::headless()`: its callers are tools and agent
+  surfaces, which never take the profile.
+- The counting mechanism (K3): the lifted storage limit is a `DeviceDesc` field, for example
+  `web_profile_storage_per_stage: Option<u32>`, never a second environment variable read inside
+  `profile()`. Only `DeviceDesc::for_test()` sets it; it is ignored unless `web_profile` is on, is
+  capped at the adapter's real limit, and never applies on wasm32.
+- N2: the adapter line says which limits the profile took, "default limits" or "adapter limits
+  (below WebGPU defaults)".
 
 **Tests.** A pipeline added over 8 fails the step; a listed one that rises fails it; one that
 shrinks passes and is printed; the allow-list cannot grow without failing.

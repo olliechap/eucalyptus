@@ -2784,12 +2784,14 @@ The audit also moves the 3D blocking readbacks that return `WouldBlock` on a pag
   - The fixes are filed: REND-47 (pipelines settle), REND-48 (the scene group within 3 of the 8),
     then GEOM-28, MAT-24 and CHAR-24, and VER-42 (a ratchet ci on the over-budget pipelines).
     VER-32 depends on all of them.
-  - Logs: `ci-logs/p4w/rhi35-audit-*.log`. Pass 1 was rerun and stamped at this PR's head in
-    `ci-logs/p4w/rhi35-pass1-at-head.log` (A0): 93 targets fail, every one on the storage limit
-    (fragment 11 and vertex 12 against 8).
+  - Logs: `ci-logs/p4w/rhi35-audit-*.log`. Pass 1 was rerun and stamped at `863f84145` (on main
+    `06088dce`), whose code this PR carries unchanged (`git diff --stat 863f84145 8a5c49c99` is
+    `rhi.md` only; the PR was then rebased onto main `f66c11fb`, which touches no device, limit or
+    pipeline code), in `ci-logs/p4w/rhi35-pass1-at-head.log` (A0): 93 targets fail, every one on
+    the storage limit (fragment 11 and vertex 12 against 8).
   - Passes 2 to 4 kept immediates on, because `wgpu` counts them as a WebGPU feature. Pass 6, at
-    this head with the profile as built (no immediates) and only the storage limit lifted, passes
-    every test (`rhi35-audit-pass6-no-immediates.log`). Pass 5 is void: the source changed under
+    `863f84145`, whose code this PR carries unchanged, with the profile as built (no immediates)
+    and only the storage limit lifted, passes every test (`rhi35-audit-pass6-no-immediates.log`). Pass 5 is void: the source changed under
     it.
 - **The 3D readbacks.**
   - `Renderer::start_capture` returns a `TextureReadback`.

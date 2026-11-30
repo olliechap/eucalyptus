@@ -4456,6 +4456,12 @@ first pipeline there. A native run, and so the WebGPU profile, cannot see it.
   their per-domain fallbacks.
 - `Failed` stays an error wherever it is today. `ready_pipeline` and its copies become one helper
   that returns the handle on `Ready` or `Pending`; readiness is collected per feature.
+- First change (K1, `reviews/p4w-pr901-review.md`): `Device::simulate_page`, and
+  `PageWaits::pretend_page` under it, become `#[cfg(any(test, feature = "test-support"))]`, with
+  `test-support` a non-default euc_rhi feature. Crates enable it only under `[dev-dependencies]`
+  (euc_lighting now, euc_renderer here), and `xtask check-server` or the layers check fails if a
+  `[dependencies]` entry enables `euc_rhi/test-support`. Until then nothing outside tests calls
+  `simulate_page`.
 
 **Tests.** On a device under `Device::simulate_page`, a `Renderer` with its pipelines `Pending`
 reports `ready()` false and presents nothing; after a poll it is ready and its first frame matches

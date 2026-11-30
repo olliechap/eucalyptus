@@ -70,9 +70,6 @@ pub struct GpuInstance {
 }
 
 impl GpuScene {
-    /// Every slot as a shader reads it this frame, after [`Self::upload`]: one compute dispatch
-    /// over the scene's accessors and a blocking read. For tests and tools; it needs compute
-    /// and one storage buffer a stage beyond the scene's.
     /// The GPU's copy of every instance, waiting for it. A page refuses the wait with
     /// `WouldBlock`; it uses [`Self::start_read_instances`].
     pub fn read_instances(&mut self, device: &Device) -> Result<Vec<GpuInstance>, RenderError> {
@@ -80,7 +77,10 @@ impl GpuScene {
     }
 
     /// Starts reading the GPU's copy of every instance back without waiting (RHI-35): the
-    /// readback lands on a later poll ([`PendingInstances::try_take`]).
+    /// readback lands on a later poll ([`PendingInstances::try_take`]). It reads every slot as a
+    /// shader reads it this frame, after [`Self::upload`], with one compute dispatch over the
+    /// scene's accessors. For tests and tools; it needs compute and one storage buffer a stage
+    /// beyond the scene's.
     pub fn start_read_instances(
         &mut self,
         device: &Device,
