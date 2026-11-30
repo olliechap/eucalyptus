@@ -2238,6 +2238,7 @@ Still open:
 - Person check: BUILD-30, IO-16, APIPE-37 (carried from PLAT-24): build the `2d_top_down` starter with `xtask web --content <its cooked content.mpak> --serve`, open it in desktop Chrome on a machine with a real GPU, and confirm the loading line shows, then the game draws with its content and walks on the arrow keys; record the Chrome version and the OS.
 - Person check: RHI-33: in the same run, confirm the page drew through the async device path on WebGL2 (`PAGE_BACKEND`), and that an error before the first frame (serve the page without its `content.mpak`) reaches the console and the loading line.
 - Person check: RHI-34: in desktop Chrome on a machine with a real GPU, the fixture page logs `euc: gpu backend webgpu`, its marker turns green on the key, and after its device loss it logs `euc: gpu device recovered` and draws again; with `--disable-features=WebGPU` it logs `gl` and does the same; record the Chrome version and the OS (reviews/p4w-rhi34-smoke-ruling.md).
+- Person check: VER-40: run `xtask web --smoke` on macOS and on Windows with desktop Chrome; both runs' frame checks must pass with the default switches; record the adapter lines (reviews/p4w-pr892-review.md N5).
 - Person check: AUD-19: in desktop Chrome on real hardware, sound starts after the first click or key press and not before, with no autoplay warning in the console; on a phone, a touch's end starts it, on Android Chrome and on iOS Safari. If iOS Safari stays silent, file a WP that opens the output inside the event that carries the gesture (reviews/done-sweep/retro-AUD-19.md S1).
 - Person check: GEOM-22: look at a real tree's and a real building's impostor shadow on the ground in a viewport against its mesh's.
 - Person check: GEOM-22, GEOM-23, GEOM-24: run `euc_geometry` `tests/impostor.rs` and `euc_terrain_render` `far_trees_cast_their_impostors_shadow` on real GPU hardware; GEOM-23's byte-for-byte GPU and CPU comparisons must hold.
@@ -2908,6 +2909,8 @@ Still open:
   after the key, and the quadrants their colours, on WebGPU and with
   `--disable-features=WebGPU`; on macOS or Windows also that `xtask web --smoke` passes there,
   where the WebGPU run keeps SwiftShader's GL. Record the Chrome version and the OS.
+
+Architect sign-off (delegated, Decision Maker, 2026-11-30, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `euc_rhi` as changed by PR #892 at its merged head, approved, reviews/p4w-pr892-review.md. Merged as 7142bdd5, on the full ci at c030e433 (`ci-logs/p4w/pr892-ci-c030e433.log`), the targeted checks at 1525cdb7 (`ci-logs/p4w/pr892-targeted-1525cdb7.log`) and main's post-merge ci with Miri at 7142bdd5 (`ci-logs/p4w/main-postmerge-ci-7142bdd5.log`), each ending in "ci ok" or exit 0.
 
 ### VER-41 No platform transcendentals in shared simulation code
 
