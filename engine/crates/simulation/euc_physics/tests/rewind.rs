@@ -1513,4 +1513,24 @@ fn changed_statics_past_the_budget_are_counted_and_seen_live() {
     assert_eq!(stats.dropped, 1);
     // The two kept are left out before they came; the dropped one is seen at its live pose.
     assert_eq!(hit_at(&w, tt(3, 0.0), &from_left()), Some(walls[2]));
+    // A view before the dropped change is marked; one at or after it is not (NETC-52).
+    let rewind = w.rewind().unwrap();
+    let newest = rewind.newest_tick();
+    assert!(rewind.misses_dropped_static(tt(3, 0.0)));
+    assert!(rewind.misses_dropped_static(tt(newest - 1, 0.5)));
+    assert!(!rewind.misses_dropped_static(tt(newest, 0.0)));
+}
+
+#[test]
+fn no_dropped_static_marks_no_view() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    for _ in 0..5 {
+        step(&mut w, &jobs);
+    }
+    static_wall(&mut w, wp(0.0, 0.0, 0.0), false);
+    step(&mut w, &jobs);
+    let rewind = w.rewind().unwrap();
+    assert_eq!(rewind.stats().dropped_statics, 0);
+    assert!(!rewind.misses_dropped_static(tt(0, 0.0)));
 }

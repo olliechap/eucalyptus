@@ -2001,7 +2001,7 @@ seeding a buffer from the reconciler's states when an entity leaves prediction; 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PHYS-20, NETC-07 | todo |
+| P4m | XS | PHYS-20, NETC-07 | review |
 
 **Goal.** Filed by the NETC-18 done ruling (`reviews/done-sweep/batch29-ruling.md` Q5 and row 12; `reviews/phys20-pr378-review.md`
 :72 to :75 and N1 :165). PHYS-20 keeps statics in the rewind window and counts the ones it drops
@@ -2014,6 +2014,12 @@ ACHT-01 can discount verdicts taken then.
 
 **Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md)
 (lag compensation), NETC-07, NETC-18.
+
+**Built (review).** The rewind buffer notes the latest tick at which a dropped static's removal or change took effect. `RewindBuffer::misses_dropped_static(at)` (`euc_physics`) is true while that tick is after `at`, and false while no static has been dropped. `LagCompensationStats::degraded` counts each rewound view built for which it is true: `view_at` and `view_back` through `view_rewound`, and each of `cover_views`. Tests:
+- `views_taken_while_the_window_has_dropped_a_static_are_degraded` (`euc_netcode` tests/lagcomp.rs): with room for one removed static, two walls go. Before that, 8 views count no degraded. After it, the newest view is not degraded, a view 5 ticks back is, and 6 of the 7 cover views are.
+- `euc_physics` tests/rewind.rs: `changed_statics_past_the_budget_are_counted_and_seen_live` gains the view-time checks, and `no_dropped_static_marks_no_view` is new.
+
+The counter is server-wide, as `view_failures` is. A per-connection count, if ACHT-01 needs one, is its own change.
 
 ### NETC-53 Netcode calls `euc_math::det` for its transcendentals
 
