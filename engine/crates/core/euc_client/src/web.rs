@@ -27,6 +27,55 @@ pub(crate) fn backend_line(backend: euc_rhi::BackendKind) -> String {
     format!("euc: gpu backend {}", backend.name())
 }
 
+/// The console line naming the adapter the page's device opened on, its type and driver
+/// (VER-40 C1), so the browser smoke's log shows which adapter drew. A browser's WebGPU gives
+/// `wgpu` only the adapter's description, which Chrome leaves empty, so on WebGPU the line
+/// names the vendor and architecture the browser's `GPUAdapterInfo` gives.
+pub(crate) async fn adapter_line(info: &euc_rhi::AdapterInfo) -> String {
+    let browser = if info.backend == euc_rhi::BackendKind::WebGpu {
+        browser_adapter().await
+    } else {
+        None
+    };
+    match browser {
+        Some(name) => format!(
+            "euc: gpu adapter {name} ({}, the browser's GPUAdapterInfo)",
+            info.device_type.name()
+        ),
+        None => format!(
+            "euc: gpu adapter {} ({}, {})",
+            info.name,
+            info.device_type.name(),
+            info.driver_version
+        ),
+    }
+}
+
+/// The vendor, architecture and description of the adapter `navigator.gpu` gives, when it
+/// gives one with any of them.
+async fn browser_adapter() -> Option<String> {
+    let navigator = web_sys::window()?.navigator();
+    let gpu = js_sys::Reflect::get(&navigator, &"gpu".into()).ok()?;
+    let request: js_sys::Function = js_sys::Reflect::get(&gpu, &"requestAdapter".into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let promise: js_sys::Promise = request.call0(&gpu).ok()?.dyn_into().ok()?;
+    let adapter = JsFuture::from(promise).await.ok()?;
+    let info = js_sys::Reflect::get(&adapter, &"info".into()).ok()?;
+    let field = |key: &str| {
+        js_sys::Reflect::get(&info, &key.into())
+            .ok()
+            .and_then(|v| v.as_string())
+            .filter(|v| !v.is_empty())
+    };
+    let parts: Vec<String> = ["vendor", "architecture", "description"]
+        .into_iter()
+        .filter_map(field)
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 /// Waits `ms` milliseconds on the page's timer, without blocking its thread.
 pub(crate) async fn sleep_ms(ms: i32) {
     let wait = js_sys::Promise::new(&mut |resolve, _| {
@@ -89,6 +138,58 @@ pub(crate) fn is_gesture(event: &winit::event::WindowEvent) -> bool {
         }
         _ => false,
     }
+}
+
+/// The colours of the page's canvas at `points` (drawing pixels), red first, `None` outside it
+/// (VER-40). Read through a 2D canvas, which copies the canvas as it was presented in this
+/// task: call it right after the present. `wgpu`'s WebGL2 surface cannot be copied from, so its
+/// frame check reads the canvas this way.
+pub(crate) fn canvas_colours(points: &[[u32; 2]]) -> Result<Vec<Option<[u8; 3]>>, String> {
+    let canvas = page_canvas().ok_or("the page has no canvas")?;
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("the page has no document")?;
+    let probe: web_sys::HtmlCanvasElement = document
+        .create_element("canvas")
+        .map_err(|e| format!("{e:?}"))?
+        .dyn_into()
+        .map_err(|_| "a canvas element is not a canvas")?;
+    probe.set_width(1);
+    probe.set_height(1);
+    let context: web_sys::CanvasRenderingContext2d = probe
+        .get_context("2d")
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("no 2D context")?
+        .dyn_into()
+        .map_err(|_| "the 2D context is not one")?;
+    let (w, h) = (canvas.width(), canvas.height());
+    points
+        .iter()
+        .map(|&[x, y]| {
+            if x >= w || y >= h {
+                return Ok(None);
+            }
+            context.clear_rect(0.0, 0.0, 1.0, 1.0);
+            context
+                .draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+                    &canvas,
+                    f64::from(x),
+                    f64::from(y),
+                    1.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    1.0,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+            let pixel = context
+                .get_image_data(0.0, 0.0, 1.0, 1.0)
+                .map_err(|e| format!("{e:?}"))?
+                .data();
+            Ok(Some([pixel[0], pixel[1], pixel[2]]))
+        })
+        .collect()
 }
 
 /// The page's `<canvas id="euc-canvas">`, when it has one.

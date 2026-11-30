@@ -817,6 +817,93 @@ impl std::future::Future for Readback {
     }
 }
 
+/// A texture's texels on their way to the CPU ([`Device::read_texture_async`], VER-40): a
+/// [`Readback`] of its padded rows, which it packs tightly when taken.
+pub struct TextureReadback {
+    readback: Readback,
+    width: u32,
+    height: u32,
+    format: Format,
+    /// Bytes per row in the copy, and in the texels.
+    padded: u32,
+    unpadded: u32,
+}
+
+impl TextureReadback {
+    /// The texels, once the GPU has finished; `None` while it has not, and after the first
+    /// `Some`. Once the device is lost, a read not yet taken gives `Err(RhiError::DeviceLost)`.
+    pub fn try_take(&mut self) -> Option<Result<TextureData, RhiError>> {
+        let mapped = self.readback.try_take()?;
+        Some(mapped.map(|mapped| self.pack(&mapped)))
+    }
+
+    /// The timeline serial the copy was submitted with.
+    pub fn serial(&self) -> u64 {
+        self.readback.serial()
+    }
+
+    /// Blocks until the texels are ready; a page refuses, as [`Readback::wait`] does.
+    pub fn wait(self, device: &Device) -> Result<TextureData, RhiError> {
+        let Self {
+            readback,
+            width,
+            height,
+            format,
+            padded,
+            unpadded,
+        } = self;
+        let mapped = readback.wait(device)?;
+        Ok(pack_rows(&mapped, width, height, format, padded, unpadded))
+    }
+
+    fn pack(&self, mapped: &[u8]) -> TextureData {
+        pack_rows(
+            mapped,
+            self.width,
+            self.height,
+            self.format,
+            self.padded,
+            self.unpadded,
+        )
+    }
+}
+
+impl std::future::Future for TextureReadback {
+    type Output = Result<TextureData, RhiError>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = self.get_mut();
+        std::pin::Pin::new(&mut this.readback)
+            .poll(cx)
+            .map(|result| result.map(|mapped| this.pack(&mapped)))
+    }
+}
+
+/// A texture copy's rows, `padded` bytes apart, packed to `unpadded` bytes each.
+fn pack_rows(
+    mapped: &[u8],
+    width: u32,
+    height: u32,
+    format: Format,
+    padded: u32,
+    unpadded: u32,
+) -> TextureData {
+    let mut bytes = Vec::with_capacity((unpadded * height) as usize);
+    for row in 0..height {
+        let start = (row * padded) as usize;
+        bytes.extend_from_slice(&mapped[start..start + unpadded as usize]);
+    }
+    TextureData {
+        width,
+        height,
+        format,
+        bytes,
+    }
+}
+
 /// Resolved timestamps on their way to the CPU ([`Device::read_timestamps_async`]). Like
 /// [`Readback`], it is a future.
 pub struct TimestampReadback {
@@ -1809,7 +1896,12 @@ impl Device {
 
     /// Adds a texture the device does not own (a swapchain image).
     pub(crate) fn register_external(&self, raw: wgpu::Texture, desc: TextureDesc) -> Texture {
-        let view = raw.create_view(&wgpu::TextureViewDescriptor::default());
+        // Its views take `desc`'s format, which may be an sRGB view of a linear texture (a
+        // WebGPU canvas, VER-40).
+        let view = raw.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(desc.format.to_wgpu()),
+            ..Default::default()
+        });
         Texture(self.resources_mut().textures.insert(TextureEntry {
             raw,
             desc,
@@ -1888,11 +1980,13 @@ impl Device {
             )));
         }
         let raw = entry.raw.clone();
+        // An external texture is viewed in the format it was registered with (VER-40).
+        let format = desc.format.or(entry.external.then_some(entry.desc.format));
         drop(resources);
         self.scoped(|| {
             raw.create_view(&wgpu::TextureViewDescriptor {
                 label: None,
-                format: desc.format.map(Format::to_wgpu),
+                format: format.map(Format::to_wgpu),
                 dimension: desc.dimension.map(ViewDimension::to_wgpu),
                 usage: None,
                 aspect: match desc.aspect {
@@ -2258,6 +2352,7 @@ impl Device {
         first: u32,
         count: u32,
     ) -> Result<Vec<f64>, RhiError> {
+        self.refuse_blocking_read("Device::read_timestamps", "Device::read_timestamps_async")?;
         self.read_timestamps_async(pool, first, count)?.wait(self)
     }
 
@@ -2298,7 +2393,7 @@ impl Device {
 
     /// Copies a buffer range to the CPU. Blocks until the GPU has finished all submitted work.
     pub fn read_buffer(&self, buffer: Buffer, offset: u64, size: u64) -> Result<Vec<u8>, RhiError> {
-        self.alive()?;
+        self.refuse_blocking_read("Device::read_buffer", "Device::read_buffer_async")?;
         let raw = self
             .buffer_raw(buffer)
             .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
@@ -2480,6 +2575,35 @@ impl Device {
         mip: u32,
         layer: u32,
     ) -> Result<TextureData, RhiError> {
+        self.refuse_blocking_read("Device::read_texture", "Device::read_texture_async")?;
+        self.read_texture_async(texture, mip, layer)?.wait(self)
+    }
+
+    /// On a page, a blocking read refuses before it allocates or submits anything, so the
+    /// refusal has no side effect (VER-40 C2); a lost device answers `DeviceLost` first.
+    fn refuse_blocking_read(
+        &self,
+        call: &'static str,
+        instead: &'static str,
+    ) -> Result<(), RhiError> {
+        self.alive()?;
+        if self.page().on_page() {
+            return Err(self.page().refuse(call, instead));
+        }
+        Ok(())
+    }
+
+    /// Starts copying one mip and layer of a texture to the CPU without waiting (VER-40). The
+    /// copy is submitted now, after all work submitted before this call, so it reads a swapchain
+    /// image drawn this frame when called before its present. Take the texels later with
+    /// [`TextureReadback::try_take`] after [`Device::poll`] or `end_frame`; nothing waits, so a
+    /// page can read its own frame.
+    pub fn read_texture_async(
+        &self,
+        texture: Texture,
+        mip: u32,
+        layer: u32,
+    ) -> Result<TextureReadback, RhiError> {
         self.alive()?;
         refuse_inside_fill()?;
         let (raw, desc) = {
@@ -2504,6 +2628,13 @@ impl Device {
         }
         if mip >= u32::from(desc.mip_levels.max(1)) {
             return Err(validation(format!("{} has no mip {mip}", desc.label)));
+        }
+        let layers = match desc.dimension {
+            TextureDimension::D3 => (desc.extent[2] >> mip).max(1),
+            _ => u32::from(desc.array_layers.max(1)),
+        };
+        if layer >= layers {
+            return Err(validation(format!("{} has no layer {layer}", desc.label)));
         }
         let [width, height] = desc.mip_extent(mip);
         let texel = desc.format.block_bytes();
@@ -2544,17 +2675,13 @@ impl Device {
             );
         })?;
         let serial = self.scoped(|| self.shared.timeline.submit_raw(Vec::new()))?;
-        let mapped = self.ring_readback(slice, size, serial).wait(self)?;
-        let mut bytes = Vec::with_capacity((unpadded * height) as usize);
-        for row in 0..height {
-            let start = (row * padded) as usize;
-            bytes.extend_from_slice(&mapped[start..start + unpadded as usize]);
-        }
-        Ok(TextureData {
+        Ok(TextureReadback {
+            readback: self.ring_readback(slice, size, serial),
             width,
             height,
             format: desc.format,
-            bytes,
+            padded,
+            unpadded,
         })
     }
 
