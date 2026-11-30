@@ -559,6 +559,14 @@ fn every_format_makes_a_texture_or_says_it_cannot() {
         ..TextureDesc::d2("cube", 16, 16, Format::Rgba8Unorm, TextureUsage::SAMPLED)
     };
     device.create_texture(&cube).unwrap();
+    let flat = TextureDesc {
+        extent: [16, 8, 1],
+        ..cube.clone()
+    };
+    assert!(
+        device.create_texture(&flat).is_err(),
+        "a cube's faces are square"
+    );
     let volume = TextureDesc {
         dimension: euc_rhi::TextureDimension::D3,
         extent: [8, 8, 8],

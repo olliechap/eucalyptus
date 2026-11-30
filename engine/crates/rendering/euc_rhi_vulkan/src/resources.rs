@@ -323,6 +323,12 @@ impl Device {
         if desc.format.is_compressed() && !self.shared.caps.texture_compression_bc {
             return Err(RhiError::Unsupported("BC texture compression"));
         }
+        if desc.dimension == TextureDimension::Cube && w != h {
+            return Err(encoder_state(format!(
+                "cube texture {} is {w}x{h}; a cube's faces are square",
+                desc.label
+            )));
+        }
         let layers = u32::from(desc.array_layers.max(1));
         let (image_type, flags, extent, layers) = match desc.dimension {
             TextureDimension::D1 => (
@@ -378,10 +384,20 @@ impl Device {
             ))
         };
         let limits = supported.map_err(|_| unsupported())?;
+        let multisampled = samples != vk::SampleCountFlags::TYPE_1;
         if samples.is_empty()
             || !limits.sample_counts.contains(samples)
             || layers > limits.max_array_layers
-            || desc.mip_levels.max(1) as u32 > limits.max_mip_levels
+            || u32::from(desc.mip_levels.max(1)) > limits.max_mip_levels
+            || extent[0] > limits.max_extent.width
+            || extent[1] > limits.max_extent.height
+            || extent[2] > limits.max_extent.depth
+            // A multisampled image is 2D with one mip and is not a cube
+            // (VUID-VkImageCreateInfo-samples-02257).
+            || (multisampled
+                && (desc.mip_levels > 1
+                    || image_type != vk::ImageType::TYPE_2D
+                    || flags.contains(vk::ImageCreateFlags::CUBE_COMPATIBLE)))
         {
             return Err(unsupported());
         }

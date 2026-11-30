@@ -259,7 +259,11 @@ fn the_aliasing_check_follows_validation() {
         encoder.barriers(&[use_of(a)]);
         encoder.barriers(&[use_of(b)]);
     });
-    assert_eq!(aliasing_errors(&device), 0, "rhi.validate off checks nothing");
+    assert_eq!(
+        aliasing_errors(&device),
+        0,
+        "rhi.validate off checks nothing"
+    );
     device.set_validation(true);
     device.wait_idle().unwrap();
 }
