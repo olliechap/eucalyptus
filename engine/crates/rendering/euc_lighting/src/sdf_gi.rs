@@ -177,7 +177,10 @@ mod tests {
         // Outdoors beside a sunlit wall: the sky's reflection whole, and the light beyond the
         // sky's added as even radiance.
         let (f, a) = sdf_gi_specular([300.0, 100.0, 50.0, 1.0], [100.0, 100.0, 50.0], 1.0);
-        assert!(near(f, [1.0; 3]) && near(a, [200.0 / PI, 0.0, 0.0]), "{f:?} {a:?}");
+        assert!(
+            near(f, [1.0; 3]) && near(a, [200.0 / PI, 0.0, 0.0]),
+            "{f:?} {a:?}"
+        );
         // No weight, no change; half the weight, half of each.
         let (f, a) = sdf_gi_specular([300.0; 4], [100.0; 3], 0.0);
         assert!(near(f, [1.0; 3]) && near(a, [0.0; 3]));

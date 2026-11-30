@@ -2,6 +2,8 @@
 //! the resolve) against the path-traced reference at Medium and High, the response to a light
 //! switched on and a door opened (`test_gi_response`, the budget row "GI lag after light switch /
 //! door open"), and the leaking test (a sealed room beside a sunlit one, thin walls included).
+//! LGT-44 adds the white furnace (the energy row) and 300 frames of a static camera (the temporal
+//! row), and holds the others to what it reached.
 //!
 //! The scenes are boxes in the shared rig (`common`), held by the GI caches with fields and
 //! cards made as the cook's defaults make them (`common::gi`). The reference is traced once at
@@ -294,13 +296,13 @@ fn the_reference_is_the_scene_s() {
 
 #[test]
 fn medium_and_high_match_the_path_traced_reference() {
-    // Bounds by POST-03's rule: the measured FLIP times 1.3, rounded up to three decimals.
-    // Measured on lavapipe: Medium 0.1637, High 0.1504, screen-space GI 0.7506. Both are above
-    // the module spec's ceilings (0.10 Medium, 0.05 High): the walls and ceiling away from the
-    // sunlit patch are 20% to 35% darker than the reference (Still open in LGT-42).
+    // Medium at the module spec's ceiling, 0.10 (LGT-44; measured on lavapipe 0.0950).
+    // High over its ceiling, 0.05, by POST-03's rule: the measured FLIP times 1.3, rounded up to
+    // three decimals (measured 0.0802; Still open in LGT-44). LGT-42's bounds were 0.213 and
+    // 0.196.
     let cases = [
-        ("sdf_gi_medium", QualityTier::Medium, 0.213f32),
-        ("sdf_gi_high", QualityTier::High, 0.196f32),
+        ("sdf_gi_medium", QualityTier::Medium, 0.100f32),
+        ("sdf_gi_high", QualityTier::High, 0.105f32),
     ];
     let Some(device) = Device::headless_for_test() else {
         return;
@@ -331,15 +333,15 @@ fn medium_and_high_match_the_path_traced_reference() {
             result.mean, result.p99
         );
         assert!(result.mean <= bound, "{name}: FLIP {}", result.mean);
-        // Far closer than the screen-space GI it replaces, and within 20% of the reference's
-        // light (measured 16.5% and 15.7% under it).
+        // Far closer than the screen-space GI it replaces, and within 8% of the reference's
+        // light (measured 4.6% under at Medium, 0.9% over at High; LGT-42 held it to 20%).
         assert!(
             result.mean <= 0.5 * ssgi_flip,
             "{name}: {} {ssgi_flip}",
             result.mean
         );
         assert!(
-            (got - want).abs() <= 0.2 * want,
+            (got - want).abs() <= 0.08 * want,
             "{name}: {got} against {want}"
         );
         against_golden(&device, name, &image);
@@ -406,12 +408,14 @@ fn test_gi_response() {
         });
         eprintln!("{t:?} lamp: {lamp} frames to 90%; {curve:.2?}");
         assert!(rig.r.device().take_validation_errors().is_empty());
-        // The budget row's hard limit, 8 frames. Measured on lavapipe: Medium door 4, lamp 8;
-        // High door 7, lamp 7. The target, 4, holds only for Medium's door (Still open in LGT-42).
-        for (name, frames) in [("door", door), ("lamp", lamp)] {
+        // The budget row's target, 4 frames, for the door; the lamp at what is reached, under
+        // the hard limit of 8 (LGT-44, Still open). Measured on lavapipe: door 4 and 4 frames, lamp 6 and 6 at
+        // Medium and High. LGT-42
+        // held both to 8.
+        for (name, frames, bound) in [("door", door, 4), ("lamp", lamp, 6)] {
             assert!(
-                frames <= 8,
-                "{t:?} {name}: {frames} frames, the hard limit is 8"
+                frames <= bound,
+                "{t:?} {name}: {frames} frames, at most {bound}"
             );
         }
     }
@@ -560,7 +564,11 @@ fn the_white_furnace_keeps_its_energy() {
             .filter(|c| c[3] > 0.0)
             .map(|c| c[1] / std::f32::consts::PI)
             .collect();
-        assert!(served.len() * 10 >= probes.len() * 9, "{t:?}: {}", served.len());
+        assert!(
+            served.len() * 10 >= probes.len() * 9,
+            "{t:?}: {}",
+            served.len()
+        );
         let mean = served.iter().sum::<f32>() / served.len() as f32;
         let error = mean / expected - 1.0;
         eprintln!(
@@ -627,191 +635,16 @@ fn the_gi_is_stable_over_300_frames() {
             100.0 * pixel,
             100.0 * view
         );
-    }
-}
-
-// ----- DIAG (temporary) -----
-
-fn decode_ref(reference: &Image) -> Vec<f32> {
-    reference
-        .rgba
-        .chunks(4)
-        .map(|p| {
-            let c = p[1] as f32 / 255.0;
-            let l = if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            };
-            if p[1] == 255 {
-                f32::NAN
-            } else {
-                l / GI_EXPOSURE
-            }
-        })
-        .collect()
-}
-
-fn grid(name: &str, num: &[f32], den: &[f32]) {
-    eprintln!("{name} (percent of the reference, 8x8 blocks of the 128² image)");
-    for by in 0..16 {
-        let mut line = String::new();
-        for bx in 0..16 {
-            let (mut a, mut b) = (0.0f64, 0.0f64);
-            for y in 0..8 {
-                for x in 0..8 {
-                    let i = (by * 8 + y) * 128 + bx * 8 + x;
-                    if num[i].is_finite() && den[i].is_finite() {
-                        a += num[i] as f64;
-                        b += den[i] as f64;
-                    }
-                }
-            }
-            line += &format!("{:4.0}", if b > 0.0 { 100.0 * a / b } else { -1.0 });
-        }
-        eprintln!("{line}");
-    }
-}
-
-#[test]
-#[ignore]
-fn diag_window_room() {
-    let Some(device) = Device::headless_for_test() else {
-        return;
-    };
-    let setup = window_room(false);
-    let reference = if std::env::var_os("DIAG_LAMBERT").is_some() {
-        let mut scene = setup.reference();
-        for m in &mut scene.materials {
-            m.specular = None;
-        }
-        let traced = PathTracer::new(&device, &scene)
-            .expect("tracer")
-            .render(&setup.camera(GOLDEN), 1024, GI_REF_SEED)
-            .expect("trace");
-        let img = decode_ref(&reference_image(&device));
-        let lam: Vec<f32> = traced
-            .pixels
-            .iter()
-            .map(|c| {
-                if c[1] * GI_EXPOSURE >= 1.0 {
-                    f32::NAN
-                } else {
-                    c[1]
-                }
-            })
-            .collect();
-        grid("lambert reference / reference", &lam, &img);
-        lam
-    } else {
-        decode_ref(&reference_image(&device))
-    };
-    let t = match std::env::var("DIAG_TIER").as_deref() {
-        Ok("medium") => QualityTier::Medium,
-        _ => QualityTier::High,
-    };
-    let mut rig = gi_rig(&setup, tier(t), RENDER).expect("device");
-    let lit = shoot_lit(&mut rig, FRAMES, AVERAGED);
-    let probes = rig.lighting.read_screen_probes(rig.r.device()).unwrap();
-    let valid: Vec<[f32; 3]> = probes.iter().map(|c| [c[3], c[3], c[3]]).collect();
-    let out0 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/diag");
-    std::fs::create_dir_all(&out0).unwrap();
-    to_image(&valid, RENDER, 1.0).save_png(&out0.join(format!("validity_{t:?}.png"))).unwrap();
-    let lit = half(&lit, RENDER);
-    let e: Vec<[f32; 3]> = probes.iter().map(|c| [c[0], c[1], c[2]]).collect();
-    let e = half(&e, RENDER);
-    let a = stored(0.5) / std::f32::consts::PI;
-    let lit_g: Vec<f32> = lit.iter().map(|c| c[1]).collect();
-    let ind: Vec<f32> = e.iter().map(|c| c[1] * a).collect();
-    let direct: Vec<f32> = lit_g.iter().zip(&ind).map(|(l, i)| l - i).collect();
-    let ref_ind: Vec<f32> = reference.iter().zip(&direct).map(|(r, d)| r - d).collect();
-    grid("lit / reference", &lit_g, &reference);
-    grid(
-        "gathered indirect / (reference - lit's direct)",
-        &ind,
-        &ref_ind,
-    );
-    rig.lighting
-        .set_debug(euc_lighting::LightingDebug::SurfaceCache);
-    rig.render();
-    let card = rig.lighting.read_screen_probes(rig.r.device()).unwrap();
-    let card: Vec<[f32; 3]> = card
-        .iter()
-        .map(|c| {
-            if c[0] == 1.0 && c[1] == 0.0 && c[2] == 1.0 {
-                [f32::NAN; 3]
-            } else {
-                [c[0], c[1], c[2]]
-            }
-        })
-        .collect();
-    let card = half(&card, RENDER);
-    let card_g: Vec<f32> = card.iter().map(|c| c[1]).collect();
-    grid(
-        "surface cache card radiance / reference",
-        &card_g,
-        &reference,
-    );
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/diag");
-    std::fs::create_dir_all(&out).unwrap();
-    to_image(&lit, GOLDEN, GI_EXPOSURE)
-        .save_png(&out.join(format!("lit_{t:?}.png")))
-        .unwrap();
-    to_image(
-        &card
-            .iter()
-            .map(|c| c.map(|v| if v.is_finite() { v } else { 0.0 }))
-            .collect::<Vec<_>>(),
-        GOLDEN,
-        GI_EXPOSURE,
-    )
-    .save_png(&out.join(format!("card_{t:?}.png")))
-    .unwrap();
-    let mean = |v: &[f32]| {
-        let f: Vec<f32> = v.iter().copied().filter(|x| x.is_finite()).collect();
-        f.iter().sum::<f32>() / f.len() as f32
-    };
-    eprintln!(
-        "means: reference {:.1} lit {:.1} card {:.1} indirect {:.1} ref-indirect {:.1}",
-        mean(&reference),
-        mean(&lit_g),
-        mean(&card_g),
-        mean(&ind),
-        mean(&ref_ind)
-    );
-}
-
-#[test]
-#[ignore]
-fn diag_furnace() {
-    let setup = furnace(0.5, 100.0);
-    let t = match std::env::var("DIAG_TIER").as_deref() {
-        Ok("high") => QualityTier::High,
-        _ => QualityTier::Medium,
-    };
-    let mut rig = gi_rig(&setup, tier(t), 128).expect("device");
-    for _ in 0..64 {
-        rig.render();
-    }
-    let p = rig.lighting.read_screen_probes(rig.r.device()).unwrap();
-    let lit = rig.read(LIT_HDR).unwrap();
-    rig.lighting.set_debug(euc_lighting::LightingDebug::SurfaceCache);
-    rig.render();
-    let card = rig.lighting.read_screen_probes(rig.r.device()).unwrap();
-    let magenta = card.iter().filter(|c| c[0] == 1.0 && c[1] == 0.0 && c[2] == 1.0).count();
-    let cards: Vec<f32> = card.iter().filter(|c| !(c[0] == 1.0 && c[1] == 0.0)).map(|c| c[1]).collect();
-    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
-    let gathered: Vec<f32> = p.iter().map(|c| c[1] / std::f32::consts::PI).collect();
-    let lit_g: Vec<f32> = lit.iter().map(|c| c[1]).collect();
-    eprintln!("{t:?}: card radiance {:.1} (magenta {magenta}), gathered {:.1}, lit {:.1}", mean(&cards), mean(&gathered), mean(&lit_g));
-    // Rows of 16 px: gathered over rows.
-    for by in 0..8 {
-        let mut line = String::new();
-        for bx in 0..8 {
-            let mut s = 0.0;
-            for y in 0..16 { for x in 0..16 { s += gathered[(by*16+y)*128 + bx*16+x]; } }
-            line += &format!("{:6.1}", s / 256.0);
-        }
-        eprintln!("{line}");
+        // Bounds by POST-03's rule, the measured values times 1.3 (Medium 19.3% and 1.86%,
+        // High 11.2% and 1.64% on lavapipe). The module spec's row asks for 1% variance: read
+        // as the relative variance σ²/μ², High measures 1.26% and Medium 3.7%; read as σ/μ, the
+        // screen probes' gather is ten to twenty times over it without TAA (Still open in
+        // LGT-44).
+        let bound = match t {
+            QualityTier::Medium => 0.251,
+            _ => 0.146,
+        };
+        assert!(pixel <= bound, "{t:?}: per-pixel σ/μ {pixel}");
+        assert!(view <= 0.025, "{t:?}: the view's σ/μ {view}");
     }
 }
