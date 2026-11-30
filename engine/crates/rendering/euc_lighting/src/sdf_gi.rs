@@ -5,9 +5,14 @@
 //! The resolve of the view the GI caches follow reads `lighting.screen_probes.diffuse` (rgb
 //! irradiance, a validity weight). The weight it gives the probes is their validity times a fade
 //! over the last [`SDF_GI_FADE`] of the reach (where the clipmap and the radiance cache end); the
-//! rest is the baked fallback (a lightmap where one is drawn, else the probes or the sky). GTAO
-//! darkens the fallback; the probes already hold their gather's bent-normal visibility, so GTAO
-//! darkens them only when `r.gi.screen_probe_gtao` is on.
+//! rest is the baked fallback (a lightmap where one is drawn, else the probes or the sky). Where
+//! the fallback is only the sky the probes' validity does not count, only whether any probe
+//! serves the pixel (LGT-42): the sky is no answer indoors, and a crease's few agreeing probes
+//! are. GTAO darkens the fallback; the probes already hold their gather's bent-normal
+//! visibility, so GTAO darkens them only when `r.gi.screen_probe_gtao` is on. Without reflection
+//! captures the specular's environment (the probes or the sky) is scaled by the screen probes'
+//! irradiance over that source's, never brightened ([`sdf_gi_specular`]), so a sealed room does
+//! not reflect the sky either.
 
 use euc_rhi::{Buffer, Device, Texture};
 
@@ -33,11 +38,15 @@ pub fn sdf_gi_reach_m(s: &LightingSettings) -> f32 {
     clip_half.min(rc_half) as f32
 }
 
-/// The weight of the screen probes at a pixel: their validity (0 to 1) times a fade from 1 to 0
-/// over the last [`SDF_GI_FADE`] of `reach_m` by the pixel's distance from the camera. A reach
-/// of 0 fades nothing.
-pub fn sdf_gi_weight(validity: f32, distance_m: f32, reach_m: f32) -> f32 {
-    let v = validity.clamp(0.0, 1.0);
+/// The weight of the screen probes at a pixel: their validity (0 to 1) where the fallback is
+/// `baked` light (a lightmap or probes), else 1 wherever any probe serves it (validity above 0),
+/// times a fade from 1 to 0 over the last [`SDF_GI_FADE`] of `reach_m` by the pixel's distance
+/// from the camera. A reach of 0 fades nothing.
+pub fn sdf_gi_weight(validity: f32, distance_m: f32, reach_m: f32, baked: bool) -> f32 {
+    let mut v = validity.clamp(0.0, 1.0);
+    if !baked {
+        v = if v > 0.0 { 1.0 } else { 0.0 };
+    }
     if reach_m <= 0.0 {
         return v;
     }
@@ -52,6 +61,8 @@ pub struct SdfGiPixel {
     pub probes: [f32; 4],
     /// The baked fallback's irradiance: the lightmap's, or the probes' or the sky's.
     pub fallback: [f32; 3],
+    /// Whether the fallback is baked light (a lightmap or probes), not only the sky.
+    pub baked: bool,
     /// Distance from the camera, metres.
     pub distance_m: f32,
     /// The material's baked occlusion (the albedo target's alpha).
@@ -64,7 +75,7 @@ pub struct SdfGiPixel {
 /// `fallback × (1 − w) × ao + probes × w × ao_p`, with `ao` the material's occlusion times GTAO
 /// and `ao_p` the material's alone, or times GTAO with `gtao_on_probes`.
 pub fn sdf_gi_diffuse(px: &SdfGiPixel, reach_m: f32, gtao_on_probes: bool) -> [f32; 3] {
-    let w = sdf_gi_weight(px.probes[3], px.distance_m, reach_m);
+    let w = sdf_gi_weight(px.probes[3], px.distance_m, reach_m, px.baked);
     let ao = px.material_ao * px.gtao;
     let ao_p = if gtao_on_probes { ao } else { px.material_ao };
     let mut out = [0.0; 3];
@@ -72,6 +83,16 @@ pub fn sdf_gi_diffuse(px: &SdfGiPixel, reach_m: f32, gtao_on_probes: bool) -> [f
         *o = px.fallback[c] * (1.0 - w) * ao + px.probes[c] * w * ao_p;
     }
     out
+}
+
+/// The factor on the specular's environment light without reflection captures (LGT-42): per
+/// channel the screen probes' irradiance over the irradiance of that environment (`ambient`:
+/// the probes' or the sky's) at the pixel's normal, at most 1, blended in by the weight `w`.
+pub fn sdf_gi_specular(probes: [f32; 4], ambient: [f32; 3], w: f32) -> [f32; 3] {
+    std::array::from_fn(|c| {
+        let ratio = (probes[c] / ambient[c].max(1e-4)).clamp(0.0, 1.0);
+        1.0 + (ratio - 1.0) * w
+    })
 }
 
 /// SDF GI's GPU memory, bytes (LGT-41): what [`crate::LightingHandle::gi_memory`] reports.
@@ -120,16 +141,35 @@ mod tests {
 
     #[test]
     fn the_weight_fades_with_validity_and_reach() {
-        assert_eq!(sdf_gi_weight(1.0, 10.0, 100.0), 1.0);
-        assert_eq!(sdf_gi_weight(0.25, 10.0, 100.0), 0.25);
-        assert_eq!(sdf_gi_weight(2.0, 10.0, 100.0), 1.0);
-        assert_eq!(sdf_gi_weight(-1.0, 10.0, 100.0), 0.0);
+        let baked = true;
+        assert_eq!(sdf_gi_weight(1.0, 10.0, 100.0, baked), 1.0);
+        assert_eq!(sdf_gi_weight(0.25, 10.0, 100.0, baked), 0.25);
+        assert_eq!(sdf_gi_weight(2.0, 10.0, 100.0, baked), 1.0);
+        assert_eq!(sdf_gi_weight(-1.0, 10.0, 100.0, baked), 0.0);
         // The last fifth of the reach fades linearly.
-        assert_eq!(sdf_gi_weight(1.0, 80.0, 100.0), 1.0);
-        assert!((sdf_gi_weight(1.0, 90.0, 100.0) - 0.5).abs() < 1e-6);
-        assert_eq!(sdf_gi_weight(1.0, 100.0, 100.0), 0.0);
-        assert_eq!(sdf_gi_weight(1.0, 500.0, 100.0), 0.0);
-        assert_eq!(sdf_gi_weight(0.5, 500.0, 0.0), 0.5);
+        assert_eq!(sdf_gi_weight(1.0, 80.0, 100.0, baked), 1.0);
+        assert!((sdf_gi_weight(1.0, 90.0, 100.0, baked) - 0.5).abs() < 1e-6);
+        assert_eq!(sdf_gi_weight(1.0, 100.0, 100.0, baked), 0.0);
+        assert_eq!(sdf_gi_weight(1.0, 500.0, 100.0, baked), 0.0);
+        assert_eq!(sdf_gi_weight(0.5, 500.0, 0.0, baked), 0.5);
+        // With only the sky behind them, any probe serving the pixel is taken whole (LGT-42).
+        assert_eq!(sdf_gi_weight(0.25, 10.0, 100.0, false), 1.0);
+        assert_eq!(sdf_gi_weight(0.0, 10.0, 100.0, false), 0.0);
+        assert!((sdf_gi_weight(0.25, 90.0, 100.0, false) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_specular_is_only_ever_darkened() {
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-6);
+        // A sealed room: the probes see a tenth of the sky's light, so its reflection keeps a
+        // tenth; outdoors (the probes as bright as the sky, or brighter) it keeps all of it.
+        let s = sdf_gi_specular([10.0, 20.0, 0.0, 1.0], [100.0, 100.0, 100.0], 1.0);
+        assert!(near(s, [0.1, 0.2, 0.0]), "{s:?}");
+        let s = sdf_gi_specular([300.0, 100.0, 50.0, 1.0], [100.0, 100.0, 50.0], 1.0);
+        assert!(near(s, [1.0; 3]), "{s:?}");
+        assert!(near(sdf_gi_specular([10.0; 4], [100.0; 3], 0.0), [1.0; 3]));
+        assert!(near(sdf_gi_specular([10.0; 4], [100.0; 3], 0.5), [0.55; 3]));
+        assert!(near(sdf_gi_specular([10.0; 4], [0.0; 3], 1.0), [1.0; 3]));
     }
 
     #[test]
@@ -137,6 +177,7 @@ mod tests {
         let px = |validity: f32| SdfGiPixel {
             probes: [100.0, 50.0, 10.0, validity],
             fallback: [20.0, 40.0, 60.0],
+            baked: true,
             distance_m: 5.0,
             material_ao: 1.0,
             gtao: 1.0,

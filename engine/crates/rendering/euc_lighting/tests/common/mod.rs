@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod gi;
+
 use euc_lighting::reference::{
     PathTracer, RefArea, RefAreaShape, RefCamera, RefMaterial, RefPoint, RefScene, RefSun,
 };
