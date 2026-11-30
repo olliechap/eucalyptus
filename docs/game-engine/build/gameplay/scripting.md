@@ -2339,7 +2339,7 @@ budgets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-27 | todo |
+| P4 | M | SCRIPT-27 | doing |
 
 **Scope.** Filed by SCRIPT-27, which measured compiled graphs at 1.3× the interpreter over the
 corpus (where generated code is 7% of a compiled tick; the host's event dispatch, allocation
@@ -2353,6 +2353,101 @@ entries that take it) instead of a scan of every module's entries per event, kee
 without a `String` per raise, and time a module once per tick rather than per run. Keep the
 corpus, the logic graphs and the strict golden as SCRIPT-27 left them, and measure with the
 same bench; the module spec's 10 to 30× is a person's reading against the result.
+
+**Goal.** A block boundary inside one path costs a compare and a jump, a register one block
+computes and a later block of the same run reads stays a Rust local, and the host's cost per
+event and per module is a lookup, with no allocation for an event a graph raises or a name the
+host already knows and one clock read per module run. Behaviour is SCRIPT-27's to the op: the
+same op counts, the same op at which a budget runs out, the same faults, messages and
+breakpoint hits, the corpus whole-state under `WriteBack::All` and observable under `Live`, the
+logic graphs' budget sweep, the strict golden unchanged. Both back ends share the host's
+savings; the bench reports absolute per-tick times beside the ratios.
+
+**Read first.** Module spec "Visual scripting" (interpreter, Rust back end, events), invariant
+6, Performance budgets; this build spec's SCRIPT-06, SCRIPT-25 and SCRIPT-27 (their Built
+paragraphs: write-back, charge groups, the bench); `euc_script/src/host.rs` (`tick`, `drain`,
+`run_entries`), `interp.rs` (`ScriptEvent`, `Frame::emit`, `sequence`, `delay`),
+`emit_rust.rs`; `euc_script_bindgen/tests/graph_equivalence/run.rs` (what "observable" is).
+
+**Change.**
+- `euc_script`: `src/emit_rust.rs` (path analysis, registers across blocks, inlined
+  successors, one `run` function); `src/compiled.rs` (`EMIT_VERSION` 4); a new `src/events.rs`
+  (event names, the queued event, each module's entry index); `src/host.rs` (dispatch by index,
+  timing per run boundary); `src/interp.rs` (`Frame::emit` queues an id; `Frame` carries the
+  module's event ids); `src/lib.rs` (the host's name table and queue).
+- Generated code emitted again: the corpus and logic graphs (`euc_script_bindgen`), the engine
+  graphs and `graphs.lock` (`euc_script_engine_api`), `euc_script`'s `tests/compiled_only/`.
+- Docs: this WP, the module spec (Implementation status), `progress.md`; the bench's baseline
+  re-synced (`budgets-sync`).
+- No new crate, dependency, setting or `layers.ron` change. `ScriptEvent` and the host's raise
+  methods keep their signatures.
+
+**Design.**
+- **Paths.** A run of generated `run` starts at a block the host can start at (an entry's
+  block, a sequence's target, a delay's continuation) and follows in-path edges (goto, both
+  branch targets, a gate's exit, a do-once's and a zero-tick delay's continuation). A forward
+  must-be-local analysis over those edges (a start block begins with nothing; a block's out set
+  is what it binds as a local and does not write through the frame afterwards, plus its in set
+  less what it writes through the frame) gives each block the registers every way into it has
+  in a local. A read of such a register uses the local, and a register no block reads through
+  the frame any more is no longer written back under `Live` (and `RustEmit::local_registers`
+  lists it, so the equivalence test leaves it out of the observable state). The gen and kill
+  sets come from a pass with no seeds, which binds no more than a seeded pass, so the analysis
+  is sound; the emitter still walks the program the same way in its usage pass and its output
+  pass, so the write-back decision is the emitted code's own.
+- **One function, inlined successors.** `run` is one function: a `loop` over a `match` on the
+  block, one arm per block that is a start or has more than one way in; a block whose only way
+  in is a goto from one other block is emitted inline after it, in the same scope, so the
+  locals and frame reads of the block before carry over. Registers some arm reads from a local
+  it did not bind are declared once at the top of `run` and assigned, not shadowed, wherever
+  they are bound. Charges, breakpoint checks (`end_block`) and terminators keep their order.
+- **Event index.** The host keeps a table of event names with dense ids (`events::EventNames`),
+  filled from every loaded program's entries and emitted names; it never shrinks. Each module
+  keeps an entry index built from its program against that table (rebuilt when its program
+  changes): the entries for begin-play, tick, each custom name, and each trigger name (its own
+  entries and the any-trigger ones, in entry order) or any other trigger. The queue holds an
+  event kind, a name id (or, for a name no program knew when it was raised, the name, looked up
+  again when it runs) and the other entity. `Frame::emit` queues the program's id for the
+  name; `raise_custom` and `trigger_enter` allocate only for a name no program has. Dispatch
+  order (modules in load order, entries in entry order) is unchanged.
+- **Timing.** A module's time is read once per run: from the end of the last module run (or
+  the end of the tick's setup) to the end of its own, in nanoseconds summed over the tick, so
+  the host's dispatch to a module counts as its time and two runs in a row share one clock
+  read. A module that runs nothing reads no clock.
+- **`EMIT_VERSION` 4**: generated functions change shape, so code at version 3 is stale.
+
+**API.** No public signature changes except `EMIT_VERSION`:
+
+```rust
+// euc_script
+pub const EMIT_VERSION: u32 = 4;
+```
+
+**Steps.**
+1. Host: names, queue, entry index, timing; the interpreter's tests and the corpus unchanged.
+2. Emitter: paths, must-be-local analysis, one `run` with inlined successors; `EMIT_VERSION` 4.
+3. Emit every checked-in generated module again; equivalence in both modes; strict golden.
+4. Bench before and after, baseline re-synced, docs.
+
+**Tests.** `euc_script` unit tests: events raised by name before the graph that takes them is
+loaded still run; an any-trigger entry and a named one run in entry order; a graph's emitted
+events reach other modules in load order; an event no program names dispatches nothing and is
+counted. `euc_script_bindgen/tests/graph_equivalence.rs`: the existing corpus and logic tests
+(both modes, tight budgets, from code), `charges_are_grouped`, `most_results_stay_in_locals`,
+and new `registers_cross_blocks_in_locals` (the logic graphs keep a register computed in one
+block and read in another out of the frame) and `successors_are_inlined` (the logic graphs'
+code has fewer `match` arms than blocks). `graph_equivalence_strict.rs` unchanged and passing.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_script`, `-p euc_script --no-default-features`,
+`-p euc_script_bindgen`, `-p euc_script_engine_api`; `check-graphs -p euc_script_engine_api`,
+`budgets-sync --check`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** The must-be-local analysis only seeds what every way in binds; a hoisted register is
+never shadowed; starts include every sequence target and delay continuation; an inlined block
+has exactly one way in; dispatch order is load order then entry order; a name raised before
+its graph loads still runs; the emitted text is the same twice.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting", Performance
 budgets.
