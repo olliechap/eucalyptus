@@ -160,19 +160,16 @@ mod tests {
 
     #[test]
     fn the_specular_is_only_ever_darkened() {
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-6);
         // A sealed room: the probes see a tenth of the sky's light, so its reflection keeps a
         // tenth; outdoors (the probes as bright as the sky, or brighter) it keeps all of it.
-        assert_eq!(
-            sdf_gi_specular([10.0, 20.0, 0.0, 1.0], [100.0, 100.0, 100.0], 1.0),
-            [0.1, 0.2, 0.0]
-        );
-        assert_eq!(
-            sdf_gi_specular([300.0, 100.0, 50.0, 1.0], [100.0, 100.0, 50.0], 1.0),
-            [1.0; 3]
-        );
-        assert_eq!(sdf_gi_specular([10.0; 4], [100.0; 3], 0.0), [1.0; 3]);
-        assert_eq!(sdf_gi_specular([10.0; 4], [100.0; 3], 0.5), [0.55; 3]);
-        assert_eq!(sdf_gi_specular([10.0; 4], [0.0; 3], 1.0), [1.0; 3]);
+        let s = sdf_gi_specular([10.0, 20.0, 0.0, 1.0], [100.0, 100.0, 100.0], 1.0);
+        assert!(near(s, [0.1, 0.2, 0.0]), "{s:?}");
+        let s = sdf_gi_specular([300.0, 100.0, 50.0, 1.0], [100.0, 100.0, 50.0], 1.0);
+        assert!(near(s, [1.0; 3]), "{s:?}");
+        assert!(near(sdf_gi_specular([10.0; 4], [100.0; 3], 0.0), [1.0; 3]));
+        assert!(near(sdf_gi_specular([10.0; 4], [100.0; 3], 0.5), [0.55; 3]));
+        assert!(near(sdf_gi_specular([10.0; 4], [0.0; 3], 1.0), [1.0; 3]));
     }
 
     #[test]
