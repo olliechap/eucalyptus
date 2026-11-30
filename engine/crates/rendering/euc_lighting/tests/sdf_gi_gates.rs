@@ -621,7 +621,11 @@ fn stability(rig: &mut Rig, warm: u32, frames: u32) -> (f32, f32, f32) {
     let mm = means.iter().sum::<f64>() / f;
     let mv = means.iter().map(|m| (m - mm) * (m - mm)).sum::<f64>() / f;
     let c = counted.max(1) as f64;
-    ((cv / c) as f32, (steady / c) as f32, (mv.sqrt() / mm) as f32)
+    (
+        (cv / c) as f32,
+        (steady / c) as f32,
+        (mv.sqrt() / mm) as f32,
+    )
 }
 
 #[test]
