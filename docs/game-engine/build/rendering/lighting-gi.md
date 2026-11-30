@@ -1549,7 +1549,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-40 | in_progress |
+| P4 | M | LGT-40 | doing |
 
 **Goal.** Make SDF GI the Medium (and, until LGT-10, High and Ultra) tier's diffuse indirect
 light. Under `r.gi.method` `sdf` or `hwrt`, the view the GI caches follow reads LGT-40's
