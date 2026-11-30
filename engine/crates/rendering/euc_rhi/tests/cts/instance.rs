@@ -1,7 +1,7 @@
 //! Instance, adapters and capabilities: listing, picking, the caps a `wgpu`-class backend
 //! promises, and the JSON capability report.
 
-use euc_rhi::*;
+use crate::target::*;
 
 use crate::util::*;
 
@@ -94,14 +94,16 @@ fn probe_lists_adapters_with_caps() {
     assert!(adapters.iter().any(|a| a.name == device.info().name));
 }
 
-#[test]
-fn wgpu_class_backends_report_tier_t0_at_most() {
-    let Some(device) = device() else { return };
-    let caps = device.caps();
-    assert_eq!(caps.tier, FeatureTier::T0);
-    assert!(!caps.mesh_shaders && !caps.ray_query && !caps.ray_pipelines);
-    assert!(!caps.async_compute, "one queue on wgpu");
-    assert_eq!(caps.low_latency, LatencyBackend::Fallback);
+wgpu_only! {
+    #[test]
+    fn wgpu_class_backends_report_tier_t0_at_most() {
+        let Some(device) = device() else { return };
+        let caps = device.caps();
+        assert_eq!(caps.tier, FeatureTier::T0);
+        assert!(!caps.mesh_shaders && !caps.ray_query && !caps.ray_pipelines);
+        assert!(!caps.async_compute, "one queue on wgpu");
+        assert_eq!(caps.low_latency, LatencyBackend::Fallback);
+    }
 }
 
 #[test]
@@ -154,11 +156,13 @@ fn timestamps_in_encoders_imply_pass_timestamps() {
     }
 }
 
-#[test]
-fn dedicated_memory_is_zero_on_wgpu() {
-    // The module spec: wgpu does not report an adapter's memory, so it is always 0 for now.
-    let Some(device) = device() else { return };
-    assert_eq!(device.info().dedicated_memory_bytes, 0);
+wgpu_only! {
+    #[test]
+    fn dedicated_memory_is_zero_on_wgpu() {
+        // The module spec: wgpu does not report an adapter's memory, so it is always 0 for now.
+        let Some(device) = device() else { return };
+        assert_eq!(device.info().dedicated_memory_bytes, 0);
+    }
 }
 
 #[test]

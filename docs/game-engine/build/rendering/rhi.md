@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [rendering/rhi.md](../../modules/rendering/rhi.md) |
-| Crates | `euc_rhi` (L2, over `wgpu`); `euc_rhi_vulkan`, `euc_rhi_d3d12`, `euc_rhi_metal` are specified, not built |
+| Crates | `euc_rhi` (L2, over `wgpu`); `euc_rhi_vulkan` (L2, over `ash`: instance, device, queues and fences, RHI-10a); `euc_rhi_d3d12`, `euc_rhi_metal` are specified, not built |
 | Level now | v1 on `wgpu` |
 | Next level | v1 complete (M1), low-latency present and PSO cache for the 3D slice (P3a), native backends (P4 to P5) |
 | Checked against | `main` at `7ae8947` |
@@ -38,7 +38,13 @@
   borrowed descriptions, attachment lists on the stack, the encoder's lists and breadcrumbs
   reused; what a steady frame's passes still allocate is `wgpu`'s own (33 in the renderer's
   bench, from 171).
-- **Missing:** native backends, issued split barriers and aliasing, bindless heap, separate compute
+- The Vulkan backend's first slice (RHI-10a, review): `euc_rhi_vulkan` over `ash` lists Vulkan 1.3
+  adapters with their caps and memory heaps and makes a device with graphics, async compute and
+  copy queues on the adapter's families, one timeline of serials, timeline fences and pooled
+  command lists; the CTS's instance, device and queue files run on it through a `target` module.
+  Nothing uses it yet.
+- **Missing:** the Vulkan backend's memory, staging, readback and passes (RHI-10b on), D3D12 and
+  Metal, issued split barriers and aliasing, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
   Settings: 11 keys, 4 live.
 
@@ -546,29 +552,383 @@ here.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-1.md` C9 to C12, with the `euc_rhi` sign-off (delegated) for RHI-09's own paths (not `start_readback`'s pre-existing add or the in-place read hazards, filed as RHI-27); conformance record `reviews/done-sweep/RHI-09.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
-### RHI-10 Vulkan backend: device, queues and memory
+### The Vulkan backend, split (was RHI-10)
+
+RHI-10 (P4, XL, depends on RHI-09) was split on 2026-11-30 into four packages, in order:
+RHI-10a (instance, device, queues and fences, and the conformance suite's backend target),
+RHI-10b (TLSF heaps, buffers and textures, aliasing), RHI-10c (persistently mapped staging,
+ReBAR uploads and copies) and RHI-10d (readback and the rest of the buffer and texture suite).
+RHI-11 now depends on RHI-10d. The outline's scope is covered by the four: `euc_rhi_vulkan` over
+`ash`; instance, device, queue families; TLSF heaps with aliasing; persistently mapped staging
+behind `StagingRing` (same serial rule) and ReBAR `DeviceUpload` writes; a reviewed `unsafe`
+allowance with a `SAFETY` comment on every block; and `tests/cts/` (RHI-09) as the target, its
+`wgpu`-only tests (`wgpu_class_backends_report_tier_t0_at_most`,
+`dedicated_memory_is_zero_on_wgpu`, and the `wgpu` interop tests in `commands.rs` when that
+area joins) gated by backend.
+
+### RHI-10a Vulkan instance, device and queues, and the CTS backend target
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | RHI-09 | todo |
+| P4 | L | RHI-09 | review |
 
-**Scope.** `euc_rhi_vulkan` over `ash`: instance, device, queue families, TLSF heaps with aliasing;
-persistently mapped staging behind `StagingRing` (same serial rule) and ReBAR `DeviceUpload` writes.
-`unsafe` is needed here; the crate gets a reviewed `unsafe` allowance and every block a `SAFETY`
-comment.
+**Goal.** A new crate, `euc_rhi_vulkan`, opens Vulkan through `ash`, lists the adapters it can
+use with the `DeviceCaps` a Vulkan 1.3 device reports, and makes a device whose graphics, async
+compute and copy queues sit on the adapter's queue families, with one device timeline of
+submission serials, timeline fences, command lists in pooled command buffers, the validation log
+and device loss, all in the shape of `euc_rhi`'s API. The conformance suite's instance, device
+and queue files run on it unchanged. Nothing in the engine uses it yet: `wgpu` stays the backend
+every game runs on.
 
-**Spec.** Task slicing step 8.
+**Read first.** Module spec: Architecture (backends under the API crate), Resource model,
+Synchronisation, "Task slicing" step 8, the eight invariants, "Human review required". RHI-09's
+Built paragraph above; `tests/cts/` (`util.rs`, `instance.rs`, `device.rs`, `queues.rs`);
+`euc_rhi/src/queue.rs` (`Fence`, `Queue::submit` and its ordering rules), `src/device.rs`
+(`Instance`, `best_adapter`, `end_frame`, `set_max_frames_in_flight`), `src/caps.rs`,
+`src/validation.rs`. README §7.3 (`unsafe` policy). The Vulkan 1.3 spec chapters on queues,
+timeline semaphores (`VkSemaphoreTypeCreateInfo`, `vkQueueSubmit2`, `vkWaitSemaphores`) and
+"Lost Device".
 
-**Conformance.** `tests/cts/` (RHI-09) is the target. Its tests of `wgpu`-only behaviour are gated
-by backend when this backend joins the suite: `wgpu_class_backends_report_tier_t0_at_most`, the
-`wgpu` interop tests in `commands.rs` (`wgpu_render_pass_interop_runs_only_inside_a_pass`,
-`lists_submit_through_wgpu_on_the_device_timeline`) and `dedicated_memory_is_zero_on_wgpu`.
+**Change.**
+- `engine/crates/rendering/euc_rhi_vulkan` (new, L2, client side, ships): `src/instance.rs`,
+  `src/caps.rs`, `src/device.rs`, `src/queue.rs`, `src/command.rs`, `src/log.rs`;
+  `tests/cts/` (the suite's target on this backend) and `tests/vulkan.rs`.
+- `engine/Cargo.toml`: the member, `euc_rhi_vulkan`, and `ash = "0.38"` (MIT OR Apache-2.0; the
+  minor line `wgpu` 30 already builds on, so `Cargo.lock` gains no crate).
+- `engine/layers.ron` (protected): `euc_rhi_vulkan` at L2 and the peer edge
+  `("euc_rhi_vulkan", "euc_rhi")`.
+- `euc_rhi/tests/cts/`: a `target` module the area files take their API from, with the
+  `wgpu_only!` and `needs!(areas; ...)` gates; `instance.rs`, `device.rs` and `queues.rs` use it.
+  No `euc_rhi` source changes.
+
+**API.**
+
+```rust
+// euc_rhi_vulkan; descriptions, caps and errors are euc_rhi's.
+pub const MIN_API_VERSION: u32;                 // Vulkan 1.3
+pub const VALIDATION_LAYER: &CStr;              // VK_LAYER_KHRONOS_validation
+pub fn probe() -> Vec<euc_rhi::AdapterInfo>;
+
+pub struct Instance;
+impl Instance {
+    pub fn new(desc: &InstanceDesc) -> Result<Instance, RhiError>;   // no loader: no adapters
+    pub fn adapters(&self) -> Vec<AdapterInfo>;
+    pub fn best_adapter(&self) -> Option<AdapterId>;
+    pub fn memory_heaps(&self, adapter: AdapterId) -> Option<Vec<MemoryHeap>>;
+    pub fn validation_layer(&self) -> bool;
+    pub fn create_device(&self, adapter: AdapterId, desc: &DeviceDesc) -> Result<Device, RhiError>;
+}
+
+#[derive(Clone)] pub struct Device;
+impl Device {
+    pub fn label(&self) -> &str; pub fn info(&self) -> &AdapterInfo; pub fn info_json(&self) -> String;
+    pub fn caps(&self) -> &DeviceCaps; pub fn memory_heaps(&self) -> &[MemoryHeap];
+    pub fn queue_plan(&self) -> &QueuePlan; pub fn validation_layer(&self) -> bool;
+    pub fn queue(&self, kind: QueueKind) -> Queue;
+    pub fn encoder(&self, kind: QueueKind) -> CommandEncoder;
+    pub fn encoder_labeled(&self, kind: QueueKind, label: &str) -> CommandEncoder;
+    pub fn submit_with(&self, label: &str, record: impl FnOnce(&mut CommandEncoder)) -> u64;
+    pub fn create_fence(&self, initial: u64) -> Result<Fence, RhiError>;
+    pub fn submitted_serial(&self) -> u64; pub fn completed_serial(&self) -> u64;
+    pub fn poll(&self); pub fn wait_idle(&self) -> Result<(), RhiError>; pub fn end_frame(&self, frame: u64);
+    pub fn set_max_frames_in_flight(&self, frames: u8); pub fn max_frames_in_flight(&self) -> u8;
+    pub fn set_validation(&self, on: bool); pub fn validation_enabled(&self) -> bool;
+    pub fn take_validation_errors(&self) -> Vec<RhiValidationError>; pub fn validation_error_count(&self) -> u64;
+    pub fn is_lost(&self) -> bool; pub fn simulate_loss(&self, reason: &str);
+    pub fn command_pools(&self) -> (usize, usize);          // (in flight, free)
+}
+pub struct Queue;      // kind(), submit(lists, waits, signals) -> Result<u64, RhiError>
+pub struct Fence;      // signalled_value(), completed_value(), wait(value, timeout)
+pub struct CommandEncoder;  // device(), queue(), stats(), finish() -> CommandList
+pub struct CommandList;     // queue(), stats()
+pub struct MemoryHeap { pub size: u64, pub device_local: bool }
+pub struct QueueFamily { pub graphics: bool, pub compute: bool, pub transfer: bool, pub count: u32 }
+pub struct QueueSlot { pub family: u32, pub index: u32 }
+pub struct QueuePlan { pub queues: Vec<QueueSlot>, pub graphics: usize, pub compute: usize, pub copy: usize }
+pub fn plan_queues(families: &[QueueFamily]) -> Option<QueuePlan>;
+```
+
+**Steps.**
+1. The crate, its manifest (the `unsafe` allowance in `[lints.rust]`, `undocumented_unsafe_blocks`
+   denied) and the layer entry.
+2. The instance: `ash::Entry::load`, the validation layer and `VK_EXT_debug_utils` when asked for
+   and installed, errors routed to each live device's log, portability enumeration where offered.
+3. Adapters: Vulkan 1.3 with timeline semaphores, `synchronization2` and dynamic rendering, and a
+   graphics-and-compute family, or not listed; `DeviceCaps` from properties, features and format
+   properties; memory heaps; the queue plan.
+4. The device: one queue per planned slot, a timeline semaphore per queue, the optional features
+   the caps report.
+5. The timeline: serials under one submit lock, `completed` from each queue's semaphore and
+   pending serials, `wait_serial` on the newest pending serial per queue at or before the target.
+6. Fences as timeline semaphores with `euc_rhi`'s rules; a fence dropped in flight is destroyed
+   once its last submit completes.
+7. Command lists in pooled command buffers, recycled by serial.
+8. Loss: `VK_ERROR_DEVICE_LOST` from a submit, wait or counter read, or `simulate_loss`, freezes
+   the timeline; every later call returns `DeviceLost` or does nothing.
+9. The CTS `target` module and gates; the Vulkan test target including the three area files.
+
+**Tests.** The suite's `instance.rs`, `device.rs` and `queues.rs` on this backend (44 tests;
+tests of areas not built and of `wgpu`-only promises are dropped by the gates), and the same
+files on `euc_rhi` unchanged (451 tests). `tests/vulkan.rs`: adapters are Vulkan and listed by
+`wgpu` too, caps agree with `wgpu`'s device on the same adapter, memory heaps back
+`dedicated_memory_bytes`, the queue plan names a queue per kind, fences chain work across every
+queue, completed never passes submitted under three submitting threads, command pools recycle and
+a dropped list gives its pool back, one frame in flight drains the queue, a fence dropped in
+flight outlives its submit, a list for another kind is reported, another device's fence is
+refused, a lost device refuses everything and never panics. Unit tests: the queue plan on six
+family shapes, the validation log's cap and the layer sink. The Khronos layer checks every test
+device when installed (it is here), and `no_errors` fails on its errors.
+
+**Settings.** None. `rhi.backend` lists Vulkan at phase 4 and stays without `live: true`: nothing
+reads it until `euc_rhi` can forward to a native backend.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Every `unsafe` block's `SAFETY` comment names the Vulkan rule it relies on; nothing
+outside `euc_rhi*` names a Vulkan type; the gates drop only tests of areas not built and of
+`wgpu`-only promises.
+
+**Built (review).** As above. `euc_rhi_vulkan` builds on every platform (the loader is opened at
+run time, so a machine without Vulkan finds no adapter); on lavapipe the CTS target runs 44 tests,
+`tests/vulkan.rs` 15 and the unit tests 9, with the validation layer on and clean.
+Provisional on: RHI-09 (done).
+Choices:
+- **The backend speaks `euc_rhi`'s types, from a crate below it in use.** `euc_rhi_vulkan`
+  depends on `euc_rhi` for descriptions, caps, errors and validation kinds, so a caller sees one
+  shape on either backend, and its own types have `euc_rhi`'s names and calls. `euc_rhi::Device`
+  holds `wgpu` objects in 86 public calls; making it forward to a native backend now, when only
+  device and queues exist, would put a backend check in every call for no caller. The
+  forwarding (a backend enum in `euc_rhi`'s types, or a backend trait the API crate defines and
+  the native crates implement) is decided when memory and copies exist (RHI-10c or RHI-12),
+  with `rhi.backend` going live then.
+- **The suite reaches the backend through a `target` module, not a copy.** The area files take
+  their API from `crate::target`; `euc_rhi`'s is `pub use euc_rhi::*`, the Vulkan target names
+  this crate's types and includes the files by path. `wgpu_only!` and `needs!(areas; ...)` keep
+  every test on `euc_rhi` and drop, on Vulkan, the `wgpu`-only ones and those of areas not built
+  (`memory`, `staging`, `readback`, `commands`, `pipelines`); each later slice turns its arm on.
+  The suite's text stays one file per area, and a native backend cannot pass by editing a copy.
+- **Vulkan 1.3 is the floor.** Timeline semaphores, `synchronization2`, dynamic rendering and
+  `maintenance4` are core there, and the later slices need all four; adapters below it (old
+  mobile drivers) keep `wgpu`. Lavapipe and every desktop driver since 2022 are 1.3.
+- **One device timeline over a timeline semaphore per queue.** Every submit takes the next serial
+  of one counter under one lock and signals it on its queue's semaphore, so serials keep
+  `euc_rhi`'s meaning (rise across queue kinds, `completed` covers every serial before it) and
+  each semaphore's values rise. The lock serialises submits; RHI-11 can take it per queue once the
+  render graph submits from several threads.
+- **Queue kinds map onto families.** Graphics takes the first graphics-and-compute family; async
+  compute a compute-only family, else a second graphics queue, else shares graphics; copy a
+  transfer-only family, else a spare compute queue, else a spare graphics queue, else shares async
+  compute. `caps.async_compute` is true only when async compute has its own queue. A list recorded
+  for one kind and submitted to another runs when both share a family (as on `wgpu`, with the same
+  `EncoderState` report) and is dropped otherwise, since Vulkan cannot run it there.
+- **Caps report what this backend does.** Mesh shaders, ray tracing and vendor latency stay off
+  and the tier T0 until RHI-14 and RHI-16 build them, though the hardware may have them; limits are
+  the driver's (above `wgpu`'s where `wgpu` holds them down). `dedicated_memory_bytes` is the sum of
+  device-local heaps on discrete and virtual adapters and 0 on integrated and CPU ones, whose
+  memory is the system's; `memory_heaps` gives the heaps themselves.
+- **Fences are timeline semaphores** with `euc_rhi`'s rules checked under the submit lock: a wait
+  on a value no submit promised, or a signal that does not raise its fence, refuses the submit
+  before anything reaches Vulkan, so no queue waits on a signal never submitted.
+- **One command pool per list, recycled by serial.** Recording needs no lock, any thread records,
+  and a pool is reset whole when its submit completes or its list is dropped; at most 64 free
+  pools are kept.
+- **The validation layer is used when installed, never required**, through
+  `InstanceDesc::api_validation`; the test targets ask for it. Its errors go to every live
+  device's log of that instance as `ValidationKind::Backend` (the callback names no device).
+- **`simulate_loss` changes only this backend's view**: Vulkan cannot lose a device on request.
+Still open:
+- Where `euc_rhi::Device` forwards to native backends, and when `rhi.backend` goes live
+  (RHI-10c or RHI-12).
+- Debug names on Vulkan objects from labels (`vkSetDebugUtilsObjectNameEXT`), for captures.
+- Submits from several threads at once without the one submit lock (RHI-11).
+- A real loss on a real driver (lavapipe cannot lose a device).
+- Person check: the `unsafe` allowance in `euc_rhi_vulkan/Cargo.toml` (`unsafe_code = "allow"`,
+  README §7.3 lists `euc_rhi*`); Miri cannot run foreign calls, so the lavapipe tests run every
+  block instead of the Miri or loom test §7.3 names.
+- Person check: the new crate's `layers.ron` entry (L2) and the peer edge
+  `("euc_rhi_vulkan", "euc_rhi")`.
+- Person check: the queue plan and the timeline on a discrete GPU with dedicated compute and
+  transfer families (lavapipe has one family with one queue, so every kind shares it there).
+
+### RHI-10b Vulkan memory: TLSF heaps, buffers, textures and aliasing
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | RHI-10a | todo |
+
+**Goal.** Buffers and textures on the Vulkan backend, in memory the backend carves itself: a TLSF
+sub-allocator over 256 MiB blocks per memory type, dedicated allocations for render targets of
+32 MiB and up and wherever the driver prefers one, placed resources in an aliasing heap with the
+RHI validating that aliased resources are never live at once, deferred destruction by serial, the
+memory report, and the driver's budget per heap class.
+
+**Read first.** Module spec: Resource model (memory, budgets), "What to build" item 5 (GPU memory
+manager), Memory layout and hot path rules, RHI-D3 and RHI-D10, invariant 2. RHI-10a's Built
+paragraph. `euc_rhi/src/device.rs` (`create_buffer`, `create_texture`, `destroy_*`,
+`memory_report`, `RhiMemoryReport`, `buffer_desc`, `texture_desc`), `src/handle.rs` (generational
+handles), `src/types.rs` (`BufferDesc`, `TextureDesc`, `MemoryLocation`, `Format`); the CTS's
+`buffers.rs`, `textures.rs`, `lifetime.rs`, `views_samplers.rs`. Memory module spec
+(`MemoryPressure`, `MemTag::Gpu*`). The Vulkan spec's memory chapter, `VK_EXT_memory_budget`,
+`VkMemoryDedicatedRequirements`, and the aliasing rules in "Memory Aliasing".
+
+**Change.** `euc_rhi_vulkan`: `src/tlsf.rs` (the allocator, no Vulkan in it), `src/memory.rs`
+(blocks per memory type, dedicated allocations, budgets), `src/resources.rs` (buffer and texture
+pools of generational handles, deferred destruction), `src/alias.rs` (the aliasing heap and its
+checks); the CTS target's `memory` arm. `euc_rhi`: the placed-resource calls in the shared API
+(on `wgpu` a placed resource is a dedicated one and the aliasing checks still run), so both
+backends share them, and their CTS file. `layers.ron` unchanged.
+
+**API.**
+
+```rust
+// Both backends (euc_rhi's shape):
+impl Device {
+    pub fn create_buffer(&self, desc: &BufferDesc) -> Result<Buffer, RhiError>;
+    pub fn create_texture(&self, desc: &TextureDesc) -> Result<Texture, RhiError>;
+    pub fn destroy_buffer(&self, buffer: Buffer); pub fn destroy_texture(&self, texture: Texture);
+    pub fn buffer_desc(&self, buffer: Buffer) -> Option<BufferDesc>;
+    pub fn texture_desc(&self, texture: Texture) -> Option<TextureDesc>;
+    pub fn memory_report(&self) -> RhiMemoryReport;
+    pub fn memory_budget(&self) -> Vec<RhiMemoryBudget>;       // per heap class
+    pub fn create_transient_heap(&self, bytes: u64) -> Result<TransientHeap, RhiError>;
+    pub fn place_texture(&self, heap: TransientHeap, offset: u64, desc: &TextureDesc) -> Result<Texture, RhiError>;
+    pub fn place_buffer(&self, heap: TransientHeap, offset: u64, desc: &BufferDesc) -> Result<Buffer, RhiError>;
+}
+pub struct RhiMemoryBudget { pub class: HeapClass, pub budget: u64, pub used: u64, pub fragmentation: f32 }
+// euc_rhi_vulkan internals:
+pub(crate) struct Tlsf;   // alloc(size, align) -> Option<Allocation>, free(Allocation), O(1) both
+```
+
+**Steps.**
+1. TLSF: first and second level bitmaps, block split and merge, alignment by padding; property
+   tests against a reference allocator (no overlap, every byte freed, fragmentation bounded).
+2. Memory types per `MemoryLocation` (device-local; upload: host-visible coherent; readback:
+   host-visible cached; ReBAR: device-local host-visible in a heap over 256 MiB, else upload), a
+   256 MiB block list per type, dedicated allocations by size and `prefersDedicatedAllocation`.
+3. Buffers and textures with generational handles; destruction queued with the current serial and
+   freed when it completes (invariant 2); `memory_report`.
+4. Budgets from `VK_EXT_memory_budget` where offered (heap sizes otherwise), read each frame,
+   with `MemoryPressure` raised through memory's channel (tags `MemTag::Gpu*`).
+5. The aliasing heap: placed resources at caller-chosen offsets; the RHI checks that two placed
+   resources whose ranges overlap are never used in one submit without an aliasing barrier between
+   them, and logs `RhiValidationError` otherwise.
+6. The CTS target's `memory` arm on; the placed-resource tests on both backends.
+
+**Tests.** The CTS's memory tests on Vulkan that need no staging or readback (creation,
+descriptions, size and usage checks, double destroy, deferred destruction); `tlsf` unit and
+property tests; a 10,000-allocation churn test whose fragmentation stays under the bound;
+`dedicated_for_large_render_targets`; `aliased_resources_live_at_once_are_reported`;
+`destroyed_memory_is_reused_only_after_its_serial_completes`; the budget is non-zero and moves
+with allocations on lavapipe. Validation layer clean.
+
+**Settings.** None new; `rhi.backend` stays without `live: true`.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi`; `cargo run -p xtask -- ci`.
+
+**Review.** The allocator (a person reviews it: module spec, "Human review required"); every
+`unsafe` block; that freed memory is never reused before its serial completes.
+
+### RHI-10c Vulkan staging, ReBAR uploads and copies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | RHI-10b | todo |
+
+**Goal.** Uploads on the Vulkan backend through the same `StagingRing` contract as `wgpu`'s
+(RHI-06's serial rule), over persistently mapped chunks that are never unmapped, so nothing maps or
+unmaps per frame; `MemoryLocation::DeviceUpload` buffers written in place where the adapter has
+ReBAR; and the copy commands staging needs (`copy_buffer`, `copy_buffer_to_texture`,
+`clear_buffer`, `update_buffer`, `copy_from_staging`, `copy_staging_to_texture`), with barriers
+between a copy and its readers recorded by the backend only where `euc_rhi`'s promise needs them
+until RHI-11 issues the render graph's.
+
+**Read first.** Module spec: Upload staging ring (both lists), Resource model, invariants 2, 4
+and 6. RHI-06's and RHI-28's Built paragraphs; `euc_rhi/src/staging.rs` (the ring's states and
+its public calls), `src/command.rs` (the copy calls and their checks); the CTS's `staging.rs`,
+`buffers.rs`, `textures.rs`. RHI-10b's memory types.
+
+**Change.** `euc_rhi_vulkan`: `src/staging.rs` (the ring on mapped upload memory), the copy calls
+in `src/command.rs`, `write_buffer`, `write_buffer_with`, `write_texture`, `create_buffer_init`,
+`create_texture_with_levels`, `flush_uploads`; the CTS target's `staging` arm. Where the ring's
+shared logic (chunk states, serial tags, pinning, stats) can move out of `euc_rhi`'s `wgpu` code
+into a backend-neutral core both backends use, it moves, with `euc_rhi`'s tests unchanged.
+
+**API.** `euc_rhi`'s: `Device::staging() -> &StagingRing`, `write_buffer`, `write_buffer_with`,
+`write_texture`, `create_buffer_init`, `create_texture_with_levels`, `flush_uploads`;
+`CommandEncoder::{copy_buffer, copy_buffer_to_texture, clear_buffer, update_buffer,
+copy_from_staging, copy_staging_to_texture}`; `StagingStats`, `StagingEvent`, and the
+`staging_bytes` rows of `RhiMemoryReport`. `DeviceCaps` gains nothing: whether a `DeviceUpload`
+write went in place is in `StagingStats` (`direct_writes`).
+
+**Steps.**
+1. Chunks in upload memory, mapped once at creation and unmapped only when destroyed; the ring's
+   states and serial rule as RHI-06 (closing at each submit, pinned chunks tagged at `end_frame`,
+   retire at `completed`), with the map and unmap steps gone.
+2. Device-path uploads recorded in the pending list that runs first in the next submit; in-stream
+   slices copied where recorded.
+3. `DeviceUpload` buffers in ReBAR memory written in place by `write_buffer` when no submit in
+   flight reads the range (else through staging), counted in `StagingStats`.
+4. The copy commands with `euc_rhi`'s checks (alignment, ranges, usage, same buffer), logged and
+   skipped as there.
+5. The CTS target's `staging` arm on.
+
+**Tests.** The CTS's `staging.rs` and the upload tests of `buffers.rs` and `textures.rs` that
+need no readback, on Vulkan; `chunks_stay_mapped_for_their_life`; `rebar_writes_land_in_place`
+(skips without ReBAR; lavapipe's memory is all host-visible, so it runs there);
+`a_write_to_a_range_in_flight_goes_through_staging`. Validation layer clean.
+
+**Settings.** `rhi.staging_ring_mb` is read by this backend as by `wgpu` (already `live: true`).
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi`; `cargo run -p xtask -- ci`.
+
+**Review.** The ring's serial rule matches RHI-06's; no chunk is reused before its serial
+completes; every `unsafe` block.
+
+### RHI-10d Vulkan readback and the buffer and texture suite
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | RHI-10c | todo |
+
+**Goal.** Copies to the CPU on the Vulkan backend through the readback ring's contract (RHI-22,
+RHI-26, RHI-27): pooled chunks in host-visible cached memory, persistently mapped, with `Readback`
+and `TimestampReadback` futures woken from `poll`; so the CTS's buffer, texture, lifetime and
+readback files run on Vulkan, as far as they need no passes or pipelines.
+
+**Read first.** Module spec: the readback ring's list under "Upload staging ring". RHI-22's,
+RHI-26's and RHI-27's Built paragraphs; `euc_rhi/src/readback.rs`; the CTS's `readback.rs`,
+`buffers.rs`, `textures.rs`, `lifetime.rs`.
+
+**Change.** `euc_rhi_vulkan`: `src/readback.rs`, `Device::{read_buffer, read_buffer_async,
+read_texture}`, `CommandEncoder::read_buffer`; the CTS target's `readback` arm. Invalidating
+non-coherent memory before a read (`vkInvalidateMappedMemoryRanges`) where the memory type is
+not coherent.
+
+**API.** `euc_rhi`'s: `Readback`, `ReadbackStats`, `Device::read_buffer`, `read_buffer_async`,
+`read_texture`, `readback_stats`, `CommandEncoder::read_buffer`; `TextureData`.
+
+**Steps.**
+1. Chunks in readback memory, mapped for their life; the ring's serial rule with the mapping
+   steps gone; futures woken from `poll`, `end_frame`, `wait_idle` and waits.
+2. In-place reads of `MemoryLocation::Readback` buffers with RHI-27's guards.
+3. The `readback` arm on; the buffer, texture and lifetime files on Vulkan.
+
+**Tests.** The CTS's `readback.rs`, `buffers.rs`, `textures.rs` and `lifetime.rs` on Vulkan
+except their pass and pipeline tests; `reads_of_non_coherent_memory_are_invalidated` (where the
+adapter has such a type). Validation layer clean.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_rhi_vulkan -p euc_rhi`; `cargo run -p xtask -- ci`.
+
+**Review.** A read never sees bytes from before its copy completed; every `unsafe` block.
 
 ### RHI-11 Vulkan backend: barriers and async compute
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | RHI-10 | todo |
+| P4 | XL | RHI-10d | todo |
 
 **Scope.** Issued split barriers from the render graph's lists, separate compute and copy queues with
 timeline semaphores.

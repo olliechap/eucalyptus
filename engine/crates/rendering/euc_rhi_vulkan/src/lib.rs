@@ -1,0 +1,41 @@
+//! The native Vulkan backend of the RHI (RHI-10, module spec "Task slicing" step 8), over `ash`.
+//!
+//! RHI-10a builds the base every later slice stands on: the instance (the Vulkan loader opened at
+//! run time, the Khronos validation layer when it is installed and asked for), the adapters with
+//! the [`euc_rhi::DeviceCaps`] a Vulkan 1.3 device reports, the device with its graphics, async
+//! compute and copy queues mapped onto the adapter's queue families, one device timeline of
+//! submission serials kept by a timeline semaphore per queue, timeline [`Fence`]s, command lists
+//! recorded into pooled command buffers, the validation log and device loss.
+//!
+//! The types have the shape of `euc_rhi`'s (`Instance`, `Device`, `Queue`, `Fence`,
+//! `CommandEncoder`, `CommandList`) and take and return its descriptions, caps and errors, so the
+//! conformance suite's instance, device and queue files run against this backend unchanged
+//! (`tests/cts`). Memory (RHI-10b), staging and copies (RHI-10c), barriers and async compute
+//! (RHI-11), and bindless, pipelines and the swapchain (RHI-12) come later; until `euc_rhi::Device`
+//! forwards to a native backend, nothing in the engine uses this crate, and `wgpu` stays the
+//! backend every game runs on.
+//!
+//! The device needs Vulkan 1.3 with timeline semaphores, `synchronization2` and dynamic
+//! rendering; adapters without them are not listed. Every `unsafe` block names the Vulkan rule it
+//! relies on.
+
+mod caps;
+mod command;
+mod device;
+mod instance;
+mod log;
+mod queue;
+
+pub use caps::{plan_queues, QueueFamily, QueuePlan, QueueSlot, MIN_API_VERSION};
+pub use command::{CommandEncoder, CommandList};
+pub use device::{Device, MemoryHeap};
+pub use instance::{Instance, VALIDATION_LAYER};
+pub use queue::{Fence, Queue};
+
+/// Every Vulkan adapter on the machine with its caps, for a settings page's GPU probe; empty
+/// when the machine has no Vulkan loader or no adapter this backend can use.
+pub fn probe() -> Vec<euc_rhi::AdapterInfo> {
+    Instance::new(&euc_rhi::InstanceDesc::default())
+        .map(|instance| instance.adapters())
+        .unwrap_or_default()
+}
