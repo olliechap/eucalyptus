@@ -8,7 +8,7 @@
 //! current at the destroy has completed, so memory is never handed to another resource while a
 //! submit may still use it.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use ash::vk;
@@ -19,7 +19,9 @@ use euc_rhi::{
 };
 
 use crate::device::Device;
-use crate::memory::{Dedication, MemAlloc, MemoryStats, Owner, Tiling, DEDICATED_TARGET_BYTES};
+use crate::memory::{
+    Dedication, MappedPtr, MemAlloc, MemoryStats, Owner, Tiling, DEDICATED_TARGET_BYTES,
+};
 use crate::pool::Pool;
 
 /// Where a resource's memory came from.
@@ -34,6 +36,21 @@ struct BufferEntry {
     raw: vk::Buffer,
     desc: BufferDesc,
     memory: Binding,
+    /// The newest submit known to use the buffer (its copies and barriers, and the pending
+    /// uploads into it): an in-place write waits for none (RHI-10c).
+    last_use: AtomicU64,
+}
+
+/// What the copy and upload paths need of a live buffer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BufferInfo {
+    pub raw: vk::Buffer,
+    pub size: u64,
+    pub usage: BufferUsage,
+    /// The host address of the buffer's first byte, for a `DeviceUpload` buffer in mapped,
+    /// coherent memory (ReBAR or unified memory): written in place (RHI-10c).
+    pub direct: Option<MappedPtr>,
+    pub last_use: u64,
 }
 
 struct TextureEntry {
@@ -85,6 +102,14 @@ impl Resources {
 
     pub(crate) fn placed(&self) -> MutexGuard<'_, AliasTracker> {
         self.placed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Forgets a buffer's last use, for the write-ordering test.
+    #[cfg(test)]
+    pub(crate) fn clear_last_use_for_test(&self, buffer: Buffer) {
+        if let Some(entry) = self.read().buffers.get(buffer.raw()) {
+            entry.last_use.store(0, Ordering::Release);
+        }
     }
 
     pub(crate) fn has_placed(&self) -> bool {
@@ -576,6 +601,7 @@ impl Device {
             raw,
             desc: plan.desc,
             memory: Binding::Owned(alloc),
+            last_use: AtomicU64::new(0),
         });
         Ok(Buffer::from_raw(handle))
     }
@@ -645,6 +671,10 @@ impl Device {
             desc: desc.clone(),
             memory: Binding::Owned(alloc),
         });
+        drop(tables);
+        self.shared
+            .staging
+            .init_image(handle, raw, full_range(desc, plan.layers, plan.mips));
         Ok(Texture::from_raw(handle))
     }
 
@@ -845,6 +875,7 @@ impl Device {
                 raw,
                 desc: plan.desc,
                 memory: Binding::Placed,
+                last_use: AtomicU64::new(0),
             })
         };
         let buffer = Buffer::from_raw(handle);
@@ -881,6 +912,9 @@ impl Device {
                 memory: Binding::Placed,
             })
         };
+        self.shared
+            .staging
+            .init_image(handle, raw, full_range(desc, plan.layers, plan.mips));
         let texture = Texture::from_raw(handle);
         self.record_placement(texture.into(), heap, offset, req.size);
         Ok(texture)
@@ -910,11 +944,54 @@ impl Device {
         }
     }
 
+    // ---------- Lookups for copies and uploads (RHI-10c) ----------
+
+    pub(crate) fn buffer_info(&self, buffer: Buffer) -> Option<BufferInfo> {
+        let tables = self.tables();
+        let entry = tables.buffers.get(buffer.raw())?;
+        let direct = match &entry.memory {
+            Binding::Owned(alloc)
+                if entry.desc.memory == MemoryLocation::DeviceUpload
+                    && self.shared.memory.host_coherent(alloc.type_index) =>
+            {
+                alloc.mapped
+            }
+            _ => None,
+        };
+        Some(BufferInfo {
+            raw: entry.raw,
+            size: entry.desc.size,
+            usage: entry.desc.usage,
+            direct,
+            last_use: entry.last_use.load(Ordering::Acquire),
+        })
+    }
+
+    /// A live texture's image and description.
+    pub(crate) fn texture_info(&self, texture: Texture) -> Option<(vk::Image, TextureDesc)> {
+        let tables = self.tables();
+        let entry = tables.textures.get(texture.raw())?;
+        Some((entry.raw, entry.desc.clone()))
+    }
+
+    /// Records that the submit at `serial` uses these buffers.
+    pub(crate) fn note_buffer_uses(&self, buffers: &[RawHandle], serial: u64) {
+        if buffers.is_empty() {
+            return;
+        }
+        let tables = self.tables();
+        for &handle in buffers {
+            if let Some(entry) = tables.buffers.get(handle) {
+                entry.last_use.fetch_max(serial, Ordering::AcqRel);
+            }
+        }
+    }
+
     // ---------- Reports and budgets ----------
 
     /// Resource counts and bytes, as `euc_rhi` counts them: a buffer's size and a texture's
-    /// [`TextureDesc::size_bytes`], whatever the driver rounded them to. Staging and readback
-    /// are RHI-10c's and RHI-10d's, and 0 here.
+    /// [`TextureDesc::size_bytes`], whatever the driver rounded them to; the staging ring's
+    /// chunks alive and in flight (RHI-10c). Readback is RHI-10d's, and 0 here.
     pub fn memory_report(&self) -> RhiMemoryReport {
         let pending = self
             .shared
@@ -923,8 +1000,11 @@ impl Device {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .len();
+        let staging = self.shared.staging.stats();
         let tables = self.tables();
         RhiMemoryReport {
+            staging_bytes: staging.pooled_bytes + staging.dedicated_bytes,
+            staging_in_flight_bytes: staging.in_flight_bytes,
             buffers: tables.buffers.live() as u32,
             buffer_bytes: tables.buffers.iter().map(|e| e.desc.size).sum(),
             textures: tables.textures.iter().count() as u32,
@@ -956,7 +1036,11 @@ impl Device {
     // ---------- Deferred destruction ----------
 
     fn retire(&self, item: Retired) {
-        let serial = self.shared.timeline.submitted();
+        // A copy in the staging ring's pending list still writes it: wait for that submit too.
+        // Read before the serial, so a submit in between can only make the wait one longer.
+        let pending = matches!(item, Retired::Buffer(h) | Retired::Texture(h)
+            if self.shared.staging.is_pending_dst(h));
+        let serial = self.shared.timeline.submitted() + u64::from(pending);
         self.shared
             .resources
             .retired
@@ -1036,6 +1120,32 @@ impl Device {
         ready.len()
     }
 
+    /// A buffer's bytes read straight from its mapped memory, for the copy tests on adapters
+    /// whose device-local memory is host-visible (lavapipe); `None` when it is not mapped.
+    #[cfg(test)]
+    pub(crate) fn read_mapped(&self, buffer: Buffer, offset: u64, len: usize) -> Option<Vec<u8>> {
+        let tables = self.tables();
+        let entry = tables.buffers.get(buffer.raw())?;
+        let Binding::Owned(alloc) = &entry.memory else {
+            return None;
+        };
+        let base = alloc.mapped?;
+        if !self.shared.memory.host_coherent(alloc.type_index) || offset + len as u64 > alloc.size {
+            return None;
+        }
+        // SAFETY: the range lies inside the buffer's mapped, coherent memory; the tests call this
+        // only after `wait_idle`, so the GPU writes none of it meanwhile.
+        Some(
+            unsafe { std::slice::from_raw_parts(base.as_ptr().add(offset as usize), len) }.to_vec(),
+        )
+    }
+
+    /// Pretends the submit at `serial` uses the buffer, for the in-flight write test.
+    #[cfg(test)]
+    pub(crate) fn mark_in_flight(&self, buffer: Buffer, serial: u64) {
+        self.note_buffer_uses(&[buffer.raw()], serial);
+    }
+
     /// The block and offset of a buffer's memory, for the reuse tests.
     #[cfg(test)]
     pub(crate) fn buffer_memory(&self, buffer: Buffer) -> Option<(Option<u64>, u64)> {
@@ -1043,6 +1153,28 @@ impl Device {
             Binding::Owned(alloc) => Some((alloc.block(), alloc.offset)),
             Binding::Placed => None,
         }
+    }
+}
+
+/// The aspects a whole-image barrier on `format` names.
+pub(crate) fn aspects(format: Format) -> vk::ImageAspectFlags {
+    if format.has_stencil() {
+        vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL
+    } else if format.is_depth() {
+        vk::ImageAspectFlags::DEPTH
+    } else {
+        vk::ImageAspectFlags::COLOR
+    }
+}
+
+/// Every mip and layer of an image made from `desc`.
+fn full_range(desc: &TextureDesc, layers: u32, mips: u32) -> vk::ImageSubresourceRange {
+    vk::ImageSubresourceRange {
+        aspect_mask: aspects(desc.format),
+        base_mip_level: 0,
+        level_count: mips,
+        base_array_layer: 0,
+        layer_count: layers,
     }
 }
 

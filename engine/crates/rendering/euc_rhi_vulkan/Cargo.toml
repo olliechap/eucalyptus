@@ -21,6 +21,8 @@ ash = { workspace = true }
 [dev-dependencies]
 # The CTS's own files (included from euc_rhi's tests/cts) parse the JSON reports.
 serde_json = { workspace = true }
+# The staging file's gauge test publishes through it (RHI-10c).
+euc_diagnostics = { workspace = true }
 
 [lints.rust]
 # The reviewed unsafe allowance (README §7.3 lists `euc_rhi*`): every call into Vulkan is unsafe.

@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use euc_rhi::{
     gpu_required, Buffer, BufferDesc, BufferUsage, DeviceDesc, Format, InstanceDesc, QueueKind,
-    RhiError, Texture, TextureDesc, TextureUsage, ValidationKind, REQUIRE_GPU_VAR,
+    RhiError, StagingBacking, StagingDesc, Texture, TextureDesc, TextureUsage, ValidationKind,
+    REQUIRE_GPU_VAR,
 };
 use euc_rhi_vulkan::{CommandEncoder, Device, Instance};
 
@@ -58,6 +59,21 @@ pub fn device_with(desc: &DeviceDesc) -> Option<Device> {
     }
 }
 
+/// A device whose staging ring uses `backing`. Vulkan writes every chunk in place, so only
+/// `Mapped` (and `Auto`) make one; a write-through ring is `wgpu`'s, and gives `None`.
+pub fn device_on(backing: StagingBacking) -> Option<Device> {
+    if backing == StagingBacking::WriteThrough {
+        return None;
+    }
+    device_with(&DeviceDesc {
+        staging: StagingDesc {
+            backing,
+            ..StagingDesc::default()
+        },
+        ..DeviceDesc::default()
+    })
+}
+
 pub fn no_errors(device: &Device) {
     let errors = device.take_validation_errors();
     assert!(errors.is_empty(), "{errors:?}");
@@ -98,6 +114,16 @@ pub const RW: BufferUsage = BufferUsage::STORAGE
 pub fn storage(device: &Device, size: u64) -> Buffer {
     device
         .create_buffer(&BufferDesc::new("cts.storage", size, RW))
+        .unwrap()
+}
+
+/// A buffer created with `bytes` in it.
+pub fn init(device: &Device, usage: BufferUsage, bytes: &[u8]) -> Buffer {
+    device
+        .create_buffer_init(
+            &BufferDesc::new("cts.init", bytes.len() as u64, usage),
+            bytes,
+        )
         .unwrap()
 }
 
