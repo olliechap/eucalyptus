@@ -1,8 +1,8 @@
-//! VOX-08d (R9): with a synced field and nothing to send, the server's drain and flush (whose
-//! first step is the sync pass) and a client's follow allocate nothing, and a resync flood is
-//! drained without growing anything. Its own test binary without libtest's harness, so nothing
-//! else allocates on another thread while the counting allocator counts. The replication cores
-//! allocate on their own; only the voxel stages are counted.
+//! VOX-08d (R9) and VOX-12: with a synced field and nothing to send, the server's drain and
+//! flush (whose first step is the sync pass, VOX-12's merge-walk) and a client's follow allocate
+//! nothing, and a resync flood is drained without growing anything. Its own test binary without
+//! libtest's harness, so nothing else allocates on another thread while the counting allocator
+//! counts. The replication cores allocate on their own; only the voxel stages are counted.
 
 mod common;
 

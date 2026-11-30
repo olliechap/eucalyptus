@@ -2027,3 +2027,84 @@ fn multicast_reaches_is_what_multicast_uses() {
     assert!(holds(&s, 0, e) && s.server.core.multicast_reaches(conn, net));
     assert!(!s.server.core.multicast_reaches(ConnectionId(u32::MAX), net));
 }
+
+/// VOX-12: `multicast_reached` is exactly the set `multicast_reaches` is true for, in strictly
+/// ascending order, across entities entering and leaving, the despawn grace, a held `Spawn` and
+/// a held `Despawn`; `None` for a connection that is not a client.
+#[test]
+fn multicast_reached_is_the_set_multicast_reaches_is_true_for() {
+    let mut s = spatial(1, 0.5);
+    look(&mut s, 0, at(0.0, 0.0));
+    let conn = s.server_conn(0).unwrap();
+    let mut things: Vec<Entity> = (0..12)
+        .map(|i| thing(&mut s, "pawn", Some(at(f64::from(i) * 4.0, 0.0))))
+        .collect();
+    s.step();
+    let (mut grace, mut held_spawn, mut held_despawn, mut empty) = (0, 0, 0, 0);
+    for k in 0..200u32 {
+        match k {
+            15 => things.push(thing(&mut s, "pawn", Some(at(3.0, 0.0)))),
+            // A third come back in at 40: their spawns are held back for a while.
+            38 => faults::inject(conn, FaultKind::Spawn, SendFault::Blocked, 1_000),
+            46 => faults::clear(),
+            50 => faults::inject(conn, FaultKind::Despawn, SendFault::Blocked, 1_000),
+            130 => faults::clear(),
+            _ => {}
+        }
+        // Every 40 ticks a third move out of range, past the grace, and the rest back in.
+        for (i, &e) in things.iter().enumerate() {
+            let far = (k as usize / 40 + i).is_multiple_of(3);
+            let x = if far {
+                1_000.0 + i as f64
+            } else {
+                i as f64 * 4.0
+            };
+            place(&mut s, e, at(x, 0.0));
+        }
+        s.step();
+        let core = &s.server.core;
+        let reached: Vec<NetEntity> = core.multicast_reached(conn).unwrap().collect();
+        assert!(
+            reached.windows(2).all(|w| w[0] < w[1]),
+            "tick {k}: not strictly ascending"
+        );
+        let nets: Vec<NetEntity> = things.iter().filter_map(|&e| core.net_entity(e)).collect();
+        let mut expected: Vec<NetEntity> = nets
+            .iter()
+            .copied()
+            .filter(|&n| core.multicast_reaches(conn, n))
+            .collect();
+        expected.sort();
+        let ours: Vec<NetEntity> = reached
+            .iter()
+            .copied()
+            .filter(|n| nets.contains(n))
+            .collect();
+        assert_eq!(ours, expected, "tick {k}");
+        // Nothing reached that `multicast_reaches` denies.
+        assert!(
+            reached.iter().all(|&n| core.multicast_reaches(conn, n)),
+            "tick {k}"
+        );
+        for (i, &e) in things.iter().enumerate() {
+            let Some(n) = core.net_entity(e) else {
+                continue;
+            };
+            let relevant = core.is_relevant(conn, n);
+            let far = (k as usize / 40 + i).is_multiple_of(3);
+            grace += usize::from(far && relevant && holds(&s, 0, e));
+            held_spawn += usize::from(relevant && !holds(&s, 0, e));
+            held_despawn += usize::from(!relevant && holds(&s, 0, e));
+        }
+        empty += usize::from(reached.is_empty());
+    }
+    assert!(grace > 0, "an entity was reached in its grace");
+    assert!(held_spawn > 0, "a spawn was held back");
+    assert!(held_despawn > 0, "a despawn was held back");
+    assert!(empty < 200);
+    assert!(s
+        .server
+        .core
+        .multicast_reached(ConnectionId(u32::MAX))
+        .is_none());
+}
