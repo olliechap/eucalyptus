@@ -74,6 +74,10 @@
         // euc_tls; owned by the asset-pipeline spec.
         "euc_ddc_remote": 1,
         "euc_rhi": 2,
+        // The native Vulkan backend over ash (RHI-10a): instance, adapters, device, queues and
+        // fences in the shape of euc_rhi's API, which it reuses for descriptions, caps and errors.
+        // A peer of euc_rhi, below it in use only; opt-in, nothing depends on it yet.
+        "euc_rhi_vulkan": 2,
         "euc_audio": 2,
         "euc_audio_chip": 2,
         "euc_input": 2,
@@ -493,6 +497,9 @@
         ("euc_ui", "euc_ui_core"),
         // The chip synth loads its songs into the mixer as media (AUD-03).
         ("euc_audio_chip", "euc_audio"),
+        // The Vulkan backend speaks euc_rhi's descriptions, caps, errors and validation kinds
+        // (RHI-10a; module spec, Architecture: backends sit under the API crate).
+        ("euc_rhi_vulkan", "euc_rhi"),
         // `#[derive(NetCodec)]`, re-exported by transport (TRAN-01).
         ("euc_transport", "euc_transport_macros"),
         // The runtime `net` attribute parser uses the key table the derive checks with (TRAN-01;

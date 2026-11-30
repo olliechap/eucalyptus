@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use euc_rhi::*;
+use crate::target::*;
 
 use crate::util::*;
 
@@ -65,38 +65,44 @@ fn completed_never_passes_submitted() {
     }
 }
 
-#[test]
-fn wait_idle_completes_everything_submitted() {
-    let Some(device) = device() else { return };
-    let library = ShaderLibrary::new();
-    let layout = layout(&device, &[BindingType::STORAGE_RW]);
-    let busy = compute(
-        &device,
-        &library,
-        "@group(0) @binding(0) var<storage, read_write> v: array<u32>;\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>) { for (var i = 0u; i < 64u; i++) { v[id.x] = v[id.x] * 3u + i; } }",
-        vec![layout],
-    );
-    let buffer = storage(&device, 64 * 64 * 4);
-    let group = group(&device, layout, vec![BindingResource::buffer(buffer)]);
-    for _ in 0..4 {
-        dispatch(&device, busy, &[group], [64, 1, 1]);
+needs! {
+    memory, pipelines;
+    #[test]
+    fn wait_idle_completes_everything_submitted() {
+        let Some(device) = device() else { return };
+        let library = ShaderLibrary::new();
+        let layout = layout(&device, &[BindingType::STORAGE_RW]);
+        let busy = compute(
+            &device,
+            &library,
+            "@group(0) @binding(0) var<storage, read_write> v: array<u32>;\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>) { for (var i = 0u; i < 64u; i++) { v[id.x] = v[id.x] * 3u + i; } }",
+            vec![layout],
+        );
+        let buffer = storage(&device, 64 * 64 * 4);
+        let group = group(&device, layout, vec![BindingResource::buffer(buffer)]);
+        for _ in 0..4 {
+            dispatch(&device, busy, &[group], [64, 1, 1]);
+        }
+        device.wait_idle().unwrap();
+        assert!(device.completed_serial() >= device.submitted_serial());
     }
-    device.wait_idle().unwrap();
-    assert!(device.completed_serial() >= device.submitted_serial());
 }
 
-#[test]
-fn flush_uploads_submits_only_when_something_is_pending() {
-    let Some(device) = device() else { return };
-    device.wait_idle().unwrap();
-    assert_eq!(device.flush_uploads(), 0);
-    let buffer = storage(&device, 16);
-    device.write_buffer(buffer, 0, &[1; 16]).unwrap();
-    let serial = device.flush_uploads();
-    assert_ne!(serial, 0);
-    assert_eq!(device.submitted_serial(), serial);
-    assert_eq!(device.flush_uploads(), 0);
-    assert_eq!(device.read_buffer(buffer, 0, 16).unwrap(), vec![1; 16]);
+needs! {
+    memory, staging, readback;
+    #[test]
+    fn flush_uploads_submits_only_when_something_is_pending() {
+        let Some(device) = device() else { return };
+        device.wait_idle().unwrap();
+        assert_eq!(device.flush_uploads(), 0);
+        let buffer = storage(&device, 16);
+        device.write_buffer(buffer, 0, &[1; 16]).unwrap();
+        let serial = device.flush_uploads();
+        assert_ne!(serial, 0);
+        assert_eq!(device.submitted_serial(), serial);
+        assert_eq!(device.flush_uploads(), 0);
+        assert_eq!(device.read_buffer(buffer, 0, 16).unwrap(), vec![1; 16]);
+    }
 }
 
 #[test]
@@ -209,30 +215,33 @@ fn waiting_on_an_unpromised_value_is_an_error_not_a_hang() {
     assert!(fence.wait(50, Duration::from_secs(5)).is_err());
 }
 
-#[test]
-fn a_wait_on_a_promised_value_orders_queues() {
-    let Some(device) = device() else { return };
-    let src = storage(&device, 16);
-    let dst = storage(&device, 16);
-    let fence = device.create_fence(0).unwrap();
-    let mut graphics = device.encoder(QueueKind::Graphics);
-    graphics.update_buffer(src, 0, &[7; 16]);
-    device
-        .queue(QueueKind::Graphics)
-        .submit(vec![graphics.finish()], &[], &[(fence.clone(), 1)])
-        .unwrap();
-    let mut compute = device.encoder(QueueKind::AsyncCompute);
-    compute.copy_buffer(src, 0, dst, 0, 16);
-    device
-        .queue(QueueKind::AsyncCompute)
-        .submit(
-            vec![compute.finish()],
-            &[(fence.clone(), 1)],
-            &[(fence.clone(), 2)],
-        )
-        .unwrap();
-    fence.wait(2, WAIT).unwrap();
-    assert_eq!(device.read_buffer(dst, 0, 16).unwrap(), vec![7; 16]);
+needs! {
+    memory, staging, readback, commands;
+    #[test]
+    fn a_wait_on_a_promised_value_orders_queues() {
+        let Some(device) = device() else { return };
+        let src = storage(&device, 16);
+        let dst = storage(&device, 16);
+        let fence = device.create_fence(0).unwrap();
+        let mut graphics = device.encoder(QueueKind::Graphics);
+        graphics.update_buffer(src, 0, &[7; 16]);
+        device
+            .queue(QueueKind::Graphics)
+            .submit(vec![graphics.finish()], &[], &[(fence.clone(), 1)])
+            .unwrap();
+        let mut compute = device.encoder(QueueKind::AsyncCompute);
+        compute.copy_buffer(src, 0, dst, 0, 16);
+        device
+            .queue(QueueKind::AsyncCompute)
+            .submit(
+                vec![compute.finish()],
+                &[(fence.clone(), 1)],
+                &[(fence.clone(), 2)],
+            )
+            .unwrap();
+        fence.wait(2, WAIT).unwrap();
+        assert_eq!(device.read_buffer(dst, 0, 16).unwrap(), vec![7; 16]);
+    }
 }
 
 #[test]

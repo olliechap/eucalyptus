@@ -2184,6 +2184,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_rhi_vulkan"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "euc_rhi",
+ "serde_json",
+]
+
+[[package]]
 name = "euc_script"
 version = "0.1.0"
 dependencies = [

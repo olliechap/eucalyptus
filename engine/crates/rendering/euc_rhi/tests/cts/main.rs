@@ -20,6 +20,7 @@ mod release;
 mod settings;
 mod sprites;
 mod staging;
+mod target;
 mod textures;
 mod timestamps;
 mod util;

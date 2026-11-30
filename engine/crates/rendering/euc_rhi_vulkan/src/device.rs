@@ -1,0 +1,359 @@
+//! The Vulkan device: its queues, timeline, command pools, validation log and loss state, with
+//! `euc_rhi::Device`'s calls for the parts RHI-10a builds.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use ash::vk;
+use euc_rhi::{
+    AdapterInfo, DeviceCaps, DeviceDesc, QueueKind, RhiError, RhiValidationError, ValidationKind,
+};
+
+use crate::caps::{Adapter, QueuePlan};
+use crate::command::{CommandEncoder, PoolRecycler};
+use crate::instance::InstanceShared;
+use crate::log::ValidationLog;
+use crate::queue::{Fence, PhysQueue, Queue, Timeline};
+
+/// One memory heap of the adapter as the driver reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryHeap {
+    pub size: u64,
+    /// The heap is device-local: VRAM on a discrete GPU, the GPU's share of system memory on an
+    /// integrated or CPU adapter.
+    pub device_local: bool,
+}
+
+pub(crate) struct Shared {
+    pub label: String,
+    pub raw: ash::Device,
+    pub info: AdapterInfo,
+    pub caps: DeviceCaps,
+    pub heaps: Vec<MemoryHeap>,
+    pub plan: QueuePlan,
+    pub timeline: Timeline,
+    pub pools: PoolRecycler,
+    pub errors: Arc<ValidationLog>,
+    frame_serials: Mutex<VecDeque<u64>>,
+    max_frames_in_flight: AtomicU32,
+    pub last_frame: AtomicU64,
+    validate: AtomicBool,
+    /// Dropped after the device is destroyed (fields drop after `Drop::drop`), so the instance
+    /// outlives every child object.
+    pub instance: Arc<InstanceShared>,
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        // SAFETY: the last `Device`, `Fence` and `CommandList` holding this are gone, so no other
+        // thread uses the device. Waiting for idle first means no submitted batch still uses a
+        // command buffer or semaphore (VUID-vkDestroyCommandPool-commandPool-00041,
+        // VUID-vkDestroySemaphore-semaphore-05149); a lost device's wait returns at once, and
+        // destroying objects of a lost device is allowed (spec "Lost Device").
+        unsafe {
+            let _ = self.raw.device_wait_idle();
+            self.pools.destroy_all(&self.raw);
+            self.timeline.destroy(&self.raw);
+            self.raw.destroy_device(None);
+        }
+    }
+}
+
+/// A Vulkan device. Clones share one device; the last clone dropped (with the last fence and
+/// command list) waits for the GPU and destroys it.
+#[derive(Clone)]
+pub struct Device {
+    pub(crate) shared: Arc<Shared>,
+}
+
+impl Device {
+    pub(crate) fn create(
+        instance: Arc<InstanceShared>,
+        adapter: &Adapter,
+        desc: &DeviceDesc,
+    ) -> Result<Device, RhiError> {
+        let plan = adapter.plan.clone();
+        // One create info per family, with a priority per queue taken from it.
+        let mut families: Vec<(u32, Vec<f32>)> = Vec::new();
+        for slot in &plan.queues {
+            match families.iter_mut().find(|(f, _)| *f == slot.family) {
+                Some((_, priorities)) => priorities.push(1.0),
+                None => families.push((slot.family, vec![1.0])),
+            }
+        }
+        let queue_infos: Vec<vk::DeviceQueueCreateInfo> = families
+            .iter()
+            .map(|(family, priorities)| {
+                vk::DeviceQueueCreateInfo::default()
+                    .queue_family_index(*family)
+                    .queue_priorities(priorities)
+            })
+            .collect();
+        let s = adapter.supported;
+        let bc = s.bc && desc.compressed_textures;
+        let core = vk::PhysicalDeviceFeatures::default()
+            .texture_compression_bc(bc)
+            .fill_mode_non_solid(s.fill_mode_non_solid)
+            .draw_indirect_first_instance(s.draw_indirect_first_instance)
+            .multi_draw_indirect(s.multi_draw_indirect);
+        let mut f12 = vk::PhysicalDeviceVulkan12Features::default()
+            .timeline_semaphore(true)
+            .draw_indirect_count(s.draw_indirect_count)
+            .shader_buffer_int64_atomics(s.int64_atomics)
+            .runtime_descriptor_array(s.runtime_descriptor_array)
+            .descriptor_binding_partially_bound(s.partially_bound)
+            .shader_sampled_image_array_non_uniform_indexing(s.sampled_non_uniform)
+            .descriptor_binding_sampled_image_update_after_bind(s.sampled_update_after_bind)
+            .host_query_reset(s.host_query_reset);
+        let mut f13 = vk::PhysicalDeviceVulkan13Features::default()
+            .synchronization2(true)
+            .dynamic_rendering(true)
+            .maintenance4(s.maintenance4);
+        let mut features2 = vk::PhysicalDeviceFeatures2::default()
+            .features(core)
+            .push_next(&mut f12)
+            .push_next(&mut f13);
+        let create_info = vk::DeviceCreateInfo::default()
+            .queue_create_infos(&queue_infos)
+            .push_next(&mut features2);
+        // SAFETY: `adapter.raw` is a physical device of this live instance; each family index
+        // and queue count comes from its own queue family properties (the plan never takes more
+        // queues than a family has, VUID-VkDeviceQueueCreateInfo-queueCount-00382); each family
+        // appears once (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802); every feature turned
+        // on was reported supported by `vkGetPhysicalDeviceFeatures2` (caps::query), and the
+        // 1.2 and 1.3 feature structs are valid on a 1.3 device.
+        let raw = unsafe { instance.raw.create_device(adapter.raw, &create_info, None) }
+            .map_err(|err| RhiError::Device(format!("vkCreateDevice: {err}")))?;
+        let mut queues = Vec::with_capacity(plan.queues.len());
+        for slot in &plan.queues {
+            // SAFETY: the queue was asked for at device creation: its family and index are in
+            // `queue_infos` (VUID-vkGetDeviceQueue-queueFamilyIndex-00384 and -queueIndex-00385).
+            let queue = unsafe { raw.get_device_queue(slot.family, slot.index) };
+            match PhysQueue::new(&raw, queue, slot.family) {
+                Ok(queue) => queues.push(queue),
+                Err(err) => {
+                    // SAFETY: only these semaphores and the device exist, and nothing was
+                    // submitted.
+                    unsafe {
+                        for made in &queues {
+                            made.destroy(&raw);
+                        }
+                        raw.destroy_device(None);
+                    }
+                    return Err(RhiError::Device(format!("vkCreateSemaphore: {err}")));
+                }
+            }
+        }
+        let caps = adapter.device_caps(desc.compressed_textures);
+        let mut info = adapter.info.clone();
+        info.caps = caps.clone();
+        let errors = Arc::new(ValidationLog::default());
+        instance.sink().attach(Arc::downgrade(&errors));
+        Ok(Device {
+            shared: Arc::new(Shared {
+                label: desc.label.clone(),
+                raw,
+                info,
+                caps,
+                heaps: adapter.heaps.clone(),
+                plan,
+                timeline: Timeline::new(queues),
+                pools: PoolRecycler::default(),
+                errors,
+                frame_serials: Mutex::new(VecDeque::new()),
+                max_frames_in_flight: AtomicU32::new(u32::from(
+                    desc.max_frames_in_flight.clamp(1, 3),
+                )),
+                last_frame: AtomicU64::new(0),
+                validate: AtomicBool::new(true),
+                instance,
+            }),
+        })
+    }
+
+    pub fn label(&self) -> &str {
+        &self.shared.label
+    }
+
+    pub fn info(&self) -> &AdapterInfo {
+        &self.shared.info
+    }
+
+    pub fn info_json(&self) -> String {
+        self.shared.info.to_json()
+    }
+
+    pub fn caps(&self) -> &DeviceCaps {
+        &self.shared.caps
+    }
+
+    /// The adapter's memory heaps, as the driver reports them.
+    pub fn memory_heaps(&self) -> &[MemoryHeap] {
+        &self.shared.heaps
+    }
+
+    /// Whether the Khronos validation layer checks this device's calls.
+    pub fn validation_layer(&self) -> bool {
+        self.shared.instance.validation_layer
+    }
+
+    /// How the device's queue kinds map onto the adapter's Vulkan queues.
+    pub fn queue_plan(&self) -> &QueuePlan {
+        &self.shared.plan
+    }
+
+    pub fn queue(&self, kind: QueueKind) -> Queue {
+        Queue::new(kind, self.clone())
+    }
+
+    pub fn encoder(&self, queue: QueueKind) -> CommandEncoder {
+        CommandEncoder::new(self.clone(), queue, "euc_rhi.encoder")
+    }
+
+    pub fn encoder_labeled(&self, queue: QueueKind, label: &str) -> CommandEncoder {
+        CommandEncoder::new(self.clone(), queue, label)
+    }
+
+    /// Records with `record` and submits on the graphics queue. Returns the timeline serial, or
+    /// 0 when nothing was submitted (a lost device).
+    pub fn submit_with(&self, label: &str, record: impl FnOnce(&mut CommandEncoder)) -> u64 {
+        let mut encoder = self.encoder_labeled(QueueKind::Graphics, label);
+        record(&mut encoder);
+        self.queue(QueueKind::Graphics)
+            .submit(vec![encoder.finish()], &[], &[])
+            .unwrap_or(0)
+    }
+
+    /// A timeline fence starting at `initial`.
+    pub fn create_fence(&self, initial: u64) -> Result<Fence, RhiError> {
+        self.alive()?;
+        Fence::new(self.clone(), initial)
+    }
+
+    /// Serial of the newest submit on the device timeline.
+    pub fn submitted_serial(&self) -> u64 {
+        self.shared.timeline.submitted()
+    }
+
+    /// Newest serial the GPU has finished, with every serial before it.
+    pub fn completed_serial(&self) -> u64 {
+        self.shared.completed()
+    }
+
+    /// Reads what the GPU has finished and recycles the command pools it is done with. Never
+    /// waits.
+    pub fn poll(&self) {
+        if self.is_lost() {
+            return;
+        }
+        self.collect_garbage();
+    }
+
+    /// Blocks until the GPU has finished everything submitted.
+    pub fn wait_idle(&self) -> Result<(), RhiError> {
+        self.alive()?;
+        self.shared.wait_serial(self.submitted_serial(), None)?;
+        self.collect_garbage();
+        Ok(())
+    }
+
+    /// Ends a frame: waits so no more than `max_frames_in_flight` frames are queued, then frees
+    /// what the GPU has finished with. A lost device does nothing here.
+    pub fn end_frame(&self, frame: u64) {
+        self.shared.last_frame.fetch_max(frame, Ordering::AcqRel);
+        if self.is_lost() {
+            return;
+        }
+        let serial = self.submitted_serial();
+        let limit = self.max_frames_in_flight() as usize;
+        let mut wait_for = None;
+        {
+            let mut frames = self
+                .shared
+                .frame_serials
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            frames.push_back(serial);
+            while frames.len() >= limit {
+                match frames.pop_front() {
+                    Some(oldest) => wait_for = wait_for.max(Some(oldest)),
+                    None => break,
+                }
+            }
+        }
+        if let Some(oldest) = wait_for
+            && let Err(err) = self.shared.wait_serial(oldest, None)
+            && !self.is_lost()
+        {
+            self.shared
+                .errors
+                .report(ValidationKind::Backend, format!("end_frame wait: {err}"));
+        }
+        self.collect_garbage();
+    }
+
+    /// Frames the CPU may record ahead of the GPU (`rhi.max_frames_in_flight`, 1 to 3).
+    pub fn set_max_frames_in_flight(&self, frames: u8) {
+        self.shared
+            .max_frames_in_flight
+            .store(u32::from(frames.clamp(1, 3)), Ordering::Relaxed);
+    }
+
+    pub fn max_frames_in_flight(&self) -> u8 {
+        self.shared.max_frames_in_flight.load(Ordering::Relaxed) as u8
+    }
+
+    /// Turns the engine's recording checks (`rhi.validate`) on or off.
+    pub fn set_validation(&self, on: bool) {
+        self.shared.validate.store(on, Ordering::Relaxed);
+    }
+
+    pub fn validation_enabled(&self) -> bool {
+        self.shared.validate.load(Ordering::Relaxed)
+    }
+
+    /// The validation errors logged since the last take (at most 256, newest kept), the
+    /// Khronos layer's included.
+    pub fn take_validation_errors(&self) -> Vec<RhiValidationError> {
+        self.shared.errors.take()
+    }
+
+    /// Validation errors since the device was created.
+    pub fn validation_error_count(&self) -> u64 {
+        self.shared.errors.total()
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.shared.timeline.is_lost()
+    }
+
+    /// Loses the device on purpose, as a driver reset would, for tests and drills: from now on
+    /// nothing is submitted, waits return at once, and fallible calls return
+    /// [`RhiError::DeviceLost`]. Vulkan cannot lose a device on request, so the driver keeps
+    /// running; only this backend's view of it changes.
+    pub fn simulate_loss(&self, reason: &str) {
+        if self
+            .shared
+            .timeline
+            .mark_lost(reason, self.shared.completed())
+        {
+            self.shared.errors.report(
+                ValidationKind::Backend,
+                format!("device lost: {reason} (simulated)"),
+            );
+        }
+    }
+
+    pub(crate) fn alive(&self) -> Result<(), RhiError> {
+        self.shared.timeline.lost_error().map_or(Ok(()), Err)
+    }
+
+    fn collect_garbage(&self) {
+        let completed = self.shared.completed();
+        self.shared.pools.collect(&self.shared.raw, completed);
+        self.shared
+            .timeline
+            .collect_semaphores(&self.shared.raw, completed);
+    }
+}
