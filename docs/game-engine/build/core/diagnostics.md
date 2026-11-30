@@ -473,7 +473,7 @@ item 18).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | DIAG-07 | todo |
+| P4m | XS | DIAG-07 | review |
 
 **Goal.** Filed by the DIAG-07 done ruling (`reviews/done-sweep/batch27-ruling-A.md` P13; `reviews/done-sweep/retro-DIAG-07.md` S1). `is_private_field`
 misses `username`, `useremail` and `ipaddr` (its words match only whole), and `session_id`,
@@ -484,6 +484,8 @@ misses `username`, `useremail` and `ipaddr` (its words match only whole), and `s
 **Tests.** Each new name is redacted in a capture's log tail; an ordinary name is not.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture sessions), DIAG-07.
+
+**Built (review).** `is_private_field` reads three public lists. `PRIVATE_FIELD_PARTS` match anywhere in the name, case aside. The DIAG-07 seven are joined by `email`, `user`, `account`, `addr`, `session`, `ticket`, `phone`, `private` and `signature`, so `username`, `useremail`, `ipaddr`, `address`, `session_id` and `private_key_path` match. `PRIVATE_FIELD_WORDS` (`key`, `ip`) still match only as a whole `_ . -` word, so `keyframes` and `ship` are kept. `PRIVATE_FIELD_PREFIXES` are platform ids at the start of the name: `steam`, `epic`, `psn`, `xbl`, `xbox`, `xuid`, `gog`, `nintendo`, `discord` and `oculus`. A game extends the list with `CaptureSession::with_private_fields(parts)`, parts matched anywhere, and an empty part is ignored. Tests: `the_wider_private_names_are_redacted` (21 private names, among them every name the S1 review lists, and 10 ordinary ones, including `keyframes`, `ship`, `epoch` and `nsamples`; a game's part applies only when given) and `a_capture_log_redacts_the_wider_names_and_a_games_own` (a capture's `log.txt` through a real session). The module spec now says that message text is not redacted (`retro-DIAG-07.md` N1).
 
 ## Module rules for implementers
 

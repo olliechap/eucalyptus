@@ -12,7 +12,10 @@
 //! log lines ([`CaptureSettings::log_lines`]), breaches ([`MAX_CAPTURE_BREACHES`]) and one
 //! capture's bytes on disk ([`CaptureSettings::max_bytes`]). The manifest names files by name
 //! only; the log tail writes `<redacted>` for fields whose name says they hold a secret or
-//! personal data, and `~` for the user's home folder.
+//! personal data ([`PRIVATE_FIELD_PARTS`], [`PRIVATE_FIELD_WORDS`] and
+//! [`PRIVATE_FIELD_PREFIXES`], which a game extends with
+//! [`CaptureSession::with_private_fields`]), and `~` for the user's home folder. Only fields are
+//! redacted, never message text: secrets and personal data go in fields.
 //!
 //! With no session nothing is sampled, kept or written. One capture runs at a time per
 //! process; [`capture_active`] is the flag.
@@ -303,6 +306,8 @@ pub struct CaptureSession {
     last_frame: u64,
     breaches: VecDeque<CaptureBreach>,
     breaches_dropped: u64,
+    /// The game's own private name parts, lower case, matched anywhere in a field's name.
+    private_fields: Vec<String>,
 }
 
 impl CaptureSession {
@@ -341,6 +346,7 @@ impl CaptureSession {
             last_frame: 0,
             breaches: VecDeque::new(),
             breaches_dropped: 0,
+            private_fields: Vec::new(),
         })
     }
 
@@ -348,6 +354,22 @@ impl CaptureSession {
     pub fn with_profiler(mut self, profiler: Arc<TracyProfiler>) -> Self {
         let mark = profiler.trace_mark();
         self.profiler = Some((profiler, mark));
+        self
+    }
+
+    /// Also redacts fields whose name contains any of `parts` (case does not matter), on top of
+    /// the engine's lists: a game's own private names, such as its store's account ids. An
+    /// empty part is ignored.
+    pub fn with_private_fields<S: AsRef<str>>(
+        mut self,
+        parts: impl IntoIterator<Item = S>,
+    ) -> Self {
+        self.private_fields.extend(
+            parts
+                .into_iter()
+                .map(|p| p.as_ref().to_ascii_lowercase())
+                .filter(|p| !p.is_empty()),
+        );
         self
     }
 
@@ -518,7 +540,7 @@ impl CaptureSession {
         let mut kept: Vec<String> = Vec::new();
         let mut bytes = 0u64;
         for record in records.iter().rev().take(self.settings.log_lines as usize) {
-            let line = log_line(record, home.as_deref());
+            let line = log_line(record, home.as_deref(), &self.private_fields);
             let cost = line.len() as u64 + 1;
             if bytes + cost > max_bytes {
                 break;
@@ -624,29 +646,56 @@ fn home_dir() -> Option<String> {
         .find(|home| home.len() > 1)
 }
 
+/// Field-name parts that mark a secret or personal data wherever they appear in the name, case
+/// aside (DIAG-07, widened by DIAG-12): `username`, `user_email`, `ipaddr`, `session_id` and
+/// `private_key_path` all match.
+pub const PRIVATE_FIELD_PARTS: &[&str] = &[
+    "token",
+    "secret",
+    "passw",
+    "credential",
+    "auth",
+    "cookie",
+    "apikey",
+    "email",
+    "user",
+    "account",
+    "addr",
+    "session",
+    "ticket",
+    "phone",
+    "private",
+    "signature",
+];
+
+/// Field-name words that mark a secret or personal data only as a whole `_ . -` word, since
+/// they occur inside ordinary names (`keyframes`, `ship`): `api_key` and `peer_ip` match.
+pub const PRIVATE_FIELD_WORDS: &[&str] = &["key", "ip"];
+
+/// Platform id prefixes: a field name that starts with one holds a player's id on that
+/// platform (`steam_id`, `xuid`, `epic_name`).
+pub const PRIVATE_FIELD_PREFIXES: &[&str] = &[
+    "steam", "epic", "psn", "xbl", "xbox", "xuid", "gog", "nintendo", "discord", "oculus",
+];
+
 /// Whether a field's value is written as `<redacted>`: its name says it holds a secret, or
-/// personal data the spec keeps out of logs.
-fn is_private_field(name: &str) -> bool {
+/// personal data the spec keeps out of logs. `extra` is the game's own parts, lower case,
+/// matched anywhere.
+fn is_private_field(name: &str, extra: &[String]) -> bool {
     let name = name.to_ascii_lowercase();
-    const ANYWHERE: [&str; 7] = [
-        "token",
-        "secret",
-        "passw",
-        "credential",
-        "auth",
-        "cookie",
-        "apikey",
-    ];
-    const WORDS: [&str; 5] = ["key", "email", "ip", "account", "user"];
-    ANYWHERE.iter().any(|part| name.contains(part))
+    PRIVATE_FIELD_PARTS.iter().any(|part| name.contains(part))
+        || extra.iter().any(|part| name.contains(part.as_str()))
+        || PRIVATE_FIELD_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
         || name
             .split(['_', '.', '-'])
-            .any(|word| WORDS.contains(&word))
+            .any(|word| PRIVATE_FIELD_WORDS.contains(&word))
 }
 
 /// One record in the spec's log export form, on one line:
 /// `time_ms level target message {name=value …}`.
-fn log_line(record: &CapturedRecord, home: Option<&str>) -> String {
+fn log_line(record: &CapturedRecord, home: Option<&str>, extra: &[String]) -> String {
     let clean = |text: &str| {
         let text = match home {
             Some(home) => text.replace(home, "~"),
@@ -671,7 +720,7 @@ fn log_line(record: &CapturedRecord, home: Option<&str>) -> String {
             .fields
             .iter()
             .map(|(name, value)| {
-                if is_private_field(name) {
+                if is_private_field(name, extra) {
                     format!("{}=<redacted>", clean(name))
                 } else {
                     format!("{}={}", clean(name), clean(value))
@@ -912,6 +961,48 @@ mod tests {
     }
 
     #[test]
+    fn a_capture_log_redacts_the_wider_names_and_a_games_own() {
+        let _turn = turn();
+        let root = temp("redact");
+        let log: &'static LogCapture = Box::leak(Box::new(LogCapture::new(100)));
+        let session = CaptureSession::start(&root, "redact", CaptureSettings::default())
+            .unwrap()
+            .with_log(log)
+            .with_private_fields(["Guild_Tag", ""]);
+        let names = [
+            "username",
+            "session_id",
+            "ticket",
+            "ipaddr",
+            "phone",
+            "private_key_path",
+            "signature",
+            "steam_id",
+            "guild_tag",
+            "frames",
+        ];
+        log.push(
+            LogLevel::Info,
+            "game.net",
+            "joined",
+            names
+                .iter()
+                .map(|n| ((*n).to_string(), "SEEN".to_string()))
+                .collect(),
+        );
+        let info = session.stop().unwrap();
+        let text = std::fs::read_to_string(info.path(CAPTURE_LOG)).unwrap();
+        assert_eq!(
+            text.matches("<redacted>").count(),
+            names.len() - 1,
+            "{text}"
+        );
+        assert_eq!(text.matches("=SEEN").count(), 1, "{text}");
+        assert!(text.contains("frames=SEEN"), "{text}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_trace_is_cut_to_the_byte_budget() {
         let _turn = turn();
         let root = temp("trace");
@@ -997,14 +1088,88 @@ mod tests {
                 ("frames".into(), "3".into()),
             ],
         };
-        let line = log_line(&record, Some("/home/someone"));
+        let line = log_line(&record, Some("/home/someone"), &[]);
         assert_eq!(
             line,
             "5 info euc.online loaded ~/game/save.bin\\nnext {auth_token=<redacted> \
              api_key=<redacted> email=<redacted> peer_ip=<redacted> path=~/x frames=3}"
         );
-        assert!(!is_private_field("keyframes"));
-        assert!(is_private_field("Password"));
+        assert!(!is_private_field("keyframes", &[]));
+        assert!(is_private_field("Password", &[]));
+    }
+
+    #[test]
+    fn the_wider_private_names_are_redacted() {
+        let private = [
+            "username",
+            "useremail",
+            "user_email",
+            "ipaddr",
+            "session_id",
+            "ticket",
+            "addr",
+            "address",
+            "phone",
+            "private_key_path",
+            "signature",
+            "my_account_id",
+            "steam_id",
+            "SteamId",
+            "epic_name",
+            "psn_id",
+            "xuid",
+            "xbl_gamertag",
+            "gog_user",
+            "nintendo_account",
+            "discord_handle",
+        ];
+        let ordinary = [
+            "frames",
+            "keyframes",
+            "ship",
+            "script",
+            "tile",
+            "speed",
+            "level",
+            "path",
+            "epoch",
+            "nsamples",
+        ];
+        for name in private {
+            assert!(is_private_field(name, &[]), "{name} should be redacted");
+        }
+        for name in ordinary {
+            assert!(!is_private_field(name, &[]), "{name} should be kept");
+        }
+        let record = CapturedRecord {
+            seq: 1,
+            time_ms: 7,
+            level: LogLevel::Info,
+            target: "game.store".into(),
+            message: "bought".into(),
+            fields: private
+                .iter()
+                .chain(&ordinary)
+                .chain(&["store_handle", "item"])
+                .map(|n| ((*n).to_string(), "v".to_string()))
+                .collect(),
+        };
+        let extra = ["Store_Handle".to_ascii_lowercase()];
+        // Each field follows a space, the first one the opening brace.
+        let line = log_line(&record, None, &extra).replace('{', " ");
+        for name in private.iter().chain(&["store_handle"]) {
+            assert!(
+                line.contains(&format!(" {name}=<redacted>")),
+                "{name}: {line}"
+            );
+        }
+        for name in ordinary.iter().chain(&["item"]) {
+            assert!(line.contains(&format!(" {name}=v")), "{name}: {line}");
+        }
+        assert!(
+            log_line(&record, None, &[]).contains(" store_handle=v"),
+            "a game's part applies only when given"
+        );
     }
 
     #[test]
