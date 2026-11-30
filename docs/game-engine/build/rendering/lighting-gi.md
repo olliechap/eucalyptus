@@ -1949,16 +1949,167 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-41 | todo |
+| P4 | M | LGT-41 | doing |
 
-**Scope.** The surface cache's card capture (albedo, emissive, normal and depth a card texel)
-moves from the cook's per-triangle colours to each material's own graph evaluated on the GPU:
-a card-capture shader variant of the material system (an orthographic raster of the mesh into
-the card's atlas rectangle, the graph's outputs written as the card's attributes), run when a
-card becomes resident and when its material instance's parameters change, so textured,
-masked and parameter-driven materials bounce their own colour. **A new material shader variant:
-material hashes change and PSOs re-cook.** A CPU twin of the capture for flat-parameter
-materials; the GPU matches the cook's capture on untextured meshes on lavapipe.
+**Goal.** The surface cache's cards (LGT-09) hold each texel's albedo, emissive, normal and depth,
+captured on the CPU from per-triangle colours a game passes (`capture_cards`). A textured,
+masked or parameter-driven material bounces one flat colour, or whatever colour its caller
+averaged. This WP captures cards through each material's own graph on the GPU: a card-capture
+shader variant of the material system (an orthographic raster of the mesh into a card's
+rectangle, the graph's outputs written as the card's attributes), drawn by lighting when a
+card becomes resident and again when its material instance's parameters change, so a red and
+green wall bounces red in front of its red half and green in front of its green half. The
+per-triangle capture stays as the CPU twin for flat-parameter materials and as the fallback
+while a material's capture pipeline compiles.
+
+**Read first.** Lighting module spec: "Global illumination" item 3, "Data formats and schemas"
+(surface cards), Integration points (materials: "a hit-lighting permutation (albedo, normal,
+emissive)"). Materials module spec: "Shader modules and permutations", "PSO pipeline", the
+Implementation status paragraphs on the resolve variant (MAT-03, `ShaderVariant::Resolve`),
+masked shadows (`MaskedShadowDraw`, the pattern this WP follows) and the `vt_residency`
+variant (REND-45, a variant compiled only on demand). LGT-09's Built paragraph (capture,
+`downsample_capture`, the atlas formats), LGT-44's (`card_albedo`) and LGT-42's
+(`tests/sdf_gi_gates.rs`). `euc_materials`: `compile.rs` (`compile`, `fragment_entry`),
+`shader.rs` (`resolve_pipeline`, `vertex_layout`), `runtime.rs` (`ResolvePart`, `add_resolve`,
+`update_instance`), `pso.rs` (`PsoCook::set_resolve`). `euc_renderer`: `scene.rs`
+(`MaskedShadowDraw`, `GpuScene::set_masked_shadow_draws`), `mesh.rs` (`MeshPool`,
+`MeshHandle`). `euc_lighting`: `surface_cache.rs`, `surface_cache_gpu.rs`, `feature.rs`
+(`surface_cache_passes`).
+
+**Change.** `euc_renderer`: new `card_capture.rs` (the contract both sides share: the uniform,
+its WGSL, the target formats, the group 0 layout) and `CardCaptureDraw` with
+`GpuScene::{set_card_capture_draws, card_capture_draws, request_card_captures,
+card_capture_requests}`. `euc_materials`: `ShaderVariant::CardCapture` (Surface and Masked),
+`MATERIAL_CARD_WGSL` and the entries `vs_material_card` and `fs_material_card`,
+`card_capture_pipeline`, the runtime's capture parts compiled for the materials lighting
+requests, `PsoCook::set_card_capture`. `euc_lighting`: `GiMeshDesc::gpu` (the renderer mesh and
+the material of each index range), `surface_cache.rs` (`capture_cards_flat`, the twin for
+flat-parameter materials, and `CardMaterial`), `surface_cache_gpu.rs` (the capture: a raster a
+card into scratch targets, then `lighting.surface_cache_capture` box-filters it into the atlas
+and applies `card_albedo`), `feature.rs` (requests and draws captures), `settings.rs`
+(`r.gi.surface_cache_captures`). **No existing material module's text or hash changes, and no
+existing pipeline changes: the variant is a separate module compiled only for materials whose
+meshes the surface cache holds with a GPU source. Its pipelines are new PSO records: a PSO
+cook with card capture on (`PsoCook::set_card_capture`) cooks them, so a project that turns
+SDF GI on must re-cook its PSOs.** No new crate, dependency or layer edge (`euc_materials`
+already dev-depends on `euc_lighting`). Docs: both module specs' Implementation status, this
+build spec, the materials build spec's note, `lighting-gi.settings.ron`, `progress.md`.
+
+**API.**
+
+```rust
+// euc_renderer::card_capture (new)
+pub const CARD_CAPTURE_FORMATS: [Format; 4];  // base+valid, normal+depth, emissive, rough/metal/occl/front
+pub const CARD_CAPTURE_DEPTH: Format;         // Depth32Float, nearest wins (Less)
+pub const CARD_CAPTURE_UNIFORM_BYTES: u64;
+pub const CARD_CAPTURE_WGSL: &str;            // struct CardCapture, @group(0) u_card
+pub struct CardCaptureUniform { pub mesh_to_clip: [[f32; 4]; 4], pub axis: [f32; 3],
+    pub extent: f32, pub two_sided: bool }
+impl CardCaptureUniform { pub fn for_card(lo: [f32; 3], hi: [f32; 3], axis: CardAxis-like
+    (component, positive), mesh_min: [f32; 3], mesh_max: [f32; 3]) -> Self;
+    pub fn to_bytes(&self) -> [u8; CARD_CAPTURE_UNIFORM_BYTES as usize] }
+pub fn card_capture_layout_desc() -> BindGroupLayoutDesc;   // group 0
+// euc_renderer (scene.rs)
+pub struct CardCaptureDraw { pub material: MaterialId, pub bind_group: BindGroup,
+    pub pipeline: PipelineHandle, pub two_sided: bool, pub revision: u64 }
+impl GpuScene { pub fn request_card_captures(&mut self, materials: BTreeSet<MaterialId>);
+    pub fn card_capture_requests(&self) -> &BTreeSet<MaterialId>;
+    pub fn set_card_capture_draws(&mut self, draws: Vec<CardCaptureDraw>);
+    pub fn card_capture_draws(&self) -> &[CardCaptureDraw] }
+
+// euc_materials
+pub enum ShaderVariant { Raster, Resolve, CardCapture }
+pub const VS_CARD: &str = "vs_material_card"; pub const FS_CARD: &str = "fs_material_card";
+pub fn card_capture_pipeline(label: &str, compiled: &CompiledGraph) -> PsoRecord;
+impl MaterialRuntime { pub fn card_capture_status(&self, instance: &str) -> Option<InstanceStatus>;
+    pub fn card_capture_wgsl(&self, material: &str, switches: &BTreeMap<String, bool>) -> Option<String> }
+impl PsoCook { pub fn set_card_capture(&mut self, on: bool) }
+
+// euc_lighting::surface_cache
+pub struct GiMeshGpu { pub mesh: MeshHandle, pub parts: Vec<(Range<u32>, MaterialId)> }
+pub struct GiMeshDesc { pub cards: MeshCards, pub sdf: MeshSdf, pub captures: Vec<CardCapture>,
+    pub gpu: Option<GiMeshGpu> }
+pub struct CardMaterial { pub base_color: [f32; 3], pub roughness: f32, pub metallic: f32,
+    pub emissive: [f32; 3] }
+pub fn capture_cards_flat(positions: &[[f32; 3]], indices: &[u32],
+    parts: &[(Range<u32>, CardMaterial)], cards: &MeshCards) -> Result<Vec<CardCapture>, LightingError>;
+pub const CARD_CAPTURE_SUPERSAMPLE_LOG2: u32 = 2;
+// LightingHandle
+pub fn read_surface_cache_attributes(&self, device: &Device) -> Result<CardAttributes, LightingError>;
+pub fn surface_cache_capture_stats(&self) -> CardCaptureStats;   // gpu captures, cpu uploads, pending
+```
+
+**Steps.**
+1. The variant. `ShaderVariant::CardCapture` compiles a Surface or Masked graph (others are an
+   error, as Resolve's) to its own module: the view prelude made private (as the UI domain's: no
+   group 0 view), `CARD_CAPTURE_WGSL` at group 0, `MATERIAL_CARD_WGSL`, the generated
+   `evaluate_material` (the same graph walk; implicit derivatives, as the raster variant), and
+   two entries. `vs_material_card` takes the renderer's static vertex layout and maps a mesh-space
+   position through the card's `mesh_to_clip`: x and y the card's uv axes over its box, z the
+   distance in from the card's face over the mesh's extent along its axis. `fs_material_card`
+   builds the surface in mesh space (the view direction the card's look direction, time 0),
+   evaluates the graph, discards a Masked graph's cut-out texels, and writes four targets: the
+   base colour times the vertex colour with alpha 1, the shading normal (normal maps included)
+   in mesh space with the depth in the box (0 at the face, 1 at the far side), the emissive,
+   and roughness, metallic, occlusion and whether the texel sees a front face (always for a
+   two-sided instance, whose back faces' normals are flipped). Instance overrides (tint,
+   emission) are per instance and cards are per mesh, so they are not captured.
+2. The runtime. `GpuScene::card_capture_requests` names the renderer materials (instances)
+   lighting needs captured. For each, the runtime compiles its module's capture part on demand
+   (`add_card_capture`, as `add_resolve`; kept on the module and swept with it, a failure kept),
+   requests its pipeline (`materials.<m>.card`, cull none, `CARD_CAPTURE_FORMATS`, depth `Less`),
+   and once it is ready publishes a `CardCaptureDraw` with the instance's group 3 and a revision
+   that moves whenever the instance's parameter block or bindings are written. Materials
+   lighting does not request compile nothing.
+3. Lighting asks and draws. A `GiMeshDesc` with `gpu` names a renderer mesh (`MeshHandle`) and
+   the material of each of its index ranges. Each frame the feature requests the materials of
+   resident cards with a GPU source. A resident card is captured on the GPU when every part's
+   draw is published and its signature (rectangle, level, the parts' revisions) differs from
+   what its rectangle holds: when it became resident, when it moved level, and when a part's
+   parameters changed. Until then its CPU capture is uploaded as before (the fallback). At most
+   `r.gi.surface_cache_captures` cards a frame, nearest first; the rest wait a frame.
+4. The capture. A card is rasterised at its resident size times `2^s` (`s = min(level, 2)`, so
+   the scratch stays at most 1024 a side) into scratch targets, every part drawn with its
+   material's pipeline and group 3; then `lighting.surface_cache_capture` (compute) box-filters
+   each `2^s × 2^s` block as `downsample_capture` does (valid where at least half the block is),
+   applies `card_albedo` to the base colour, roughness and metallic, and writes the atlas's
+   albedo, normal and depth, and emissive at the card's rectangle. Both are one graph pass
+   before the light pass, so the card is lit with its new attributes the same frame.
+5. The twin. `capture_cards_flat` is `capture_cards` with per-part flat materials, through
+   `card_albedo`: what the GPU captures for a material whose outputs are constants on a mesh
+   with face normals, at levels up to 2. `read_surface_cache_attributes` reads the atlas back for
+   tests.
+6. The cook. `PsoCook::set_card_capture(true)` adds one `materials.<m>.card` record a Surface
+   and Masked permutation to the manifest; off (the default) the manifest is unchanged.
+
+**Tests.** `euc_materials`: unit tests `card_capture_compiles_for_surface_and_masked_only`,
+`the_card_variant_leaves_every_raster_and_resolve_module_unchanged` (the standard modules'
+hashes against `main`'s, pinned), `card_capture_records_enter_the_manifest_only_when_on`;
+`tests/card_capture.rs` on lavapipe: `the_gpu_capture_matches_the_cook_on_untextured_meshes`
+(a box and an L of flat standard materials at levels 0 to 2: every texel's validity equal, albedo
+within one 8-bit step, normal within 1e-3, depth within a half-float step, against
+`capture_cards_flat` quantised as the atlas stores it), `a_textured_wall_bounces_its_own_colours`
+(the textured gate scene below), `changing_a_parameter_recaptures_the_card`,
+`a_masked_material_captures_its_holes`, `only_requested_materials_compile_a_capture`.
+The textured gate scene: a sunlit floor beside a wall whose material samples a texture that
+is red on its left half and green on its right; after the caches converge, the floor's cards in
+front of each half against the twin of the same wall split into a red and a green box (within
+5%), and against the per-triangle capture of the wall's mean colour (the red-to-green ratio of
+the floor's bounce at least 3 times closer to the twin's). `euc_lighting`: `tests/surface_cache.rs`
+`capture_cards_flat_matches_capture_cards`, and LGT-44's gates (`tests/sdf_gi_gates.rs`) pass
+unchanged.
+
+**Settings.** New, live: `r.gi.surface_cache_captures` (cards captured through the material
+graph a frame; Low and Medium 16, High and Ultra 64).
+
+**Done when.** `cargo test -p euc_materials`, `cargo test -p euc_lighting --test surface_cache
+--test sdf_gi_gates --lib`, `cargo test -p euc_renderer --lib`, `cargo run -p xtask --
+check-settings`, `check-plan`, `check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No existing module's WGSL or hash changes (pinned); the capture variant compiles only
+on request, so a game without GI cards makes no new module or pipeline. The capture's resolve
+and `downsample_capture` agree (the twin test). A card whose material is compiling or failed
+keeps its CPU capture. No per-frame GPU allocation beyond the scratch grown to the largest card.
 
 **Spec.** "Global illumination" item 3; LGT-09's Built paragraph ("Still open"); split from
 LGT-41.
