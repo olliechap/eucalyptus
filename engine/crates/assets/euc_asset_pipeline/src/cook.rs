@@ -776,13 +776,13 @@ impl Cooker {
         self.colliders = colliders;
     }
 
-    #[cfg(mesh)]
     /// Sets the page size virtual textures cook at, which `new` reads from the project's
     /// `config/renderer.ron` (`r.vt.page_size`, APIPE-43).
     pub fn set_vt_settings(&mut self, vt: VtCookSettings) {
         self.vt = vt;
     }
 
+    #[cfg(mesh)]
     pub fn set_fbx_worker(&mut self, worker: FbxWorker) {
         self.fbx = Some(worker);
     }
