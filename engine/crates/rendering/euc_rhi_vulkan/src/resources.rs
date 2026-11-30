@@ -1,0 +1,1057 @@
+//! Buffers, textures and transient heaps on Vulkan (RHI-10b), with `euc_rhi`'s calls and rules:
+//! generational handles of `euc_rhi`'s types, the same checks on descriptions, destruction
+//! deferred until the submits before it complete (invariant 2), the memory report, placed
+//! resources with the shared aliasing check, and the budget per heap class.
+//!
+//! A destroyed resource's handle fails at once; its Vulkan object and memory are freed by
+//! [`Device::collect_garbage`] (from `poll`, `end_frame` and `wait_idle`) once the serial
+//! current at the destroy has completed, so memory is never handed to another resource while a
+//! submit may still use it.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use ash::vk;
+use euc_rhi::{
+    AliasTracker, Buffer, BufferDesc, BufferUsage, Format, MemoryLocation, Placed, Placement,
+    RawHandle, RhiError, RhiMemoryBudget, RhiMemoryReport, RhiValidationError, SharingMode,
+    Texture, TextureDesc, TextureDimension, TextureUsage, TransientHeap, ValidationKind,
+};
+
+use crate::device::Device;
+use crate::memory::{Dedication, MemAlloc, MemoryStats, Owner, Tiling, DEDICATED_TARGET_BYTES};
+use crate::pool::Pool;
+
+/// Where a resource's memory came from.
+enum Binding {
+    /// Its own range or allocation, freed with it.
+    Owned(MemAlloc),
+    /// A range of a transient heap, which outlives it.
+    Placed,
+}
+
+struct BufferEntry {
+    raw: vk::Buffer,
+    desc: BufferDesc,
+    memory: Binding,
+}
+
+struct TextureEntry {
+    raw: vk::Image,
+    desc: TextureDesc,
+    memory: Binding,
+}
+
+struct HeapEntry {
+    memory: vk::DeviceMemory,
+    size: u64,
+    type_index: u32,
+}
+
+#[derive(Default)]
+struct Tables {
+    buffers: Pool<BufferEntry>,
+    textures: Pool<TextureEntry>,
+    heaps: Pool<HeapEntry>,
+    buffers_created: u64,
+    textures_created: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Retired {
+    Buffer(RawHandle),
+    Texture(RawHandle),
+    Heap(RawHandle),
+}
+
+/// The device's resource tables, what waits to be freed, and where placed resources sit.
+#[derive(Default)]
+pub(crate) struct Resources {
+    tables: RwLock<Tables>,
+    retired: Mutex<Vec<(u64, Retired)>>,
+    placed: Mutex<AliasTracker>,
+    /// Placed resources alive: while 0, encoders note nothing for the aliasing check.
+    placed_count: AtomicUsize,
+}
+
+impl Resources {
+    fn read(&self) -> RwLockReadGuard<'_, Tables> {
+        self.tables.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Tables> {
+        self.tables.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn placed(&self) -> MutexGuard<'_, AliasTracker> {
+        self.placed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn has_placed(&self) -> bool {
+        self.placed_count.load(Ordering::Relaxed) > 0
+    }
+
+    /// Destroys every resource and heap, at the device's teardown.
+    ///
+    /// # Safety
+    /// The device is idle or lost, and nothing records or submits any more.
+    pub(crate) unsafe fn destroy_all(&self, device: &crate::device::Shared) {
+        let mut tables = self.write();
+        let raw = &device.raw;
+        for entry in tables.buffers.drain() {
+            // SAFETY: the caller's contract: no submit still uses the buffer
+            // (VUID-vkDestroyBuffer-buffer-00922).
+            unsafe { raw.destroy_buffer(entry.raw, None) };
+            if let Binding::Owned(alloc) = entry.memory {
+                // SAFETY: its only resource was just destroyed.
+                unsafe { device.memory.free(raw, alloc) };
+            }
+        }
+        for entry in tables.textures.drain() {
+            // SAFETY: as above (VUID-vkDestroyImage-image-01000).
+            unsafe { raw.destroy_image(entry.raw, None) };
+            if let Binding::Owned(alloc) = entry.memory {
+                // SAFETY: its only resource was just destroyed.
+                unsafe { device.memory.free(raw, alloc) };
+            }
+        }
+        for heap in tables.heaps.drain() {
+            // SAFETY: every resource placed in it was destroyed above.
+            unsafe {
+                device
+                    .memory
+                    .free_dedicated(raw, heap.memory, heap.type_index, heap.size)
+            };
+        }
+        self.retired
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+fn validation(kind: ValidationKind, message: String) -> RhiError {
+    RhiError::Validation(RhiValidationError::new(kind, message))
+}
+
+fn buffer_usage(usage: BufferUsage) -> vk::BufferUsageFlags {
+    use vk::BufferUsageFlags as U;
+    // Every buffer can be copied from and to: uploads (RHI-10c) and reads (RHI-10d) copy
+    // through staging, and the flags cost nothing on a buffer.
+    let mut out = U::TRANSFER_SRC | U::TRANSFER_DST;
+    for (ours, theirs) in [
+        (BufferUsage::VERTEX, U::VERTEX_BUFFER),
+        (BufferUsage::INDEX, U::INDEX_BUFFER),
+        (BufferUsage::STORAGE, U::STORAGE_BUFFER),
+        (BufferUsage::UNIFORM, U::UNIFORM_BUFFER),
+        (BufferUsage::INDIRECT, U::INDIRECT_BUFFER),
+    ] {
+        if usage.contains(ours) {
+            out |= theirs;
+        }
+    }
+    out
+}
+
+fn texture_usage(usage: TextureUsage) -> vk::ImageUsageFlags {
+    use vk::ImageUsageFlags as U;
+    let mut out = U::empty();
+    for (ours, theirs) in [
+        (TextureUsage::SAMPLED, U::SAMPLED),
+        (TextureUsage::STORAGE, U::STORAGE),
+        (TextureUsage::COLOR_TARGET, U::COLOR_ATTACHMENT),
+        (TextureUsage::DEPTH_STENCIL, U::DEPTH_STENCIL_ATTACHMENT),
+        (TextureUsage::COPY_SRC, U::TRANSFER_SRC),
+        (TextureUsage::COPY_DST, U::TRANSFER_DST),
+    ] {
+        if usage.contains(ours) {
+            out |= theirs;
+        }
+    }
+    out
+}
+
+/// The Vulkan format of `format`; `Depth24PlusStencil8` is the depth-stencil format the
+/// adapter has (D24S8 where it can be a depth target, D32S8 otherwise).
+pub(crate) fn vk_format(format: Format, depth24_stencil8: vk::Format) -> vk::Format {
+    use vk::Format as V;
+    match format {
+        Format::R8Unorm => V::R8_UNORM,
+        Format::Rg8Unorm => V::R8G8_UNORM,
+        Format::Rgba8Unorm => V::R8G8B8A8_UNORM,
+        Format::Rgba8UnormSrgb => V::R8G8B8A8_SRGB,
+        Format::Bgra8Unorm => V::B8G8R8A8_UNORM,
+        Format::Bgra8UnormSrgb => V::B8G8R8A8_SRGB,
+        Format::R16Uint => V::R16_UINT,
+        Format::R16Float => V::R16_SFLOAT,
+        Format::Rg16Float => V::R16G16_SFLOAT,
+        Format::Rgba16Float => V::R16G16B16A16_SFLOAT,
+        Format::R32Uint => V::R32_UINT,
+        Format::Rg32Uint => V::R32G32_UINT,
+        Format::Rgba32Uint => V::R32G32B32A32_UINT,
+        Format::R32Float => V::R32_SFLOAT,
+        Format::Rg32Float => V::R32G32_SFLOAT,
+        Format::Rgba32Float => V::R32G32B32A32_SFLOAT,
+        Format::Rgb10a2Unorm => V::A2B10G10R10_UNORM_PACK32,
+        Format::Rg11b10Ufloat => V::B10G11R11_UFLOAT_PACK32,
+        Format::Depth16Unorm => V::D16_UNORM,
+        Format::Depth32Float => V::D32_SFLOAT,
+        Format::Depth24PlusStencil8 => depth24_stencil8,
+        Format::Bc1RgbaUnorm => V::BC1_RGBA_UNORM_BLOCK,
+        Format::Bc1RgbaUnormSrgb => V::BC1_RGBA_SRGB_BLOCK,
+        Format::Bc3RgbaUnorm => V::BC3_UNORM_BLOCK,
+        Format::Bc3RgbaUnormSrgb => V::BC3_SRGB_BLOCK,
+        Format::Bc4RUnorm => V::BC4_UNORM_BLOCK,
+        Format::Bc5RgUnorm => V::BC5_UNORM_BLOCK,
+        Format::Bc6hRgbUfloat => V::BC6H_UFLOAT_BLOCK,
+        Format::Bc7RgbaUnorm => V::BC7_UNORM_BLOCK,
+        Format::Bc7RgbaUnormSrgb => V::BC7_SRGB_BLOCK,
+    }
+}
+
+fn sample_flags(samples: u8) -> vk::SampleCountFlags {
+    match samples {
+        0 | 1 => vk::SampleCountFlags::TYPE_1,
+        2 => vk::SampleCountFlags::TYPE_2,
+        4 => vk::SampleCountFlags::TYPE_4,
+        8 => vk::SampleCountFlags::TYPE_8,
+        16 => vk::SampleCountFlags::TYPE_16,
+        _ => vk::SampleCountFlags::empty(),
+    }
+}
+
+/// A checked buffer description: the size and usage the buffer is made with.
+struct BufferPlan {
+    desc: BufferDesc,
+    info_usage: vk::BufferUsageFlags,
+}
+
+/// A checked texture description, ready for `vkCreateImage`.
+struct ImagePlan {
+    image_type: vk::ImageType,
+    flags: vk::ImageCreateFlags,
+    format: vk::Format,
+    extent: vk::Extent3D,
+    mips: u32,
+    layers: u32,
+    samples: vk::SampleCountFlags,
+    usage: vk::ImageUsageFlags,
+}
+
+impl Device {
+    fn tables(&self) -> RwLockReadGuard<'_, Tables> {
+        self.shared.resources.read()
+    }
+
+    fn families_for(&self, sharing: SharingMode) -> Vec<u32> {
+        let mut families: Vec<u32> = Vec::new();
+        if sharing == SharingMode::Concurrent {
+            for queue in &self.shared.timeline.queues {
+                if !families.contains(&queue.family) {
+                    families.push(queue.family);
+                }
+            }
+        }
+        families
+    }
+
+    /// `euc_rhi::Device::create_buffer`'s checks: a readback buffer may only be a copy target,
+    /// every other buffer gains `COPY_DST`, the size is padded to 4 bytes and must fit the
+    /// adapter's largest buffer.
+    fn plan_buffer(&self, desc: &BufferDesc) -> Result<BufferPlan, RhiError> {
+        let mut usage = desc.usage;
+        match desc.memory {
+            MemoryLocation::Readback => {
+                if usage.bits() & !BufferUsage::COPY_DST.bits() != 0 {
+                    return Err(validation(
+                        ValidationKind::Unsupported,
+                        format!("readback buffer {} may only be a copy target", desc.label),
+                    ));
+                }
+                usage = BufferUsage::COPY_DST;
+            }
+            _ => usage |= BufferUsage::COPY_DST,
+        }
+        let size = desc.size.max(4).div_ceil(4) * 4;
+        if size > self.shared.caps.max_buffer_size {
+            return Err(RhiError::OutOfMemory {
+                heap: euc_rhi::HeapClass::DeviceLocal,
+                bytes: size,
+            });
+        }
+        let mut stored = desc.clone();
+        stored.usage = usage;
+        stored.size = size;
+        Ok(BufferPlan {
+            info_usage: buffer_usage(usage),
+            desc: stored,
+        })
+    }
+
+    /// `euc_rhi::Device::create_texture`'s checks, then the adapter's own for the format,
+    /// usage and sample count (`vkGetPhysicalDeviceImageFormatProperties`).
+    fn plan_image(&self, desc: &TextureDesc) -> Result<ImagePlan, RhiError> {
+        let encoder_state = |message| validation(ValidationKind::EncoderState, message);
+        let [w, h, d] = desc.extent;
+        if w == 0 || h == 0 || d == 0 {
+            return Err(encoder_state(format!("texture {} has a zero extent", desc.label)));
+        }
+        let max_dim = self.shared.caps.max_texture_dimension_2d;
+        if w > max_dim || h > max_dim {
+            return Err(encoder_state(format!(
+                "texture {} is {w}x{h}; this adapter allows {max_dim}",
+                desc.label
+            )));
+        }
+        if desc.usage.is_empty() {
+            return Err(encoder_state(format!("texture {} has no usage", desc.label)));
+        }
+        if desc.mip_levels > TextureDesc::full_mip_count(w, h) {
+            return Err(encoder_state(format!(
+                "texture {} asks for {} mips; {w}x{h} has {}",
+                desc.label,
+                desc.mip_levels,
+                TextureDesc::full_mip_count(w, h)
+            )));
+        }
+        if desc.format.is_compressed() && !self.shared.caps.texture_compression_bc {
+            return Err(RhiError::Unsupported("BC texture compression"));
+        }
+        let layers = u32::from(desc.array_layers.max(1));
+        let (image_type, flags, extent, layers) = match desc.dimension {
+            TextureDimension::D1 => (vk::ImageType::TYPE_1D, vk::ImageCreateFlags::empty(), [w, 1, 1], layers),
+            TextureDimension::D2 => (vk::ImageType::TYPE_2D, vk::ImageCreateFlags::empty(), [w, h, 1], layers),
+            TextureDimension::Cube => (
+                vk::ImageType::TYPE_2D,
+                vk::ImageCreateFlags::CUBE_COMPATIBLE,
+                [w, h, 1],
+                layers.max(6).next_multiple_of(6),
+            ),
+            TextureDimension::D3 => (vk::ImageType::TYPE_3D, vk::ImageCreateFlags::empty(), [w, h, d], 1),
+        };
+        let format = vk_format(desc.format, self.shared.depth24_stencil8);
+        let usage = texture_usage(desc.usage);
+        let samples = sample_flags(desc.samples);
+        // SAFETY: the physical device is this device's, on its live instance; the format,
+        // type, tiling, usage and flags are valid enum values (the query's only rules).
+        let supported = unsafe {
+            self.shared
+                .instance
+                .raw
+                .get_physical_device_image_format_properties(
+                    self.shared.physical,
+                    format,
+                    image_type,
+                    vk::ImageTiling::OPTIMAL,
+                    usage,
+                    flags,
+                )
+        };
+        let unsupported = || {
+            RhiError::Validation(RhiValidationError::new(
+                ValidationKind::Unsupported,
+                format!(
+                    "texture {} ({:?}, {:?}, {} samples) is not supported by this adapter",
+                    desc.label, desc.format, desc.usage, desc.samples
+                ),
+            ))
+        };
+        let limits = supported.map_err(|_| unsupported())?;
+        if samples.is_empty()
+            || !limits.sample_counts.contains(samples)
+            || layers > limits.max_array_layers
+            || desc.mip_levels.max(1) as u32 > limits.max_mip_levels
+        {
+            return Err(unsupported());
+        }
+        Ok(ImagePlan {
+            image_type,
+            flags,
+            format,
+            extent: vk::Extent3D {
+                width: extent[0],
+                height: extent[1],
+                depth: extent[2],
+            },
+            mips: u32::from(desc.mip_levels.max(1)),
+            layers,
+            samples,
+            usage,
+        })
+    }
+
+    fn make_buffer(&self, plan: &BufferPlan) -> Result<vk::Buffer, RhiError> {
+        let families = self.families_for(plan.desc.sharing);
+        let mut info = vk::BufferCreateInfo::default()
+            .size(plan.desc.size)
+            .usage(plan.info_usage);
+        info = if families.len() > 1 {
+            info.sharing_mode(vk::SharingMode::CONCURRENT)
+                .queue_family_indices(&families)
+        } else {
+            info.sharing_mode(vk::SharingMode::EXCLUSIVE)
+        };
+        // SAFETY: the size is above 0 and at most `maxBufferSize` (`plan_buffer`); the usage is
+        // not empty; a concurrent buffer names two or more distinct families of this device's
+        // queues (VUID-VkBufferCreateInfo-sharingMode-00914, -01419).
+        unsafe { self.shared.raw.create_buffer(&info, None) }
+            .map_err(|err| RhiError::Device(format!("vkCreateBuffer: {err}")))
+    }
+
+    fn image_info<'a>(&self, plan: &ImagePlan, families: &'a [u32]) -> vk::ImageCreateInfo<'a> {
+        let info = vk::ImageCreateInfo::default()
+            .flags(plan.flags)
+            .image_type(plan.image_type)
+            .format(plan.format)
+            .extent(plan.extent)
+            .mip_levels(plan.mips)
+            .array_layers(plan.layers)
+            .samples(plan.samples)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(plan.usage)
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+        if families.len() > 1 {
+            info.sharing_mode(vk::SharingMode::CONCURRENT)
+                .queue_family_indices(families)
+        } else {
+            info.sharing_mode(vk::SharingMode::EXCLUSIVE)
+        }
+    }
+
+    fn make_image(&self, plan: &ImagePlan, sharing: SharingMode) -> Result<vk::Image, RhiError> {
+        let families = self.families_for(sharing);
+        let info = self.image_info(plan, &families);
+        // SAFETY: `plan_image` checked the extent, mips, layers and samples against the
+        // adapter's limits for this format, type, tiling, usage and flags
+        // (VUID-VkImageCreateInfo-imageCreateMaxMipLevels-02251 and the extent, layer and sample
+        // rules after it); a cube has six layers per cube and equal sides; a concurrent image
+        // names two or more distinct families of this device.
+        unsafe { self.shared.raw.create_image(&info, None) }
+            .map_err(|err| RhiError::Device(format!("vkCreateImage: {err}")))
+    }
+
+    fn buffer_requirements(&self, buffer: vk::Buffer) -> (vk::MemoryRequirements, bool) {
+        let mut dedicated = vk::MemoryDedicatedRequirements::default();
+        let mut req = vk::MemoryRequirements2::default().push_next(&mut dedicated);
+        let info = vk::BufferMemoryRequirementsInfo2::default().buffer(buffer);
+        // SAFETY: `buffer` is a live buffer of this device; the dedicated-requirements struct
+        // is core in 1.1 and valid in this chain.
+        unsafe {
+            self.shared
+                .raw
+                .get_buffer_memory_requirements2(&info, &mut req)
+        };
+        let requirements = req.memory_requirements;
+        let wants = dedicated.prefers_dedicated_allocation == vk::TRUE
+            || dedicated.requires_dedicated_allocation == vk::TRUE;
+        (requirements, wants)
+    }
+
+    fn image_requirements(&self, image: vk::Image) -> (vk::MemoryRequirements, bool) {
+        let mut dedicated = vk::MemoryDedicatedRequirements::default();
+        let mut req = vk::MemoryRequirements2::default().push_next(&mut dedicated);
+        let info = vk::ImageMemoryRequirementsInfo2::default().image(image);
+        // SAFETY: `image` is a live, single-plane, non-disjoint image of this device, so no
+        // plane info is needed (VUID-VkImageMemoryRequirementsInfo2-image-01590).
+        unsafe {
+            self.shared
+                .raw
+                .get_image_memory_requirements2(&info, &mut req)
+        };
+        let requirements = req.memory_requirements;
+        let wants = dedicated.prefers_dedicated_allocation == vk::TRUE
+            || dedicated.requires_dedicated_allocation == vk::TRUE;
+        (requirements, wants)
+    }
+
+    fn bind_buffer(&self, buffer: vk::Buffer, memory: vk::DeviceMemory, offset: u64) -> Result<(), RhiError> {
+        // SAFETY: the buffer has no memory bound yet; `offset` is a multiple of its required
+        // alignment and the range lies inside the memory, from a type its requirements allow
+        // (VUID-vkBindBufferMemory-memoryOffset-01036, -size-01037, -memory-01035): the
+        // allocator and `check_placement` guarantee all three.
+        unsafe { self.shared.raw.bind_buffer_memory(buffer, memory, offset) }
+            .map_err(|err| RhiError::Device(format!("vkBindBufferMemory: {err}")))
+    }
+
+    fn bind_image(&self, image: vk::Image, memory: vk::DeviceMemory, offset: u64) -> Result<(), RhiError> {
+        // SAFETY: as `bind_buffer`, for an image (VUID-vkBindImageMemory-memoryOffset-01048,
+        // -size-01049, -memory-01047); a dedicated allocation is bound at 0 to its own image.
+        unsafe { self.shared.raw.bind_image_memory(image, memory, offset) }
+            .map_err(|err| RhiError::Device(format!("vkBindImageMemory: {err}")))
+    }
+
+    fn destroy_raw_buffer(&self, buffer: vk::Buffer) {
+        // SAFETY: the buffer was never submitted (it was being created), so nothing uses it.
+        unsafe { self.shared.raw.destroy_buffer(buffer, None) };
+    }
+
+    fn destroy_raw_image(&self, image: vk::Image) {
+        // SAFETY: the image was never submitted (it was being created), so nothing uses it.
+        unsafe { self.shared.raw.destroy_image(image, None) };
+    }
+
+    // ---------- Buffers ----------
+
+    /// A buffer of `desc`, in the memory its [`MemoryLocation`] names.
+    pub fn create_buffer(&self, desc: &BufferDesc) -> Result<Buffer, RhiError> {
+        self.alive()?;
+        let plan = self.plan_buffer(desc)?;
+        let raw = self.make_buffer(&plan)?;
+        let (req, wants_dedicated) = self.buffer_requirements(raw);
+        let dedication = if wants_dedicated {
+            Dedication::Dedicated
+        } else {
+            Dedication::Shared
+        };
+        let alloc = match self.shared.memory.allocate(
+            &self.shared.raw,
+            &req,
+            plan.desc.memory,
+            Tiling::Linear,
+            dedication,
+            Owner::Buffer(raw),
+        ) {
+            Ok(alloc) => alloc,
+            Err(err) => {
+                self.destroy_raw_buffer(raw);
+                return Err(err);
+            }
+        };
+        if let Err(err) = self.bind_buffer(raw, alloc.memory, alloc.offset) {
+            self.destroy_raw_buffer(raw);
+            // SAFETY: nothing was bound to the memory.
+            unsafe { self.shared.memory.free(&self.shared.raw, alloc) };
+            return Err(err);
+        }
+        let mut tables = self.shared.resources.write();
+        tables.buffers_created += 1;
+        let handle = tables.buffers.insert(BufferEntry {
+            raw,
+            desc: plan.desc,
+            memory: Binding::Owned(alloc),
+        });
+        Ok(Buffer::from_raw(handle))
+    }
+
+    /// Destroys the buffer once the GPU has finished the work submitted so far. A stale or
+    /// already destroyed handle logs one `InvalidHandle`.
+    pub fn destroy_buffer(&self, buffer: Buffer) {
+        if self.shared.resources.write().buffers.retire(buffer.raw()) {
+            self.unplace(buffer.into());
+            self.retire(Retired::Buffer(buffer.raw()));
+        } else {
+            self.shared.errors.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_buffer on stale handle {buffer:?}"),
+            );
+        }
+    }
+
+    pub fn buffer_desc(&self, buffer: Buffer) -> Option<BufferDesc> {
+        self.tables().buffers.get(buffer.raw()).map(|e| e.desc.clone())
+    }
+
+    // ---------- Textures ----------
+
+    /// A texture of `desc`. A render target of 32 MiB or more, or one the driver prefers
+    /// dedicated, gets memory of its own.
+    pub fn create_texture(&self, desc: &TextureDesc) -> Result<Texture, RhiError> {
+        self.alive()?;
+        let plan = self.plan_image(desc)?;
+        let raw = self.make_image(&plan, desc.sharing)?;
+        let (req, wants_dedicated) = self.image_requirements(raw);
+        let target = desc
+            .usage
+            .intersects(TextureUsage::COLOR_TARGET | TextureUsage::DEPTH_STENCIL);
+        let dedication = if wants_dedicated || (target && req.size >= DEDICATED_TARGET_BYTES) {
+            Dedication::Dedicated
+        } else {
+            Dedication::Shared
+        };
+        let alloc = match self.shared.memory.allocate(
+            &self.shared.raw,
+            &req,
+            MemoryLocation::DeviceLocal,
+            Tiling::Optimal,
+            dedication,
+            Owner::Image(raw),
+        ) {
+            Ok(alloc) => alloc,
+            Err(err) => {
+                self.destroy_raw_image(raw);
+                return Err(err);
+            }
+        };
+        if let Err(err) = self.bind_image(raw, alloc.memory, alloc.offset) {
+            self.destroy_raw_image(raw);
+            // SAFETY: nothing was bound to the memory.
+            unsafe { self.shared.memory.free(&self.shared.raw, alloc) };
+            return Err(err);
+        }
+        let mut tables = self.shared.resources.write();
+        tables.textures_created += 1;
+        let handle = tables.textures.insert(TextureEntry {
+            raw,
+            desc: desc.clone(),
+            memory: Binding::Owned(alloc),
+        });
+        Ok(Texture::from_raw(handle))
+    }
+
+    /// Destroys the texture once the GPU has finished the work submitted so far. A stale or
+    /// already destroyed handle logs one `InvalidHandle`.
+    pub fn destroy_texture(&self, texture: Texture) {
+        if self.shared.resources.write().textures.retire(texture.raw()) {
+            self.unplace(texture.into());
+            self.retire(Retired::Texture(texture.raw()));
+        } else {
+            self.shared.errors.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_texture on stale handle {texture:?}"),
+            );
+        }
+    }
+
+    pub fn texture_desc(&self, texture: Texture) -> Option<TextureDesc> {
+        self.tables().textures.get(texture.raw()).map(|e| e.desc.clone())
+    }
+
+    /// Whether the texture has memory of its own (a dedicated allocation), for tests and the
+    /// memory tools; `None` for a stale handle or a placed texture.
+    pub fn texture_is_dedicated(&self, texture: Texture) -> Option<bool> {
+        match &self.tables().textures.get(texture.raw())?.memory {
+            Binding::Owned(alloc) => Some(alloc.dedicated()),
+            Binding::Placed => None,
+        }
+    }
+
+    // ---------- Transient heaps and placed resources ----------
+
+    /// A transient heap of at least `bytes` (rounded up to [`euc_rhi::PLACEMENT_ALIGNMENT`]):
+    /// one device-local allocation that placed resources share.
+    pub fn create_transient_heap(&self, bytes: u64) -> Result<TransientHeap, RhiError> {
+        self.alive()?;
+        let size = bytes
+            .checked_next_multiple_of(euc_rhi::PLACEMENT_ALIGNMENT)
+            .filter(|size| *size > 0)
+            .ok_or_else(|| {
+                validation(
+                    ValidationKind::Aliasing,
+                    format!("a transient heap of {bytes} bytes cannot be made"),
+                )
+            })?;
+        let (memory, type_index) = self.shared.memory.allocate_heap(&self.shared.raw, size)?;
+        let handle = self.shared.resources.write().heaps.insert(HeapEntry {
+            memory,
+            size,
+            type_index,
+        });
+        Ok(TransientHeap::from_raw(handle))
+    }
+
+    /// Destroys a heap once the GPU has finished the work submitted so far. Every resource
+    /// placed in it must be destroyed first: otherwise this logs `Aliasing` and keeps it.
+    pub fn destroy_transient_heap(&self, heap: TransientHeap) {
+        let placed = self.shared.resources.placed().placed_in(heap);
+        if placed > 0 {
+            self.shared.errors.report(
+                ValidationKind::Aliasing,
+                format!(
+                    "destroy_transient_heap on {heap:?} with {placed} resources placed in it; \
+                     destroy them first"
+                ),
+            );
+            return;
+        }
+        if self.shared.resources.write().heaps.retire(heap.raw()) {
+            self.retire(Retired::Heap(heap.raw()));
+        } else {
+            self.shared.errors.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_transient_heap on stale handle {heap:?}"),
+            );
+        }
+    }
+
+    pub fn transient_heap_size(&self, heap: TransientHeap) -> Option<u64> {
+        self.tables().heaps.get(heap.raw()).map(|h| h.size)
+    }
+
+    /// What a buffer of `desc` takes in a transient heap, from the driver
+    /// (`vkGetDeviceBufferMemoryRequirements`, no buffer made).
+    pub fn buffer_placement(&self, desc: &BufferDesc) -> Result<Placement, RhiError> {
+        let plan = self.plan_buffer(desc)?;
+        let families = self.families_for(plan.desc.sharing);
+        let mut create = vk::BufferCreateInfo::default()
+            .size(plan.desc.size)
+            .usage(plan.info_usage);
+        create = if families.len() > 1 {
+            create
+                .sharing_mode(vk::SharingMode::CONCURRENT)
+                .queue_family_indices(&families)
+        } else {
+            create.sharing_mode(vk::SharingMode::EXCLUSIVE)
+        };
+        let info = vk::DeviceBufferMemoryRequirements::default().create_info(&create);
+        let mut req = vk::MemoryRequirements2::default();
+        // SAFETY: the create info is valid as `make_buffer`'s is; the call is core in 1.3, this
+        // backend's floor.
+        unsafe {
+            self.shared
+                .raw
+                .get_device_buffer_memory_requirements(&info, &mut req)
+        };
+        Ok(Placement {
+            size: req.memory_requirements.size,
+            alignment: req.memory_requirements.alignment.max(1),
+        })
+    }
+
+    /// What a texture of `desc` takes in a transient heap, from the driver
+    /// (`vkGetDeviceImageMemoryRequirements`, no image made).
+    pub fn texture_placement(&self, desc: &TextureDesc) -> Result<Placement, RhiError> {
+        let plan = self.plan_image(desc)?;
+        let families = self.families_for(desc.sharing);
+        let create = self.image_info(&plan, &families);
+        let info = vk::DeviceImageMemoryRequirements::default().create_info(&create);
+        let mut req = vk::MemoryRequirements2::default();
+        // SAFETY: the create info is valid as `make_image`'s is (checked by `plan_image`); a
+        // single-plane image needs no plane aspect; core in 1.3.
+        unsafe {
+            self.shared
+                .raw
+                .get_device_image_memory_requirements(&info, &mut req)
+        };
+        Ok(Placement {
+            size: req.memory_requirements.size,
+            alignment: req.memory_requirements.alignment.max(1),
+        })
+    }
+
+    /// The heap's memory, size and type, after checking a resource with `req` fits at
+    /// `offset` in it.
+    fn placement_target(
+        &self,
+        heap: TransientHeap,
+        offset: u64,
+        req: &vk::MemoryRequirements,
+        label: &str,
+    ) -> Result<vk::DeviceMemory, RhiError> {
+        let tables = self.tables();
+        let entry = tables
+            .heaps
+            .get(heap.raw())
+            .ok_or(RhiError::InvalidHandle(heap.raw()))?;
+        if req.memory_type_bits & (1 << entry.type_index) == 0 {
+            return Err(validation(
+                ValidationKind::Unsupported,
+                format!("{label} cannot live in a transient heap's memory type on this adapter"),
+            ));
+        }
+        euc_rhi::check_placement(
+            entry.size,
+            offset,
+            Placement {
+                size: req.size,
+                alignment: req.alignment.max(1),
+            },
+            label,
+        )?;
+        Ok(entry.memory)
+    }
+
+    /// A buffer placed at `offset` in `heap`, sharing its memory with whatever else is placed
+    /// over the same bytes.
+    pub fn place_buffer(
+        &self,
+        heap: TransientHeap,
+        offset: u64,
+        desc: &BufferDesc,
+    ) -> Result<Buffer, RhiError> {
+        self.alive()?;
+        let plan = self.plan_buffer(desc)?;
+        if plan.desc.memory != MemoryLocation::DeviceLocal {
+            return Err(validation(
+                ValidationKind::Unsupported,
+                format!("placed buffer {} must be device-local", desc.label),
+            ));
+        }
+        let raw = self.make_buffer(&plan)?;
+        let (req, _) = self.buffer_requirements(raw);
+        let bound = self
+            .placement_target(heap, offset, &req, &desc.label)
+            .and_then(|memory| self.bind_buffer(raw, memory, offset));
+        if let Err(err) = bound {
+            self.destroy_raw_buffer(raw);
+            return Err(err);
+        }
+        let handle = {
+            let mut tables = self.shared.resources.write();
+            tables.buffers_created += 1;
+            tables.buffers.insert(BufferEntry {
+                raw,
+                desc: plan.desc,
+                memory: Binding::Placed,
+            })
+        };
+        let buffer = Buffer::from_raw(handle);
+        self.record_placement(buffer.into(), heap, offset, req.size);
+        Ok(buffer)
+    }
+
+    /// A texture placed at `offset` in `heap`. Its contents are undefined until written, and
+    /// whatever overlapped it before needs an aliasing barrier between its last use and this
+    /// texture's first.
+    pub fn place_texture(
+        &self,
+        heap: TransientHeap,
+        offset: u64,
+        desc: &TextureDesc,
+    ) -> Result<Texture, RhiError> {
+        self.alive()?;
+        let plan = self.plan_image(desc)?;
+        let raw = self.make_image(&plan, desc.sharing)?;
+        let (req, _) = self.image_requirements(raw);
+        let bound = self
+            .placement_target(heap, offset, &req, &desc.label)
+            .and_then(|memory| self.bind_image(raw, memory, offset));
+        if let Err(err) = bound {
+            self.destroy_raw_image(raw);
+            return Err(err);
+        }
+        let handle = {
+            let mut tables = self.shared.resources.write();
+            tables.textures_created += 1;
+            tables.textures.insert(TextureEntry {
+                raw,
+                desc: desc.clone(),
+                memory: Binding::Placed,
+            })
+        };
+        let texture = Texture::from_raw(handle);
+        self.record_placement(texture.into(), heap, offset, req.size);
+        Ok(texture)
+    }
+
+    /// Whether the resource was placed in a transient heap and is alive.
+    pub fn is_placed(&self, resource: Placed) -> bool {
+        self.shared.resources.placed().is_placed(resource)
+    }
+
+    fn record_placement(&self, resource: Placed, heap: TransientHeap, offset: u64, size: u64) {
+        let resources = &self.shared.resources;
+        let mut placed = resources.placed();
+        placed.place(resource, heap, offset, size);
+        resources.placed_count.store(placed.len(), Ordering::Relaxed);
+    }
+
+    fn unplace(&self, resource: Placed) {
+        let resources = &self.shared.resources;
+        let mut placed = resources.placed();
+        if placed.remove(resource).is_some() {
+            resources.placed_count.store(placed.len(), Ordering::Relaxed);
+        }
+    }
+
+    // ---------- Reports and budgets ----------
+
+    /// Resource counts and bytes, as `euc_rhi` counts them: a buffer's size and a texture's
+    /// [`TextureDesc::size_bytes`], whatever the driver rounded them to. Staging and readback
+    /// are RHI-10c's and RHI-10d's, and 0 here.
+    pub fn memory_report(&self) -> RhiMemoryReport {
+        let pending = self
+            .shared
+            .resources
+            .retired
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len();
+        let tables = self.tables();
+        RhiMemoryReport {
+            buffers: tables.buffers.live() as u32,
+            buffer_bytes: tables.buffers.iter().map(|e| e.desc.size).sum(),
+            textures: tables.textures.iter().count() as u32,
+            texture_bytes: tables.textures.iter().map(|e| e.desc.size_bytes()).sum(),
+            pending_destroy: pending as u32,
+            textures_created: tables.textures_created,
+            buffers_created: tables.buffers_created,
+            ..RhiMemoryReport::default()
+        }
+    }
+
+    /// What each class of memory may hold and holds now: the driver's budget and usage where
+    /// it offers `VK_EXT_memory_budget`, the heap's size and this device's allocations
+    /// otherwise, and how scattered the free bytes of the backend's blocks are.
+    pub fn memory_budget(&self) -> Vec<RhiMemoryBudget> {
+        self.shared.memory.budget(
+            &self.shared.instance.raw,
+            self.shared.physical,
+            self.shared.memory_budget_ext,
+        )
+    }
+
+    /// The memory manager's blocks and dedicated allocations.
+    pub fn memory_stats(&self) -> MemoryStats {
+        self.shared.memory.stats()
+    }
+
+    // ---------- Deferred destruction ----------
+
+    fn retire(&self, item: Retired) {
+        let serial = self.shared.timeline.submitted();
+        self.shared
+            .resources
+            .retired
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((serial, item));
+    }
+
+    /// Frees what was destroyed before `completed` finished. Returns how many.
+    pub(crate) fn collect_resources(&self, completed: u64) -> usize {
+        let ready: Vec<Retired> = {
+            let mut retired = self
+                .shared
+                .resources
+                .retired
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut ready = Vec::new();
+            retired.retain(|(serial, item)| {
+                if *serial <= completed {
+                    ready.push(*item);
+                    false
+                } else {
+                    true
+                }
+            });
+            ready
+        };
+        if ready.is_empty() {
+            return 0;
+        }
+        let raw = &self.shared.raw;
+        let mut tables = self.shared.resources.write();
+        for item in &ready {
+            match *item {
+                Retired::Buffer(h) => {
+                    if let Some(entry) = tables.buffers.free(h) {
+                        // SAFETY: the buffer was destroyed by the caller at serial <=
+                        // `completed`, so every submit that could use it has finished, and its
+                        // handle no longer resolves, so nothing records it again
+                        // (VUID-vkDestroyBuffer-buffer-00922).
+                        unsafe { raw.destroy_buffer(entry.raw, None) };
+                        if let Binding::Owned(alloc) = entry.memory {
+                            // SAFETY: its only resource was just destroyed, after its last use
+                            // completed.
+                            unsafe { self.shared.memory.free(raw, alloc) };
+                        }
+                    }
+                }
+                Retired::Texture(h) => {
+                    if let Some(entry) = tables.textures.free(h) {
+                        // SAFETY: as for a buffer (VUID-vkDestroyImage-image-01000).
+                        unsafe { raw.destroy_image(entry.raw, None) };
+                        if let Binding::Owned(alloc) = entry.memory {
+                            // SAFETY: as for a buffer.
+                            unsafe { self.shared.memory.free(raw, alloc) };
+                        }
+                    }
+                }
+                Retired::Heap(h) => {
+                    if let Some(heap) = tables.heaps.free(h) {
+                        // SAFETY: every resource placed in the heap was destroyed before it (a
+                        // heap with placed resources is not retired), at serials no later than
+                        // this one, and all have completed.
+                        unsafe {
+                            self.shared.memory.free_dedicated(
+                                raw,
+                                heap.memory,
+                                heap.type_index,
+                                heap.size,
+                            )
+                        };
+                    }
+                }
+            }
+        }
+        ready.len()
+    }
+
+    /// The block and offset of a buffer's memory, for the reuse tests.
+    #[cfg(test)]
+    pub(crate) fn buffer_memory(&self, buffer: Buffer) -> Option<(Option<u64>, u64)> {
+        match &self.tables().buffers.get(buffer.raw())?.memory {
+            Binding::Owned(alloc) => Some((alloc.block(), alloc.offset)),
+            Binding::Placed => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use euc_rhi::{DeviceDesc, InstanceDesc, QueueKind};
+
+    use super::*;
+    use crate::Instance;
+
+    fn device() -> Option<Device> {
+        let instance = Instance::new(&InstanceDesc {
+            api_validation: true,
+            ..InstanceDesc::default()
+        })
+        .ok()?;
+        let best = instance.best_adapter()?;
+        instance.create_device(best, &DeviceDesc::default()).ok()
+    }
+
+    fn storage(device: &Device, size: u64) -> Buffer {
+        device
+            .create_buffer(&BufferDesc::new("unit", size, BufferUsage::STORAGE))
+            .unwrap()
+    }
+
+    #[test]
+    fn destroyed_memory_is_reused_only_after_its_serial_completes() {
+        let Some(device) = device() else { return };
+        let first = storage(&device, 4096);
+        let (block, offset) = device.buffer_memory(first).unwrap();
+        // A submit is in flight (or just finished) when the buffer is destroyed: its memory is
+        // tagged with that serial and stays out of the allocator until a collect sees the
+        // serial complete.
+        let serial = device.submit_with("unit", |_| {});
+        device.destroy_buffer(first);
+        let pending = storage(&device, 4096);
+        assert_ne!(
+            device.buffer_memory(pending).unwrap(),
+            (block, offset),
+            "the range is not handed out before its serial is known complete"
+        );
+        assert_eq!(device.memory_report().pending_destroy, 1);
+        device.wait_idle().unwrap();
+        assert!(device.completed_serial() >= serial);
+        assert_eq!(device.memory_report().pending_destroy, 0);
+        let reused = storage(&device, 4096);
+        assert_eq!(
+            device.buffer_memory(reused).unwrap(),
+            (block, offset),
+            "once the serial completed, the freed range is the first fit again"
+        );
+        let errors = device.take_validation_errors();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn a_collect_frees_only_serials_that_completed() {
+        let Some(device) = device() else { return };
+        let buffer = storage(&device, 256);
+        device.destroy_buffer(buffer);
+        // Tagged with the serial current at the destroy; a collect at an older serial keeps it.
+        device.shared.resources.retired.lock().unwrap()[0].0 = 1_000;
+        assert_eq!(device.collect_resources(999), 0);
+        assert_eq!(device.memory_report().pending_destroy, 1);
+        assert_eq!(device.collect_resources(1_000), 1);
+        assert_eq!(device.memory_report().pending_destroy, 0);
+        let _ = device.queue(QueueKind::Graphics);
+    }
+}
