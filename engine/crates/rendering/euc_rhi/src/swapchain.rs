@@ -81,6 +81,11 @@ pub struct SwapchainDesc {
     pub present_mode: PresentMode,
     /// Frames queued for present, 1 to 3.
     pub max_frame_latency: u8,
+    /// Whether its images can be copied from, so a frame can be read back before it is shown
+    /// ([`Device::read_texture_async`](crate::Device::read_texture_async), VER-40). Only when
+    /// the surface allows it (a browser's WebGPU canvas does, WebGL2's does not):
+    /// [`Swapchain::readable`] says whether it did.
+    pub readable: bool,
 }
 
 impl SwapchainDesc {
@@ -90,6 +95,7 @@ impl SwapchainDesc {
             format: None,
             present_mode: PresentMode::default(),
             max_frame_latency: 2,
+            readable: false,
         }
     }
 }
@@ -146,6 +152,30 @@ pub struct Swapchain {
     latency: u8,
 }
 
+/// The sRGB view format to draw `raw` through, when `wants_srgb`, `raw` is linear and no sRGB
+/// format is among the surface's `formats` (a browser's WebGPU canvas offers only linear ones,
+/// and takes their sRGB forms as view formats).
+fn srgb_view(
+    raw: wgpu::TextureFormat,
+    wants_srgb: bool,
+    formats: &[wgpu::TextureFormat],
+) -> Option<wgpu::TextureFormat> {
+    let srgb = raw.add_srgb_suffix();
+    (wants_srgb
+        && !raw.is_srgb()
+        && srgb != raw
+        && !formats.iter().any(|f| f.is_srgb())
+        && Format::from_wgpu(srgb).is_some())
+    .then_some(srgb)
+}
+
+/// Whether a surface's images can be copied from. A browser's WebGPU canvas can be configured
+/// with `COPY_SRC` (the WebGPU spec's `GPUCanvasConfiguration.usage`), though `wgpu` reports
+/// only `RENDER_ATTACHMENT` for it; `wgpu`'s GL surfaces, WebGL2's among them, cannot (VER-40).
+fn can_copy_from(caps: &wgpu::SurfaceCapabilities, backend: crate::BackendKind) -> bool {
+    caps.usages.contains(wgpu::TextureUsages::COPY_SRC) || backend == crate::BackendKind::WebGpu
+}
+
 /// Frames queued for present under `mode`, given the latency asked for.
 fn frame_latency(mode: PresentMode, requested: u8) -> u32 {
     u32::from(match mode {
@@ -182,7 +212,12 @@ impl Swapchain {
                     .find(|f| Format::from_wgpu(*f).is_some())
             })
             .unwrap_or(caps.formats[0]);
-        let format = Format::from_wgpu(raw_format).unwrap_or(Format::Bgra8UnormSrgb);
+        // A surface with no sRGB format (a browser's WebGPU canvas) is drawn through an sRGB
+        // view of its linear one when no format was asked for, so it shows what an sRGB
+        // surface shows (VER-40 found a WebGPU page drawn too dark).
+        let view_format = srgb_view(raw_format, desc.format.is_none(), &caps.formats);
+        let format =
+            Format::from_wgpu(view_format.unwrap_or(raw_format)).unwrap_or(Format::Bgra8UnormSrgb);
         let mut config = surface_config(
             &caps,
             raw_format,
@@ -192,6 +227,10 @@ impl Swapchain {
         );
         config.desired_maximum_frame_latency =
             frame_latency(desc.present_mode, desc.max_frame_latency);
+        config.view_formats.extend(view_format);
+        if desc.readable && can_copy_from(&caps, device.info().backend) {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         surface.raw.configure(device.raw(), &config);
         Ok(Self {
             device: device.clone(),
@@ -208,13 +247,20 @@ impl Swapchain {
         self.format
     }
 
-    /// The swapchain's format as `wgpu` names it, for a `wgpu` painter's pipeline.
+    /// The swapchain's format as `wgpu` names it, for a `wgpu` painter's pipeline: the format
+    /// of the views drawn into, which is [`Swapchain::format`].
     pub fn wgpu_format(&self) -> wgpu::TextureFormat {
-        self.config.format
+        self.format.to_wgpu()
     }
 
     pub fn extent(&self) -> [u32; 2] {
         [self.config.width, self.config.height]
+    }
+
+    /// Whether its images can be copied from (asked for with [`SwapchainDesc::readable`] and
+    /// allowed by the surface).
+    pub fn readable(&self) -> bool {
+        self.config.usage.contains(wgpu::TextureUsages::COPY_SRC)
     }
 
     pub fn present_mode(&self) -> PresentMode {
@@ -247,7 +293,11 @@ impl Swapchain {
             self.config.width,
             self.config.height,
             self.format,
-            TextureUsage::COLOR_TARGET,
+            if self.readable() {
+                TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC
+            } else {
+                TextureUsage::COLOR_TARGET
+            },
         );
         let texture = self.device.register_external(frame.texture.clone(), desc);
         Ok(Some(SwapchainImage { texture, frame }))
@@ -334,6 +384,24 @@ mod tests {
         assert_eq!(clamp_surface_extent((2560, 1600), 8192), (2560, 1600));
         assert_eq!(clamp_surface_extent((0, 0), 2048), (1, 1));
         assert_eq!(clamp_surface_extent((3000, 0), 0), (1, 1));
+    }
+
+    #[test]
+    fn a_surface_without_srgb_draws_through_an_srgb_view() {
+        use wgpu::TextureFormat as F;
+        // A WebGPU canvas: linear formats only, so the swapchain views its linear one as sRGB.
+        let canvas = [F::Bgra8Unorm, F::Rgba8Unorm, F::Rgba16Float];
+        assert_eq!(
+            srgb_view(F::Bgra8Unorm, true, &canvas),
+            Some(F::Bgra8UnormSrgb)
+        );
+        // A format asked for is kept, and a surface with an sRGB format uses it directly.
+        assert_eq!(srgb_view(F::Bgra8Unorm, false, &canvas), None);
+        assert_eq!(
+            srgb_view(F::Bgra8Unorm, true, &[F::Bgra8Unorm, F::Bgra8UnormSrgb]),
+            None
+        );
+        assert_eq!(srgb_view(F::Rgba16Float, true, &[F::Rgba16Float]), None);
     }
 
     #[test]

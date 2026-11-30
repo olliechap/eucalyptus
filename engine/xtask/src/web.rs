@@ -713,7 +713,10 @@ fn installed_wasm_bindgen() -> Option<String> {
 /// The graphics API a smoke run's page draws with (RHI-34).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageGpu {
-    /// Chromium with `--enable-unsafe-webgpu`, which headless Chromium needs for WebGPU.
+    /// Chromium with `--enable-unsafe-webgpu`, which headless Chromium needs for WebGPU, on
+    /// ANGLE's Vulkan backend on Linux (VER-40): on SwiftShader's GL, headless Chrome refuses
+    /// every buffer map of a device once it has drawn to a canvas ("A valid external Instance
+    /// reference no longer exists"), so the page could not read its own frame.
     WebGpu,
     /// Chromium with `--disable-features=WebGPU`, so the page falls back to WebGL2 even in a
     /// Chromium that turns WebGPU on by default.
@@ -726,6 +729,21 @@ impl PageGpu {
         match self {
             PageGpu::WebGpu => "--enable-unsafe-webgpu",
             PageGpu::Gl => "--disable-features=WebGPU",
+        }
+    }
+
+    /// Every Chromium switch the run starts with: [`PageGpu::switch`], and for WebGPU on Linux
+    /// the ANGLE backend under which a page can map its buffers (SwiftShader's Vulkan, which
+    /// Chrome ships).
+    pub fn switches(self) -> &'static [&'static str] {
+        match self {
+            PageGpu::WebGpu if cfg!(target_os = "linux") => &[
+                "--enable-unsafe-webgpu",
+                "--use-angle=vulkan",
+                "--enable-features=Vulkan",
+            ],
+            PageGpu::WebGpu => &["--enable-unsafe-webgpu"],
+            PageGpu::Gl => &["--disable-features=WebGPU"],
         }
     }
 
@@ -749,7 +767,17 @@ const KEY_LINE: &str = "euc: the key reached the game (frame ";
 /// The fixture's frame count line, before its device loss and after the recovery.
 const FRAMES_LINE: &str = "euc: frames drawn ";
 /// What a WebGPU run prints when its shots are blank, so every log says what it did not check.
-pub const WEBGPU_PIXELS_NOT_JUDGED: &str = "web smoke: WebGPU pixels not judged (headless Chrome does not composite a WebGPU canvas); see VER-40";
+pub const WEBGPU_PIXELS_NOT_JUDGED: &str = "web smoke: WebGPU pixels not judged (headless Chrome does not composite a WebGPU canvas); a game's page does not check its own frames (VER-40)";
+/// What the fixture's WebGPU run prints instead: its own frame checks judged its pixels.
+pub const WEBGPU_SHOT_NOT_JUDGED: &str = "web smoke: WebGPU screenshot not judged (headless Chrome does not composite a WebGPU canvas); the page's frame checks judged its pixels (VER-40)";
+/// The prefix of `euc_client`'s frame check lines (VER-40).
+const FRAME_CHECK_LINE: &str = "euc: frame check ";
+/// How far a checked colour may be from the one the fixture draws, per channel.
+const FRAME_CHECK_TOLERANCE: u8 = 8;
+/// How far the WebGL2 screenshot's colour may be from the page's check of the same pixel.
+const SHOT_CHECK_TOLERANCE: u8 = 2;
+/// How many times the smoke waits [`SMOKE_FRAMES`] frames for the key's frame check.
+const SMOKE_CHECK_TRIES: u32 = 10;
 
 /// Whether [`look`] judges a screenshot's pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -842,7 +870,7 @@ fn smoke_on(
         dir.display(),
         exe.display()
     );
-    let browser = crate::cdp::Browser::launch(exe, SMOKE_WINDOW, &[gpu.switch()])?;
+    let browser = crate::cdp::Browser::launch(exe, SMOKE_WINDOW, gpu.switches())?;
     let mut page = browser.page()?;
     for domain in [
         "Runtime.enable",
@@ -948,14 +976,24 @@ fn smoke_on(
         "{}-{w}x{h}@{ratio}x.png",
         shot.file_stem().and_then(|s| s.to_str()).unwrap_or("shot")
     ));
+    let mut key_check = None;
     if fixture {
+        // The page reads the key's frame back on a later frame (VER-40).
+        let mut tries = 0;
+        while frame_check(&console_lines(&page.events), "key").is_none()
+            && tries < SMOKE_CHECK_TRIES
+        {
+            evaluate(&mut page, &wait_script(false))?;
+            tries += 1;
+        }
         let lines = console_lines(&page.events);
-        check_frames(&lines).map_err(|err| {
+        let judged = check_frames(&lines).and_then(|()| check_frame_colours(&lines));
+        key_check = Some(judged.map_err(|err| {
             failure(
                 &format!("web smoke failed ({}): {err}", gpu.backend()),
                 &page_errors(&page.events),
             )
-        })?;
+        })?);
         // The lines the checks above judged, so the log shows the evidence.
         for line in evidence(&lines) {
             println!("web smoke ({}): {line}", gpu.backend());
@@ -969,15 +1007,19 @@ fn smoke_on(
     } else {
         Pixels::IfDrawn
     };
-    look(&mut page, shot, fixture, pixels)?;
+    look(&mut page, shot, fixture, pixels, key_check.as_ref())?;
     page.call(
         "Emulation.setDeviceMetricsOverride",
         serde_json::json!({ "width": w, "height": h, "deviceScaleFactor": ratio, "mobile": false }),
     )?;
     evaluate(&mut page, &wait_script(false))?;
-    look(&mut page, &resized, fixture, pixels)?;
+    look(&mut page, &resized, fixture, pixels, None)?;
     if gpu == PageGpu::WebGpu && !fixture_drawn(shot) {
-        println!("{WEBGPU_PIXELS_NOT_JUDGED}");
+        if fixture {
+            println!("{WEBGPU_SHOT_NOT_JUDGED}");
+        } else {
+            println!("{WEBGPU_PIXELS_NOT_JUDGED}");
+        }
     }
     check_audio(&page.events, fixture).map_err(|err| format!("web smoke failed: {err}"))?;
     let loaded = evaluate(
@@ -1040,6 +1082,7 @@ pub fn evidence(lines: &[String]) -> Vec<&str> {
         "euc: validation errors",
         "euc: frames drawn",
         "euc: the key reached the game",
+        "euc: frame check",
     ];
     lines
         .iter()
@@ -1142,17 +1185,19 @@ pub fn check_recovery(lines: &[String]) -> Result<(), String> {
 }
 
 /// Checks the page as it is now: the canvas's drawing size, then a screenshot saved to `shot`,
-/// the console, and, with `pixels`, the screenshot's pixels.
+/// the console, and, with `pixels`, the screenshot's pixels, which must also show the colours
+/// of the page's own `check` of its frame where they were read (VER-40).
 fn look(
     page: &mut crate::cdp::Page,
     shot: &Path,
     fixture: bool,
     pixels: Pixels,
+    check: Option<&FrameCheck>,
 ) -> Result<(), String> {
     let size = evaluate(
         page,
         r#"(() => { const c = document.getElementById("euc-canvas"); const r = c.getBoundingClientRect();
-  return [c.width, c.height, r.width, r.height, window.devicePixelRatio]; })()"#,
+  return [c.width, c.height, r.width, r.height, window.devicePixelRatio, r.left, r.top]; })()"#,
     )?;
     let number = |i: usize| size[i].as_f64().unwrap_or(f64::NAN);
     check_drawing_size(
@@ -1175,7 +1220,163 @@ fn look(
     if pixels == Pixels::IfDrawn && is_flat(&png) {
         return Ok(());
     }
-    check_shot(&png, fixture).map_err(|err| format!("{err} (screenshot: {})", shot.display()))
+    check_shot(&png, fixture).map_err(|err| format!("{err} (screenshot: {})", shot.display()))?;
+    if let Some(check) = check {
+        let place = ShotPlace {
+            drawing: [number(0), number(1)],
+            css: [number(5), number(6), number(2), number(3)],
+            ratio: number(4),
+        };
+        check_shot_against(&png, check, place)
+            .map_err(|err| format!("web smoke failed: {err} (screenshot: {})", shot.display()))?;
+    }
+    Ok(())
+}
+
+/// One frame check the page logged (VER-40): its label, and each point's name, place in the
+/// drawing (window pixels) and colour.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameCheck {
+    pub label: String,
+    pub points: Vec<(String, [u32; 2], [u8; 3])>,
+}
+
+/// The last frame check labelled `label` in the page's lines: `Some(Err)` when it failed or
+/// cannot be read, `None` when the page has not logged it.
+pub fn frame_check(lines: &[String], label: &str) -> Option<Result<FrameCheck, String>> {
+    lines.iter().rev().find_map(|line| {
+        let rest = line.strip_prefix(FRAME_CHECK_LINE)?;
+        let (named, points) = rest.split_once(' ').unwrap_or((rest, ""));
+        (named == label).then(|| parse_frame_check(label, points))
+    })
+}
+
+fn parse_frame_check(label: &str, points: &str) -> Result<FrameCheck, String> {
+    if let Some(why) = points.strip_prefix("failed: ") {
+        return Err(format!("the page's frame check {label} failed: {why}"));
+    }
+    let unreadable = || format!("the page's frame check {label} cannot be read: {points}");
+    let numbers =
+        |text: &str| -> Option<Vec<u32>> { text.split(',').map(|n| n.parse().ok()).collect() };
+    let mut parsed = Vec::new();
+    for point in points.split_whitespace() {
+        let (name, rest) = point.split_once('@').ok_or_else(unreadable)?;
+        let (at, colour) = rest.split_once('=').ok_or_else(unreadable)?;
+        let at = numbers(at)
+            .filter(|v| v.len() == 2)
+            .ok_or_else(unreadable)?;
+        let colour = numbers(colour)
+            .filter(|v| v.len() == 3 && v.iter().all(|c| *c <= 255))
+            .ok_or_else(|| {
+                format!("the page's frame check {label} read no colour at {name}: {point}")
+            })?;
+        parsed.push((
+            name.to_string(),
+            [at[0], at[1]],
+            [colour[0] as u8, colour[1] as u8, colour[2] as u8],
+        ));
+    }
+    Ok(FrameCheck {
+        label: label.to_string(),
+        points: parsed,
+    })
+}
+
+/// Whether `colour` is within `tolerance` of `want` in every channel.
+fn near(colour: [u8; 3], want: [u8; 3], tolerance: u8) -> bool {
+    colour
+        .iter()
+        .zip(want)
+        .all(|(c, w)| c.abs_diff(w) <= tolerance)
+}
+
+/// VER-40: the page's checks of its own frame. After the recovery (`recovered`) the marker is
+/// red and each quadrant its colour; on the frame that drew the key (`key`) the marker is green
+/// and the quadrants unchanged. Returns the key's check, which the screenshot is held to.
+pub fn check_frame_colours(lines: &[String]) -> Result<FrameCheck, String> {
+    let quadrants = [("q0", 0), ("q1", 1), ("q2", 2), ("q3", 3)];
+    let judge = |label: &str, marker: usize, wrong: &str| -> Result<FrameCheck, String> {
+        let check = frame_check(lines, label).ok_or_else(|| {
+            format!("the page logged no frame check {label} (\"{FRAME_CHECK_LINE}{label} ...\")")
+        })??;
+        let want = |name: &str, cell: usize| -> Result<(), String> {
+            let (_, at, colour) = check
+                .points
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .ok_or_else(|| format!("the frame check {label} has no point {name}"))?;
+            let [r, g, b, _] = FIXTURE_COLOURS[cell];
+            if near(*colour, [r, g, b], FRAME_CHECK_TOLERANCE) {
+                return Ok(());
+            }
+            let why = if name == "marker" {
+                wrong.to_string()
+            } else {
+                format!("the quadrant {name} is not its colour {:?}", [r, g, b])
+            };
+            Err(format!(
+                "the frame check {label} read {colour:?} at {name} ({}, {}): {why}",
+                at[0], at[1]
+            ))
+        };
+        want("marker", marker)?;
+        for (name, cell) in quadrants {
+            want(name, cell)?;
+        }
+        Ok(check)
+    };
+    judge(
+        "recovered",
+        4,
+        "the marker is not red after the recovery, before the key",
+    )?;
+    judge(
+        "key",
+        5,
+        "the marker is not green on the frame that drew the key",
+    )
+}
+
+/// Where the canvas is in a screenshot: its drawing size, its CSS box (left, top, width,
+/// height) and the device pixel ratio.
+#[derive(Clone, Copy, Debug)]
+pub struct ShotPlace {
+    pub drawing: [f64; 2],
+    pub css: [f64; 4],
+    pub ratio: f64,
+}
+
+impl ShotPlace {
+    /// The screenshot pixel showing the drawing's pixel `at`.
+    fn pixel(&self, at: [u32; 2]) -> [u32; 2] {
+        let [left, top, width, height] = self.css;
+        let x = (left + (f64::from(at[0]) + 0.5) * width / self.drawing[0]) * self.ratio;
+        let y = (top + (f64::from(at[1]) + 0.5) * height / self.drawing[1]) * self.ratio;
+        [x.max(0.0) as u32, y.max(0.0) as u32]
+    }
+}
+
+/// VER-40: the screenshot shows the colours the page's `check` read, where it read them.
+pub fn check_shot_against(png: &[u8], check: &FrameCheck, place: ShotPlace) -> Result<(), String> {
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|err| format!("the screenshot is not a PNG: {err}"))?
+        .to_rgb8();
+    for (name, at, colour) in &check.points {
+        let [x, y] = place.pixel(*at);
+        let Some(shown) = image.get_pixel_checked(x, y) else {
+            return Err(format!(
+                "the frame check {}'s point {name} ({}, {}) is outside the screenshot",
+                check.label, at[0], at[1]
+            ));
+        };
+        if !near(shown.0, *colour, SHOT_CHECK_TOLERANCE) {
+            return Err(format!(
+                "the screenshot shows {:?} at {name} where the page's frame check {} read {colour:?}",
+                shown.0, check.label
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// PKG-24: every file the page loaded that has a precompressed `.gz` beside it in `dir` must have
@@ -1817,6 +2018,106 @@ mod tests {
         ]);
         let err = check_recovery(&bad).unwrap_err();
         assert!(err.contains("3 validation errors"), "{err}");
+    }
+
+    /// A frame check line with the fixture's quadrant colours and `marker` at the middle.
+    fn check_line(label: &str, marker: [u8; 3]) -> String {
+        let point = |name: &str, at: [u32; 2], c: [u8; 3]| {
+            format!(" {name}@{},{}={},{},{}", at[0], at[1], c[0], c[1], c[2])
+        };
+        let cell = |i: usize| {
+            let [r, g, b, _] = FIXTURE_COLOURS[i];
+            [r, g, b]
+        };
+        format!(
+            "euc: frame check {label}{}{}{}{}{}",
+            point("marker", [1, 1], marker),
+            point("q0", [0, 0], cell(0)),
+            point("q1", [2, 0], cell(1)),
+            point("q2", [0, 2], cell(2)),
+            point("q3", [2, 2], cell(3)),
+        )
+    }
+
+    const RED: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 255, 0];
+
+    /// VER-40: the WebGPU run fails when the marker's colour is wrong after the key, judged
+    /// from the page's own frame checks.
+    #[test]
+    fn the_frame_checks_want_a_red_then_a_green_marker() {
+        let good = vec![check_line("recovered", RED), check_line("key", GREEN)];
+        let key = check_frame_colours(&good).unwrap();
+        assert_eq!(key.label, "key");
+        assert_eq!(key.points[0], ("marker".to_string(), [1, 1], GREEN));
+        assert!(evidence(&good).len() == 2);
+
+        let still_red = vec![check_line("recovered", RED), check_line("key", RED)];
+        let err = check_frame_colours(&still_red).unwrap_err();
+        assert!(
+            err.contains("not green on the frame that drew the key"),
+            "{err}"
+        );
+
+        let early = vec![check_line("recovered", GREEN), check_line("key", GREEN)];
+        let err = check_frame_colours(&early).unwrap_err();
+        assert!(err.contains("not red after the recovery"), "{err}");
+
+        let mut wrong_quadrant = check_line("key", GREEN);
+        wrong_quadrant = wrong_quadrant.replace("q2@0,2=48,160,96", "q2@0,2=0,0,0");
+        let err = check_frame_colours(&[check_line("recovered", RED), wrong_quadrant]).unwrap_err();
+        assert!(err.contains("quadrant q2"), "{err}");
+
+        let err = check_frame_colours(&good[..1]).unwrap_err();
+        assert!(err.contains("no frame check key"), "{err}");
+
+        let failed = vec![
+            check_line("recovered", RED),
+            "euc: frame check key failed: the window's images cannot be copied here".to_string(),
+        ];
+        let err = check_frame_colours(&failed).unwrap_err();
+        assert!(err.contains("key failed: the window's images"), "{err}");
+
+        let unread = vec![
+            check_line("recovered", RED),
+            "euc: frame check key marker@1,1=none".to_string(),
+        ];
+        let err = check_frame_colours(&unread).unwrap_err();
+        assert!(err.contains("read no colour at marker"), "{err}");
+    }
+
+    /// VER-40: on WebGL2 the screenshot shows the colours the page read, where it read them.
+    #[test]
+    fn the_screenshot_must_match_the_frame_check() {
+        // A 3x3 drawing shown at twice its size from (2, 2) in an 8x8 screenshot.
+        let check =
+            check_frame_colours(&[check_line("recovered", RED), check_line("key", GREEN)]).unwrap();
+        let place = ShotPlace {
+            drawing: [3.0, 3.0],
+            css: [1.0, 1.0, 3.0, 3.0],
+            ratio: 2.0,
+        };
+        let shot = |marker: [u8; 3]| {
+            let mut image = image::RgbImage::new(8, 8);
+            for (name, at, colour) in &check.points {
+                let colour = if name == "marker" { marker } else { *colour };
+                let [x, y] = place.pixel(*at);
+                image.put_pixel(x, y, image::Rgb(colour));
+            }
+            let mut out = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        assert_eq!(place.pixel([1, 1]), [5, 5]);
+        assert!(check_shot_against(&shot(GREEN), &check, place).is_ok());
+        let err = check_shot_against(&shot(RED), &check, place).unwrap_err();
+        assert!(err.contains("shows [255, 0, 0] at marker"), "{err}");
+        let small = ShotPlace {
+            ratio: 4.0,
+            ..place
+        };
+        let err = check_shot_against(&shot(GREEN), &check, small).unwrap_err();
+        assert!(err.contains("outside the screenshot"), "{err}");
     }
 
     fn console(kind: &str, text: &str) -> serde_json::Value {

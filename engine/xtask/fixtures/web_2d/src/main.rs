@@ -12,13 +12,20 @@
 //! the game (frame <n>)` from the frame that draws the marker's new state. The smoke requires
 //! no validation errors and the frame count rising from line to line, which shows frames are
 //! drawn on both sides of the loss where it cannot read a WebGPU canvas's pixels.
+//!
+//! It also checks its own frame (VER-40), since a screenshot of a WebGPU canvas is blank: the
+//! frame that logs its counts after the recovery, and the frame that draws the key, are read
+//! back and the colours at the marker and the middle of each quadrant logged
+//! (`euc: frame check recovered ...` and `euc: frame check key ...`). The smoke wants the
+//! marker red, then green, and the quadrants their colours, and on WebGL2 the same colours in
+//! its screenshot.
 
 use std::process::ExitCode;
 
 use euc_client::{Client, ClientDesc, Game, InputDesc, PLAYER};
 use euc_input::{Binding, Control, InputAction, InputContext, Trigger};
 use euc_platform::KeyCode;
-use euc_renderer::{CanvasFrame, CanvasQuad, CanvasTexture};
+use euc_renderer::{CanvasFrame, CanvasLayout, CanvasQuad, CanvasTexture};
 
 /// The canvas's size, in its own pixels.
 const CANVAS: (u32, u32) = (320, 180);
@@ -109,6 +116,34 @@ impl Fixture {
     }
 }
 
+/// The points a frame check reads (VER-40), in canvas pixels: the marker's middle, then the
+/// middle of each quadrant, `q0` to `q3` in the order of the texture's cells.
+const CHECK_POINTS: [(&str, [u32; 2]); 5] = {
+    let (w, h) = CANVAS;
+    [
+        ("marker", [w / 2, h / 2]),
+        ("q0", [w / 4, h / 4]),
+        ("q1", [w * 3 / 4, h / 4]),
+        ("q2", [w / 4, h * 3 / 4]),
+        ("q3", [w * 3 / 4, h * 3 / 4]),
+    ]
+};
+
+/// Asks for a check of the frame about to be drawn, at [`CHECK_POINTS`] placed in the window.
+fn check_frame(client: &mut Client, frame: &CanvasFrame, label: &str) {
+    let (w, h) = client.size();
+    let layout = CanvasLayout::of(frame);
+    let points: Vec<(&str, [u32; 2])> = CHECK_POINTS
+        .iter()
+        .map(|(name, [x, y])| {
+            // A pixel's middle, so a scaled canvas lands inside it.
+            let [wx, wy] = layout.canvas_to_window(w, h, [*x as f32 + 0.5, *y as f32 + 0.5]);
+            (*name, [wx as u32, wy as u32])
+        })
+        .collect();
+    client.check_frame(label, &points);
+}
+
 impl Game for Fixture {
     /// Asks for mouse look at once, before any gesture: the page grants the pointer lock at the
     /// first click, which the smoke checks (PLAT-26).
@@ -130,7 +165,19 @@ impl Game for Fixture {
             self.recovered_at = Some(self.drawn);
         }
         let canvas = client.features.canvas()?.clone();
-        canvas.submit(self.frame_now());
+        let frame = self.frame_now();
+        // The frame after the recovery that logs its counts, and the one that draws the key,
+        // check their own pixels (VER-40).
+        let recovered_check = self
+            .recovered_at
+            .is_some_and(|at| self.drawn + 1 == at + CHECK_AFTER_RECOVERY);
+        if recovered_check {
+            check_frame(client, &frame, "recovered");
+        }
+        if pressed_now {
+            check_frame(client, &frame, "key");
+        }
+        canvas.submit(frame);
         client.render_2d(None)?;
         self.drawn += 1;
         if pressed_now {

@@ -2832,7 +2832,7 @@ and names the path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | RHI-34 | todo |
+| P4w | S | RHI-34 | review |
 
 **Goal.** Filed by the RHI-34 smoke ruling (`reviews/p4w-rhi34-smoke-ruling.md` F-A). Headless
 Chromium does not composite a WebGPU canvas, so RHI-34's WebGPU smoke run cannot judge its
@@ -2847,6 +2847,53 @@ since VER-32's and RHI-35's WebGPU smokes need the same check.
 logged colours match the screenshot.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-34.
+
+**Built (review).** Provisional on: RHI-34 (review), with its person check carried below.
+- **The RHI.** `Device::read_texture_async` returns a `TextureReadback` (`try_take` after a poll,
+  rows packed; `read_texture` is it plus a wait). `SwapchainDesc::readable` adds `COPY_SRC` where
+  the surface allows it, and a browser's WebGPU canvas does though `wgpu` reports only
+  `RENDER_ATTACHMENT` for it; `Swapchain::readable` says whether it did.
+- **The client.** `Client::check_frame(label, points)` (`euc_client/src/frame_check.rs`). A
+  page's WebGPU swapchain is readable: the image is copied after the frame's submit and before its
+  present, and logged when its read lands on a later frame. `wgpu`'s WebGL2 surface cannot be
+  copied from (its GL surfaces report `COLOR_TARGET` only, and wgpu-core refuses other usages), so
+  there the page reads its canvas right after the present, in the same task, through a 2D canvas.
+  Off the web the check logs `failed`. The line is `euc: frame check <label>` and
+  `<name>@<x>,<y>=<r>,<g>,<b>` per point.
+- **The fixture** checks the frame after its recovery (`recovered`, marker red) and the frame that
+  draws the key (`key`, marker green), at the marker and the middle of each quadrant, placed in the
+  window by `CanvasLayout::canvas_to_window`.
+- **The smoke** (`check_frame_colours`) wants both checks on both backends with each colour
+  within 8 of the fixture's, and holds the WebGL2 screenshot, and a WebGPU one that is drawn, to
+  the key's check within 2 at the same pixels (`check_shot_against`). The lines are printed with
+  the run's other evidence. The WebGPU run's blank-screenshot line now says the frame checks
+  judged its pixels.
+- **ANGLE Vulkan for the WebGPU run, on Linux.** On SwiftShader's GL, headless Chrome 158 refuses
+  every `mapAsync` of a device once it has drawn to a canvas ("A valid external Instance
+  reference no longer exists"; a plain page with no canvas maps fine, and so does ANGLE's Vulkan
+  backend). So the WebGPU run starts Chrome with `--use-angle=vulkan --enable-features=Vulkan`
+  on Linux; `cdp::Browser::launch` adds `--use-angle=swiftshader` only when no `--use-angle=` is
+  given. Its screenshots stay blank there. Other systems keep the switches they had.
+- **A bug it found.** A browser's WebGPU canvas offers only linear formats, so the page wrote
+  linear colours to a linear canvas and was shown too dark (the check read `4,13,90` for
+  `32,64,160`). The swapchain now draws a surface without an sRGB format through an sRGB view of
+  its linear one when no format is asked for, and an external texture is viewed in the format it
+  was registered with.
+- **Tests.** `the_frame_checks_want_a_red_then_a_green_marker` (the WebGPU run fails on a marker
+  still red after the key, a marker not red before it, a wrong quadrant, a missing, failed or
+  unread check), `the_screenshot_must_match_the_frame_check`,
+  `a_check_line_names_each_point_and_its_colour`, `a_window_that_cannot_be_read_says_so`,
+  `a_texture_reads_back_without_waiting` (native, against `read_texture`),
+  `a_page_reads_a_texture_without_waiting` (page mode: the blocking read refuses, the async one
+  lands) and `a_surface_without_srgb_draws_through_an_srgb_view`. `xtask web --smoke` passes on
+  both backends with the colours exact.
+
+Still open:
+- Person check: RHI-34's (VER-23's RHI-34 line): in desktop Chrome on a machine with a real GPU,
+  the fixture page's `euc: frame check` lines show the marker red after the recovery and green
+  after the key, and the quadrants their colours, on WebGPU and with
+  `--disable-features=WebGPU`; on macOS or Windows also that `xtask web --smoke` passes there,
+  where the WebGPU run keeps SwiftShader's GL. Record the Chrome version and the OS.
 
 ### VER-41 No platform transcendentals in shared simulation code
 

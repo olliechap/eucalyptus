@@ -401,6 +401,8 @@ pub struct Client {
     overlay: Overlay,
     /// The capture [`Client::start_capture`] started, sampled once a frame (DIAG-07).
     capture: Option<CaptureSession>,
+    /// The frame checks [`Client::check_frame`] asked for (VER-40).
+    frame_checks: crate::frame_check::FrameChecks,
     /// Called at the end of each [`Client::apply_settings`] (GAME-52).
     settings_listeners: Vec<SettingsListener>,
 }
@@ -690,6 +692,7 @@ impl Client {
             staging_telemetry: StagingTelemetry::new(),
             overlay: Overlay::new(&desc.overlay),
             capture: None,
+            frame_checks: Default::default(),
             settings_listeners: Vec::new(),
             frames: 0,
             frame_shots: desc.offscreen && !desc.shots.is_empty(),
@@ -1375,6 +1378,7 @@ impl Client {
     }
 
     fn draw(&mut self, camera: &Camera, capture: Option<&Path>) -> Result<(), String> {
+        self.frame_checks.poll();
         let (w, h) = self.size();
         let mut view = View::perspective(WINDOW_VIEW, camera.position, camera.fov_y, w, h);
         view.rotation = camera.rotation;
@@ -1408,7 +1412,13 @@ impl Client {
                             &mut self.warmup_bar,
                             image.texture(),
                         );
+                        self.frame_checks.start(
+                            self.renderer.device(),
+                            image.texture(),
+                            parts.swapchain.readable(),
+                        );
                         parts.swapchain.present(image);
+                        self.frame_checks.after_present();
                         self.latency.mark(LatencyPoint::Present, now_ns());
                         // The driver survived its cache blob (RHI-19): the marker clears once this
                         // frame's fence completes, and not on a frame that lost the device (RHI-31).
@@ -1436,6 +1446,17 @@ impl Client {
                 }
             }
         }
+    }
+
+    /// Asks for the next frame drawn to the window to be read back and the colours at `points`
+    /// (window pixels, from the top left, at [`Client::size`]) logged on a later frame, as
+    /// `euc: frame check <label> <name>@<x>,<y>=<r>,<g>,<b> ...` (VER-40). Nothing waits, so a
+    /// page checks its own frame where a screenshot of a WebGPU canvas is blank. Only a page's
+    /// window is checked (its WebGPU canvas copied before the present, its WebGL2 canvas read
+    /// after it); elsewhere the check logs `euc: frame check <label> failed: ...`.
+    /// Offscreen frames are not checked: capture them instead.
+    pub fn check_frame(&mut self, label: &str, points: &[(&str, [u32; 2])]) {
+        self.frame_checks.ask(label, points);
     }
 
     /// The device loss the client last recovered from, once: the game reloads its content
@@ -1904,6 +1925,8 @@ fn window_swapchain(
     let size = window_drawing_size(window, device.caps().max_texture_dimension_2d);
     let mut desc = SwapchainDesc::new(size);
     desc.present_mode = RhiSettings::from_lookup(lookup).present_mode;
+    // A page reads its own frames back for the browser smoke's frame check (VER-40).
+    desc.readable = cfg!(target_arch = "wasm32");
     device
         .create_swapchain(surface, &desc)
         .map_err(|e| e.to_string())

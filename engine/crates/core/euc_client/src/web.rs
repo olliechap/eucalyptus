@@ -91,6 +91,58 @@ pub(crate) fn is_gesture(event: &winit::event::WindowEvent) -> bool {
     }
 }
 
+/// The colours of the page's canvas at `points` (drawing pixels), red first, `None` outside it
+/// (VER-40). Read through a 2D canvas, which copies the canvas as it was presented in this
+/// task: call it right after the present. `wgpu`'s WebGL2 surface cannot be copied from, so its
+/// frame check reads the canvas this way.
+pub(crate) fn canvas_colours(points: &[[u32; 2]]) -> Result<Vec<Option<[u8; 3]>>, String> {
+    let canvas = page_canvas().ok_or("the page has no canvas")?;
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("the page has no document")?;
+    let probe: web_sys::HtmlCanvasElement = document
+        .create_element("canvas")
+        .map_err(|e| format!("{e:?}"))?
+        .dyn_into()
+        .map_err(|_| "a canvas element is not a canvas")?;
+    probe.set_width(1);
+    probe.set_height(1);
+    let context: web_sys::CanvasRenderingContext2d = probe
+        .get_context("2d")
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("no 2D context")?
+        .dyn_into()
+        .map_err(|_| "the 2D context is not one")?;
+    let (w, h) = (canvas.width(), canvas.height());
+    points
+        .iter()
+        .map(|&[x, y]| {
+            if x >= w || y >= h {
+                return Ok(None);
+            }
+            context.clear_rect(0.0, 0.0, 1.0, 1.0);
+            context
+                .draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+                    &canvas,
+                    f64::from(x),
+                    f64::from(y),
+                    1.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    1.0,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+            let pixel = context
+                .get_image_data(0.0, 0.0, 1.0, 1.0)
+                .map_err(|e| format!("{e:?}"))?
+                .data();
+            Ok(Some([pixel[0], pixel[1], pixel[2]]))
+        })
+        .collect()
+}
+
 /// The page's `<canvas id="euc-canvas">`, when it has one.
 pub(crate) fn page_canvas() -> Option<web_sys::HtmlCanvasElement> {
     web_sys::window()?
