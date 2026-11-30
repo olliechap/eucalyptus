@@ -31,7 +31,10 @@ pub fn is_strict() -> bool {
     STRICT.load(Ordering::Relaxed)
 }
 
-#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
 pub fn sin(x: f32) -> f32 {
     if is_strict() {
         soft::sin(x)
@@ -40,7 +43,10 @@ pub fn sin(x: f32) -> f32 {
     }
 }
 
-#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
 pub fn cos(x: f32) -> f32 {
     if is_strict() {
         soft::cos(x)
@@ -50,7 +56,10 @@ pub fn cos(x: f32) -> f32 {
 }
 
 /// The tangent. Strict mode divides the soft sine by the soft cosine in `f64`.
-#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
 pub fn tan(x: f32) -> f32 {
     if is_strict() {
         soft::tan(x)
@@ -60,7 +69,10 @@ pub fn tan(x: f32) -> f32 {
 }
 
 /// The arcsine, in [-π/2, π/2]; NaN outside [-1, 1].
-#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
 pub fn asin(x: f32) -> f32 {
     if is_strict() {
         soft::asin(x)
@@ -70,7 +82,10 @@ pub fn asin(x: f32) -> f32 {
 }
 
 /// The arccosine, in [0, π]; NaN outside [-1, 1].
-#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
 pub fn acos(x: f32) -> f32 {
     if is_strict() {
         soft::acos(x)
@@ -80,7 +95,10 @@ pub fn acos(x: f32) -> f32 {
 }
 
 /// The tangent of an `f64`.
-#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
 pub fn tan_f64(x: f64) -> f64 {
     if is_strict() {
         soft::tan64(x)
@@ -90,7 +108,10 @@ pub fn tan_f64(x: f64) -> f64 {
 }
 
 /// `e^x` of an `f64`.
-#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
 pub fn exp_f64(x: f64) -> f64 {
     if is_strict() {
         soft::exp64(x)
@@ -99,7 +120,10 @@ pub fn exp_f64(x: f64) -> f64 {
     }
 }
 
-#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
 pub fn atan2(y: f32, x: f32) -> f32 {
     if is_strict() {
         soft::atan2(y, x)
@@ -108,7 +132,10 @@ pub fn atan2(y: f32, x: f32) -> f32 {
     }
 }
 
-#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
 pub fn exp(x: f32) -> f32 {
     if is_strict() {
         soft::exp(x)
@@ -118,7 +145,10 @@ pub fn exp(x: f32) -> f32 {
 }
 
 /// The natural logarithm.
-#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
 pub fn ln(x: f32) -> f32 {
     if is_strict() {
         soft::ln(x)
@@ -127,7 +157,10 @@ pub fn ln(x: f32) -> f32 {
     }
 }
 
-#[allow(clippy::disallowed_methods, reason = "the non-strict branch is the platform call by design (VER-41)")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
 pub fn pow(x: f32, y: f32) -> f32 {
     if is_strict() {
         soft::pow(x, y)

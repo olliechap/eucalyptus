@@ -189,7 +189,10 @@ fn wide_allows(root: &Path, checked: &BTreeMap<String, String>) -> Vec<String> {
         for path in files {
             // Test modules (`tests.rs`, `*_tests.rs`) build only under `cfg(test)`, which this
             // pass does not lint either.
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
             if stem == "tests" || stem.ends_with("_tests") {
                 continue;
             }
@@ -247,9 +250,11 @@ fn run_clippy<'a>(
     if let Some(dir) = target_dir {
         cmd.env("CARGO_TARGET_DIR", dir);
     }
-    cmd.current_dir(root)
-        .env("CLIPPY_CONF_DIR", conf)
-        .args(["clippy", "--quiet", "--message-format=json"]);
+    cmd.current_dir(root).env("CLIPPY_CONF_DIR", conf).args([
+        "clippy",
+        "--quiet",
+        "--message-format=json",
+    ]);
     let mut any = false;
     for p in packages {
         cmd.args(["-p", p]);
@@ -258,7 +263,13 @@ fn run_clippy<'a>(
     if !any {
         return Ok(String::new());
     }
-    cmd.args(["--", "-A", "clippy::all", "-W", "clippy::disallowed_methods"]);
+    cmd.args([
+        "--",
+        "-A",
+        "clippy::all",
+        "-W",
+        "clippy::disallowed_methods",
+    ]);
     let output = cmd
         .output()
         .map_err(|err| format!("det math check: cargo clippy: {err}"))?;
@@ -269,7 +280,12 @@ fn run_clippy<'a>(
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter(|m| m["message"]["level"] == "error")
-            .map(|m| m["message"]["rendered"].as_str().unwrap_or_default().to_string())
+            .map(|m| {
+                m["message"]["rendered"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
             .collect();
         return Err(format!(
             "det math check: cargo clippy failed:\n{}\n{}",
@@ -405,13 +421,19 @@ mod tests {
         let found = [finding("a/src/x.rs", 1), finding("a/src/x.rs", 2)];
         assert!(judge(&found, &allow(&[("a/src/x.rs", 2)])).is_empty());
         let more = judge(&found, &allow(&[("a/src/x.rs", 1)]));
-        assert!(more[0].contains("a new call goes through euc_math::det"), "{more:?}");
+        assert!(
+            more[0].contains("a new call goes through euc_math::det"),
+            "{more:?}"
+        );
         let fewer = judge(&found, &allow(&[("a/src/x.rs", 3)]));
         assert!(fewer[0].contains("lower the count"), "{fewer:?}");
         let gone = judge(&[], &allow(&[("a/src/x.rs", 2)]));
         assert!(gone[0].contains("no calls left"), "{gone:?}");
         let loose = judge(&[finding("a/src/y.rs", 4)], &allow(&[]));
-        assert!(loose[0].starts_with("a/src/y.rs:4:1: f32::cos"), "{loose:?}");
+        assert!(
+            loose[0].starts_with("a/src/y.rs:4:1: f32::cos"),
+            "{loose:?}"
+        );
     }
 
     #[test]
@@ -433,7 +455,9 @@ mod tests {
         assert!(wide_allow(
             "  #![allow(clippy::disallowed_types, clippy::disallowed_methods)] // x"
         ));
-        assert!(!wide_allow("#[allow(clippy::disallowed_methods, reason = \"x\")]"));
+        assert!(!wide_allow(
+            "#[allow(clippy::disallowed_methods, reason = \"x\")]"
+        ));
         assert!(!wide_allow("// #![allow(clippy::disallowed_methods)]"));
     }
 
@@ -485,7 +509,14 @@ mod tests {
             "{err}"
         );
         // Counted against a WP, the same call passes.
-        check_with(&dir, &conf, &crates, &allow(&[("crates/sim/src/lib.rs", 1)]), target).unwrap();
+        check_with(
+            &dir,
+            &conf,
+            &crates,
+            &allow(&[("crates/sim/src/lib.rs", 1)]),
+            target,
+        )
+        .unwrap();
 
         std::fs::write(dir.join("crates/sim/src/lib.rs"), lib("det::cos(x)")).unwrap();
         let ok = check_with(&dir, &conf, &crates, &none, target).unwrap();
