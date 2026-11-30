@@ -267,9 +267,10 @@ pub fn check_server(root: &Path) -> Result<(usize, usize, usize), String> {
 }
 
 /// Features that hold unfinished code no shipped build may turn on, by crate: only the crate's own
-/// tests do, through a dev-dependency on itself. `euc_voxel_net`'s `unfinished-sync` holds the
-/// voxel server and follow until VOX-08e adds catch-up (VOX-08d, the ruling's R2).
-pub const UNFINISHED: &[(&str, &str)] = &[("euc_voxel_net", "unfinished-sync")];
+/// tests do, through a dev-dependency on itself. Empty until the next gate: `euc_voxel_net`'s
+/// feature held the voxel server and follow from VOX-08d until VOX-08e added catch-up and removed
+/// it (reviews/p4m-b17-vox08e-plan-ruling.md E7). The check and its tests stay for that gate.
+pub const UNFINISHED: &[(&str, &str)] = &[];
 
 /// Checks that no workspace crate's normal build, with its default features, turns on any
 /// feature in `rules`: the crate's own default features do not hold it, and no crate that links
