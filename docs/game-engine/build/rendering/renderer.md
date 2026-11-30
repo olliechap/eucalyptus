@@ -1135,6 +1135,8 @@ Still open:
   pages each format's feedback asks for would serve a scene that is mostly one format better.
 - BC6H's encode is slow (about 36 ms a page on 4 workers), so large HDR virtual textures cook
   slowly; HDR virtual textures are rare (skies and probes are ordinary textures).
+- A format's atlas, once made, stays allocated after its last texture is removed, until the
+  feature is dropped; freeing it would need the bindings rebuilt.
 - Person check: that BC5 virtual textures sampling as red, green, 0, 1 (the material rebuilds
   Z) is what normal-map materials expect.
 - Person check: the `MVTX` version 2 header and refusing version 1.

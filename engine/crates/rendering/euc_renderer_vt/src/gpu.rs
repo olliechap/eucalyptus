@@ -104,6 +104,14 @@ impl VtGpu {
             )));
         }
         let held = atlas_page_format(device, format);
+        // A block atlas is whole 4×4 blocks, and so is every slot in it (REND-40).
+        if held.is_block() && (!side.is_multiple_of(4) || !settings.slot_texels().is_multiple_of(4))
+        {
+            return Err(VtError::Gpu(format!(
+                "a {held:?} atlas needs whole 4x4 blocks; this one is {side} texels a side with {} texel slots",
+                settings.slot_texels()
+            )));
+        }
         let atlas = Self::make_atlas(device, side, held)?;
         let mut sampler = SamplerDesc::linear("vt.atlas");
         sampler.mip_filter = euc_rhi::FilterMode::Nearest;
