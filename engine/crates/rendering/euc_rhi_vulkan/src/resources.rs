@@ -294,7 +294,10 @@ impl Device {
         let encoder_state = |message| validation(ValidationKind::EncoderState, message);
         let [w, h, d] = desc.extent;
         if w == 0 || h == 0 || d == 0 {
-            return Err(encoder_state(format!("texture {} has a zero extent", desc.label)));
+            return Err(encoder_state(format!(
+                "texture {} has a zero extent",
+                desc.label
+            )));
         }
         let max_dim = self.shared.caps.max_texture_dimension_2d;
         if w > max_dim || h > max_dim {
@@ -304,7 +307,10 @@ impl Device {
             )));
         }
         if desc.usage.is_empty() {
-            return Err(encoder_state(format!("texture {} has no usage", desc.label)));
+            return Err(encoder_state(format!(
+                "texture {} has no usage",
+                desc.label
+            )));
         }
         if desc.mip_levels > TextureDesc::full_mip_count(w, h) {
             return Err(encoder_state(format!(
@@ -319,15 +325,30 @@ impl Device {
         }
         let layers = u32::from(desc.array_layers.max(1));
         let (image_type, flags, extent, layers) = match desc.dimension {
-            TextureDimension::D1 => (vk::ImageType::TYPE_1D, vk::ImageCreateFlags::empty(), [w, 1, 1], layers),
-            TextureDimension::D2 => (vk::ImageType::TYPE_2D, vk::ImageCreateFlags::empty(), [w, h, 1], layers),
+            TextureDimension::D1 => (
+                vk::ImageType::TYPE_1D,
+                vk::ImageCreateFlags::empty(),
+                [w, 1, 1],
+                layers,
+            ),
+            TextureDimension::D2 => (
+                vk::ImageType::TYPE_2D,
+                vk::ImageCreateFlags::empty(),
+                [w, h, 1],
+                layers,
+            ),
             TextureDimension::Cube => (
                 vk::ImageType::TYPE_2D,
                 vk::ImageCreateFlags::CUBE_COMPATIBLE,
                 [w, h, 1],
                 layers.max(6).next_multiple_of(6),
             ),
-            TextureDimension::D3 => (vk::ImageType::TYPE_3D, vk::ImageCreateFlags::empty(), [w, h, d], 1),
+            TextureDimension::D3 => (
+                vk::ImageType::TYPE_3D,
+                vk::ImageCreateFlags::empty(),
+                [w, h, d],
+                1,
+            ),
         };
         let format = vk_format(desc.format, self.shared.depth24_stencil8);
         let usage = texture_usage(desc.usage);
@@ -464,7 +485,12 @@ impl Device {
         (requirements, wants)
     }
 
-    fn bind_buffer(&self, buffer: vk::Buffer, memory: vk::DeviceMemory, offset: u64) -> Result<(), RhiError> {
+    fn bind_buffer(
+        &self,
+        buffer: vk::Buffer,
+        memory: vk::DeviceMemory,
+        offset: u64,
+    ) -> Result<(), RhiError> {
         // SAFETY: the buffer has no memory bound yet; `offset` is a multiple of its required
         // alignment and the range lies inside the memory, from a type its requirements allow
         // (VUID-vkBindBufferMemory-memoryOffset-01036, -size-01037, -memory-01035): the
@@ -473,7 +499,12 @@ impl Device {
             .map_err(|err| RhiError::Device(format!("vkBindBufferMemory: {err}")))
     }
 
-    fn bind_image(&self, image: vk::Image, memory: vk::DeviceMemory, offset: u64) -> Result<(), RhiError> {
+    fn bind_image(
+        &self,
+        image: vk::Image,
+        memory: vk::DeviceMemory,
+        offset: u64,
+    ) -> Result<(), RhiError> {
         // SAFETY: as `bind_buffer`, for an image (VUID-vkBindImageMemory-memoryOffset-01048,
         // -size-01049, -memory-01047); a dedicated allocation is bound at 0 to its own image.
         unsafe { self.shared.raw.bind_image_memory(image, memory, offset) }
@@ -548,7 +579,10 @@ impl Device {
     }
 
     pub fn buffer_desc(&self, buffer: Buffer) -> Option<BufferDesc> {
-        self.tables().buffers.get(buffer.raw()).map(|e| e.desc.clone())
+        self.tables()
+            .buffers
+            .get(buffer.raw())
+            .map(|e| e.desc.clone())
     }
 
     // ---------- Textures ----------
@@ -613,7 +647,10 @@ impl Device {
     }
 
     pub fn texture_desc(&self, texture: Texture) -> Option<TextureDesc> {
-        self.tables().textures.get(texture.raw()).map(|e| e.desc.clone())
+        self.tables()
+            .textures
+            .get(texture.raw())
+            .map(|e| e.desc.clone())
     }
 
     /// Whether the texture has memory of its own (a dedicated allocation), for tests and the
@@ -842,14 +879,18 @@ impl Device {
         let resources = &self.shared.resources;
         let mut placed = resources.placed();
         placed.place(resource, heap, offset, size);
-        resources.placed_count.store(placed.len(), Ordering::Relaxed);
+        resources
+            .placed_count
+            .store(placed.len(), Ordering::Relaxed);
     }
 
     fn unplace(&self, resource: Placed) {
         let resources = &self.shared.resources;
         let mut placed = resources.placed();
         if placed.remove(resource).is_some() {
-            resources.placed_count.store(placed.len(), Ordering::Relaxed);
+            resources
+                .placed_count
+                .store(placed.len(), Ordering::Relaxed);
         }
     }
 

@@ -194,7 +194,11 @@ impl Allocator {
                 (F::empty(), F::empty(), any),
             ],
             MemoryLocation::DeviceUpload => vec![
-                (F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT, F::empty(), rebar_ok),
+                (
+                    F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT,
+                    F::empty(),
+                    rebar_ok,
+                ),
                 (F::DEVICE_LOCAL, F::HOST_VISIBLE, any),
                 (F::DEVICE_LOCAL, F::empty(), any),
                 (F::empty(), F::empty(), any),
@@ -204,7 +208,11 @@ impl Allocator {
                 (F::HOST_VISIBLE | F::HOST_COHERENT, F::empty(), any),
             ],
             MemoryLocation::Readback => vec![
-                (F::HOST_VISIBLE | F::HOST_CACHED | F::HOST_COHERENT, F::empty(), any),
+                (
+                    F::HOST_VISIBLE | F::HOST_CACHED | F::HOST_COHERENT,
+                    F::empty(),
+                    any,
+                ),
                 (F::HOST_VISIBLE | F::HOST_CACHED, F::empty(), any),
                 (F::HOST_VISIBLE | F::HOST_COHERENT, F::empty(), any),
             ],
@@ -279,7 +287,9 @@ impl Allocator {
             };
             match made {
                 Ok(alloc) => return Ok(alloc),
-                Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY) => {
+                Err(
+                    vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+                ) => {
                     continue;
                 }
                 Err(err) => {
@@ -300,7 +310,9 @@ impl Allocator {
         for type_index in self.candidates(!0, MemoryLocation::DeviceLocal) {
             match self.allocate_dedicated(raw, type_index, size, None) {
                 Ok(memory) => return Ok((memory, type_index)),
-                Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY) => {}
+                Err(
+                    vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+                ) => {}
                 Err(err) => return Err(RhiError::Device(format!("vkAllocateMemory: {err}"))),
             }
         }
@@ -384,10 +396,10 @@ impl Allocator {
         let memory = loop {
             match self.vk_allocate(raw, type_index, size, None) {
                 Ok(memory) => break memory,
-                Err(err @ (vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
-                | vk::Result::ERROR_OUT_OF_HOST_MEMORY))
-                    if size / 2 >= floor =>
-                {
+                Err(
+                    err @ (vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+                    | vk::Result::ERROR_OUT_OF_HOST_MEMORY),
+                ) if size / 2 >= floor => {
                     let _ = err;
                     size /= 2;
                 }
@@ -617,7 +629,10 @@ mod tests {
     #[test]
     fn unified_memory_serves_every_location_from_one_type() {
         let cpu = allocator(
-            &[(F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT | F::HOST_CACHED, 0)],
+            &[(
+                F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT | F::HOST_CACHED,
+                0,
+            )],
             &[(16 * GIB, true)],
         );
         for location in [

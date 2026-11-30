@@ -265,7 +265,10 @@ mod tests {
             "disjoint ranges and other heaps never alias"
         );
         assert_eq!(
-            reported(&tracker, &[Use(tex(0)), Use(tex(1)), Use(tex(1)), Use(tex(0))]),
+            reported(
+                &tracker,
+                &[Use(tex(0)), Use(tex(1)), Use(tex(1)), Use(tex(0))]
+            ),
             [(tex(0), tex(1)), (tex(1), tex(0))],
             "one report per missing barrier"
         );

@@ -337,9 +337,7 @@ impl Tlsf {
     #[cfg(test)]
     fn check(&self) {
         let mut at = (0..self.blocks.len() as u32)
-            .find(|&i| {
-                !self.spare.contains(&i) && self.blocks[i as usize].prev_phys == NIL
-            })
+            .find(|&i| !self.spare.contains(&i) && self.blocks[i as usize].prev_phys == NIL)
             .unwrap_or(NIL);
         let mut offset = 0;
         let mut prev_free = false;
@@ -438,7 +436,10 @@ mod tests {
             } else {
                 (SL_COUNT as u64 + sl as u64) << (fl - 1)
             };
-            assert!(smallest >= units, "{units}: list ({fl},{sl}) starts at {smallest}");
+            assert!(
+                smallest >= units,
+                "{units}: list ({fl},{sl}) starts at {smallest}"
+            );
         }
     }
 
@@ -470,7 +471,9 @@ mod tests {
     #[test]
     fn freeing_everything_merges_back_to_one_block() {
         let mut tlsf = Tlsf::new(4 * MIB);
-        let all: Vec<_> = (0..64).map(|i| tlsf.alloc(1000 + i * 37, 512).unwrap()).collect();
+        let all: Vec<_> = (0..64)
+            .map(|i| tlsf.alloc(1000 + i * 37, 512).unwrap())
+            .collect();
         for (i, a) in all.iter().enumerate() {
             if i % 2 == 0 {
                 tlsf.free(*a);
@@ -509,7 +512,11 @@ mod tests {
             let mut live: Vec<Allocation> = Vec::new();
             for step in 0..4000 {
                 if live.is_empty() || rng.below(100) < 55 {
-                    let range = if rng.below(10) == 0 { 4 * MIB } else { 64 * 1024 };
+                    let range = if rng.below(10) == 0 {
+                        4 * MIB
+                    } else {
+                        64 * 1024
+                    };
                     let size = 1 + rng.below(range);
                     let align = 1 << rng.below(17);
                     if let Some(a) = tlsf.alloc(size, align) {
@@ -566,9 +573,12 @@ mod tests {
                 _ => 256 + rng.below(32 * 1024),
             };
             let align = [256u64, 4096, 65536][rng.below(3) as usize];
-            let a = tlsf
-                .alloc(size, align)
-                .unwrap_or_else(|| panic!("step {step}: {size} did not fit; {} free", tlsf.free_bytes()));
+            let a = tlsf.alloc(size, align).unwrap_or_else(|| {
+                panic!(
+                    "step {step}: {size} did not fit; {} free",
+                    tlsf.free_bytes()
+                )
+            });
             asked_total += size;
             given_total += a.size;
             live.push((step + 1 + rng.below(400) as u32, a));
@@ -581,7 +591,10 @@ mod tests {
         tlsf.check();
         // Measured: the live set peaks near 70% of the block, the fragmentation metric near 0.70,
         // and the largest free range never drops below 55 MiB.
-        assert!(peak_live > capacity / 2, "the mix fills the block past half");
+        assert!(
+            peak_live > capacity / 2,
+            "the mix fills the block past half"
+        );
         assert!(worst < 0.8, "fragmentation reached {worst}");
         assert!(
             min_largest >= 16 * MIB,

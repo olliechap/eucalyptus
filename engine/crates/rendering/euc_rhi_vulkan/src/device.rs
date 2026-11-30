@@ -15,8 +15,8 @@ use crate::command::{CommandEncoder, PoolRecycler};
 use crate::instance::InstanceShared;
 use crate::log::ValidationLog;
 use crate::memory::Allocator;
-use crate::resources::Resources;
 use crate::queue::{Fence, PhysQueue, Queue, Timeline};
+use crate::resources::Resources;
 
 /// One memory heap of the adapter as the driver reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

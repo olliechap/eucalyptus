@@ -4,7 +4,10 @@
 
 use std::time::Duration;
 
-use euc_rhi::{gpu_required, DeviceDesc, InstanceDesc, QueueKind, RhiError, REQUIRE_GPU_VAR};
+use euc_rhi::{
+    gpu_required, Buffer, BufferDesc, BufferUsage, DeviceDesc, Format, InstanceDesc, QueueKind,
+    RhiError, Texture, TextureDesc, TextureUsage, ValidationKind, REQUIRE_GPU_VAR,
+};
 use euc_rhi_vulkan::{CommandEncoder, Device, Instance};
 
 /// How long a test waits for the GPU before it calls it a failure.
@@ -68,4 +71,73 @@ pub fn submit(device: &Device, f: impl FnOnce(&mut CommandEncoder)) -> u64 {
         .queue(QueueKind::Graphics)
         .submit(vec![encoder.finish()], &[], &[])
         .unwrap()
+}
+
+/// The kinds of the validation errors logged since the last take.
+pub fn error_kinds(device: &Device) -> Vec<ValidationKind> {
+    device
+        .take_validation_errors()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect()
+}
+
+/// Runs `f` and returns how many validation errors it logged.
+pub fn errors_during(device: &Device, f: impl FnOnce()) -> u64 {
+    let before = device.validation_error_count();
+    f();
+    device.validation_error_count() - before
+}
+
+/// The usage every readable test buffer gets.
+pub const RW: BufferUsage = BufferUsage::STORAGE
+    .union(BufferUsage::COPY_SRC)
+    .union(BufferUsage::COPY_DST);
+
+/// A storage buffer the CPU can write and read back.
+pub fn storage(device: &Device, size: u64) -> Buffer {
+    device
+        .create_buffer(&BufferDesc::new("cts.storage", size, RW))
+        .unwrap()
+}
+
+pub fn buffer(device: &Device, size: u64, usage: BufferUsage) -> Buffer {
+    device
+        .create_buffer(&BufferDesc::new("cts.buffer", size, usage))
+        .unwrap()
+}
+
+/// A render target the CPU can read back.
+pub fn target(device: &Device, width: u32, height: u32, format: Format) -> Texture {
+    device
+        .create_texture(&TextureDesc::d2(
+            "cts.target",
+            width,
+            height,
+            format,
+            TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+        ))
+        .unwrap()
+}
+
+/// xorshift64*, for deterministic data.
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+
+    pub fn bytes(&mut self, n: usize) -> Vec<u8> {
+        (0..n).map(|_| self.next() as u8).collect()
+    }
 }

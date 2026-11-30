@@ -2742,7 +2742,9 @@ impl Device {
             .checked_next_multiple_of(crate::PLACEMENT_ALIGNMENT)
             .filter(|size| *size > 0)
             .ok_or_else(|| {
-                crate::placed::aliasing_error(format!("a transient heap of {bytes} bytes cannot be made"))
+                crate::placed::aliasing_error(format!(
+                    "a transient heap of {bytes} bytes cannot be made"
+                ))
             })?;
         let handle = self.resources_mut().heaps.insert(size);
         Ok(crate::TransientHeap(handle))
@@ -2900,7 +2902,13 @@ impl Device {
         crate::check_placement(heap_size, offset, placement, label)
     }
 
-    fn record_placement(&self, resource: crate::Placed, heap: crate::TransientHeap, offset: u64, size: u64) {
+    fn record_placement(
+        &self,
+        resource: crate::Placed,
+        heap: crate::TransientHeap,
+        offset: u64,
+        size: u64,
+    ) {
         let mut placed = self.placed();
         placed.place(resource, heap, offset, size);
         self.shared

@@ -636,7 +636,9 @@ impl CommandEncoder {
                         }
                     }
                     if self.alias_tracking {
-                        self.scratch.aliases.push(crate::AliasEvent::Activate(after));
+                        self.scratch
+                            .aliases
+                            .push(crate::AliasEvent::Activate(after));
                     }
                     if let crate::Placed::Texture(after) = after {
                         for mip in 0..16 {
