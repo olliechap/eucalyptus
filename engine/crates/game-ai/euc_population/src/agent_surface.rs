@@ -18,7 +18,7 @@ use euc_agent_surface::{
     AgentSurface, Args, CallContext, Image, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use euc_ecs::{Resource, World};
-use euc_math::{DVec3, Rng, StreamId, Vec3, WorldPos};
+use euc_math::{det, DVec3, Rng, StreamId, Vec3, WorldPos};
 use euc_reflect::settings::{Catalogue, Values};
 use euc_weather::{Curve24h, WeatherKind, WorldClock};
 use euc_world::{CellId, GridDesc};
@@ -1157,10 +1157,12 @@ fn spawn(world: &mut World, id: &str, args: Args<'_>, tick: u64) -> Result<Value
         // Uniform over the disc: the square root of a uniform radius.
         let r = radius * rng.f64().sqrt();
         let a = rng.f64() * std::f64::consts::TAU;
+        // `det::soft` in every mode, so a session spawns the same places on every platform
+        // (POP-12).
         let pos = WorldPos(DVec3::new(
-            centre.0.x + r * a.cos(),
+            centre.0.x + r * det::soft::cos64(a),
             centre.0.y,
-            centre.0.z + r * a.sin(),
+            centre.0.z + r * det::soft::sin64(a),
         ));
         let pick = rng.f32();
         let archetype = archetype
