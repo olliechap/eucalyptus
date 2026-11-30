@@ -29,6 +29,9 @@ const FRAME: usize = 4 + 2 + 32;
 const COURSE: usize = 8 + 32;
 /// "None" for an optional `u32` (a gate, a pickup).
 const NONE_U32: u32 = u32::MAX;
+/// The most ticks a saved run has taken: over 580 years at 60 Hz, and far enough below
+/// `u64::MAX` / 65536 that a loaded run's times never overflow as it plays on.
+const MAX_FRAME: u64 = 1 << 40;
 
 fn bad(message: &str) -> NarrativeError {
     NarrativeError::Invalid(format!("challenge run save: {message}"))
@@ -690,6 +693,7 @@ fn check_run(run: &ChallengeRun) -> Result<(), NarrativeError> {
     let ok = phase_ok
         && places_ok
         && run.frame >= run.ticks
+        && run.frame <= MAX_FRAME
         && run.racers.iter().all(|r| r.last.is_some() == started)
         && ended == run.outcome.is_some()
         && ended != racing;
