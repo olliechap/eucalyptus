@@ -1,7 +1,7 @@
 //! Graph `rand_184` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x5ce1d78861e28714`, back end version 1.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x5ce1d78861e28714`, back end version 2.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,92 +10,146 @@
 use euc_script::compiled::prelude::*;
 
 /// `rand_184`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_184", FINGERPRINT, 1, run);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("rand_184", FINGERPRINT, 2, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x5ce1d78861e28714;
 
 type F<'r> = Frame<'r, crate::probe::Probe>;
 
-fn run(f: &mut F<'_>, block: BlockId) -> Step {
+/// The state layout and names the host runs this code with, without its program.
+fn layout() -> GraphLayout {
+    GraphLayout::new(0x00000000000000000000000000000000, 1, 0)
+        .registers(&[
+            Value::Entity(None),
+            Value::Vec4(Vec4::ZERO),
+            Value::Vec4(Vec4::ZERO),
+            Value::Vec4(Vec4::ZERO),
+            Value::Int(0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Int(0),
+            Value::Vec4(Vec4::ZERO),
+            Value::Vec4(Vec4::ZERO),
+            Value::Vec4(Vec4::ZERO),
+            Value::Float(0.0),
+            Value::Float(-42.125),
+            Value::Vec4(Vec4::new(0.0, 0.0, 0.125, 0.5)),
+        ])
+        .variable("v0", PinType::Quat, Value::Quat(Quat::IDENTITY))
+        .variable("v1", PinType::Int, Value::Int(0))
+        .variable("v2", PinType::Float, Value::Float(0.0))
+        .do_once(4, false)
+        .do_once(5, false)
+        .host_items(&["p.vec4", "p.int", "p.float"])
+        .entry(1, EntryEvent::BeginPlay, None, &[])
+        .entry(2, EntryEvent::TriggerExit { trigger: Some("t2".to_string()) }, Some(BlockId(0)), &[Reg(0)])
+        .entry(3, EntryEvent::Custom { name: "e0".to_string() }, Some(BlockId(4)), &[])
+        .block(4)
+        .block(4)
+        .block(5)
+        .block(5)
+        .block(6)
+        .capability(HostCapability::ReadProperty("p.float".to_string()))
+        .capability(HostCapability::ReadProperty("p.int".to_string()))
+        .capability(HostCapability::ReadProperty("p.vec4".to_string()))
+        .capability(HostCapability::WriteProperty("p.vec4".to_string()))
+}
+
+/// Runs a block; `ALL` writes every result back, as the interpreter does.
+fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
-        0 => b0(f),
-        1 => b1(f),
-        2 => b2(f),
-        3 => b3(f),
-        4 => b4(f),
+        0 => b0::<ALL>(f),
+        1 => b1::<ALL>(f),
+        2 => b2::<ALL>(f),
+        3 => b3::<ALL>(f),
+        4 => b4::<ALL>(f),
         _ => Err(rt::missing_block(block)),
     }
 }
 
 /// Block 0, from node 4.
-fn b0(f: &mut F<'_>) -> Step {
+fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(0));
     f.charge()?;
     f.do_once(0, false, Some(BlockId(2)))
 }
 
 /// Block 1, from node 4.
-fn b1(f: &mut F<'_>) -> Step {
+fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(1));
     f.charge()?;
     f.do_once(0, true, Some(BlockId(2)))
 }
 
 /// Block 2, from node 5.
-fn b2(f: &mut F<'_>) -> Step {
+fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(2));
     f.charge()?;
     f.do_once(1, false, None)
 }
 
 /// Block 3, from node 5.
-fn b3(f: &mut F<'_>) -> Step {
+fn b3<const ALL: bool>(f: &mut F<'_>) -> Step {
     f.end_block(BlockId(3));
     f.charge()?;
     f.do_once(1, true, None)
 }
 
 /// Block 4, from node 6.
-fn b4(f: &mut F<'_>) -> Step {
+fn b4<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 10: get "p.int"
     f.charge()?;
     f.host_get(1, Reg(4)).map_err(|e| rt::at_node(10, e))?;
     // node 9: Int to Float
     f.charge()?;
     let r11: f64 = f.float(Reg(4));
-    f.set(Reg(11), Value::Float(r11));
+    if ALL {
+        f.set(Reg(11), Value::Float(r11));
+    }
     // node 11: get "p.float"
     f.charge()?;
     f.host_get(2, Reg(5)).map_err(|e| rt::at_node(11, e))?;
     // node 12: time
     f.charge()?;
     let r6: f64 = f.game_seconds();
-    f.set(Reg(6), Value::Float(r6));
+    if ALL {
+        f.set(Reg(6), Value::Float(r6));
+    }
     let r7: i64 = f.tick();
-    f.set(Reg(7), Value::Int(r7));
+    if ALL {
+        f.set(Reg(7), Value::Int(r7));
+    }
     // node 9: Make Vec4
     f.charge()?;
     let r3: Vec4 = Vec4::new(r11 as f32, -42.125, f.float(Reg(5)) as f32, r6 as f32);
-    f.set(Reg(3), Value::Vec4(r3));
+    if ALL {
+        f.set(Reg(3), Value::Vec4(r3));
+    }
     // node 14: get "p.vec4"
     f.charge()?;
     f.host_get(0, Reg(9)).map_err(|e| rt::at_node(14, e))?;
     // node 13: Vec4Sub
     f.charge()?;
     let r8: Vec4 = f.vec4(Reg(9)) - Vec4::new(0.0, 0.0, 0.125, 0.5);
-    f.set(Reg(8), Value::Vec4(r8));
+    if ALL {
+        f.set(Reg(8), Value::Vec4(r8));
+    }
     // node 8: Vec4Add
     f.charge()?;
     let r2: Vec4 = r3 + r8;
-    f.set(Reg(2), Value::Vec4(r2));
+    if ALL {
+        f.set(Reg(2), Value::Vec4(r2));
+    }
     // node 15: get "p.vec4"
     f.charge()?;
     f.host_get(0, Reg(10)).map_err(|e| rt::at_node(15, e))?;
     // node 7: Vec4Sub
     f.charge()?;
     let r1: Vec4 = r2 - f.vec4(Reg(10));
-    f.set(Reg(1), Value::Vec4(r1));
+    if ALL {
+        f.set(Reg(1), Value::Vec4(r1));
+    }
     // node 6: set "p.vec4"
     f.charge()?;
     f.host_set(0, Value::Vec4(r1)).map_err(|e| rt::at_node(6, e))?;

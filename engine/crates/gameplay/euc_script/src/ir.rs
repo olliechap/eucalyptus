@@ -382,6 +382,45 @@ impl GraphProgram {
         self.blocks.is_empty()
     }
 
+    /// What a module loaded from its compiled code keeps of this program (SCRIPT-25): the same
+    /// as the code's [`crate::compiled::GraphLayout`]. Every block keeps its node, and a delay
+    /// its slot and where it continues; ops, other terminators, the source map, the pin table
+    /// and `max_args` are dropped.
+    pub fn layout_only(&self) -> GraphProgram {
+        let blocks = self
+            .blocks
+            .iter()
+            .map(|block| IrBlock {
+                node: block.node,
+                ops: Vec::new(),
+                term: match &block.term {
+                    IrTerm::Delay {
+                        slot, completed, ..
+                    } => IrTerm::Delay {
+                        slot: *slot,
+                        ticks: Reg(0),
+                        completed: *completed,
+                    },
+                    _ => IrTerm::Goto(None),
+                },
+            })
+            .collect();
+        GraphProgram {
+            source: self.source,
+            api: self.api,
+            entries: self.entries.clone(),
+            blocks,
+            state_layout: self.state_layout.clone(),
+            source_map: Vec::new(),
+            capabilities: self.capabilities.clone(),
+            registers: self.registers.clone(),
+            host_items: self.host_items.clone(),
+            event_names: self.event_names.clone(),
+            max_args: 0,
+            pin_registers: Vec::new(),
+        }
+    }
+
     /// The data pins of `node` and their registers, inputs first.
     pub fn pins_of(&self, node: NodeId) -> &[PinRegister] {
         let start = self.pin_registers.partition_point(|p| p.node < node);

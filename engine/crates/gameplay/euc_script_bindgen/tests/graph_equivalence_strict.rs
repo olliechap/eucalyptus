@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use euc_script::{FaultPolicy, GraphCompiler, Value};
+use euc_script::{FaultPolicy, GraphCompiler, Value, WriteBack};
 
 #[allow(dead_code)]
 #[path = "graph_equivalence/compiled/mod.rs"]
@@ -54,8 +54,11 @@ fn strict_results_agree_and_are_pinned() {
             policy: FaultPolicy::SkipThisTick,
             max_ops: 100_000,
             wind: true,
+            // The whole state, as the interpreter leaves it (SCRIPT-25).
+            write_back: WriteBack::All,
+            from_code: false,
         };
-        match run::run_both(&name, &program, setup, compiled::add_all) {
+        match run::run_both(&name, &program, setup, compiled::add_all, &[]) {
             Ok((state, probe)) => {
                 let mut h = Fnv(0xcbf2_9ce4_8422_2325);
                 for v in state

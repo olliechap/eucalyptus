@@ -1,7 +1,7 @@
 //! Graph `wind` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `81ade173f2a14700128cad205b3d7d51`, program fingerprint `0xa75b076dd8dc4401`, back end version 1.
+//! Source asset `81ade173f2a14700128cad205b3d7d51`, program fingerprint `0xa75b076dd8dc4401`, back end version 2.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,24 +10,55 @@
 use euc_script::compiled::prelude::*;
 
 /// `wind`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<euc_ecs::World> = CompiledGraph::new("wind", FINGERPRINT, 1, run);
+pub const GRAPH: CompiledGraph<euc_ecs::World> = CompiledGraph::new("wind", FINGERPRINT, 2, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0xa75b076dd8dc4401;
 
 type F<'r> = Frame<'r, euc_ecs::World>;
 
-fn run(f: &mut F<'_>, block: BlockId) -> Step {
+/// The state layout and names the host runs this code with, without its program.
+fn layout() -> GraphLayout {
+    GraphLayout::new(0x81ade173f2a14700128cad205b3d7d51, 0, 1)
+        .registers(&[
+            Value::Float(0.0),
+            Value::Int(0),
+            Value::Vec3(Vec3::ZERO),
+            Value::Float(0.0),
+            Value::Vec3(Vec3::ZERO),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Vec3(Vec3::ZERO),
+            Value::Float(0.0),
+            Value::Float(0.0),
+        ])
+        .variable("pos", PinType::Vec3, Value::Vec3(Vec3::ZERO))
+        .variable("alt", PinType::Float, Value::Float(0.0))
+        .variable("velocity", PinType::Vec3, Value::Vec3(Vec3::ZERO))
+        .variable("speed", PinType::Float, Value::Float(0.0))
+        .variable("gust", PinType::Float, Value::Float(0.0))
+        .host_items(&["euc_weather::wind::velocity", "euc_weather::wind::speed", "euc_weather::wind::gust"])
+        .entry(1, EntryEvent::Tick, Some(BlockId(0)), &[Reg(0), Reg(1)])
+        .block(7)
+        .block(8)
+        .block(9)
+        .capability(HostCapability::CallFunction("euc_weather::wind::gust".to_string()))
+        .capability(HostCapability::CallFunction("euc_weather::wind::speed".to_string()))
+        .capability(HostCapability::CallFunction("euc_weather::wind::velocity".to_string()))
+}
+
+/// Runs a block; `ALL` writes every result back, as the interpreter does.
+fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
-        0 => b0(f),
-        1 => b1(f),
-        2 => b2(f),
+        0 => b0::<ALL>(f),
+        1 => b1::<ALL>(f),
+        2 => b2::<ALL>(f),
         _ => Err(rt::missing_block(block)),
     }
 }
 
 /// Block 0, from node 7.
-fn b0(f: &mut F<'_>) -> Step {
+fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 2: variable "pos"
     f.charge()?;
     f.load_var(0, Reg(2)).map_err(|e| rt::at_node(2, e))?;
@@ -41,21 +72,25 @@ fn b0(f: &mut F<'_>) -> Step {
     let cx = f.direct_call();
     let a1 = a1 as f32;
     let r4: Vec3 = euc_weather::wind::velocity(rt::lend(&*cx), a0, a1).map_err(|e| rt::at_node(4, rt::failed("euc_weather::wind::velocity", e)))?;
-    f.set(Reg(4), Value::Vec3(r4));
+    if ALL {
+        f.set(Reg(4), Value::Vec3(r4));
+    }
     // node 7: set variable "velocity"
     f.charge()?;
     f.store_var(2, Value::Vec3(r4)).map_err(|e| rt::at_node(7, e))?;
     // node 7: Copy
     f.charge()?;
     let r7: Vec3 = r4;
-    f.set(Reg(7), Value::Vec3(r7));
+    if ALL {
+        f.set(Reg(7), Value::Vec3(r7));
+    }
     f.end_block(BlockId(0));
     f.charge()?;
     Ok(Some(BlockId(1)))
 }
 
 /// Block 1, from node 8.
-fn b1(f: &mut F<'_>) -> Step {
+fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 2: variable "pos"
     f.charge()?;
     f.load_var(0, Reg(2)).map_err(|e| rt::at_node(2, e))?;
@@ -69,21 +104,25 @@ fn b1(f: &mut F<'_>) -> Step {
     let cx = f.direct_call();
     let a1 = a1 as f32;
     let r5: f64 = f64::from(euc_weather::wind::speed(rt::lend(&*cx), a0, a1).map_err(|e| rt::at_node(5, rt::failed("euc_weather::wind::speed", e)))?);
-    f.set(Reg(5), Value::Float(r5));
+    if ALL {
+        f.set(Reg(5), Value::Float(r5));
+    }
     // node 8: set variable "speed"
     f.charge()?;
     f.store_var(3, Value::Float(r5)).map_err(|e| rt::at_node(8, e))?;
     // node 8: Copy
     f.charge()?;
     let r8: f64 = r5;
-    f.set(Reg(8), Value::Float(r8));
+    if ALL {
+        f.set(Reg(8), Value::Float(r8));
+    }
     f.end_block(BlockId(1));
     f.charge()?;
     Ok(Some(BlockId(2)))
 }
 
 /// Block 2, from node 9.
-fn b2(f: &mut F<'_>) -> Step {
+fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 2: variable "pos"
     f.charge()?;
     f.load_var(0, Reg(2)).map_err(|e| rt::at_node(2, e))?;
@@ -97,14 +136,18 @@ fn b2(f: &mut F<'_>) -> Step {
     let cx = f.direct_call();
     let a1 = a1 as f32;
     let r6: f64 = f64::from(euc_weather::wind::gust(rt::lend(&*cx), a0, a1).map_err(|e| rt::at_node(6, rt::failed("euc_weather::wind::gust", e)))?);
-    f.set(Reg(6), Value::Float(r6));
+    if ALL {
+        f.set(Reg(6), Value::Float(r6));
+    }
     // node 9: set variable "gust"
     f.charge()?;
     f.store_var(4, Value::Float(r6)).map_err(|e| rt::at_node(9, e))?;
     // node 9: Copy
     f.charge()?;
     let r9: f64 = r6;
-    f.set(Reg(9), Value::Float(r9));
+    if ALL {
+        f.set(Reg(9), Value::Float(r9));
+    }
     f.end_block(BlockId(2));
     f.charge()?;
     Ok(None)

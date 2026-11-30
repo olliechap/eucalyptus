@@ -1,7 +1,7 @@
 //! Graph `fx_counted_loop` compiled to Rust by euc_script's graph back end.
 //!
 //! Generated (SCRIPT-06): do not edit. Change the graph and generate the code again.
-//! Source asset `00000000000000000000000000000000`, program fingerprint `0x187b38cfe1cb9b35`, back end version 1.
+//! Source asset `00000000000000000000000000000000`, program fingerprint `0x187b38cfe1cb9b35`, back end version 2.
 //! Each op names the graph node it came from.
 
 #![forbid(unsafe_code)]
@@ -10,31 +10,57 @@
 use euc_script::compiled::prelude::*;
 
 /// `fx_counted_loop`, compiled: add it to the host's bindings with `HostBindings::add_compiled`.
-pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("fx_counted_loop", FINGERPRINT, 1, run);
+pub const GRAPH: CompiledGraph<crate::probe::Probe> = CompiledGraph::new("fx_counted_loop", FINGERPRINT, 2, layout, run::<false>, run::<true>);
 
 /// The fingerprint of the program this code was emitted from.
 pub const FINGERPRINT: u64 = 0x187b38cfe1cb9b35;
 
 type F<'r> = Frame<'r, crate::probe::Probe>;
 
-fn run(f: &mut F<'_>, block: BlockId) -> Step {
+/// The state layout and names the host runs this code with, without its program.
+fn layout() -> GraphLayout {
+    GraphLayout::new(0x00000000000000000000000000000000, 1, 0)
+        .registers(&[
+            Value::Float(0.0),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Bool(false),
+            Value::Int(0),
+            Value::Int(1),
+            Value::Float(0.0),
+            Value::Float(40.0),
+            Value::Int(0),
+        ])
+        .variable("n", PinType::Int, Value::Int(0))
+        .entry(1, EntryEvent::Tick, Some(BlockId(0)), &[Reg(0), Reg(1)])
+        .block(4)
+        .block(6)
+        .block(7)
+}
+
+/// Runs a block; `ALL` writes every result back, as the interpreter does.
+fn run<const ALL: bool>(f: &mut F<'_>, block: BlockId) -> Step {
     match block.0 {
-        0 => b0(f),
-        1 => b1(f),
-        2 => b2(f),
+        0 => b0::<ALL>(f),
+        1 => b1::<ALL>(f),
+        2 => b2::<ALL>(f),
         _ => Err(rt::missing_block(block)),
     }
 }
 
 /// Block 0, from node 4.
-fn b0(f: &mut F<'_>) -> Step {
+fn b0<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 2: variable "n"
     f.charge()?;
     f.load_var(0, Reg(2)).map_err(|e| rt::at_node(2, e))?;
     // node 3: IntAdd
     f.charge()?;
     let r3: i64 = i64::wrapping_add(f.int(Reg(2)), 1);
-    f.set(Reg(3), Value::Int(r3));
+    if ALL {
+        f.set(Reg(3), Value::Int(r3));
+    }
     // node 4: set variable "n"
     f.charge()?;
     f.store_var(0, Value::Int(r3)).map_err(|e| rt::at_node(4, e))?;
@@ -48,29 +74,35 @@ fn b0(f: &mut F<'_>) -> Step {
 }
 
 /// Block 1, from node 6.
-fn b1(f: &mut F<'_>) -> Step {
+fn b1<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 5: Int to Float
     f.charge()?;
     let r8: f64 = f.float(Reg(4));
-    f.set(Reg(8), Value::Float(r8));
+    if ALL {
+        f.set(Reg(8), Value::Float(r8));
+    }
     // node 5: Lt
     f.charge()?;
     let r5: bool = r8 < 40.0;
-    f.set(Reg(5), Value::Bool(r5));
+    if ALL {
+        f.set(Reg(5), Value::Bool(r5));
+    }
     f.end_block(BlockId(1));
     f.charge()?;
     Ok(if r5 { Some(BlockId(0)) } else { Some(BlockId(2)) })
 }
 
 /// Block 2, from node 7.
-fn b2(f: &mut F<'_>) -> Step {
+fn b2<const ALL: bool>(f: &mut F<'_>) -> Step {
     // node 7: set variable "n"
     f.charge()?;
     f.store_var(0, Value::Int(0)).map_err(|e| rt::at_node(7, e))?;
     // node 7: Copy
     f.charge()?;
     let r6: i64 = 0;
-    f.set(Reg(6), Value::Int(r6));
+    if ALL {
+        f.set(Reg(6), Value::Int(r6));
+    }
     f.end_block(BlockId(2));
     f.charge()?;
     Ok(None)

@@ -1,3 +1,6 @@
+// Most of these tests run graphs on the interpreter, a development feature (SCRIPT-25).
+#![cfg_attr(not(feature = "interpreter"), allow(dead_code, unused_imports))]
+
 //! SCRIPT-20: the `Vec2`, `Vec4`, `Quat` and `Transform` pins, their literals, the debugger's
 //! values and the core nodes that make, break and combine them, over generic fixtures.
 
@@ -275,6 +278,7 @@ fn a_non_unit_quaternion_default_is_a_type_error() {
     );
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn vec2_and_vec4_nodes() {
     let mut g = ScriptGraph::new(API);
@@ -349,6 +353,7 @@ fn vec2_and_vec4_nodes() {
     );
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn rotation_nodes() {
     let mut g = ScriptGraph::new(API);
@@ -434,6 +439,7 @@ fn rotation_nodes() {
     assert!((f(12) - f64::from(H)).abs() < 1e-6 && (f(13) - f64::from(H)).abs() < 1e-6);
 }
 
+#[cfg(feature = "interpreter")]
 #[test]
 fn transform_nodes() {
     let mut g = ScriptGraph::new(API);
@@ -562,6 +568,7 @@ fn the_debugger_shows_and_carries_the_new_values() {
 
 /// MATH-15: `quat.to_euler` is `Quat::to_euler` in yaw-pitch-roll order, in degrees, laid out
 /// as `quat.from_euler` reads them, so the two round-trip away from gimbal lock.
+#[cfg(feature = "interpreter")]
 #[test]
 fn to_euler_node_round_trips_from_euler() {
     let cases = [

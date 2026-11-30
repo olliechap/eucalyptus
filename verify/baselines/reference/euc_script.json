@@ -68,7 +68,7 @@
       "updated_from": ""
     },
     {
-      "bench": "euc_script::bench_graph_interp",
+      "bench": "euc_script::bench_graph_compiled_vs_interpreted",
       "metric": "Graph interpreter vs compiled Rust",
       "unit": "",
       "dimension": "count",

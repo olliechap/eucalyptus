@@ -144,6 +144,33 @@ cargo run -p xtask -- check-graphs --manifest-path <game>/Cargo.toml -p <game cr
 `xtask build --profile` and `xtask package --game` run it too. The engine's own graphs are the
 working example: `engine/crates/gameplay/euc_script_engine_api/graphs/`.
 
+A shipped game has no graph interpreter (SCRIPT-25). The interpreter is `euc_script`'s
+`interpreter` feature, on by default; the shipping feature check refuses it in a shipped build
+and names what turned it on. So take `euc_script` without its defaults and turn the interpreter
+on for development only:
+
+```toml
+[dependencies]
+euc_script = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>", default-features = false }
+
+[features]
+dev = ["euc_script/interpreter"]   # the studio, Play and tests; never in a shipped build
+```
+
+At run time the game adds its generated `add_all` to its bindings and loads each graph from its
+code alone, with no `.mgraph` and no program:
+
+```rust
+graphs::add_all(&mut bindings);                     // the generated mod.rs
+let id = host.load_compiled(&graphs::door::GRAPH)?; // keeps the graph's layout, not its program
+```
+
+A graph loaded from its program (`load_graph`) runs its code when the bindings hold code with
+its fingerprint; in a build without the interpreter it otherwise faults, naming the graph and
+the fingerprint, rather than being interpreted. Compiled code keeps a register no other block
+reads in a Rust local; a development build can write every register back
+(`ScriptHost::set_write_back(WriteBack::All)`), as a module with a breakpoint does.
+
 ## 2D games
 
 A 2D game leaves out the 3D world: it depends on `euc_client` with `default-features = false`,
