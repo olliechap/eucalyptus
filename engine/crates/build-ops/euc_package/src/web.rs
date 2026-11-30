@@ -36,6 +36,12 @@ pub const SNIPPETS_DIR: &str = "snippets";
 /// The program `pack_web` runs for `wasm-opt`, unless this variable names another.
 pub const WASM_OPT_ENV: &str = "EUC_WASM_OPT";
 
+/// The oldest binaryen whose `wasm-opt -Oz` output of a wasm-bindgen 0.2.130 module still starts
+/// in Chromium (PKG-27): the packaged smoke passes with binaryen 110, 111, 112, 116 and 123, and
+/// with 108 and 109 the page fails in `__wbindgen_init_externref_table`. An older `wasm-opt` is
+/// not run, and the report says so.
+pub const WASM_OPT_MIN_VERSION: u32 = 110;
+
 /// The wasm features Rust 1.99 turns on for `wasm32-unknown-unknown`, which `wasm-opt` must
 /// accept in its input and may keep in its output.
 pub const WASM_OPT_FEATURES: &[&str] = &[
@@ -77,6 +83,9 @@ pub enum WasmOptOutcome {
     },
     /// No `wasm-opt` could be started; the wasm is as wasm-bindgen wrote it.
     NotInstalled,
+    /// The `wasm-opt` found is older than [`WASM_OPT_MIN_VERSION`] (or its version could not be
+    /// read), so it was not run; the wasm is as wasm-bindgen wrote it.
+    TooOld { version: String },
     /// It was turned off.
     Skipped,
 }
@@ -154,6 +163,20 @@ impl WebRelease {
                  wasm-opt -Oz shrinks it further: install binaryen and put wasm-opt on PATH, or \
                  name it in {WASM_OPT_ENV}\n"
             ),
+            WasmOptOutcome::TooOld { version } => {
+                let found = match wasm_opt_version(version) {
+                    Some(_) => format!("the one found ({version}) is older than"),
+                    None => format!(
+                        "the version of the one found ({version}) could not be read as at least"
+                    ),
+                };
+                format!(
+                    "wasm-opt: not run, since {found} binaryen {WASM_OPT_MIN_VERSION}, whose \
+                     output is the oldest known to start; the wasm is as wasm-bindgen wrote it. \
+                     Install binaryen {WASM_OPT_MIN_VERSION} or newer, or name it in \
+                     {WASM_OPT_ENV}\n"
+                )
+            }
             WasmOptOutcome::Skipped => "wasm-opt: skipped (--no-wasm-opt)\n".to_string(),
         });
         out.push_str(&format!(
@@ -464,8 +487,9 @@ fn replace_once(text: &[u8], file: &str, from: &str, to: &str) -> Result<String,
     Ok(text.replacen(from, to, 1))
 }
 
-/// Runs `program -Oz` on `wasm` when it can be started, keeping its output when it is a wasm
-/// module no larger than the input.
+/// Runs `program -Oz` on `wasm` when it can be started and is binaryen
+/// [`WASM_OPT_MIN_VERSION`] or newer, keeping its output when it is a wasm module no larger than
+/// the input.
 fn optimise_wasm(
     program: &std::ffi::OsStr,
     wasm: Vec<u8>,
@@ -480,6 +504,9 @@ fn optimise_wasm(
         }
         _ => return Ok((wasm, WasmOptOutcome::NotInstalled)),
     };
+    if !wasm_opt_version(&version).is_some_and(|found| found >= WASM_OPT_MIN_VERSION) {
+        return Ok((wasm, WasmOptOutcome::TooOld { version }));
+    }
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("euc-wasm-opt-{}-{n}", std::process::id()));
@@ -519,6 +546,14 @@ fn optimise_wasm(
             after,
         },
     ))
+}
+
+/// binaryen's release number from `wasm-opt --version`, which prints
+/// "wasm-opt version 123 (version_123)".
+fn wasm_opt_version(text: &str) -> Option<u32> {
+    let rest = &text[text.find("version ")? + "version ".len()..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 /// The `_headers` file: the page revalidated, each content-hashed file cached for a year, the
@@ -864,5 +899,69 @@ mod tests {
         .unwrap()
         .report();
         assert!(skipped.contains("wasm-opt: skipped"), "{skipped}");
+    }
+
+    #[test]
+    fn the_wasm_opt_version_is_binaryens_release_number() {
+        assert_eq!(
+            wasm_opt_version("wasm-opt version 123 (version_123)"),
+            Some(123)
+        );
+        assert_eq!(wasm_opt_version("wasm-opt version 108"), Some(108));
+        assert_eq!(wasm_opt_version("wasm-opt version_123"), None);
+        assert_eq!(wasm_opt_version("wasm-opt"), None);
+    }
+
+    /// PKG-27: binaryen 108 writes a wasm that does not start, so an old `wasm-opt` is not run;
+    /// the report names the one found and the one needed, and the release still packs.
+    #[cfg(unix)]
+    #[test]
+    fn an_old_wasm_opt_is_not_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("old-opt-tool");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ran = dir.join("ran");
+        let tool = dir.join("wasm-opt");
+        // Prints its version; any other call records that it ran and fails.
+        std::fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'wasm-opt version 108'; exit 0; fi\n\
+                 touch '{}'\nexit 1\n",
+                ran.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let site = site("old-opt", 64, false);
+        let out = temp("old-opt-out");
+        let mut asked = request(site, 16);
+        asked.wasm_opt = WasmOpt::Auto;
+        let release = pack_web_with(&asked, &out, tool.as_os_str()).unwrap();
+        assert_eq!(
+            release.wasm_opt,
+            WasmOptOutcome::TooOld {
+                version: "wasm-opt version 108".into()
+            }
+        );
+        assert!(!ran.exists(), "an old wasm-opt must not be run on the wasm");
+        let report = release.report();
+        assert!(
+            report.contains("the one found (wasm-opt version 108) is older than binaryen 110"),
+            "{report}"
+        );
+        assert!(out.join(PAGE_FILE).is_file());
+        // A version that cannot be read is not called old.
+        let unread = WebRelease {
+            wasm_opt: WasmOptOutcome::TooOld {
+                version: "wasm-opt (custom)".into(),
+            },
+            ..release
+        }
+        .report();
+        assert!(
+            unread.contains("the version of the one found (wasm-opt (custom)) could not be read"),
+            "{unread}"
+        );
     }
 }

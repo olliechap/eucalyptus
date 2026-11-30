@@ -33,6 +33,10 @@ serde_json = { workspace = true }
 # kernel itself takes the clock from its caller.
 euc_platform = { workspace = true }
 
+# The browser build's tests, run by `xtask wasm-test` (BUILD-33).
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
+
 # A counting-allocator test runs alone in its own binary (`tests/common/alone.rs`).
 [[test]]
 name = "server_alloc"

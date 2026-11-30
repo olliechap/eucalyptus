@@ -2078,6 +2078,7 @@ Still open:
 - Person check: PHYS-36: `bench_projectile_sweeps` on the reference runner, against the 0.5 ms target.
 - Person check: ENV-17: the fog budget (0.6 ms, hard 0.9 ms) on the reference GPU with the history's read and write
 - Person check: VFX-26: `euc_vfx` `tests/translucent.rs` and the `euc_vfx` suite on real GPU hardware
+- Person check: VOX-08e: time `encode_chunk_edits` of a fully edited region at `MAX_REGION_PIXELS` (798,732 bytes) on the reference machine, and put it in the voxel spec's CPU row with `catchups_stalled`: a stalling client re-encodes its region about every 5 s (`CATCHUP_STALL_SECONDS`), bounded by `MAX_CATCHUP_BYTES_HELD` and `MAX_CATCHUP_STARTS_PER_FLUSH` (`reviews/p4m-b17-pr878-review.md` N4).
 - Person check: ENV-19: the fog sample's cost per translucent and particle fragment on the reference GPU, and the env and VFX translucent tests on real hardware
 - Person check: ENV-26: `a_cloud_shadow_dims_translucent_surfaces_as_it_dims_opaque_ones` on real GPU hardware
 - Person check: ENV-14: the sky cube pass's cost a face, and `tests/atmosphere.rs`, on real GPU hardware

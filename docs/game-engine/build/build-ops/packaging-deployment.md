@@ -891,7 +891,7 @@ spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PKG-24 | todo |
+| P4w | S | PKG-24 | review |
 
 **Goal.** Filed by the PKG-24 done ruling (`reviews/done-sweep/batch32-ruling.md` F2; `reviews/done-sweep/retro-PKG-24.md` S1).
 `optimise_wasm` (`euc_package/src/web.rs`:469 to :523) keeps any output that starts with `\0asm`
@@ -903,6 +903,18 @@ the packaged smoke.
 
 **Tests.** A fake `wasm-opt` printing "wasm-opt version 108" is skipped with the report's line, and
 the release still packs.
+
+**Built (review).** `euc_package::web::WASM_OPT_MIN_VERSION` is 110. `optimise_wasm` reads
+binaryen's release number from `wasm-opt --version` ("wasm-opt version 123 (version_123)"); below
+the minimum, or when no number can be read, it does not run the tool and returns
+`WasmOptOutcome::TooOld { version }`, whose report line names the one found and binaryen 110 and
+says how to install a newer one. The wasm then packs as wasm-bindgen wrote it. The lowest version
+that passes the packaged smoke (`xtask web --smoke --package`, the 2D fixture in headless
+Chromium, with the minimum set to 0 and each upstream release tarball named in `EUC_WASM_OPT`):
+108 and 109 fail at load in `__wbindgen_init_externref_table`; 110, 111, 112, 116 and 123 pass
+(`ci-logs/p4w/pkg27-wasm-opt-versions.log`). Tests: `the_wasm_opt_version_is_binaryens_release_number`
+and `an_old_wasm_opt_is_not_run` (a fake `wasm-opt` printing "wasm-opt version 108" is never run on
+the wasm, the report names 108 and 110, and the release packs). CONTRIBUTING.md names the minimum.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), PKG-24.
 

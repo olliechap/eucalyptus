@@ -29,6 +29,7 @@ mod sides;
 mod soak;
 mod starter;
 mod target_guard;
+mod wasm_test;
 mod web;
 
 fn main() {
@@ -67,6 +68,7 @@ fn main() {
         Some("soak") => soak(args.collect()),
         Some("test-no-default") => test_no_default(args.collect()),
         Some("web") => web(args.collect()),
+        Some("wasm-test") => wasm_test_cmd(),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       {}", cache::USAGE);
@@ -115,6 +117,7 @@ fn main() {
             );
             eprintln!("       {}", starter::USAGE);
             eprintln!("       {}", web::USAGE);
+            eprintln!("       cargo run -p xtask -- wasm-test");
             std::process::exit(2);
         }
     }
@@ -730,6 +733,24 @@ fn ci(args: Vec<String>) {
             }
             println!("{why}, and {} must run", step.name);
             println!("(CONTRIBUTING.md says how to install them; or pass --allow-missing chromium to skip it and say so)");
+            return StepOutcome::failed(why, 0);
+        }
+        // The wasm-only tests need node, the wasm32 target and the pinned
+        // wasm-bindgen-test-runner: missing ones fail it unless `--allow-missing wasm-test`
+        // (BUILD-33).
+        if let CiStep::Xtask(xtask_args) = &step.step
+            && xtask_args.first().map(String::as_str) == Some("wasm-test")
+            && let Some(why) = wasm_test::missing(&root)
+        {
+            if allow_missing.iter().any(|t| t == "wasm-test") {
+                println!(
+                    "{why}, so {} was not run (--allow-missing wasm-test)",
+                    step.name
+                );
+                return StepOutcome::skipped(why);
+            }
+            println!("{why}, and {} must run", step.name);
+            println!("(CONTRIBUTING.md says how to install them; or pass --allow-missing wasm-test to skip it and say so)");
             return StepOutcome::failed(why, 0);
         }
         // The Miri step needs a pinned nightly: skipped, and recorded so, when it is missing
@@ -1381,6 +1402,20 @@ fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path) {
             web::FIXTURE_GOLDEN
         );
         std::process::exit(1);
+    }
+}
+
+/// `xtask wasm-test` (BUILD-33): the browser build's own tests, in node.
+fn wasm_test_cmd() {
+    match wasm_test::run(&workspace_root()) {
+        Ok(passed) => println!(
+            "wasm-test ok: {passed} tests passed on {}",
+            wasm_test::TARGET
+        ),
+        Err(err) => {
+            eprintln!("wasm-test: {err}");
+            std::process::exit(1);
+        }
     }
 }
 
