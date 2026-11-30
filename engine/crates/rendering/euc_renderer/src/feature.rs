@@ -90,6 +90,10 @@ pub struct PrepareContext<'a> {
     /// White for the UI and paper-white scene values, in nits, on an HDR output (a float,
     /// scRGB target): `r.post.paper_white`. `None` on an SDR output.
     pub paper_white_nits: Option<f32>,
+    /// The renderer's debug view this frame (`r.debug_view`), so a feature can make what a
+    /// debug view needs before the views build, such as the virtual texture residency
+    /// view's buffer (REND-45).
+    pub debug_view: DebugView,
     /// This frame's views as the caller passed them, after the views features added
     /// ([`RenderFeature::extra_views`]), before render scale and jitter; empty
     /// in [`RenderFeature::register`]. For work a feature does once per frame for every view,
@@ -354,6 +358,13 @@ pub trait RenderFeature: Send {
     /// Counters for tests and overlays, such as culling results.
     fn counters(&self) -> Vec<(&'static str, u64)> {
         Vec::new()
+    }
+
+    /// True when [`Self::counters`] go into every [`crate::FrameReport`] as rows named
+    /// `<feature>.<counter>` ([`crate::CounterRow`]), read after the feature's `prepare`.
+    /// Off by default: a feature whose counters are budget rows turns it on (REND-45).
+    fn reports_counters(&self) -> bool {
+        false
     }
 }
 
