@@ -12,6 +12,7 @@ pub mod bc;
 mod half;
 mod sprite_sheet;
 mod texture;
+pub mod vt;
 pub mod wire;
 
 pub use bc::{bc4_decode_block, bc6h_decode_block, bc7_decode_block};

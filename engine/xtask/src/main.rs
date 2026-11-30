@@ -1344,9 +1344,11 @@ fn web(args: Vec<String>) {
                     println!("  page warning: {warning}");
                 }
                 println!(
-                    "web smoke ok: {} and {}",
+                    "web smoke ok: {} and {} (webgl2), {} and {} (webgpu)",
                     smoke.shot.display(),
-                    smoke.resized.display()
+                    smoke.resized.display(),
+                    smoke.webgpu.display(),
+                    smoke.webgpu_resized.display()
                 );
             }
             Err(err) => {

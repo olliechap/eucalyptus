@@ -94,8 +94,10 @@ impl GpuResources {
         desc.color_targets = vec![ColorTarget::new(Format::Rgba8Unorm)];
         let cache = self.device.pipeline_cache();
         let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), &self.shaders);
+        // On a WebGPU page a new pipeline is `Pending` until a later poll reads its error
+        // scopes (RHI-34); only `Failed` is an error here.
         match cache.status(pipeline) {
-            PipelineStatus::Ready => Ok(GpuPipeline {
+            PipelineStatus::Ready | PipelineStatus::Pending => Ok(GpuPipeline {
                 label: label.to_string(),
                 pipeline,
             }),

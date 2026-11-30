@@ -663,9 +663,24 @@ pub(crate) struct CacheInner {
     /// The serial of the first frame's last submit, once `mark_first_frame` ran with the device
     /// alive; `u64::MAX` before. The marker clears when it completes (RHI-31).
     first_frame: AtomicU64,
-    /// The device's timeline, for its loss and fences (RHI-31).
+    /// The device's timeline, for its loss and fences (RHI-31), and its waiting rules
+    /// (RHI-34).
     timeline: std::sync::OnceLock<Arc<crate::queue::Timeline>>,
+    /// On a page, pipelines whose error scopes have not settled yet: `Pending` until a poll
+    /// finds them settled (RHI-34).
+    settling: Mutex<Vec<Settling>>,
 }
+
+/// A pipeline compiled on a page, waiting for its error scopes.
+struct Settling {
+    handle: PipelineHandle,
+    label: String,
+    compiled: CompiledPipeline,
+    oom: ScopePop,
+    validation: ScopePop,
+}
+
+type ScopePop = std::pin::Pin<Box<dyn std::future::Future<Output = Option<wgpu::Error>> + Send>>;
 
 /// The on-disk side of the cache.
 struct Disk {
@@ -871,6 +886,7 @@ impl PipelineCache {
                 marked: AtomicBool::new(false),
                 first_frame: AtomicU64::new(u64::MAX),
                 timeline: std::sync::OnceLock::new(),
+                settling: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -892,7 +908,10 @@ impl PipelineCache {
     }
 
     /// Like [`Self::get_or_create`] but compiles in the caller and waits for a pipeline another
-    /// thread is compiling. The result is `Ready` or `Failed`.
+    /// thread is compiling. The result is `Ready` or `Failed`, except on a page, where it may
+    /// be `Pending` until a later [`crate::Device::poll`] reads its error scopes (RHI-34). A
+    /// `Pending` pipeline binds as a skipped draw, so a caller that must draw on a page treats
+    /// only `Failed` as an error; the 2D path's callers do.
     pub fn get_or_create_blocking(
         &self,
         desc: &PipelineDesc,
@@ -901,6 +920,8 @@ impl PipelineCache {
         let (handle, job) = self.lookup_or_insert(desc, bytecode);
         match job {
             Some(job) => self.inner.compile(job, true),
+            // On a page a hit returns as it stands: `Pending` there is this call's page result.
+            None if self.inner.page().is_some_and(|page| page.on_page()) => {}
             None => {
                 self.wait(handle, Duration::from_secs(120));
             }
@@ -955,8 +976,22 @@ impl PipelineCache {
         self.inner.collect(completed)
     }
 
-    /// Waits until the pipeline leaves `Pending` or `timeout` passes.
+    /// Waits until the pipeline leaves `Pending` or `timeout` passes. On a page, where nothing
+    /// may wait, it returns the status now, and logs the refusal once when that status is
+    /// `Pending`: a settled pipeline needs no wait (RHI-34).
     pub fn wait(&self, handle: PipelineHandle, timeout: Duration) -> PipelineStatus {
+        if let Some(page) = self.inner.page()
+            && page.on_page()
+        {
+            let status = self.status(handle);
+            if status == PipelineStatus::Pending {
+                let _ = page.refuse(
+                    "PipelineCache::wait",
+                    "PipelineCache::status after Device::poll",
+                );
+            }
+            return status;
+        }
         let deadline = Instant::now() + timeout;
         let Ok(mut entries) = self.inner.entries.lock() else {
             return PipelineStatus::Failed;
@@ -1100,6 +1135,12 @@ impl PipelineCache {
         {
             let _ = std::fs::remove_file(marker);
         }
+    }
+
+    /// Settles the pipelines a page compiled whose error scopes have now popped: `Ready`, or
+    /// `Failed` with the backend's message. Off a page there are none (RHI-34).
+    pub(crate) fn poll_pending(&self) {
+        self.inner.poll_settling();
     }
 
     /// Gives the cache its device's timeline, for `mark_first_frame` and the close (RHI-31).
@@ -1499,8 +1540,41 @@ impl CacheInner {
         freed
     }
 
+    fn page(&self) -> Option<&crate::page::PageWaits> {
+        self.timeline.get().map(|timeline| &*timeline.page)
+    }
+
+    /// The pipelines whose scopes have settled leave `Pending` (RHI-34).
+    fn poll_settling(&self) {
+        let waiting = match self.settling.lock() {
+            Ok(mut settling) if !settling.is_empty() => std::mem::take(&mut *settling),
+            _ => return,
+        };
+        let mut still = Vec::new();
+        for mut entry in waiting {
+            // The validation scope was popped first; both have settled once the outer one has.
+            let (Some(validation), Some(oom)) = (
+                crate::page::poll_once(entry.validation.as_mut()),
+                crate::page::poll_once(entry.oom.as_mut()),
+            ) else {
+                still.push(entry);
+                continue;
+            };
+            self.settle_compiled(entry.handle, &entry.label, entry.compiled, oom, validation);
+        }
+        if !still.is_empty()
+            && let Ok(mut settling) = self.settling.lock()
+        {
+            settling.extend(still);
+        }
+    }
+
     fn compile(&self, job: Job, blocking: bool) {
         let started = Instant::now();
+        // On a page the scopes are popped now and read on a later poll (RHI-34); the
+        // out-of-memory scope keeps a page's OOM apart from its validation errors.
+        let page = self.page().is_some_and(|page| page.on_page());
+        let oom_scope = page.then(|| self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory));
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let modules: HashMap<ContentHash, wgpu::ShaderModule> = job
             .sources
@@ -1534,7 +1608,8 @@ impl CacheInner {
                 ))
             }
         };
-        let error = pollster::block_on(scope.pop());
+        let validation = scope.pop();
+        let oom = oom_scope.map(wgpu::ErrorScopeGuard::pop);
         self.compile_micros
             .fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         if blocking {
@@ -1542,17 +1617,58 @@ impl CacheInner {
         } else {
             self.background.fetch_add(1, Ordering::Relaxed);
         }
-        if let Some(error) = &error {
-            self.errors.report(
-                ValidationKind::Backend,
-                format!("pipeline {}: {error}", job.desc.label()),
-            );
+        match oom {
+            // A page: `Pending` until a poll finds both scopes settled.
+            Some(oom) => {
+                if let Ok(mut settling) = self.settling.lock() {
+                    settling.push(Settling {
+                        handle: job.handle,
+                        label: job.desc.label().to_string(),
+                        compiled,
+                        oom: Box::pin(oom),
+                        validation: Box::pin(validation),
+                    });
+                }
+            }
+            None => {
+                let error = pollster::block_on(validation);
+                self.settle_compiled(job.handle, job.desc.label(), compiled, None, error);
+            }
         }
+    }
+
+    /// A compiled pipeline's result, once its scopes have answered: `Ready`, or `Failed` with
+    /// the backend's message.
+    fn settle_compiled(
+        &self,
+        handle: PipelineHandle,
+        label: &str,
+        compiled: CompiledPipeline,
+        oom: Option<wgpu::Error>,
+        error: Option<wgpu::Error>,
+    ) {
+        let failure = match (&oom, &error) {
+            (Some(oom), _) => {
+                self.errors.report(
+                    ValidationKind::OutOfMemory,
+                    format!("pipeline {label}: {oom}"),
+                );
+                Some(oom.to_string())
+            }
+            (None, Some(error)) => {
+                self.errors.report(
+                    ValidationKind::Backend,
+                    format!("pipeline {label}: {error}"),
+                );
+                Some(error.to_string())
+            }
+            (None, None) => None,
+        };
         // A pipeline released and freed while it compiled is gone: its result is dropped.
         if let Ok(mut entries) = self.entries.lock()
-            && let Some(entry) = live_mut(&mut entries, job.handle)
+            && let Some(entry) = live_mut(&mut entries, handle)
         {
-            match error {
+            match failure {
                 None => {
                     entry.status = PipelineStatus::Ready;
                     entry.compiled = Some(compiled);
@@ -1565,7 +1681,7 @@ impl CacheInner {
                 }
                 Some(error) => {
                     entry.status = PipelineStatus::Failed;
-                    entry.error = Some(error.to_string());
+                    entry.error = Some(error);
                 }
             }
         }

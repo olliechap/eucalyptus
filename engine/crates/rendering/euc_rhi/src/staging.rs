@@ -960,11 +960,19 @@ pub struct StagingRing {
     completed: Arc<AtomicU64>,
     /// The device's loss: a poll here must not panic on a lost device either.
     loss: Arc<crate::lost::LossState>,
+    /// The device's waiting rules: on a page on WebGPU a chunk pushes no error scope (RHI-34).
+    page: Arc<crate::page::PageWaits>,
     frame: AtomicU64,
     inner: Mutex<Inner>,
 }
 
 impl StagingRing {
+    /// The ring with its device's waiting rules (RHI-34); `new` gives a native device's.
+    pub(crate) fn with_page(mut self, page: Arc<crate::page::PageWaits>) -> Self {
+        self.page = page;
+        self
+    }
+
     pub(crate) fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -980,6 +988,10 @@ impl StagingRing {
             backing,
             completed,
             loss,
+            page: Arc::new(crate::page::PageWaits::new(
+                Arc::default(),
+                wgpu::Backend::Noop,
+            )),
             frame: AtomicU64::new(0),
             inner: Mutex::new(Inner {
                 core: StagingCore::new(desc.cap_bytes).with_backing(backing),
@@ -1270,17 +1282,15 @@ impl StagingRing {
         } else {
             wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST
         };
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("euc_rhi.staging"),
-            size,
-            usage,
-            mapped_at_creation: mapped,
+        let (buffer, caught) = self.page.scoped(&self.device, || {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("euc_rhi.staging"),
+                size,
+                usage,
+                mapped_at_creation: mapped,
+            })
         });
-        let oom = pollster::block_on(oom.pop());
-        let error = pollster::block_on(scope.pop());
-        if oom.is_some() || error.is_some() {
+        if caught.is_some() {
             buffer.destroy();
             return Err(RhiError::OutOfMemory {
                 heap: HeapClass::Upload,

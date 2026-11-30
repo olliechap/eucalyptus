@@ -16,6 +16,31 @@ use crate::client::ClientDesc;
 /// What the loading line starts with when the game could not start; the browser smoke reads it.
 const COULD_NOT_START: &str = "The game could not start: ";
 
+/// Writes `message` to the browser's console as information; the browser smoke reads some.
+pub(crate) fn info(message: &str) {
+    web_sys::console::info_1(&message.into());
+}
+
+/// The console line naming the backend the page's device opened on (RHI-34); the browser
+/// smoke reads it to tell its WebGPU run from its WebGL2 one.
+pub(crate) fn backend_line(backend: euc_rhi::BackendKind) -> String {
+    format!("euc: gpu backend {}", backend.name())
+}
+
+/// Waits `ms` milliseconds on the page's timer, without blocking its thread.
+pub(crate) async fn sleep_ms(ms: i32) {
+    let wait = js_sys::Promise::new(&mut |resolve, _| {
+        // Without a window (a worker) there is no timer: settle at once rather than never.
+        let timer = web_sys::window().map(|window| {
+            window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms)
+        });
+        if !matches!(timer, Some(Ok(_))) {
+            let _ = resolve.call0(&wasm_bindgen::JsValue::UNDEFINED);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(wait).await;
+}
+
 /// Writes `message` to the browser's console as a warning: the client goes on after it.
 pub(crate) fn warn(message: &str) {
     web_sys::console::warn_1(&message.into());
@@ -92,8 +117,17 @@ fn status() -> Option<web_sys::Element> {
         .get_element_by_id("euc-status")
 }
 
+/// Sets the page's loading line, putting it back when the game had started and removed it (a
+/// recovery that failed, RHI-34).
 fn set_status(text: &str) {
-    if let Some(status) = status() {
+    let status = status().or_else(|| {
+        let document = web_sys::window()?.document()?;
+        let status = document.create_element("p").ok()?;
+        status.set_id("euc-status");
+        document.body()?.append_child(&status).ok()?;
+        Some(status)
+    });
+    if let Some(status) = status {
         status.set_text_content(Some(text));
     }
 }

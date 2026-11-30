@@ -30,6 +30,8 @@ euc_rhi = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The end-to-end test cooks a source image marked virtual through the pipeline (APIPE-43).
+euc_asset_pipeline = { workspace = true, features = ["import"] }
 # What zstd makes of block pages, measured (REND-40).
 euc_compress = { workspace = true }
 euc_verify_harness = { workspace = true }

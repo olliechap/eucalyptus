@@ -2827,6 +2827,26 @@ and names the path.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, IO-16.
 
+### VER-40 The page checks its own pixels on WebGPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | RHI-34 | todo |
+
+**Goal.** Filed by the RHI-34 smoke ruling (`reviews/p4w-rhi34-smoke-ruling.md` F-A). Headless
+Chromium does not composite a WebGPU canvas, so RHI-34's WebGPU smoke run cannot judge its
+screenshot's pixels. The client's page path gets a frame check: the final colour target is copied
+in the frame's own submit (a canvas configured with `COPY_SRC`, or a copy before present), read
+back through `read_texture_async` on a later frame, and the colours at the fixture's marker and
+quadrant points are logged. The smoke then judges those colours on both backends, and on WebGL2
+checks them against the screenshot. It should land before RHI-35 files its per-feature fixes,
+since VER-32's and RHI-35's WebGPU smokes need the same check.
+
+**Tests.** The WebGPU run fails when the marker's colour is wrong after the key, and on WebGL2 the
+logged colours match the screenshot.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-34.
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,

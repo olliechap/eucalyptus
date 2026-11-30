@@ -46,11 +46,18 @@ mod scene_import;
 mod settings;
 pub mod sprite_sheet;
 mod texture;
+mod vt_cook;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{AssetSurface, MeshPreview, PreviewFrame};
 pub use anim::{compress_clip, AnimSettings, CompressedClip, ANIM_PROCESSOR_VERSION};
 pub use bc7::{bc7_encode_block_with, Bc7Quality};
+pub use vt_cook::{
+    cook_virtual_texture, cook_virtual_texture_hdr, virtual_address, virtual_texture_id,
+    vt_page_format, VtCookDesc, VtCookSettings, VIRTUAL_ADDRESS_SETTING, VIRTUAL_SETTING,
+    VIRTUAL_TEXTURE_SUB_PATH, VT_COOK_VERSION,
+};
+// The virtual-texture layout and `MVTX` format the cook writes (APIPE-43).
 pub use content::{Content, ContentSource, SoundMedia};
 pub use cook::{
     check_texture_usage, cook_memory_estimate, decode_audio, decode_material, decode_skeleton,
@@ -65,6 +72,7 @@ pub use ddc::{
     PrunableCache, PruneReport, RetentionPolicy, StepError, StepInputs, StepOutput, StepRunner,
     DDC_DIR,
 };
+pub use euc_asset_format::vt;
 /// The wire codec, which moved to `euc_asset_format` (APIPE-21).
 pub use euc_asset_format::wire;
 use euc_asset_format::wire as codec;
@@ -1100,6 +1108,10 @@ fn mtl_reader<'a>(
 
 #[cfg(test)]
 mod cook_tests;
+
+// They cook source images (APIPE-41).
+#[cfg(all(test, import))]
+mod vt_cook_tests;
 
 #[cfg(test)]
 mod tests {

@@ -69,7 +69,7 @@
             // encoder before APIPE-14; the others choose among every mode per block.
             key: "cook.bc7_quality",
             name: "BC7 quality",
-            help: "How hard block-compressed colour and linear textures are encoded. Fast uses one BC7 mode and cooks quickest; Balanced tries every mode where the first misses visibly; Thorough searches every block hardest and cooks slowest.",
+            help: "How hard block-compressed colour and linear textures, and virtual texture pages, are encoded. Fast uses one BC7 mode and cooks quickest; Balanced tries every mode where the first misses visibly; Thorough searches every block hardest and cooks slowest.",
             section: "Cooking",
             kind: Choice([
                 (value: "fast", name: "Fast"),
@@ -81,6 +81,21 @@
             phase: 4,
             live: true,
             spec: "Data formats and schemas",
+        ),
+        (
+            // APIPE-43: a texture marked virtual (`virtual: true` in its .meta) cooks to
+            // streamed pages and, as its main artifact, an ordinary texture this size at most.
+            key: "cook.vt_fallback_px",
+            name: "Virtual texture fallback size",
+            help: "The larger side, at most, of the small ordinary texture a virtual texture cooks beside its streamed pages, for previews and anything that does not sample virtual textures. The virtual texture's page size is the renderer's Texture page size.",
+            section: "Cooking",
+            kind: Int(min: 16, max: 4096),
+            default: 256,
+            unit: "px",
+            scope: Project,
+            phase: 4,
+            live: true,
+            spec: "Cook graph and cache keys",
         ),
         (
             key: "cook.hot_reload_debounce_ms",

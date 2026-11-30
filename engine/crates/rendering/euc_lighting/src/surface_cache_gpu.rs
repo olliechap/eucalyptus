@@ -436,9 +436,13 @@ fn rc_texel(d: vec3<f32>) -> u32 {
     return i + 8u * j;
 }
 
+// `PROBE_VISIBILITY_RAMP` in euc_lighting::radiance_cache.
+const RC_VISIBILITY_RAMP: f32 = 0.5;
+
 // Radiance arriving at camera-relative p from d out of the radiance cache: trilinear over the
 // traced probes outside geometry of the finest level whose window holds the eight around p
-// (else the coarsest, clamped); w is 1 where any was read, else 0.
+// (else the coarsest, clamped), each weighted by whether p is in its view (its texel toward p
+// hit nothing nearer, LGT-42); w is 1 where any was read, else 0.
 fn rc_sample(p: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
     let n = frame.gi.y;
     let nf = f32(n);
@@ -484,6 +488,24 @@ fn rc_sample(p: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
         let s = (base + o + wrap) % vec3<u32>(n);
         let slot = level * n * n * n + s.x + n * (s.y + n * s.z);
         if (probes[slot] != 1u || w <= 0.0) {
+            continue;
+        }
+        // Visibility (LGT-42): the probe's ray toward p against p's distance from it.
+        let q = vec3<f32>(lv.x + (f32(base.x + o.x) + 0.5) * lv.w,
+            lv.y + (f32(base.y + o.y) + 0.5) * lv.w, lv.z + (f32(base.z + o.z) + 0.5) * lv.w);
+        let v = pp - q;
+        let dist = sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        if (dist > 1e-4) {
+            let inv = 1.0 / dist;
+            let tq = rc_texel(v * inv);
+            let packed = probes[total * 65u + slot * 8u + tq / 8u];
+            let code = (packed >> (4u * (tq % 8u))) & 15u;
+            if (code < 15u) {
+                let hit = f32(code) * (1.0 / 8.0) * lv.w;
+                w = w * clamp(1.0 - (dist - hit) / (RC_VISIBILITY_RAMP * lv.w), 0.0, 1.0);
+            }
+        }
+        if (w <= 0.0) {
             continue;
         }
         let c = rc_unpack(probes[total + slot * 64u + texel]);
@@ -545,10 +567,13 @@ fn sc_card_texel(card: ScCard, pm: vec3<f32>, voxel: f32) -> u32 {
     return SC_NONE;
 }
 
-// The radiance at a hit: its instance's lit card facing the field's normal best that sees it.
+// The radiance at a hit: its instance's lit card facing the field's normal best that sees it
+// and faces the ray. A card facing along the ray is the far side of a surface thinner than the
+// field resolves, never what the ray hit (LGT-42).
 fn card_radiance(o: vec3<f32>, d: vec3<f32>, hit: ScHit) -> vec3<f32> {
     let inst = sc_instance(hit.instance);
     let pm = sc_to_mesh(inst, o + d * hit.t);
+    let dm = pm - sc_to_mesh(inst, o + d * (hit.t - 1.0));
     let nm = sc_field_normal(inst.field, pm);
     let voxel = sc_field_voxel(inst.field);
     var best = -1.0;
@@ -559,7 +584,8 @@ fn card_radiance(o: vec3<f32>, d: vec3<f32>, hit: ScHit) -> vec3<f32> {
             continue;
         }
         let facing = sc_dot(nm, sc_axis_dir(card.axis));
-        if (facing <= 0.1 || (best_at != SC_NONE && facing <= best)) {
+        if (facing <= 0.1 || (best_at != SC_NONE && facing <= best)
+            || sc_dot(dm, sc_axis_dir(card.axis)) >= 0.0) {
             continue;
         }
         let at = sc_card_texel(card, pm, voxel);
