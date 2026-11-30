@@ -1262,6 +1262,10 @@ impl ReplicationServer {
     /// The RPCs queued for `connection` and not yet written to the transport; `None` for a
     /// connection that is not a client. Read-only (VOX-08d).
     pub fn queued_rpcs(&self, connection: ConnectionId) -> Option<usize>;
+    /// The connections whose `Hello` passed, in ascending `ConnectionId` order. It must stay in
+    /// sorted order: `euc_voxel_net`'s connection prune merge-walks it against its own maps and
+    /// relies on that (VOX-13), and an unordered walk would drop live clients' rows.
+    pub fn clients(&self) -> impl Iterator<Item = ConnectionId> + '_;
 }
 
 pub struct ReplicationClient { /* NetEntityMap with per-entity state ticks, handshake state */ }
