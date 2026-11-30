@@ -6,8 +6,13 @@
 //! their states are diffed directly; nothing is restored. A run is anything that implements
 //! [`SimRun`]: [`EcsRun`] wraps a `euc_ecs` world, and engine-mcp sessions are wrapped by the
 //! scenario runner.
+//!
+//! An [`EcsSource`] world built in `ExecutorMode::Parallel` is given a job system by the checker
+//! ([`EcsJobs`], VER-30): without one the parallel executor runs each wave inline, in wave order,
+//! and the many-worker run would run no threads at all.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -209,6 +214,8 @@ pub trait SimSource {
 /// A `euc_ecs` world stepped by its tick schedule.
 pub struct EcsRun {
     pub world: euc_ecs::World,
+    /// The job system the checker gave the world, if any: the one its Parallel waves run on.
+    pub jobs: Option<Arc<euc_kernel::JobSystem>>,
 }
 
 impl SimRun for EcsRun {
@@ -247,10 +254,65 @@ impl SimRun for EcsRun {
     }
 }
 
+/// The job system an [`EcsSource`] gives a world its build left in `ExecutorMode::Parallel`.
+/// A world in `ExecutorMode::Deterministic` is given none, so the serial run stays serial.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EcsJobs {
+    /// A pool with the run's worker count (`euc_kernel::JobSystem::new(workers)`): each wave's
+    /// function systems run at once on real threads, in whatever order they finish.
+    #[default]
+    Threads,
+    /// A pool that starts a wave's jobs in an order drawn from `seed` (`JobMode::Shuffle`): a
+    /// legal order that is the same on every machine. Probe for a seed that starts a wave's
+    /// later system first, and a wave-order dependence fails on every run instead of by race.
+    Shuffle { seed: u64 },
+    /// The build sets its own job system, or none; the checker leaves the world as built.
+    FromBuild,
+}
+
 /// A [`SimSource`] that builds a `euc_ecs` world for a worker count.
 pub struct EcsSource<F> {
     pub name: String,
     pub build: F,
+    /// The job system a Parallel world gets (VER-30). It replaces one the build set, unless
+    /// it is [`EcsJobs::FromBuild`].
+    pub jobs: EcsJobs,
+}
+
+impl<F: Fn(usize) -> euc_ecs::World> EcsSource<F> {
+    /// A source whose Parallel worlds run on a pool of the run's worker count.
+    pub fn new(name: impl Into<String>, build: F) -> Self {
+        Self {
+            name: name.into(),
+            build,
+            jobs: EcsJobs::default(),
+        }
+    }
+
+    /// The same source with another job system for its Parallel worlds.
+    pub fn with_jobs(mut self, jobs: EcsJobs) -> Self {
+        self.jobs = jobs;
+        self
+    }
+
+    /// A run with `workers` workers, as [`SimSource::start`] gives it, with its pool in view.
+    pub fn start_ecs(&self, workers: usize) -> EcsRun {
+        let mut world = (self.build)(workers);
+        let jobs = match (world.executor(), self.jobs) {
+            (euc_ecs::ExecutorMode::Deterministic, _) | (_, EcsJobs::FromBuild) => None,
+            (euc_ecs::ExecutorMode::Parallel, EcsJobs::Threads) => {
+                Some(euc_kernel::JobSystem::new(workers.max(1)))
+            }
+            (euc_ecs::ExecutorMode::Parallel, EcsJobs::Shuffle { seed }) => Some(
+                euc_kernel::JobSystem::with_mode(0, euc_kernel::JobMode::Shuffle { seed }),
+            ),
+        }
+        .map(Arc::new);
+        if let Some(jobs) = &jobs {
+            world.set_job_system(Arc::clone(jobs));
+        }
+        EcsRun { world, jobs }
+    }
 }
 
 impl<F: Fn(usize) -> euc_ecs::World> SimSource for EcsSource<F> {
@@ -259,9 +321,7 @@ impl<F: Fn(usize) -> euc_ecs::World> SimSource for EcsSource<F> {
     }
 
     fn start(&self, workers: usize) -> Result<Box<dyn SimRun>, VerifyError> {
-        Ok(Box::new(EcsRun {
-            world: (self.build)(workers),
-        }))
+        Ok(Box::new(self.start_ecs(workers)))
     }
 }
 

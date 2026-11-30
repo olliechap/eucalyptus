@@ -2530,7 +2530,7 @@ elsewhere, and replication's "the writer fell behind" stays (VER-26).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | in_progress |
+| P4 | XS | — | doing |
 
 **Goal.** Filed by the PR #706 review (`reviews/p4m-b6a-pr706-review-ecs.md`, S2). `euc_verify`'s `EcsSource` never gives a world a job system, so its worker-count comparison runs a Parallel-mode world's waves inline, in wave order, for every ECS world: the comparison runs no threads. Give a Parallel build a job system with the given worker count (or a probed Shuffle seed), as ECS-26's T5 now does by hand.
 
