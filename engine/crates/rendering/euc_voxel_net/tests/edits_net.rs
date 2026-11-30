@@ -11,8 +11,9 @@ use common::*;
 use euc_ecs::World;
 use euc_replication::{
     faults::{self, FaultKind, SendFault},
-    ReplayDesc, ReplayReader, ReplaySource, ReplicationChannels, ReplicationClient,
-    ReplicationConfig, ReplicationRegistry, RpcInbox, RpcRejectReason, MAX_RPC_BYTES,
+    NetOrigin, NetReplicate, ReplayDesc, ReplayReader, ReplaySource, ReplicationChannels,
+    ReplicationClient, ReplicationConfig, ReplicationRegistry, RpcInbox, RpcRejectReason,
+    MAX_RPC_BYTES,
 };
 use euc_transport::{BitWriter, ConnectionId, NetCodec};
 use euc_voxel_data::{
@@ -25,9 +26,10 @@ use euc_voxel_net::reasons::{
 use euc_voxel_net::{
     edit_len, field_fold, install_voxel_follow, register_voxel_replication, FieldGeometry,
     NetEdits, NetVoxelField, NetVoxelRegion, VoxelEditRequest, VoxelFollowState, VoxelNetDesc,
-    VoxelNetError, VoxelNetField, VoxelNetFields, VoxelNetParams, VoxelResync, EDITS_HEADER_BYTES,
-    MAX_EDITS_PER_REQUEST, MAX_EDIT_BYTES, MAX_EDIT_REGIONS, MAX_ONE_EDIT_BYTES,
-    MAX_PENDING_EDIT_BYTES, MAX_PENDING_EDIT_BYTES_PER_CONNECTION, MAX_REGION_PIXELS,
+    VoxelNetError, VoxelNetField, VoxelNetFields, VoxelNetParams, VoxelNetServer, VoxelResync,
+    EDITS_HEADER_BYTES, MAX_EDITS_PER_REQUEST, MAX_EDIT_BYTES, MAX_EDIT_REGIONS,
+    MAX_ONE_EDIT_BYTES, MAX_PENDING_EDIT_BYTES, MAX_PENDING_EDIT_BYTES_PER_CONNECTION,
+    MAX_REGION_PIXELS,
 };
 
 // Helpers.
@@ -1537,6 +1539,184 @@ fn the_edit_cap_matches_the_largest_edit() {
         "voxel.net_max_edits_per_request",
         &euc_reflect::settings::SettingValue::Int(44)
     ));
+}
+
+// VOX-12: the merge-walk sync pass against VOX-08d's pairwise rules.
+
+/// What the sync pass should hold, from VOX-08d's rules asked pair by pair through
+/// `multicast_reaches`: a region reached, unsynced and never edited becomes synced; one synced
+/// and no longer reached is unsynced. Keyed by (connection, field, region).
+type Model = std::collections::BTreeMap<(ConnectionId, u8, [u16; 2]), bool>;
+
+fn model_pass(model: &mut Model, core: &euc_replication::ReplicationServer, world: &mut World) {
+    let clients: Vec<ConnectionId> = core.clients().collect();
+    model.retain(|(c, _, _), _| clients.contains(c));
+    let mut q = world.query::<(euc_ecs::Entity, &NetVoxelRegion)>();
+    let regions: Vec<(Option<euc_replication::NetEntity>, u8, [u16; 2], bool)> = q
+        .iter(world)
+        .map(|(e, r)| {
+            (
+                core.net_entity(e),
+                r.field,
+                [r.region_x, r.region_y],
+                r.edited,
+            )
+        })
+        .collect();
+    for &conn in &clients {
+        for &(net, field, coord, edited) in &regions {
+            let reached = net.is_some_and(|n| core.multicast_reaches(conn, n));
+            let synced = model.entry((conn, field, coord)).or_insert(false);
+            if reached && !*synced && !edited {
+                *synced = true;
+            } else if !reached && *synced {
+                *synced = false;
+            }
+        }
+    }
+}
+
+/// A seeded session over two fields of 96 regions each, the second added after other entities,
+/// so every client's reached list interleaves regions with pawns: views that move, a client
+/// that joins and one that reconnects, pawns spawned and despawned, a held `Spawn` and a held
+/// `Despawn`, and edits. After every send the server's synced sets equal the pairwise model's.
+#[test]
+fn the_sync_pass_matches_the_pairwise_model_after_every_send() {
+    let desc = VoxelNetDesc {
+        region_chunks: 1,
+        region_radius_m: 6.0,
+    };
+    let builder = builder_with(&desc, Recorder::default());
+    let setup = Setup {
+        desc,
+        builder: builder.clone(),
+        ..Setup::default()
+    };
+    let mut s = Session::with(4, setup);
+    s.connect_all();
+    let pawn = s.server.registry.class("pawn").unwrap();
+    let mut rng = Rng(0x5eed_0012);
+    let mut pawns: Vec<euc_ecs::Entity> = Vec::new();
+    let spawn_pawn = |s: &mut Session, rng: &mut Rng| {
+        let w = &mut s.server.world;
+        let e = w.spawn();
+        w.insert(
+            e,
+            NetReplicate {
+                class: pawn,
+                template: None,
+            },
+        )
+        .unwrap();
+        let (x, y) = (f64::from(rng.below(96)), f64::from(rng.below(140)));
+        w.insert(e, NetOrigin(view_at(x, y).position)).unwrap();
+        e
+    };
+    for _ in 0..12 {
+        let e = spawn_pawn(&mut s, &mut rng);
+        pawns.push(e);
+    }
+    s.step();
+    // The second field, 72 m along y, gets its nets after the pawns.
+    let second = VoxelNetField {
+        id: ID + 1,
+        origin: view_at(0.0, 72.0).position,
+        voxel_size: 1.0,
+    };
+    VoxelNetServer::add_field(&mut s.server.world, second, chunks()).unwrap();
+    for _ in 0..12 {
+        let e = spawn_pawn(&mut s, &mut rng);
+        pawns.push(e);
+    }
+
+    let mut model = Model::new();
+    let (mut checked, mut reached_mixed, mut synced_seen, mut unsynced_after) = (0, 0, 0, 0);
+    let mut was_synced = std::collections::BTreeSet::new();
+    for t in 0..900u32 {
+        // Views move every 20 ticks; one client in four looks away from both fields.
+        if t % 20 == 0 {
+            for c in &mut s.clients {
+                c.view = Some(if rng.below(4) == 0 {
+                    far()
+                } else {
+                    view_at(f64::from(rng.below(96)), f64::from(rng.below(140)))
+                });
+            }
+        }
+        match t {
+            100 => {
+                s.join();
+            }
+            200 => s.reconnect(1),
+            300 => {
+                let conn = s.conn(0).unwrap();
+                faults::inject(conn, FaultKind::Spawn, SendFault::Blocked, 1_000);
+            }
+            340 => faults::clear(),
+            400 => {
+                let conn = s.conn(2).unwrap();
+                faults::inject(conn, FaultKind::Despawn, SendFault::Blocked, 1_000);
+            }
+            480 => faults::clear(),
+            _ => {}
+        }
+        if t % 15 == 0 && !pawns.is_empty() {
+            let gone = pawns.swap_remove(rng.below(pawns.len() as u64) as usize);
+            s.server.world.despawn(gone).unwrap();
+            let e = spawn_pawn(&mut s, &mut rng);
+            pawns.push(e);
+        }
+        if t % 9 == 0 {
+            let i = rng.below(s.clients.len() as u64) as usize;
+            let (x, y) = (rng.below(96), rng.below(64));
+            let _ = s.clients[i].request(&[set(x, y, 1 + rng.below(8) as u16)]);
+        }
+        s.step_with(|core, world| {
+            model_pass(&mut model, core, world);
+            let mut q = world.query::<(euc_ecs::Entity, &NetVoxelRegion)>();
+            let region_nets: std::collections::BTreeSet<_> = q
+                .iter(world)
+                .filter_map(|(e, _)| core.net_entity(e))
+                .collect();
+            for conn in core.clients() {
+                // Whether a pawn sits between two regions in what this client is reached by.
+                let kinds: Vec<bool> = core
+                    .multicast_reached(conn)
+                    .unwrap()
+                    .map(|n| region_nets.contains(&n))
+                    .collect();
+                let first = kinds.iter().position(|&r| r);
+                let last = kinds.iter().rposition(|&r| r);
+                if let (Some(a), Some(b)) = (first, last) {
+                    reached_mixed += usize::from(kinds[a..b].iter().any(|&r| !r));
+                }
+            }
+        });
+        for (&(conn, field, coord), &want) in &model {
+            let have = s.server.voxel().is_synced(conn, field, coord);
+            assert_eq!(
+                have, want,
+                "tick {t}: {conn:?} field {field} region {coord:?}"
+            );
+            checked += 1;
+            if have {
+                synced_seen += 1;
+                was_synced.insert((conn, field, coord));
+            } else if was_synced.contains(&(conn, field, coord)) {
+                unsynced_after += 1;
+            }
+        }
+    }
+    assert!(checked > 100_000, "{checked} pairs checked");
+    assert!(synced_seen > 0 && unsynced_after > 0);
+    assert!(
+        reached_mixed > 0,
+        "no reached list had a pawn between two regions"
+    );
+    assert!(
+        model.keys().any(|&(_, f, _)| f == ID + 1),
+        "the second field was modelled"
+    );
 }
 
 // The sync pass's cost (R9): printed for the module spec's CPU row, not asserted.

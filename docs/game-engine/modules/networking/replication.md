@@ -16,7 +16,7 @@
 | Layer | L3 World and systems |
 | Crate(s) | `euc_replication`, `euc_replication_macros` (`#[replicated]` attribute and `#[rpc]`), `euc_replication_attrs` (the `replicated` key table and the `rpc` argument rules; no dependencies), `euc_replication_mesh` (server meshing: shard links, handoff, gateway; feature `server`, needed from P7) |
 | Depends on | [transport](transport.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [asset-database](../assets/asset-database.md) (`AssetId`, `ContentHash`), [world-partition](../world/world-partition.md), [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [diagnostics](../core/diagnostics.md) |
-| Used by | [prediction-lag-compensation](prediction-lag-compensation.md), [anti-cheat](anti-cheat.md), [online-services](online-services.md), [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md) (via reflection attributes), [destruction](../simulation/destruction.md) (via a gameplay adapter), [animation](../simulation/animation.md) (via data, registered by gameplay), [narrative-cinematics](../gameplay/narrative-cinematics.md) (`#[replicated]` on the journal), [time-weather](../world/time-weather.md) (via data), editor-shell (studio) (PIE), [verification](../ai-tooling/verification.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (via metrics), [voxel](../rendering/voxel.md) (`euc_voxel_net`: edit RPCs, region entities and `multicast_reaches`, VOX-08d) |
+| Used by | [prediction-lag-compensation](prediction-lag-compensation.md), [anti-cheat](anti-cheat.md), [online-services](online-services.md), [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md) (via reflection attributes), [destruction](../simulation/destruction.md) (via a gameplay adapter), [animation](../simulation/animation.md) (via data, registered by gameplay), [narrative-cinematics](../gameplay/narrative-cinematics.md) (`#[replicated]` on the journal), [time-weather](../world/time-weather.md) (via data), editor-shell (studio) (PIE), [verification](../ai-tooling/verification.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (via metrics), [voxel](../rendering/voxel.md) (`euc_voxel_net`: edit RPCs, region entities, `multicast_reaches` (VOX-08d) and `multicast_reached` (VOX-12)) |
 | Phase first needed | P3 (v1), v2 by P6, v3 (server meshing) by P7 |
 | Status | Design |
 
@@ -1253,6 +1253,12 @@ impl ReplicationServer {
     /// Whether a `multicast` about `net` queued now would go to `connection`: the entity is
     /// spawned there and relevant to it, the rule `multicast` itself uses. Read-only (VOX-08d).
     pub fn multicast_reaches(&self, connection: ConnectionId, net: NetEntity) -> bool;
+    /// Every entity a `multicast` queued now would reach on `connection`, in ascending
+    /// `NetEntity` order: the nets `multicast_reaches` is true for. `None` for a connection
+    /// that is not a client. Read-only (VOX-12). It must stay allocation-free and in sorted
+    /// order: `euc_voxel_net`'s sync pass merge-walks it and relies on both.
+    pub fn multicast_reached(&self, connection: ConnectionId)
+        -> Option<impl Iterator<Item = NetEntity> + '_>;
     /// The RPCs queued for `connection` and not yet written to the transport; `None` for a
     /// connection that is not a client. Read-only (VOX-08d).
     pub fn queued_rpcs(&self, connection: ConnectionId) -> Option<usize>;

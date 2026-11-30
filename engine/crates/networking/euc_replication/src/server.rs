@@ -1119,6 +1119,24 @@ impl ReplicationServer {
             .is_some_and(|c| multicast_relevant(c, net))
     }
 
+    /// Every entity a `multicast` queued now would reach on `connection`, in ascending
+    /// `NetEntity` order: the client's relevant set (grace included) filtered to what is spawned
+    /// there, so exactly the nets [`Self::multicast_reaches`] is true for. `None` for a
+    /// connection that is not a client. Read-only and allocates nothing; `euc_voxel_net`'s sync
+    /// pass merge-walks it and relies on both the order and the allocation (VOX-12).
+    pub fn multicast_reached(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<impl Iterator<Item = NetEntity> + '_> {
+        self.clients.get(&connection).map(|c| {
+            c.rel
+                .relevant
+                .iter()
+                .copied()
+                .filter(move |&net| sendable(c, net))
+        })
+    }
+
     /// The RPCs waiting in `connection`'s queue for the next send: its `ToClient` RPCs and the
     /// reliable multicast copies that backpressure held back, at most [`MAX_QUEUED_RPCS`].
     /// `None` for a connection that is not a client. Read-only (VOX-08d).
