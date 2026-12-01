@@ -2751,7 +2751,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-30, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-33, RHI-34 | todo |
+| P4w | M | RHI-33, RHI-34 | review |
 
 **Scope.** WebGPU has no immediates (push constants), multi-draw-indirect-count, binding arrays or
 polygon-mode line. The device asks for them only where they exist and `Caps` says so. Run each 3D
@@ -2763,6 +2763,59 @@ The audit also moves the 3D blocking readbacks that return `WouldBlock` on a pag
 (`PassTimings::read`, `scene_readback`, `Renderer::capture`) to the async forms.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (caps), the 3D modules' specs.
+
+**Built (review).** The audit is `plans/p4w-rhi35-audit.md`, accepted by
+`reviews/p4w-rhi35-plan-ruling.md` (architect ruling under the owner's standing instruction).
+- **The WebGPU profile.** `DeviceDesc::web_profile` asks for only the features WebGPU defines,
+  without immediates (`wgpu` counts them as a WebGPU feature, but no browser ships them), and
+  exactly WebGPU's default limits rather than the adapter's better ones. It is a no-op on a page.
+  `Device::web_profile` says whether a device has it, and the test adapter line names it.
+  `EUC_RHI_WEB_PROFILE=1` (`WEB_PROFILE_VAR`) sets it in `DeviceDesc::for_test`, and so in
+  `Device::headless_for_test`. Only those constructors and xtask read it, and every test that
+  makes its own device description starts from `DeviceDesc::for_test`. There is no setting.
+- **What it found.**
+  - Run over 16 3D crates' tests: no feature fails for a missing optional feature, since
+    immediates, multi-draw-indirect-count, binding arrays and polygon-mode line are all gated on
+    `Caps`.
+  - The one failing limit is 8 storage buffers per shader stage. 87 pipelines go over it, because
+    the scene group's seven are visible to every stage, so `Renderer::new` itself fails.
+  - Pipelines that are still `Pending` on a page fail the 3D path's `ready_pipeline` and its
+    copies, which no native run can show.
+  - The fixes are filed: REND-47 (pipelines settle), REND-48 (the scene group within 3 of the 8),
+    then GEOM-28, MAT-24 and CHAR-24, and VER-42 (a ratchet ci on the over-budget pipelines).
+    VER-32 depends on all of them.
+  - Logs: `ci-logs/p4w/rhi35-audit-*.log`. Pass 1 was rerun and stamped at `863f84145` (on main
+    `06088dce`), whose code this PR carries unchanged (`git diff --stat 863f84145 8a5c49c99` is
+    `rhi.md` only; the PR was then rebased onto main `f66c11fb`, which touches no device, limit or
+    pipeline code), in `ci-logs/p4w/rhi35-pass1-at-head.log` (A0): 93 targets fail, every one on
+    the storage limit (fragment 11 and vertex 12 against 8).
+  - Passes 2 to 4 kept immediates on, because `wgpu` counts them as a WebGPU feature. Pass 6, at
+    `863f84145`, whose code this PR carries unchanged, with the profile as built (no immediates)
+    and only the storage limit lifted, passes every test (`rhi35-audit-pass6-no-immediates.log`). Pass 5 is void: the source changed under
+    it.
+- **The 3D readbacks.**
+  - `Renderer::start_capture` returns a `TextureReadback`.
+  - `GpuScene::start_read_instances` returns `PendingInstances` (`try_take`, `wait`), and
+    `read_instances` is that plus a wait.
+  - `PassTimer` already had `start_read`.
+  - `euc_lighting`'s `read_radiance_cache` and `pass_timings` are tool and bench reads. On a page
+    the first returns `WouldBlock` and the second returns empty, as documented.
+  - `Device::simulate_page`, the page-mode hook, is public so other crates' tests can run a page's
+    rules (REND-47 needs it).
+- **Tests.**
+  - `the_web_profile_keeps_only_webgpu_features_and_default_limits`.
+  - `the_variable_reaches_only_test_devices`, which runs in a child process with the variable set.
+    Test devices get the profile (no immediates, 8 storage buffers a stage); `Device::headless`
+    does not.
+  - `a_started_capture_lands_the_same_image`.
+  - `the_accessors_give_what_the_scene_stored`, which now also lands the started read.
+  - The radiance cache test's page assertions.
+- **Limits of the audit.** It checks features and limits only. It cannot see Chrome's WGSL
+  compiler, per-format texture capabilities on a real adapter, or pipelines that settle late;
+  VER-32's real WebGPU run is the proof.
+
+Still open:
+- WebGPU compatibility mode, a person's call, is recorded in the renderer spec's open questions.
 
 ## Module rules for implementers
 

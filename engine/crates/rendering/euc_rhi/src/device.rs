@@ -114,6 +114,22 @@ pub struct DeviceDesc {
     pub pso_cache: Option<std::path::PathBuf>,
     /// The upload staging ring's cap and backing (RHI-06, `rhi.staging_ring_mb`).
     pub staging: StagingDesc,
+    /// Gives a native device a browser's WebGPU profile (RHI-35): only the features WebGPU
+    /// defines, without immediates, and exactly its default limits, so tests show on a desktop
+    /// driver what a page would refuse. A no-op on a page, whose browser sets the profile.
+    /// [`DeviceDesc::for_test`] sets it from [`WEB_PROFILE_VAR`].
+    pub web_profile: bool,
+}
+
+impl DeviceDesc {
+    /// The default description for a test device: [`WEB_PROFILE_VAR`] set to `1` turns on
+    /// [`Self::web_profile`]. Only test devices and xtask read the variable.
+    pub fn for_test() -> Self {
+        Self {
+            web_profile: web_profile_requested(),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for DeviceDesc {
@@ -124,6 +140,7 @@ impl Default for DeviceDesc {
             compressed_textures: true,
             pso_cache: None,
             staging: StagingDesc::default(),
+            web_profile: false,
         }
     }
 }
@@ -347,6 +364,29 @@ pub(crate) fn device_limits(supported: &wgpu::Limits) -> wgpu::Limits {
     }
 }
 
+/// The features and limits a device asks for: `features` and [`device_limits`] natively, or
+/// with `web` (RHI-35, [`WEB_PROFILE_VAR`]) only the features WebGPU defines, without
+/// immediates, and exactly its default
+/// limits. An adapter below those defaults keeps its own limits, as a browser's would.
+pub(crate) fn profile(
+    features: wgpu::Features,
+    supported: &wgpu::Limits,
+    web: bool,
+) -> (wgpu::Features, wgpu::Limits) {
+    if !web {
+        return (features, device_limits(supported));
+    }
+    let defaults = wgpu::Limits::default();
+    let limits = if defaults.check_limits(supported) {
+        defaults
+    } else {
+        supported.clone()
+    };
+    // `wgpu` counts immediates as a WebGPU feature (a proposal); no browser ships it yet.
+    let web = wgpu::Features::all_webgpu_mask() - wgpu::Features::IMMEDIATES;
+    (features & web, limits)
+}
+
 /// Asks `adapter` for a device and its queue with the wanted features and limits. A browser's
 /// WebGPU answers only once its task queue runs, so the page awaits this; native backends
 /// answer at once.
@@ -358,7 +398,8 @@ async fn request_device(
     if !desc.compressed_textures {
         features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
     }
-    let limits = device_limits(&adapter.limits());
+    let web = desc.web_profile && !cfg!(target_arch = "wasm32");
+    let (features, limits) = profile(features, &adapter.limits(), web);
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some(&desc.label),
@@ -1008,8 +1049,20 @@ pub(crate) struct Shared {
     last_frame: AtomicU64,
     validate: AtomicBool,
     pass_timer: Mutex<crate::pass_timer::PassTimer>,
+    /// Whether it was made with [`DeviceDesc::web_profile`] (RHI-35).
+    web_profile: bool,
     /// Kept so surfaces made from it stay valid for the device's life.
     _instance: wgpu::Instance,
+}
+
+/// The environment variable that gives test devices a browser's WebGPU profile (RHI-35): `1`
+/// sets [`DeviceDesc::web_profile`] in [`DeviceDesc::for_test`], and so in
+/// [`Device::headless_for_test`]. A device made any other way never reads it.
+pub const WEB_PROFILE_VAR: &str = "EUC_RHI_WEB_PROFILE";
+
+/// Whether [`WEB_PROFILE_VAR`] is `1`. Never on a page, whose browser sets the profile itself.
+pub fn web_profile_requested() -> bool {
+    !cfg!(target_arch = "wasm32") && std::env::var(WEB_PROFILE_VAR).is_ok_and(|value| value == "1")
 }
 
 /// The environment variable that makes GPU tests fail, instead of skipping, when the machine
@@ -1035,11 +1088,16 @@ fn device_for_test(made: Result<Device, RhiError>, required: bool) -> Option<Dev
                 use std::io::Write;
                 let _ = writeln!(
                     std::io::stderr(),
-                    "GPU tests run on adapter {:?} ({:?}, {:?}, driver {:?})",
+                    "GPU tests run on adapter {:?} ({:?}, {:?}, driver {:?}){}",
                     info.name,
                     info.device_type,
                     info.backend,
-                    info.driver_version
+                    info.driver_version,
+                    if device.web_profile() {
+                        ", with WebGPU's features and default limits (EUC_RHI_WEB_PROFILE=1)"
+                    } else {
+                        ""
+                    }
                 );
             });
             Some(device)
@@ -1071,7 +1129,7 @@ impl Device {
     /// exercise the GPU cannot pass by skipping; and the first device a test process makes
     /// prints its adapter's name once, so the log names it. Any other error panics.
     pub fn headless_for_test() -> Option<Device> {
-        Self::for_test(Self::headless())
+        Self::for_test(Self::headless_with(&DeviceDesc::for_test()))
     }
 
     /// [`headless_for_test`](Self::headless_for_test) for a device a test made its own way,
@@ -1175,6 +1233,7 @@ impl Device {
         pipelines.attach_timeline(&timeline);
         Device {
             shared: Arc::new(Shared {
+                web_profile: desc.web_profile && !cfg!(target_arch = "wasm32"),
                 label: desc.label.clone(),
                 adapter,
                 device,
@@ -1411,6 +1470,11 @@ impl Device {
         &self.shared.timeline.page
     }
 
+    /// Whether this device has a browser's WebGPU profile ([`DeviceDesc::web_profile`]).
+    pub fn web_profile(&self) -> bool {
+        self.shared.web_profile
+    }
+
     /// Whether a blocking call can wait on this device: false on a page (a browser build),
     /// where every blocking call returns [`RhiError::WouldBlock`] and the async forms
     /// ([`Device::read_buffer_async`], [`Readback::try_take`], [`Device::poll`]) are the ones
@@ -1419,10 +1483,11 @@ impl Device {
         !self.page().on_page()
     }
 
-    /// Makes this native device keep a page's rules, for tests (RHI-34): `webgpu` also drops
-    /// the resource error scopes, as a page on WebGPU does.
-    #[cfg(test)]
-    pub(crate) fn pretend_page_waits(&self, webgpu: bool) {
+    /// Makes this native device keep a page's rules, for tests (RHI-34, public since RHI-35 so
+    /// other crates' tests can run a page's path): every blocking wait refuses with
+    /// `WouldBlock`, and `webgpu` also drops the resource error scopes, as a page on WebGPU
+    /// does. It cannot be undone.
+    pub fn simulate_page(&self, webgpu: bool) {
         self.page().pretend_page(webgpu);
     }
 
@@ -3177,6 +3242,44 @@ mod for_test_tests {
 #[cfg(test)]
 mod browser_tests {
     use super::*;
+
+    /// RHI-35: the WebGPU profile drops every feature WebGPU does not define and asks for
+    /// exactly its default limits; without it a desktop adapter's better limits are asked for.
+    #[test]
+    fn the_web_profile_keeps_only_webgpu_features_and_default_limits() {
+        let desktop = wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 64,
+            max_bind_groups: 8,
+            ..wgpu::Limits::default()
+        };
+        let (features, limits) = profile(wanted_features(), &desktop, true);
+        for native in [
+            wgpu::Features::IMMEDIATES,
+            wgpu::Features::MULTI_DRAW_INDIRECT_COUNT,
+            wgpu::Features::TEXTURE_BINDING_ARRAY,
+            wgpu::Features::POLYGON_MODE_LINE,
+            wgpu::Features::PIPELINE_CACHE,
+            wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES,
+        ] {
+            assert!(!features.contains(native), "{native:?} kept");
+        }
+        for web in [
+            wgpu::Features::TIMESTAMP_QUERY,
+            wgpu::Features::INDIRECT_FIRST_INSTANCE,
+            wgpu::Features::TEXTURE_COMPRESSION_BC,
+        ] {
+            assert!(features.contains(web), "{web:?} dropped");
+        }
+        assert_eq!(limits, wgpu::Limits::default());
+        assert_eq!(limits.max_storage_buffers_per_shader_stage, 8);
+
+        let (features, limits) = profile(wanted_features(), &desktop, false);
+        assert_eq!(features, wanted_features());
+        assert_eq!(limits.max_storage_buffers_per_shader_stage, 64);
+
+        let small = wgpu::Limits::downlevel_webgl2_defaults();
+        assert_eq!(profile(wanted_features(), &small, true).1, small);
+    }
 
     /// RHI-33: a page's async instance asks for WebGPU first and WebGL2 after it; the blocking
     /// path off the web is unchanged.

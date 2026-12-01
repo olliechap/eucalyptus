@@ -1256,6 +1256,24 @@ Still open:
 - Person check: run `cargo test -p euc_materials --test visbuffer` on at least one hardware
   adapter per vendor (MAT-22's check).
 
+### MAT-24 Material permutations within WebGPU's storage budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | REND-48 | todo |
+
+**Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling
+`reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). The material resolve (vertex 12, fragment 11; the
+virtual-texture ground 12/12), forward and `forward_back` (fragment 11) and decal (vertex 9)
+permutations keep their own bindings within the 5 storage buffers per stage that REND-48 leaves.
+It re-sizes itself from REND-48's recount when it starts, and is closed as met by REND-48 if the
+recount shows nothing is left.
+
+**Tests.** euc_materials' GPU tests pass under `EUC_RHI_WEB_PROFILE=1`; its entries leave VER-42's
+allow-list.
+
+**Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md).
+
 ## Module rules for implementers
 
 1. A failed compile keeps the last good pipeline; no panic, no black frame.

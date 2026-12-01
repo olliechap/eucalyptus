@@ -1090,6 +1090,23 @@ is invisible in the image. The part coverage CHAR-20 holds on the character
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), CHAR-16.
 
+### CHAR-24 Character passes within WebGPU's storage budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | REND-48 | todo |
+
+**Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling
+`reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). The character depth, G-buffer and map-depth passes
+(vertex 9) and the translucent passes (fragment 11) keep their own bindings within the 5 storage
+buffers per stage that REND-48 leaves. It re-sizes itself from REND-48's recount when it starts,
+and is closed as met by REND-48 if the recount shows nothing is left.
+
+**Tests.** euc_char_render's GPU tests pass under `EUC_RHI_WEB_PROFILE=1`; its entries leave
+VER-42's allow-list.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md).
+
 ## Module rules for implementers
 
 1. Characters go through the standard material and lighting paths; no private lighting.

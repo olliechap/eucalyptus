@@ -106,9 +106,8 @@ impl PageWaits {
         (value, caught)
     }
 
-    /// Makes a native device keep a page's rules, for tests: `webgpu` also drops the resource
-    /// scopes, as a page on WebGPU does.
-    #[cfg(test)]
+    /// Makes a native device keep a page's rules (`Device::simulate_page`): `webgpu` also drops
+    /// the resource scopes, as a page on WebGPU does.
     pub(crate) fn pretend_page(&self, webgpu: bool) {
         self.page.store(true, Ordering::Relaxed);
         self.scopes.store(!webgpu, Ordering::Relaxed);
@@ -139,7 +138,7 @@ mod tests {
     /// A software-driver device that keeps a page's rules; `webgpu` as on a WebGPU page.
     fn page_device(webgpu: bool) -> Option<Device> {
         let device = Device::headless_for_test()?;
-        device.pretend_page_waits(webgpu);
+        device.simulate_page(webgpu);
         Some(device)
     }
 

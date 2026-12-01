@@ -1228,6 +1228,18 @@ fn the_feature_runs_the_radiance_cache_with_the_surface_cache() {
     assert!(valid > 1000, "{valid}");
     let clip = rig.lighting.sdf_clipmap_stats();
     assert!(clip.composed_total > 0 && clip.bytes > 0, "{clip:?}");
+    // On a page the two tool reads refuse to wait (RHI-35): the cache read says so, and the
+    // pass timings come back empty.
+    rig.device.simulate_page(true);
+    let refused = rig.lighting.read_radiance_cache(&rig.device).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            euc_lighting::LightingError::Rhi(euc_rhi::RhiError::WouldBlock(_))
+        ),
+        "{refused}"
+    );
+    assert!(rig.lighting.pass_timings(&rig.device).is_empty());
 }
 
 // ----- cost -----

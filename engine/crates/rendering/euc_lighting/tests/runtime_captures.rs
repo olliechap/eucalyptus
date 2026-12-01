@@ -960,7 +960,7 @@ fn bc6h_slot_is_the_cpu_encoding_of_the_halves() {
     // Without BC the pool is halves, and the capture is the halves path's.
     let plain = Device::for_test(Device::headless_with(&DeviceDesc {
         compressed_textures: false,
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     }))
     .expect("a device without BC");
     assert!(!plain.caps().texture_compression_bc);

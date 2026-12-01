@@ -1247,7 +1247,7 @@ impl LightingHandle {
     }
 
     /// The radiance cache's probe buffer words, read back from the GPU; empty before it first
-    /// ran.
+    /// ran. A tool's read that waits for the GPU: a page refuses it with `WouldBlock` (RHI-35).
     pub fn read_radiance_cache(&self, device: &Device) -> Result<Vec<u32>, LightingError> {
         match &self.lock().radiance_cache_gpu {
             Some(gpu) => gpu.read(device),
@@ -1489,7 +1489,8 @@ impl LightingHandle {
         self.lock().stats
     }
 
-    /// GPU milliseconds per lighting pass of the last frame. Empty without timestamps.
+    /// GPU milliseconds per lighting pass of the last frame. Empty without timestamps, and on a
+    /// page, where the wait for them is refused (RHI-35); benches and tools call it.
     pub fn pass_timings(&self, device: &Device) -> Vec<(String, f64)> {
         let timer = self.lock().timer.clone();
         timer.read(device)

@@ -154,6 +154,21 @@ fn the_accessors_give_what_the_scene_stored() {
     scene.upload(&device).unwrap();
 
     let read = scene.read_instances(&device).unwrap();
+    // The start form a page uses lands the same instances on a later poll (RHI-35).
+    let mut pending = scene.start_read_instances(&device).unwrap();
+    let started = std::time::Instant::now();
+    let landed = loop {
+        device.poll();
+        if let Some(result) = pending.try_take() {
+            break result.unwrap();
+        }
+        assert!(
+            started.elapsed().as_secs() < 30,
+            "the instances never landed"
+        );
+        std::thread::yield_now();
+    };
+    assert_eq!(landed, read);
     let n = scene.len() as usize;
     assert_eq!(read.len(), n);
     assert!(scene.stats().compact_instances >= 19);

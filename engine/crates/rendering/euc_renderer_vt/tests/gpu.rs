@@ -1008,7 +1008,7 @@ fn gpu_without_bc_transcodes_to_the_same_image() {
     };
     let Some(without) = Device::for_test(Device::headless_with(&DeviceDesc {
         compressed_textures: false,
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     })) else {
         return;
     };

@@ -2677,15 +2677,15 @@ QA-lead sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cm
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-35, IO-17, VER-31 | todo |
+| P4w | M | RHI-35, IO-17, VER-31, REND-47, REND-48, GEOM-28, MAT-24, CHAR-24, VER-42 | todo |
 
 **Scope.** The browser smoke runs a 3D fixture scene (lit meshes, a skinned character, post) on
 WebGPU in headless Chromium, compares a screenshot with its golden and reports frame time;
 nightly, not pre-merge. Headless Chromium gives no WebGPU adapter by default: it runs with
 `--enable-unsafe-webgpu` and SwiftShader's fallback adapter (`--use-webgpu-adapter=swiftshader`
 or its current equivalent), whose limits are tighter than a desktop GPU's, so its goldens are
-kept apart from the native lavapipe goldens. When the RHI-35 audit files its per-feature fix WPs,
-they are added to this WP's dependencies.
+kept apart from the native lavapipe goldens. The RHI-35 audit's fix WPs are its dependencies,
+and VER-42's allow-list must be empty when it starts.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
 
@@ -3109,6 +3109,41 @@ pending entry without a filed WP.
     commit for review.
   - Person check: no determinism golden moved (every fix is bit-identical with strict mode off;
     GAME-48's and POP-12's strict hashes pass unchanged).
+
+### VER-42 No new pipeline over WebGPU's storage budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | RHI-35 | todo |
+
+**Goal.** Filed by the RHI-35 audit (ruling `reviews/p4w-rhi35-plan-ruling.md` Q5). A ratchet in
+`xtask ci`, so nothing new goes over budget while REND-48, GEOM-28, MAT-24 and CHAR-24 are built.
+Under `EUC_RHI_WEB_PROFILE=1`, with the per-stage storage count that the audit's pass 4 used built
+into `euc_rhi` behind the same test-only path, it runs the renderer-creating tests and compares the
+pipelines over 8 storage buffers in a stage with a checked-in allow-list, starting from the audit's
+87. It fails on a pipeline not on the list or a listed one whose count rose, and prints what
+shrank; each fix WP removes its entries. When the list is empty the step becomes the full profile
+run of the 3D crates' tests. Its ci time budget is set here, about 10 minutes. Its `pre-merge.ron`
+step and the allow-list are qa-lead paths: that sign-off goes through the PR's review file.
+- Before the allow-list is taken (K2, `reviews/p4w-pr901-review.md`): `euc_package/tests/pso_warmup.rs`,
+  `euc_materials/tests/gpu.rs` and `euc_materials/tests/pso_cook.rs` make devices with
+  `Device::headless()`, which the profile never reaches. They switch to
+  `Device::headless_for_test()`, keeping their `unwrap` or `expect` under `EUC_REQUIRE_GPU=1`, and
+  a check fails test code under `crates/rendering/**` and `euc_package` that makes a GPU device
+  any other way. `euc_lighting/tests/bench.rs` is excepted (it probes for a missing adapter on
+  purpose). `Renderer::headless()` stays on `Device::headless()`: its callers are tools and agent
+  surfaces, which never take the profile.
+- The counting mechanism (K3): the lifted storage limit is a `DeviceDesc` field, for example
+  `web_profile_storage_per_stage: Option<u32>`, never a second environment variable read inside
+  `profile()`. Only `DeviceDesc::for_test()` sets it; it is ignored unless `web_profile` is on, is
+  capped at the adapter's real limit, and never applies on wasm32.
+- N2: the adapter line says which limits the profile took, "default limits" or "adapter limits
+  (below WebGPU defaults)".
+
+**Tests.** A pipeline added over 8 fails the step; a listed one that rises fails it; one that
+shrinks passes and is printed; the allow-list cannot grow without failing.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-35.
 
 ## Module rules for implementers
 

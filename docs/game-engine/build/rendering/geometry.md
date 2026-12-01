@@ -983,6 +983,26 @@ more so farther away (0.14, 0.20, 0.25 before; the bound counts the frame).
   normals is built by position alone and its cuts are worse; the importers compute normals.
 - Person check: the means on real GPU hardware (the margin at 2.5 m is 11% on lavapipe).
 
+### GEOM-28 Culling, batching, skinning and impostors within WebGPU's storage budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | REND-48 | todo |
+
+**Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling
+`reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). Each pass keeps its own bindings within the 5
+storage buffers per stage that REND-48 leaves. Over 8 at the audit: the visibility culls and
+`vis_late_begin` (compute 17), `cull` and `cull_late` (14), `meshlet_cull` (13), the `batch_*`
+passes and `geo.skin` (12), `vis_raster*` (11) and `impostors.pool*` (10). The visibility cull
+may keep its 17 as a `Caps`-chosen fast path, but its ≤8 fallback must exist and be what the
+profile run tests. It re-sizes itself from REND-48's recount when it starts, and is closed as met
+by REND-48 if the recount shows nothing is left.
+
+**Tests.** euc_geometry's GPU tests pass under `EUC_RHI_WEB_PROFILE=1`, the visibility-buffer
+tests among them; its entries leave VER-42's allow-list.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md).
+
 ## Module rules for implementers
 
 1. Every GPU culling path has a CPU twin and a property test against it.

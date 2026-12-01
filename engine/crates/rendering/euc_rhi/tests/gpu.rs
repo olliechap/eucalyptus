@@ -1061,7 +1061,7 @@ fn wrong_level_size_is_an_error() {
 fn unsupported_bc_reports_unsupported() {
     let desc = DeviceDesc {
         compressed_textures: false,
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     };
     let Some(device) = Device::for_test(Device::headless_with(&desc)) else {
         return;
@@ -1080,7 +1080,7 @@ fn unsupported_bc_reports_unsupported() {
 fn cached_device(path: &std::path::Path) -> Option<Device> {
     let desc = DeviceDesc {
         pso_cache: Some(path.to_path_buf()),
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     };
     Device::for_test(Device::headless_with(&desc))
 }

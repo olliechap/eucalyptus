@@ -21,7 +21,7 @@ fn renderer_on(backing: StagingBacking) -> Option<Renderer> {
             backing,
             ..StagingDesc::default()
         },
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     }))?;
     Some(Renderer::new(&device, RendererDesc::default()).expect("renderer"))
 }
