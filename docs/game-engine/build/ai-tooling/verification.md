@@ -3152,7 +3152,7 @@ shrinks passes and is printed; the allow-list cannot grow without failing.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-40 | todo |
+| P4w | S | VER-40 | in_progress |
 
 **Goal.** Filed by the #907 review (`reviews/p4w-pr907-review.md` K1). On Ollie's Windows run the
 fixture's canvas was about 936 wide rather than 960, and its height differed between the WebGPU and
@@ -3165,6 +3165,15 @@ quads), which retires R1's software-only rule.
 
 **Tests.** The decision tests in `xtask` `web.rs` cover a hardware adapter that is compared; a
 person's Windows and macOS runs compare against the golden and pass.
+
+**Built.** The first step: #910 pins the page's viewport through CDP so the shot no longer depends
+on the window, and #911 checks the page at the person's own window size. The 960×397 against 340
+size mismatch is gone: the full ci at REND-48's head compares the fixture's golden on SwiftShader
+at the pinned size, mean 0 (`ci-logs/p4w/rend48-ci-f5962730.log`). Left:
+- Why the canvas is 936 wide on Windows, unless a person drops that question now that the viewport
+  is pinned.
+- The golden compare on hardware adapters, with a threshold of their own.
+- A person's Windows and macOS runs.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, VER-40.
 
