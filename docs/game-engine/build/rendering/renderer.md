@@ -4540,6 +4540,38 @@ Recount (REND-48, `ci-logs/p4w/rend48-recount-counts.log`): the audit's pass 4 r
 starts from these 6. Five standard material module hashes change (the prelude is in them), so
 their PSO payloads are cooked again; the constants in `compile.rs` record the old values.
 
+Review conditions (`reviews/p4w-pr912-review.md` C1 and C2). The packed buffer is held to the
+device's limit for one storage binding (`min(max_storage_buffer_binding_size, max_buffer_size)`):
+every spawn, static cell, move to the full layout and palette allocation checks the room it needs
+first, and fails with `RenderError::SceneTooLarge`, naming each table's bytes and the limit, when it
+would not fit, leaving the scene drawing as it was. A table that outgrows its room doubles while
+that fits and then grows to exactly what it needs; a new layout creates its buffer before the old
+one goes. `plan_tables_doubles_then_stops_at_what_fits_then_refuses` tests the arithmetic against a
+small limit, and `a_spawn_past_the_data_limit_is_refused_and_the_scene_draws_on` the scene.
+`every_table_grows_in_turn_and_the_gpu_follows_the_cpu` grows the records, full instances, cells
+and palettes in turn with the others populated, checks what the GPU reads against the CPU's copy
+after each, and pins a palette growth's uploaded bytes at every table whole (REND-49 takes it down).
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+### REND-49 Carry the packed tables over on the GPU when the layout changes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | REND-48 | todo |
+
+**Goal.** Filed by the REND-48 review (`reviews/p4w-pr912-review.md` C2). Since REND-48 packs the
+scene's per-instance tables into one buffer, any table that outgrows its room lays the whole buffer
+out again and re-encodes every slot from the CPU, where before only the grown table was rewritten:
+about 10 MB for a character spawned into a world of 262k compact and 16k full instances, and
+hundreds of MB near `r.max_instances`.
+- When the layout changes, copy each unchanged table from the old buffer to its new offset on the
+  GPU (`copy_buffer`, then `destroy_buffer`, which already waits for submitted work).
+- Write only the header and the grown table from the CPU.
+
+**Tests.** `every_table_grows_in_turn_and_the_gpu_follows_the_cpu` still passes, and its palette
+growth's uploaded bytes drop to the palettes plus the header.
+
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
 
 ## Module rules for implementers

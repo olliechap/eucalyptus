@@ -144,6 +144,14 @@ pub enum RenderError {
     TransientBudget { need: u64, have: u64 },
     #[error("the GPU scene is full ({capacity} instances, r.max_instances)")]
     SceneFull { capacity: u32 },
+    /// The scene's packed instance data would outgrow one storage binding on this device
+    /// (REND-48): the spawn or palette that needed it was refused and the scene draws as before.
+    #[error(
+        "the GPU scene's instance data would take {} bytes ({tables}), over this device's \
+         {limit}-byte limit for one storage binding",
+        tables.total()
+    )]
+    SceneTooLarge { tables: SceneTableBytes, limit: u64 },
     #[error("unknown handle: {0}")]
     UnknownHandle(String),
     #[error("bad mesh data: {0}")]

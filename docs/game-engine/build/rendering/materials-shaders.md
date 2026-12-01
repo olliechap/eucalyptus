@@ -1260,7 +1260,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | REND-48 | todo |
+| P4w | S | REND-48 | done |
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling
 `reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). The material resolve (vertex 12, fragment 11; the
@@ -1268,10 +1268,10 @@ virtual-texture ground 12/12), forward and `forward_back` (fragment 11) and deca
 permutations keep their own bindings within the 5 storage buffers per stage that REND-48 leaves.
 It re-sizes itself from REND-48's recount when it starts, and is closed as met by REND-48 if the
 recount shows nothing is left.
-- REND-48's recount (`ci-logs/p4w/rend48-recount-counts.log`) finds no materials pipeline over 8 in
-  a stage, and euc_materials' tests pass under the profile at WebGPU's default limits
-  (`ci-logs/p4w/rend48-web-profile-at-8.log`). Nothing is left: for a person to close as met by
-  REND-48.
+- Closed as met by REND-48 (#912): the recount (`ci-logs/p4w/rend48-recount-counts.log`) finds no
+  pipeline of this module over 8 in a stage, and its tests pass under the profile at 8
+  (`ci-logs/p4w/rend48-web-profile-at-8.log`). Person check delegated by Ollie; ruling
+  `reviews/p4w-pr912-review.md`.
 
 **Tests.** euc_materials' GPU tests pass under `EUC_RHI_WEB_PROFILE=1`; its entries leave VER-42's
 allow-list.
