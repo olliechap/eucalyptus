@@ -3152,7 +3152,7 @@ shrinks passes and is printed; the allow-list cannot grow without failing.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-40 | in_progress |
+| P4w | S | VER-40 | doing |
 
 **Goal.** Filed by the #907 review (`reviews/p4w-pr907-review.md` K1). On Ollie's Windows run the
 fixture's canvas was about 936 wide rather than 960, and its height differed between the WebGPU and
