@@ -15,9 +15,30 @@ use serde_json::{json, Value};
 /// How long one protocol call or the browser's start may take before the smoke fails.
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// The Chromium to drive: `CHROME`, then a Chromium or Chrome on `PATH`, then Playwright's
-/// browsers (`/opt/pw-browsers`, `~/.cache/ms-playwright`, `%LOCALAPPDATA%\ms-playwright`), then
-/// Chrome's usual install folders. Nothing is downloaded.
+/// Where desktop Google Chrome installs itself on Windows and macOS. A person's smoke run on real
+/// hardware (VER-40) wants this Chrome, not Playwright's bundled Chromium, which may give no WebGPU
+/// adapter there.
+fn installed_chrome() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if cfg!(windows) {
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(root) = std::env::var_os(var) {
+                found.push(Path::new(&root).join(r"Google\Chrome\Application\chrome.exe"));
+            }
+        }
+    } else if cfg!(target_os = "macos") {
+        let app = "Google Chrome.app/Contents/MacOS/Google Chrome";
+        found.push(Path::new("/Applications").join(app));
+        if let Some(home) = std::env::var_os("HOME") {
+            found.push(Path::new(&home).join("Applications").join(app));
+        }
+    }
+    found
+}
+
+/// The Chromium to drive: `CHROME`, then a Chromium or Chrome on `PATH`, then desktop Chrome in
+/// its usual install folders, then Playwright's browsers (`/opt/pw-browsers`,
+/// `~/.cache/ms-playwright`, `%LOCALAPPDATA%\ms-playwright`). Nothing is downloaded.
 pub fn find_chromium() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("CHROME").map(PathBuf::from) {
         return path.is_file().then_some(path);
@@ -43,6 +64,9 @@ pub fn find_chromium() -> Option<PathBuf> {
                 return Some(candidate);
             }
         }
+    }
+    if let Some(chrome) = installed_chrome().into_iter().find(|p| p.is_file()) {
+        return Some(chrome);
     }
     let mut roots = vec![PathBuf::from("/opt/pw-browsers")];
     if let Some(home) = std::env::var_os("HOME") {
@@ -83,14 +107,7 @@ pub fn find_chromium() -> Option<PathBuf> {
             }
         }
     }
-    let installed: &[&str] = if cfg!(windows) {
-        &[r"C:\Program Files\Google\Chrome\Application\chrome.exe"]
-    } else if cfg!(target_os = "macos") {
-        &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
-    } else {
-        &[]
-    };
-    installed.iter().map(PathBuf::from).find(|p| p.is_file())
+    None
 }
 
 /// A headless Chromium with its own throwaway profile. Dropping it ends the process and removes
