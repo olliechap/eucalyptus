@@ -1202,7 +1202,13 @@ pub fn validation_error_lines(lines: &[String]) -> Vec<&str> {
 /// run on real hardware can send it; `None` when it could not be written.
 fn save_console(shot: &Path, gpu: PageGpu, lines: &[String]) -> Option<PathBuf> {
     let stem = shot.file_stem()?.to_string_lossy().into_owned();
-    let path = shot.with_file_name(format!("{stem}-{}-console.log", gpu.backend()));
+    let tag = format!("-{}", gpu.backend());
+    let name = if stem.ends_with(&tag) {
+        format!("{stem}-console.log")
+    } else {
+        format!("{stem}{tag}-console.log")
+    };
+    let path = shot.with_file_name(name);
     let mut text = lines.join("\n");
     text.push('\n');
     fs::write(&path, text).ok().map(|()| path)
