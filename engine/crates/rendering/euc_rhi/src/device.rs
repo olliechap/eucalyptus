@@ -540,7 +540,7 @@ impl TextureData {
 
     /// Every texel as four floats: unorm formats in 0..1, float formats as stored (the packed
     /// `Rg11b10Ufloat` and `Rgb10a2Unorm` too), unsigned integers converted, depth in `x`.
-    /// Missing channels are 0, alpha 1. None for compressed formats.
+    /// Missing channels are 0, alpha 1. None for compressed formats and any other packed one.
     pub fn to_f32(&self) -> Option<Vec<[f32; 4]>> {
         let stride = self.texel_bytes();
         let channels = self.format.channels() as usize;
@@ -549,6 +549,9 @@ impl TextureData {
             return None;
         }
         if class == FormatClass::Packed {
+            if !matches!(self.format, Format::Rg11b10Ufloat | Format::Rgb10a2Unorm) {
+                return None;
+            }
             return Some(
                 self.bytes
                     .as_chunks::<4>()
@@ -563,6 +566,7 @@ impl TextureData {
                                 crate::types::ufloat_to_f32(v >> 22, 5),
                                 1.0,
                             ],
+                            // Rgb10a2Unorm, the only other packed format above.
                             _ => [
                                 (v & 0x3ff) as f32 / 1023.0,
                                 ((v >> 10) & 0x3ff) as f32 / 1023.0,

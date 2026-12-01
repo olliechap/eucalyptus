@@ -1625,25 +1625,25 @@ fn taau_quality_at_67_percent() {
     let Some((wires, wires_bilinear)) = upscale_scores(Scene::ThinWires, 0.67, 36) else {
         return;
     };
-    assert!(wires.flip <= 0.020, "{wires:?}"); // 0.0142
+    assert!(wires.flip <= 0.020, "{wires:?}"); // 0.0172 (POST-23; 0.0142 before)
     assert!(
         wires.flip <= 0.8 * wires_bilinear.flip,
         "{wires:?} {wires_bilinear:?}"
-    ); // 0.38x
+    ); // 0.46x (0.38x before POST-23)
        // The bilinear fallback has no jitter, so with a still camera it never flickers.
-    assert!(wires.temporal <= 0.002, "{wires:?}"); // 0.0008
+    assert!(wires.temporal <= 0.002, "{wires:?}"); // 0.0016 (POST-23; 0.0008 before)
     let Some((pan, pan_bilinear)) = upscale_scores(Scene::Pan, 0.67, 36) else {
         return;
     };
-    assert!(pan.flip <= 0.035, "{pan:?}"); // 0.0269
+    assert!(pan.flip <= 0.035, "{pan:?}"); // 0.0293 (POST-23; 0.0269 before)
     assert!(
         pan.flip <= 0.8 * pan_bilinear.flip,
         "{pan:?} {pan_bilinear:?}"
-    ); // 0.68x
+    ); // 0.74x (0.68x before POST-23)
     assert!(
         pan.temporal <= 0.8 * pan_bilinear.temporal,
         "{pan:?} {pan_bilinear:?}"
-    ); // 0.70x
+    ); // 0.77x (0.70x before POST-23)
 }
 
 #[test]
@@ -1652,26 +1652,26 @@ fn taau_quality_at_50_percent() {
     let Some((wires, wires_bilinear)) = upscale_scores(Scene::ThinWires, 0.5, 64) else {
         return;
     };
-    assert!(wires.flip <= 0.036, "{wires:?}"); // 0.0270
+    assert!(wires.flip <= 0.036, "{wires:?}"); // 0.0307 (POST-23; 0.0270 before)
     assert!(
         wires.flip <= 0.8 * wires_bilinear.flip,
         "{wires:?} {wires_bilinear:?}"
-    ); // 0.49x
+    ); // 0.56x (0.49x before POST-23)
        // 0.0025 with the compact colour history (POST-23; 0.0009 before), plus about 30% for a
        // person to re-approve.
     assert!(wires.temporal <= 0.0033, "{wires:?}");
     let Some((pan, pan_bilinear)) = upscale_scores(Scene::Pan, 0.5, 64) else {
         return;
     };
-    assert!(pan.flip <= 0.047, "{pan:?}"); // 0.0350
+    assert!(pan.flip <= 0.047, "{pan:?}"); // 0.0399 (POST-23; 0.0350 before)
     assert!(
         pan.flip <= 0.8 * pan_bilinear.flip,
         "{pan:?} {pan_bilinear:?}"
-    ); // 0.65x
+    ); // 0.74x (0.65x before POST-23)
     assert!(
         pan.temporal <= 0.8 * pan_bilinear.temporal,
         "{pan:?} {pan_bilinear:?}"
-    ); // 0.54x
+    ); // 0.69x (0.54x before POST-23)
 }
 
 #[test]
@@ -1680,7 +1680,8 @@ fn taau_does_not_trail_a_moving_thin_wire() {
         let Some((taau, bilinear)) = upscale_scores(Scene::MovingWire, scale, frames) else {
             return;
         };
-        // The spec's ghosting bound; measured 0.0069 at 67% and 0.0037 at 50%.
+        // The spec's ghosting bound; measured 0.0061 at 67% and 0.0039 at 50% (POST-23; 0.0069
+        // and 0.0037 before).
         assert!(taau.ghost <= 0.01, "{scale}: {taau:?}");
         assert!(taau.flip < bilinear.flip, "{scale}: {taau:?} {bilinear:?}");
     }
@@ -3501,4 +3502,170 @@ fn a_drs_frame_is_the_same_reached_by_a_sweep_or_set() {
     assert_eq!(swept.read(Stage::PreUpscale).len(), (w * h) as usize);
     assert_eq!(swept.read(Stage::PreUpscale), set.read(Stage::PreUpscale));
     assert_eq!(swept.read(Stage::Final), set.read(Stage::Final));
+}
+
+/// Runs `COMPACT_ROUND_WGSL`'s `compact_round` on the GPU over `values` (each as red, green and
+/// blue), in place in a storage buffer.
+fn gpu_compact_round(device: &Device, values: &[f32]) -> Vec<f32> {
+    use euc_rhi::{
+        BindGroupDesc, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
+        BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, PipelineDesc, ShaderLibrary,
+        ShaderStages,
+    };
+    let source = format!(
+        "{}{}",
+        euc_post::shaders::COMPACT_ROUND_WGSL,
+        r#"
+@group(0) @binding(0) var<storage, read_write> data: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    data[id.x] = vec4<f32>(compact_round(data[id.x].xyz), 0.0);
+}
+"#
+    );
+    let layout = device
+        .create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "compact round",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::COMPUTE,
+                BindingType::STORAGE_RW,
+            )],
+        ))
+        .unwrap();
+    let library = ShaderLibrary::new();
+    let pipeline = device.pipeline_cache().get_or_create_blocking(
+        &PipelineDesc::Compute(ComputePipelineDesc {
+            label: "compact round".into(),
+            shader: library.stage(&source, "main"),
+            layouts: vec![layout],
+            push_constant_bytes: 0,
+        }),
+        &library,
+    );
+    let bytes: Vec<u8> = values
+        .iter()
+        .flat_map(|v| [*v, *v, *v, 0.0])
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let size = bytes.len() as u64;
+    let data = device
+        .create_buffer_init(
+            &BufferDesc::new(
+                "compact round data",
+                size,
+                BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+            ),
+            &bytes,
+        )
+        .unwrap();
+    let group = device
+        .create_bind_group(&BindGroupDesc::sequential(
+            "compact round",
+            layout,
+            vec![BindingResource::buffer(data)],
+        ))
+        .unwrap();
+    device.submit_with("compact round", |encoder| {
+        encoder.begin_compute_pass(&ComputePassDesc::new("compact round"));
+        encoder.set_pipeline(pipeline);
+        encoder.set_bind_group(0, group);
+        encoder.dispatch(values.len() as u32, 1, 1);
+        encoder.end_compute_pass();
+    });
+    device
+        .read_buffer(data, 0, size)
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect()
+}
+
+/// The bits `Rg11b10Ufloat` stores a channel's `v` as, with `mantissa_bits` (6 or 5), or None
+/// when the format cannot hold `v` exactly.
+fn ufloat_bits(v: f32, mantissa_bits: i32) -> Option<u32> {
+    if v == 0.0 {
+        return Some(0);
+    }
+    if v.is_nan() || v < 0.0 || !v.is_finite() {
+        return None;
+    }
+    let scale = (1u32 << mantissa_bits) as f32;
+    let e = (((v.to_bits() >> 23) & 0xff) as i32 - 127).max(-14);
+    let pow2 = |e: i32| f32::from_bits(((e + 127) as u32) << 23);
+    let fraction = v * pow2(-e);
+    let (exponent, mantissa) = if fraction < 1.0 {
+        (0, fraction * scale)
+    } else {
+        (e + 15, (fraction - 1.0) * scale)
+    };
+    (mantissa.fract() == 0.0 && (0..31).contains(&exponent))
+        .then(|| ((exponent as u32) << mantissa_bits) | mantissa as u32)
+}
+
+/// POST-23 (PR 906 review C2): the TAA shader's rounding for a compact colour history matches its
+/// CPU twin bit for bit, and every result is a value `Rg11b10Ufloat` holds exactly: the top of
+/// the range clamps to 65024 (64512 in blue), Inf to the same, NaN, 0 and below to 0, a
+/// denormal stays one, and a value half a step above a representable one rounds to the even.
+#[test]
+fn the_compact_history_rounding_matches_its_cpu_twin() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let mut values = vec![
+        0.0,
+        -1.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        65504.0,
+        65280.0,
+        65024.0,
+        64600.0,
+        64512.0,
+        1.0,
+        // Half a red step above 1, and one and a half: ties go to the even mantissa.
+        1.0 + 0.5 / 64.0,
+        1.0 + 1.5 / 64.0,
+        // The same in blue's 5-bit steps.
+        1.0 + 0.5 / 32.0,
+        1.0 + 1.5 / 32.0,
+        0.288_085_94,
+        // Denormals of the format: 3 and 2.5 steps of 2^-20, and below half a step.
+        3.0 * 2f32.powi(-20),
+        2.5 * 2f32.powi(-20),
+        0.4 * 2f32.powi(-20),
+        2f32.powi(-14),
+        f32::MIN_POSITIVE / 2.0,
+    ];
+    // A log sweep from 1e-7 to 1e5.
+    values.extend((0..2400).map(|i| 10f32.powf(-7.0 + i as f32 / 200.0)));
+    let gpu = gpu_compact_round(&device, &values);
+    for (i, v) in values.iter().enumerate() {
+        let cpu = euc_post::taa_compact_round([*v; 3]);
+        let got = [gpu[i * 4], gpu[i * 4 + 1], gpu[i * 4 + 2]];
+        assert_eq!(
+            got.map(f32::to_bits),
+            cpu.map(f32::to_bits),
+            "{v}: gpu {got:?} cpu {cpu:?}"
+        );
+        for (c, bits) in [(cpu[0], 6), (cpu[1], 6), (cpu[2], 5)] {
+            let stored = ufloat_bits(c, bits).unwrap_or_else(|| panic!("{v}: {c} not held"));
+            assert_eq!(euc_rhi::ufloat_to_f32(stored, bits as u32), c, "{v}");
+        }
+    }
+    let round = euc_post::taa_compact_round;
+    assert_eq!(round([65504.0; 3]), [65024.0, 65024.0, 64512.0]);
+    assert_eq!(round([f32::INFINITY; 3]), [65024.0, 65024.0, 64512.0]);
+    assert_eq!(round([f32::NAN, -1.0, 0.0]), [0.0; 3]);
+    assert_eq!(round([1.0 + 0.5 / 64.0; 3])[0], 1.0);
+    assert_eq!(round([1.0 + 1.5 / 64.0; 3])[0], 1.0 + 2.0 / 64.0);
+    assert_eq!(round([1.0 + 0.5 / 32.0; 3])[2], 1.0);
+    assert_eq!(round([1.0 + 1.5 / 32.0; 3])[2], 1.0 + 2.0 / 32.0);
+    assert_eq!(round([2.5 * 2f32.powi(-20); 3])[0], 2.0 * 2f32.powi(-20));
+    assert_eq!(round([0.4 * 2f32.powi(-20); 3])[0], 0.0);
+    // The wall lavapipe stored a step low before the shader rounded (POST-23).
+    assert_eq!(round([0.288_085_94; 3])[1], 0.25 + 10.0 / 256.0);
 }

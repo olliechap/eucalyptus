@@ -42,8 +42,9 @@ use crate::exposure::{ExposureMode, HISTOGRAM_BINS, HISTOGRAM_MAX_EV, HISTOGRAM_
 use crate::fsr::FsrUpscaler;
 use crate::output::OutputMode;
 use crate::shaders::{
-    BLOOM_WGSL, COMMON_WGSL, COMPOSITE_WGSL, DEPTH_WGSL, DOF_WGSL, EXPOSURE_WGSL, HISTOGRAM_WGSL,
-    LENS_WGSL, LUT_BAKE_WGSL, MOTION_BLUR_WGSL, TAA_WGSL, TONEMAP_WGSL,
+    BLOOM_WGSL, COMMON_WGSL, COMPACT_ROUND_WGSL, COMPOSITE_WGSL, DEPTH_WGSL, DOF_WGSL,
+    EXPOSURE_WGSL, HISTOGRAM_WGSL, LENS_WGSL, LUT_BAKE_WGSL, MOTION_BLUR_WGSL, TAA_WGSL,
+    TONEMAP_WGSL,
 };
 use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, MAX_POST_MATERIALS, SETTINGS};
 use crate::timing::GpuTimer;
@@ -1071,6 +1072,27 @@ pub fn taa_history_format(caps: &DeviceCaps, debug_history: bool) -> Format {
     }
 }
 
+/// The CPU twin of the TAA shader's rounding for a compact colour history (POST-23,
+/// `COMPACT_ROUND_WGSL`): each channel rounded to nearest, ties to even, at the format's step (6
+/// mantissa bits in red and green, 5 in blue), clamped to its largest finite value (65024, and
+/// 64512 in blue), with NaN, 0 and below as 0. Every result is a value `Rg11b10Ufloat` holds.
+pub fn taa_compact_round(c: [f32; 3]) -> [f32; 3] {
+    let channel = |v: f32, bits: i32, largest: f32| {
+        if v.is_nan() || v <= 0.0 {
+            return 0.0;
+        }
+        let c = v.min(largest);
+        let e = (((c.to_bits() >> 23) & 0xff) as i32 - 127).max(-14);
+        let pow2 = |e: i32| f32::from_bits(((e + 127) as u32) << 23);
+        (c * pow2(bits - e)).round_ties_even() * pow2(e - bits)
+    };
+    [
+        channel(c[0], 6, 65024.0),
+        channel(c[1], 6, 65024.0),
+        channel(c[2], 5, 64512.0),
+    ]
+}
+
 /// GPU memory one TAA view's history pairs take at an output size, both halves of each pair,
 /// as the RHI sizes them: [`TAA_HISTORY`] in `color` (see [`taa_history_format`]), [`TAA_AUX`]
 /// (Rg16Float) and [`TAA_LOCK`] (Rg16Float), the lock `None` when the view does not keep it.
@@ -1228,6 +1250,7 @@ impl RenderFeature for PostFeature {
         let hdr = ColorTarget::new(Format::Rgba16Float);
         // TAA's colour history (POST-23): compact where the device draws to it.
         let taa_compact = device.caps().rg11b10_renderable;
+        let taa_source = format!("{COMPACT_ROUND_WGSL}{TAA_WGSL}");
         let taa_pipe = |lock: bool, compact: bool| {
             let color = if compact && taa_compact {
                 TAA_COMPACT_FORMAT
@@ -1246,7 +1269,7 @@ impl RenderFeature for PostFeature {
             fullscreen(
                 ctx,
                 label,
-                TAA_WGSL,
+                &taa_source,
                 entry,
                 taa_layout,
                 ColorTarget::new(color),

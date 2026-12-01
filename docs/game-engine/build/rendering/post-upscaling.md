@@ -1809,16 +1809,26 @@ thin-feature test re-measured, with a bound that moved marked for the person.
   native they are 132.7 MB, where one Rgba16Float aux pair would have kept 199.1 MB.
 - Rounding: lavapipe converts to Rg11b10Ufloat toward zero (a flat wall at 0.28809 stored as
   0.28516, a step low, failing `taa_converges_a_jittered_edge_to_its_coverage`), which would
-  pull a history down every frame. The shader rounds each channel to nearest at the format's
-  step (6 mantissa bits in red and green, 5 in blue, from the value's exponent bits) and writes
-  values the format holds exactly, so every device stores the same. A uniform dither of half a
+  pull a history down every frame. The shader rounds each channel to nearest, ties to even, at
+  the format's step (6 mantissa bits in red and green, 5 in blue, from the value's exponent
+  bits), so every device stores the same. After the PR 906 review (C2): the step and its
+  reciprocal are exact powers of two built from bits and the value is multiplied, not divided
+  (WGSL's `exp2` and `/` are not exact); the value is clamped to the format's largest finite
+  value first (65024, 64512 in blue: 65280 to 65504 rounded to 65536 before); and NaN, 0 and
+  below give 0. The rounding is `COMPACT_ROUND_WGSL`, standalone and at the start of the TAA
+  pipeline's source, and `taa_compact_round` is its CPU twin. The GPU test
+  `the_compact_history_rounding_matches_its_cpu_twin` runs it over the top of the range, Inf,
+  NaN, negatives, ties in red and blue, the format's denormals and a log sweep from 1e-7 to 1e5,
+  matches the CPU bit for bit, and checks every result is a value the format holds through
+  `ufloat_to_f32`. No post measurement moved. A uniform dither of half a
   step, tried first, measured worse on every thin-feature test (native thin wires FLIP 0.0241,
   flicker 0.0025; a moving wire worse than no TAA, 0.0106 against 0.0073) and is not used.
 - Captures keep one copy a format (`Shared::capture_copies`): under dynamic resolution with a
   spatial upscaler the stage after TAA is TAA's compact history at a scale of 1 and the
   upscaler's Rgba16Float output below it, and
   `dynamic_resolution_sweeps_a_spatial_upscaler_without_allocating` holds. `TextureData::to_f32`
-  decodes Rg11b10Ufloat and Rgb10a2Unorm (`euc_rhi` test `ufloat_channels_decode`).
+  decodes Rg11b10Ufloat and Rgb10a2Unorm (`euc_rhi` test `ufloat_channels_decode`), and gives
+  None for any other packed format (review N1).
 - The tests that read the history length read `post.taa_aux` through a test feature that
   copies it out (`AuxReadback`); `taa_drops_history_where_a_surface_is_uncovered` compares the
   revealed pixel with this frame's to within half a compact step.
@@ -1826,7 +1836,11 @@ thin-feature test re-measured, with a bound that moved marked for the person.
   287.9 MB with the lock (221.5 MB post-added), 221.5 MB with it off (155.2 MB), 287.9 MB at a
   scale of 0.67. The test now asserts the whole-slot total against 300 MB where the device
   draws to Rg11b10Ufloat. The spec's "Post GPU memory at 4K" row's limit is 300 MB (240 MB
-  before), the person's raise; the 180 MB target is unchanged.
+  before), the person's raise, where the device draws to Rg11b10Ufloat; the 180 MB target is
+  unchanged. On the Rgba16Float fallback (WebGL2, where wgpu's GL backend never sets the
+  feature, and Vulkan devices without B10G11R11 attachment and blend support) post's GPU memory
+  at 4K stays 321.1 MB, a known exception (review C4), recorded as an open question in the
+  module spec's Risks and open questions.
 - The TAA output changes. Measured on lavapipe, before and after: native thin wires FLIP
   0.0157 and 0.0186, flicker 0.00067 and 0.0013, luma spread 0.0021 and 0.0040; MovingWire at 1
   FLIP 0.0070 and 0.0075 (no TAA 0.0073), ghost 0.54% and 0.44%; Pan at 1 0.0207 and 0.0228;
@@ -1834,14 +1848,20 @@ thin-feature test re-measured, with a bound that moved marked for the person.
   0.0009 and 0.0025; MovingWire 0.0073 and 0.0077, 0.0058 and 0.0068; Pan 0.0269 and 0.0293,
   0.0350 and 0.0399; FSR 0.1395, unchanged.
 
+- Re-approved (delegated review, Decision Maker, 2026-12-01, as the re-approval of the TAA
+  limits the person's choice asked for: `reviews/p4m-pr906-review.md` §2): the bounds that
+  moved, each the new measurement plus about 30%: `NATIVE_WIRES_TEMPORAL` 0.0009 to 0.0017,
+  `NATIVE_WIRES_SPREAD` 0.0028 to 0.0052, TAAU thin wires flicker at 50% 0.002 to 0.0033, and
+  `native_taa_does_not_trail_a_moving_thin_wire`'s comparison with no TAA from strictly better
+  to within 5% (0.0075 against 0.0073, the 2.7% loss named). The other bounds hold unchanged;
+  their measurement comments in `tests/gpu.rs` carry the POST-23 values. 300 MB is approved as
+  the modest raise.
+
 Still open:
-- Person check: re-approve the bounds that moved, each the new measurement plus about 30%:
-  `NATIVE_WIRES_TEMPORAL` 0.0009 to 0.0017, `NATIVE_WIRES_SPREAD` 0.0028 to 0.0052, TAAU thin
-  wires flicker at 50% 0.002 to 0.0033, and `native_taa_does_not_trail_a_moving_thin_wire`'s
-  comparison with no TAA from strictly better to within 5% (0.0075 against 0.0073). The other
-  bounds hold unchanged.
 - Person check: a look at thin features on hardware at 4K, since lavapipe's numbers stand in for
-  the goldens.
+  the goldens; with VER-23.
+- Open question for a person (review C4): whether a WebGL2 page at a 4K output, 321.1 MB on the
+  Rgba16Float fallback, needs its own answer. Not decided here.
 
 ## Module rules for implementers
 

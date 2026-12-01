@@ -279,6 +279,38 @@ fn cs_exposure(@builtin(local_invocation_index) li: u32) {
 }
 "#;
 
+/// TAA's rounding for a compact colour history (POST-23), standalone so a test can run it beside
+/// its CPU twin `taa_compact_round`. The TAA pipeline's source starts with it.
+pub const COMPACT_ROUND_WGSL: &str = r#"
+// A compact colour history (`Rg11b10Ufloat`, POST-23) keeps 6 mantissa bits in red and green
+// and 5 in blue, up to 65024 and 64512. Devices convert to it by rounding to nearest or toward
+// zero; toward zero would pull every stored history down by up to a step a frame. So TAA rounds
+// to nearest itself (ties to even) and writes only values the format holds exactly: clamped to
+// the largest finite value, with the step and its reciprocal exact powers of two built from bits
+// (WGSL's exp2 and division are not exact), and NaN, 0 and below sent to 0.
+fn compact_pow2(e: i32) -> f32 {
+    return bitcast<f32>(u32(e + 127) << 23u);
+}
+
+fn compact_round_channel(v: f32, bits: i32, largest: f32) -> f32 {
+    if (!(v > 0.0)) {
+        return 0.0;
+    }
+    let c = min(v, largest);
+    // The exponent from the bits, held at the smallest normal (2^-14) for denormals.
+    let e = max(i32((bitcast<u32>(c) >> 23u) & 0xffu) - 127, -14);
+    return round(c * compact_pow2(bits - e)) * compact_pow2(e - bits);
+}
+
+fn compact_round(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        compact_round_channel(c.r, 6, 65024.0),
+        compact_round_channel(c.g, 6, 65024.0),
+        compact_round_channel(c.b, 5, 64512.0),
+    );
+}
+"#;
+
 /// Temporal anti-aliasing: reprojects history by the motion vectors (closest depth in 3x3, or
 /// the camera for the sky), clips it to the current 3x3 colour box in YCoCg, drops it where the
 /// depth says the surface was hidden, and blends by history length.
@@ -447,28 +479,6 @@ struct Resolved {
     aux: vec2<f32>,
     lock_motion: vec2<f32>,
 };
-
-// A compact colour history (`Rg11b10Ufloat`, POST-23) keeps 6 mantissa bits in red and green
-// and 5 in blue. Devices convert to it by rounding to nearest or toward zero; toward zero would
-// pull every stored history down by up to a step a frame. So TAA rounds to nearest itself and
-// writes values the format holds exactly.
-fn compact_round_channel(v: f32, bits: u32) -> f32 {
-    if (v <= 0.0) {
-        return 0.0;
-    }
-    // The exponent from the bits, held at the smallest normal (2^-14) for denormals.
-    let e = max(i32((bitcast<u32>(v) >> 23u) & 0xffu) - 127, -14);
-    let step = exp2(f32(e - i32(bits)));
-    return round(v / step) * step;
-}
-
-fn compact_round(c: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(
-        compact_round_channel(c.r, 6u),
-        compact_round_channel(c.g, 6u),
-        compact_round_channel(c.b, 5u),
-    );
-}
 
 // Runs at the output size. The colour, depth, motion and reactive inputs are at the render size
 // (`u_view.viewport`), the history at the output size (`u_view.output`). Only the reconstruction
