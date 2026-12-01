@@ -781,6 +781,12 @@ fn installed_wasm_bindgen() -> Option<String> {
 /// pass with the defaults.
 pub const SMOKE_SWITCHES_VAR: &str = "EUC_SMOKE_CHROME_ARGS";
 
+/// Whether [`SMOKE_SWITCHES_VAR`] chose extra switches for this run, so the golden may meet an
+/// adapter other than ci's ([`golden_verdict`]).
+pub fn smoke_switches_overridden() -> bool {
+    !smoke_extra_switches().is_empty()
+}
+
 fn smoke_extra_switches() -> Vec<String> {
     std::env::var(SMOKE_SWITCHES_VAR)
         .map(|v| v.split_whitespace().map(str::to_string).collect())
@@ -804,14 +810,18 @@ fn software_adapter(adapter: &str) -> bool {
 }
 
 /// The golden came from SwiftShader on Linux at its own size, which is where ci runs, so only
-/// such a shot is compared. On Linux a SwiftShader shot of another size fails. Anything else (a
-/// hardware adapter on any OS, or SwiftShader at another size off Linux, where the page's canvas
-/// is not the golden's size) is skipped with a line naming the adapter and size.
+/// such a shot is compared. On Linux a SwiftShader shot of another size fails, and so does a
+/// missing or hardware adapter line, unless [`SMOKE_SWITCHES_VAR`] chose the switches (`overridden`;
+/// the #907 review's E2): ci's default switches always give SwiftShader there, so anything else
+/// means the run changed under the golden. Anything else (a hardware adapter off Linux or under
+/// the override, or SwiftShader at another size off Linux, where the page's canvas is not the
+/// golden's size) is skipped with a line naming the adapter and size.
 pub fn golden_verdict(
     adapter: Option<&str>,
     shot: (u32, u32),
     golden: (u32, u32),
     linux: bool,
+    overridden: bool,
 ) -> GoldenVerdict {
     let name = adapter
         .map(|line| line.trim_start_matches(ADAPTER_LINE).trim())
@@ -826,6 +836,11 @@ pub fn golden_verdict(
             "the WebGL2 shot is {}, not the golden's {} on SwiftShader on Linux, where the golden was taken",
             size(shot),
             size(golden)
+        ));
+    }
+    if linux && !overridden {
+        return GoldenVerdict::Fail(format!(
+            "the WebGL2 run drew on {name}, not SwiftShader, on Linux with the default switches, so the golden cannot be compared; set {SMOKE_SWITCHES_VAR} to run on another adapter on purpose"
         ));
     }
     GoldenVerdict::Skip(format!(
@@ -2252,28 +2267,53 @@ mod tests {
         let d3d11 = "euc: gpu adapter ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11) (integrated, WebGL 2.0 (OpenGL ES 3.0 Chromium))";
         let golden = (960, 340);
         assert_eq!(
-            golden_verdict(Some(swiftshader), golden, golden, true),
+            golden_verdict(Some(swiftshader), golden, golden, true, false),
             GoldenVerdict::Compare
         );
         assert!(matches!(
-            golden_verdict(Some(swiftshader), (936, 442), golden, true),
+            golden_verdict(Some(swiftshader), (936, 442), golden, true, false),
             GoldenVerdict::Fail(why) if why.contains("936x442")
         ));
         assert!(matches!(
-            golden_verdict(Some(d3d11), (936, 442), golden, false),
+            golden_verdict(Some(d3d11), (936, 442), golden, false, false),
             GoldenVerdict::Skip(why) if why.contains("Iris") && why.contains("936x442")
         ));
         assert!(matches!(
-            golden_verdict(Some(swiftshader), (936, 442), golden, false),
+            golden_verdict(Some(swiftshader), (936, 442), golden, false, false),
             GoldenVerdict::Skip(_)
         ));
-        // A hardware adapter at the golden's size is still not compared.
+        // Off Linux a hardware adapter at the golden's size is still not compared.
         assert!(matches!(
-            golden_verdict(Some(d3d11), golden, golden, true),
+            golden_verdict(Some(d3d11), golden, golden, false, false),
             GoldenVerdict::Skip(_)
         ));
         assert!(matches!(
-            golden_verdict(None, golden, golden, true),
+            golden_verdict(None, golden, golden, false, false),
+            GoldenVerdict::Skip(_)
+        ));
+    }
+
+    /// E2 of the #907 review: on Linux, where ci's default switches always give SwiftShader, a
+    /// missing or hardware adapter line fails, unless EUC_SMOKE_CHROME_ARGS chose the switches.
+    #[test]
+    fn on_linux_only_the_override_lets_a_hardware_or_unnamed_adapter_skip() {
+        use super::{golden_verdict, GoldenVerdict, SMOKE_SWITCHES_VAR};
+        let vulkan = "euc: gpu adapter ANGLE (NVIDIA, Vulkan 1.3.277 (NVIDIA GeForce RTX 3060), NVIDIA) (discrete, WebGL 2.0 (OpenGL ES 3.0 Chromium))";
+        let golden = (960, 340);
+        assert!(matches!(
+            golden_verdict(Some(vulkan), golden, golden, true, false),
+            GoldenVerdict::Fail(why) if why.contains("RTX 3060") && why.contains(SMOKE_SWITCHES_VAR)
+        ));
+        assert!(matches!(
+            golden_verdict(None, golden, golden, true, false),
+            GoldenVerdict::Fail(why) if why.contains("an adapter it did not name")
+        ));
+        assert!(matches!(
+            golden_verdict(Some(vulkan), (1024, 512), golden, true, true),
+            GoldenVerdict::Skip(why) if why.contains("RTX 3060") && why.contains("1024x512")
+        ));
+        assert!(matches!(
+            golden_verdict(None, golden, golden, true, true),
             GoldenVerdict::Skip(_)
         ));
     }

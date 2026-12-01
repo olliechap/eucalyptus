@@ -1410,6 +1410,7 @@ fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path, adapter: Opt
         size(shot),
         size(&golden),
         cfg!(target_os = "linux"),
+        web::smoke_switches_overridden(),
     ) {
         web::GoldenVerdict::Compare => {}
         web::GoldenVerdict::Skip(why) => {
