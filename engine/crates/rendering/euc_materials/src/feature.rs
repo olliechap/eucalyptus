@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::gbuffer_uses;
-use euc_renderer::deferred::{ready_pipeline, GBUFFER_MODEL_WGSL};
+use euc_renderer::deferred::{create_pipeline, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::vis::{vis_resolve_layout_desc, MATERIAL_BIN_STRIDE};
 use euc_renderer::{
@@ -171,6 +171,15 @@ impl RenderFeature for MaterialFeature {
         Self::NAME
     }
 
+    /// The runtime's pinned fallbacks, made when a stage is added, which may be before this
+    /// feature is (REND-47; the #908 review's F2).
+    fn pipelines(&self) -> Vec<euc_rhi::PipelineHandle> {
+        self.runtime
+            .lock()
+            .map(|runtime| runtime.pinned_pipelines())
+            .unwrap_or_default()
+    }
+
     /// Draws material instances into the G-buffer, reading the visibility buffer when a
     /// producer made one.
     fn uses(&self) -> Vec<ResourceUse> {
@@ -225,7 +234,7 @@ impl RenderFeature for MaterialFeature {
         desc.fragment = Some(ctx.shaders.stage(&source, "fs_decal_merge"));
         desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
         desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), merge_layout];
-        let merge = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let merge = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
         self.merge = Some((merge, merge_layout));
         if self.timestamps {
             self.clock = PassClock::new(device);

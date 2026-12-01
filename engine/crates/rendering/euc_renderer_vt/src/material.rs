@@ -7,7 +7,7 @@ use euc_rhi::{
     BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
     BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ColorAttachment, ColorTarget,
     CommandEncoder, Device, Format, GraphicsPipelineDesc, PipelineDesc, PipelineHandle,
-    PipelineStatus, RenderPassDesc, ShaderLibrary, ShaderStages, Texture,
+    RenderPassDesc, ShaderLibrary, ShaderStages, Texture,
 };
 
 use crate::gpu::FeedbackTarget;
@@ -138,16 +138,9 @@ impl VtTestMaterial {
             desc.fragment = Some(shaders.stage(&source, entry));
             desc.color_targets = vec![ColorTarget::new(format)];
             desc.layouts = vec![plane_layout, vt_layout];
-            let handle = device
-                .pipeline_cache()
-                .get_or_create_blocking(&PipelineDesc::Graphics(desc), shaders);
-            match device.pipeline_cache().status(handle) {
-                PipelineStatus::Ready => Ok(handle),
-                _ => Err(VtError::Gpu(format!(
-                    "{label}: {:?}",
-                    device.pipeline_cache().error(handle)
-                ))),
-            }
+            // `Pending` on a page until a poll; the renderer holds the feature back (REND-47).
+            euc_renderer::deferred::create_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+                .map_err(|err| VtError::Gpu(format!("{label}: {err}")))
         };
         let color = pipeline("vt.test_material.color", "vs", "fs_color", color_format)?;
         let feedback = pipeline(

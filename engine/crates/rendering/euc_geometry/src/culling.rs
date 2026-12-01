@@ -46,7 +46,7 @@ use crate::visbuffer::{
 };
 use euc_math::{Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::vis::{VIS_CLUSTER_STRIDE, VIS_CLUSTER_TRIANGLES};
 use euc_renderer::{
@@ -1041,7 +1041,7 @@ fn compute(
     entry: &str,
     layouts: Vec<BindGroupLayout>,
 ) -> Result<PipelineHandle, RenderError> {
-    ready_pipeline(
+    create_pipeline(
         ctx.device,
         ctx.shaders,
         PipelineDesc::Compute(ComputePipelineDesc {

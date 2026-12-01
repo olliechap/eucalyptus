@@ -35,6 +35,8 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 euc_lighting = { path = ".", features = ["reference"] }
+# The radiance cache's page test (`Device::simulate_page`, RHI-35).
+euc_rhi = { workspace = true, features = ["test-support"] }
 # The GPU tests encode captures as the bake does (LGT-25).
 euc_asset_pipeline = { workspace = true, default-features = false }
 # The budget benchmarks record their samples for the perf gate.

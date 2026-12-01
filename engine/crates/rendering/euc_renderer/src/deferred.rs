@@ -437,8 +437,16 @@ impl DirectionalLight {
     }
 }
 
-/// Creates a pipeline in the caller and reports a failed compile as an error.
-pub fn ready_pipeline(
+/// Creates a renderer pipeline in the caller: the one helper every feature's fixed pipelines go
+/// through (REND-47). Natively the pipeline is `Ready` on return. On a page it may be `Pending`
+/// until a later [`Device::poll`] (RHI-34); the handle is returned either way, and the
+/// [`crate::Renderer`] holds a feature whose pipelines have not settled out of the frame whole
+/// ([`crate::Renderer::ready`], [`crate::FrameReport::pending_features`]). Only `Failed` is an
+/// error, here or when a later frame finds it.
+///
+/// Every handle is also recorded for the feature whose `register` or `prepare` is running, so
+/// readiness is collected per feature with nothing for the feature to keep.
+pub fn create_pipeline(
     device: &Device,
     shaders: &ShaderLibrary,
     desc: PipelineDesc,
@@ -446,13 +454,139 @@ pub fn ready_pipeline(
     let cache = device.pipeline_cache();
     let handle = cache.get_or_create_blocking(&desc, shaders);
     match cache.status(handle) {
-        PipelineStatus::Ready => Ok(handle),
-        _ => Err(RenderError::Rhi(RhiError::Pipeline(format!(
-            "{}: {}",
-            desc.label(),
-            cache.error(handle).unwrap_or_default()
-        )))),
+        PipelineStatus::Ready | PipelineStatus::Pending => {
+            if !record_pipeline(handle) && !device.waits_block() {
+                unrecorded_on_page(desc.label());
+            }
+            Ok(handle)
+        }
+        PipelineStatus::Failed => Err(failed(desc.label(), cache.error(handle))),
     }
+}
+
+/// A pipeline that failed to compile, as the error [`create_pipeline`] and the renderer give.
+pub(crate) fn failed(label: &str, error: Option<String>) -> RenderError {
+    RenderError::Rhi(RhiError::Pipeline(format!(
+        "{label}: {}",
+        error.unwrap_or_default()
+    )))
+}
+
+thread_local! {
+    /// The handles [`create_pipeline`] made on this thread while [`recording_pipelines`] runs.
+    static RECORDING: std::cell::RefCell<Option<Vec<PipelineHandle>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Records `handle` for the running recording; false when none runs.
+fn record_pipeline(handle: PipelineHandle) -> bool {
+    RECORDING.with(|recording| match recording.borrow_mut().as_mut() {
+        Some(handles) => {
+            handles.push(handle);
+            true
+        }
+        None => false,
+    })
+}
+
+/// On a page, a pipeline made outside a feature's `register`, `prepare` or `build` is in no feature's
+/// readiness, so its draws are skipped while it is `Pending`: said once per label (REND-47's
+/// review, F5).
+fn unrecorded_on_page(label: &str) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut said) = SAID.lock() else {
+        return;
+    };
+    if said.iter().any(|l| l == label) {
+        return;
+    }
+    said.push(label.to_string());
+    eprintln!(
+        "renderer: pipeline {label} made outside a feature's register, prepare or build is not held on a page"
+    );
+}
+
+/// Runs `f`, whose [`create_pipeline`] calls make replacements for pipelines a feature already
+/// draws with (a rebuild after a shading-model, setting or hot-reload change): they are not
+/// recorded as the feature's own, so they do not hold it, and not reported as unrecorded. The
+/// feature keeps drawing with its old pipelines until [`replacement_status`] is `Ready`, then
+/// swaps and [`adopt`]s them (the #908 review's G2, amending Q6).
+pub fn replacing<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Option<Vec<PipelineHandle>>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take().flatten();
+            RECORDING.with(|recording| *recording.borrow_mut() = outer);
+        }
+    }
+    let _restore = Restore(Some(
+        RECORDING.with(|recording| recording.replace(Some(Vec::new()))),
+    ));
+    f()
+}
+
+/// Records swapped-in replacements as the running feature's own pipelines.
+pub fn adopt(handles: &[PipelineHandle]) {
+    for &handle in handles {
+        record_pipeline(handle);
+    }
+}
+
+/// Where a set of replacement pipelines stands: `Ready` when all are, `Failed` when one has
+/// failed (with its message), else `Pending`.
+pub fn replacement_status(
+    device: &Device,
+    handles: &[PipelineHandle],
+) -> (PipelineStatus, Option<String>) {
+    let cache = device.pipeline_cache();
+    let mut status = PipelineStatus::Ready;
+    for &handle in handles {
+        match cache.status(handle) {
+            PipelineStatus::Failed => return (PipelineStatus::Failed, cache.error(handle)),
+            PipelineStatus::Pending => status = PipelineStatus::Pending,
+            PipelineStatus::Ready => {}
+        }
+    }
+    (status, None)
+}
+
+/// Runs `f` and returns, with its result, the pipelines [`create_pipeline`] made on this thread
+/// while it ran. A call inside another's `f` (a renderer a feature makes) gives its handles to
+/// the outer one too.
+pub(crate) fn recording_pipelines<R>(f: impl FnOnce() -> R) -> (R, Vec<PipelineHandle>) {
+    /// Puts the outer recording back, with this one's handles, even if `f` panics (F5).
+    struct Restore {
+        outer: Option<Option<Vec<PipelineHandle>>>,
+        handles: Vec<PipelineHandle>,
+    }
+    impl Restore {
+        /// Once: the handles recorded, and the outer recording back.
+        fn finish(&mut self) {
+            let Some(outer) = self.outer.take() else {
+                return;
+            };
+            RECORDING.with(|recording| {
+                let handles = recording.replace(None).unwrap_or_default();
+                *recording.borrow_mut() = outer.map(|mut outer| {
+                    outer.extend_from_slice(&handles);
+                    outer
+                });
+                self.handles = handles;
+            });
+        }
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            self.finish();
+        }
+    }
+    let mut restore = Restore {
+        outer: Some(RECORDING.with(|recording| recording.replace(Some(Vec::new())))),
+        handles: Vec::new(),
+    };
+    let result = f();
+    restore.finish();
+    (result, std::mem::take(&mut restore.handles))
 }
 
 fn layout(
@@ -503,7 +637,7 @@ fn debug_scene_pipelines(
         });
         desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
         desc.layouts = layouts.to_vec();
-        ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+        create_pipeline(device, shaders, PipelineDesc::Graphics(desc))
     };
     Ok(any_winding([make(false)?, make(true)?]))
 }
@@ -649,7 +783,7 @@ impl ScenePipelines {
             desc.depth = depth;
             desc.color_targets = targets;
             desc.layouts = layouts.clone();
-            ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+            create_pipeline(device, shaders, PipelineDesc::Graphics(desc))
         };
         let gbuffer_targets = vec![
             ColorTarget::new(Format::Rgba8UnormSrgb),
@@ -1025,6 +1159,8 @@ struct DeferredGpu {
     timings: Option<(PipelineHandle, BindGroupLayout, Buffer)>,
     /// The [`crate::ShadingModelTable::generation`] `lighting` and `debug` were made for.
     models: u64,
+    /// Replacements for `lighting` and `debug` made for a newer table, drawn once `Ready`.
+    replacing: Option<(u64, PipelineHandle, PipelineHandle)>,
 }
 
 /// The lighting and debug pipelines, which read metallic through the shading-model table's
@@ -1063,6 +1199,62 @@ fn model_pipelines(
 }
 
 impl DeferredGpu {
+    /// Rebuilds the lighting and debug pipelines for a changed shading model table, once per
+    /// table. Run from `prepare`, so on a page the new pipelines are the feature's own and the
+    /// frame holds it while they are pending (REND-47; the #908 review's F4).
+    fn refresh_models(
+        &mut self,
+        device: &Device,
+        shaders: &ShaderLibrary,
+        models: &crate::ShadingModelTable,
+        view_layout: BindGroupLayout,
+        scene_layout: BindGroupLayout,
+        output: Format,
+    ) {
+        let generation = models.generation();
+        let asked = self.replacing.is_some_and(|(g, _, _)| g == generation);
+        if self.models != generation && !asked {
+            let made = replacing(|| {
+                model_pipelines(
+                    device,
+                    shaders,
+                    models,
+                    view_layout,
+                    scene_layout,
+                    self.lighting_layout,
+                    self.debug_layout,
+                    output,
+                )
+            });
+            match made {
+                Ok((lighting, debug)) => self.replacing = Some((generation, lighting, debug)),
+                Err(err) => {
+                    eprintln!("renderer: shading model pipelines: {err}");
+                    (self.models, self.replacing) = (generation, None);
+                }
+            }
+        }
+        // The old pipelines draw until the new ones are ready (G2); natively that is now.
+        let Some((generation, lighting, debug)) = self.replacing else {
+            return;
+        };
+        match replacement_status(device, &[lighting, debug]) {
+            (PipelineStatus::Ready, _) => {
+                (self.lighting, self.debug) = (lighting, debug);
+                adopt(&[lighting, debug]);
+                (self.models, self.replacing) = (generation, None);
+            }
+            (PipelineStatus::Failed, error) => {
+                eprintln!(
+                    "renderer: shading model pipelines: {}; the last ones stay",
+                    error.unwrap_or_default()
+                );
+                (self.models, self.replacing) = (generation, None);
+            }
+            (PipelineStatus::Pending, _) => {}
+        }
+    }
+
     /// The scene re-draw pipelines `view` needs, made on first use. `None` when it needs none,
     /// or they cannot be made here (reported once).
     fn debug_scene(&mut self, view: DebugView, ctx: &BuildContext<'_>) -> Option<BinPipelines> {
@@ -1202,12 +1394,16 @@ fn fullscreen(
     desc.fragment = Some(shaders.stage(&source, entry));
     desc.color_targets = vec![ColorTarget::new(target)];
     desc.layouts = layouts;
-    ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+    create_pipeline(device, shaders, PipelineDesc::Graphics(desc))
 }
 
 impl RenderFeature for DeferredFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    fn rebuilding(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|gpu| gpu.replacing.is_some())
     }
 
     /// Creates and clears the G-buffer, shadow depth and lit HDR, and writes stand-in lighting
@@ -1310,6 +1506,7 @@ impl RenderFeature for DeferredFeature {
             wireframe: None,
             timings: None,
             models: models.generation(),
+            replacing: None,
         };
         self.gpu = Some(gpu);
         Ok(())
@@ -1318,6 +1515,16 @@ impl RenderFeature for DeferredFeature {
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         // Forward passes' stand-in light; a lighting feature later in the order replaces it.
         ctx.scene.set_forward_light(self.light.forward_light());
+        if let Some(gpu) = &mut self.gpu {
+            gpu.refresh_models(
+                ctx.device,
+                ctx.shaders,
+                ctx.scene.shading_models(),
+                ctx.view_layout,
+                ctx.scene.layout(),
+                ctx.output_format,
+            );
+        }
         if let Some(gpu) = &self.gpu {
             ctx.device
                 .write_buffer(gpu.light_buffer, 0, &self.light.to_bytes())?;
@@ -1332,26 +1539,15 @@ impl RenderFeature for DeferredFeature {
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         let Some(gpu) = &mut self.gpu else { return };
-        let models = ctx.scene.shading_models();
-        if gpu.models != models.generation() {
-            match model_pipelines(
-                ctx.device,
-                ctx.shaders,
-                models,
-                ctx.view_layout,
-                ctx.scene.layout(),
-                gpu.lighting_layout,
-                gpu.debug_layout,
-                ctx.output_format,
-            ) {
-                Ok((lighting, debug)) => {
-                    gpu.lighting = lighting;
-                    gpu.debug = debug;
-                }
-                Err(err) => eprintln!("renderer: shading model pipelines: {err}"),
-            }
-            gpu.models = models.generation();
-        }
+        // Made in `prepare` once the table changes; here only if it changed after that.
+        gpu.refresh_models(
+            ctx.device,
+            ctx.shaders,
+            ctx.scene.shading_models(),
+            ctx.view_layout,
+            ctx.scene.layout(),
+            ctx.output_format,
+        );
         let (w, h) = (view.width, view.height);
         let scene_group = ctx.scene_group;
         let pipelines = gpu.scene;

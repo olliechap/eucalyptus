@@ -140,7 +140,17 @@ pub struct IsoGpuReport {
 }
 
 impl IsoGpu {
-    /// Builds the pipeline on `device`.
+    /// Whether every pipeline on the device has settled (REND-47). Natively always: pipelines
+    /// are `Ready` or `Failed` when made. On a page they are `Pending` until a later
+    /// [`Device::poll`] (RHI-34), and a pending pipeline's draws are skipped, so a caller on a
+    /// page draws its first iso frame once this is true. A pipeline that fails is an error where
+    /// it is made, or a skipped draw and a validation error after its poll.
+    pub fn ready(&self) -> bool {
+        self.device.pipeline_cache().stats().pending == 0
+    }
+
+    /// Builds the pipeline on `device`. On a page its pipelines may still be `Pending`
+    /// ([`Self::ready`]); only one that has `Failed` is an error.
     pub fn new(device: &Device) -> Result<Self, RhiError> {
         let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
             "iso.gpu",
@@ -184,7 +194,7 @@ impl IsoGpu {
         desc.layouts = vec![layout];
         let cache = device.pipeline_cache();
         let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), &library);
-        if cache.status(pipeline) != PipelineStatus::Ready {
+        if cache.status(pipeline) == PipelineStatus::Failed {
             return Err(RhiError::Pipeline(
                 cache
                     .error(pipeline)

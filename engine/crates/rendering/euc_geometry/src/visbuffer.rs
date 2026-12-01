@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL, VIS_FETCH_WGSL};
 use euc_renderer::vis::{
     vis_fetch_layout_desc, VisCluster, VIS_CLUSTER_STRIDE, VIS_CLUSTER_TRIANGLES,
@@ -313,7 +313,7 @@ impl VisRaster {
                 BindingType::STORAGE_RW,
             )],
         ))?;
-        let clamp = ready_pipeline(
+        let clamp = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {
@@ -332,7 +332,7 @@ impl VisRaster {
             desc.raster.cull = cull;
             desc.raster.front_face = front_face;
             desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), fetch_layout];
-            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
         Ok(Self {
             pipelines: [

@@ -5,7 +5,7 @@
 
 use euc_lighting::{AoMethod, GiMethod, LightDesc, LightingFeature, LightingSettings, LIT_HDR};
 use euc_math::{DVec3, Vec3, WorldPos};
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::{
     BuildContext, FrameInput, InsertionPoint, InstanceDesc, MaterialParams, MeshData, PassKind,
     PrepareContext, RenderError, RenderFeature, RenderGraph, Renderer, RendererDesc, ResourceUse,
@@ -64,7 +64,7 @@ fn fs() -> @location(0) vec4<f32> {{
             write_mask: 0b1000,
             ..ColorTarget::new(Format::Rgba16Float)
         }];
-        self.pipeline = Some(ready_pipeline(
+        self.pipeline = Some(create_pipeline(
             ctx.device,
             ctx.shaders,
             PipelineDesc::Graphics(desc),

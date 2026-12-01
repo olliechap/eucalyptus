@@ -44,7 +44,7 @@ use euc_materials::{
 };
 use euc_math::{Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, FORWARD_VOLUME_WGSL, MEDIA_WGSL, VIEW_WGSL};
 use euc_renderer::{
     media_layout_entries, BuildContext, ForwardFogReads, ForwardLightReads, ForwardVolumeReads,
@@ -1986,7 +1986,7 @@ impl RenderFeature for VfxFeature {
         );
         let debug_source = format!("{VIEW_WGSL}{DEBUG_WGSL}");
         let compute_pipeline = |source: &str, entry: &str, layout: BindGroupLayout| {
-            ready_pipeline(
+            create_pipeline(
                 device,
                 ctx.shaders,
                 PipelineDesc::Compute(ComputePipelineDesc {
@@ -2026,7 +2026,7 @@ impl RenderFeature for VfxFeature {
                 cull: CullMode::None,
                 ..RasterState::default()
             };
-            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
         let overdraw = [
             overdraw_pipeline(VfxRenderer::Sprite)?,
@@ -2050,7 +2050,7 @@ impl RenderFeature for VfxFeature {
                 cull: CullMode::None,
                 ..RasterState::default()
             };
-            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
         let debug_lines = debug_pipeline("vfx.debug_lines", PrimitiveTopology::LineList)?;
         let debug_quads = debug_pipeline("vfx.debug_panel", PrimitiveTopology::TriangleList)?;
@@ -2082,7 +2082,7 @@ impl RenderFeature for VfxFeature {
             "{VIEW_WGSL}{COMMON_WGSL}{MEDIA_WGSL}\
              const FOG_MEDIA_MAX_FROXELS: u32 = {FOG_MEDIA_MAX_FROXELS}u;\n{FOG_MEDIA_WGSL}"
         );
-        let media_splat = ready_pipeline(
+        let media_splat = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {
@@ -2109,7 +2109,7 @@ impl RenderFeature for VfxFeature {
                 cull: CullMode::None,
                 ..RasterState::default()
             };
-            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?
         };
         let upload = BufferUsage::STORAGE | BufferUsage::COPY_DST;
         let jobs = device.create_buffer(&BufferDesc::new(
@@ -2355,7 +2355,7 @@ impl RenderFeature for VfxFeature {
                     Some(Ok(kernel)) => {
                         let source = format!("{VIEW_WGSL}{COMMON_WGSL}{SIM_WGSL}{}", kernel.wgsl);
                         let pipeline = |entry: &str| {
-                            ready_pipeline(
+                            create_pipeline(
                                 device,
                                 ctx.shaders,
                                 PipelineDesc::Compute(ComputePipelineDesc {

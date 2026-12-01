@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use euc_math::Vec3;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::vis::{VertexSource, VisCluster, VIS_CLUSTER_TRIANGLES};
 use euc_renderer::{
@@ -833,7 +833,7 @@ impl MeshletPath {
         let source = format!(
             "{VIEW_WGSL}{SCENE_WGSL}{MESHLET_HEADER_WGSL}{BAND_WGSL}{OCCLUSION_WGSL}{PICK_LOD_WGSL}{ID_RASTER_WGSL}{MESHLET_CULL_WGSL}"
         );
-        let cull = ready_pipeline(
+        let cull = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

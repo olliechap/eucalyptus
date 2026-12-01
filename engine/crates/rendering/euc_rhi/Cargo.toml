@@ -39,6 +39,10 @@ tracing = { workspace = true }
 wgpu = { workspace = true, features = ["webgl", "webgpu", "fragile-send-sync-non-atomic-wasm"] }
 
 # The browser-only tests run in node by `xtask wasm-test` (BUILD-33).
+[dev-dependencies]
+# The integration tests run a page's path (`Device::simulate_page`).
+euc_rhi = { path = ".", features = ["test-support"] }
+
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
 wasm-bindgen-test = { workspace = true }
 
@@ -49,6 +53,9 @@ harness = false
 [features]
 # The fuzz targets' entry points (`euc_rhi::fuzzing`); only `engine/fuzz` turns it on.
 fuzzing = []
+# `Device::simulate_page`: a native device that keeps a page's rules, for other crates' tests
+# (REND-47's K1). Turned on only under `[dev-dependencies]`; the layers check refuses it anywhere else.
+test-support = []
 
 [lints.rust]
 # `src/pso_disk.rs` allows it for one call, `wgpu::Device::create_pipeline_cache` (RHI-05).

@@ -69,6 +69,28 @@ pub struct FrameShot {
     pub frame: u64,
 }
 
+/// Reports a window frame's error once while it repeats, and forgets it after a frame that
+/// rendered (the #908 review's G3).
+fn frame_result(
+    said: &mut Option<String>,
+    program: &str,
+    result: Result<(), euc_renderer::RenderError>,
+) {
+    match result {
+        Ok(()) => *said = None,
+        Err(e) => {
+            let message = e.to_string();
+            if said.as_deref() != Some(message.as_str()) {
+                report!("{program}: frame: {message}");
+                *said = Some(message);
+            }
+        }
+    }
+}
+
+/// How long a client waits for its renderer's pipelines before it says so (REND-47).
+const UNREADY_REPORT_NS: u64 = 10_000_000_000;
+
 /// How a game's client starts.
 pub struct ClientDesc {
     /// The window's title.
@@ -430,6 +452,12 @@ pub struct Client {
     capture: Option<CaptureSession>,
     /// The frame checks [`Client::check_frame`] asked for (VER-40).
     frame_checks: crate::frame_check::FrameChecks,
+    /// Since when the renderer has not been ready (REND-47), in [`now_ns`] nanoseconds, and
+    /// whether the wait has been reported.
+    unready_since: Option<u64>,
+    unready_said: bool,
+    /// The last frame error reported: one that repeats each frame is said once (G3).
+    frame_error: Option<String>,
     /// Called at the end of each [`Client::apply_settings`] (GAME-52).
     settings_listeners: Vec<SettingsListener>,
 }
@@ -720,6 +748,9 @@ impl Client {
             overlay: Overlay::new(&desc.overlay),
             capture: None,
             frame_checks: crate::frame_check::FrameChecks::new(desc.frame_checks),
+            unready_since: None,
+            unready_said: false,
+            frame_error: None,
             settings_listeners: Vec::new(),
             frames: 0,
             frame_shots: desc.offscreen && !desc.shots.is_empty(),
@@ -1404,8 +1435,65 @@ impl Client {
         false
     }
 
+    /// A renderer still not ready after [`UNREADY_REPORT_NS`] says once which features it waits
+    /// for, on the console and a page's loading line (the #908 review's F3). It never draws
+    /// anyway: that frame would be partial.
+    fn wait_for_renderer(&mut self) {
+        let now = now_ns();
+        let since = *self.unready_since.get_or_insert(now);
+        if self.unready_said || now.saturating_sub(since) < UNREADY_REPORT_NS {
+            return;
+        }
+        self.unready_said = true;
+        let mut waiting = self.renderer.pending_features();
+        if waiting.is_empty() {
+            waiting.clone_from(&self.renderer.last_report().pending_features);
+        }
+        // A feature drawing with pipelines it is replacing is not held, but settling waits for
+        // it too (the #908 review's H1).
+        if waiting.is_empty() {
+            waiting.clone_from(&self.renderer.last_report().rebuilding_features);
+        }
+        // A pipeline that failed while it settled stalls the wait: the line names the error.
+        let line = match (&self.frame_error, waiting.is_empty()) {
+            (Some(error), true) => format!("{}: renderer: {error}", self.program),
+            _ => format!(
+                "{}: renderer: still compiling pipelines for {}",
+                self.program,
+                waiting.join(", ")
+            ),
+        };
+        report!("{line}");
+        #[cfg(target_arch = "wasm32")]
+        crate::web::set_status(&line);
+    }
+
     fn draw(&mut self, camera: &Camera, capture: Option<&Path>) -> Result<(), String> {
         self.frame_checks.poll();
+        // On a page the renderer's pipelines settle on a later poll (REND-47): until then no
+        // frame is drawn to the window, so a page never shows a partial one, and it keeps its
+        // loading line. Once ready, frames are drawn off screen until one holds nothing, since
+        // a feature may make pipelines in its first frame. Natively the renderer is settled
+        // when made.
+        if !self.renderer.settled() {
+            self.renderer.device().poll();
+            if self.renderer.ready() {
+                let (w, h) = self.size();
+                let mut warm =
+                    View::perspective(OFFSCREEN_VIEW, camera.position, camera.fov_y, w, h);
+                warm.rotation = camera.rotation;
+                let result = self.renderer.render(&FrameInput {
+                    views: std::slice::from_ref(&warm),
+                    time: self.time,
+                });
+                frame_result(&mut self.frame_error, &self.program, result.map(|_| ()));
+            }
+            if !self.renderer.settled() {
+                self.wait_for_renderer();
+                return Ok(());
+            }
+        }
+        self.unready_since = None;
         let (w, h) = self.size();
         let mut view = View::perspective(WINDOW_VIEW, camera.position, camera.fov_y, w, h);
         view.rotation = camera.rotation;
@@ -1425,12 +1513,11 @@ impl Client {
                     Ok(Some(image)) => {
                         let view = view.with_target(ViewTarget::Texture(image.texture()));
                         self.latency.mark(LatencyPoint::RenderSubmit, now_ns());
-                        if let Err(e) = self.renderer.render(&FrameInput {
+                        let result = self.renderer.render(&FrameInput {
                             views: std::slice::from_ref(&view),
                             time,
-                        }) {
-                            report!("{}: frame: {e}", self.program);
-                        }
+                        });
+                        frame_result(&mut self.frame_error, &self.program, result.map(|_| ()));
                         #[cfg(feature = "world")]
                         draw_boot_warmup(
                             &self.program,

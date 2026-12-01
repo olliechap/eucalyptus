@@ -60,7 +60,7 @@ use crate::map_casters::{
 use euc_geometry_format::impostor::{frames_around, FrameWeight, Impostor, PlaneFormat};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
+use euc_renderer::deferred::{create_pipeline, gbuffer_uses};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, GeometryId, GpuScene, GraphBufferDesc, InsertionPoint,
@@ -2493,7 +2493,7 @@ impl RenderFeature for ImpostorFeature {
                 ..RasterState::default()
             };
             shadow.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
-            let shadow = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(shadow))?;
+            let shadow = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(shadow))?;
             let mut desc =
                 GraphicsPipelineDesc::new(label, ctx.shaders.stage(source, "vs_impostor"));
             desc.fragment = Some(ctx.shaders.stage(source, "fs_impostor"));
@@ -2510,7 +2510,7 @@ impl RenderFeature for ImpostorFeature {
                 ..RasterState::default()
             };
             desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
-            let main = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+            let main = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
             Ok::<_, RenderError>((main, shadow))
         };
         let (pipeline, shadow_pipeline) = pipelines(&cpu_source, layout, IMPOSTOR_PASS)?;
@@ -2534,7 +2534,7 @@ impl RenderFeature for ImpostorFeature {
         )?;
         let cull_source =
             format!("{VIEW_WGSL}{IMPOSTOR_SEGMENT_WGSL}{IMPOSTOR_CULL_WGSL}{OCCLUSION_WGSL}");
-        let cull = ready_pipeline(
+        let cull = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

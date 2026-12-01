@@ -9,7 +9,7 @@
 //! [`crate::clouds`] holds the CPU twin of each.
 
 use euc_math::WorldPos;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{PrepareContext, RenderError};
 use euc_rhi::{
@@ -1314,7 +1314,7 @@ impl CloudGpu {
         let comp = ShaderStages::COMPUTE;
         let consts = format!("{}{}", constants(), cloud_constants());
         let compute = |label: &str, source: &str, entry: &str, layouts: Vec<BindGroupLayout>| {
-            ready_pipeline(
+            create_pipeline(
                 device,
                 ctx.shaders,
                 PipelineDesc::Compute(ComputePipelineDesc {
@@ -1438,7 +1438,7 @@ impl CloudGpu {
             BlendMode::Premultiplied,
         )];
         desc.layouts = vec![ctx.view_layout, apply_layout];
-        let apply_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let apply_pipeline = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
 
         let sky_layout = layout(
             device,
@@ -1494,7 +1494,7 @@ impl CloudGpu {
             BlendMode::Premultiplied,
         )];
         desc.layouts = vec![ctx.view_layout, flat_layout];
-        let flat_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let flat_pipeline = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
 
         let density_layout = layout(device, "env.cloud_density", frag, &maps)?;
         let source = format!(
@@ -1509,7 +1509,7 @@ impl CloudGpu {
         desc.fragment = Some(ctx.shaders.stage(&source, "fs_cloud_density"));
         desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
         desc.layouts = vec![ctx.view_layout, density_layout];
-        let density_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let density_pipeline = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
 
         let stand_in = |label: &str, format: Format, usage: TextureUsage| {
             device.create_texture(&TextureDesc::d2(label, 1, 1, format, usage))

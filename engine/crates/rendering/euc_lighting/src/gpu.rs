@@ -1,6 +1,6 @@
 //! Small helpers the lighting passes share: layouts, fullscreen pipelines and draws.
 
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::graph::{GraphTexture, PassBuilder, PassContext, TextureRead};
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::RenderError;
@@ -58,7 +58,7 @@ pub(crate) fn fullscreen_pipeline_targets(
     desc.fragment = Some(shaders.stage(&source, entry));
     desc.color_targets = targets.iter().map(|f| ColorTarget::new(*f)).collect();
     desc.layouts = layouts;
-    ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+    create_pipeline(device, shaders, PipelineDesc::Graphics(desc))
 }
 
 /// Declares sampled reads of the named textures; `None` for names the graph does not have.

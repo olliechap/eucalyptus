@@ -191,7 +191,7 @@ pub(crate) fn built(
     let label = desc.label.clone();
     let cache = device.pipeline_cache();
     let handle = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), library);
-    if cache.status(handle) != PipelineStatus::Ready {
+    if cache.status(handle) == PipelineStatus::Failed {
         return Err(RhiError::Pipeline(
             cache
                 .error(handle)

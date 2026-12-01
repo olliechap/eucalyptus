@@ -31,7 +31,7 @@ use euc_asset_db::AssetId;
 use euc_io::ResidencyManager;
 use euc_memory::{MemorySystem, PressureLevel, SubscriptionId};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, DebugView, InsertionPoint, PassKind, PrepareContext,
@@ -1046,7 +1046,7 @@ impl VirtualTextureFeature {
         desc.fragment = Some(ctx.shaders.stage(&source, "fs_vt_residency"));
         desc.color_targets = vec![ColorTarget::new(ctx.output_format)];
         desc.layouts = vec![ctx.view_layout, layout];
-        let pipeline = ready_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
+        let pipeline = create_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
             .inspect_err(|e| eprintln!("renderer: the vt_residency view is off: {e}"))
             .ok()?;
         let overlay = ResidencyOverlay {

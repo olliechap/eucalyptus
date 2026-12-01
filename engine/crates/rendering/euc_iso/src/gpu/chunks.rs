@@ -298,7 +298,7 @@ impl GpuChunkCache {
             desc.depth = depth;
             desc.layouts = vec![layout];
             let p = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), &library);
-            if cache.status(p) != PipelineStatus::Ready {
+            if cache.status(p) == PipelineStatus::Failed {
                 return Err(RhiError::Pipeline(
                     cache.error(p).unwrap_or_else(|| format!("{label} failed")),
                 ));

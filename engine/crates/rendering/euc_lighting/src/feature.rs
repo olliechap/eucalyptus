@@ -36,7 +36,7 @@ use euc_geometry::{
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::drawn_transform;
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
+use euc_renderer::deferred::{create_pipeline, ScenePipelines};
 use euc_renderer::shaders::{CAPTURE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, CaptureBlock, CaptureLists, ForwardCascade,
@@ -1938,6 +1938,9 @@ pub struct LightingFeature {
     /// the graph names of the resources of the table the resolve was built with, in binding
     /// order.
     models: (u64, Vec<String>),
+    /// A resolve for a newer table, with its shadow layout and resource names, drawn once it is
+    /// `Ready`; until then the last one draws (the #908 review's G2).
+    replacing: Option<(u64, PipelineHandle, BindGroupLayout, Vec<String>)>,
     /// The reflection captures' cube array and what each slot holds (LGT-17).
     capture_array: Option<CaptureArray>,
     residency: CaptureResidency,
@@ -2039,6 +2042,7 @@ impl LightingFeature {
             timer: GpuTimer::default(),
             lightmap_frame: LightmapFrame::default(),
             models: (0, Vec::new()),
+            replacing: None,
             capture_array: None,
             residency: CaptureResidency::default(),
             pool_views: Vec::new(),
@@ -2514,6 +2518,10 @@ impl RenderFeature for LightingFeature {
         Self::NAME
     }
 
+    fn rebuilding(&self) -> bool {
+        self.replacing.is_some()
+    }
+
     /// Its resolve writes the lit HDR in place of the deferred path's stand-in.
     fn uses(&self) -> Vec<ResourceUse> {
         vec![ResourceUse::new(
@@ -2612,7 +2620,7 @@ impl RenderFeature for LightingFeature {
             ],
         )?;
         let cluster_source = format!("{VIEW_WGSL}{COMMON_WGSL}{CAPTURE_WGSL}{CLUSTER_WGSL}");
-        let cluster = ready_pipeline(
+        let cluster = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {
@@ -2661,7 +2669,7 @@ impl RenderFeature for LightingFeature {
         )?;
         let volume_source =
             format!("{VIEW_WGSL}{COMMON_WGSL}{AMBIENT_WGSL}{SHADOW_LOOKUP_WGSL}{VOLUME_WGSL}");
-        let volume = ready_pipeline(
+        let volume = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {
@@ -2939,6 +2947,7 @@ impl RenderFeature for LightingFeature {
             return Ok(());
         }
         self.timer.begin_frame();
+        self.refresh_models(ctx.device, ctx.shaders, ctx.scene.shading_models());
         let device = ctx.device;
         let origin = ctx.scene.origin();
         // The materials whose card captures the surface cache wants (LGT-43); the material
@@ -3632,42 +3641,81 @@ impl LightingFeature {
         Ok(true)
     }
 
+    /// Rebuilds the resolve for a changed shading model table, once per table: a resolve that
+    /// fails keeps the last good one, whose resources stay bound. Run from `prepare`, so on a
+    /// page the new pipeline is the feature's own and the frame holds it while it is pending
+    /// (REND-47; the #908 review's F4).
+    fn refresh_models(
+        &mut self,
+        device: &Device,
+        shaders: &ShaderLibrary,
+        models: &ShadingModelTable,
+    ) {
+        let Some(mut gpu) = self.gpu else {
+            return;
+        };
+        let generation = models.generation();
+        let asked = self
+            .replacing
+            .as_ref()
+            .is_some_and(|(g, ..)| *g == generation);
+        if self.models.0 != generation && !asked {
+            let made = euc_renderer::deferred::replacing(|| {
+                Self::resolve_pipeline(
+                    device,
+                    shaders,
+                    [gpu.view_layout, gpu.resolve_tex_layout, gpu.data_layout],
+                    models,
+                )
+            });
+            match made {
+                Ok((resolve, shadow_layout)) => {
+                    let names = models.resources().map(|r| r.graph_name.clone()).collect();
+                    self.replacing = Some((generation, resolve, shadow_layout, names));
+                }
+                Err(err) => {
+                    (self.models.0, self.replacing) = (generation, None);
+                    self.shared.lock().model_error = Some(err.to_string());
+                }
+            }
+        }
+        // The last resolve draws until the new one is ready; natively that is now.
+        let Some((generation, resolve, _, _)) =
+            self.replacing.as_ref().map(|r| (r.0, r.1, r.2, ()))
+        else {
+            return;
+        };
+        match euc_renderer::deferred::replacement_status(device, &[resolve]) {
+            (euc_rhi::PipelineStatus::Ready, _) => {
+                if let Some((_, resolve, shadow_layout, names)) = self.replacing.take() {
+                    gpu.resolve = resolve;
+                    gpu.shadow_layout = shadow_layout;
+                    self.gpu = Some(gpu);
+                    euc_renderer::deferred::adopt(&[resolve]);
+                    self.models = (generation, names);
+                    self.shared.lock().model_error = None;
+                }
+            }
+            (euc_rhi::PipelineStatus::Failed, error) => {
+                (self.models.0, self.replacing) = (generation, None);
+                self.shared.lock().model_error = Some(error.unwrap_or_default());
+            }
+            (euc_rhi::PipelineStatus::Pending, _) => {}
+        }
+    }
+
     fn build_view(
         &mut self,
         view: &View,
         graph: &mut RenderGraph,
         ctx: &BuildContext<'_>,
     ) -> Result<(), RenderError> {
-        let Some(mut gpu) = self.gpu else {
+        // Made in `prepare` once the table changes; here only if it changed after that.
+        self.refresh_models(ctx.device, ctx.shaders, ctx.scene.shading_models());
+        let Some(gpu) = self.gpu else {
             return Ok(());
         };
         let device = ctx.device;
-        let models = ctx.scene.shading_models();
-        if self.models.0 != models.generation() {
-            // Tried once per table: a resolve that fails keeps the last good one, whose
-            // resources stay bound.
-            match Self::resolve_pipeline(
-                device,
-                ctx.shaders,
-                [gpu.view_layout, gpu.resolve_tex_layout, gpu.data_layout],
-                models,
-            ) {
-                Ok((resolve, shadow_layout)) => {
-                    gpu.resolve = resolve;
-                    gpu.shadow_layout = shadow_layout;
-                    self.gpu = Some(gpu);
-                    self.models = (
-                        models.generation(),
-                        models.resources().map(|r| r.graph_name.clone()).collect(),
-                    );
-                    self.shared.lock().model_error = None;
-                }
-                Err(err) => {
-                    self.models.0 = models.generation();
-                    self.shared.lock().model_error = Some(err.to_string());
-                }
-            }
-        }
         let model_names = self.models.1.clone();
         // SDF GI's surface cache (LGT-09), once a frame, before any view's passes.
         self.surface_cache_passes(device, ctx.shaders, ctx.scene, graph, view, ctx.frame)?;

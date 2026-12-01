@@ -132,6 +132,7 @@ where
                 running: None,
                 error: None,
                 opening: None,
+                shown: false,
             });
             Ok(())
         });
@@ -213,6 +214,10 @@ struct Runner<G, F> {
     /// on its way (RHI-33).
     #[cfg(target_arch = "wasm32")]
     opening: Option<(F, Opened)>,
+    /// On a page, whether the loading line has gone: at the first frame drawn once the
+    /// renderer's pipelines have settled (REND-47), not when the game is made.
+    #[cfg(target_arch = "wasm32")]
+    shown: bool,
 }
 
 impl<G, F> Runner<G, F>
@@ -224,8 +229,7 @@ where
     fn make_game(&mut self, event_loop: &ActiveEventLoop, opened: Result<Client, String>, make: F) {
         match opened.and_then(|client| start_game(client, make)) {
             Ok(running) => {
-                #[cfg(target_arch = "wasm32")]
-                crate::web::started();
+                // On a page the loading line stays until the first frame is drawn (REND-47).
                 self.running = Some(running);
             }
             Err(e) => {
@@ -337,7 +341,14 @@ where
                 }
             }
             WindowEvent::RedrawRequested => match frame(client, game) {
-                Ok(true) => {}
+                Ok(true) => {
+                    // The game draws from the first frame its renderer is ready for (REND-47).
+                    #[cfg(target_arch = "wasm32")]
+                    if !self.shown && client.renderer.settled() {
+                        crate::web::started();
+                        self.shown = true;
+                    }
+                }
                 Ok(false) => event_loop.exit(),
                 Err(e) => {
                     #[cfg(target_arch = "wasm32")]

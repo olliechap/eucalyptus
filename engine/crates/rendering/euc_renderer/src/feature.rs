@@ -290,6 +290,23 @@ pub trait RenderFeature: Send {
         false
     }
 
+    /// Fixed pipelines the feature did not make through [`crate::deferred::create_pipeline`]
+    /// in its `register` or `prepare`, such as ones made before it was added, that count toward
+    /// [`crate::Renderer::ready`] as its own (REND-47): the materials feature's pinned
+    /// fallbacks. Asked each frame and by `ready`. While one is `Pending` the feature is held;
+    /// one that `Failed` is the feature's own to report, not the frame's error.
+    fn pipelines(&self) -> Vec<euc_rhi::PipelineHandle> {
+        Vec::new()
+    }
+
+    /// Whether the feature is drawing with pipelines it is replacing, until the replacements
+    /// settle (the #908 review's G2): the deferred and lighting features after the shading-model
+    /// table changes. It never holds the feature, but [`crate::Renderer::settled`] waits for it,
+    /// so a page's first shown frame has the table the native one has.
+    fn rebuilding(&self) -> bool {
+        false
+    }
+
     /// Once, when added: create pipelines and persistent resources.
     fn register(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         Ok(())

@@ -4439,7 +4439,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-35 | todo |
+| P4w | M | RHI-35 | review |
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`, its addendum; ruling `reviews/p4w-rhi35-plan-ruling.md`
 Q6 to Q9). On a WebGPU page every pipeline is `Pending` until a later poll (RHI-34), but the 3D
@@ -4461,7 +4461,39 @@ first pipeline there. A native run, and so the WebGPU profile, cannot see it.
   `test-support` a non-default euc_rhi feature. Crates enable it only under `[dev-dependencies]`
   (euc_lighting now, euc_renderer here), and `xtask check-server` or the layers check fails if a
   `[dependencies]` entry enables `euc_rhi/test-support`. Until then nothing outside tests calls
-  `simulate_page`.
+  `simulate_page`. **Done:** euc_rhi's `test-support` feature gates both; euc_rhi's own integration tests
+  and euc_lighting turn it on under `[dev-dependencies]`, and the layers check in `xtask
+  check-deps` refuses a test-only feature of an engine crate turned on by a normal or build
+  dependency, or by a feature that is not itself test-only
+  (`a_test_only_feature_outside_dev_dependencies_is_refused`), and by a crate's own test-only
+  feature named bare from a feature that is not (`default = ["test-support"]`; the #908 review's
+  C2), but for `euc_renderer`'s `tools = ["test-scene"]`, allowed with its reason.
+- **Built (review):** as the module spec's REND-47 paragraph says. `deferred::create_pipeline`
+  replaces `ready_pipeline` and the copies in `euc_renderer_vt` and `euc_iso`; `Renderer::ready`,
+  features held whole with `FrameReport::pending_features`, the client's ready gate and the
+  page's loading line, `IsoGpu::ready`, `PipelineCache::released`. Tests: `tests/page_pipelines.rs`
+  (three), the released asserts in `released_pipelines_wait_for_their_last_submit`.
+- **#908 review (F2 to F5):** `RenderFeature::pipelines` (the materials feature's pinned
+  fallbacks), `Renderer::pending_features` and the client's one report after about 10 s,
+  `Renderer::settled` and the client's off-screen frames until a frame holds nothing, the
+  deferred and lighting features' shading-model pipelines made in `prepare`, `build` recorded
+  too, and the recording's drop guard with its once-per-label line on a page. Test:
+  `euc_client`'s `tests/page_ready.rs`.
+- **#908 second review (G1 to G4):** `Renderer::settled` is one-way; the deferred and lighting
+  shading-model rebuilds keep the old pipelines until the replacements are `Ready`
+  (`deferred::replacing`, `adopt`, `replacement_status`), which amends the first review's
+  answer to Q6, and `Renderer::settled` waits for them (`RenderFeature::rebuilding`); a pipeline that fails during warm-up is said once and named on the loading
+  line; and a materials stage fallback that fails at a page's poll refuses its stage as a native
+  add does (the materials spec). The renderer asks the pipeline cache whether a recorded handle
+  was released (`PipelineCache::released`) while it holds features; releases happen on the
+  render thread today, and a single locked `settled(handle)` query is the fix if releases ever
+  move off the render thread. Tests: the fourth case of `tests/page_pipelines.rs`, and
+  `euc_materials`' `a_failed_stage_gives_back_its_pipelines_natively_and_on_a_page`.
+- **#908 third review (H1, H2):** `FrameReport::rebuilding_features` names the features
+  `RenderFeature::rebuilding`; the client's 10 s line names them when nothing is held, and
+  `page_ready` asserts that the first warm frame held or rebuilt one. The materials runtime
+  checks only the stages added while a fallback was `Pending`, until they settle
+  (`MaterialCounters::unsettled_stages`, 0 natively), so a native frame does no work there.
 
 **Tests.** On a device under `Device::simulate_page`, a `Renderer` with its pipelines `Pending`
 reports `ready()` false and presents nothing; after a poll it is ready and its first frame matches

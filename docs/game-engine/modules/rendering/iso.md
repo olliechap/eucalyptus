@@ -123,6 +123,11 @@ paints the baked rasters in every layer and keeps the decal for chunks baked lat
 animated ground leaving the repaint; `invalidate` drops the chunks a shadow reaches. Readback
 fills `Texel::shadowed` from the mark.
 
+**Review (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
+when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and
+`IsoGpu::ready` says whether every pipeline on the device has settled, so a page draws its first
+iso frame once it is true.
+
 **Still to do.** Recording the iso draw itself inside the canvas pass (today it is submitted just
 before the frame and only the copy is in the pass). On the GPU, `shade_with`'s per-call offset
 and `light_rgba` stay CPU only.

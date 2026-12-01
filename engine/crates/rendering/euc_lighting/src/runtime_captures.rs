@@ -25,7 +25,7 @@
 //! (`lighting.capture_face`, `_downsample`, `_prefilter`, `_encode`, `_relight`), for the
 //! bench rows (LGT-31).
 
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::{InsertionPoint, PassKind, RenderError, RenderGraph, TextureRead, View, ViewId};
 use euc_rhi::{
     AddressMode, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc,
@@ -198,7 +198,7 @@ impl CaptureUpdate {
          -> Result<(PipelineHandle, BindGroupLayout), RenderError> {
             let group = layout(device, label, entries)?;
             let source = format!("{CAPTURE_COMMON_WGSL}{part}");
-            let handle = ready_pipeline(
+            let handle = create_pipeline(
                 device,
                 shaders,
                 PipelineDesc::Compute(ComputePipelineDesc {
@@ -892,7 +892,7 @@ fn relight_pipeline(
         ],
     )?;
     let source = format!("{CAPTURE_COMMON_WGSL}{CAPTURE_RELIGHT_WGSL}");
-    let handle = ready_pipeline(
+    let handle = create_pipeline(
         device,
         shaders,
         PipelineDesc::Compute(ComputePipelineDesc {
@@ -930,7 +930,7 @@ fn encode_pipeline(
             (c, BindingType::StorageBuffer { read_only: false }),
         ],
     )?;
-    let handle = ready_pipeline(
+    let handle = create_pipeline(
         device,
         shaders,
         PipelineDesc::Compute(ComputePipelineDesc {

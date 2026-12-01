@@ -73,7 +73,7 @@ use euc_ecs::World;
 use euc_materials::{FoliagePass, FoliageStage, FoliageStageId, MaterialRuntime, SharedRuntime};
 use euc_math::{Vec2, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::{
     gbuffer_uses, BuildContext, InsertionPoint, Mat4Ext, MaterialId, PassKind, PrepareContext,
     RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse, UseKind, View, ViewKind,
@@ -1317,7 +1317,7 @@ impl GroundCoverFeature {
         }
         let device = ctx.device;
         let compact_layout = device.create_bind_group_layout(&compact_layout_desc())?;
-        let compact = ready_pipeline(
+        let compact = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {
@@ -1417,7 +1417,7 @@ impl RenderFeature for GroundCoverFeature {
                 BindingType::STORAGE_RW,
             ],
         ))?;
-        let scatter = ready_pipeline(
+        let scatter = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {
@@ -1449,7 +1449,7 @@ impl RenderFeature for GroundCoverFeature {
             ShaderStages::COMPUTE,
             &[BindingType::STORAGE_RW, BindingType::UniformBuffer],
         ))?;
-        let interaction = ready_pipeline(
+        let interaction = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

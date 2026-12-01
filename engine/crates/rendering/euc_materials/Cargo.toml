@@ -42,6 +42,8 @@ euc_memory = { workspace = true }
 euc_verify_harness = { workspace = true }
 # The shared visibility-buffer test scene (MAT-03).
 euc_renderer = { workspace = true, features = ["test-scene"] }
+# `Device::simulate_page` for the page refusal test (the #908 review's G4).
+euc_rhi = { workspace = true, features = ["test-support"] }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -3,7 +3,7 @@
 //!
 //! [`CpuRadianceCache`]: crate::radiance_cache::CpuRadianceCache
 
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::RenderError;
 use euc_rhi::BindGroupLayout;
 use euc_rhi::{
@@ -370,7 +370,7 @@ fn pipeline(
     let source = format!(
         "const TRACE_M: f32 = {SURFACE_CACHE_TRACE_M:?};\n{UPDATE_WGSL}{SURFACE_CACHE_TRACE_WGSL}"
     );
-    let handle = ready_pipeline(
+    let handle = create_pipeline(
         device,
         shaders,
         PipelineDesc::Compute(ComputePipelineDesc {

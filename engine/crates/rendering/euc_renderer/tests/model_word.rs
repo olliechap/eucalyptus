@@ -7,7 +7,7 @@ mod common;
 
 use common::Capture;
 use euc_math::{DVec3, WorldPos};
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::{
     BuildContext, FrameInput, InsertionPoint, InstanceDesc, MaterialParams, MeshData, PassKind,
     PrepareContext, RenderError, RenderFeature, RenderGraph, Renderer, RendererDesc, ResourceUse,
@@ -80,7 +80,7 @@ impl RenderFeature for Stamp {
             write_mask: self.write_mask,
             ..ColorTarget::new(Format::Rgba16Float)
         }];
-        self.pipeline = Some(ready_pipeline(
+        self.pipeline = Some(create_pipeline(
             ctx.device,
             ctx.shaders,
             PipelineDesc::Graphics(desc),
@@ -158,7 +158,7 @@ impl RenderFeature for Decode {
         desc.fragment = Some(ctx.shaders.stage(&source, "fs"));
         desc.color_targets = vec![ColorTarget::new(Format::Rgba32Float)];
         desc.layouts = vec![layout];
-        let pipeline = ready_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let pipeline = create_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))?;
         self.pipeline = Some((pipeline, layout));
         Ok(())
     }

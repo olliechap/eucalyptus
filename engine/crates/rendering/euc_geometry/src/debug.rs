@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::mesh::{SKINNED_STRIDE, STATIC_STRIDE};
 use euc_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
@@ -216,7 +216,7 @@ impl RenderFeature for GeometryDebugFeature {
                 });
                 desc.color_targets = vec![ColorTarget::blended(output, BlendMode::Alpha)];
                 desc.layouts = layouts.clone();
-                out.push(ready_pipeline(
+                out.push(create_pipeline(
                     device,
                     ctx.shaders,
                     PipelineDesc::Graphics(desc),

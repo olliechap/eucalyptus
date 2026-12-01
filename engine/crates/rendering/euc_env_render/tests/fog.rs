@@ -19,7 +19,7 @@ use euc_materials::{
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FORWARD_FOG_WGSL, MEDIA_WGSL, VIEW_WGSL};
 use euc_renderer::{
     forward_fog_layout_entries, media_fixed, media_layout_entries, ForwardFogReads, MediaGrid,
@@ -1321,7 +1321,7 @@ impl RenderFeature for Pane {
             BlendMode::Premultiplied,
         )];
         desc.layouts = vec![ctx.view_layout, pane_layout, fog_layout];
-        let pipeline = euc_renderer::deferred::ready_pipeline(
+        let pipeline = euc_renderer::deferred::create_pipeline(
             ctx.device,
             ctx.shaders,
             PipelineDesc::Graphics(desc),
@@ -1581,7 +1581,7 @@ impl RenderFeature for SmokeWriter {
                 media_add(media_index(f, id), w, vec3<f32>({ar:?}, {ag:?}, {ab:?}) * w);
             }}"
         );
-        let pipeline = ready_pipeline(
+        let pipeline = create_pipeline(
             ctx.device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

@@ -20,7 +20,7 @@
 //! to the froxel's own medium before it lights the sum.
 
 use euc_math::{Vec3, WorldPos};
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
     forward_fog_layout_entries, forward_light_layout_entries, PrepareContext, RenderError,
@@ -739,7 +739,7 @@ impl FogGpu {
             forward_light_layout_entries(comp),
         ))?;
         let compute = |label: &str, source: &str, entry: &str, layouts: Vec<BindGroupLayout>| {
-            ready_pipeline(
+            create_pipeline(
                 device,
                 ctx.shaders,
                 PipelineDesc::Compute(ComputePipelineDesc {
@@ -790,7 +790,7 @@ impl FogGpu {
             BlendMode::Premultiplied,
         )];
         desc.layouts = vec![ctx.view_layout, apply_layout, apply_fog_layout];
-        let apply_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let apply_pipeline = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
         let volumes = device.create_buffer(&BufferDesc::new(
             "env.fog_volumes",
             VOLUME_BYTES * MAX_FOG_VOLUMES as u64,

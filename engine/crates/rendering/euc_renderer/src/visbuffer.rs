@@ -46,7 +46,7 @@ use euc_rhi::{
 };
 
 use crate::deferred::{
-    ready_pipeline, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
+    create_pipeline, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
     GBUFFER_MOTION, GBUFFER_NORMAL,
 };
 use crate::feature::{BuildContext, PrepareContext, RenderFeature, ResourceUse, UseKind};
@@ -547,7 +547,7 @@ impl RenderFeature for VisBufferFeature {
             desc.raster.cull = cull;
             desc.raster.front_face = front_face;
             desc.layouts = vec![ctx.view_layout, scene_layout, fetch_layout];
-            ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+            create_pipeline(device, shaders, PipelineDesc::Graphics(desc))
         };
         let raster = [
             raster(CullMode::Back, FrontFace::Ccw, "renderer.vis_raster")?,
@@ -564,7 +564,7 @@ impl RenderFeature for VisBufferFeature {
         ];
         let classify_source = format!("{VIEW_WGSL}{SCENE_WGSL}{CLASSIFY_WGSL}");
         let classify = |entry: &str| {
-            ready_pipeline(
+            create_pipeline(
                 device,
                 shaders,
                 PipelineDesc::Compute(ComputePipelineDesc {
@@ -597,7 +597,7 @@ impl RenderFeature for VisBufferFeature {
         ];
         desc.raster.cull = CullMode::None;
         desc.layouts = vec![ctx.view_layout, scene_layout, resolve_layout];
-        let resolve = ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))?;
+        let resolve = create_pipeline(device, shaders, PipelineDesc::Graphics(desc))?;
         self.gpu = Some(VisGpu {
             raster,
             classify,
