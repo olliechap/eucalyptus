@@ -221,7 +221,7 @@ once, while the ring is full; motion coalesces there and presses never do. Backe
 - Linux evdev, with the kernel's `CLOCK_MONOTONIC` event times mapped onto `now_ns`, and the
   buttons read back after `SYN_DROPPED` so a lost release is still sent.
 - Windows Raw Input on a message-only window, stamped at read with `now_ns`, in MMCSS "Games".
-  It compiles for `x86_64-pc-windows-msvc` but has not been run.
+  It compiles for `x86_64-pc-windows-msvc`, and ran on Windows in the person check below.
 - Elsewhere, and wherever a backend cannot open, the client stays on winit device events, and
   `RawInput::mouse_backend` and `raw_mouse_error` report it.
 
@@ -233,6 +233,15 @@ Still open:
   click each button; it prints `PASS` when the median rate is at least 900 events a second and
   presses equal releases for every button. Paste `raw_mouse_rate.log` here. Linux evdev is covered
   by the tests.
+  Done (Ollie, 2026-12-01, a Surface Pro with Windows; both runs in full in
+  `evidence/plat05-ollie-2026-12-01/raw_mouse_rate-surface-pro.txt` in the project files), two
+  runs, both `PASS` on the `raw_input` backend:
+  - Run 1: peak 996/s, median 986/s over 13 moving seconds; gaps min 0.149 ms, median 0.999 ms,
+    max 34.171 ms; Left 2 presses and 2 releases (only Left pressed); ring 0 coalesced, 0
+    dropped.
+  - Run 2, every button: peak 997/s, median 979/s over 10 moving seconds; gaps median 0.999 ms,
+    max 20.465 ms; Left, Right, Middle, Back and Forward 1 press and 1 release each; ring 0
+    coalesced, 0 dropped.
 - Moved out (narrowed by delegated review, Decision Maker, 2026-11-22, `reviews/done-sweep/batch23-ruling-a.md` addendum D1): macOS IOHID is PLAT-18; raw keyboard and gamepads on the thread are PLAT-19.
 
 ### PLAT-06 Batched UDP and socket options

@@ -793,8 +793,11 @@ Differences from the text and limits:
 - Nothing was measured above 64 pixels or on real hardware, and no budget is checked.
 
 Still open:
-- Person check: look at depth of field, motion blur and each lens effect at a real resolution
-  on a real GPU, and approve or change the test bounds above; no stored picture was approved.
+- Person check, done (Ollie, 2026-12-01): he looked at depth of field, motion blur and the
+  lens effects on a Surface Pro (Intel Iris Xe, Windows) and wrote "Seems to work", with nine
+  screenshots (`evidence/post07-ollie-2026-12-01/` in the project files, `01` to `09`). This
+  is his visual approval of POST-07, and with it the test bounds above stand unchanged. No
+  stored picture was approved as a golden.
 - Person check: time `post.dof.*` at 4K on the reference GPU against the spec's 0.8 ms target
   (1.2 ms limit) for the cinematic tier, and `post.mblur.*`, which has no budget row yet.
 
