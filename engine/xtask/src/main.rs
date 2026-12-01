@@ -1352,8 +1352,10 @@ fn web(args: Vec<String>) {
         None => built.dir.clone(),
     };
     if let Some(shot) = &args.smoke {
+        let adapter;
         match web::smoke(&site, shot, args.fixture) {
             Ok(smoke) => {
+                adapter = smoke.adapter.clone();
                 for warning in &smoke.warnings {
                     println!("  page warning: {warning}");
                 }
@@ -1371,7 +1373,7 @@ fn web(args: Vec<String>) {
             }
         }
         if args.fixture {
-            web_smoke_golden(&root, shot);
+            web_smoke_golden(&root, shot, adapter.as_deref());
         }
     }
     if let Some(port) = args.serve
@@ -1385,7 +1387,7 @@ fn web(args: Vec<String>) {
 /// Compares the fixture's smoke screenshot with its golden by FLIP at the verify settings'
 /// thresholds (`euc-verify flip`), once a person has approved one (VER-31). Until then it says so
 /// and the smoke's own checks stand.
-fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path) {
+fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path, adapter: Option<&str>) {
     let golden = root.join(web::FIXTURE_GOLDEN);
     if !golden.is_file() {
         println!(
@@ -1394,6 +1396,30 @@ fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path) {
             shot.display()
         );
         return;
+    }
+    // The sizes are read here, so a size mismatch is never reported as "the screenshot differs"
+    // (the #907 review's R1).
+    let size = |path: &std::path::Path| {
+        image::image_dimensions(path).unwrap_or_else(|err| {
+            eprintln!("web smoke: cannot read {}: {err}", path.display());
+            std::process::exit(1);
+        })
+    };
+    match web::golden_verdict(
+        adapter,
+        size(shot),
+        size(&golden),
+        cfg!(target_os = "linux"),
+    ) {
+        web::GoldenVerdict::Compare => {}
+        web::GoldenVerdict::Skip(why) => {
+            println!("web smoke: {why}");
+            return;
+        }
+        web::GoldenVerdict::Fail(why) => {
+            eprintln!("web smoke: {why}");
+            std::process::exit(1);
+        }
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let passed = std::process::Command::new(cargo)

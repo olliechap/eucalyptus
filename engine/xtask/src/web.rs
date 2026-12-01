@@ -787,6 +787,54 @@ fn smoke_extra_switches() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// What the fixture's golden does with a smoke run's WebGL2 shot (VER-31; the #907 review's R1).
+#[derive(Debug, PartialEq, Eq)]
+pub enum GoldenVerdict {
+    /// SwiftShader at the golden's size: compare by FLIP.
+    Compare,
+    /// Not comparable, and not a failure: the reason, for one log line.
+    Skip(String),
+    /// SwiftShader on Linux at another size: the golden's own platform changed.
+    Fail(String),
+}
+
+/// Whether an adapter line names a software adapter: SwiftShader, of type `cpu`.
+fn software_adapter(adapter: &str) -> bool {
+    adapter.contains("SwiftShader") && adapter.contains("(cpu")
+}
+
+/// The golden came from SwiftShader on Linux at its own size, which is where ci runs, so only
+/// such a shot is compared. On Linux a SwiftShader shot of another size fails. Anything else (a
+/// hardware adapter on any OS, or SwiftShader at another size off Linux, where the page's canvas
+/// is not the golden's size) is skipped with a line naming the adapter and size.
+pub fn golden_verdict(
+    adapter: Option<&str>,
+    shot: (u32, u32),
+    golden: (u32, u32),
+    linux: bool,
+) -> GoldenVerdict {
+    let name = adapter
+        .map(|line| line.trim_start_matches(ADAPTER_LINE).trim())
+        .unwrap_or("an adapter it did not name");
+    let software = adapter.is_some_and(software_adapter);
+    let size = |(w, h): (u32, u32)| format!("{w}x{h}");
+    if software && shot == golden {
+        return GoldenVerdict::Compare;
+    }
+    if software && linux {
+        return GoldenVerdict::Fail(format!(
+            "the WebGL2 shot is {}, not the golden's {} on SwiftShader on Linux, where the golden was taken",
+            size(shot),
+            size(golden)
+        ));
+    }
+    GoldenVerdict::Skip(format!(
+        "golden not compared: the WebGL2 run drew on {name}, {}; the golden is SwiftShader's at {} (Linux)",
+        size(shot),
+        size(golden)
+    ))
+}
+
 /// The graphics API a smoke run's page draws with (RHI-34).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageGpu {
@@ -902,6 +950,9 @@ pub struct Smoke {
     pub shot: PathBuf,
     /// The WebGL2 run's screenshot at the second viewport ([`SMOKE_RESIZED`]), beside `shot`.
     pub resized: PathBuf,
+    /// The WebGL2 run's adapter line (`euc: gpu adapter ...`), which decides whether the golden
+    /// is compared ([`golden_verdict`]).
+    pub adapter: Option<String>,
     /// The WebGPU run's screenshot, beside `shot` (`<stem>-webgpu.png`), and its resized one.
     pub webgpu: PathBuf,
     pub webgpu_resized: PathBuf,
@@ -946,6 +997,7 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     Ok(Smoke {
         shot: gl.shot,
         resized: gl.resized,
+        adapter: gl.adapter,
         webgpu: webgpu.shot,
         webgpu_resized: webgpu.resized,
         warnings,
@@ -956,6 +1008,8 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
 struct Run {
     shot: PathBuf,
     resized: PathBuf,
+    /// The page's first adapter line (`euc: gpu adapter ...`), if it logged one.
+    adapter: Option<String>,
     warnings: Vec<String>,
 }
 
@@ -1012,7 +1066,11 @@ fn smoke_on(
     check_backend(&console_lines(&page.events), gpu)
         .map_err(|err| format!("web smoke failed: {err}"))?;
     // Which adapter drew, for every run's log (VER-40 C1).
-    for line in adapter_lines(&console_lines(&page.events)) {
+    let start_lines = console_lines(&page.events);
+    let adapter = adapter_lines(&start_lines)
+        .first()
+        .map(|line| line.to_string());
+    for line in adapter_lines(&start_lines) {
         println!("web smoke ({}): {line}", gpu.backend());
     }
     if fixture {
@@ -1158,6 +1216,7 @@ fn smoke_on(
     Ok(Run {
         shot: shot.to_path_buf(),
         resized,
+        adapter,
         warnings,
     })
 }
@@ -2184,6 +2243,41 @@ mod tests {
     }
 
     /// RHI-34 C8: the fixture's loss must be recovered, with no validation errors either side.
+    /// R1 of the #907 review: the golden compares only SwiftShader at its own size.
+    #[test]
+    fn the_golden_compares_only_swiftshader_at_its_size() {
+        use super::{golden_verdict, GoldenVerdict};
+        // The adapter lines of the Linux ci logs and of Ollie's Windows run.
+        let swiftshader = "euc: gpu adapter ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver) (cpu,  WebGL 2.0 (OpenGL ES 3.0 Chromium))";
+        let d3d11 = "euc: gpu adapter ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11) (integrated, WebGL 2.0 (OpenGL ES 3.0 Chromium))";
+        let golden = (960, 340);
+        assert_eq!(
+            golden_verdict(Some(swiftshader), golden, golden, true),
+            GoldenVerdict::Compare
+        );
+        assert!(matches!(
+            golden_verdict(Some(swiftshader), (936, 442), golden, true),
+            GoldenVerdict::Fail(why) if why.contains("936x442")
+        ));
+        assert!(matches!(
+            golden_verdict(Some(d3d11), (936, 442), golden, false),
+            GoldenVerdict::Skip(why) if why.contains("Iris") && why.contains("936x442")
+        ));
+        assert!(matches!(
+            golden_verdict(Some(swiftshader), (936, 442), golden, false),
+            GoldenVerdict::Skip(_)
+        ));
+        // A hardware adapter at the golden's size is still not compared.
+        assert!(matches!(
+            golden_verdict(Some(d3d11), golden, golden, true),
+            GoldenVerdict::Skip(_)
+        ));
+        assert!(matches!(
+            golden_verdict(None, golden, golden, true),
+            GoldenVerdict::Skip(_)
+        ));
+    }
+
     #[test]
     fn the_validation_error_lines_carry_their_text() {
         let lines: Vec<String> = [

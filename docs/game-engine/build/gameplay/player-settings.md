@@ -600,6 +600,28 @@ Still open:
 Person check: that a reader outside the declaring module is enough for `live` with the
 cross-module readers printed, rather than also requiring the owning module to list them.
 
+### SET-14 A page ranks its GPU without blocking
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | RHI-34 | todo |
+
+**Goal.** Filed by the #907 review (`reviews/p4w-pr907-review.md` C3). On a page every hardware
+GPU gets no recommended preset. The browser reports no video memory (`vram_mb` is 0), and
+`run_timed_pass` refuses on a page (it cannot wait), so `known_facts` returns `None` and
+`euc_client` logs that the GPU could not be ranked. Give a page a ranking that never waits. Two
+ways, and the WP chooses between them:
+- the canned pass over a few frames, with its timestamps read back without waiting (`start_read`),
+  and the facts filled in when they land;
+- a ranking from the browser's `GPUAdapterInfo` (vendor or architecture, such as
+  `intel gen-12lp`).
+
+**Tests.** On a device under `Device::simulate_page`, a hardware adapter gets facts the probe can
+rank, without a blocking call and without a validation error; the first launch records a preset.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (the probe);
+[rhi.md](../../modules/rendering/rhi.md) (RHI-34).
+
 ## Module rules for implementers
 
 1. A bad settings file never stops a boot; safe video always works.

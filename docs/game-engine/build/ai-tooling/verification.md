@@ -2238,9 +2238,9 @@ Still open:
 - Person check: BUILD-30, IO-16, APIPE-37 (carried from PLAT-24): build the `2d_top_down` starter with `xtask web --content <its cooked content.mpak> --serve`, open it in desktop Chrome on a machine with a real GPU, and confirm the loading line shows, then the game draws with its content and walks on the arrow keys; record the Chrome version and the OS.
 - Person check: RHI-33: in the same run, confirm the page drew through the async device path on WebGL2 (`PAGE_BACKEND`), and that an error before the first frame (serve the page without its `content.mpak`) reaches the console and the loading line.
 - Person check: RHI-34: in desktop Chrome on a machine with a real GPU, the fixture page logs `euc: gpu backend webgpu`, its marker turns green on the key, and after its device loss it logs `euc: gpu device recovered` and draws again; with `--disable-features=WebGPU` it logs `gl` and does the same; record the Chrome version and the OS (reviews/p4w-rhi34-smoke-ruling.md).
-  - Windows, WebGPU half (Ollie, 2026-12-01, `ci-logs/p4w/ver40-windows-ollie-7ff32c04.log`): desktop Chrome on a Surface Pro (Intel Iris Xe, `intel gen-12lp`) logged `webgpu`, recovered from the loss with no validation errors, and turned the marker green. Chrome's version was not recorded. Still open: the WebGL2 half on the real GPU, because that run drew on SwiftShader. The launcher now puts it on D3D11 there.
+  - Windows, WebGPU half (Ollie, 2026-12-01, `ci-logs/p4w/ver40-windows-ollie-7ff32c04.log`): at `7ff32c04`, desktop Chrome on a Surface Pro (Intel Iris Xe, `intel gen-12lp`) logged `webgpu`, recovered from the drill with `validation errors 0`, and turned the marker green on the key. Chrome's version was not recorded. Still open: the WebGL2 half on the real GPU. That run drew on SwiftShader; the launcher puts it on D3D11 there (`13cce910`, not yet run on hardware). The Windows canvas was not the golden's size (about 936 wide), so the golden is compared only as the #907 review's R1 rules (VER-43).
 - Person check: VER-40: run `xtask web --smoke` on macOS and on Windows with desktop Chrome; both runs' frame checks must pass with the default switches; record the adapter lines (reviews/p4w-pr892-review.md N5).
-  - Windows (Ollie, 2026-12-01, `ci-logs/p4w/ver40-windows-ollie-7ff32c04.log`): passed at `7ff32c04`, whose launcher fixes from that run ship in the same PR. The frame checks passed on WebGPU (`intel gen-12lp`) and on WebGL2 (SwiftShader). macOS is still to run.
+  - Windows (Ollie, 2026-12-01, `ci-logs/p4w/ver40-windows-ollie-7ff32c04.log`): at `7ff32c04` the frame checks passed on WebGPU (`intel gen-12lp`) and on WebGL2 (SwiftShader, the default then), with no golden yet. Since `13cce910` the default WebGL2 run draws on D3D11, which has not run on hardware; one Windows re-run at the merged head closes that and RHI-34's WebGL2 half together. The Windows canvas was not the golden's size (about 936 wide), so the golden is compared only as the #907 review's R1 rules (VER-43). macOS is still to run.
 - Person check: AUD-19: in desktop Chrome on real hardware, sound starts after the first click or key press and not before, with no autoplay warning in the console; on a phone, a touch's end starts it, on Android Chrome and on iOS Safari. If iOS Safari stays silent, file a WP that opens the output inside the event that carries the gesture (reviews/done-sweep/retro-AUD-19.md S1).
 - Person check: GEOM-22: look at a real tree's and a real building's impostor shadow on the ground in a viewport against its mesh's.
 - Person check: GEOM-22, GEOM-23, GEOM-24: run `euc_geometry` `tests/impostor.rs` and `euc_terrain_render` `far_trees_cast_their_impostors_shadow` on real GPU hardware; GEOM-23's byte-for-byte GPU and CPU comparisons must hold.
@@ -3146,6 +3146,26 @@ step and the allow-list are qa-lead paths: that sign-off goes through the PR's r
 shrinks passes and is printed; the allow-list cannot grow without failing.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-35.
+
+### VER-43 The web smoke's shots are one size on every OS
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | VER-40 | todo |
+
+**Goal.** Filed by the #907 review (`reviews/p4w-pr907-review.md` K1). On Ollie's Windows run the
+fixture's canvas was about 936 wide rather than 960, and its height differed between the WebGPU and
+WebGL2 runs, so the golden, taken on Linux at 960×340, can only be compared on SwiftShader on Linux
+(the review's R1). Pin the page's viewport through CDP (`Emulation.setDeviceMetricsOverride`,
+960×540 at a device scale of 1) so every OS takes shots the same size. Find out why the canvas is
+936 wide on Windows and why its height differs between the two runs. Then extend the golden
+compare to hardware adapters, with a threshold of their own (the fixture is flat axis-aligned
+quads), which retires R1's software-only rule.
+
+**Tests.** The decision tests in `xtask` `web.rs` cover a hardware adapter that is compared; a
+person's Windows and macOS runs compare against the golden and pass.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, VER-40.
 
 ## Module rules for implementers
 
