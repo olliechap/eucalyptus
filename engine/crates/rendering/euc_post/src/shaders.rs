@@ -43,25 +43,27 @@ struct PostParams {
     hdr: vec4<f32>,
 };
 struct ViewFlags {
-    // History valid (TAA: bit 1 also when last frame's thin-feature lock is valid), exposure
-    // snap, reactive mask bound, bloom levels.
+    // History valid (TAA: bit 1 also when last frame's thin-feature lock is valid, bit 2 when
+    // the colour history is the compact `Rg11b10Ufloat`), exposure snap, reactive mask bound,
+    // bloom levels.
     flags: vec4<u32>,
 };
 
-// TAA's colour history alpha (`TAA_HISTORY`, POST-22): the history length n, a whole number
-// from 1 to 127, plus half the thin-feature lock, which steps by 1/8. So 16 * alpha is the
-// integer 16 n + 8 lock, exact in Rgba16Float (`taa_history_alpha` on the CPU).
+// TAA's packed history length and lock (`TAA_AUX`'s green, and the colour history's alpha when
+// it has one; POST-22, POST-23): the history length n, a whole number from 1 to 127, plus half
+// the thin-feature lock, which steps by 1/8. So 16 * alpha is the integer 16 n + 8 lock, exact
+// in a half float (`taa_history_alpha` on the CPU).
 fn taa_history_alpha(n: f32, lock: f32) -> f32 {
     return n + 0.5 * lock;
 }
 fn taa_history_code(alpha: f32) -> f32 {
     return round(max(alpha, 0.0) * 16.0);
 }
-// The history length of a colour history alpha.
+// The history length of a packed value.
 fn taa_history_n(alpha: f32) -> f32 {
     return floor(taa_history_code(alpha) / 16.0);
 }
-// The thin-feature lock of a colour history alpha.
+// The thin-feature lock of a packed value.
 fn taa_history_lock(alpha: f32) -> f32 {
     let code = taa_history_code(alpha);
     return (code - 16.0 * floor(code / 16.0)) / 8.0;
@@ -277,6 +279,38 @@ fn cs_exposure(@builtin(local_invocation_index) li: u32) {
 }
 "#;
 
+/// TAA's rounding for a compact colour history (POST-23), standalone so a test can run it beside
+/// its CPU twin `taa_compact_round`. The TAA pipeline's source starts with it.
+pub const COMPACT_ROUND_WGSL: &str = r#"
+// A compact colour history (`Rg11b10Ufloat`, POST-23) keeps 6 mantissa bits in red and green
+// and 5 in blue, up to 65024 and 64512. Devices convert to it by rounding to nearest or toward
+// zero; toward zero would pull every stored history down by up to a step a frame. So TAA rounds
+// to nearest itself (ties to even) and writes only values the format holds exactly: clamped to
+// the largest finite value, with the step and its reciprocal exact powers of two built from bits
+// (WGSL's exp2 and division are not exact), and NaN, 0 and below sent to 0.
+fn compact_pow2(e: i32) -> f32 {
+    return bitcast<f32>(u32(e + 127) << 23u);
+}
+
+fn compact_round_channel(v: f32, bits: i32, largest: f32) -> f32 {
+    if (!(v > 0.0)) {
+        return 0.0;
+    }
+    let c = min(v, largest);
+    // The exponent from the bits, held at the smallest normal (2^-14) for denormals.
+    let e = max(i32((bitcast<u32>(c) >> 23u) & 0xffu) - 127, -14);
+    return round(c * compact_pow2(bits - e)) * compact_pow2(e - bits);
+}
+
+fn compact_round(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        compact_round_channel(c.r, 6, 65024.0),
+        compact_round_channel(c.g, 6, 65024.0),
+        compact_round_channel(c.b, 5, 64512.0),
+    );
+}
+"#;
+
 /// Temporal anti-aliasing: reprojects history by the motion vectors (closest depth in 3x3, or
 /// the camera for the sky), clips it to the current 3x3 colour box in YCoCg, drops it where the
 /// depth says the surface was hidden, and blends by history length.
@@ -285,22 +319,24 @@ pub const TAA_WGSL: &str = r#"
 @group(1) @binding(1) var depth_tex: texture_depth_2d;
 @group(1) @binding(2) var motion_tex: texture_2d<f32>;
 @group(1) @binding(3) var history_tex: texture_2d<f32>;
-@group(1) @binding(4) var history_depth: texture_2d<f32>;
+// `TAA_AUX` (Rg16Float, POST-23): `history_distance` of the closest depth, then the packed
+// history length and lock (`taa_history_alpha`).
+@group(1) @binding(4) var history_aux: texture_2d<f32>;
 @group(1) @binding(5) var reactive_tex: texture_2d<f32>;
 @group(1) @binding(6) var lin: sampler;
 @group(1) @binding(7) var<storage, read> state: ExposureState;
 @group(1) @binding(8) var<uniform> params: PostParams;
 @group(1) @binding(9) var<uniform> view_flags: ViewFlags;
-// The motion last frame's thin-feature locks were set with (Rg16Float); the lock itself is in
-// the colour history's alpha with the history length (`taa_history_alpha`, POST-22).
+// The motion last frame's thin-feature locks were set with (Rg16Float); the lock itself is
+// packed with the history length in `history_aux` (`taa_history_alpha`, POST-23).
 @group(1) @binding(10) var lock_history: texture_2d<f32>;
 
 struct TaaOut {
     // Colour, then `taa_history_alpha` of the history length and the lock (1 when set, falling
-    // by LOCK_DECAY a frame).
+    // by LOCK_DECAY a frame), which a compact colour history drops.
     @location(0) color: vec4<f32>,
-    // `history_distance` of the closest depth (R16Float, POST-22).
-    @location(1) depth: f32,
+    // `history_distance` of the closest depth, then `taa_history_alpha` again (`TAA_AUX`).
+    @location(1) aux: vec2<f32>,
     // The motion the lock was set with.
     @location(2) lock_motion: vec2<f32>,
 };
@@ -340,8 +376,8 @@ fn view_distance(d: f32) -> f32 {
     return near * far / (near + d * (far - near));
 }
 
-// The depth history (`TAA_DEPTH`, R16Float, POST-22) holds the linear view distance, which half
-// floats keep to 2^-11 of itself up to 65 km, not the device depth (which loses its precision
+// The depth history (`TAA_AUX`'s red, a half float, POST-22) holds the linear view distance,
+// which half floats keep to 2^-11 of itself up to 65 km, not the device depth (which loses its precision
 // near an orthographic camera and far from a perspective one). 0 is the sky; a surface is kept
 // at least 1e-4 m so it never reads as sky, and past HISTORY_DISTANCE_MAX it reads as that.
 const HISTORY_DISTANCE_MAX: f32 = 65504.0;
@@ -440,7 +476,7 @@ fn sample_weight(d: vec2<f32>) -> f32 {
 
 struct Resolved {
     color: vec4<f32>,
-    depth: f32,
+    aux: vec2<f32>,
     lock_motion: vec2<f32>,
 };
 
@@ -530,11 +566,12 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
         reactive = clamp(textureLoad(reactive_tex, p, 0).r, 0.0, 1.0);
     }
     let inside = all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0));
-    if (view_flags.flags.x != 0u && inside) {
+    if ((view_flags.flags.x & 1u) != 0u && inside) {
         let prev_p = clamp(vec2<i32>(prev_uv * hist_size), vec2<i32>(0), hist_last);
         // Last frame's view distance here (0 for the sky).
-        let prev_distance = textureLoad(history_depth, prev_p, 0).r;
-        let prev_alpha = textureLoad(history_tex, prev_p, 0).a;
+        let prev_aux = textureLoad(history_aux, prev_p, 0).rg;
+        let prev_distance = prev_aux.r;
+        let prev_alpha = prev_aux.g;
         // Last frame's lock counts only while its lock history is valid (bit 1 of the flags).
         let lock_valid = keep_lock && (view_flags.flags.x & 2u) != 0u;
         let prev_lock = select(0.0, taa_history_lock(prev_alpha), lock_valid);
@@ -607,9 +644,14 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     if (!keep_lock) {
         next_lock = 0.0;
     }
+    var stored = max(blended, vec3<f32>(0.0));
+    if ((view_flags.flags.x & 4u) != 0u) {
+        stored = compact_round(stored);
+    }
+    let packed = taa_history_alpha(n, next_lock);
     var out: Resolved;
-    out.color = vec4<f32>(max(blended, vec3<f32>(0.0)), taa_history_alpha(n, next_lock));
-    out.depth = history_distance(depth);
+    out.color = vec4<f32>(stored, packed);
+    out.aux = vec2<f32>(history_distance(depth), packed);
     out.lock_motion = lock_motion;
     return out;
 }
@@ -625,25 +667,25 @@ fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
     );
     var out: TaaOut;
     out.color = r.color;
-    out.depth = r.depth;
+    out.aux = r.aux;
     out.lock_motion = r.lock_motion;
     return out;
 }
 
 struct TaaOutNoLock {
     @location(0) color: vec4<f32>,
-    @location(1) depth: f32,
+    @location(1) aux: vec2<f32>,
 };
 
 // Native TAA without the thin-feature lock (`r.post.taa_lock_native` off, POST-17): the lock
-// history is the zero dummy and no lock is read, and none is written: the colour history's alpha
+// history is the zero dummy and no lock is read, and none is written: the packed history length
 // carries a lock of 0.
 @fragment
 fn fs_taa_nolock(@builtin(position) pos: vec4<f32>) -> TaaOutNoLock {
     let r = resolve(pos, false, false);
     var out: TaaOutNoLock;
     out.color = r.color;
-    out.depth = r.depth;
+    out.aux = r.aux;
     return out;
 }
 "#;
@@ -848,7 +890,8 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         out = clamp(out + vec3<f32>(n * params.lens0.w * 2.0 * sqrt(l * (1.0 - l))), vec3<f32>(0.0), vec3<f32>(1.0));
     }
     if (params.tone.w == 1.0) {
-        // The history length, decoded from TAA's packed alpha (`taa_history_alpha`).
+        // The history length, decoded from TAA's packed alpha (`taa_history_alpha`). TAA keeps a
+        // colour history with an alpha while this view is on (POST-23).
         out = vec3<f32>(clamp(taa_history_n(texel.a) / max(params.taa.y, 1.0), 0.0, 1.0));
     }
     // The output transform (`output::HdrOutput::encode`).

@@ -104,6 +104,14 @@ fn against_golden(client: &Client, name: &str, rgba: &[u8]) {
     let golden = Image::load_png(&path)
         .unwrap_or_else(|e| panic!("{}: {e}; bless it with EUC_LOOK_BLESS=1", path.display()));
     let result = flip(&golden, &image, DEFAULT_PPD, &[]).expect("flip");
+    // The margin, so a near miss shows in the log before it fails.
+    eprintln!(
+        "{name}: FLIP mean {} of 0.01 allowed ({:.0}% of the bound), p99 {}, max {}",
+        result.mean,
+        result.mean / 0.01 * 100.0,
+        result.p99,
+        result.max
+    );
     assert!(
         result.mean <= 0.01,
         "{name}: FLIP mean {} against the golden (p99 {}, max {})",

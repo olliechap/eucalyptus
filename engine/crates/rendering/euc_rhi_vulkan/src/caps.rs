@@ -284,6 +284,13 @@ pub(crate) fn query(
             .optimal_tiling_features
             .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
     });
+    // SAFETY: as above; B10G11R11_UFLOAT_PACK32 is a core format.
+    let rg11b10_props = unsafe {
+        instance.get_physical_device_format_properties(raw, vk::Format::B10G11R11_UFLOAT_PACK32)
+    };
+    let rg11b10_renderable = rg11b10_props.optimal_tiling_features.contains(
+        vk::FormatFeatureFlags::COLOR_ATTACHMENT | vk::FormatFeatureFlags::COLOR_ATTACHMENT_BLEND,
+    );
     let supported = Supported {
         bc: core.texture_compression_bc == vk::TRUE,
         fill_mode_non_solid: core.fill_mode_non_solid == vk::TRUE,
@@ -343,6 +350,7 @@ pub(crate) fn query(
         wireframe: supported.fill_mode_non_solid,
         texture_compression_bc: supported.bc,
         float32_filterable,
+        rg11b10_renderable,
         shader_depth_loads: true,
         max_texture_dimension_2d: limits.max_image_dimension2_d,
         max_color_attachments: limits.max_color_attachments.min(MAX_COLOR_ATTACHMENTS),

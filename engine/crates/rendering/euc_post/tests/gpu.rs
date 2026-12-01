@@ -9,10 +9,11 @@ use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_post::color::{bake_lut, grade_color, lut_encode, srgb_decode, srgb_encode};
 use euc_post::exposure::{ev100_from_luminance, exposure_from_ev100};
 use euc_post::{
-    cas_sharpen, cas_sharpen_hdr, taa_history_bytes, AccessSettings, ColorGrade, ColorVision,
-    CubeLut, DofQuality, ExposureMode, HdrOutput, LutSpace, OutputMode, PhysicalCamera, PostDebug,
-    PostFeature, PostHandle, PostOverrides, PostProfile, PostStack, PostVolume, Stage, Tonemapper,
-    VolumeShape, WorkingSpace, TAA_LOCK, TAA_LOCK_NATIVE,
+    cas_sharpen, cas_sharpen_hdr, taa_history_bytes, taa_history_format, AccessSettings,
+    ColorGrade, ColorVision, CubeLut, DofQuality, ExposureMode, HdrOutput, LutSpace, OutputMode,
+    PhysicalCamera, PostDebug, PostFeature, PostHandle, PostOverrides, PostProfile, PostStack,
+    PostVolume, Stage, Tonemapper, VolumeShape, WorkingSpace, TAA_AUX, TAA_COMPACT_FORMAT,
+    TAA_HISTORY, TAA_LOCK, TAA_LOCK_NATIVE,
 };
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -82,12 +83,80 @@ impl RenderFeature for HdrSource {
     }
 }
 
+/// Where [`AuxReadback`] keeps its copy.
+type AuxCopy = Arc<Mutex<Option<Texture>>>;
+
+/// Copies TAA's aux history out after post (`TAA_AUX`: the view distance, then the history
+/// length and the thin-feature lock packed as `taa_history_alpha`; POST-23), into a texture
+/// it makes at the history's size, for a test to read.
+struct AuxReadback {
+    texture: AuxCopy,
+}
+
+impl RenderFeature for AuxReadback {
+    fn name(&self) -> &'static str {
+        "test.aux_readback"
+    }
+
+    fn build(&mut self, _view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
+        let name = format!("{}.current", euc_post::TAA_AUX);
+        let out = self.texture.clone();
+        graph.add_pass(
+            "test.aux_readback",
+            InsertionPoint::Post,
+            PassKind::Copy,
+            move |pass| {
+                // It writes outside the graph only.
+                pass.side_effect();
+                let aux = pass
+                    .texture(&name)
+                    .map(|t| pass.read_texture(t, TextureRead::Copy));
+                Box::new(move |ctx| {
+                    let Some(src) = aux.and_then(|t| ctx.texture(t)) else {
+                        return;
+                    };
+                    let Some(desc) = ctx.device.texture_desc(src) else {
+                        return;
+                    };
+                    let mut slot = out.lock().unwrap();
+                    let fits = slot.is_some_and(|t| {
+                        ctx.device
+                            .texture_desc(t)
+                            .is_some_and(|d| d.extent == desc.extent && d.format == desc.format)
+                    });
+                    if !fits {
+                        if let Some(old) = slot.take() {
+                            ctx.device.destroy_texture(old);
+                        }
+                        let Ok(t) = ctx.device.create_texture(&TextureDesc::d2(
+                            "test.aux_readback",
+                            desc.extent[0],
+                            desc.extent[1],
+                            desc.format,
+                            TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+                        )) else {
+                            return;
+                        };
+                        *slot = Some(t);
+                    }
+                    if let Some(dst) = *slot {
+                        let region = TextureRegion::full(desc.extent[0], desc.extent[1]);
+                        ctx.encoder.copy_texture(src, &region, dst, &region);
+                    }
+                })
+            },
+        );
+    }
+}
+
 struct Rig {
     r: Renderer,
     post: PostHandle,
     image: Image,
     cube: GeometryId,
     time: f32,
+    /// The copy of TAA's aux history ([`AuxReadback`]) where the rig has one.
+    aux: Option<AuxCopy>,
 }
 
 fn at(x: f64, y: f64, z: f64) -> WorldPos {
@@ -168,7 +237,21 @@ impl Rig {
             image,
             cube,
             time: 0.0,
+            aux: None,
         })
+    }
+
+    /// TAA's aux history after the last frame (`TAA_AUX`: the view distance, then the packed
+    /// history length and lock), for a rig made with [`AuxReadback`].
+    fn read_aux(&self) -> Vec<[f32; 4]> {
+        let copy = self.aux.as_ref().expect("a rig with the aux readback");
+        let texture = copy.lock().unwrap().expect("aux readback texture");
+        self.r.device().read_texture_f32(texture).expect("aux")
+    }
+
+    /// The history length TAA kept at a pixel of a `SIZE` view (POST-23: in the aux history).
+    fn history_len(&self, x: u32, y: u32) -> f32 {
+        euc_post::taa_history_decode(px(&self.read_aux(), x, y)[1]).0
     }
 
     fn show(&self, f: impl Fn(u32, u32) -> [f32; 3]) {
@@ -449,7 +532,24 @@ fn bloom_spreads_a_bright_pixel() {
 
 /// A wall 10 m away and, optionally, a nearer box over the centre; returns the rig and the box.
 fn taa_rig(stack: PostStack) -> Option<(Rig, f32)> {
-    let mut rig = Rig::new(false, stack)?;
+    taa_rig_with(stack, Vec::new())
+}
+
+/// As [`taa_rig`], with TAA's aux history copied out for [`Rig::history_len`].
+fn taa_rig_aux(stack: PostStack) -> Option<(Rig, f32)> {
+    let aux = AuxCopy::default();
+    let (mut rig, coverage) = taa_rig_with(
+        stack,
+        vec![Box::new(AuxReadback {
+            texture: aux.clone(),
+        })],
+    )?;
+    rig.aux = Some(aux);
+    Some((rig, coverage))
+}
+
+fn taa_rig_with(stack: PostStack, after: Vec<Box<dyn RenderFeature>>) -> Option<(Rig, f32)> {
+    let mut rig = Rig::with_features(false, stack, Vec::new(), after)?;
     let v = view();
     // The wall's left edge lands at pixel x = 32.3: pixel 32 is 70% covered.
     let p = v.projection_matrix();
@@ -482,7 +582,7 @@ fn taa_converges_a_jittered_edge_to_its_coverage() {
     // Exposed well under white so anti-flicker weighting stays out of the way.
     let mut stack = manual(ev100_from_luminance(wall.max(sky) * 4.0));
     stack.taa.enabled = true;
-    let Some((mut rig, _)) = taa_rig(stack) else {
+    let Some((mut rig, _)) = taa_rig_aux(stack) else {
         return;
     };
     rig.render(32, 1.0 / 60.0);
@@ -491,15 +591,19 @@ fn taa_converges_a_jittered_edge_to_its_coverage() {
     let share = (edge - sky) / (wall - sky);
     assert!((share - coverage).abs() < 0.13, "share {share}");
     // Flat areas stay put and keep a full history.
-    assert!((px(&taa, 48, 32)[1] - wall).abs() < 0.01 * wall.abs().max(1e-3));
-    assert_eq!(px(&taa, 48, 32)[3], 16.0);
+    assert!(
+        (px(&taa, 48, 32)[1] - wall).abs() < 0.01 * wall.abs().max(1e-3),
+        "flat {:?} wall {wall}",
+        px(&taa, 48, 32)
+    );
+    assert_eq!(rig.history_len(48, 32), 16.0);
 }
 
 #[test]
 fn taa_drops_history_where_a_surface_is_uncovered() {
     let mut stack = manual(10.0);
     stack.taa.enabled = true;
-    let Some((mut rig, _)) = taa_rig(stack) else {
+    let Some((mut rig, _)) = taa_rig_aux(stack) else {
         return;
     };
     let blocker = rig.add_box(Vec3::new(1.1, 0.0, -5.0), Vec3::new(2.0, 2.0, 2.0), 0.1);
@@ -507,26 +611,29 @@ fn taa_drops_history_where_a_surface_is_uncovered() {
     let before = rig.read(Stage::PostUpscale);
     // The box covers the wall at pixel (48, 32).
     let covered = px(&before, 48, 32);
-    assert_eq!(covered[3], 16.0, "{covered:?}");
+    assert_eq!(rig.history_len(48, 32), 16.0, "{covered:?}");
     rig.r.scene_mut().despawn(blocker);
     rig.render(1, 1.0 / 60.0);
     let after = rig.read(Stage::PostUpscale);
     let hdr = rig.read(Stage::PreUpscale);
     let revealed = px(&after, 48, 32);
     assert_eq!(
-        revealed[3], 1.0,
+        rig.history_len(48, 32),
+        1.0,
         "history kept where the wall was hidden: {revealed:?}"
     );
+    // This frame's value, to within half a step of a compact colour history (POST-23).
+    let current = px(&hdr, 48, 32)[1];
     assert!(
-        (revealed[1] - px(&hdr, 48, 32)[1]).abs() < 1e-3,
+        (revealed[1] - current).abs() < (current.abs() / 128.0).max(1e-3),
         "{revealed:?}"
     );
     // The wall that stayed visible keeps its history.
-    assert_eq!(px(&after, 60, 5)[3], 16.0);
+    assert_eq!(rig.history_len(60, 5), 16.0);
     // A camera cut resets everything.
     rig.post.reset_history();
     rig.render(1, 1.0 / 60.0);
-    assert_eq!(px(&rig.read(Stage::PostUpscale), 60, 5)[3], 1.0);
+    assert_eq!(rig.history_len(60, 5), 1.0);
     assert!(rig.post.stats().history_resets >= 1);
     rig.post.update(|s| s.debug = PostDebug::History);
     rig.render(1, 1.0 / 60.0);
@@ -1110,22 +1217,28 @@ fn upscale_scores(scene: Scene, scale: f32, frames: u32) -> Option<(Scores, Scor
 /// `r.post.taa_lock_native` off a native view makes no lock pair while a scaled one keeps it.
 #[test]
 fn taa_history_memory_matches_its_budget_and_the_lock_can_be_left_out() {
+    let color = std::cell::Cell::new(Format::Rgba16Float);
     let history = |stack: PostStack| -> Option<std::collections::BTreeMap<String, u64>> {
         let (mut rig, _) = taa_rig(stack)?;
         rig.render(4, 1.0 / 60.0);
+        color.set(taa_history_format(rig.r.device().caps(), false));
         Some(rig.r.pool().history_bytes())
     };
+    let Some(native) = ({
+        let mut stack = manual(10.0);
+        stack.taa.enabled = true;
+        history(stack)
+    }) else {
+        return;
+    };
     let expected = |lock: bool| {
-        taa_history_bytes([SIZE, SIZE], lock)
+        taa_history_bytes([SIZE, SIZE], lock, color.get())
             .into_iter()
             .filter_map(|(name, bytes)| Some((name.to_string(), bytes?)))
             .collect::<std::collections::BTreeMap<_, _>>()
     };
     let mut stack = manual(10.0);
     stack.taa.enabled = true;
-    let Some(native) = history(stack.clone()) else {
-        return;
-    };
     let taa = |m: &std::collections::BTreeMap<String, u64>| {
         m.iter()
             .filter(|(name, _)| name.starts_with("post.taa"))
@@ -1133,8 +1246,13 @@ fn taa_history_memory_matches_its_budget_and_the_lock_can_be_left_out() {
             .collect::<std::collections::BTreeMap<_, _>>()
     };
     assert_eq!(taa(&native), expected(true), "the lock is kept by default");
-    // A 64x64 Rg16Float pair is 32 KiB (POST-22; Rgba16Float before).
+    // A 64x64 Rg16Float pair is 32 KiB (POST-22; Rgba16Float before), and so is the aux pair
+    // and a compact colour pair (POST-23).
     assert_eq!(native[TAA_LOCK], 2 * 64 * 64 * 4);
+    assert_eq!(native[TAA_AUX], 2 * 64 * 64 * 4);
+    if color.get() == TAA_COMPACT_FORMAT {
+        assert_eq!(native[TAA_HISTORY], 2 * 64 * 64 * 4);
+    }
 
     let mut off = stack.clone();
     assert!(off.apply_setting(TAA_LOCK_NATIVE, &SettingValue::Bool(false)));
@@ -1150,6 +1268,17 @@ fn taa_history_memory_matches_its_budget_and_the_lock_can_be_left_out() {
     assert!(off.apply_setting("r.post.scale", &SettingValue::Float(0.5)));
     let scaled = history(off).expect("rig");
     assert_eq!(scaled.get(TAA_LOCK), expected(true).get(TAA_LOCK));
+
+    // The history-length debug view keeps a Rgba16Float colour history, whose alpha it reads.
+    let mut debug = stack;
+    debug.debug = PostDebug::History;
+    let with_debug = history(debug).expect("rig");
+    assert_eq!(
+        with_debug[TAA_HISTORY],
+        taa_history_bytes([SIZE, SIZE], true, Format::Rgba16Float)[0]
+            .1
+            .expect("colour")
+    );
 }
 
 /// Post's GPU memory at one output size, read from the pool, the compiled graph and the RHI
@@ -1171,6 +1300,8 @@ struct PostMemory {
     /// Textures and buffers post made itself (the grading and look LUTs, the exposure state,
     /// uniforms, the dummy and the lens dirt), by their `post.` labels in the RHI.
     owned: u64,
+    /// The TAA colour history's format on this device (POST-23).
+    color: Format,
 }
 
 impl PostMemory {
@@ -1305,6 +1436,7 @@ fn post_memory(stack: PostStack, output: [u32; 2]) -> Option<PostMemory> {
         shared_bytes: post_slots.filter(|s| s.2).map(|s| s.0).sum(),
         transient_buffers,
         owned: r.device().labelled_bytes("post."),
+        color: taa_history_format(r.device().caps(), false),
     })
 }
 
@@ -1316,8 +1448,8 @@ fn post_memory(stack: PostStack, output: [u32; 2]) -> Option<PostMemory> {
 #[test]
 fn post_gpu_memory_at_4k() {
     const OUTPUT: [u32; 2] = [3840, 2160];
-    let pairs = |lock: bool| -> std::collections::BTreeMap<String, u64> {
-        taa_history_bytes(OUTPUT, lock)
+    let pairs = |lock: bool, color: Format| -> std::collections::BTreeMap<String, u64> {
+        taa_history_bytes(OUTPUT, lock, color)
             .into_iter()
             .filter_map(|(name, bytes)| Some((name.to_string(), bytes?)))
             .collect()
@@ -1328,19 +1460,38 @@ fn post_gpu_memory_at_4k() {
         return;
     };
     native.report("4K native, lock on");
-    assert_eq!(native.history, pairs(true));
+    assert_eq!(native.history, pairs(true, native.color));
     let mut off = stack.clone();
     assert!(off.apply_setting(TAA_LOCK_NATIVE, &SettingValue::Bool(false)));
     let without = post_memory(off, OUTPUT).expect("rig");
     without.report("4K native, lock off");
-    assert_eq!(without.history, pairs(false));
+    assert_eq!(without.history, pairs(false, without.color));
     let mut scaled = stack;
     assert!(scaled.apply_setting("r.post.scale", &SettingValue::Float(0.67)));
     let scaled = post_memory(scaled, OUTPUT).expect("rig");
     scaled.report("4K at scale 0.67, lock on");
-    assert_eq!(scaled.history, pairs(true));
+    assert_eq!(scaled.history, pairs(true, scaled.color));
     assert!(without.total() < native.total());
+    // Within post's hard limit at 4K on a device with the compact colour history (POST-23),
+    // whole-slot, the stricter accounting.
+    if native.color == TAA_COMPACT_FORMAT {
+        for (case, m) in [
+            ("native", &native),
+            ("lock off", &without),
+            ("0.67", &scaled),
+        ] {
+            assert!(
+                m.total() <= POST_MEMORY_4K_LIMIT,
+                "{case}: {} bytes over the {POST_MEMORY_4K_LIMIT} limit",
+                m.total()
+            );
+        }
+    }
 }
+
+/// Post's GPU memory hard limit at a 4K output, from the module spec's Performance budgets
+/// (POST-23).
+const POST_MEMORY_4K_LIMIT: u64 = 300_000_000;
 
 /// POST-17 (PR 710 review S8): turning `r.post.taa_lock_native` off on a running view frees its
 /// lock pair within the pool's grace (8 frames), with no cut or resize; turning TAA off frees
@@ -1474,25 +1625,25 @@ fn taau_quality_at_67_percent() {
     let Some((wires, wires_bilinear)) = upscale_scores(Scene::ThinWires, 0.67, 36) else {
         return;
     };
-    assert!(wires.flip <= 0.020, "{wires:?}"); // 0.0142
+    assert!(wires.flip <= 0.020, "{wires:?}"); // 0.0172 (POST-23; 0.0142 before)
     assert!(
         wires.flip <= 0.8 * wires_bilinear.flip,
         "{wires:?} {wires_bilinear:?}"
-    ); // 0.38x
+    ); // 0.46x (0.38x before POST-23)
        // The bilinear fallback has no jitter, so with a still camera it never flickers.
-    assert!(wires.temporal <= 0.002, "{wires:?}"); // 0.0008
+    assert!(wires.temporal <= 0.002, "{wires:?}"); // 0.0016 (POST-23; 0.0008 before)
     let Some((pan, pan_bilinear)) = upscale_scores(Scene::Pan, 0.67, 36) else {
         return;
     };
-    assert!(pan.flip <= 0.035, "{pan:?}"); // 0.0269
+    assert!(pan.flip <= 0.035, "{pan:?}"); // 0.0293 (POST-23; 0.0269 before)
     assert!(
         pan.flip <= 0.8 * pan_bilinear.flip,
         "{pan:?} {pan_bilinear:?}"
-    ); // 0.68x
+    ); // 0.74x (0.68x before POST-23)
     assert!(
         pan.temporal <= 0.8 * pan_bilinear.temporal,
         "{pan:?} {pan_bilinear:?}"
-    ); // 0.70x
+    ); // 0.77x (0.70x before POST-23)
 }
 
 #[test]
@@ -1501,24 +1652,26 @@ fn taau_quality_at_50_percent() {
     let Some((wires, wires_bilinear)) = upscale_scores(Scene::ThinWires, 0.5, 64) else {
         return;
     };
-    assert!(wires.flip <= 0.036, "{wires:?}"); // 0.0270
+    assert!(wires.flip <= 0.036, "{wires:?}"); // 0.0307 (POST-23; 0.0270 before)
     assert!(
         wires.flip <= 0.8 * wires_bilinear.flip,
         "{wires:?} {wires_bilinear:?}"
-    ); // 0.49x
-    assert!(wires.temporal <= 0.002, "{wires:?}"); // 0.0009
+    ); // 0.56x (0.49x before POST-23)
+       // 0.0025 with the compact colour history (POST-23; 0.0009 before), plus about 30% for a
+       // person to re-approve.
+    assert!(wires.temporal <= 0.0033, "{wires:?}");
     let Some((pan, pan_bilinear)) = upscale_scores(Scene::Pan, 0.5, 64) else {
         return;
     };
-    assert!(pan.flip <= 0.047, "{pan:?}"); // 0.0350
+    assert!(pan.flip <= 0.047, "{pan:?}"); // 0.0399 (POST-23; 0.0350 before)
     assert!(
         pan.flip <= 0.8 * pan_bilinear.flip,
         "{pan:?} {pan_bilinear:?}"
-    ); // 0.65x
+    ); // 0.74x (0.65x before POST-23)
     assert!(
         pan.temporal <= 0.8 * pan_bilinear.temporal,
         "{pan:?} {pan_bilinear:?}"
-    ); // 0.54x
+    ); // 0.69x (0.54x before POST-23)
 }
 
 #[test]
@@ -1527,7 +1680,8 @@ fn taau_does_not_trail_a_moving_thin_wire() {
         let Some((taau, bilinear)) = upscale_scores(Scene::MovingWire, scale, frames) else {
             return;
         };
-        // The spec's ghosting bound; measured 0.0069 at 67% and 0.0037 at 50%.
+        // The spec's ghosting bound; measured 0.0061 at 67% and 0.0039 at 50% (POST-23; 0.0069
+        // and 0.0037 before).
         assert!(taau.ghost <= 0.01, "{scale}: {taau:?}");
         assert!(taau.flip < bilinear.flip, "{scale}: {taau:?} {bilinear:?}");
     }
@@ -1635,7 +1789,10 @@ fn native_taa_does_not_trail_a_moving_thin_wire() {
     };
     assert!(taa.ghost <= NATIVE_MOVING_GHOST, "{taa:?}");
     assert!(taa.flip <= NATIVE_MOVING_FLIP, "{taa:?}");
-    assert!(taa.flip < plain.flip, "{taa:?} {plain:?}");
+    // No worse than no anti-aliasing to within 5%: the compact colour history's rounding
+    // (POST-23) costs a moving wire 0.0075 FLIP against 0.0073 without TAA (0.0070 before), for
+    // a person to re-approve.
+    assert!(taa.flip <= 1.05 * plain.flip, "{taa:?} {plain:?}");
 }
 
 #[test]
@@ -1711,61 +1868,13 @@ impl RenderFeature for ReactiveMask {
     }
 }
 
-/// Copies TAA's colour history out after post, for the test to read the thin-feature lock
-/// from its alpha (POST-22: the lock is packed there with the history length).
-struct LockReadback {
-    texture: Arc<Mutex<Option<Texture>>>,
-}
-
-impl RenderFeature for LockReadback {
-    fn name(&self) -> &'static str {
-        "test.lock_readback"
-    }
-
-    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        *self.texture.lock().unwrap() = Some(ctx.device.create_texture(&TextureDesc::d2(
-            "test.lock_readback",
-            OUT,
-            OUT,
-            Format::Rgba16Float,
-            TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
-        ))?);
-        Ok(())
-    }
-
-    fn build(&mut self, _view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
-        let Some(out) = *self.texture.lock().unwrap() else {
-            return;
-        };
-        let name = format!("{}.current", euc_post::TAA_HISTORY);
-        graph.add_pass(
-            "test.lock_readback",
-            InsertionPoint::Post,
-            PassKind::Copy,
-            move |pass| {
-                // It writes outside the graph only.
-                pass.side_effect();
-                let lock = pass
-                    .texture(&name)
-                    .map(|t| pass.read_texture(t, TextureRead::Copy));
-                Box::new(move |ctx| {
-                    if let Some(src) = lock.and_then(|t| ctx.texture(t)) {
-                        let region = TextureRegion::full(OUT, OUT);
-                        ctx.encoder.copy_texture(src, &region, out, &region);
-                    }
-                })
-            },
-        );
-    }
-}
-
 #[test]
 fn the_reactive_mask_ends_thin_feature_locks() {
     let Some(ev) = scene_exposure(Scene::ThinWires) else {
         return;
     };
     let value = Arc::new(Mutex::new(0.0f32));
-    let lock_out = Arc::new(Mutex::new(None));
+    let lock_out = AuxCopy::default();
     let mut stack = manual(ev);
     stack.taa.enabled = true;
     let Some(mut rig) = Rig::with_features(
@@ -1776,7 +1885,7 @@ fn the_reactive_mask_ends_thin_feature_locks() {
             texture: None,
             written: None,
         })],
-        vec![Box::new(LockReadback {
+        vec![Box::new(AuxReadback {
             texture: lock_out.clone(),
         })],
     ) else {
@@ -1793,7 +1902,7 @@ fn the_reactive_mask_ends_thin_feature_locks() {
                 .enumerate()
                 .filter(|(i, t)| {
                     (*i as u32 % OUT < OUT / 2) == left
-                        && euc_post::taa_history_decode(t[3]).1 > 0.0
+                        && euc_post::taa_history_decode(t[1]).1 > 0.0
                 })
                 .count()
         };
@@ -1818,12 +1927,15 @@ fn the_reactive_mask_ends_thin_feature_locks() {
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }
 
-// Measured on lavapipe: thin wires FLIP 0.0157, flicker 0.00067 and luma spread 0.0021 (the
-// probe before POST-14 measured 0.0285 and 0.0066 flicker); moving wire FLIP 0.0070 with 0.54%
-// ghosted pixels; pan FLIP 0.0207 (0.0246 before).
+// Measured on lavapipe with the compact colour history (POST-23): thin wires FLIP 0.0186,
+// flicker 0.0013 and luma spread 0.0040; moving wire FLIP 0.0075 with 0.44% ghosted pixels; pan
+// FLIP 0.0228. With the Rgba16Float history (POST-14 to POST-22) they were 0.0157, 0.00067 and
+// 0.0021; 0.0070 and 0.54%; 0.0207 (the probe before POST-14 measured 0.0285 and 0.0066
+// flicker). The flicker and spread bounds are the POST-23 measurements plus about 30%, for a
+// person to re-approve.
 const NATIVE_WIRES_FLIP: f32 = 0.020;
-const NATIVE_WIRES_TEMPORAL: f32 = 0.0009;
-const NATIVE_WIRES_SPREAD: f32 = 0.0028;
+const NATIVE_WIRES_TEMPORAL: f32 = 0.0017;
+const NATIVE_WIRES_SPREAD: f32 = 0.0052;
 // The spec's ghosting bound.
 const NATIVE_MOVING_GHOST: f32 = 0.01;
 const NATIVE_MOVING_FLIP: f32 = 0.0091;
@@ -3390,4 +3502,170 @@ fn a_drs_frame_is_the_same_reached_by_a_sweep_or_set() {
     assert_eq!(swept.read(Stage::PreUpscale).len(), (w * h) as usize);
     assert_eq!(swept.read(Stage::PreUpscale), set.read(Stage::PreUpscale));
     assert_eq!(swept.read(Stage::Final), set.read(Stage::Final));
+}
+
+/// Runs `COMPACT_ROUND_WGSL`'s `compact_round` on the GPU over `values` (each as red, green and
+/// blue), in place in a storage buffer.
+fn gpu_compact_round(device: &Device, values: &[f32]) -> Vec<f32> {
+    use euc_rhi::{
+        BindGroupDesc, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
+        BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, PipelineDesc, ShaderLibrary,
+        ShaderStages,
+    };
+    let source = format!(
+        "{}{}",
+        euc_post::shaders::COMPACT_ROUND_WGSL,
+        r#"
+@group(0) @binding(0) var<storage, read_write> data: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    data[id.x] = vec4<f32>(compact_round(data[id.x].xyz), 0.0);
+}
+"#
+    );
+    let layout = device
+        .create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "compact round",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::COMPUTE,
+                BindingType::STORAGE_RW,
+            )],
+        ))
+        .unwrap();
+    let library = ShaderLibrary::new();
+    let pipeline = device.pipeline_cache().get_or_create_blocking(
+        &PipelineDesc::Compute(ComputePipelineDesc {
+            label: "compact round".into(),
+            shader: library.stage(&source, "main"),
+            layouts: vec![layout],
+            push_constant_bytes: 0,
+        }),
+        &library,
+    );
+    let bytes: Vec<u8> = values
+        .iter()
+        .flat_map(|v| [*v, *v, *v, 0.0])
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let size = bytes.len() as u64;
+    let data = device
+        .create_buffer_init(
+            &BufferDesc::new(
+                "compact round data",
+                size,
+                BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+            ),
+            &bytes,
+        )
+        .unwrap();
+    let group = device
+        .create_bind_group(&BindGroupDesc::sequential(
+            "compact round",
+            layout,
+            vec![BindingResource::buffer(data)],
+        ))
+        .unwrap();
+    device.submit_with("compact round", |encoder| {
+        encoder.begin_compute_pass(&ComputePassDesc::new("compact round"));
+        encoder.set_pipeline(pipeline);
+        encoder.set_bind_group(0, group);
+        encoder.dispatch(values.len() as u32, 1, 1);
+        encoder.end_compute_pass();
+    });
+    device
+        .read_buffer(data, 0, size)
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect()
+}
+
+/// The bits `Rg11b10Ufloat` stores a channel's `v` as, with `mantissa_bits` (6 or 5), or None
+/// when the format cannot hold `v` exactly.
+fn ufloat_bits(v: f32, mantissa_bits: i32) -> Option<u32> {
+    if v == 0.0 {
+        return Some(0);
+    }
+    if v.is_nan() || v < 0.0 || !v.is_finite() {
+        return None;
+    }
+    let scale = (1u32 << mantissa_bits) as f32;
+    let e = (((v.to_bits() >> 23) & 0xff) as i32 - 127).max(-14);
+    let pow2 = |e: i32| f32::from_bits(((e + 127) as u32) << 23);
+    let fraction = v * pow2(-e);
+    let (exponent, mantissa) = if fraction < 1.0 {
+        (0, fraction * scale)
+    } else {
+        (e + 15, (fraction - 1.0) * scale)
+    };
+    (mantissa.fract() == 0.0 && (0..31).contains(&exponent))
+        .then(|| ((exponent as u32) << mantissa_bits) | mantissa as u32)
+}
+
+/// POST-23 (PR 906 review C2): the TAA shader's rounding for a compact colour history matches its
+/// CPU twin bit for bit, and every result is a value `Rg11b10Ufloat` holds exactly: the top of
+/// the range clamps to 65024 (64512 in blue), Inf to the same, NaN, 0 and below to 0, a
+/// denormal stays one, and a value half a step above a representable one rounds to the even.
+#[test]
+fn the_compact_history_rounding_matches_its_cpu_twin() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let mut values = vec![
+        0.0,
+        -1.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        65504.0,
+        65280.0,
+        65024.0,
+        64600.0,
+        64512.0,
+        1.0,
+        // Half a red step above 1, and one and a half: ties go to the even mantissa.
+        1.0 + 0.5 / 64.0,
+        1.0 + 1.5 / 64.0,
+        // The same in blue's 5-bit steps.
+        1.0 + 0.5 / 32.0,
+        1.0 + 1.5 / 32.0,
+        0.288_085_94,
+        // Denormals of the format: 3 and 2.5 steps of 2^-20, and below half a step.
+        3.0 * 2f32.powi(-20),
+        2.5 * 2f32.powi(-20),
+        0.4 * 2f32.powi(-20),
+        2f32.powi(-14),
+        f32::MIN_POSITIVE / 2.0,
+    ];
+    // A log sweep from 1e-7 to 1e5.
+    values.extend((0..2400).map(|i| 10f32.powf(-7.0 + i as f32 / 200.0)));
+    let gpu = gpu_compact_round(&device, &values);
+    for (i, v) in values.iter().enumerate() {
+        let cpu = euc_post::taa_compact_round([*v; 3]);
+        let got = [gpu[i * 4], gpu[i * 4 + 1], gpu[i * 4 + 2]];
+        assert_eq!(
+            got.map(f32::to_bits),
+            cpu.map(f32::to_bits),
+            "{v}: gpu {got:?} cpu {cpu:?}"
+        );
+        for (c, bits) in [(cpu[0], 6), (cpu[1], 6), (cpu[2], 5)] {
+            let stored = ufloat_bits(c, bits).unwrap_or_else(|| panic!("{v}: {c} not held"));
+            assert_eq!(euc_rhi::ufloat_to_f32(stored, bits as u32), c, "{v}");
+        }
+    }
+    let round = euc_post::taa_compact_round;
+    assert_eq!(round([65504.0; 3]), [65024.0, 65024.0, 64512.0]);
+    assert_eq!(round([f32::INFINITY; 3]), [65024.0, 65024.0, 64512.0]);
+    assert_eq!(round([f32::NAN, -1.0, 0.0]), [0.0; 3]);
+    assert_eq!(round([1.0 + 0.5 / 64.0; 3])[0], 1.0);
+    assert_eq!(round([1.0 + 1.5 / 64.0; 3])[0], 1.0 + 2.0 / 64.0);
+    assert_eq!(round([1.0 + 0.5 / 32.0; 3])[2], 1.0);
+    assert_eq!(round([1.0 + 1.5 / 32.0; 3])[2], 1.0 + 2.0 / 32.0);
+    assert_eq!(round([2.5 * 2f32.powi(-20); 3])[0], 2.0 * 2f32.powi(-20));
+    assert_eq!(round([0.4 * 2f32.powi(-20); 3])[0], 0.0);
+    // The wall lavapipe stored a step low before the shader rounded (POST-23).
+    assert_eq!(round([0.288_085_94; 3])[1], 0.25 + 10.0 / 256.0);
 }

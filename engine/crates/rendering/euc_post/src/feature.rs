@@ -28,10 +28,10 @@ use euc_renderer::{
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
     BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget,
-    ComputePassDesc, ComputePipelineDesc, Device, Format, FormatClass, GraphicsPipelineDesc,
-    LoadOp, PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc, SamplerKind,
-    ShaderStages, StorageAccess, StoreOp, Texture, TextureData, TextureDesc, TextureDimension,
-    TextureRegion, TextureState, TextureUsage, ViewDimension,
+    ComputePassDesc, ComputePipelineDesc, Device, DeviceCaps, Format, FormatClass,
+    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc,
+    SamplerKind, ShaderStages, StorageAccess, StoreOp, Texture, TextureData, TextureDesc,
+    TextureDimension, TextureRegion, TextureState, TextureUsage, ViewDimension,
 };
 
 use crate::access::{FLASH_MAX_RISE, FLASH_MIN_CHANGE};
@@ -42,8 +42,9 @@ use crate::exposure::{ExposureMode, HISTOGRAM_BINS, HISTOGRAM_MAX_EV, HISTOGRAM_
 use crate::fsr::FsrUpscaler;
 use crate::output::OutputMode;
 use crate::shaders::{
-    BLOOM_WGSL, COMMON_WGSL, COMPOSITE_WGSL, DEPTH_WGSL, DOF_WGSL, EXPOSURE_WGSL, HISTOGRAM_WGSL,
-    LENS_WGSL, LUT_BAKE_WGSL, MOTION_BLUR_WGSL, TAA_WGSL, TONEMAP_WGSL,
+    BLOOM_WGSL, COMMON_WGSL, COMPACT_ROUND_WGSL, COMPOSITE_WGSL, DEPTH_WGSL, DOF_WGSL,
+    EXPOSURE_WGSL, HISTOGRAM_WGSL, LENS_WGSL, LUT_BAKE_WGSL, MOTION_BLUR_WGSL, TAA_WGSL,
+    TONEMAP_WGSL,
 };
 use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, MAX_POST_MATERIALS, SETTINGS};
 use crate::timing::GpuTimer;
@@ -61,32 +62,40 @@ pub const EXPOSURE: &str = "post.exposure";
 pub const EXPOSURE_BYTES: u64 = 80;
 /// The luminance histogram (256 `u32` bins of EV100 from -10 to +20).
 pub const HISTOGRAM: &str = "post.histogram";
-/// Per-view TAA history (Rgba16Float: colour, and in alpha the history length `n` with the
-/// thin-feature lock packed as [`taa_history_alpha`]: `n + lock / 2`, so `16 * alpha` is the
-/// integer `16 n + 8 lock`, `n` a whole number from 1 to [`TAA_MAX_HISTORY`] and the lock a
-/// multiple of 1/8). Decode it with [`taa_history_decode`]. Read `"post.taa.current"` for this
-/// frame's anti-aliased HDR.
+/// Per-view TAA colour history. Read `"post.taa.current"` for this frame's anti-aliased HDR.
+/// [`TAA_COMPACT_FORMAT`] where the device can draw to it, rounded to nearest by the shader
+/// (POST-23); `Rgba16Float` where it cannot, and while
+/// the history-length debug view is on, with the packed history length of [`TAA_AUX`] in its
+/// alpha as well.
 pub const TAA_HISTORY: &str = "post.taa";
+/// [`TAA_HISTORY`]'s format where the device can draw to it: 4 bytes a texel, half of
+/// `Rgba16Float` (POST-23).
+pub const TAA_COMPACT_FORMAT: Format = Format::Rg11b10Ufloat;
 /// The longest TAA history a pixel may keep: `TaaSettings::max_history` is clamped to 1..=127
-/// and rounded down to a whole number, so [`TAA_HISTORY`]'s packed alpha stays exact in
-/// Rgba16Float (POST-22).
+/// and rounded down to a whole number, so the packed history length stays exact in a half
+/// float (POST-22).
 pub const TAA_MAX_HISTORY: f32 = 127.0;
-/// Per-view history of the depth TAA saw, for disocclusion: the closest depth of each pixel's
-/// 3x3 as a linear view distance in metres (R16Float; 0 for the sky, held to 1e-4 m and
-/// 65504 m), since POST-22. It held the reverse-Z device depth at R32Float before.
-pub const TAA_DEPTH: &str = "post.taa_depth";
+/// Per-view TAA history beside the colour (Rg16Float, POST-23). Red is the depth TAA saw, for
+/// disocclusion: the closest depth of each pixel's 3x3 as a linear view distance in metres (0
+/// for the sky, held to 1e-4 m and 65504 m; POST-22). Green is the history length `n` with the
+/// thin-feature lock, packed as [`taa_history_alpha`]: `n + lock / 2`, so 16 times it is the
+/// integer `16 n + 8 lock`, `n` a whole number from 1 to [`TAA_MAX_HISTORY`] and the lock a
+/// multiple of 1/8. Decode it with [`taa_history_decode`]. Before POST-23 the depth was
+/// `post.taa_depth` (R16Float) and the packed value rode in the colour history's alpha.
+pub const TAA_AUX: &str = "post.taa_aux";
 /// Per-view history of the motion TAA's thin-feature locks were set with (Rg16Float), at native
-/// resolution and under render scale. The lock itself is in [`TAA_HISTORY`]'s alpha (POST-22).
+/// resolution and under render scale. The lock itself is in [`TAA_AUX`] (POST-23).
 pub const TAA_LOCK: &str = "post.taa_lock";
 
-/// [`TAA_HISTORY`]'s alpha for a history length `n` (a whole number, 1 to [`TAA_MAX_HISTORY`])
-/// and a thin-feature lock (0 to 1 in steps of 1/8): `n + lock / 2`, as the TAA shader packs it.
+/// The packed history length and lock ([`TAA_AUX`]'s green) for a history length `n` (a whole
+/// number, 1 to [`TAA_MAX_HISTORY`]) and a thin-feature lock (0 to 1 in steps of 1/8):
+/// `n + lock / 2`, as the TAA shader packs it.
 pub fn taa_history_alpha(n: f32, lock: f32) -> f32 {
     n + 0.5 * lock
 }
 
-/// The history length and the thin-feature lock of a [`TAA_HISTORY`] alpha, as the TAA shader
-/// and the history-length debug view decode it.
+/// The history length and the thin-feature lock of a packed value ([`TAA_AUX`]'s green), as
+/// the TAA shader and the history-length debug view decode it.
 pub fn taa_history_decode(alpha: f32) -> (f32, f32) {
     let code = (alpha.max(0.0) * 16.0).round();
     let n = (code / 16.0).floor();
@@ -119,8 +128,8 @@ pub const GRADE_LUT: &str = "post.grade_lut";
 
 /// [`TAA_LOCK`]'s format: the two motion components a lock was set with (POST-22).
 const TAA_LOCK_FORMAT: Format = Format::Rg16Float;
-/// [`TAA_DEPTH`]'s format: a view distance (POST-22).
-const TAA_DEPTH_FORMAT: Format = Format::R16Float;
+/// [`TAA_AUX`]'s format: a view distance and the packed history length and lock (POST-23).
+const TAA_AUX_FORMAT: Format = Format::Rg16Float;
 
 const PARAMS_BYTES: u64 = 272;
 /// `GradeParams` in the bake shader: seven `vec4`s.
@@ -176,6 +185,10 @@ struct Shared {
     /// Each captured stage's copy, and the rectangle of it the last frame drew (a render-size
     /// stage under dynamic resolution draws only part of its texture, POST-18).
     captured: HashMap<(ViewId, Stage), (Texture, [u32; 2])>,
+    /// The copies behind `captured`, one a format: a stage's source can change format from one
+    /// frame to the next (TAA's compact colour history, or a spatial upscaler's output, after
+    /// TAA under dynamic resolution; POST-23), and each keeps its copy.
+    capture_copies: HashMap<(ViewId, Stage, Format), Texture>,
     exposure: HashMap<ViewId, Buffer>,
     /// A lens dirt mask to upload before the next frame: width, height and one byte a texel.
     dirt: Option<(u32, u32, Vec<u8>)>,
@@ -435,10 +448,16 @@ struct Gpu {
     histogram_layout: BindGroupLayout,
     exposure: PipelineHandle,
     exposure_layout: BindGroupLayout,
-    /// TAA and TAAU (`fs_taa`), which also writes the thin-feature lock.
+    /// TAA and TAAU (`fs_taa`), which also writes the thin-feature lock, into a compact colour
+    /// history (POST-23), and into a `Rgba16Float` one.
     taa: PipelineHandle,
-    /// Native TAA without the lock (`fs_taa_nolock`, `r.post.taa_lock_native` off).
+    taa_full: PipelineHandle,
+    /// Native TAA without the lock (`fs_taa_nolock`, `r.post.taa_lock_native` off), compact
+    /// and `Rgba16Float`.
     taa_nolock: PipelineHandle,
+    taa_nolock_full: PipelineHandle,
+    /// The device draws to [`TAA_COMPACT_FORMAT`].
+    taa_compact: bool,
     taa_layout: BindGroupLayout,
     down_first: PipelineHandle,
     down: PipelineHandle,
@@ -1043,16 +1062,51 @@ fn taa_keeps_lock(stack: &PostStack, render: [u32; 2], output: [u32; 2]) -> bool
     stack.taa.lock_native || render != output
 }
 
+/// [`TAA_HISTORY`]'s format on a device: [`TAA_COMPACT_FORMAT`] where it can be drawn to and
+/// the history-length debug view is off, else `Rgba16Float` (POST-23).
+pub fn taa_history_format(caps: &DeviceCaps, debug_history: bool) -> Format {
+    if caps.rg11b10_renderable && !debug_history {
+        TAA_COMPACT_FORMAT
+    } else {
+        Format::Rgba16Float
+    }
+}
+
+/// The CPU twin of the TAA shader's rounding for a compact colour history (POST-23,
+/// `COMPACT_ROUND_WGSL`): each channel rounded to nearest, ties to even, at the format's step (6
+/// mantissa bits in red and green, 5 in blue), clamped to its largest finite value (65024, and
+/// 64512 in blue), with NaN, 0 and below as 0. Every result is a value `Rg11b10Ufloat` holds.
+pub fn taa_compact_round(c: [f32; 3]) -> [f32; 3] {
+    let channel = |v: f32, bits: i32, largest: f32| {
+        if v.is_nan() || v <= 0.0 {
+            return 0.0;
+        }
+        let c = v.min(largest);
+        let e = (((c.to_bits() >> 23) & 0xff) as i32 - 127).max(-14);
+        let pow2 = |e: i32| f32::from_bits(((e + 127) as u32) << 23);
+        (c * pow2(bits - e)).round_ties_even() * pow2(e - bits)
+    };
+    [
+        channel(c[0], 6, 65024.0),
+        channel(c[1], 6, 65024.0),
+        channel(c[2], 5, 64512.0),
+    ]
+}
+
 /// GPU memory one TAA view's history pairs take at an output size, both halves of each pair,
-/// as the RHI sizes them: [`TAA_HISTORY`] (Rgba16Float), [`TAA_DEPTH`] (R16Float) and
-/// [`TAA_LOCK`] (Rg16Float), the lock `None` when the view does not keep it. The budget
-/// rows in post's Performance budgets come from this, and `tests/gpu.rs` checks it against
-/// what the pool allocates (POST-17).
-pub fn taa_history_bytes(output: [u32; 2], lock: bool) -> [(&'static str, Option<u64>); 3] {
+/// as the RHI sizes them: [`TAA_HISTORY`] in `color` (see [`taa_history_format`]), [`TAA_AUX`]
+/// (Rg16Float) and [`TAA_LOCK`] (Rg16Float), the lock `None` when the view does not keep it.
+/// The budget rows in post's Performance budgets come from this, and `tests/gpu.rs` checks it
+/// against what the pool allocates (POST-17).
+pub fn taa_history_bytes(
+    output: [u32; 2],
+    lock: bool,
+    color: Format,
+) -> [(&'static str, Option<u64>); 3] {
     let pair = |format| 2 * GraphTextureDesc::new(output[0], output[1], format).bytes();
     [
-        (TAA_HISTORY, Some(pair(Format::Rgba16Float))),
-        (TAA_DEPTH, Some(pair(TAA_DEPTH_FORMAT))),
+        (TAA_HISTORY, Some(pair(color))),
+        (TAA_AUX, Some(pair(TAA_AUX_FORMAT))),
         (TAA_LOCK, lock.then(|| pair(TAA_LOCK_FORMAT))),
     ]
 }
@@ -1194,6 +1248,34 @@ impl RenderFeature for PostFeature {
             }),
         )?;
         let hdr = ColorTarget::new(Format::Rgba16Float);
+        // TAA's colour history (POST-23): compact where the device draws to it.
+        let taa_compact = device.caps().rg11b10_renderable;
+        let taa_source = format!("{COMPACT_ROUND_WGSL}{TAA_WGSL}");
+        let taa_pipe = |lock: bool, compact: bool| {
+            let color = if compact && taa_compact {
+                TAA_COMPACT_FORMAT
+            } else {
+                Format::Rgba16Float
+            };
+            let (label, entry) = if lock {
+                ("post.taa", "fs_taa")
+            } else {
+                ("post.taa.nolock", "fs_taa_nolock")
+            };
+            let mut extra = vec![ColorTarget::new(TAA_AUX_FORMAT)];
+            if lock {
+                extra.push(ColorTarget::new(TAA_LOCK_FORMAT));
+            }
+            fullscreen(
+                ctx,
+                label,
+                &taa_source,
+                entry,
+                taa_layout,
+                ColorTarget::new(color),
+                &extra,
+            )
+        };
         let format = ctx.output_format;
         let encode_srgb = !format.is_srgb()
             && (format.class() == FormatClass::Unorm8 || format == Format::Rgb10a2Unorm);
@@ -1236,27 +1318,11 @@ impl RenderFeature for PostFeature {
                 exposure_layout,
             )?,
             exposure_layout,
-            taa: fullscreen(
-                ctx,
-                "post.taa",
-                TAA_WGSL,
-                "fs_taa",
-                taa_layout,
-                hdr,
-                &[
-                    ColorTarget::new(TAA_DEPTH_FORMAT),
-                    ColorTarget::new(TAA_LOCK_FORMAT),
-                ],
-            )?,
-            taa_nolock: fullscreen(
-                ctx,
-                "post.taa.nolock",
-                TAA_WGSL,
-                "fs_taa_nolock",
-                taa_layout,
-                hdr,
-                &[ColorTarget::new(TAA_DEPTH_FORMAT)],
-            )?,
+            taa: taa_pipe(true, true)?,
+            taa_full: taa_pipe(true, false)?,
+            taa_nolock: taa_pipe(false, true)?,
+            taa_nolock_full: taa_pipe(false, false)?,
+            taa_compact,
             taa_layout,
             down_first: fullscreen(
                 ctx,
@@ -1764,19 +1830,26 @@ impl RenderFeature for PostFeature {
                     GraphTextureDesc::new(ow, oh, format)
                 }
             };
-            let history =
-                graph.history_texture(view.id, TAA_HISTORY, hist_desc(Format::Rgba16Float));
-            let depth_history =
-                graph.history_texture(view.id, TAA_DEPTH, hist_desc(TAA_DEPTH_FORMAT));
+            // Compact where the device draws to it, unless the history-length debug view reads
+            // the packed length from its alpha (POST-23).
+            let compact = gpu.taa_compact && stack.debug != PostDebug::History;
+            let color_format = if compact {
+                TAA_COMPACT_FORMAT
+            } else {
+                Format::Rgba16Float
+            };
+            let history = graph.history_texture(view.id, TAA_HISTORY, hist_desc(color_format));
+            let depth_history = graph.history_texture(view.id, TAA_AUX, hist_desc(TAA_AUX_FORMAT));
             // The thin-feature lock, at native resolution and under render scale (POST-14),
             // unless `r.post.taa_lock_native` is off and this view renders at its output size:
             // then no lock pair is made (POST-17).
             let lock_history = taa_keeps_lock(stack, [w, h], [ow, oh])
                 .then(|| graph.history_texture(view.id, TAA_LOCK, hist_desc(TAA_LOCK_FORMAT)));
-            let taa_pipe = if lock_history.is_some() {
-                gpu.taa
-            } else {
-                gpu.taa_nolock
+            let taa_pipe = match (lock_history.is_some(), compact) {
+                (true, true) => gpu.taa,
+                (true, false) => gpu.taa_full,
+                (false, true) => gpu.taa_nolock,
+                (false, false) => gpu.taa_nolock_full,
             };
             let (taa_layout, dummy) = (gpu.taa_layout, gpu.dummy);
             let t = timer.clone();
@@ -1836,9 +1909,12 @@ impl RenderFeature for PostFeature {
                             _ => (BindingResource::Texture(dummy), false),
                         };
                         let reactive = texture(ctx, reactive);
-                        // Bit 1: last frame's lock, in the colour history's alpha, counts.
+                        // Bit 1: last frame's lock, packed in the aux history, counts. Bit 2: the
+                        // colour history is compact, so TAA rounds its writes (POST-23).
                         let words: Vec<u8> = [
-                            u32::from(valid) | (u32::from(lock_valid) << 1),
+                            u32::from(valid)
+                                | (u32::from(lock_valid) << 1)
+                                | (u32::from(compact) << 2),
                             u32::from(reset),
                             u32::from(reactive.is_some()),
                         ]
@@ -2442,7 +2518,8 @@ impl RenderFeature for PostFeature {
                         let [w, h] = drawn.unwrap_or([desc.extent[0], desc.extent[1]]);
                         let [w, h] = [w.min(desc.extent[0]), h.min(desc.extent[1])];
                         let mut s = shared.lock();
-                        let existing = s.captured.get(&(view_id, stage)).map(|c| c.0);
+                        let key = (view_id, stage, desc.format);
+                        let existing = s.capture_copies.get(&key).copied();
                         let target = match existing {
                             Some(t)
                                 if ctx.device.texture_desc(t).is_some_and(|d| {
@@ -2465,6 +2542,7 @@ impl RenderFeature for PostFeature {
                                 let Ok(t) = ctx.device.create_texture(&copy) else {
                                     continue;
                                 };
+                                s.capture_copies.insert(key, t);
                                 t
                             }
                         };

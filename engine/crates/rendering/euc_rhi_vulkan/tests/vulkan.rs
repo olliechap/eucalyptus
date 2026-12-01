@@ -137,6 +137,7 @@ fn caps_agree_with_wgpu_on_the_same_adapter() {
     assert_eq!(ours.wireframe, theirs.wireframe);
     assert_eq!(ours.indirect_first_instance, theirs.indirect_first_instance);
     assert_eq!(ours.float32_filterable, theirs.float32_filterable);
+    assert_eq!(ours.rg11b10_renderable, theirs.rg11b10_renderable);
     if ours.timestamps {
         assert_eq!(ours.timestamp_period_ns, theirs.timestamp_period_ns);
     }

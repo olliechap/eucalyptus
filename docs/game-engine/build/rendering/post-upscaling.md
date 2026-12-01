@@ -1772,8 +1772,144 @@ Still open:
     0.67 default keeps the lock, 321.1 MB.
   - A different limit for post's GPU memory at 4K.
   No WP is filed; the person's choice files the one that builds it.
+  - Chosen (Ollie, 2026-12-01, in the project chat: "whatever is best" on the recommendation):
+    the first option plus a modest raise of the limit. Built as POST-23.
 - Still open for P7: the 180 MB target ("all target budgets met", v3).
 - Not tested: a surface past 65.5 km (no disocclusion is detected there).
+
+### POST-23 TAA history in a compact colour format, and the 4K memory limit at 300 MB
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | POST-22 | review |
+
+**Goal.** Filed by the person's choice for POST-22 (Ollie, 2026-12-01: the recommendation, the
+colour history at R11G11B10 plus one Rgba16Float aux pair, with a modest raise of the limit;
+the TAA bounds re-measured for the person to re-approve). Bring post's GPU memory at a 4K output
+within its hard limit.
+
+**Tests.** `post_gpu_memory_at_4k` asserts the whole-slot total in all three cases against the
+limit; the pool's pairs against `taa_history_bytes`; every TAA FLIP, flicker, ghost and
+thin-feature test re-measured, with a bound that moved marked for the person.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
+
+**Built (review).**
+- The colour history `post.taa` is a Rg11b10Ufloat pair where the device draws to that format
+  (`DeviceCaps::rg11b10_renderable`, new in `euc_rhi`: wgpu's `RG11B10UFLOAT_RENDERABLE`, and in
+  `euc_rhi_vulkan` the format's colour attachment and blend features, checked against wgpu by
+  `tests/vulkan.rs`), and Rgba16Float where it cannot or while `PostDebug::History` is on, since
+  that view reads the history length from the colour's alpha (`taa_history_format`;
+  `taa_history_bytes` takes the colour format). Switching the debug view restarts the colour
+  history once.
+- Layout, a change from the costed option: the aux is a Rg16Float pair, `post.taa_aux` (red the
+  view distance, green the packed history length and lock, `n + lock / 2` as POST-22 packed it),
+  which replaces `post.taa_depth`, and `post.taa_lock` keeps the lock's motion as a separate
+  Rg16Float pair. The pairs are the costed 199.1 MB with the lock, and with the lock left out at
+  native they are 132.7 MB, where one Rgba16Float aux pair would have kept 199.1 MB.
+- Rounding: lavapipe converts to Rg11b10Ufloat toward zero (a flat wall at 0.28809 stored as
+  0.28516, a step low, failing `taa_converges_a_jittered_edge_to_its_coverage`), which would
+  pull a history down every frame. The shader rounds each channel to nearest, ties to even, at
+  the format's step (6 mantissa bits in red and green, 5 in blue, from the value's exponent
+  bits), so every device stores the same. After the PR 906 review (C2): the step and its
+  reciprocal are exact powers of two built from bits and the value is multiplied, not divided
+  (WGSL's `exp2` and `/` are not exact); the value is clamped to the format's largest finite
+  value first (65024, 64512 in blue: 65280 to 65504 rounded to 65536 before); and NaN, 0 and
+  below give 0. The rounding is `COMPACT_ROUND_WGSL`, standalone and at the start of the TAA
+  pipeline's source, and `taa_compact_round` is its CPU twin. The GPU test
+  `the_compact_history_rounding_matches_its_cpu_twin` runs it over the top of the range, Inf,
+  NaN, negatives, ties in red and blue, the format's denormals and a log sweep from 1e-7 to 1e5,
+  matches the CPU bit for bit, and checks every result is a value the format holds through
+  `ufloat_to_f32`. No post measurement moved. A uniform dither of half a
+  step, tried first, measured worse on every thin-feature test (native thin wires FLIP 0.0241,
+  flicker 0.0025; a moving wire worse than no TAA, 0.0106 against 0.0073) and is not used.
+- Captures keep one copy a format (`Shared::capture_copies`): under dynamic resolution with a
+  spatial upscaler the stage after TAA is TAA's compact history at a scale of 1 and the
+  upscaler's Rgba16Float output below it, and
+  `dynamic_resolution_sweeps_a_spatial_upscaler_without_allocating` holds. `TextureData::to_f32`
+  decodes Rg11b10Ufloat and Rgb10a2Unorm (`euc_rhi` test `ufloat_channels_decode`), and gives
+  None for any other packed format (review N1).
+- The tests that read the history length read `post.taa_aux` through a test feature that
+  copies it out (`AuxReadback`); `taa_drops_history_where_a_surface_is_uncovered` compares the
+  revealed pixel with this frame's to within half a compact step.
+- Memory at a 4K output, `post_gpu_memory_at_4k` on lavapipe: pairs 66.4 MB each; whole-slot
+  287.9 MB with the lock (221.5 MB post-added), 221.5 MB with it off (155.2 MB), 287.9 MB at a
+  scale of 0.67. The test now asserts the whole-slot total against 300 MB where the device
+  draws to Rg11b10Ufloat. The spec's "Post GPU memory at 4K" row's limit is 300 MB (240 MB
+  before), the person's raise, where the device draws to Rg11b10Ufloat; the 180 MB target is
+  unchanged. On the Rgba16Float fallback (WebGL2, where wgpu's GL backend never sets the
+  feature, and Vulkan devices without B10G11R11 attachment and blend support) post's GPU memory
+  at 4K stays 321.1 MB, a known exception (review C4), recorded as an open question in the
+  module spec's Risks and open questions.
+- The TAA output changes. Measured on lavapipe, before and after: native thin wires FLIP
+  0.0157 and 0.0186, flicker 0.00067 and 0.0013, luma spread 0.0021 and 0.0040; MovingWire at 1
+  FLIP 0.0070 and 0.0075 (no TAA 0.0073), ghost 0.54% and 0.44%; Pan at 1 0.0207 and 0.0228;
+  TAAU ThinWires 0.0142 and 0.0172 at 0.67, 0.0270 and 0.0307 at 0.5, flicker 0.0008 and 0.0016,
+  0.0009 and 0.0025; MovingWire 0.0073 and 0.0077, 0.0058 and 0.0068; Pan 0.0269 and 0.0293,
+  0.0350 and 0.0399; FSR 0.1395, unchanged.
+
+- Re-approved (delegated review, Decision Maker, 2026-12-01, as the re-approval of the TAA
+  limits the person's choice asked for: `reviews/p4m-pr906-review.md` §2): the bounds that
+  moved, each the new measurement plus about 30%: `NATIVE_WIRES_TEMPORAL` 0.0009 to 0.0017,
+  `NATIVE_WIRES_SPREAD` 0.0028 to 0.0052, TAAU thin wires flicker at 50% 0.002 to 0.0033, and
+  `native_taa_does_not_trail_a_moving_thin_wire`'s comparison with no TAA from strictly better
+  to within 5% (0.0075 against 0.0073, the 2.7% loss named). The other bounds hold unchanged;
+  their measurement comments in `tests/gpu.rs` carry the POST-23 values. 300 MB is approved as
+  the modest raise.
+- Golden re-blessed (delegated review, Decision Maker, 2026-12-01, `reviews/p4m-pr906-review.md`
+  Addendum: golden re-bless): `euc_client`'s `tests/goldens/masked_card.png`, the only test in
+  the workspace the compact history moved (FLIP mean 0.0161 against its 0.01 bound; p99 0.067,
+  max 0.139). Why, from the diagnosis (evidence in `evidence/post23-masked-card/` in the
+  project files):
+  - The format alone moves it. FLIP mean against the old golden: main 0; this change 0.0161;
+    this change with the history forced to Rgba16Float 0, bit-identical.
+  - It is the quantiser, not a POST-23 bug. With the Rgba16Float history and only the shader's
+    rounding changed: the same 6/6/5 bits 0.0161 (the Rg11b10 result exactly); 6/6/5 with the
+    grid shifted by ×1.01 0.0145 and ×1.03 0.0169; 6/6/6 0.0140; 7/7/7 0.0097; 8/8/8 0.0066;
+    9/9/9 0.0051. One mantissa bit fewer than a half float already moves the image by half the
+    bound.
+  - No drift or bias. Pixels whose luma moved more than 8/255 against the old golden: 83
+    lighter, 72 darker, mean +0.026/255; the shifted grids +0.048 and −0.037, and against the
+    compact result 27 lighter and 33 darker, 20 and 29.
+  - Why it is so sensitive: no decision in TAA reads the history colour (the lock, the ridge,
+    the packed length and lock, and the disocclusion read this frame and the Rg16Float aux,
+    which is unchanged); the colour enters only through `clip_aabb`, and at the red and grey
+    edges of the alpha-cut card the YCoCg box is thin in chroma, so the projection onto it is
+    steep. Those edge pixels do not settle within the test's 12 frames in either format: a
+    traced edge pixel's last eight frames read 115, 111, 101, 116, 113, 111, 100 and 102 (sRGB
+    red) with the Rgba16Float history. Any change to the history lands that swing at another
+    phase on the last frame. Filed as POST-24.
+  - The look test prints its FLIP margin before it asserts, so a near miss shows in the log.
+
+Still open:
+- Person check: a look at thin features on hardware at 4K, since lavapipe's numbers stand in for
+  the goldens; with VER-23.
+- Open question for a person (review C4): whether a WebGL2 page at a 4K output, 321.1 MB on the
+  Rgba16Float fallback, needs its own answer. Not decided here.
+
+### POST-24 TAA settles on alpha-cut, thin-chroma edges
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | POST-23 | todo |
+
+**Goal.** Filed from the PR 906 golden diagnosis (POST-23, `reviews/p4m-pr906-review.md`
+Addendum: golden re-bless). On a static camera, TAA's output on the edges of an alpha-cut card
+(red against grey ground, `euc_client`'s `masked_cards_cut_holes_in_themselves_and_their_shadows`
+scene) does not settle within 12 frames in either history format: an edge pixel swings by up to
+16 sRGB codes a frame with the jitter. The colour history enters only through `clip_aabb`, and
+where the YCoCg box is thin in chroma the projection onto it is steep, so a step in the history
+the size of one mantissa bit moves the settled image (FLIP 0.005 for one bit fewer than a half
+float). Find why the edge does not converge (the box from a 3x3 that straddles the alpha cut,
+the clip's steepness on a thin box, or the jittered mask itself) and fix it in the resolve, not
+in the test.
+
+**Tests.** On the masked-card scene and on a lavapipe TAA rig with the same thin-chroma edge:
+the variance of each edge pixel over frames 8 to 11, below a bound measured and set by this WP,
+with both the Rg11b10Ufloat and the Rgba16Float history; the masked-card golden then within its
+bound with either history format. Existing TAA FLIP, flicker and ghost bounds hold.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA).
 
 ## Module rules for implementers
 

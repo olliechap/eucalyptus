@@ -173,6 +173,9 @@ pub struct DeviceCaps {
     pub wireframe: bool,
     pub texture_compression_bc: bool,
     pub float32_filterable: bool,
+    /// `Rg11b10Ufloat` can be a colour target. Optional on WebGPU; post keeps its TAA colour
+    /// history in it where it can, and in `Rgba16Float` where it cannot (POST-23).
+    pub rg11b10_renderable: bool,
     /// Shaders can read a depth texture's texels (`textureLoad` from `texture_depth_2d`).
     /// False on GL: naga's GLSL output cannot express it, so a pipeline that does fails to
     /// compile on WebGL2. World-anchored UI is then not hidden by the scene (RHI-34).
@@ -243,6 +246,7 @@ impl DeviceCaps {
             wireframe: has(wgpu::Features::POLYGON_MODE_LINE),
             texture_compression_bc: has(wgpu::Features::TEXTURE_COMPRESSION_BC),
             float32_filterable: has(wgpu::Features::FLOAT32_FILTERABLE),
+            rg11b10_renderable: has(wgpu::Features::RG11B10UFLOAT_RENDERABLE),
             shader_depth_loads: backend != wgpu::Backend::Gl,
             max_texture_dimension_2d: limits.max_texture_dimension_2d,
             max_color_attachments: limits.max_color_attachments,
@@ -278,6 +282,7 @@ impl DeviceCaps {
         out.flag("wireframe", self.wireframe);
         out.flag("texture_compression_bc", self.texture_compression_bc);
         out.flag("float32_filterable", self.float32_filterable);
+        out.flag("rg11b10_renderable", self.rg11b10_renderable);
         out.flag("shader_depth_loads", self.shader_depth_loads);
         out.number(
             "max_texture_dimension_2d",

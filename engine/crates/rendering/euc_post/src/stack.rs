@@ -103,8 +103,8 @@ pub struct TaaSettings {
     pub gamma: f32,
     /// Frames of history a pixel may accumulate; the current frame's weight never drops below
     /// one over this. Used as a whole number from 1 to `TAA_MAX_HISTORY` (127): a fraction is
-    /// dropped, so the history length packed in the colour history's alpha stays exact
-    /// (POST-22).
+    /// dropped, so the history length packed with the lock in TAA's aux history stays exact
+    /// (POST-22, POST-23).
     pub max_history: f32,
     /// Halton phases before the jitter sequence repeats.
     pub phases: u32,
@@ -694,26 +694,33 @@ mod tests {
             stack.set_quality(tier);
             assert_eq!(stack.taa.lock_native, on, "{tier:?}");
         }
-        let mb = |size, lock| {
-            crate::taa_history_bytes(size, lock).map(|(_, b)| b.map(|b| b as f64 / 1e6))
+        let mb = |size, lock, color| {
+            crate::taa_history_bytes(size, lock, color).map(|(_, b)| b.map(|b| b as f64 / 1e6))
         };
-        // Rgba16Float pairs are 8 bytes a texel twice, Rg16Float 4 twice and R16Float 2 twice
-        // (POST-22 moved the lock to Rg16Float and the depth to R16Float).
-        let at_4k = mb([3840, 2160], true);
+        let round = |b: [Option<f64>; 3]| b.map(|b| b.map(|b| (b * 10.0).round() / 10.0));
+        // The compact colour pair, the aux pair and the lock pair are 4 bytes a texel twice
+        // (POST-23: the colour in Rg11b10Ufloat, the depth and the packed history length and
+        // lock in one Rg16Float pair; POST-22 moved the lock's motion to Rg16Float).
+        let compact = crate::TAA_COMPACT_FORMAT;
         assert_eq!(
-            at_4k.map(|b| b.map(|b| (b * 10.0).round() / 10.0)),
-            [Some(132.7), Some(33.2), Some(66.4)]
+            round(mb([3840, 2160], true, compact)),
+            [Some(66.4), Some(66.4), Some(66.4)]
         );
-        let at_1080 = mb([1920, 1080], true);
         assert_eq!(
-            at_1080.map(|b| b.map(|b| (b * 10.0).round() / 10.0)),
-            [Some(33.2), Some(8.3), Some(16.6)]
+            round(mb([1920, 1080], true, compact)),
+            [Some(16.6), Some(16.6), Some(16.6)]
         );
-        assert_eq!(mb([3840, 2160], false)[2], None);
+        // Without the compact format the colour pair is Rgba16Float, 8 bytes a texel twice.
+        assert_eq!(
+            round(mb([3840, 2160], true, euc_rhi::Format::Rgba16Float))[0],
+            Some(132.7)
+        );
+        assert_eq!(mb([3840, 2160], false, compact)[2], None);
     }
 
-    /// POST-22: every history length and lock the TAA shader can write survives the colour
-    /// history's Rgba16Float alpha exactly, and the shader packs and decodes as the CPU does.
+    /// POST-22: every history length and lock the TAA shader can write survives a half float
+    /// (TAA's aux history since POST-23) exactly, and the shader packs and decodes as the CPU
+    /// does.
     #[test]
     fn the_taa_history_alpha_round_trips_every_length_and_lock() {
         use crate::{taa_history_alpha, taa_history_decode, TAA_MAX_HISTORY};
