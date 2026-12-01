@@ -809,8 +809,8 @@ impl PageGpu {
         }
     }
 
-    /// Every Chromium switch the run starts with: [`PageGpu::switch`], and for WebGPU the ANGLE
-    /// backend of the machine's own GPU. On Linux that is Vulkan, under which a page can map its
+    /// Every Chromium switch the run starts with: [`PageGpu::switch`], and the ANGLE backend of
+    /// the machine's own GPU (for WebGL2 only on Windows and macOS). On Linux that is Vulkan, under which a page can map its
     /// buffers (SwiftShader's Vulkan in a container). On Windows and macOS it is D3D11 or Metal:
     /// without one, `Browser::launch` falls back to SwiftShader's GL, and Chrome then gives the page
     /// no WebGPU adapter on a real GPU (VER-40, Windows).
@@ -826,6 +826,12 @@ impl PageGpu {
                 &["--enable-unsafe-webgpu", "--use-angle=metal"]
             }
             PageGpu::WebGpu => &["--enable-unsafe-webgpu"],
+            // A person's run on Windows or macOS checks the WebGL2 fallback on the real GPU too
+            // (RHI-34); elsewhere it stays on SwiftShader's GL, which needs no GPU.
+            PageGpu::Gl if cfg!(windows) => &["--disable-features=WebGPU", "--use-angle=d3d11"],
+            PageGpu::Gl if cfg!(target_os = "macos") => {
+                &["--disable-features=WebGPU", "--use-angle=metal"]
+            }
             PageGpu::Gl => &["--disable-features=WebGPU"],
         }
     }
