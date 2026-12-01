@@ -742,6 +742,27 @@ pub fn f16_to_f32(bits: u16) -> f32 {
     }
 }
 
+/// An unsigned small float, as `Rg11b10Ufloat` packs its channels: a 5-bit exponent (bias 15,
+/// as a half float's) over `mantissa_bits` (6 for red and green, 5 for blue), no sign.
+pub fn ufloat_to_f32(bits: u32, mantissa_bits: u32) -> f32 {
+    let mantissa = bits & ((1 << mantissa_bits) - 1);
+    let exponent = (bits >> mantissa_bits) & 0x1f;
+    let scale = (1u32 << mantissa_bits) as f32;
+    // 2^(e - 15) for a normal exponent, built exactly from its bits.
+    let pow2 = |e: i32| f32::from_bits(((e + 127) as u32) << 23);
+    match exponent {
+        0 => mantissa as f32 / scale * pow2(-14),
+        31 => {
+            if mantissa == 0 {
+                f32::INFINITY
+            } else {
+                f32::NAN
+            }
+        }
+        _ => (1.0 + mantissa as f32 / scale) * pow2(exponent as i32 - 15),
+    }
+}
+
 /// Converts `f32` to IEEE half-precision bits, rounding to nearest.
 pub fn f32_to_f16(value: f32) -> u16 {
     let bits = value.to_bits();
@@ -776,6 +797,23 @@ pub fn f32_to_f16(value: f32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// POST-23: `Rg11b10Ufloat` channels decode as small floats: 1.0, the smallest and largest
+    /// normal values, a denormal, a step above 1 and infinity.
+    #[test]
+    fn ufloat_channels_decode() {
+        assert_eq!(ufloat_to_f32(15 << 6, 6), 1.0);
+        assert_eq!(ufloat_to_f32(15 << 5, 5), 1.0);
+        assert_eq!(ufloat_to_f32((15 << 6) | 1, 6), 1.0 + 1.0 / 64.0);
+        assert_eq!(ufloat_to_f32((15 << 5) | 1, 5), 1.0 + 1.0 / 32.0);
+        assert_eq!(ufloat_to_f32(1 << 6, 6), 2f32.powi(-14));
+        assert_eq!(ufloat_to_f32(1, 6), 2f32.powi(-14) / 64.0);
+        assert_eq!(ufloat_to_f32((30 << 6) | 63, 6), 65024.0);
+        assert_eq!(ufloat_to_f32((30 << 5) | 31, 5), 64512.0);
+        assert_eq!(ufloat_to_f32(31 << 6, 6), f32::INFINITY);
+        assert!(ufloat_to_f32((31 << 6) | 1, 6).is_nan());
+        assert_eq!(ufloat_to_f32(0, 5), 0.0);
+    }
 
     #[test]
     fn flags_combine_and_report_names() {

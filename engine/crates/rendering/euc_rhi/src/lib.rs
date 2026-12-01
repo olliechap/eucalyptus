@@ -135,9 +135,9 @@ pub use timed_pass::{
     FRAME_PIXELS_1080P,
 };
 pub use types::{
-    f16_to_f32, f32_to_f16, AddressMode, BufferDesc, BufferUsage, CompareFunction, FilterMode,
-    Format, FormatClass, IndexFormat, LoadOp, MemoryLocation, SamplerDesc, ShaderStages,
-    SharingMode, StoreOp, TextureAspect, TextureDesc, TextureDimension, TextureUsage,
+    f16_to_f32, f32_to_f16, ufloat_to_f32, AddressMode, BufferDesc, BufferUsage, CompareFunction,
+    FilterMode, Format, FormatClass, IndexFormat, LoadOp, MemoryLocation, SamplerDesc,
+    ShaderStages, SharingMode, StoreOp, TextureAspect, TextureDesc, TextureDimension, TextureUsage,
     TextureViewDesc, ViewDimension,
 };
 pub use validation::{RhiValidationError, ValidationKind, RECENT_ERRORS};

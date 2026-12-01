@@ -1772,8 +1772,76 @@ Still open:
     0.67 default keeps the lock, 321.1 MB.
   - A different limit for post's GPU memory at 4K.
   No WP is filed; the person's choice files the one that builds it.
+  - Chosen (Ollie, 2026-12-01, in the project chat: "whatever is best" on the recommendation):
+    the first option plus a modest raise of the limit. Built as POST-23.
 - Still open for P7: the 180 MB target ("all target budgets met", v3).
 - Not tested: a surface past 65.5 km (no disocclusion is detected there).
+
+### POST-23 TAA history in a compact colour format, and the 4K memory limit at 300 MB
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | POST-22 | review |
+
+**Goal.** Filed by the person's choice for POST-22 (Ollie, 2026-12-01: the recommendation, the
+colour history at R11G11B10 plus one Rgba16Float aux pair, with a modest raise of the limit;
+the TAA bounds re-measured for the person to re-approve). Bring post's GPU memory at a 4K output
+within its hard limit.
+
+**Tests.** `post_gpu_memory_at_4k` asserts the whole-slot total in all three cases against the
+limit; the pool's pairs against `taa_history_bytes`; every TAA FLIP, flicker, ghost and
+thin-feature test re-measured, with a bound that moved marked for the person.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
+
+**Built (review).**
+- The colour history `post.taa` is a Rg11b10Ufloat pair where the device draws to that format
+  (`DeviceCaps::rg11b10_renderable`, new in `euc_rhi`: wgpu's `RG11B10UFLOAT_RENDERABLE`, and in
+  `euc_rhi_vulkan` the format's colour attachment and blend features, checked against wgpu by
+  `tests/vulkan.rs`), and Rgba16Float where it cannot or while `PostDebug::History` is on, since
+  that view reads the history length from the colour's alpha (`taa_history_format`;
+  `taa_history_bytes` takes the colour format). Switching the debug view restarts the colour
+  history once.
+- Layout, a change from the costed option: the aux is a Rg16Float pair, `post.taa_aux` (red the
+  view distance, green the packed history length and lock, `n + lock / 2` as POST-22 packed it),
+  which replaces `post.taa_depth`, and `post.taa_lock` keeps the lock's motion as a separate
+  Rg16Float pair. The pairs are the costed 199.1 MB with the lock, and with the lock left out at
+  native they are 132.7 MB, where one Rgba16Float aux pair would have kept 199.1 MB.
+- Rounding: lavapipe converts to Rg11b10Ufloat toward zero (a flat wall at 0.28809 stored as
+  0.28516, a step low, failing `taa_converges_a_jittered_edge_to_its_coverage`), which would
+  pull a history down every frame. The shader rounds each channel to nearest at the format's
+  step (6 mantissa bits in red and green, 5 in blue, from the value's exponent bits) and writes
+  values the format holds exactly, so every device stores the same. A uniform dither of half a
+  step, tried first, measured worse on every thin-feature test (native thin wires FLIP 0.0241,
+  flicker 0.0025; a moving wire worse than no TAA, 0.0106 against 0.0073) and is not used.
+- Captures keep one copy a format (`Shared::capture_copies`): under dynamic resolution with a
+  spatial upscaler the stage after TAA is TAA's compact history at a scale of 1 and the
+  upscaler's Rgba16Float output below it, and
+  `dynamic_resolution_sweeps_a_spatial_upscaler_without_allocating` holds. `TextureData::to_f32`
+  decodes Rg11b10Ufloat and Rgb10a2Unorm (`euc_rhi` test `ufloat_channels_decode`).
+- The tests that read the history length read `post.taa_aux` through a test feature that
+  copies it out (`AuxReadback`); `taa_drops_history_where_a_surface_is_uncovered` compares the
+  revealed pixel with this frame's to within half a compact step.
+- Memory at a 4K output, `post_gpu_memory_at_4k` on lavapipe: pairs 66.4 MB each; whole-slot
+  287.9 MB with the lock (221.5 MB post-added), 221.5 MB with it off (155.2 MB), 287.9 MB at a
+  scale of 0.67. The test now asserts the whole-slot total against 300 MB where the device
+  draws to Rg11b10Ufloat. The spec's "Post GPU memory at 4K" row's limit is 300 MB (240 MB
+  before), the person's raise; the 180 MB target is unchanged.
+- The TAA output changes. Measured on lavapipe, before and after: native thin wires FLIP
+  0.0157 and 0.0186, flicker 0.00067 and 0.0013, luma spread 0.0021 and 0.0040; MovingWire at 1
+  FLIP 0.0070 and 0.0075 (no TAA 0.0073), ghost 0.54% and 0.44%; Pan at 1 0.0207 and 0.0228;
+  TAAU ThinWires 0.0142 and 0.0172 at 0.67, 0.0270 and 0.0307 at 0.5, flicker 0.0008 and 0.0016,
+  0.0009 and 0.0025; MovingWire 0.0073 and 0.0077, 0.0058 and 0.0068; Pan 0.0269 and 0.0293,
+  0.0350 and 0.0399; FSR 0.1395, unchanged.
+
+Still open:
+- Person check: re-approve the bounds that moved, each the new measurement plus about 30%:
+  `NATIVE_WIRES_TEMPORAL` 0.0009 to 0.0017, `NATIVE_WIRES_SPREAD` 0.0028 to 0.0052, TAAU thin
+  wires flicker at 50% 0.002 to 0.0033, and `native_taa_does_not_trail_a_moving_thin_wire`'s
+  comparison with no TAA from strictly better to within 5% (0.0075 against 0.0073). The other
+  bounds hold unchanged.
+- Person check: a look at thin features on hardware at 4K, since lavapipe's numbers stand in for
+  the goldens.
 
 ## Module rules for implementers
 

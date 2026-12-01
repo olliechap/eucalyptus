@@ -538,14 +538,41 @@ impl TextureData {
         self.format.block_bytes() as usize
     }
 
-    /// Every texel as four floats: unorm formats in 0..1, float formats as stored, unsigned
-    /// integers converted, depth in `x`. Missing channels are 0, alpha 1.
+    /// Every texel as four floats: unorm formats in 0..1, float formats as stored (the packed
+    /// `Rg11b10Ufloat` and `Rgb10a2Unorm` too), unsigned integers converted, depth in `x`.
+    /// Missing channels are 0, alpha 1. None for compressed formats.
     pub fn to_f32(&self) -> Option<Vec<[f32; 4]>> {
         let stride = self.texel_bytes();
         let channels = self.format.channels() as usize;
         let class = self.format.class();
-        if matches!(class, FormatClass::Compressed | FormatClass::Packed) {
+        if class == FormatClass::Compressed {
             return None;
+        }
+        if class == FormatClass::Packed {
+            return Some(
+                self.bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|t| {
+                        let v = u32::from_le_bytes(*t);
+                        match self.format {
+                            Format::Rg11b10Ufloat => [
+                                crate::types::ufloat_to_f32(v & 0x7ff, 6),
+                                crate::types::ufloat_to_f32((v >> 11) & 0x7ff, 6),
+                                crate::types::ufloat_to_f32(v >> 22, 5),
+                                1.0,
+                            ],
+                            _ => [
+                                (v & 0x3ff) as f32 / 1023.0,
+                                ((v >> 10) & 0x3ff) as f32 / 1023.0,
+                                ((v >> 20) & 0x3ff) as f32 / 1023.0,
+                                (v >> 30) as f32 / 3.0,
+                            ],
+                        }
+                    })
+                    .collect(),
+            );
         }
         let mut out = Vec::with_capacity(self.bytes.len() / stride.max(1));
         for texel in self.bytes.chunks_exact(stride) {
