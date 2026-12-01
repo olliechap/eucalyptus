@@ -1094,17 +1094,18 @@ is invisible in the image. The part coverage CHAR-20 holds on the character
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | REND-48 | done |
+| P4w | S | REND-48 | review |
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling
 `reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). The character depth, G-buffer and map-depth passes
 (vertex 9) and the translucent passes (fragment 11) keep their own bindings within the 5 storage
 buffers per stage that REND-48 leaves. It re-sizes itself from REND-48's recount when it starts,
 and is closed as met by REND-48 if the recount shows nothing is left.
-- Closed as met by REND-48 (#912): the recount (`ci-logs/p4w/rend48-recount-counts.log`) finds no
+- Met by REND-48 (#912): the recount (`ci-logs/p4w/rend48-recount-counts.log`) finds no
   pipeline of this module over 8 in a stage, and its tests pass under the profile at 8
   (`ci-logs/p4w/rend48-web-profile-at-8.log`). Person check delegated by Ollie; ruling
-  `reviews/p4w-pr912-review.md`.
+  `reviews/p4w-pr912-review.md`. It goes to done with REND-48: the plan check keeps a WP from being
+  done before what it depends on.
 
 **Tests.** euc_char_render's GPU tests pass under `EUC_RHI_WEB_PROFILE=1`; its entries leave
 VER-42's allow-list.
