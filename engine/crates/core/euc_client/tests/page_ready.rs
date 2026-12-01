@@ -60,10 +60,9 @@ fn the_client_features_draw_whole_once_settled() {
         }
     }
     assert!(r.settled(), "still waiting for {:?}", r.pending_features());
-    assert!(
-        warm.first().is_some_and(|held| !held.is_empty()),
-        "the first ready frame held a feature, so the window must not show it: {warm:?}"
-    );
+    // At least one frame ran off screen before it settled: one that held a feature, or one
+    // drawn with pipelines a rebuild was replacing (the #908 review's G2).
+    assert!(!warm.is_empty(), "nothing was drawn off screen first");
     let report = frame(&mut r);
     assert!(
         report.pending_features.is_empty(),

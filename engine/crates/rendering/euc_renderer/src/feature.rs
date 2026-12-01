@@ -299,6 +299,14 @@ pub trait RenderFeature: Send {
         Vec::new()
     }
 
+    /// Whether the feature is drawing with pipelines it is replacing, until the replacements
+    /// settle (the #908 review's G2): the deferred and lighting features after the shading-model
+    /// table changes. It never holds the feature, but [`crate::Renderer::settled`] waits for it,
+    /// so a page's first shown frame has the table the native one has.
+    fn rebuilding(&self) -> bool {
+        false
+    }
+
     /// Once, when added: create pipelines and persistent resources.
     fn register(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         Ok(())

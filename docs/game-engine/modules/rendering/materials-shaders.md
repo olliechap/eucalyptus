@@ -27,6 +27,7 @@
 
 - The material graph compiles to WGSL. Its node library covers a PBR surface: texture sample, UV, tiling, constants, parameters, math, lerp, swizzle and combine, normal map unpack, fresnel, static switches and custom WGSL calls. The outputs are base colour, normal, roughness, metallic, emissive, opacity and opacity mask.
 - Compile errors name the node and pin. WGSL errors name the include and line through a source map.
+- A particle, terrain, volume or foliage stage whose standard fallback fails is refused, and its pinned pipelines are given back to the RHI cache. Natively that happens at the add. On a WebGPU page the add's blocking compile is still `Pending`, so the add accepts the stage, and the frame whose poll fails it refuses it: the same source-mapped error is said once, and nothing draws with the stage (REND-47, the #908 review's G4). Test: `a_failed_stage_gives_back_its_pipelines_natively_and_on_a_page`.
 - `Material` and `MaterialInstance` load from RON. Instances chain up to four deep and set parameters and static switches.
 - Each placed instance has a 256-byte block in one parameter buffer (`mat.param_buffer_mb`) and a group 3 bind group with its textures and samplers.
 - A standard metallic-roughness material has opaque, masked and translucent variants. `PbrMaterialData` (glTF factors, textures, alpha mode and double-sided) converts to an instance of it.

@@ -69,6 +69,25 @@ pub struct FrameShot {
     pub frame: u64,
 }
 
+/// Reports a window frame's error once while it repeats, and forgets it after a frame that
+/// rendered (the #908 review's G3).
+fn frame_result(
+    said: &mut Option<String>,
+    program: &str,
+    result: Result<(), euc_renderer::RenderError>,
+) {
+    match result {
+        Ok(()) => *said = None,
+        Err(e) => {
+            let message = e.to_string();
+            if said.as_deref() != Some(message.as_str()) {
+                report!("{program}: frame: {message}");
+                *said = Some(message);
+            }
+        }
+    }
+}
+
 /// How long a client waits for its renderer's pipelines before it says so (REND-47).
 const UNREADY_REPORT_NS: u64 = 10_000_000_000;
 
@@ -437,6 +456,8 @@ pub struct Client {
     /// whether the wait has been reported.
     unready_since: Option<u64>,
     unready_said: bool,
+    /// The last frame error reported: one that repeats each frame is said once (G3).
+    frame_error: Option<String>,
     /// Called at the end of each [`Client::apply_settings`] (GAME-52).
     settings_listeners: Vec<SettingsListener>,
 }
@@ -729,6 +750,7 @@ impl Client {
             frame_checks: crate::frame_check::FrameChecks::new(desc.frame_checks),
             unready_since: None,
             unready_said: false,
+            frame_error: None,
             settings_listeners: Vec::new(),
             frames: 0,
             frame_shots: desc.offscreen && !desc.shots.is_empty(),
@@ -1427,11 +1449,15 @@ impl Client {
         if waiting.is_empty() {
             waiting.clone_from(&self.renderer.last_report().pending_features);
         }
-        let line = format!(
-            "{}: renderer: still compiling pipelines for {}",
-            self.program,
-            waiting.join(", ")
-        );
+        // A pipeline that failed while it settled stalls the wait: the line names the error.
+        let line = match (&self.frame_error, waiting.is_empty()) {
+            (Some(error), true) => format!("{}: renderer: {error}", self.program),
+            _ => format!(
+                "{}: renderer: still compiling pipelines for {}",
+                self.program,
+                waiting.join(", ")
+            ),
+        };
         report!("{line}");
         #[cfg(target_arch = "wasm32")]
         crate::web::set_status(&line);
@@ -1451,12 +1477,11 @@ impl Client {
                 let mut warm =
                     View::perspective(OFFSCREEN_VIEW, camera.position, camera.fov_y, w, h);
                 warm.rotation = camera.rotation;
-                if let Err(e) = self.renderer.render(&FrameInput {
+                let result = self.renderer.render(&FrameInput {
                     views: std::slice::from_ref(&warm),
                     time: self.time,
-                }) {
-                    report!("{}: frame: {e}", self.program);
-                }
+                });
+                frame_result(&mut self.frame_error, &self.program, result.map(|_| ()));
             }
             if !self.renderer.settled() {
                 self.wait_for_renderer();
@@ -1483,12 +1508,11 @@ impl Client {
                     Ok(Some(image)) => {
                         let view = view.with_target(ViewTarget::Texture(image.texture()));
                         self.latency.mark(LatencyPoint::RenderSubmit, now_ns());
-                        if let Err(e) = self.renderer.render(&FrameInput {
+                        let result = self.renderer.render(&FrameInput {
                             views: std::slice::from_ref(&view),
                             time,
-                        }) {
-                            report!("{}: frame: {e}", self.program);
-                        }
+                        });
+                        frame_result(&mut self.frame_error, &self.program, result.map(|_| ()));
                         #[cfg(feature = "world")]
                         draw_boot_warmup(
                             &self.program,

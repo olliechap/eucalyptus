@@ -236,3 +236,92 @@ fn a_pipeline_that_fails_after_its_poll_is_the_next_frames_error() {
     assert!(err.to_string().contains("test.broken"), "{err}");
     let _ = device.take_validation_errors();
 }
+
+/// The #908 review's G2 (amending Q6): a rebuild of pipelines a feature already draws with
+/// keeps the last settled ones until the new ones are ready. Here a shading model arrives
+/// mid-run, which rebuilds the deferred lighting and debug pipelines.
+#[test]
+fn a_rebuild_draws_with_the_last_pipelines_until_the_new_ones_settle() {
+    let Some(native) = Device::headless_for_test() else {
+        return;
+    };
+    let mut r = Renderer::new(&native, RendererDesc::default()).expect("native renderer");
+    scene(&mut r);
+    let expected = r
+        .render_and_capture(&[view()], ViewId(0))
+        .expect("native frame")
+        .to_rgba8()
+        .expect("rgba8");
+
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    device.simulate_page(true);
+    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    scene(&mut r);
+    let frame = |r: &mut Renderer| {
+        r.render(&euc_renderer::FrameInput {
+            views: &[view()],
+            time: 0.0,
+        })
+        .expect("frame")
+    };
+    for _ in 0..10 {
+        if r.settled() {
+            break;
+        }
+        device.poll();
+        if r.ready() {
+            frame(&mut r);
+        }
+    }
+    assert!(r.settled());
+    let passes = frame(&mut r).passes;
+
+    // A model that reads the metallic slot as metallic changes the lighting shader's mask.
+    r.scene_mut()
+        .set_shading_models(vec![euc_renderer::ShadingModelDesc {
+            id: 5,
+            name: "late".into(),
+            uses_metallic_slot: false,
+            param_bits: 4,
+            extra_gbuffer_bytes: 0,
+            wgsl: "fn late_direct() {}".into(),
+            direct_entry: "late_direct".into(),
+            resources: Vec::new(),
+        }]);
+    let entries = device.pipeline_cache().stats().entries;
+    // The replacements are made in this frame's prepare or build and are pending while it
+    // draws: its own end-of-frame poll settles them, and the next frame swaps them in.
+    let held = frame(&mut r);
+    assert!(
+        device.pipeline_cache().stats().entries > entries,
+        "the replacements were made"
+    );
+    assert!(
+        held.pending_features.is_empty(),
+        "{:?}",
+        held.pending_features
+    );
+    assert_eq!(
+        held.passes, passes,
+        "every pass draws, with the last pipelines"
+    );
+    assert!(
+        r.ready() && r.settled(),
+        "a replacement does not hold the feature"
+    );
+    assert_eq!(
+        capture_on_page(&r),
+        expected,
+        "the frame drawn with the last pipelines is whole"
+    );
+    // Then the new pipelines are ready and swapped in; the image is the same, since no
+    // material writes the new model.
+    device.poll();
+    frame(&mut r);
+    assert_eq!(device.pipeline_cache().stats().pending, 0);
+    assert!(r.last_report().pending_features.is_empty());
+    assert_eq!(capture_on_page(&r), expected);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}

@@ -4479,6 +4479,16 @@ first pipeline there. A native run, and so the WebGPU profile, cannot see it.
   deferred and lighting features' shading-model pipelines made in `prepare`, `build` recorded
   too, and the recording's drop guard with its once-per-label line on a page. Test:
   `euc_client`'s `tests/page_ready.rs`.
+- **#908 second review (G1 to G4):** `Renderer::settled` is one-way; the deferred and lighting
+  shading-model rebuilds keep the old pipelines until the replacements are `Ready`
+  (`deferred::replacing`, `adopt`, `replacement_status`), which amends the first review's
+  answer to Q6, and `Renderer::settled` waits for them (`RenderFeature::rebuilding`); a pipeline that fails during warm-up is said once and named on the loading
+  line; and a materials stage fallback that fails at a page's poll refuses its stage as a native
+  add does (the materials spec). The renderer asks the pipeline cache whether a recorded handle
+  was released (`PipelineCache::released`) while it holds features; releases happen on the
+  render thread today, and a single locked `settled(handle)` query is the fix if releases ever
+  move off the render thread. Tests: the fourth case of `tests/page_pipelines.rs`, and
+  `euc_materials`' `a_failed_stage_gives_back_its_pipelines_natively_and_on_a_page`.
 
 **Tests.** On a device under `Device::simulate_page`, a `Renderer` with its pipelines `Pending`
 reports `ready()` false and presents nothing; after a poll it is ready and its first frame matches

@@ -1142,3 +1142,68 @@ fn fs_test(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     );
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
+
+/// The #908 review's G4. A stage whose fallback fails is refused and its pinned pipelines are
+/// given back: natively at the add, and on a page, where the add's blocking compile is still
+/// `Pending`, at the poll that fails it. Nothing draws with a refused stage.
+#[test]
+fn a_failed_stage_gives_back_its_pipelines_natively_and_on_a_page() {
+    // Its shader parses, but its layout hides binding 0 from the vertex stage that reads it,
+    // so only the pipeline fails (on a page, at a later poll).
+    let broken = || {
+        let mut stage = test_quads();
+        stage.name = "broken".into();
+        stage.layout = euc_rhi::BindGroupLayoutDesc::new(
+            "test.particles",
+            vec![euc_rhi::BindGroupLayoutEntry::new(
+                0,
+                euc_rhi::ShaderStages::FRAGMENT,
+                euc_rhi::BindingType::STORAGE_READ,
+            )],
+        );
+        stage
+    };
+    // Natively the add refuses it and keeps none of its pipelines.
+    let Some(rig) = rig(settings()) else {
+        return;
+    };
+    {
+        let mut rt = rig.s.runtime.lock().unwrap();
+        let before = rt.pinned_pipelines().len();
+        assert!(rt.add_particle_stage(broken()).is_err());
+        assert_eq!(
+            rt.pinned_pipelines().len(),
+            before,
+            "a refused add keeps nothing"
+        );
+    }
+    // On a page the add takes it while it compiles; the poll that fails it refuses it. A
+    // fresh rig, so the native one's failed pipeline is not a cache hit.
+    let Some(mut rig) = self::rig(settings()) else {
+        return;
+    };
+    rig.material("p", ParticleOptions::default());
+    let id = rig.instance(MaterialInstance::new("p.i", "p"));
+    rig.s.r.device().simulate_page(true);
+    let before = rig.s.runtime.lock().unwrap().pinned_pipelines().len();
+    let added = rig.s.runtime.lock().unwrap().add_particle_stage(broken());
+    let stage = match added {
+        Ok(stage) => stage,
+        Err(err) => panic!("a page's blocking compile is pending at the add: {err:?}"),
+    };
+    *rig.stage.lock().unwrap() = Some(stage);
+    assert!(rig.s.runtime.lock().unwrap().pinned_pipelines().len() > before);
+    rig.render();
+    rig.render();
+    let mut rt = rig.s.runtime.lock().unwrap();
+    assert_eq!(
+        rt.pinned_pipelines().len(),
+        before,
+        "the refused stage keeps nothing"
+    );
+    assert_eq!(
+        rt.particle_draw(id, stage),
+        None,
+        "nothing draws with a refused stage"
+    );
+}

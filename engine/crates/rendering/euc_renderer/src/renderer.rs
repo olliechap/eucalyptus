@@ -473,13 +473,13 @@ impl Renderer {
         self.pending_features().is_empty()
     }
 
-    /// Whether the next frame will be whole (REND-47): [`Self::ready`], and, on a page, a frame
-    /// has run that held no feature and left no pipeline pending. A feature that makes a
-    /// pipeline in its first `prepare` or `build` is unknown to `ready` until that frame, so a
-    /// page's caller draws off screen until this is true, and shows only frames after it.
-    /// Natively the same as `ready`, which is always true.
+    /// Whether a frame has been whole (REND-47): on a page, a frame has run that held no feature,
+    /// left no pipeline pending and had no feature [`RenderFeature::rebuilding`]. A feature that makes a pipeline in its first `prepare` or
+    /// `build` is unknown to [`Self::ready`] until that frame, so a page's caller draws off
+    /// screen until this is true, and shows only frames after it. It stays true: a feature
+    /// pending later is held whole while frames go on (Q6). Natively always true.
     pub fn settled(&self) -> bool {
-        !self.unproven && self.ready()
+        !self.unproven
     }
 
     /// The enabled features with a pipeline still `Pending`, in build order (REND-47): what a
@@ -1222,7 +1222,18 @@ impl Renderer {
         report.staging = device.staging().stats();
         self.scene.end_frame();
         self.frame += 1;
-        self.unproven = !report.pending_features.is_empty() || !self.ready();
+        // One way (the #908 review's G1): after the first whole frame a pending feature is held
+        // and frames keep drawing.
+        if self.unproven
+            && report.pending_features.is_empty()
+            && self.ready()
+            && !self
+                .features
+                .iter()
+                .any(|s| s.enabled && s.feature.rebuilding())
+        {
+            self.unproven = false;
+        }
         self.last_report = report.clone();
         Ok(report)
     }

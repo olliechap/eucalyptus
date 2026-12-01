@@ -1938,6 +1938,9 @@ pub struct LightingFeature {
     /// the graph names of the resources of the table the resolve was built with, in binding
     /// order.
     models: (u64, Vec<String>),
+    /// A resolve for a newer table, with its shadow layout and resource names, drawn once it is
+    /// `Ready`; until then the last one draws (the #908 review's G2).
+    replacing: Option<(u64, PipelineHandle, BindGroupLayout, Vec<String>)>,
     /// The reflection captures' cube array and what each slot holds (LGT-17).
     capture_array: Option<CaptureArray>,
     residency: CaptureResidency,
@@ -2039,6 +2042,7 @@ impl LightingFeature {
             timer: GpuTimer::default(),
             lightmap_frame: LightmapFrame::default(),
             models: (0, Vec::new()),
+            replacing: None,
             capture_array: None,
             residency: CaptureResidency::default(),
             pool_views: Vec::new(),
@@ -2512,6 +2516,10 @@ fn rgb(c: [f32; 3]) -> [f32; 4] {
 impl RenderFeature for LightingFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    fn rebuilding(&self) -> bool {
+        self.replacing.is_some()
     }
 
     /// Its resolve writes the lit HDR in place of the deferred path's stand-in.
@@ -3646,29 +3654,53 @@ impl LightingFeature {
         let Some(mut gpu) = self.gpu else {
             return;
         };
-        if self.models.0 == models.generation() {
-            return;
+        let generation = models.generation();
+        let asked = self
+            .replacing
+            .as_ref()
+            .is_some_and(|(g, ..)| *g == generation);
+        if self.models.0 != generation && !asked {
+            let made = euc_renderer::deferred::replacing(|| {
+                Self::resolve_pipeline(
+                    device,
+                    shaders,
+                    [gpu.view_layout, gpu.resolve_tex_layout, gpu.data_layout],
+                    models,
+                )
+            });
+            match made {
+                Ok((resolve, shadow_layout)) => {
+                    let names = models.resources().map(|r| r.graph_name.clone()).collect();
+                    self.replacing = Some((generation, resolve, shadow_layout, names));
+                }
+                Err(err) => {
+                    (self.models.0, self.replacing) = (generation, None);
+                    self.shared.lock().model_error = Some(err.to_string());
+                }
+            }
         }
-        match Self::resolve_pipeline(
-            device,
-            shaders,
-            [gpu.view_layout, gpu.resolve_tex_layout, gpu.data_layout],
-            models,
-        ) {
-            Ok((resolve, shadow_layout)) => {
-                gpu.resolve = resolve;
-                gpu.shadow_layout = shadow_layout;
-                self.gpu = Some(gpu);
-                self.models = (
-                    models.generation(),
-                    models.resources().map(|r| r.graph_name.clone()).collect(),
-                );
-                self.shared.lock().model_error = None;
+        // The last resolve draws until the new one is ready; natively that is now.
+        let Some((generation, resolve, _, _)) =
+            self.replacing.as_ref().map(|r| (r.0, r.1, r.2, ()))
+        else {
+            return;
+        };
+        match euc_renderer::deferred::replacement_status(device, &[resolve]) {
+            (euc_rhi::PipelineStatus::Ready, _) => {
+                if let Some((_, resolve, shadow_layout, names)) = self.replacing.take() {
+                    gpu.resolve = resolve;
+                    gpu.shadow_layout = shadow_layout;
+                    self.gpu = Some(gpu);
+                    euc_renderer::deferred::adopt(&[resolve]);
+                    self.models = (generation, names);
+                    self.shared.lock().model_error = None;
+                }
             }
-            Err(err) => {
-                self.models.0 = models.generation();
-                self.shared.lock().model_error = Some(err.to_string());
+            (euc_rhi::PipelineStatus::Failed, error) => {
+                (self.models.0, self.replacing) = (generation, None);
+                self.shared.lock().model_error = Some(error.unwrap_or_default());
             }
+            (euc_rhi::PipelineStatus::Pending, _) => {}
         }
     }
 

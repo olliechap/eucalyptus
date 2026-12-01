@@ -834,6 +834,9 @@ pub struct MaterialRuntime {
     foliage_stages: Vec<FoliageStageEntry>,
     foliage_standard: Option<FoliageStandard>,
     foliage_fallbacks: u32,
+    /// Stage fallbacks that failed after their stage was added (on a page, at a poll): their
+    /// stages are refused, so nothing draws with them (the #908 review's G4).
+    refused: Vec<PipelineHandle>,
     /// Particle and terrain bind groups to free at the next frame boundary: a caller may hold
     /// this frame's [`ParticleDraw`] or [`TerrainDraw`].
     released: Vec<(Block, BindGroup)>,
@@ -933,6 +936,7 @@ impl MaterialRuntime {
             foliage_stages: Vec::new(),
             foliage_standard: None,
             foliage_fallbacks: 0,
+            refused: Vec::new(),
             released: Vec::new(),
             shading_models: ShadingModelRegistry::new(),
             vt: None,
@@ -2542,6 +2546,7 @@ impl MaterialRuntime {
             self.poll_files();
         }
         self.settle_pending();
+        self.check_stage_fallbacks();
         self.shading_models.publish(scene);
         self.follow_virtual_textures();
         self.update_instances(scene, true)?;
@@ -2796,6 +2801,8 @@ impl MaterialRuntime {
                 if diagnostic.line.is_none() {
                     diagnostic.message = message;
                 }
+                pipelines.push(pipeline);
+                self.refuse_pinned(&pipelines);
                 return Err(MaterialError::from_diagnostics(vec![diagnostic]));
             }
             pipelines.push(pipeline);
@@ -2883,6 +2890,9 @@ impl MaterialRuntime {
         }
         let inputs = ParticleInputs::of(m.material.particle.lighting, &stage_entry.stage);
         let fallback_pipeline = stage_entry.fallback_for(m.material.particle.lighting)?;
+        if self.refused.contains(&fallback_pipeline) {
+            return None;
+        }
         let options = option_bits(m.material.particle);
         if let Some(bound) = &entry.bound
             && let Some(module) = self.instance_module(entry)
@@ -3051,6 +3061,7 @@ impl MaterialRuntime {
             if diagnostic.line.is_none() {
                 diagnostic.message = message;
             }
+            self.refuse_pinned(&[pipeline]);
             return Err(MaterialError::from_diagnostics(vec![diagnostic]));
         }
         let id = VolumeStageId(self.volume_stages.len() as u32);
@@ -3118,6 +3129,9 @@ impl MaterialRuntime {
         stage: VolumeStageId,
     ) -> Option<VolumeDispatch> {
         let standard = self.volume_stages.get(stage.0 as usize)?.standard.pipeline;
+        if self.refused.contains(&standard) {
+            return None;
+        }
         let Some(material) = material else {
             return Some(VolumeDispatch {
                 pipeline: standard,
@@ -3323,6 +3337,7 @@ impl MaterialRuntime {
             if diagnostic.line.is_none() {
                 diagnostic.message = message;
             }
+            self.refuse_pinned(&[pipeline]);
             return Err(MaterialError::from_diagnostics(vec![diagnostic]));
         }
         let id = TerrainStageId(self.terrain_stages.len() as u32);
@@ -3390,6 +3405,9 @@ impl MaterialRuntime {
         stage: TerrainStageId,
     ) -> Option<TerrainDraw> {
         let standard = self.terrain_stages.get(stage.0 as usize)?.standard.pipeline;
+        if self.refused.contains(&standard) {
+            return None;
+        }
         let Some(material) = material else {
             return Some(TerrainDraw {
                 pipeline: standard,
@@ -3522,6 +3540,12 @@ impl MaterialRuntime {
                 if diagnostic.line.is_none() {
                     diagnostic.message = message;
                 }
+                let handles: Vec<PipelineHandle> = pipes
+                    .iter()
+                    .map(|p: &StagePipe| p.pipeline)
+                    .chain([pipeline])
+                    .collect();
+                self.refuse_pinned(&handles);
                 return Err(MaterialError::from_diagnostics(vec![diagnostic]));
             }
             pipes.push(StagePipe {
@@ -3597,6 +3621,9 @@ impl MaterialRuntime {
     ) -> Option<FoliageDraw> {
         let index = usize::from(pass == FoliagePass::Shadow);
         let standard = self.foliage_stages.get(stage.0 as usize)?.standard[index].pipeline;
+        if self.refused.contains(&standard) {
+            return None;
+        }
         let Some(material) = material else {
             return Some(FoliageDraw {
                 pipeline: standard,
@@ -3729,6 +3756,75 @@ impl MaterialRuntime {
             }
         }
         Ok(ready)
+    }
+
+    /// Gives back the pinned pipelines of a refused stage, so they do not stay in the PSO cache
+    /// (the #908 review's G4).
+    fn refuse_pinned(&mut self, handles: &[PipelineHandle]) {
+        let cache = self.device.pipeline_cache();
+        let before = self.pso.handles.len();
+        self.pso.handles.retain(|_, (handle, _)| {
+            let refused = handles.contains(handle);
+            if refused {
+                cache.release(*handle);
+            }
+            !refused
+        });
+        self.pso.released += (before - self.pso.handles.len()) as u64;
+    }
+
+    /// A stage fallback that failed after its stage was added (on a page the blocking compile
+    /// is still `Pending` at the add, so the add accepted it) refuses its stage as the add
+    /// would have: said once with the same source-mapped diagnostic, its pinned pipelines given
+    /// back, and nothing drawn with them (the #908 review's G4).
+    fn check_stage_fallbacks(&mut self) {
+        type Stage = (&'static str, usize, Arc<CompiledGraph>, Vec<PipelineHandle>);
+        let mut stages: Vec<Stage> = Vec::new();
+        for (i, e) in self.stages.iter().enumerate() {
+            let compiled = e.fallback.compiled.clone();
+            stages.push(("particle", i, compiled, e.fallbacks().collect()));
+        }
+        for (i, e) in self.terrain_stages.iter().enumerate() {
+            let compiled = e.standard.compiled.clone();
+            stages.push(("terrain", i, compiled, vec![e.standard.pipeline]));
+        }
+        for (i, e) in self.volume_stages.iter().enumerate() {
+            let compiled = e.standard.compiled.clone();
+            stages.push(("volume", i, compiled, vec![e.standard.pipeline]));
+        }
+        for (i, e) in self.foliage_stages.iter().enumerate() {
+            let compiled = e.standard[0].compiled.clone();
+            stages.push((
+                "foliage",
+                i,
+                compiled,
+                e.standard.iter().map(|p| p.pipeline).collect(),
+            ));
+        }
+        for (kind, index, compiled, handles) in stages {
+            if handles.iter().any(|h| self.refused.contains(h)) {
+                continue;
+            }
+            let cache = self.device.pipeline_cache();
+            let Some(failed) = handles
+                .iter()
+                .copied()
+                .find(|h| cache.status(*h) == PipelineStatus::Failed)
+            else {
+                continue;
+            };
+            let message = cache
+                .error(failed)
+                .unwrap_or_else(|| "pipeline failed".into());
+            let mut diagnostic = compiled.source_map.locate(&message);
+            if diagnostic.line.is_none() {
+                diagnostic.message = message;
+            }
+            let error = MaterialError::from_diagnostics(vec![diagnostic]);
+            eprintln!("materials: {kind} stage {index} refused: {error}");
+            self.refused.extend(handles.iter().copied());
+            self.refuse_pinned(&handles);
+        }
     }
 
     /// Swaps in pending modules that are ready; drops failed ones and reports their errors.
