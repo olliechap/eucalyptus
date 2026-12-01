@@ -1436,6 +1436,9 @@ Still open:
   microtask queue), and re-read the `webpki-root-certs` exception now that a web build ships.
   The 2D client's wasm32 tree already links `wasm-bindgen-futures` through winit, wgpu and cpal, and
   RHI-33 adds it to `euc_client` directly; `NO_ASYNC_RUNTIME` does not list it.
+  - Answered (Ollie, 2026-12-01, project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, item 3 "whatever is best", taking the recommendation): `wasm-bindgen-futures` does not count as an
+    async runtime, and the `webpki-root-certs` exception stands. Marking BUILD-31 done is still
+    a person's step.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md); [web-play.md](../../web-play.md)
 ("Decisions it touches").
