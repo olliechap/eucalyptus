@@ -4439,7 +4439,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-35 | todo |
+| P4w | M | RHI-35 | doing |
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`, its addendum; ruling `reviews/p4w-rhi35-plan-ruling.md`
 Q6 to Q9). On a WebGPU page every pipeline is `Pending` until a later poll (RHI-34), but the 3D
@@ -4461,7 +4461,11 @@ first pipeline there. A native run, and so the WebGPU profile, cannot see it.
   `test-support` a non-default euc_rhi feature. Crates enable it only under `[dev-dependencies]`
   (euc_lighting now, euc_renderer here), and `xtask check-server` or the layers check fails if a
   `[dependencies]` entry enables `euc_rhi/test-support`. Until then nothing outside tests calls
-  `simulate_page`.
+  `simulate_page`. **Done:** euc_rhi's `test-support` feature gates both; euc_rhi's own integration tests
+  and euc_lighting turn it on under `[dev-dependencies]`, and the layers check in `xtask
+  check-deps` refuses a test-only feature of an engine crate turned on by a normal or build
+  dependency, or by a feature that is not itself test-only
+  (`a_test_only_feature_outside_dev_dependencies_is_refused`).
 
 **Tests.** On a device under `Device::simulate_page`, a `Renderer` with its pipelines `Pending`
 reports `ready()` false and presents nothing; after a poll it is ready and its first frame matches

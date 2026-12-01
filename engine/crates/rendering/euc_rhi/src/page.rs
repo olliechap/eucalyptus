@@ -108,6 +108,7 @@ impl PageWaits {
 
     /// Makes a native device keep a page's rules (`Device::simulate_page`): `webgpu` also drops
     /// the resource scopes, as a page on WebGPU does.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn pretend_page(&self, webgpu: bool) {
         self.page.store(true, Ordering::Relaxed);
         self.scopes.store(!webgpu, Ordering::Relaxed);

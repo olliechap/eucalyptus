@@ -1517,7 +1517,9 @@ impl Device {
     /// Makes this native device keep a page's rules, for tests (RHI-34, public since RHI-35 so
     /// other crates' tests can run a page's path): every blocking wait refuses with
     /// `WouldBlock`, and `webgpu` also drops the resource error scopes, as a page on WebGPU
-    /// does. It cannot be undone.
+    /// does. It cannot be undone. Only tests have it: this crate's own, and other crates' through
+    /// the `test-support` feature, which they turn on under `[dev-dependencies]` (REND-47's K1).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_page(&self, webgpu: bool) {
         self.page().pretend_page(webgpu);
     }

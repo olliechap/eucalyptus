@@ -2801,7 +2801,8 @@ The audit also moves the 3D blocking readbacks that return `WouldBlock` on a pag
   - `euc_lighting`'s `read_radiance_cache` and `pass_timings` are tool and bench reads. On a page
     the first returns `WouldBlock` and the second returns empty, as documented.
   - `Device::simulate_page`, the page-mode hook, is public so other crates' tests can run a page's
-    rules (REND-47 needs it).
+    rules (REND-47 needs it). Since REND-47's K1 it is compiled only for tests, through the
+    `test-support` feature.
 - **Tests.**
   - `the_web_profile_keeps_only_webgpu_features_and_default_limits`.
   - `the_variable_reaches_only_test_devices`, which runs in a child process with the variable set.

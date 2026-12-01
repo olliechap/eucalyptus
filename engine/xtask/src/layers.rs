@@ -16,8 +16,75 @@ use serde_json::Value;
 pub fn check_layers(root: &Path) -> Result<(), String> {
     let map =
         LayerMap::load(&root.join("..")).map_err(|err| format!("read the layer map: {err}"))?;
-    let crates = euc_crates(&crate::server::metadata(root)?)?;
-    check_layers_with(&crates, &map)
+    let metadata = crate::server::metadata(root)?;
+    let crates = euc_crates(&metadata)?;
+    let mut errors: Vec<String> = check_layers_with(&crates, &map).err().into_iter().collect();
+    errors.extend(test_features_outside_tests(&metadata)?);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// Each place a workspace member turns on an engine crate's test-only feature
+/// ([`euc_build::is_test_only_feature`], such as `euc_rhi/test-support`) outside its
+/// dev-dependencies: a normal or build dependency's `features`, on any target, or a feature of its
+/// own that is not itself test-only (REND-47's K1). A test-only hook, such as
+/// `Device::simulate_page`, then never reaches a build that is not a test.
+fn test_features_outside_tests(json: &Value) -> Result<Vec<String>, String> {
+    let members: BTreeSet<&str> = json["workspace_members"]
+        .as_array()
+        .ok_or("cargo metadata has no workspace_members")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut found = Vec::new();
+    for package in json["packages"]
+        .as_array()
+        .ok_or("cargo metadata has no packages")?
+    {
+        let (Some(id), Some(name)) = (package["id"].as_str(), package["name"].as_str()) else {
+            continue;
+        };
+        if !members.contains(id) {
+            continue;
+        }
+        for dep in package["dependencies"].as_array().into_iter().flatten() {
+            let dep_name = dep["name"].as_str().unwrap_or_default();
+            if dep["kind"].as_str() == Some("dev") || !dep_name.starts_with("euc_") {
+                continue;
+            }
+            for feature in dep["features"].as_array().into_iter().flatten() {
+                let feature = feature.as_str().unwrap_or_default();
+                if euc_build::is_test_only_feature(feature) {
+                    found.push(format!(
+                        "{name} turns on {dep_name}/{feature} in a {} dependency; a test-only feature belongs under [dev-dependencies]",
+                        dep["kind"].as_str().unwrap_or("normal")
+                    ));
+                }
+            }
+        }
+        for (own, enables) in package["features"].as_object().into_iter().flatten() {
+            if euc_build::is_test_only_feature(own) {
+                continue;
+            }
+            for enabled in enables.as_array().into_iter().flatten() {
+                let enabled = enabled.as_str().unwrap_or_default();
+                let Some((krate, feature)) = enabled.split_once('/') else {
+                    continue;
+                };
+                let krate = krate.trim_start_matches("dep:").trim_end_matches('?');
+                if krate.starts_with("euc_") && euc_build::is_test_only_feature(feature) {
+                    found.push(format!(
+                        "{name}'s feature {own} turns on {krate}/{feature}; a test-only feature belongs under [dev-dependencies]"
+                    ));
+                }
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 fn check_layers_with(
@@ -210,6 +277,53 @@ mod tests {
         assert!(
             err.contains("peer edge euc_math -> euc_memory is unused"),
             "{err}"
+        );
+    }
+
+    /// REND-47 K1: `euc_rhi/test-support` (or any test-only feature) turned on outside
+    /// dev-dependencies is refused, by a dependency of any other kind or by a feature that is not
+    /// itself test-only.
+    #[test]
+    fn a_test_only_feature_outside_dev_dependencies_is_refused() {
+        let dep = |name: &str, kind: Value, features: &[&str]| serde_json::json!({"name": name, "kind": kind, "features": features});
+        let json = serde_json::json!({
+            "workspace_members": ["renderer 0.1.0", "lighting 0.1.0"],
+            "packages": [
+                {"id": "renderer 0.1.0", "name": "euc_renderer", "features": {
+                    "tools": ["euc_rhi/test-support"],
+                    "test-scene": ["euc_rhi/test-support"],
+                }, "dependencies": [
+                    dep("euc_rhi", Value::Null, &["test-support"]),
+                    dep("euc_rhi", "build".into(), &["test-support"]),
+                    dep("euc_rhi", "dev".into(), &["test-support"]),
+                ]},
+                {"id": "lighting 0.1.0", "name": "euc_lighting", "features": {}, "dependencies": [
+                    dep("euc_rhi", "dev".into(), &["test-support"]),
+                    dep("euc_rhi", Value::Null, &["fuzzing"]),
+                ]},
+                {"id": "game 0.1.0", "name": "game", "features": {}, "dependencies": [
+                    dep("euc_rhi", Value::Null, &["test-support"]),
+                ]},
+            ],
+        });
+        let found = test_features_outside_tests(&json).unwrap();
+        assert_eq!(found.len(), 3, "{found:#?}");
+        assert!(found
+            .iter()
+            .any(|line| line.contains("in a normal dependency")));
+        assert!(found
+            .iter()
+            .any(|line| line.contains("in a build dependency")));
+        assert!(found
+            .iter()
+            .any(|line| line.contains("feature tools turns on euc_rhi/test-support")));
+        assert!(found.iter().all(|line| line.starts_with("euc_renderer")));
+        // The workspace itself has none.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let metadata = crate::server::metadata(&root).unwrap();
+        assert_eq!(
+            test_features_outside_tests(&metadata).unwrap(),
+            Vec::<String>::new()
         );
     }
 
