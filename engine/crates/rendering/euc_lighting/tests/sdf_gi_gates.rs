@@ -581,9 +581,10 @@ fn the_white_furnace_keeps_its_energy() {
 
 // ----- temporal stability -----
 
-/// The lit image's per-pixel relative standard deviation over `frames` frames after `warm`:
-/// the mean over pixels of σ / μ, and the view's mean luminance's frame-to-frame σ / μ.
-fn stability(rig: &mut Rig, warm: u32, frames: u32) -> (f32, f32) {
+/// The lit image's per-pixel steadiness over `frames` frames after `warm`: the mean over
+/// pixels of σ / μ, the share of pixels whose relative variance σ² / μ² is at most 1% (the
+/// module spec's row read literally), and the view's mean luminance's frame-to-frame σ / μ.
+fn stability(rig: &mut Rig, warm: u32, frames: u32) -> (f32, f32, f32) {
     for _ in 0..warm {
         rig.render();
     }
@@ -603,7 +604,7 @@ fn stability(rig: &mut Rig, warm: u32, frames: u32) -> (f32, f32) {
         means.push(m / n as f64);
     }
     let f = f64::from(frames);
-    let mut cv = 0.0f64;
+    let (mut cv, mut steady) = (0.0f64, 0.0f64);
     let mut counted = 0usize;
     for i in 0..n {
         let mu = sum[i] / f;
@@ -612,11 +613,19 @@ fn stability(rig: &mut Rig, warm: u32, frames: u32) -> (f32, f32) {
         }
         let var = (sum2[i] / f - mu * mu).max(0.0);
         cv += var.sqrt() / mu;
+        if var <= 0.01 * mu * mu {
+            steady += 1.0;
+        }
         counted += 1;
     }
     let mm = means.iter().sum::<f64>() / f;
     let mv = means.iter().map(|m| (m - mm) * (m - mm)).sum::<f64>() / f;
-    ((cv / counted.max(1) as f64) as f32, (mv.sqrt() / mm) as f32)
+    let c = counted.max(1) as f64;
+    (
+        (cv / c) as f32,
+        (steady / c) as f32,
+        (mv.sqrt() / mm) as f32,
+    )
 }
 
 #[test]
@@ -628,18 +637,21 @@ fn the_gi_is_stable_over_300_frames() {
         let Some(mut rig) = gi_rig(&window_room(false), tier(t), 128) else {
             return;
         };
-        let (pixel, view) = stability(&mut rig, 32, 300);
+        let (pixel, steady, view) = stability(&mut rig, 32, 300);
         assert!(rig.r.device().take_validation_errors().is_empty());
         eprintln!(
-            "{t:?}: per-pixel σ/μ {:.2}% (mean over pixels), the view's mean σ/μ {:.2}%",
+            "{t:?}: per-pixel σ/μ {:.2}% (mean over pixels), {:.1}% of pixels with σ²/μ² at most \
+             1%, the view's mean σ/μ {:.2}%",
             100.0 * pixel,
+            100.0 * steady,
             100.0 * view
         );
         // Bounds by POST-03's rule, the measured values times 1.3 (Medium 19.3% and 1.86%,
         // High 11.2% and 1.64% on lavapipe). The module spec's row asks for 1% variance: read
         // as the relative variance σ²/μ², High measures 1.26% and Medium 3.7%; read as σ/μ, the
         // screen probes' gather is ten to twenty times over it without TAA (Still open in
-        // LGT-44).
+        // LGT-44). Read pixel by pixel, 38.6% (Medium) and 45.3% (High) of pixels have σ²/μ²
+        // within 1% (LGT-45, which traced the noise to the probes' sampling; LGT-46).
         let bound = match t {
             QualityTier::Medium => 0.251,
             _ => 0.146,
