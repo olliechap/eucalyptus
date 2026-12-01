@@ -27,10 +27,21 @@ pub fn check_layers(root: &Path) -> Result<(), String> {
     }
 }
 
+/// A crate feature that turns on the same crate's test-only feature by its bare name, allowed
+/// with the reason: `(crate, feature, test-only feature, why)`.
+const OWN_TEST_FEATURES_ALLOWED: [(&str, &str, &str, &str); 1] = [(
+    "euc_renderer",
+    "tools",
+    "test-scene",
+    "the render_* agent surface (REND-08) draws the test scene; tools builds never ship, which the shipping-features check enforces",
+)];
+
 /// Each place a workspace member turns on an engine crate's test-only feature
 /// ([`euc_build::is_test_only_feature`], such as `euc_rhi/test-support`) outside its
 /// dev-dependencies: a normal or build dependency's `features`, on any target, or a feature of its
-/// own that is not itself test-only (REND-47's K1). A test-only hook, such as
+/// own that is not itself test-only, naming another crate's (`euc_rhi/test-support`) or its own
+/// by bare name (`default = ["test-support"]`), but for [`OWN_TEST_FEATURES_ALLOWED`]
+/// (REND-47's K1, and C2 of its review). A test-only hook, such as
 /// `Device::simulate_page`, then never reaches a build that is not a test.
 fn test_features_outside_tests(json: &Value) -> Result<Vec<String>, String> {
     let members: BTreeSet<&str> = json["workspace_members"]
@@ -72,6 +83,17 @@ fn test_features_outside_tests(json: &Value) -> Result<Vec<String>, String> {
             for enabled in enables.as_array().into_iter().flatten() {
                 let enabled = enabled.as_str().unwrap_or_default();
                 let Some((krate, feature)) = enabled.split_once('/') else {
+                    // Its own feature by bare name; `dep:` names a dependency, not a feature.
+                    if !enabled.starts_with("dep:")
+                        && euc_build::is_test_only_feature(enabled)
+                        && !OWN_TEST_FEATURES_ALLOWED
+                            .iter()
+                            .any(|(k, f, t, _)| (*k, *f, *t) == (name, own.as_str(), enabled))
+                    {
+                        found.push(format!(
+                            "{name}'s feature {own} turns on its own test-only feature {enabled}; a test-only feature belongs under [dev-dependencies]"
+                        ));
+                    }
                     continue;
                 };
                 let krate = krate.trim_start_matches("dep:").trim_end_matches('?');
@@ -318,6 +340,31 @@ mod tests {
             .iter()
             .any(|line| line.contains("feature tools turns on euc_rhi/test-support")));
         assert!(found.iter().all(|line| line.starts_with("euc_renderer")));
+        // C2 of the #908 review: its own test-only feature by bare name, from `default` or any
+        // other feature that is not test-only, but for the allowed pair.
+        let json = serde_json::json!({
+            "workspace_members": ["rhi 0.1.0", "renderer 0.1.0"],
+            "packages": [
+                {"id": "rhi 0.1.0", "name": "euc_rhi", "features": {
+                    "default": ["test-support"],
+                    "fuzzing": ["dep:arbitrary"],
+                    "test-support": [],
+                    "test-all": ["test-support"],
+                }, "dependencies": []},
+                {"id": "renderer 0.1.0", "name": "euc_renderer", "features": {
+                    "tools": ["dep:serde_json", "test-scene"],
+                    "preview": ["test-scene"],
+                }, "dependencies": []},
+            ],
+        });
+        let found = test_features_outside_tests(&json).unwrap();
+        assert_eq!(
+            found,
+            [
+                "euc_renderer's feature preview turns on its own test-only feature test-scene; a test-only feature belongs under [dev-dependencies]",
+                "euc_rhi's feature default turns on its own test-only feature test-support; a test-only feature belongs under [dev-dependencies]",
+            ]
+        );
         // The workspace itself has none.
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let metadata = crate::server::metadata(&root).unwrap();
