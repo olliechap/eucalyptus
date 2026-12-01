@@ -1466,7 +1466,7 @@ impl Device {
         }
     }
 
-    fn page(&self) -> &crate::page::PageWaits {
+    pub(crate) fn page(&self) -> &crate::page::PageWaits {
         &self.shared.timeline.page
     }
 
