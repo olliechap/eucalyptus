@@ -6,15 +6,17 @@
 //!
 //! RHI-10a records no commands of its own: an encoder makes an empty list, which submits as a
 //! real command buffer. RHI-10b adds [`CommandEncoder::barriers`], which checks barriers, notes
-//! placed resources for the aliasing check and records one conservative memory barrier; copies
-//! (RHI-10c), precise barriers (RHI-11), and passes and draws (RHI-12) record into the same
-//! buffers.
+//! placed resources for the aliasing check and records one conservative memory barrier; RHI-10c
+//! adds the copies (`copy.rs`), each with a full memory barrier before it and one at the end of
+//! its list, so a copy and whatever reads or writes its bytes before or after it are ordered as
+//! `wgpu` orders them. Precise barriers (RHI-11), and passes and draws (RHI-12) record into the
+//! same buffers.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ash::vk;
-use euc_rhi::{AliasEvent, Barrier, EncoderStats, Placed, QueueKind, ValidationKind};
+use euc_rhi::{AliasEvent, Barrier, EncoderStats, Placed, QueueKind, RawHandle, ValidationKind};
 
 use crate::device::{Device, Shared};
 
@@ -25,7 +27,7 @@ const MAX_FREE_POOLS: usize = 64;
 pub(crate) struct PoolEntry {
     family: u32,
     pool: vk::CommandPool,
-    buffer: vk::CommandBuffer,
+    pub(crate) buffer: vk::CommandBuffer,
 }
 
 /// The device's command pools: free ones by family, and ones a submit still runs, by serial.
@@ -149,16 +151,32 @@ impl PoolRecycler {
     }
 }
 
+/// What the encoder recorded last, for the copies' barriers (RHI-10c).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Last {
+    /// Nothing yet: earlier submits may still touch a copy's bytes.
+    Nothing,
+    /// A full memory barrier: the next copy needs none before it.
+    Barrier,
+    /// A transfer command: a barrier must follow before anything else, or at the list's end.
+    Copy,
+}
+
 /// Records commands for one queue kind.
 pub struct CommandEncoder {
-    device: Device,
+    pub(crate) device: Device,
     queue: QueueKind,
-    entry: Option<PoolEntry>,
-    stats: EncoderStats,
+    pub(crate) entry: Option<PoolEntry>,
+    pub(crate) stats: EncoderStats,
     /// Uses of placed resources and aliasing barriers, in order, while the device has placed
     /// resources and validation is on (RHI-10b).
     aliases: Vec<AliasEvent>,
     alias_tracking: bool,
+    pub(crate) last: Last,
+    /// Buffers this list's commands touch, for their last-use serial (RHI-10c).
+    pub(crate) buffer_uses: Vec<RawHandle>,
+    /// The staging ring frame of the in-stream slices the list copies.
+    pub(crate) staging_frame: Option<u64>,
 }
 
 impl CommandEncoder {
@@ -176,10 +194,13 @@ impl CommandEncoder {
             stats: EncoderStats::default(),
             aliases: Vec::new(),
             alias_tracking,
+            last: Last::Nothing,
+            buffer_uses: Vec::new(),
+            staging_frame: None,
         }
     }
 
-    fn report(&mut self, kind: ValidationKind, message: String) {
+    pub(crate) fn report(&mut self, kind: ValidationKind, message: String) {
         self.stats.validation_errors += 1;
         self.device.shared.errors.report(kind, message);
     }
@@ -200,6 +221,7 @@ impl CommandEncoder {
                 Barrier::Global { .. } => {}
                 Barrier::Buffer { buffer, .. } => {
                     self.note(AliasEvent::Use(buffer.into()));
+                    self.buffer_uses.push(buffer.raw());
                     if validate && self.device.buffer_desc(buffer).is_none() {
                         self.report(
                             ValidationKind::InvalidHandle,
@@ -218,6 +240,9 @@ impl CommandEncoder {
                 }
                 Barrier::Aliasing { before, after } => {
                     self.note(AliasEvent::Activate(after));
+                    if let Placed::Buffer(buffer) = after {
+                        self.buffer_uses.push(buffer.raw());
+                    }
                     if validate {
                         for resource in before.into_iter().chain([after]) {
                             let live = match resource {
@@ -235,6 +260,38 @@ impl CommandEncoder {
                 }
             }
         }
+        // A placed texture made active by an aliasing barrier starts over from `UNDEFINED`: its
+        // bytes are another resource's until written.
+        let mut images = Vec::new();
+        for barrier in barriers {
+            if let Barrier::Aliasing {
+                after: Placed::Texture(texture),
+                ..
+            } = *barrier
+                && let Some((image, desc)) = self.device.texture_info(texture)
+            {
+                images.push(
+                    vk::ImageMemoryBarrier2::default()
+                        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                        .dst_access_mask(
+                            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+                        )
+                        .old_layout(vk::ImageLayout::UNDEFINED)
+                        .new_layout(vk::ImageLayout::GENERAL)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .image(image)
+                        .subresource_range(crate::copy::whole_image(&desc)),
+                );
+            }
+        }
+        self.full_barrier(&images);
+    }
+
+    /// Records one full memory barrier (every stage's writes visible to every later stage's
+    /// reads and writes), with `images` moved between layouts in the same dependency.
+    pub(crate) fn full_barrier(&mut self, images: &[vk::ImageMemoryBarrier2<'_>]) {
         let Some(entry) = &self.entry else { return };
         let all = vk::PipelineStageFlags2::ALL_COMMANDS;
         let memory = [vk::MemoryBarrier2::default()
@@ -242,20 +299,25 @@ impl CommandEncoder {
             .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
             .dst_stage_mask(all)
             .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)];
-        let dependency = vk::DependencyInfo::default().memory_barriers(&memory);
+        let dependency = vk::DependencyInfo::default()
+            .memory_barriers(&memory)
+            .image_memory_barriers(images);
         // SAFETY: the buffer is recording (begun in `begin`) and only this encoder has it; no
         // render pass is open (none exist before RHI-12); `ALL_COMMANDS` and the memory access
         // flags are valid on every queue family with `synchronization2` on
-        // (VUID-vkCmdPipelineBarrier2-synchronization2-03848).
+        // (VUID-vkCmdPipelineBarrier2-synchronization2-03848); each image barrier names a live
+        // image of this device, a subresource range inside it, and the layout it is in (the
+        // callers' contract), with no queue family transfer.
         unsafe {
             self.device
                 .shared
                 .raw
                 .cmd_pipeline_barrier2(entry.buffer, &dependency)
         };
+        self.last = Last::Barrier;
     }
 
-    fn note(&mut self, event: AliasEvent) {
+    pub(crate) fn note(&mut self, event: AliasEvent) {
         if self.alias_tracking {
             self.aliases.push(event);
         }
@@ -275,6 +337,9 @@ impl CommandEncoder {
 
     /// Ends recording.
     pub fn finish(mut self) -> CommandList {
+        if self.last == Last::Copy {
+            self.full_barrier(&[]);
+        }
         let shared = &self.device.shared;
         let mut entry = self.entry.take();
         if let Some(recorded) = entry.take() {
@@ -297,6 +362,8 @@ impl CommandEncoder {
             entry,
             stats: self.stats,
             aliases: std::mem::take(&mut self.aliases),
+            buffer_uses: std::mem::take(&mut self.buffer_uses),
+            staging_frame: self.staging_frame,
         }
     }
 }
@@ -352,6 +419,9 @@ pub struct CommandList {
     stats: EncoderStats,
     /// What the aliasing check reads at submit (RHI-10b).
     pub(crate) aliases: Vec<AliasEvent>,
+    /// Buffers its commands touch, and the staging frame of the slices it copies (RHI-10c).
+    pub(crate) buffer_uses: Vec<RawHandle>,
+    pub(crate) staging_frame: Option<u64>,
 }
 
 impl CommandList {

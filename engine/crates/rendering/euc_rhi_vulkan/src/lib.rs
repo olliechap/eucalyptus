@@ -10,8 +10,11 @@
 //! The types have the shape of `euc_rhi`'s (`Instance`, `Device`, `Queue`, `Fence`,
 //! `CommandEncoder`, `CommandList`) and take and return its descriptions, caps and errors, so the
 //! conformance suite's instance, device and queue files run against this backend unchanged
-//! (`tests/cts`). Memory (RHI-10b), staging and copies (RHI-10c), barriers and async compute
-//! (RHI-11), and bindless, pipelines and the swapchain (RHI-12) come later; until `euc_rhi::Device`
+//! (`tests/cts`). RHI-10b adds memory (TLSF blocks, buffers, textures, placed resources); RHI-10c
+//! the upload staging ring over persistently mapped upload memory ([`StagingRing`]), in-place
+//! writes of `DeviceUpload` buffers where the adapter has ReBAR, and the copy commands. Readback
+//! (RHI-10d), barriers and async compute (RHI-11), and bindless, pipelines and the swapchain
+//! (RHI-12) come later; until `euc_rhi::Device`
 //! forwards to a native backend, nothing in the engine uses this crate, and `wgpu` stays the
 //! backend every game runs on.
 //!
@@ -21,6 +24,7 @@
 
 mod caps;
 mod command;
+mod copy;
 mod device;
 mod instance;
 mod log;
@@ -28,7 +32,9 @@ mod memory;
 mod pool;
 mod queue;
 mod resources;
+mod staging;
 mod tlsf;
+mod uploads;
 
 pub use caps::{plan_queues, QueueFamily, QueuePlan, QueueSlot, MIN_API_VERSION};
 pub use command::{CommandEncoder, CommandList};
@@ -36,6 +42,7 @@ pub use device::{Device, MemoryHeap};
 pub use instance::{Instance, VALIDATION_LAYER};
 pub use memory::MemoryStats;
 pub use queue::{Fence, Queue};
+pub use staging::StagingRing;
 
 /// Every Vulkan adapter on the machine with its caps, for a settings page's GPU probe; empty
 /// when the machine has no Vulkan loader or no adapter this backend can use.

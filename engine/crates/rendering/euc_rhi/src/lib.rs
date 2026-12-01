@@ -65,6 +65,7 @@ pub mod fuzzing {
 }
 mod sprites;
 mod staging;
+pub mod staging_core;
 mod staging_memory;
 mod swapchain;
 mod timed_pass;

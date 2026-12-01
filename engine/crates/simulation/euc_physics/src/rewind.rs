@@ -359,6 +359,9 @@ pub struct RewindBuffer {
     changed: Vec<Changed>,
     dropped: u64,
     dropped_statics: u64,
+    /// The latest tick a dropped static's removal or change took effect, since the buffer was
+    /// created (NETC-52).
+    last_static_drop: Option<u64>,
 }
 
 impl RewindBuffer {
@@ -380,7 +383,18 @@ impl RewindBuffer {
             changed: Vec::new(),
             dropped: 0,
             dropped_statics: 0,
+            last_static_drop: None,
         }
+    }
+
+    /// Whether a view at `at` may be wrong because of a static not recorded: a removed or
+    /// changed static was dropped (see [`RewindStats::dropped_statics`]) whose removal or
+    /// change took effect after `at`, so the view misses the removed one or sees the changed
+    /// one at its live pose (NETC-52). Never true while no static has been dropped. A restore
+    /// that undoes the drop keeps it counted, which errs toward a degraded view.
+    pub fn misses_dropped_static(&self, at: TickTime) -> bool {
+        self.last_static_drop
+            .is_some_and(|tick| at.as_ticks_f64() < tick as f64)
     }
 
     /// The oldest tick in the window. While the buffer is empty this is `newest_tick() + 1`.
@@ -588,6 +602,7 @@ impl RewindBuffer {
         if self.cover.len() + self.changed.len() >= self.max_colliders {
             self.dropped += 1;
             self.dropped_statics += 1;
+            self.note_static_drop(removed_at);
             return;
         }
         self.cover.push(Cover {
@@ -597,6 +612,10 @@ impl RewindBuffer {
             from_change,
         });
         self.cover_tree = OnceLock::new();
+    }
+
+    fn note_static_drop(&mut self, tick: u64) {
+        self.last_static_drop = Some(self.last_static_drop.map_or(tick, |t| t.max(tick)));
     }
 
     /// Records a static collider attached (`attached`) or teleported whose live pose is in the
@@ -620,6 +639,7 @@ impl RewindBuffer {
         if self.cover.len() + self.changed.len() >= self.max_colliders {
             self.dropped += 1;
             self.dropped_statics += 1;
+            self.note_static_drop(since);
             return;
         }
         self.changed.push(Changed {

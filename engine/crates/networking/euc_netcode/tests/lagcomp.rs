@@ -602,3 +602,67 @@ fn the_rewound_time_of_a_clamped_shot_is_the_view_it_used() {
     let view = fresh.view_at(&server.physics, tick, shot.view).unwrap();
     assert_eq!(view.view_time(), used);
 }
+
+/// NETC-52: a view, or a cover check, taken at a time a static dropped from physics' window
+/// would have changed counts in `degraded`; with no static dropped it stays 0.
+#[test]
+fn views_taken_while_the_window_has_dropped_a_static_are_degraded() {
+    let jobs = JobSystem::new(0);
+    // Room for one removed static: the second is dropped.
+    let mut physics = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        gravity: Vec3::ZERO,
+        rewind_ticks: 32,
+        rewind_max_colliders: 1,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    hitbox(
+        &mut physics,
+        BodyKind::Kinematic,
+        wp(0.0, 0.0, 0.0),
+        Vec3::new(0.25, 1.0, 0.25),
+    );
+    let walls: Vec<BodyHandle> = (0..2)
+        .map(|k| {
+            hitbox(
+                &mut physics,
+                BodyKind::Static,
+                wp(f64::from(k) * 3.0, 0.0, -5.0),
+                Vec3::new(1.0, 2.0, 0.1),
+            )
+        })
+        .collect();
+    for _ in 0..40 {
+        physics.step(&jobs, 1.0 / 60.0);
+    }
+    let mut lag = covering(100);
+    lag.view_back(&physics, 5.0).unwrap();
+    assert_eq!(lag.cover_views(&physics).unwrap().len(), 7);
+    assert_eq!(lag.stats().views, 8);
+    assert_eq!(lag.stats().degraded, 0, "no static dropped");
+    for wall in walls {
+        physics.destroy_body(wall).unwrap();
+    }
+    physics.step(&jobs, 1.0 / 60.0);
+    let rewind = physics.rewind().unwrap();
+    assert_eq!(rewind.stats().dropped_statics, 1);
+    let newest = rewind.newest_tick();
+    // The views before the removal miss the dropped wall; the newest, after it, does not.
+    lag.view_back(&physics, 0.0).unwrap();
+    assert_eq!(
+        lag.stats().degraded,
+        0,
+        "the newest view is after the removal"
+    );
+    lag.view_back(&physics, 5.0).unwrap();
+    assert_eq!(lag.stats().degraded, 1, "a view before the removal");
+    let before = (0..=6u64)
+        .filter(|k| rewind.misses_dropped_static(TickTime::new(newest - k, 0.0)))
+        .count() as u64;
+    assert_eq!(before, 6, "every cover view but the newest");
+    lag.cover_views(&physics).unwrap();
+    assert_eq!(lag.stats().degraded, 1 + before);
+    assert_eq!(lag.stats().views, 8 + 2 + 7);
+    assert_eq!(lag.stats().view_failures, 0);
+}

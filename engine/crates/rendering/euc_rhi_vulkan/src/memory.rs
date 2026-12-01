@@ -20,9 +20,16 @@
 //! - **Budgets.** With `VK_EXT_memory_budget` the driver's budget per heap, without it the
 //!   heap's size; against it, the bytes this device holds there from the driver.
 //!
+//! - **Mapping (RHI-10c).** Every host-visible block and dedicated allocation is mapped once,
+//!   whole, when it is allocated, and never unmapped: `vkFreeMemory` unmaps it implicitly. A
+//!   sub-allocation's [`MemAlloc::mapped`] points at its first byte, so staging chunks,
+//!   `DeviceUpload` buffers in ReBAR memory and readback memory are written and read in place
+//!   with no map or unmap call per use. Transient heaps are device-local and never mapped.
+//!
 //! Freeing is the caller's to defer: [`crate::resources`] frees a destroyed resource's memory
 //! only once its serial has completed (invariant 2).
 
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -64,6 +71,31 @@ pub(crate) enum Dedication {
     Dedicated,
 }
 
+/// The host address of mapped device memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MappedPtr(NonNull<u8>);
+
+// SAFETY: the pointer is the host address of a `vkMapMemory` mapping, which any thread may use
+// (host access to mapped memory has no thread affinity in Vulkan); the allocator hands each
+// range to one owner, so no two threads write the same bytes through it without that owner's
+// own synchronisation.
+unsafe impl Send for MappedPtr {}
+// SAFETY: as for `Send`: sharing the address hands out no access by itself.
+unsafe impl Sync for MappedPtr {}
+
+impl MappedPtr {
+    /// The address `offset` bytes in.
+    fn add(self, offset: u64) -> MappedPtr {
+        // SAFETY: callers pass the offset of a range inside the mapped allocation, so the result
+        // stays inside it (and is not null).
+        MappedPtr(unsafe { self.0.add(offset as usize) })
+    }
+
+    pub(crate) fn as_ptr(self) -> *mut u8 {
+        self.0.as_ptr()
+    }
+}
+
 /// A resource's memory.
 #[derive(Debug)]
 pub(crate) struct MemAlloc {
@@ -71,6 +103,9 @@ pub(crate) struct MemAlloc {
     pub offset: u64,
     pub size: u64,
     pub type_index: u32,
+    /// The host address of byte `offset`, when the memory type is host-visible (mapped once for
+    /// the memory's life, RHI-10c).
+    pub mapped: Option<MappedPtr>,
     source: Source,
 }
 
@@ -102,6 +137,8 @@ impl MemAlloc {
 struct MemBlock {
     id: u64,
     memory: vk::DeviceMemory,
+    /// The whole block's host address, when its type is host-visible.
+    mapped: Option<MappedPtr>,
     tlsf: Tlsf,
 }
 
@@ -135,6 +172,9 @@ pub(crate) struct Allocator {
     dedicated: AtomicU64,
     dedicated_bytes: AtomicU64,
     next_block: AtomicU64,
+    /// `vkMapMemory` calls made: one per host-visible block or dedicated allocation, never one
+    /// per use (RHI-10c).
+    maps: AtomicU64,
 }
 
 fn list_index(type_index: u32, tiling: Tiling) -> usize {
@@ -168,11 +208,19 @@ impl Allocator {
             dedicated: AtomicU64::new(0),
             dedicated_bytes: AtomicU64::new(0),
             next_block: AtomicU64::new(1),
+            maps: AtomicU64::new(0),
         }
     }
 
     fn flags(&self, type_index: u32) -> vk::MemoryPropertyFlags {
         self.types[type_index as usize].property_flags
+    }
+
+    /// Whether the type's mapped memory needs no flush or invalidate.
+    pub(crate) fn host_coherent(&self, type_index: u32) -> bool {
+        self.flags(type_index).contains(
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        )
     }
 
     fn heap_of(&self, type_index: u32) -> usize {
@@ -275,11 +323,12 @@ impl Allocator {
                 || req.size > self.preferred_block(type_index) / 2;
             let made = if dedicated {
                 self.allocate_dedicated(raw, type_index, req.size, Some(owner))
-                    .map(|memory| MemAlloc {
+                    .map(|(memory, mapped)| MemAlloc {
                         memory,
                         offset: 0,
                         size: req.size,
                         type_index,
+                        mapped,
                         source: Source::Dedicated,
                     })
             } else {
@@ -309,7 +358,7 @@ impl Allocator {
     ) -> Result<(vk::DeviceMemory, u32), RhiError> {
         for type_index in self.candidates(!0, MemoryLocation::DeviceLocal) {
             match self.allocate_dedicated(raw, type_index, size, None) {
-                Ok(memory) => return Ok((memory, type_index)),
+                Ok((memory, _)) => return Ok((memory, type_index)),
                 Err(
                     vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY,
                 ) => {}
@@ -319,13 +368,16 @@ impl Allocator {
         Err(out_of_memory(MemoryLocation::DeviceLocal, size))
     }
 
+    /// Allocates memory; a host-visible allocation for a resource or a block (`map`) is mapped
+    /// whole, and its address returned with it.
     fn vk_allocate(
         &self,
         raw: &ash::Device,
         type_index: u32,
         size: u64,
         owner: Option<Owner>,
-    ) -> Result<vk::DeviceMemory, vk::Result> {
+        map: bool,
+    ) -> Result<(vk::DeviceMemory, Option<MappedPtr>), vk::Result> {
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default();
         match owner {
             Some(Owner::Buffer(buffer)) => dedicated = dedicated.buffer(buffer),
@@ -344,8 +396,31 @@ impl Allocator {
         // memory bound yet, whose requirements asked for `size` from a type in its bits
         // (VUID-VkMemoryDedicatedAllocateInfo-image-02964, -buffer-02965).
         let memory = unsafe { raw.allocate_memory(&info, None) }?;
+        let mapped = if map
+            && self
+                .flags(type_index)
+                .contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
+        {
+            // SAFETY: the memory was just allocated from a host-visible type
+            // (VUID-vkMapMemory-memory-00682), is not mapped yet (-00678), and the range is the
+            // whole allocation (offset 0, `VK_WHOLE_SIZE`).
+            match unsafe { raw.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) }
+            {
+                Ok(ptr) => {
+                    self.maps.fetch_add(1, Ordering::Relaxed);
+                    NonNull::new(ptr.cast::<u8>()).map(MappedPtr)
+                }
+                Err(err) => {
+                    // SAFETY: nothing is bound to the memory yet.
+                    unsafe { raw.free_memory(memory, None) };
+                    return Err(err);
+                }
+            }
+        } else {
+            None
+        };
         self.heap_bytes[self.heap_of(type_index)].fetch_add(size, Ordering::Relaxed);
-        Ok(memory)
+        Ok((memory, mapped))
     }
 
     fn allocate_dedicated(
@@ -354,11 +429,12 @@ impl Allocator {
         type_index: u32,
         size: u64,
         owner: Option<Owner>,
-    ) -> Result<vk::DeviceMemory, vk::Result> {
-        let memory = self.vk_allocate(raw, type_index, size, owner)?;
+    ) -> Result<(vk::DeviceMemory, Option<MappedPtr>), vk::Result> {
+        // A transient heap (no owner) is device-local and never mapped.
+        let made = self.vk_allocate(raw, type_index, size, owner, owner.is_some())?;
         self.dedicated.fetch_add(1, Ordering::Relaxed);
         self.dedicated_bytes.fetch_add(size, Ordering::Relaxed);
-        Ok(memory)
+        Ok(made)
     }
 
     fn sub_allocate(
@@ -375,6 +451,7 @@ impl Allocator {
             offset: range.offset,
             size: req.size,
             type_index,
+            mapped: block.mapped.map(|base| base.add(range.offset)),
             source: Source::Block {
                 block: block.id,
                 tiling,
@@ -393,9 +470,9 @@ impl Allocator {
             .block_size(type_index, list.blocks.len())
             .max(needed.next_power_of_two());
         let floor = self.block_size(type_index, 0).max(needed);
-        let memory = loop {
-            match self.vk_allocate(raw, type_index, size, None) {
-                Ok(memory) => break memory,
+        let (memory, mapped) = loop {
+            match self.vk_allocate(raw, type_index, size, None, true) {
+                Ok(made) => break made,
                 Err(
                     err @ (vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
                     | vk::Result::ERROR_OUT_OF_HOST_MEMORY),
@@ -409,6 +486,7 @@ impl Allocator {
         let mut block = MemBlock {
             id: self.next_block.fetch_add(1, Ordering::Relaxed),
             memory,
+            mapped,
             tlsf: Tlsf::new(size),
         };
         let Some(range) = block.tlsf.alloc(req.size, req.alignment) else {
@@ -432,8 +510,8 @@ impl Allocator {
     pub(crate) unsafe fn free(&self, raw: &ash::Device, alloc: MemAlloc) {
         match alloc.source {
             Source::Dedicated => {
-                // SAFETY: the caller's contract; the memory is not mapped (nothing maps it in
-                // RHI-10b), and was allocated from this device.
+                // SAFETY: the caller's contract; the memory was allocated from this device, and
+                // a mapping of it is unmapped by the free (spec: vkFreeMemory).
                 unsafe { self.free_dedicated(raw, alloc.memory, alloc.type_index, alloc.size) };
             }
             Source::Block {
@@ -491,6 +569,12 @@ impl Allocator {
                 unsafe { raw.free_memory(block.memory, None) };
             }
         }
+    }
+
+    /// `vkMapMemory` calls made so far, for the tests.
+    #[cfg(test)]
+    pub(crate) fn map_count(&self) -> u64 {
+        self.maps.load(Ordering::Relaxed)
     }
 
     pub(crate) fn stats(&self) -> MemoryStats {

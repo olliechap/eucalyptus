@@ -155,6 +155,11 @@ pub struct LagCompensationStats {
     pub views: u64,
     /// Rewound views refused (no rewind history, or a time outside physics' window).
     pub view_failures: u64,
+    /// Rewound views built, cover views among them, at a time a static dropped from physics'
+    /// window would have changed (`RewindBuffer::misses_dropped_static`): the view misses a
+    /// removed static or sees a changed one at its live pose, so a verdict taken through it
+    /// may be wrong and anti-cheat (ACHT-01) can discount it (NETC-52).
+    pub degraded: u64,
     /// Firing steps from a client traced in the live world because no rewound view was
     /// available or the connection had not warmed up.
     pub live_fallbacks: u64,
@@ -790,9 +795,11 @@ impl LagCompensator {
             self.stats.view_failures += 1;
             return Err(out());
         }
-        match rewind.view_at(&physics.query(), TickTime::from_ticks_f64(at)) {
+        let at = TickTime::from_ticks_f64(at);
+        match rewind.view_at(&physics.query(), at) {
             Ok(v) => {
                 self.stats.views += 1;
+                self.stats.degraded += u64::from(rewind.misses_dropped_static(at));
                 Ok(v)
             }
             Err(_) => {
@@ -830,7 +837,12 @@ impl LagCompensator {
         let statics = physics.query();
         let views: Vec<RewoundView> = (0..=u64::from(grace))
             .map_while(|k| newest.checked_sub(k).filter(|t| *t >= oldest))
-            .filter_map(|t| rewind.view_at(&statics, TickTime::new(t, 0.0)).ok())
+            .filter_map(|t| {
+                let at = TickTime::new(t, 0.0);
+                let view = rewind.view_at(&statics, at).ok()?;
+                self.stats.degraded += u64::from(rewind.misses_dropped_static(at));
+                Some(view)
+            })
             .collect();
         self.stats.views += views.len() as u64;
         (!views.is_empty()).then_some(CoverViews {
