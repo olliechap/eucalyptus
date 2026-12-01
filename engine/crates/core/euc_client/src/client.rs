@@ -300,8 +300,23 @@ impl OpenWindow {
             first_launch,
             window,
         } = self;
-        if first_launch && let Err(e) = settings.first_launch(device_facts(&device).as_ref()) {
-            report!("{program}: settings: {e}");
+        if first_launch {
+            let facts = device_facts(&device);
+            // Without facts there is no recommended preset; say why, never silently (#907 C2).
+            if facts.is_none() {
+                if cfg!(target_arch = "wasm32") {
+                    report!(
+                        "{program}: settings: the GPU could not be ranked: a page has no timed pass and the browser reports no memory"
+                    );
+                } else {
+                    report!(
+                        "{program}: settings: the GPU could not be ranked: memory unknown and the timed pass did not run"
+                    );
+                }
+            }
+            if let Err(e) = settings.first_launch(facts.as_ref()) {
+                report!("{program}: settings: {e}");
+            }
         }
         #[cfg_attr(not(feature = "world"), expect(unused_mut))]
         let mut swapchain = window_swapchain(

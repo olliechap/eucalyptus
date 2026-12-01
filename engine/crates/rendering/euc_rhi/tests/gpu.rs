@@ -1415,3 +1415,26 @@ fn the_fallback_provider_reports_gpu_done_on_a_real_device() {
     assert!(report.in_flight <= 1, "{report:?}");
     assert_eq!(report.timeouts, 0);
 }
+
+/// On a page the timed pass refuses at once and logs nothing: the settings probe asks for it on a
+/// page's first launch, and a WebGPU page on real hardware counted it as a validation error
+/// (VER-40 on Windows; SwiftShader is a software adapter, which the probe never times).
+#[test]
+fn a_page_has_no_timed_pass_and_logs_no_error() {
+    let Some(device) = device() else {
+        return;
+    };
+    device.simulate_page(true);
+    let desc = TimedPassDesc {
+        width: 16,
+        height: 16,
+        warmup_passes: 1,
+        passes: 1,
+        budget: Duration::from_millis(50),
+    };
+    assert!(matches!(
+        run_timed_pass(&device, &desc),
+        Err(RhiError::WouldBlock(_))
+    ));
+    assert_eq!(device.validation_error_count(), 0);
+}

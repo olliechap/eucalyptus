@@ -88,8 +88,15 @@ impl TimedPass {
 }
 
 /// Runs the canned pass on `device`. Blocks for at most about `desc.budget` past the
-/// warm-up. Fails only when the device cannot build the pass.
+/// warm-up. Fails when the device cannot build the pass, and on a page, where it cannot wait:
+/// there it returns [`RhiError::WouldBlock`] before making anything, and logs no validation
+/// error, since asking is not a mistake (the settings probe asks on every first launch).
 pub fn run_timed_pass(device: &Device, desc: &TimedPassDesc) -> Result<TimedPass, RhiError> {
+    if device.page().on_page() {
+        return Err(RhiError::WouldBlock(
+            "nothing: the timed pass waits for the GPU, so a page has none",
+        ));
+    }
     let started = Instant::now();
     let (width, height) = (desc.width.max(1), desc.height.max(1));
     let library = ShaderLibrary::new();

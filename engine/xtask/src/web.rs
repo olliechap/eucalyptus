@@ -200,6 +200,9 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         "== web: {} ({}) for {TARGET} in release",
         game.name, game.bin
     );
+    if let Some(problem) = wasm_c_compiler_problem() {
+        return Err(format!("web: {problem}"));
+    }
     let status = cargo()
         .args(["build", "--release", "--target", TARGET, "--bin", &game.bin])
         .arg("--manifest-path")
@@ -683,13 +686,8 @@ pub fn smoke_missing(engine: &Path) -> Option<String> {
     if !sysroot.is_some_and(|root| root.join("lib/rustlib").join(TARGET).is_dir()) {
         missing.push(format!("no {TARGET} target (rustup target add {TARGET})"));
     }
-    let clang = Command::new("clang")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if !clang.is_ok_and(|s| s.success()) {
-        missing.push("no clang on PATH (it compiles libzstd for wasm32)".to_string());
+    if let Some(problem) = wasm_c_compiler_problem() {
+        missing.push(problem);
     }
     let pinned = fs::read_to_string(engine.join("Cargo.lock"))
         .ok()
@@ -701,6 +699,74 @@ pub fn smoke_missing(engine: &Path) -> Option<String> {
     (!missing.is_empty()).then(|| missing.join("; "))
 }
 
+/// The C compiler the `cc` crate uses for wasm32, as it chooses it: `CC_wasm32_unknown_unknown`,
+/// `CC_wasm32-unknown-unknown` or `TARGET_CC` when set, otherwise `clang`.
+fn wasm_c_compiler() -> String {
+    [
+        "CC_wasm32_unknown_unknown",
+        "CC_wasm32-unknown-unknown",
+        "TARGET_CC",
+    ]
+    .iter()
+    .find_map(|var| std::env::var(var).ok().filter(|v| !v.trim().is_empty()))
+    .unwrap_or_else(|| "clang".to_string())
+}
+
+/// Why the wasm32 C compiler cannot build libzstd (`zstd-sys`), with the install line for this
+/// OS, or `None` when it can. `xtask web` checks this before building, so a missing clang is
+/// named up front rather than deep in a cargo error.
+pub fn wasm_c_compiler_problem() -> Option<String> {
+    let cc = wasm_c_compiler();
+    let targets = Command::new(&cc)
+        .arg("-print-targets")
+        .stderr(Stdio::null())
+        .output();
+    let state = match targets {
+        Err(_) => CcState::Missing,
+        Ok(out) if out.status.success() => {
+            if String::from_utf8_lossy(&out.stdout).contains("wasm32") {
+                CcState::Ready
+            } else {
+                CcState::NoWasm
+            }
+        }
+        // An old clang without `-print-targets`: let the build find out.
+        Ok(_) => CcState::Ready,
+    };
+    clang_hint(&cc, state, std::env::consts::OS)
+}
+
+/// What the probe found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CcState {
+    Ready,
+    Missing,
+    NoWasm,
+}
+
+/// The message for a compiler state on an OS, or `None` when it is ready.
+fn clang_hint(cc: &str, state: CcState, os: &str) -> Option<String> {
+    let what = match state {
+        CcState::Ready => return None,
+        CcState::Missing => format!("no `{cc}` on PATH"),
+        CcState::NoWasm => format!("`{cc}` has no wasm32 target"),
+    };
+    let install = match os {
+        "windows" => {
+            "install LLVM (`winget install LLVM.LLVM`), add `C:\\Program Files\\LLVM\\bin` to PATH \
+             and open a new terminal"
+        }
+        "macos" => {
+            "Apple's clang has no wasm32 target: `brew install llvm`, then put \
+             `$(brew --prefix llvm)/bin` first on PATH"
+        }
+        _ => "install clang (`apt-get install clang` on Debian or Ubuntu)",
+    };
+    Some(format!(
+        "{what}; it compiles libzstd for wasm32: {install} (CONTRIBUTING.md, \"Setting up\")"
+    ))
+}
+
 fn installed_wasm_bindgen() -> Option<String> {
     Command::new("wasm-bindgen")
         .arg("--version")
@@ -708,6 +774,80 @@ fn installed_wasm_bindgen() -> Option<String> {
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Extra Chromium switches for a smoke run, split on whitespace, for a person trying a machine
+/// whose GPU the defaults miss. The run prints them, so a pass with them is never mistaken for a
+/// pass with the defaults.
+pub const SMOKE_SWITCHES_VAR: &str = "EUC_SMOKE_CHROME_ARGS";
+
+/// Whether [`SMOKE_SWITCHES_VAR`] chose extra switches for this run, so the golden may meet an
+/// adapter other than ci's ([`golden_verdict`]).
+pub fn smoke_switches_overridden() -> bool {
+    !smoke_extra_switches().is_empty()
+}
+
+fn smoke_extra_switches() -> Vec<String> {
+    std::env::var(SMOKE_SWITCHES_VAR)
+        .map(|v| v.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// What the fixture's golden does with a smoke run's WebGL2 shot (VER-31; the #907 review's R1).
+#[derive(Debug, PartialEq, Eq)]
+pub enum GoldenVerdict {
+    /// SwiftShader at the golden's size: compare by FLIP.
+    Compare,
+    /// Not comparable, and not a failure: the reason, for one log line.
+    Skip(String),
+    /// SwiftShader on Linux at another size: the golden's own platform changed.
+    Fail(String),
+}
+
+/// Whether an adapter line names a software adapter: SwiftShader, of type `cpu`.
+fn software_adapter(adapter: &str) -> bool {
+    adapter.contains("SwiftShader") && adapter.contains("(cpu")
+}
+
+/// The golden came from SwiftShader on Linux at its own size, which is where ci runs, so only
+/// such a shot is compared. On Linux a SwiftShader shot of another size fails, and so does a
+/// missing or hardware adapter line, unless [`SMOKE_SWITCHES_VAR`] chose the switches (`overridden`;
+/// the #907 review's E2): ci's default switches always give SwiftShader there, so anything else
+/// means the run changed under the golden. Anything else (a hardware adapter off Linux or under
+/// the override, or SwiftShader at another size off Linux, where the page's canvas is not the
+/// golden's size) is skipped with a line naming the adapter and size.
+pub fn golden_verdict(
+    adapter: Option<&str>,
+    shot: (u32, u32),
+    golden: (u32, u32),
+    linux: bool,
+    overridden: bool,
+) -> GoldenVerdict {
+    let name = adapter
+        .map(|line| line.trim_start_matches(ADAPTER_LINE).trim())
+        .unwrap_or("an adapter it did not name");
+    let software = adapter.is_some_and(software_adapter);
+    let size = |(w, h): (u32, u32)| format!("{w}x{h}");
+    if software && shot == golden {
+        return GoldenVerdict::Compare;
+    }
+    if software && linux {
+        return GoldenVerdict::Fail(format!(
+            "the WebGL2 shot is {}, not the golden's {} on SwiftShader on Linux, where the golden was taken",
+            size(shot),
+            size(golden)
+        ));
+    }
+    if linux && !overridden {
+        return GoldenVerdict::Fail(format!(
+            "the WebGL2 run drew on {name}, not SwiftShader, on Linux with the default switches, so the golden cannot be compared; set {SMOKE_SWITCHES_VAR} to run on another adapter on purpose"
+        ));
+    }
+    GoldenVerdict::Skip(format!(
+        "golden not compared: the WebGL2 run drew on {name}, {}; the golden is SwiftShader's at {} (Linux)",
+        size(shot),
+        size(golden)
+    ))
 }
 
 /// The graphics API a smoke run's page draws with (RHI-34).
@@ -732,9 +872,11 @@ impl PageGpu {
         }
     }
 
-    /// Every Chromium switch the run starts with: [`PageGpu::switch`], and for WebGPU on Linux
-    /// the ANGLE backend under which a page can map its buffers (SwiftShader's Vulkan, which
-    /// Chrome ships).
+    /// Every Chromium switch the run starts with: [`PageGpu::switch`], and the ANGLE backend of
+    /// the machine's own GPU (for WebGL2 only on Windows and macOS). On Linux that is Vulkan, under which a page can map its
+    /// buffers (SwiftShader's Vulkan in a container). On Windows and macOS it is D3D11 or Metal:
+    /// without one, `Browser::launch` falls back to SwiftShader's GL, and Chrome then gives the page
+    /// no WebGPU adapter on a real GPU (VER-40, Windows).
     pub fn switches(self) -> &'static [&'static str] {
         match self {
             PageGpu::WebGpu if cfg!(target_os = "linux") => &[
@@ -742,7 +884,17 @@ impl PageGpu {
                 "--use-angle=vulkan",
                 "--enable-features=Vulkan",
             ],
+            PageGpu::WebGpu if cfg!(windows) => &["--enable-unsafe-webgpu", "--use-angle=d3d11"],
+            PageGpu::WebGpu if cfg!(target_os = "macos") => {
+                &["--enable-unsafe-webgpu", "--use-angle=metal"]
+            }
             PageGpu::WebGpu => &["--enable-unsafe-webgpu"],
+            // A person's run on Windows or macOS checks the WebGL2 fallback on the real GPU too
+            // (RHI-34); elsewhere it stays on SwiftShader's GL, which needs no GPU.
+            PageGpu::Gl if cfg!(windows) => &["--disable-features=WebGPU", "--use-angle=d3d11"],
+            PageGpu::Gl if cfg!(target_os = "macos") => {
+                &["--disable-features=WebGPU", "--use-angle=metal"]
+            }
             PageGpu::Gl => &["--disable-features=WebGPU"],
         }
     }
@@ -813,6 +965,9 @@ pub struct Smoke {
     pub shot: PathBuf,
     /// The WebGL2 run's screenshot at the second viewport ([`SMOKE_RESIZED`]), beside `shot`.
     pub resized: PathBuf,
+    /// The WebGL2 run's adapter line (`euc: gpu adapter ...`), which decides whether the golden
+    /// is compared ([`golden_verdict`]).
+    pub adapter: Option<String>,
     /// The WebGPU run's screenshot, beside `shot` (`<stem>-webgpu.png`), and its resized one.
     pub webgpu: PathBuf,
     pub webgpu_resized: PathBuf,
@@ -857,6 +1012,7 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     Ok(Smoke {
         shot: gl.shot,
         resized: gl.resized,
+        adapter: gl.adapter,
         webgpu: webgpu.shot,
         webgpu_resized: webgpu.resized,
         warnings,
@@ -867,6 +1023,8 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
 struct Run {
     shot: PathBuf,
     resized: PathBuf,
+    /// The page's first adapter line (`euc: gpu adapter ...`), if it logged one.
+    adapter: Option<String>,
     warnings: Vec<String>,
 }
 
@@ -885,7 +1043,16 @@ fn smoke_on(
         dir.display(),
         exe.display()
     );
-    let browser = crate::cdp::Browser::launch(exe, SMOKE_WINDOW, gpu.switches())?;
+    let extra = smoke_extra_switches();
+    let mut switches: Vec<&str> = gpu.switches().to_vec();
+    switches.extend(extra.iter().map(String::as_str));
+    if !extra.is_empty() {
+        println!(
+            "   extra switches ({SMOKE_SWITCHES_VAR}): {}",
+            extra.join(" ")
+        );
+    }
+    let browser = crate::cdp::Browser::launch(exe, SMOKE_WINDOW, &switches)?;
     let mut page = browser.page()?;
     for domain in [
         "Runtime.enable",
@@ -914,7 +1081,11 @@ fn smoke_on(
     check_backend(&console_lines(&page.events), gpu)
         .map_err(|err| format!("web smoke failed: {err}"))?;
     // Which adapter drew, for every run's log (VER-40 C1).
-    for line in adapter_lines(&console_lines(&page.events)) {
+    let start_lines = console_lines(&page.events);
+    let adapter = adapter_lines(&start_lines)
+        .first()
+        .map(|line| line.to_string());
+    for line in adapter_lines(&start_lines) {
         println!("web smoke ({}): {line}", gpu.backend());
     }
     if fixture {
@@ -926,11 +1097,17 @@ fn smoke_on(
             evaluate(&mut page, &wait_script(false))?;
             tries += 1;
         }
-        check_recovery(&console_lines(&page.events)).map_err(|err| {
-            failure(
-                &format!("web smoke failed ({}): {err}", gpu.backend()),
-                &page_errors(&page.events),
-            )
+        let lines = console_lines(&page.events);
+        let log = save_console(shot, gpu, &lines);
+        check_recovery(&lines).map_err(|err| {
+            let mut err = format!("web smoke failed ({}): {err}", gpu.backend());
+            for line in validation_error_lines(&lines) {
+                err.push_str(&format!("\n  {line}"));
+            }
+            if let Some(log) = &log {
+                err.push_str(&format!("\n  the page's console: {}", log.display()));
+            }
+            failure(&err, &page_errors(&page.events))
         })?;
     }
     for kind in ["keyDown", "keyUp"] {
@@ -1054,6 +1231,7 @@ fn smoke_on(
     Ok(Run {
         shot: shot.to_path_buf(),
         resized,
+        adapter,
         warnings,
     })
 }
@@ -1089,6 +1267,31 @@ fn is_flat(png: &[u8]) -> bool {
 /// Whether the screenshot saved at `shot` shows a drawn frame (not one flat colour).
 fn fixture_drawn(shot: &Path) -> bool {
     fs::read(shot).is_ok_and(|png| !is_flat(&png))
+}
+
+/// The fixture's line for each validation error, with the error's text (RHI-34).
+pub fn validation_error_lines(lines: &[String]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("euc: validation error:"))
+        .collect()
+}
+
+/// Saves the page's console beside the screenshot (`<stem>-<backend>-console.log`), so a person's
+/// run on real hardware can send it; `None` when it could not be written.
+fn save_console(shot: &Path, gpu: PageGpu, lines: &[String]) -> Option<PathBuf> {
+    let stem = shot.file_stem()?.to_string_lossy().into_owned();
+    let tag = format!("-{}", gpu.backend());
+    let name = if stem.ends_with(&tag) {
+        format!("{stem}-console.log")
+    } else {
+        format!("{stem}{tag}-console.log")
+    };
+    let path = shot.with_file_name(name);
+    let mut text = lines.join("\n");
+    text.push('\n');
+    fs::write(&path, text).ok().map(|()| path)
 }
 
 /// The page's lines the smoke judges (backend, loss and recovery, validation counts, frame
@@ -1766,6 +1969,27 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_clang_names_the_install_line_for_each_os() {
+        assert_eq!(
+            super::clang_hint("clang", super::CcState::Ready, "windows"),
+            None
+        );
+        let windows = super::clang_hint("clang", super::CcState::Missing, "windows").unwrap();
+        assert!(windows.starts_with("no `clang` on PATH"), "{windows}");
+        assert!(windows.contains("winget install LLVM.LLVM"), "{windows}");
+        assert!(
+            windows.contains("C:\\Program Files\\LLVM\\bin"),
+            "{windows}"
+        );
+        let mac = super::clang_hint("clang", super::CcState::NoWasm, "macos").unwrap();
+        assert!(mac.starts_with("`clang` has no wasm32 target"), "{mac}");
+        assert!(mac.contains("brew install llvm"), "{mac}");
+        let linux = super::clang_hint("clang-19", super::CcState::Missing, "linux").unwrap();
+        assert!(linux.contains("no `clang-19` on PATH"), "{linux}");
+        assert!(linux.contains("apt-get install clang"), "{linux}");
+    }
+
     use super::*;
     use std::io::Read;
 
@@ -2034,6 +2258,82 @@ mod tests {
     }
 
     /// RHI-34 C8: the fixture's loss must be recovered, with no validation errors either side.
+    /// R1 of the #907 review: the golden compares only SwiftShader at its own size.
+    #[test]
+    fn the_golden_compares_only_swiftshader_at_its_size() {
+        use super::{golden_verdict, GoldenVerdict};
+        // The adapter lines of the Linux ci logs and of Ollie's Windows run.
+        let swiftshader = "euc: gpu adapter ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver) (cpu,  WebGL 2.0 (OpenGL ES 3.0 Chromium))";
+        let d3d11 = "euc: gpu adapter ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11) (integrated, WebGL 2.0 (OpenGL ES 3.0 Chromium))";
+        let golden = (960, 340);
+        assert_eq!(
+            golden_verdict(Some(swiftshader), golden, golden, true, false),
+            GoldenVerdict::Compare
+        );
+        assert!(matches!(
+            golden_verdict(Some(swiftshader), (936, 442), golden, true, false),
+            GoldenVerdict::Fail(why) if why.contains("936x442")
+        ));
+        assert!(matches!(
+            golden_verdict(Some(d3d11), (936, 442), golden, false, false),
+            GoldenVerdict::Skip(why) if why.contains("Iris") && why.contains("936x442")
+        ));
+        assert!(matches!(
+            golden_verdict(Some(swiftshader), (936, 442), golden, false, false),
+            GoldenVerdict::Skip(_)
+        ));
+        // Off Linux a hardware adapter at the golden's size is still not compared.
+        assert!(matches!(
+            golden_verdict(Some(d3d11), golden, golden, false, false),
+            GoldenVerdict::Skip(_)
+        ));
+        assert!(matches!(
+            golden_verdict(None, golden, golden, false, false),
+            GoldenVerdict::Skip(_)
+        ));
+    }
+
+    /// E2 of the #907 review: on Linux, where ci's default switches always give SwiftShader, a
+    /// missing or hardware adapter line fails, unless EUC_SMOKE_CHROME_ARGS chose the switches.
+    #[test]
+    fn on_linux_only_the_override_lets_a_hardware_or_unnamed_adapter_skip() {
+        use super::{golden_verdict, GoldenVerdict, SMOKE_SWITCHES_VAR};
+        let vulkan = "euc: gpu adapter ANGLE (NVIDIA, Vulkan 1.3.277 (NVIDIA GeForce RTX 3060), NVIDIA) (discrete, WebGL 2.0 (OpenGL ES 3.0 Chromium))";
+        let golden = (960, 340);
+        assert!(matches!(
+            golden_verdict(Some(vulkan), golden, golden, true, false),
+            GoldenVerdict::Fail(why) if why.contains("RTX 3060") && why.contains(SMOKE_SWITCHES_VAR)
+        ));
+        assert!(matches!(
+            golden_verdict(None, golden, golden, true, false),
+            GoldenVerdict::Fail(why) if why.contains("an adapter it did not name")
+        ));
+        assert!(matches!(
+            golden_verdict(Some(vulkan), (1024, 512), golden, true, true),
+            GoldenVerdict::Skip(why) if why.contains("RTX 3060") && why.contains("1024x512")
+        ));
+        assert!(matches!(
+            golden_verdict(None, golden, golden, true, true),
+            GoldenVerdict::Skip(_)
+        ));
+    }
+
+    #[test]
+    fn the_validation_error_lines_carry_their_text() {
+        let lines: Vec<String> = [
+            "euc: validation errors 1",
+            "euc: validation error: RhiValidationError { message: \"bad\" }",
+            "euc: frames drawn 3",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            super::validation_error_lines(&lines),
+            ["euc: validation error: RhiValidationError { message: \"bad\" }"]
+        );
+    }
+
     #[test]
     fn a_recovery_needs_the_line_and_no_validation_errors() {
         let good = lines(&[

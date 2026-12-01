@@ -57,13 +57,17 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked
 
 It also needs `clang` on `PATH`, which compiles libzstd (`zstd-sys`) for wasm32: `apt-get install
 clang` on Debian or Ubuntu, LLVM's installer on Windows (`winget install LLVM.LLVM`, then add
-`C:\Program Files\LLVM\bin` to `PATH`), and on macOS Homebrew's LLVM (`brew install llvm`, put
-first on `PATH`), since Apple's clang has no wasm32 target.
+`C:\Program Files\LLVM\bin` to `PATH` and open a new terminal), and on macOS Homebrew's LLVM
+(`brew install llvm`, then put `$(brew --prefix llvm)/bin` first on `PATH`), since Apple's clang
+has no wasm32 target. `xtask web` checks this before it builds and prints the line for your OS. A
+clang under another name works through `CC_wasm32_unknown_unknown` (or `TARGET_CC`).
 
 `xtask ci`'s browser smoke (VER-31) builds the engine's 2D fixture that way and plays it in a
-headless Chromium, so the gate needs all of the above and a Chromium: Chrome or Chromium on `PATH`,
-Playwright's (`npx playwright install --with-deps chromium`), or any one named by `CHROME`. It
-needs no GPU (SwiftShader). Without them the step fails; `--allow-missing chromium` skips it, and
+headless Chromium, so the gate needs all of the above and a Chromium. xtask takes the one named
+by `CHROME`, then Chrome or Chromium on `PATH`, then desktop Chrome in its usual install folder on
+Windows or macOS, then Playwright's (`npx playwright install --with-deps chromium`). It needs no
+GPU (SwiftShader). For the check on real hardware (VER-40), use desktop Chrome: Playwright's
+Chromium may give no WebGPU adapter there. Its first line names the browser it started. Without them the step fails; `--allow-missing chromium` skips it, and
 the last line says so.
 
 `xtask ci`'s wasm tests (`cargo run -p xtask -- wasm-test`, BUILD-33) run the tests that exist
