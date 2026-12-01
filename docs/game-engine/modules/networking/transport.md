@@ -954,7 +954,7 @@ exceptional.
   challenge would end it, but that is a wire and crypto change for a person. Online services
   should also rate-limit token minting per account and per server: filling one server's cache
   takes at least 65,536 / `net.token_expiry_s` tokens a second for it.
-- **Decided (Ollie, 2026-12-01): browser clients.** This was the Open question "do we need browser
+- **Decided (Ollie, 2026-12-01, project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, item 1 "Yes"): browser clients.** This was the Open question "do we need browser
   clients (WebTransport) for spectating or cloud streaming front-ends?", whose lean was no.
   Browser game clients connect over WebTransport: unreliable datagrams carry the same packets as
   UDP, with the transport's own channels, reliability and encryption, and the MTU capped at the

@@ -2188,7 +2188,7 @@ development gateways. A WebTransport datagram is at most the session's `maxDatag
 `wasm32-unknown-unknown`, which needs clang with the wasm target: check that before the WP is
 sized, and add the line to `CONTRIBUTING.md` beside cmake. This answers the Open question in
 [transport.md](../../modules/networking/transport.md) ("do we need browser clients
-(WebTransport)…", whose lean was no), against its lean. Ollie accepted it on 2026-12-01, so it is
+(WebTransport)…", whose lean was no), against its lean. Ollie accepted it on 2026-12-01 (project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S), so it is
 ready.
 
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").

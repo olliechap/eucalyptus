@@ -94,7 +94,7 @@ size-optimised, hashed and precompressed (PKG-24). The folder works on any stati
 
 This step answers two Open questions: `transport.md`'s "do we need browser clients
 (WebTransport)…", whose lean was no for runtime, and `online-services.md`'s "region ping from a
-web build", which follows the transport's web path. Ollie accepted it on 2026-12-01, so both are
+web build", which follows the transport's web path. Ollie accepted it on 2026-12-01 (project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S), so both are
 now Decided and TRAN-34 is no longer `blocked: decision`. Steps 1 and 2 do not wait on it.
 
 Browsers cannot send raw UDP. **WebTransport** gives unreliable datagrams over QUIC in Chrome,
@@ -123,10 +123,10 @@ A person re-reads these; the plan does not edit them.
 - **Graphics** (above): decided by Ollie on 2026-11-27.
 - **`deny.toml`'s `webpki-root-certs` exception** (`reviews/p3b-crates-tran04-decision.md`) rests
   on the engine shipping no web build. BUILD-31 keeps TLS out of browser builds so it stays true
-  in effect. Re-read by a person: it stands (Ollie, 2026-12-01, in the project chat).
+  in effect. Re-read by a person: it stands (Ollie, 2026-12-01, project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, taking the recommendation).
 - **`check-server`'s wasm32 exemption** (BUILD-18) narrows when a web build ships; BUILD-31 runs
   the async-runtime check on wasm32. A person answered that `wasm-bindgen-futures` does not count
-  as an async runtime, since it only drives the page's own microtask queue (Ollie, 2026-12-01, in the project chat).
+  as an async runtime, since it only drives the page's own microtask queue (Ollie, 2026-12-01, project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, taking the recommendation).
 - **`transport.md`'s Open question on browser clients** and **`online-services.md`'s on region
   ping from a web build**: answered by the online step, which Ollie accepted on 2026-12-01.
 - **Threads**: KERN-33 waits for a decision after VER-33. Ollie confirmed that order on 2026-12-01.
