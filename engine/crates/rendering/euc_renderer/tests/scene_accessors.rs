@@ -77,7 +77,7 @@ fn no_shader_outside_the_scene_prelude_reads_a_column() {
 /// own; and the prelude declares the bindings the layout has.
 #[test]
 fn the_scene_takes_at_most_three_storage_buffers_a_stage() {
-    assert!(SCENE_STORAGE_BUDGET <= 3);
+    const { assert!(SCENE_STORAGE_BUDGET <= 3) };
     let layout = scene_layout_desc();
     for (name, stage) in [
         ("vertex", ShaderStages::VERTEX),
