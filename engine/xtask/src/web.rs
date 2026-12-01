@@ -702,10 +702,14 @@ pub fn smoke_missing(engine: &Path) -> Option<String> {
 /// The C compiler the `cc` crate uses for wasm32, as it chooses it: `CC_wasm32_unknown_unknown`,
 /// `CC_wasm32-unknown-unknown` or `TARGET_CC` when set, otherwise `clang`.
 fn wasm_c_compiler() -> String {
-    ["CC_wasm32_unknown_unknown", "CC_wasm32-unknown-unknown", "TARGET_CC"]
-        .iter()
-        .find_map(|var| std::env::var(var).ok().filter(|v| !v.trim().is_empty()))
-        .unwrap_or_else(|| "clang".to_string())
+    [
+        "CC_wasm32_unknown_unknown",
+        "CC_wasm32-unknown-unknown",
+        "TARGET_CC",
+    ]
+    .iter()
+    .find_map(|var| std::env::var(var).ok().filter(|v| !v.trim().is_empty()))
+    .unwrap_or_else(|| "clang".to_string())
 }
 
 /// Why the wasm32 C compiler cannot build libzstd (`zstd-sys`), with the install line for this
@@ -772,6 +776,17 @@ fn installed_wasm_bindgen() -> Option<String> {
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Extra Chromium switches for a smoke run, split on whitespace, for a person trying a machine
+/// whose GPU the defaults miss. The run prints them, so a pass with them is never mistaken for a
+/// pass with the defaults.
+pub const SMOKE_SWITCHES_VAR: &str = "EUC_SMOKE_CHROME_ARGS";
+
+fn smoke_extra_switches() -> Vec<String> {
+    std::env::var(SMOKE_SWITCHES_VAR)
+        .map(|v| v.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 /// The graphics API a smoke run's page draws with (RHI-34).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageGpu {
@@ -794,9 +809,11 @@ impl PageGpu {
         }
     }
 
-    /// Every Chromium switch the run starts with: [`PageGpu::switch`], and for WebGPU on Linux
-    /// the ANGLE backend under which a page can map its buffers (SwiftShader's Vulkan, which
-    /// Chrome ships).
+    /// Every Chromium switch the run starts with: [`PageGpu::switch`], and for WebGPU the ANGLE
+    /// backend of the machine's own GPU. On Linux that is Vulkan, under which a page can map its
+    /// buffers (SwiftShader's Vulkan in a container). On Windows and macOS it is D3D11 or Metal:
+    /// without one, `Browser::launch` falls back to SwiftShader's GL, and Chrome then gives the page
+    /// no WebGPU adapter on a real GPU (VER-40, Windows).
     pub fn switches(self) -> &'static [&'static str] {
         match self {
             PageGpu::WebGpu if cfg!(target_os = "linux") => &[
@@ -804,6 +821,10 @@ impl PageGpu {
                 "--use-angle=vulkan",
                 "--enable-features=Vulkan",
             ],
+            PageGpu::WebGpu if cfg!(windows) => &["--enable-unsafe-webgpu", "--use-angle=d3d11"],
+            PageGpu::WebGpu if cfg!(target_os = "macos") => {
+                &["--enable-unsafe-webgpu", "--use-angle=metal"]
+            }
             PageGpu::WebGpu => &["--enable-unsafe-webgpu"],
             PageGpu::Gl => &["--disable-features=WebGPU"],
         }
@@ -947,7 +968,16 @@ fn smoke_on(
         dir.display(),
         exe.display()
     );
-    let browser = crate::cdp::Browser::launch(exe, SMOKE_WINDOW, gpu.switches())?;
+    let extra = smoke_extra_switches();
+    let mut switches: Vec<&str> = gpu.switches().to_vec();
+    switches.extend(extra.iter().map(String::as_str));
+    if !extra.is_empty() {
+        println!(
+            "   extra switches ({SMOKE_SWITCHES_VAR}): {}",
+            extra.join(" ")
+        );
+    }
+    let browser = crate::cdp::Browser::launch(exe, SMOKE_WINDOW, &switches)?;
     let mut page = browser.page()?;
     for domain in [
         "Runtime.enable",
@@ -1830,11 +1860,17 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
 mod tests {
     #[test]
     fn a_missing_clang_names_the_install_line_for_each_os() {
-        assert_eq!(super::clang_hint("clang", super::CcState::Ready, "windows"), None);
+        assert_eq!(
+            super::clang_hint("clang", super::CcState::Ready, "windows"),
+            None
+        );
         let windows = super::clang_hint("clang", super::CcState::Missing, "windows").unwrap();
         assert!(windows.starts_with("no `clang` on PATH"), "{windows}");
         assert!(windows.contains("winget install LLVM.LLVM"), "{windows}");
-        assert!(windows.contains("C:\\Program Files\\LLVM\\bin"), "{windows}");
+        assert!(
+            windows.contains("C:\\Program Files\\LLVM\\bin"),
+            "{windows}"
+        );
         let mac = super::clang_hint("clang", super::CcState::NoWasm, "macos").unwrap();
         assert!(mac.starts_with("`clang` has no wasm32 target"), "{mac}");
         assert!(mac.contains("brew install llvm"), "{mac}");
