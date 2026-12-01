@@ -4489,6 +4489,11 @@ first pipeline there. A native run, and so the WebGPU profile, cannot see it.
   render thread today, and a single locked `settled(handle)` query is the fix if releases ever
   move off the render thread. Tests: the fourth case of `tests/page_pipelines.rs`, and
   `euc_materials`' `a_failed_stage_gives_back_its_pipelines_natively_and_on_a_page`.
+- **#908 third review (H1, H2):** `FrameReport::rebuilding_features` names the features
+  `RenderFeature::rebuilding`; the client's 10 s line names them when nothing is held, and
+  `page_ready` asserts that the first warm frame held or rebuilt one. The materials runtime
+  checks only the stages added while a fallback was `Pending`, until they settle
+  (`MaterialCounters::unsettled_stages`, 0 natively), so a native frame does no work there.
 
 **Tests.** On a device under `Device::simulate_page`, a `Renderer` with its pipelines `Pending`
 reports `ready()` false and presents nothing; after a poll it is ready and its first frame matches

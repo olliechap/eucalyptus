@@ -131,6 +131,10 @@ pub struct FrameReport {
     /// in build order (REND-47). Empty natively and once [`Renderer::ready`]. Material
     /// pipelines are not here: their draws keep the per-domain fallbacks (`fallback_draws`).
     pub pending_features: Vec<&'static str>,
+    /// Features that drew this frame with pipelines they are replacing
+    /// ([`RenderFeature::rebuilding`]), in build order (the #908 review's H1). They are not held,
+    /// but [`Renderer::settled`] waits for them.
+    pub rebuilding_features: Vec<&'static str>,
 }
 
 impl FrameReport {
@@ -473,9 +477,9 @@ impl Renderer {
         self.pending_features().is_empty()
     }
 
-    /// Whether a frame has been whole (REND-47): on a page, a frame has run that held no feature,
-    /// left no pipeline pending and had no feature [`RenderFeature::rebuilding`]. A feature that makes a pipeline in its first `prepare` or
-    /// `build` is unknown to [`Self::ready`] until that frame, so a page's caller draws off
+    /// Whether a frame has been whole (REND-47): on a page, a frame has run that held no
+    /// feature, left no pipeline pending and had no feature [`RenderFeature::rebuilding`]. A
+    /// feature that makes a pipeline in its first `prepare` or `build` is unknown to [`Self::ready`] until that frame, so a page's caller draws off
     /// screen until this is true, and shows only frames after it. It stays true: a feature
     /// pending later is held whole while frames go on (Q6). Natively always true.
     pub fn settled(&self) -> bool {
@@ -1098,6 +1102,12 @@ impl Renderer {
                 .features
                 .iter()
                 .filter(|slot| slot.enabled && slot.held)
+                .map(|slot| slot.feature.name())
+                .collect(),
+            rebuilding_features: self
+                .features
+                .iter()
+                .filter(|slot| slot.enabled && slot.feature.rebuilding())
                 .map(|slot| slot.feature.name())
                 .collect(),
         };

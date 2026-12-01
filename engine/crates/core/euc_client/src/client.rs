@@ -1449,6 +1449,11 @@ impl Client {
         if waiting.is_empty() {
             waiting.clone_from(&self.renderer.last_report().pending_features);
         }
+        // A feature drawing with pipelines it is replacing is not held, but settling waits for
+        // it too (the #908 review's H1).
+        if waiting.is_empty() {
+            waiting.clone_from(&self.renderer.last_report().rebuilding_features);
+        }
         // A pipeline that failed while it settled stalls the wait: the line names the error.
         let line = match (&self.frame_error, waiting.is_empty()) {
             (Some(error), true) => format!("{}: renderer: {error}", self.program),

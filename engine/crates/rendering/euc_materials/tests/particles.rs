@@ -1176,6 +1176,9 @@ fn a_failed_stage_gives_back_its_pipelines_natively_and_on_a_page() {
             before,
             "a refused add keeps nothing"
         );
+        // A native add settles at once: no frame checks a stage (the #908 review's H2).
+        rt.add_particle_stage(test_quads()).unwrap();
+        assert_eq!(rt.counters().unsettled_stages, 0);
     }
     // On a page the add takes it while it compiles; the poll that fails it refuses it. A
     // fresh rig, so the native one's failed pipeline is not a cache hit.
@@ -1193,6 +1196,7 @@ fn a_failed_stage_gives_back_its_pipelines_natively_and_on_a_page() {
     };
     *rig.stage.lock().unwrap() = Some(stage);
     assert!(rig.s.runtime.lock().unwrap().pinned_pipelines().len() > before);
+    assert_eq!(rig.s.runtime.lock().unwrap().counters().unsettled_stages, 1);
     rig.render();
     rig.render();
     let mut rt = rig.s.runtime.lock().unwrap();
@@ -1205,5 +1209,10 @@ fn a_failed_stage_gives_back_its_pipelines_natively_and_on_a_page() {
         rt.particle_draw(id, stage),
         None,
         "nothing draws with a refused stage"
+    );
+    assert_eq!(
+        rt.counters().unsettled_stages,
+        0,
+        "a refused stage is not checked again"
     );
 }
