@@ -1856,12 +1856,60 @@ thin-feature test re-measured, with a bound that moved marked for the person.
   to within 5% (0.0075 against 0.0073, the 2.7% loss named). The other bounds hold unchanged;
   their measurement comments in `tests/gpu.rs` carry the POST-23 values. 300 MB is approved as
   the modest raise.
+- Golden re-blessed (delegated review, Decision Maker, 2026-12-01, `reviews/p4m-pr906-review.md`
+  Addendum: golden re-bless): `euc_client`'s `tests/goldens/masked_card.png`, the only test in
+  the workspace the compact history moved (FLIP mean 0.0161 against its 0.01 bound; p99 0.067,
+  max 0.139). Why, from the diagnosis (evidence in `evidence/post23-masked-card/` in the
+  project files):
+  - The format alone moves it. FLIP mean against the old golden: main 0; this change 0.0161;
+    this change with the history forced to Rgba16Float 0, bit-identical.
+  - It is the quantiser, not a POST-23 bug. With the Rgba16Float history and only the shader's
+    rounding changed: the same 6/6/5 bits 0.0161 (the Rg11b10 result exactly); 6/6/5 with the
+    grid shifted by ×1.01 0.0145 and ×1.03 0.0169; 6/6/6 0.0140; 7/7/7 0.0097; 8/8/8 0.0066;
+    9/9/9 0.0051. One mantissa bit fewer than a half float already moves the image by half the
+    bound.
+  - No drift or bias. Pixels whose luma moved more than 8/255 against the old golden: 83
+    lighter, 72 darker, mean +0.026/255; the shifted grids +0.048 and −0.037, and against the
+    compact result 27 lighter and 33 darker, 20 and 29.
+  - Why it is so sensitive: no decision in TAA reads the history colour (the lock, the ridge,
+    the packed length and lock, and the disocclusion read this frame and the Rg16Float aux,
+    which is unchanged); the colour enters only through `clip_aabb`, and at the red and grey
+    edges of the alpha-cut card the YCoCg box is thin in chroma, so the projection onto it is
+    steep. Those edge pixels do not settle within the test's 12 frames in either format: a
+    traced edge pixel's last eight frames read 115, 111, 101, 116, 113, 111, 100 and 102 (sRGB
+    red) with the Rgba16Float history. Any change to the history lands that swing at another
+    phase on the last frame. Filed as POST-24.
+  - The look test prints its FLIP margin before it asserts, so a near miss shows in the log.
 
 Still open:
 - Person check: a look at thin features on hardware at 4K, since lavapipe's numbers stand in for
   the goldens; with VER-23.
 - Open question for a person (review C4): whether a WebGL2 page at a 4K output, 321.1 MB on the
   Rgba16Float fallback, needs its own answer. Not decided here.
+
+### POST-24 TAA settles on alpha-cut, thin-chroma edges
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | POST-23 | todo |
+
+**Goal.** Filed from the PR 906 golden diagnosis (POST-23, `reviews/p4m-pr906-review.md`
+Addendum: golden re-bless). On a static camera, TAA's output on the edges of an alpha-cut card
+(red against grey ground, `euc_client`'s `masked_cards_cut_holes_in_themselves_and_their_shadows`
+scene) does not settle within 12 frames in either history format: an edge pixel swings by up to
+16 sRGB codes a frame with the jitter. The colour history enters only through `clip_aabb`, and
+where the YCoCg box is thin in chroma the projection onto it is steep, so a step in the history
+the size of one mantissa bit moves the settled image (FLIP 0.005 for one bit fewer than a half
+float). Find why the edge does not converge (the box from a 3x3 that straddles the alpha cut,
+the clip's steepness on a thin box, or the jittered mask itself) and fix it in the resolve, not
+in the test.
+
+**Tests.** On the masked-card scene and on a lavapipe TAA rig with the same thin-chroma edge:
+the variance of each edge pixel over frames 8 to 11, below a bound measured and set by this WP,
+with both the Rg11b10Ufloat and the Rgba16Float history; the masked-card golden then within its
+bound with either history format. Existing TAA FLIP, flicker and ghost bounds hold.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA).
 
 ## Module rules for implementers
 
