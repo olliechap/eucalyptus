@@ -185,9 +185,9 @@ fn skin_dq(base: u32, joints: vec4<u32>, w: vec4<f32>, count: u32, p: vec3<f32>,
         let j = (base + joints[k]) * 3u;
         var r: Rigid;
         if (previous) {
-            r = rigid(prev_palette[j], prev_palette[j + 1u], prev_palette[j + 2u]);
+            r = rigid(scene_prev_palette(j), scene_prev_palette(j + 1u), scene_prev_palette(j + 2u));
         } else {
-            r = rigid(palette[j], palette[j + 1u], palette[j + 2u]);
+            r = rigid(scene_palette(j), scene_palette(j + 1u), scene_palette(j + 2u));
         }
         var q = r.q;
         if (!any) {
@@ -266,10 +266,10 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
                     continue;
                 }
                 let j = (base + joints[k]) * 3u;
-                pos = pos + w[k] * affine_point(palette[j], palette[j + 1u], palette[j + 2u], mp);
-                prev = prev + w[k] * affine_point(prev_palette[j], prev_palette[j + 1u], prev_palette[j + 2u], mprev);
-                normal = normal + w[k] * affine_normal(palette[j], palette[j + 1u], palette[j + 2u], mn);
-                tangent = tangent + w[k] * affine_vector(palette[j], palette[j + 1u], palette[j + 2u], t.xyz);
+                pos = pos + w[k] * affine_point(scene_palette(j), scene_palette(j + 1u), scene_palette(j + 2u), mp);
+                prev = prev + w[k] * affine_point(scene_prev_palette(j), scene_prev_palette(j + 1u), scene_prev_palette(j + 2u), mprev);
+                normal = normal + w[k] * affine_normal(scene_palette(j), scene_palette(j + 1u), scene_palette(j + 2u), mn);
+                tangent = tangent + w[k] * affine_vector(scene_palette(j), scene_palette(j + 1u), scene_palette(j + 2u), t.xyz);
             }
         }
     }

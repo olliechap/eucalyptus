@@ -1101,6 +1101,10 @@ is invisible in the image. The part coverage CHAR-20 holds on the character
 (vertex 9) and the translucent passes (fragment 11) keep their own bindings within the 5 storage
 buffers per stage that REND-48 leaves. It re-sizes itself from REND-48's recount when it starts,
 and is closed as met by REND-48 if the recount shows nothing is left.
+- REND-48's recount (`ci-logs/p4w/rend48-recount-counts.log`) finds no character pipeline over 8
+  in a stage, and euc_char_render's tests pass under the profile at WebGPU's default limits
+  (`ci-logs/p4w/rend48-web-profile-at-8.log`). Nothing is left: for a person to close as met by
+  REND-48.
 
 **Tests.** euc_char_render's GPU tests pass under `EUC_RHI_WEB_PROFILE=1`; its entries leave
 VER-42's allow-list.

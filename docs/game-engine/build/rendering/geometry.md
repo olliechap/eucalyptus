@@ -997,6 +997,10 @@ passes and `geo.skin` (12), `vis_raster*` (11) and `impostors.pool*` (10). The v
 may keep its 17 as a `Caps`-chosen fast path, but its ≤8 fallback must exist and be what the
 profile run tests. It re-sizes itself from REND-48's recount when it starts, and is closed as met
 by REND-48 if the recount shows nothing is left.
+- REND-48's recount (`ci-logs/p4w/rend48-recount-counts.log`): only the culls are left, at compute
+  13 (`cull.vis`, `cull_late.vis`, `vis_late_begin`), 10 (`cull`, `cull_late`) and 9
+  (`meshlet_cull`). The batch passes, `geo.skin`, `vis_raster*` and the impostor pools are within
+  8 now.
 
 **Tests.** euc_geometry's GPU tests pass under `EUC_RHI_WEB_PROFILE=1`, the visibility-buffer
 tests among them; its entries leave VER-42's allow-list.

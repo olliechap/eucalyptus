@@ -290,14 +290,15 @@ fn a_static_instance_holds_32_bytes_on_the_gpu() {
         scene.spawn(desc).unwrap();
     }
     scene.upload(&device).unwrap();
-    let [records, full, cells] = scene.instance_buffers();
-    let size = |b| device.buffer_desc(b).unwrap().size;
+    let tables = scene.table_bytes();
+    let data = device.buffer_desc(scene.instance_data()).unwrap().size;
+    assert_eq!(data, tables.total());
     let slots = u64::from(scene.capacity());
-    assert_eq!(size(records), slots * STATIC_INSTANCE_BYTES);
-    let full_slots = size(full) / FULL_INSTANCE_BYTES;
+    assert_eq!(tables.records, slots * STATIC_INSTANCE_BYTES);
+    let full_slots = tables.full / FULL_INSTANCE_BYTES;
     assert!((100..=256).contains(&full_slots), "{full_slots}");
-    let resident = size(records) + size(full) + size(cells);
-    let per_static = (size(records) + size(cells)) as f64 / 32_000.0;
+    let resident = tables.records + tables.full + tables.cells;
+    let per_static = (tables.records + tables.cells) as f64 / 32_000.0;
     println!(
         "GPU bytes: {STATIC_INSTANCE_BYTES} a static instance (192 before REND-34), {FULL_BYTES} a \
          full one (160 before); 32,000 static and 100 full instances hold {resident} bytes \

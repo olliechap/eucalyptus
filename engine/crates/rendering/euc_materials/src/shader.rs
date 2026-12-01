@@ -1492,12 +1492,7 @@ pub fn view_layout_desc() -> BindGroupLayoutDesc {
 
 /// The renderer's group 1 layout (GPU scene), as `euc_renderer::GpuScene` creates it.
 pub fn scene_layout_desc() -> BindGroupLayoutDesc {
-    BindGroupLayoutDesc::new(
-        "renderer.scene",
-        (0..euc_renderer::SCENE_STORAGE_BUFFERS)
-            .map(|b| BindGroupLayoutEntry::new(b, ShaderStages::ALL, BindingType::STORAGE_READ))
-            .collect(),
-    )
+    euc_renderer::scene_layout_desc()
 }
 
 /// The renderer's group 2 layout (visible list), as `euc_renderer::ScenePipelines` creates it.

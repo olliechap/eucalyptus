@@ -4505,7 +4505,7 @@ the native image; a feature added later is left out whole until it settles, and 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-35, REND-47 | todo |
+| P4w | M | RHI-35, REND-47 | review |
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling `reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). WebGPU
 guarantees 8 storage buffers per shader stage. The scene group's seven (`SCENE_STORAGE_BUFFERS`)
@@ -4526,6 +4526,19 @@ module's tolerance and is what the profile run tests. There is no separate web 3
 
 **Tests.** The renderer's GPU tests pass under `EUC_RHI_WEB_PROFILE=1`; the budget test; VER-42's
 ratchet shows the renderer's entries gone.
+
+**Built.** Packing, no stage visibility: group 1 is `scene_data` (records from entry 1, full
+instances, static cells and both palettes after a 16-byte header that says where each starts),
+`materials` and `geometries`, all visible to every stage, so `SCENE_STORAGE_BUFFERS` is 3 and
+`SCENE_STORAGE_BUDGET` is 3. `tests/scene_accessors.rs` asserts the budget per stage and that the
+prelude declares what the layout has; the binding and its table readers stay private to the
+prelude, with `scene_palette` and `scene_prev_palette` the joints' accessors. A table that
+outgrows its room lays the buffer out again, written whole from the CPU's copy. One layout,
+`euc_renderer::scene_layout_desc`, which the materials generator calls; geometry's
+`VIS_CULL_STORAGE_BUFFERS` is the scene's count plus ten. No vertex-stage storage read was added.
+Recount (REND-48, `ci-logs/p4w/rend48-recount-counts.log`): the audit's pass 4 rerun with the scene at three storage buffers, all 178 test targets of the 16 crates passing, finds 6 pipelines over 8 in a stage, from 87: `geometry.cull.vis`, `geometry.cull_late.vis` and `geometry.vis_late_begin` (compute 13), `geometry.cull` and `geometry.cull_late` (10) and `geometry.meshlet_cull` (9). VER-42 is not built yet, so there is no allow-list to shrink: its list
+starts from these 6. Five standard material module hashes change (the prelude is in them), so
+their PSO payloads are cooked again; the constants in `compile.rs` record the old values.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
 

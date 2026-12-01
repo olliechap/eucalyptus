@@ -96,24 +96,49 @@ struct Material {
     emissive: vec4<f32>,
     params: vec4<f32>,
 };
-// The per-instance bindings are private to this prelude: shaders read an instance through the
+// The per-instance data is private to this prelude: shaders read an instance through the
 // accessors below (`instance_transform`, `prev_instance_transform`, `instance_sphere`,
-// `instance_info` and its fields, `instance_tint`, `instance_emission`), never the bindings
-// (REND-32). A slot's record is a compact static instance's 32 bytes, decoded in place from its
-// cell's entry, or a full instance's index into `scene_full` (REND-34).
+// `instance_info` and its fields, `instance_tint`, `instance_emission`) and a joint through
+// `scene_palette` and `scene_prev_palette`, never the binding (REND-32). A slot's record is a
+// compact static instance's 32 bytes, decoded in place from its cell's entry, or a full
+// instance's index into the full instances (REND-34).
+//
+// `scene_data` packs five tables into one binding, so the scene takes three storage buffers in a
+// stage, within WebGPU's eight (REND-48). Its first entry is the header: where the full
+// instances, the cells, the palette and last frame's palette start, in entries. The records
+// start at entry 1. Every table but the records holds `f32`s, read with `bitcast`.
 //
 // Record words (two vec4<u32> a slot): a compact instance's are `StaticInstance`'s; a full
-// instance's are [index in scene_full, palette or NO_SKIN, flags, 0, geometry, material,
+// instance's are [index in the full instances, palette or NO_SKIN, flags, 0, geometry, material,
 // SCENE_NO_CELL, 0]. Word 6's low 20 bits are the cell, or SCENE_NO_CELL for a full instance.
-@group(1) @binding(0) var<storage, read> scene_records: array<vec4<u32>>;
-// Nine per full instance: transform (3 rows), previous transform (3), sphere, tint, emission.
-@group(1) @binding(1) var<storage, read> scene_full: array<vec4<f32>>;
-// Two per static cell: [frame origin from the scene origin, horizontal step], [vertical step].
-@group(1) @binding(2) var<storage, read> scene_cells: array<vec4<f32>>;
-@group(1) @binding(3) var<storage, read> materials: array<Material>;
-@group(1) @binding(4) var<storage, read> geometries: array<GeometryEntry>;
-@group(1) @binding(5) var<storage, read> palette: array<vec4<f32>>;
-@group(1) @binding(6) var<storage, read> prev_palette: array<vec4<f32>>;
+// A full instance takes nine entries: transform (3 rows), previous transform (3), sphere, tint,
+// emission. A static cell takes two: [frame origin from the scene origin, horizontal step],
+// [vertical step]. A joint takes three, its affine rows.
+@group(1) @binding(0) var<storage, read> scene_data: array<vec4<u32>>;
+@group(1) @binding(1) var<storage, read> materials: array<Material>;
+@group(1) @binding(2) var<storage, read> geometries: array<GeometryEntry>;
+
+fn scene_record(i: u32) -> vec4<u32> {
+    return scene_data[1u + i];
+}
+
+fn scene_full(i: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(scene_data[scene_data[0].x + i]);
+}
+
+fn scene_cell(i: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(scene_data[scene_data[0].y + i]);
+}
+
+// Row `i` of the joint palette: joint `j`'s rows are `3j` to `3j + 2`.
+fn scene_palette(i: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(scene_data[scene_data[0].z + i]);
+}
+
+// Row `i` of last frame's joint palette.
+fn scene_prev_palette(i: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(scene_data[scene_data[0].w + i]);
+}
 
 const SCENE_NO_CELL: u32 = 0xfffffu;
 const SCENE_FULL_STRIDE: u32 = 9u;
@@ -127,7 +152,7 @@ struct InstanceTransform {
 
 // True when `slot` holds a compact static instance (REND-10), read in place.
 fn instance_compact(slot: u32) -> bool {
-    return (scene_records[slot * 2u + 1u].z & SCENE_NO_CELL) != SCENE_NO_CELL;
+    return (scene_record(slot * 2u + 1u).z & SCENE_NO_CELL) != SCENE_NO_CELL;
 }
 
 fn scene_smallest(q: u32) -> f32 {
@@ -138,8 +163,8 @@ fn scene_smallest(q: u32) -> f32 {
 // frame's offset from the scene origin; the smallest-three rotation; the uniform scale.
 fn static_transform(lo: vec4<u32>, hi: vec4<u32>) -> InstanceTransform {
     let cell = hi.z & SCENE_NO_CELL;
-    let frame = scene_cells[cell * 2u];
-    let v_step = scene_cells[cell * 2u + 1u].x;
+    let frame = scene_cell(cell * 2u);
+    let v_step = scene_cell(cell * 2u + 1u).x;
     // The vertical step number is centred on the frame's reference height first, so heights
     // near it keep every bit.
     let y = i32((lo.x >> 24u) | ((lo.y >> 24u) << 8u) | ((lo.w >> 18u) << 16u)) - (1 << 29);
@@ -176,15 +201,15 @@ fn static_transform(lo: vec4<u32>, hi: vec4<u32>) -> InstanceTransform {
 }
 
 fn full_rows(slot: u32, first: u32) -> InstanceTransform {
-    let at = scene_records[slot * 2u].x * SCENE_FULL_STRIDE + first;
-    return InstanceTransform(scene_full[at], scene_full[at + 1u], scene_full[at + 2u]);
+    let at = scene_record(slot * 2u).x * SCENE_FULL_STRIDE + first;
+    return InstanceTransform(scene_full(at), scene_full(at + 1u), scene_full(at + 2u));
 }
 
 // The transform of the instance in `slot` this frame.
 fn instance_transform(slot: u32) -> InstanceTransform {
-    let hi = scene_records[slot * 2u + 1u];
+    let hi = scene_record(slot * 2u + 1u);
     if ((hi.z & SCENE_NO_CELL) != SCENE_NO_CELL) {
-        return static_transform(scene_records[slot * 2u], hi);
+        return static_transform(scene_record(slot * 2u), hi);
     }
     return full_rows(slot, 0u);
 }
@@ -192,39 +217,39 @@ fn instance_transform(slot: u32) -> InstanceTransform {
 // The transform of the instance in `slot` at the end of the previous frame. A static instance
 // never moves: its previous transform is its transform.
 fn prev_instance_transform(slot: u32) -> InstanceTransform {
-    let hi = scene_records[slot * 2u + 1u];
+    let hi = scene_record(slot * 2u + 1u);
     if ((hi.z & SCENE_NO_CELL) != SCENE_NO_CELL) {
-        return static_transform(scene_records[slot * 2u], hi);
+        return static_transform(scene_record(slot * 2u), hi);
     }
     return full_rows(slot, 3u);
 }
 
 // The world bounding sphere of the instance in `slot`: centre from the scene origin, radius.
 fn instance_sphere(slot: u32) -> vec4<f32> {
-    let hi = scene_records[slot * 2u + 1u];
+    let hi = scene_record(slot * 2u + 1u);
     if ((hi.z & SCENE_NO_CELL) != SCENE_NO_CELL) {
-        let m = static_transform(scene_records[slot * 2u], hi);
+        let m = static_transform(scene_record(slot * 2u), hi);
         let sphere = geometries[hi.x].sphere;
         let centre = vec4<f32>(sphere.xyz, 1.0);
         return vec4<f32>(dot(m.r0, centre), dot(m.r1, centre), dot(m.r2, centre), sphere.w * bitcast<f32>(hi.w));
     }
-    return scene_full[scene_records[slot * 2u].x * SCENE_FULL_STRIDE + 6u];
+    return scene_full(scene_record(slot * 2u).x * SCENE_FULL_STRIDE + 6u);
 }
 
 // `[geometry, material, flags, joint palette offset or NO_SKIN]` of the instance in `slot`.
 fn instance_info(slot: u32) -> vec4<u32> {
-    let lo = scene_records[slot * 2u];
-    let hi = scene_records[slot * 2u + 1u];
+    let lo = scene_record(slot * 2u);
+    let hi = scene_record(slot * 2u + 1u);
     let compact = (hi.z & SCENE_NO_CELL) != SCENE_NO_CELL;
     return vec4<u32>(hi.x, hi.y, select(lo.z, hi.z >> 20u, compact), select(lo.y, 0xffffffffu, compact));
 }
 
 fn instance_geometry(slot: u32) -> u32 {
-    return scene_records[slot * 2u + 1u].x;
+    return scene_record(slot * 2u + 1u).x;
 }
 
 fn instance_material(slot: u32) -> u32 {
-    return scene_records[slot * 2u + 1u].y;
+    return scene_record(slot * 2u + 1u).y;
 }
 
 // `FLAG_*` bits of the instance in `slot`, `FLAG_MIRRORED` included.
@@ -243,7 +268,7 @@ fn instance_tint(slot: u32) -> vec4<f32> {
     if (instance_compact(slot)) {
         return vec4<f32>(1.0);
     }
-    return scene_full[scene_records[slot * 2u].x * SCENE_FULL_STRIDE + 7u];
+    return scene_full(scene_record(slot * 2u).x * SCENE_FULL_STRIDE + 7u);
 }
 
 // Linear radiance the instance adds to its material's emission.
@@ -251,7 +276,7 @@ fn instance_emission(slot: u32) -> vec3<f32> {
     if (instance_compact(slot)) {
         return vec3<f32>(0.0);
     }
-    return scene_full[scene_records[slot * 2u].x * SCENE_FULL_STRIDE + 8u].rgb;
+    return scene_full(scene_record(slot * 2u).x * SCENE_FULL_STRIDE + 8u).rgb;
 }
 
 const NO_SKIN: u32 = 0xffffffffu;
@@ -362,9 +387,9 @@ fn skin_point(base: u32, joints: vec4<u32>, weights: vec4<f32>, p: vec3<f32>, pr
     for (var i = 0u; i < 4u; i = i + 1u) {
         let j = (base + joints[i]) * 3u;
         if (previous) {
-            out = out + weights[i] * affine_point(prev_palette[j], prev_palette[j + 1u], prev_palette[j + 2u], p);
+            out = out + weights[i] * affine_point(scene_prev_palette(j), scene_prev_palette(j + 1u), scene_prev_palette(j + 2u), p);
         } else {
-            out = out + weights[i] * affine_point(palette[j], palette[j + 1u], palette[j + 2u], p);
+            out = out + weights[i] * affine_point(scene_palette(j), scene_palette(j + 1u), scene_palette(j + 2u), p);
         }
     }
     return out;
@@ -374,7 +399,7 @@ fn skin_normal(base: u32, joints: vec4<u32>, weights: vec4<f32>, n: vec3<f32>) -
     var out = vec3<f32>(0.0);
     for (var i = 0u; i < 4u; i = i + 1u) {
         let j = (base + joints[i]) * 3u;
-        out = out + weights[i] * affine_normal(palette[j], palette[j + 1u], palette[j + 2u], n);
+        out = out + weights[i] * affine_normal(scene_palette(j), scene_palette(j + 1u), scene_palette(j + 2u), n);
     }
     return out;
 }
@@ -384,7 +409,7 @@ fn skin_tangent(base: u32, joints: vec4<u32>, weights: vec4<f32>, t: vec4<f32>) 
     var out = vec3<f32>(0.0);
     for (var i = 0u; i < 4u; i = i + 1u) {
         let j = (base + joints[i]) * 3u;
-        out = out + weights[i] * affine_vector(palette[j], palette[j + 1u], palette[j + 2u], t.xyz);
+        out = out + weights[i] * affine_vector(scene_palette(j), scene_palette(j + 1u), scene_palette(j + 2u), t.xyz);
     }
     return vec4<f32>(out, t.w);
 }

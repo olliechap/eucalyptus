@@ -104,12 +104,12 @@ pub use preview::{
 pub use render_world::RenderWorld;
 pub use renderer::{CounterRow, FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};
 pub use scene::{
-    CardCaptureDraw, GpuScene, InstanceDesc, InstanceId, InstanceOverrides, MaskedShadowDraw,
-    MaterialId, MaterialParams, SceneRebase, SceneStats, StaticCellId, TranslucentDraw,
-    FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS, FULL_INSTANCE_BYTES,
-    MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS,
-    MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED,
-    SCENE_STORAGE_BUFFERS,
+    scene_layout_desc, CardCaptureDraw, GpuScene, InstanceDesc, InstanceId, InstanceOverrides,
+    MaskedShadowDraw, MaterialId, MaterialParams, SceneRebase, SceneStats, SceneTableBytes,
+    StaticCellId, TranslucentDraw, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS,
+    FULL_INSTANCE_BYTES, MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS,
+    MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT,
+    MATERIAL_FLAG_TWO_SIDED, SCENE_STORAGE_BUDGET, SCENE_STORAGE_BUFFERS,
 };
 pub use scene_readback::{GpuInstance, PendingInstances};
 pub use settings::RendererSettings;
