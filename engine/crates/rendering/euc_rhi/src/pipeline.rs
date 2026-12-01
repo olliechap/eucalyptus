@@ -1028,6 +1028,17 @@ impl PipelineCache {
             .unwrap_or(PipelineStatus::Failed)
     }
 
+    /// Whether `handle`'s last hold was given back ([`Self::release`]): its status then reads
+    /// `Failed` though nothing failed. The renderer forgets such a handle rather than report it
+    /// (REND-47).
+    pub fn released(&self, handle: PipelineHandle) -> bool {
+        self.inner
+            .entries
+            .lock()
+            .ok()
+            .is_some_and(|entries| live(&entries, handle).is_none_or(|e| e.holds == 0))
+    }
+
     /// The backend's message for a failed pipeline; for a released one, that it was released.
     pub fn error(&self, handle: PipelineHandle) -> Option<String> {
         let entries = self.inner.entries.lock().ok()?;
@@ -1963,7 +1974,11 @@ mod tests {
         assert!(cache.compiled(handle, &mut first).is_ok());
         assert_eq!(first.handles.len(), 1, "one note per list");
         assert!(cache.compiled(handle, &mut second).is_ok());
+        assert!(!cache.released(handle));
         cache.release(handle);
+        // REND-47: released reads `Failed` but says it was released, not that it failed.
+        assert!(cache.released(handle));
+        assert_eq!(cache.status(handle), PipelineStatus::Failed);
         assert_eq!(
             cache.compiled(handle, &mut first).err(),
             Some(Unbound::Released)
@@ -1986,6 +2001,8 @@ mod tests {
         assert_ne!(again.generation(), handle.generation());
         assert_eq!(cache.status(again), PipelineStatus::Ready);
         assert_eq!(cache.status(handle), PipelineStatus::Failed);
+        assert!(cache.released(handle), "a freed handle stays released");
+        assert!(!cache.released(again));
     }
 
     /// A list dropped before submit gives its notes back without a serial.

@@ -1406,6 +1406,15 @@ impl Client {
 
     fn draw(&mut self, camera: &Camera, capture: Option<&Path>) -> Result<(), String> {
         self.frame_checks.poll();
+        // On a page the renderer's pipelines settle on a later poll (REND-47): until then no
+        // frame is drawn or presented, so a page never shows a partial one, and it keeps its
+        // loading line. Natively the renderer is ready when made.
+        if !self.renderer.ready() {
+            self.renderer.device().poll();
+            if !self.renderer.ready() {
+                return Ok(());
+            }
+        }
         let (w, h) = self.size();
         let mut view = View::perspective(WINDOW_VIEW, camera.position, camera.fov_y, w, h);
         view.rotation = camera.rotation;

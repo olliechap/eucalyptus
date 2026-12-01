@@ -18,7 +18,7 @@ use euc_lighting::{
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::forward_light::twin;
 use euc_renderer::graph::RenderGraph;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, FORWARD_VOLUME_WGSL, VIEW_WGSL};
@@ -534,7 +534,7 @@ impl RenderFeature for Reader {
         let forward = device
             .create_bind_group_layout(&BindGroupLayoutDesc::new("test.reader_forward", entries))?;
         let source = format!("{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_VOLUME_WGSL}{READER_WGSL}");
-        let pipeline = ready_pipeline(
+        let pipeline = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

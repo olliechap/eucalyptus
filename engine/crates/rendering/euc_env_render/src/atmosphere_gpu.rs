@@ -6,7 +6,7 @@
 //! aerial-perspective volume belong to a view; [`crate::EnvironmentFeature`] bakes them in its
 //! `env.atmosphere` pass.
 
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{PrepareContext, RenderError};
 use euc_rhi::{
@@ -1198,7 +1198,7 @@ impl AtmosphereGpu {
         let comp = ShaderStages::COMPUTE;
         let consts = constants();
         let compute = |label: &str, source: &str, entry: &str, layouts: Vec<BindGroupLayout>| {
-            ready_pipeline(
+            create_pipeline(
                 device,
                 ctx.shaders,
                 PipelineDesc::Compute(ComputePipelineDesc {
@@ -1320,7 +1320,8 @@ impl AtmosphereGpu {
             BlendMode::Premultiplied,
         )];
         desc.layouts = vec![ctx.view_layout, composite_layout];
-        let composite_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let composite_pipeline =
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
 
         let capture_layout = layout(
             device,
@@ -1427,7 +1428,7 @@ impl AtmosphereGpu {
             BlendMode::Additive,
         )];
         desc.layouts = vec![ctx.view_layout, stars_layout];
-        let stars_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let stars_pipeline = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
 
         let [tw, th] = TRANSMITTANCE_LUT_SIZE;
         let [mw, mh] = MULTI_SCATTER_LUT_SIZE;

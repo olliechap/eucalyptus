@@ -32,7 +32,7 @@
 
 use std::collections::HashMap;
 
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::FULLSCREEN_WGSL;
 use euc_renderer::{
     BufferRead, GraphTextureDesc, InsertionPoint, PassKind, PrepareContext, RenderError,
@@ -567,7 +567,7 @@ impl Upscaler for FsrUpscaler {
             desc.fragment = Some(ctx.shaders.stage(&source, entry));
             desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
             desc.layouts = vec![layout];
-            ready_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
+            create_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
         let easu = pipeline("post.fsr.easu", "fs_easu")?;
         let rcas = pipeline("post.fsr.rcas", "fs_rcas")?;

@@ -21,7 +21,7 @@ use euc_renderer::card_capture::{
     card_capture_layout_desc, CardCaptureUniform, CARD_CAPTURE_DEPTH, CARD_CAPTURE_FORMATS,
     CARD_CAPTURE_UNIFORM_BYTES,
 };
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::{CardCaptureDraw, MaterialId, MeshPool, RenderError};
 use euc_rhi::{
     BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindingResource, BindingType,
@@ -222,7 +222,7 @@ impl CardCaptureGpu {
         )
         .map_err(err)?;
         let source = format!("{}{RESOLVE_WGSL}", card_albedo_wgsl());
-        let resolve = ready_pipeline(
+        let resolve = create_pipeline(
             device,
             shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

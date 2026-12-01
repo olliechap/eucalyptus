@@ -114,7 +114,7 @@ fn pass(
     desc.layouts = vec![layout];
     let cache = device.pipeline_cache();
     let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), library);
-    if cache.status(pipeline) != PipelineStatus::Ready {
+    if cache.status(pipeline) == PipelineStatus::Failed {
         return Err(RhiError::Pipeline(
             cache
                 .error(pipeline)

@@ -17,7 +17,7 @@ use euc_materials::{
 };
 use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, GraphBufferDesc, GraphTexture, GraphTextureDesc,
@@ -849,7 +849,7 @@ fn fullscreen(
         .chain(extra.iter().copied())
         .collect();
     desc.layouts = vec![ctx.view_layout, layout];
-    ready_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
+    create_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
 }
 
 /// As [`fullscreen`], for the passes that read depth: the view-distance and reprojection
@@ -881,7 +881,7 @@ fn compute(
     layout: BindGroupLayout,
 ) -> Result<PipelineHandle, RenderError> {
     let source = format!("{VIEW_WGSL}{COMMON_WGSL}{body}");
-    ready_pipeline(
+    create_pipeline(
         ctx.device,
         ctx.shaders,
         PipelineDesc::Compute(ComputePipelineDesc {
@@ -1237,7 +1237,7 @@ impl RenderFeature for PostFeature {
                 uniform,
             ],
         )?;
-        let bake = ready_pipeline(
+        let bake = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

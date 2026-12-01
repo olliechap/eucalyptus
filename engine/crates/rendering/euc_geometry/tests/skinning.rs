@@ -11,7 +11,7 @@ use euc_geometry::{
 };
 use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::SCENE_WGSL;
 use euc_renderer::{
     BufferWrite, BuildContext, FrameInput, InsertionPoint, InstanceDesc, InstanceId, Mat4,
@@ -145,7 +145,7 @@ impl RenderFeature for ReferenceFeature {
             ],
         ))?;
         let source = format!("{SCENE_WGSL}{REFERENCE_WGSL}");
-        let pipeline = ready_pipeline(
+        let pipeline = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

@@ -3,7 +3,7 @@
 //! reader samples.
 
 use euc_math::Vec3;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::{InsertionPoint, PassKind, RenderError, RenderGraph};
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc, BufferUsage,
@@ -227,7 +227,7 @@ pub(crate) fn blend_pipeline(
             (c, BindingType::StorageBuffer { read_only: false }),
         ],
     )?;
-    let pipeline = ready_pipeline(
+    let pipeline = create_pipeline(
         device,
         shaders,
         PipelineDesc::Compute(ComputePipelineDesc {

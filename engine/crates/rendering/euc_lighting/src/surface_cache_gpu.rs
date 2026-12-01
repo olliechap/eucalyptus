@@ -4,7 +4,7 @@
 //!
 //! [`CpuSurfaceCache`]: crate::surface_cache::CpuSurfaceCache
 
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::RenderError;
 use euc_rhi::{
     f16_to_f32, f32_to_f16, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
@@ -1679,7 +1679,7 @@ fn pipelines(
         "const TRACE_M: f32 = {SURFACE_CACHE_TRACE_M:?};\nconst BOUNCE_BLEND: f32 = {:?};\n{LIGHT_WGSL}{SURFACE_CACHE_TRACE_WGSL}",
         crate::surface_cache::BOUNCE_BLEND,
     );
-    let light = ready_pipeline(
+    let light = create_pipeline(
         device,
         shaders,
         PipelineDesc::Compute(ComputePipelineDesc {
@@ -1709,7 +1709,7 @@ fn pipelines(
             ),
         ],
     )?;
-    let combine = ready_pipeline(
+    let combine = create_pipeline(
         device,
         shaders,
         PipelineDesc::Compute(ComputePipelineDesc {

@@ -11,7 +11,7 @@ use euc_ecs::World;
 use euc_materials::{MaterialRuntime, SharedRuntime, TerrainStage, TerrainStageId};
 use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::VIEW_WGSL;
 use euc_renderer::{
     gbuffer_uses, BuildContext, InsertionPoint, Mat4Ext, MaterialId, PassKind, PrepareContext,
@@ -887,7 +887,7 @@ impl RenderFeature for TerrainFeature {
             cull: CullMode::None,
             ..RasterState::default()
         };
-        let depth = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let depth = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
 
         // At least two layers, so the textures are arrays.
         let pool_slots = self.settle_pool_slots();

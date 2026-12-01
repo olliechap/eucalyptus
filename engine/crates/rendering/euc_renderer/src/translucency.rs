@@ -26,7 +26,7 @@ use euc_rhi::{
 };
 
 use crate::deferred::{
-    bin_front_face, bin_is_mirrored, bin_is_skinned, bin_of, either_side, ready_pipeline,
+    bin_front_face, bin_is_mirrored, bin_is_skinned, bin_of, create_pipeline, either_side,
     vertex_layout, BinPipelines, GBUFFER_DEPTH, SCENE_HDR, WINDING_BINS,
 };
 use crate::feature::{BuildContext, PrepareContext, RenderFeature, ResourceUse, UseKind};
@@ -932,7 +932,7 @@ impl RenderFeature for TranslucencyFeature {
                 BlendMode::Premultiplied,
             )];
             desc.layouts = layouts.clone();
-            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
         // Two-sided instances draw their back faces, then their front faces, in the winding
         // bins: translucency sorts by instance and never draws without culling.

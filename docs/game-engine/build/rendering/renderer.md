@@ -4439,7 +4439,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-35 | doing |
+| P4w | M | RHI-35 | review |
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`, its addendum; ruling `reviews/p4w-rhi35-plan-ruling.md`
 Q6 to Q9). On a WebGPU page every pipeline is `Pending` until a later poll (RHI-34), but the 3D
@@ -4465,7 +4465,14 @@ first pipeline there. A native run, and so the WebGPU profile, cannot see it.
   and euc_lighting turn it on under `[dev-dependencies]`, and the layers check in `xtask
   check-deps` refuses a test-only feature of an engine crate turned on by a normal or build
   dependency, or by a feature that is not itself test-only
-  (`a_test_only_feature_outside_dev_dependencies_is_refused`).
+  (`a_test_only_feature_outside_dev_dependencies_is_refused`), and by a crate's own test-only
+  feature named bare from a feature that is not (`default = ["test-support"]`; the #908 review's
+  C2), but for `euc_renderer`'s `tools = ["test-scene"]`, allowed with its reason.
+- **Built (review):** as the module spec's REND-47 paragraph says. `deferred::create_pipeline`
+  replaces `ready_pipeline` and the copies in `euc_renderer_vt` and `euc_iso`; `Renderer::ready`,
+  features held whole with `FrameReport::pending_features`, the client's ready gate and the
+  page's loading line, `IsoGpu::ready`, `PipelineCache::released`. Tests: `tests/page_pipelines.rs`
+  (three), the released asserts in `released_pipelines_wait_for_their_last_submit`.
 
 **Tests.** On a device under `Device::simulate_page`, a `Renderer` with its pipelines `Pending`
 reports `ready()` false and presents nothing; after a poll it is ready and its first frame matches

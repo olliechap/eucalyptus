@@ -23,7 +23,7 @@ use euc_geometry::{
 use euc_math::{Vec3, WorldPos};
 
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
+use euc_renderer::deferred::{create_pipeline, gbuffer_uses};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, RenderError, RenderFeature,
@@ -350,7 +350,7 @@ impl RenderFeature for HlodFeature {
         };
         desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
         let mut shadow = desc.clone();
-        let pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let pipeline = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
         // Depth only into lighting's maps, with the renderer's shadow raster bias (reverse-Z:
         // negative pushes the caster away from the light).
         shadow.label = format!("{HLOD_PASS}.shadow");
@@ -364,8 +364,8 @@ impl RenderFeature for HlodFeature {
         let mut fade = shadow.clone();
         fade.label = format!("{HLOD_PASS}.shadow_fade");
         fade.fragment = Some(ctx.shaders.stage(&source, "fs_proxy_shadow"));
-        let shadow = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(shadow))?;
-        let fade = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(fade))?;
+        let shadow = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(shadow))?;
+        let fade = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(fade))?;
         lock(&self.shared).pipelines = Some((shadow, fade, layout));
         self.gpu = Some(Gpu {
             pipeline,

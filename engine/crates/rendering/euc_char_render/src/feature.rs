@@ -48,7 +48,7 @@ use euc_geometry::{MapCasters, MorphTargets, SkinSource, Skinning, SkinningMetho
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{drawn_snaps, drawn_transform, WorldTransform};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::{gbuffer_uses, model_word, ready_pipeline, GBUFFER_MODEL_WGSL};
+use euc_renderer::deferred::{create_pipeline, gbuffer_uses, model_word, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{
     FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, GBUFFER_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL, VIEW_WGSL,
 };
@@ -1824,7 +1824,7 @@ impl RenderFeature for CharacterFeature {
                     ..RasterState::default()
                 };
             }
-            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
         let gbuffer = make("char.gbuffer", true)?;
         let depth = make("char.depth", false)?;
@@ -1865,7 +1865,7 @@ impl RenderFeature for CharacterFeature {
                 Format::Rgba16Float,
                 BlendMode::Premultiplied,
             )];
-            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
         let translucent = [
             make_translucent("char.translucent.back", CullMode::Front)?,

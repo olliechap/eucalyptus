@@ -47,6 +47,8 @@ thiserror = { workspace = true }
 euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 euc_io = { workspace = true }
 euc_renderer = { path = ".", features = ["test-scene"] }
+# The page tests run a native device under a page's rules (`Device::simulate_page`, REND-47).
+euc_rhi = { workspace = true, features = ["test-support"] }
 euc_verify = { workspace = true }
 euc_verify_harness = { workspace = true }
 

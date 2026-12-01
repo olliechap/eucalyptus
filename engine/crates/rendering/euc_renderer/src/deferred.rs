@@ -437,8 +437,16 @@ impl DirectionalLight {
     }
 }
 
-/// Creates a pipeline in the caller and reports a failed compile as an error.
-pub fn ready_pipeline(
+/// Creates a renderer pipeline in the caller: the one helper every feature's fixed pipelines go
+/// through (REND-47). Natively the pipeline is `Ready` on return. On a page it may be `Pending`
+/// until a later [`Device::poll`] (RHI-34); the handle is returned either way, and the
+/// [`crate::Renderer`] holds a feature whose pipelines have not settled out of the frame whole
+/// ([`crate::Renderer::ready`], [`crate::FrameReport::pending_features`]). Only `Failed` is an
+/// error, here or when a later frame finds it.
+///
+/// Every handle is also recorded for the feature whose `register` or `prepare` is running, so
+/// readiness is collected per feature with nothing for the feature to keep.
+pub fn create_pipeline(
     device: &Device,
     shaders: &ShaderLibrary,
     desc: PipelineDesc,
@@ -446,13 +454,52 @@ pub fn ready_pipeline(
     let cache = device.pipeline_cache();
     let handle = cache.get_or_create_blocking(&desc, shaders);
     match cache.status(handle) {
-        PipelineStatus::Ready => Ok(handle),
-        _ => Err(RenderError::Rhi(RhiError::Pipeline(format!(
-            "{}: {}",
-            desc.label(),
-            cache.error(handle).unwrap_or_default()
-        )))),
+        PipelineStatus::Ready | PipelineStatus::Pending => {
+            record_pipeline(handle);
+            Ok(handle)
+        }
+        PipelineStatus::Failed => Err(failed(desc.label(), cache.error(handle))),
     }
+}
+
+/// A pipeline that failed to compile, as the error [`create_pipeline`] and the renderer give.
+pub(crate) fn failed(label: &str, error: Option<String>) -> RenderError {
+    RenderError::Rhi(RhiError::Pipeline(format!(
+        "{label}: {}",
+        error.unwrap_or_default()
+    )))
+}
+
+thread_local! {
+    /// The handles [`create_pipeline`] made on this thread while [`recording_pipelines`] runs.
+    static RECORDING: std::cell::RefCell<Option<Vec<PipelineHandle>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn record_pipeline(handle: PipelineHandle) {
+    RECORDING.with(|recording| {
+        if let Some(handles) = recording.borrow_mut().as_mut() {
+            handles.push(handle);
+        }
+    });
+}
+
+/// Runs `f` and returns, with its result, the pipelines [`create_pipeline`] made on this thread
+/// while it ran. A call inside another's `f` (a renderer a feature makes) gives its handles to
+/// the outer one too.
+pub(crate) fn recording_pipelines<R>(f: impl FnOnce() -> R) -> (R, Vec<PipelineHandle>) {
+    let outer = RECORDING.with(|recording| recording.replace(Some(Vec::new())));
+    let result = f();
+    let handles = RECORDING.with(|recording| {
+        let handles = recording.replace(None).unwrap_or_default();
+        let outer = outer.map(|mut outer| {
+            outer.extend_from_slice(&handles);
+            outer
+        });
+        *recording.borrow_mut() = outer;
+        handles
+    });
+    (result, handles)
 }
 
 fn layout(
@@ -503,7 +550,7 @@ fn debug_scene_pipelines(
         });
         desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
         desc.layouts = layouts.to_vec();
-        ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+        create_pipeline(device, shaders, PipelineDesc::Graphics(desc))
     };
     Ok(any_winding([make(false)?, make(true)?]))
 }
@@ -649,7 +696,7 @@ impl ScenePipelines {
             desc.depth = depth;
             desc.color_targets = targets;
             desc.layouts = layouts.clone();
-            ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+            create_pipeline(device, shaders, PipelineDesc::Graphics(desc))
         };
         let gbuffer_targets = vec![
             ColorTarget::new(Format::Rgba8UnormSrgb),
@@ -1202,7 +1249,7 @@ fn fullscreen(
     desc.fragment = Some(shaders.stage(&source, entry));
     desc.color_targets = vec![ColorTarget::new(target)];
     desc.layouts = layouts;
-    ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))
+    create_pipeline(device, shaders, PipelineDesc::Graphics(desc))
 }
 
 impl RenderFeature for DeferredFeature {

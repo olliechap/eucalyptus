@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_lighting::{LightingHandle, ShL2, SkyCubemap, SkyLight, SunOcclusion, SunState, SUN};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, ForwardFog, GraphTextureDesc, InsertionPoint, MediaGrid,
@@ -3295,7 +3295,7 @@ impl RenderFeature for EnvironmentFeature {
             BlendMode::Alpha,
         )];
         desc.layouts = vec![ctx.view_layout, layout];
-        let pipeline = ready_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let pipeline = create_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))?;
         let uniform = |label: &str, size: u64| {
             ctx.device.create_buffer(&BufferDesc::new(
                 label,

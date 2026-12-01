@@ -9,7 +9,7 @@
 //! part by an exact two-product on the GPU, leaving small fractions in `f32`.
 
 use euc_math::{Vec3, WorldPos};
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::{PrepareContext, RenderError};
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -291,7 +291,7 @@ impl WindGpu {
         .collect();
         let layout =
             device.create_bind_group_layout(&BindGroupLayoutDesc::new(WIND_PASS, entries))?;
-        let pipeline = ready_pipeline(
+        let pipeline = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

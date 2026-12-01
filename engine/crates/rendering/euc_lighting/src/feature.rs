@@ -36,7 +36,7 @@ use euc_geometry::{
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::drawn_transform;
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
+use euc_renderer::deferred::{create_pipeline, ScenePipelines};
 use euc_renderer::shaders::{CAPTURE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, CaptureBlock, CaptureLists, ForwardCascade,
@@ -2612,7 +2612,7 @@ impl RenderFeature for LightingFeature {
             ],
         )?;
         let cluster_source = format!("{VIEW_WGSL}{COMMON_WGSL}{CAPTURE_WGSL}{CLUSTER_WGSL}");
-        let cluster = ready_pipeline(
+        let cluster = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {
@@ -2661,7 +2661,7 @@ impl RenderFeature for LightingFeature {
         )?;
         let volume_source =
             format!("{VIEW_WGSL}{COMMON_WGSL}{AMBIENT_WGSL}{SHADOW_LOOKUP_WGSL}{VOLUME_WGSL}");
-        let volume = ready_pipeline(
+        let volume = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

@@ -9,8 +9,8 @@ use euc_math::{Quat, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_rhi::{
     BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, Buffer, BufferDesc,
-    BufferUsage, Device, Format, QueueKind, ShaderLibrary, ShaderStages, Texture, TextureData,
-    TextureState,
+    BufferUsage, Device, Format, PipelineHandle, PipelineStatus, QueueKind, ShaderLibrary,
+    ShaderStages, Texture, TextureData, TextureState,
 };
 
 use crate::deferred::{DebugView, DeferredFeature, DirectDrawFeature, SpriteFeature, OUTPUT};
@@ -126,6 +126,11 @@ pub struct FrameReport {
     /// ([`RenderFeature::reports_counters`]), after its `prepare`, in build order: the virtual
     /// texture feature's `vt.*` rows (REND-45), named as the budget rows name them.
     pub counters: Vec<CounterRow>,
+    /// Features left out of this frame whole because a pipeline of theirs is still `Pending`
+    /// (on a page, until a later poll; RHI-34), with the features that read what they create,
+    /// in build order (REND-47). Empty natively and once [`Renderer::ready`]. Material
+    /// pipelines are not here: their draws keep the per-domain fallbacks (`fallback_draws`).
+    pub pending_features: Vec<&'static str>,
 }
 
 impl FrameReport {
@@ -162,6 +167,28 @@ struct FeatureSlot {
     feature: Box<dyn RenderFeature>,
     enabled: bool,
     uses: Vec<ResourceUse>,
+    /// The pipelines the feature made through [`crate::deferred::create_pipeline`] in its
+    /// `register` and `prepare` (REND-47).
+    pipelines: Vec<PipelineHandle>,
+    /// Left out of this frame: a pipeline of its own is `Pending`, or it reads what such a
+    /// feature creates. Set after `prepare`.
+    held: bool,
+}
+
+impl FeatureSlot {
+    /// Builds into this frame's graph: enabled and not held back.
+    fn live(&self) -> bool {
+        self.enabled && !self.held
+    }
+
+    /// Adds `handles` to the feature's pipelines, once each.
+    fn record(&mut self, handles: Vec<PipelineHandle>) {
+        for handle in handles {
+            if !self.pipelines.contains(&handle) {
+                self.pipelines.push(handle);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -404,14 +431,23 @@ impl Renderer {
             frame: self.frame,
             gpu_frame: None,
         };
-        feature.register(&mut ctx)?;
+        // On a page its pipelines may be `Pending`: recorded, and the frame holds it until
+        // they settle (REND-47).
+        let (registered, pipelines) =
+            crate::deferred::recording_pipelines(|| feature.register(&mut ctx));
+        registered?;
         self.features
             .retain(|slot| !replaced.contains(&slot.feature.name()));
         self.features.push(FeatureSlot {
             feature,
             enabled: true,
             uses,
+            pipelines: Vec::new(),
+            held: false,
         });
+        if let Some(slot) = self.features.last_mut() {
+            slot.record(pipelines);
+        }
         let table: Vec<(&str, &[ResourceUse])> = self
             .features
             .iter()
@@ -421,6 +457,90 @@ impl Renderer {
         let mut slots: Vec<Option<FeatureSlot>> = self.features.drain(..).map(Some).collect();
         self.features = order.into_iter().filter_map(|i| slots[i].take()).collect();
         Ok(())
+    }
+
+    /// Whether every enabled feature's pipelines have settled (REND-47): always natively, where
+    /// a pipeline is `Ready` when made. On a page a pipeline is `Pending` until a later
+    /// [`Device::poll`] (RHI-34), and a caller draws and presents its first 3D frame only once
+    /// this is true, so a page never shows a partial frame. A pipeline that settled `Failed` is
+    /// the error the next [`Self::render`] returns.
+    pub fn ready(&self) -> bool {
+        let cache = self.device.pipeline_cache();
+        self.features
+            .iter()
+            .filter(|slot| slot.enabled)
+            .flat_map(|slot| &slot.pipelines)
+            .all(|&handle| {
+                cache.released(handle) || cache.status(handle) != PipelineStatus::Pending
+            })
+    }
+
+    /// Holds back every enabled feature with a pipeline still `Pending`, and every feature that
+    /// reads what a held one creates, so a frame leaves a feature out whole, never pass by
+    /// pass (REND-47). A pipeline that has `Failed` is an error, as when it was made.
+    fn hold_pending(&mut self) -> Result<(), RenderError> {
+        let cache = self.device.pipeline_cache();
+        for slot in &mut self.features {
+            slot.held = false;
+            // A pipeline the feature gave back (a rebuild after a setting) is no longer its own.
+            slot.pipelines.retain(|&handle| !cache.released(handle));
+            if !slot.enabled {
+                continue;
+            }
+            for &handle in &slot.pipelines {
+                match cache.status(handle) {
+                    PipelineStatus::Ready => {}
+                    PipelineStatus::Pending => slot.held = true,
+                    PipelineStatus::Failed => {
+                        return Err(crate::deferred::failed(
+                            slot.feature.name(),
+                            cache.error(handle),
+                        ));
+                    }
+                }
+            }
+        }
+        // A resource only held features create does not exist this frame: its readers are
+        // held too, until nothing changes.
+        loop {
+            let created_live = |resource: &str, slots: &[FeatureSlot]| {
+                slots.iter().filter(|slot| slot.live()).any(|slot| {
+                    slot.uses
+                        .iter()
+                        .any(|u| u.kind == UseKind::Create && u.resource == resource)
+                })
+            };
+            let created_held = |resource: &str, slots: &[FeatureSlot]| {
+                slots
+                    .iter()
+                    .filter(|slot| slot.enabled && slot.held)
+                    .any(|slot| {
+                        slot.uses
+                            .iter()
+                            .any(|u| u.kind == UseKind::Create && u.resource == resource)
+                    })
+            };
+            let newly: Vec<usize> = self
+                .features
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| slot.live())
+                .filter(|(_, slot)| {
+                    slot.uses.iter().any(|u| {
+                        u.kind != UseKind::Create
+                            && created_held(u.resource, &self.features)
+                            && !created_live(u.resource, &self.features)
+                    })
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if newly.is_empty() {
+                return Ok(());
+            }
+            for i in newly {
+                self.features[i].held = true;
+            }
+        }
     }
 
     /// Removes a feature by name. Returns false when there was none.
@@ -746,9 +866,13 @@ impl Renderer {
                     frame: self.frame,
                     gpu_frame,
                 };
-                slot.feature.prepare(&mut ctx)?;
+                let (prepared, pipelines) =
+                    crate::deferred::recording_pipelines(|| slot.feature.prepare(&mut ctx));
+                slot.record(pipelines);
+                prepared?;
             }
         }
+        self.hold_pending()?;
         self.scene.upload_forward_light(&device)?;
 
         // Render scale and then jitter from the feature that owns them (post's upscaler), then
@@ -767,7 +891,7 @@ impl Renderer {
                     .features
                     .iter_mut()
                     .enumerate()
-                    .filter(|(_, slot)| slot.enabled)
+                    .filter(|(_, slot)| slot.live())
                     .find_map(|(i, slot)| slot.feature.render_scale(view, frame).map(|s| (i, s)))
                 && usable(scale)
             {
@@ -785,7 +909,7 @@ impl Renderer {
             if let Some(jitter) = self
                 .features
                 .iter_mut()
-                .filter(|slot| slot.enabled)
+                .filter(|slot| slot.live())
                 .find_map(|slot| slot.feature.jitter(view, frame))
             {
                 view.jitter = jitter;
@@ -833,14 +957,14 @@ impl Renderer {
         }
 
         drop(prepare_zone);
-        // Build: every enabled feature adds passes for every view.
+        // Build: every live feature adds passes for every view.
         let build_zone = zone("euc.render.build");
         let names = &mut scratch.names;
         names.clear();
         names.extend(
             self.features
                 .iter()
-                .filter(|slot| slot.enabled)
+                .filter(|slot| slot.live())
                 .map(|slot| slot.feature.name()),
         );
         let names = &*names;
@@ -849,7 +973,7 @@ impl Renderer {
         created.extend(
             self.features
                 .iter()
-                .filter(|slot| slot.enabled)
+                .filter(|slot| slot.live())
                 .flat_map(|slot| slot.uses.iter())
                 .filter(|u| u.kind == UseKind::Create)
                 .map(|u| u.resource),
@@ -902,7 +1026,7 @@ impl Renderer {
             };
             self.translucent.clear();
             for slot in &mut self.features {
-                if slot.enabled {
+                if slot.live() {
                     slot.feature.build(view, &mut graph, &ctx);
                 }
             }
@@ -934,9 +1058,15 @@ impl Renderer {
             staging: euc_rhi::StagingStats::default(),
             translucent_late,
             counters: Vec::new(),
+            pending_features: self
+                .features
+                .iter()
+                .filter(|slot| slot.enabled && slot.held)
+                .map(|slot| slot.feature.name())
+                .collect(),
         };
         for slot in &self.features {
-            if slot.enabled && slot.feature.reports_counters() {
+            if slot.live() && slot.feature.reports_counters() {
                 let feature = slot.feature.name();
                 report
                     .counters

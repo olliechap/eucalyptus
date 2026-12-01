@@ -16,7 +16,7 @@ use euc_geometry_build::impostor::{
 use euc_geometry_format::impostor::{frames_around, Impostor, ImpostorLayout};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::{
     BufferWrite, BuildContext, FrameInput, InsertionPoint, InstanceDesc, Mat4Ext, MaterialId,
     MeshData, PassKind, PrepareContext, Projection, RenderError, RenderFeature, RenderGraph,
@@ -485,7 +485,7 @@ impl RenderFeature for TwinFeature {
             ],
         ))?;
         let source = format!("{IMPOSTOR_FRAMES_WGSL}{TWIN_WGSL}");
-        let pipeline = ready_pipeline(
+        let pipeline = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

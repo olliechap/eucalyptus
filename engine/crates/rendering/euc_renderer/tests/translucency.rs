@@ -775,7 +775,7 @@ impl RenderFeature for QuadSource {
                 euc_rhi::Format::Rgba16Float,
                 euc_rhi::BlendMode::Premultiplied,
             )];
-            self.pipelines.push(euc_renderer::deferred::ready_pipeline(
+            self.pipelines.push(euc_renderer::deferred::create_pipeline(
                 ctx.device,
                 ctx.shaders,
                 euc_rhi::PipelineDesc::Graphics(desc),

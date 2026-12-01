@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_math::{Quat, Transform, Vec3};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::mesh::RangeAllocator;
 use euc_renderer::shaders::SCENE_WGSL;
 use euc_renderer::{
@@ -900,7 +900,7 @@ impl Skinning {
             ],
         ))?;
         let source = format!("{SCENE_WGSL}{SKIN_WGSL}");
-        let pipeline = ready_pipeline(
+        let pipeline = create_pipeline(
             device,
             ctx.shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

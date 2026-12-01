@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::gbuffer_uses;
-use euc_renderer::deferred::{ready_pipeline, GBUFFER_MODEL_WGSL};
+use euc_renderer::deferred::{create_pipeline, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::vis::{vis_resolve_layout_desc, MATERIAL_BIN_STRIDE};
 use euc_renderer::{
@@ -225,7 +225,7 @@ impl RenderFeature for MaterialFeature {
         desc.fragment = Some(ctx.shaders.stage(&source, "fs_decal_merge"));
         desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
         desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), merge_layout];
-        let merge = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let merge = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
         self.merge = Some((merge, merge_layout));
         if self.timestamps {
             self.clock = PassClock::new(device);

@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::RenderError;
 use euc_rhi::{
     BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, CommandEncoder,
@@ -1694,7 +1694,7 @@ fn pipelines(device: &Device, shaders: &ShaderLibrary) -> Result<Pipelines, Rend
                 entry: &str|
      -> Result<Pipeline, RenderError> {
         let group = layout(device, label, entries)?;
-        let handle = ready_pipeline(
+        let handle = create_pipeline(
             device,
             shaders,
             PipelineDesc::Compute(ComputePipelineDesc {

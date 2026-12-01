@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use euc_math::Vec3;
-use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::deferred::create_pipeline;
 use euc_renderer::mesh::{STATIC_STRIDE, STATIC_UV1_OFFSET};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
@@ -639,7 +639,7 @@ impl LightmapGpu {
         });
         desc.color_targets = vec![ColorTarget::new(Format::Rgba32Uint)];
         desc.layouts = vec![view_layout, scene_layout, group];
-        let pipeline = ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))?;
+        let pipeline = create_pipeline(device, shaders, PipelineDesc::Graphics(desc))?;
         let sampler = device.create_sampler(&SamplerDesc::linear("lighting.lightmap"))?;
         let no_target = device.create_texture(&euc_rhi::TextureDesc::d2(
             "lighting.no_lightmap",

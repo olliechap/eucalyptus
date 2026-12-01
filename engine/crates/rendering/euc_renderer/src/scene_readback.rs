@@ -99,7 +99,7 @@ impl GpuScene {
             ],
         ))?;
         let shaders = ShaderLibrary::new();
-        let pipeline = crate::deferred::ready_pipeline(
+        let pipeline = crate::deferred::create_pipeline(
             device,
             &shaders,
             PipelineDesc::Compute(ComputePipelineDesc {
