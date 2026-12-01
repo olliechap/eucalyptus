@@ -2939,6 +2939,7 @@ impl RenderFeature for LightingFeature {
             return Ok(());
         }
         self.timer.begin_frame();
+        self.refresh_models(ctx.device, ctx.shaders, ctx.scene.shading_models());
         let device = ctx.device;
         let origin = ctx.scene.origin();
         // The materials whose card captures the surface cache wants (LGT-43); the material
@@ -3632,42 +3633,57 @@ impl LightingFeature {
         Ok(true)
     }
 
+    /// Rebuilds the resolve for a changed shading model table, once per table: a resolve that
+    /// fails keeps the last good one, whose resources stay bound. Run from `prepare`, so on a
+    /// page the new pipeline is the feature's own and the frame holds it while it is pending
+    /// (REND-47; the #908 review's F4).
+    fn refresh_models(
+        &mut self,
+        device: &Device,
+        shaders: &ShaderLibrary,
+        models: &ShadingModelTable,
+    ) {
+        let Some(mut gpu) = self.gpu else {
+            return;
+        };
+        if self.models.0 == models.generation() {
+            return;
+        }
+        match Self::resolve_pipeline(
+            device,
+            shaders,
+            [gpu.view_layout, gpu.resolve_tex_layout, gpu.data_layout],
+            models,
+        ) {
+            Ok((resolve, shadow_layout)) => {
+                gpu.resolve = resolve;
+                gpu.shadow_layout = shadow_layout;
+                self.gpu = Some(gpu);
+                self.models = (
+                    models.generation(),
+                    models.resources().map(|r| r.graph_name.clone()).collect(),
+                );
+                self.shared.lock().model_error = None;
+            }
+            Err(err) => {
+                self.models.0 = models.generation();
+                self.shared.lock().model_error = Some(err.to_string());
+            }
+        }
+    }
+
     fn build_view(
         &mut self,
         view: &View,
         graph: &mut RenderGraph,
         ctx: &BuildContext<'_>,
     ) -> Result<(), RenderError> {
-        let Some(mut gpu) = self.gpu else {
+        // Made in `prepare` once the table changes; here only if it changed after that.
+        self.refresh_models(ctx.device, ctx.shaders, ctx.scene.shading_models());
+        let Some(gpu) = self.gpu else {
             return Ok(());
         };
         let device = ctx.device;
-        let models = ctx.scene.shading_models();
-        if self.models.0 != models.generation() {
-            // Tried once per table: a resolve that fails keeps the last good one, whose
-            // resources stay bound.
-            match Self::resolve_pipeline(
-                device,
-                ctx.shaders,
-                [gpu.view_layout, gpu.resolve_tex_layout, gpu.data_layout],
-                models,
-            ) {
-                Ok((resolve, shadow_layout)) => {
-                    gpu.resolve = resolve;
-                    gpu.shadow_layout = shadow_layout;
-                    self.gpu = Some(gpu);
-                    self.models = (
-                        models.generation(),
-                        models.resources().map(|r| r.graph_name.clone()).collect(),
-                    );
-                    self.shared.lock().model_error = None;
-                }
-                Err(err) => {
-                    self.models.0 = models.generation();
-                    self.shared.lock().model_error = Some(err.to_string());
-                }
-            }
-        }
         let model_names = self.models.1.clone();
         // SDF GI's surface cache (LGT-09), once a frame, before any view's passes.
         self.surface_cache_passes(device, ctx.shaders, ctx.scene, graph, view, ctx.frame)?;

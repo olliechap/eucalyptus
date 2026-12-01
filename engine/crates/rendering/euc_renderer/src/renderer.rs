@@ -243,6 +243,10 @@ pub struct Renderer {
     scratch: FrameScratch,
     /// The last frame's compiled schedule, reused while the graph keeps its shape (REND-11).
     graph_cache: GraphCache,
+    /// On a page, until a frame holds nothing and leaves nothing pending: the next frame may
+    /// still hold a feature that makes pipelines in its first `prepare` or `build`
+    /// ([`Renderer::settled`], REND-47). Natively never.
+    unproven: bool,
 }
 
 /// What [`Renderer::render`] fills every frame and keeps for the next, so a steady frame reuses
@@ -315,6 +319,7 @@ impl Renderer {
             jobs: None,
             scratch: FrameScratch::default(),
             graph_cache: GraphCache::new(),
+            unproven: !device.waits_block(),
         };
         renderer
             .scene
@@ -465,14 +470,35 @@ impl Renderer {
     /// this is true, so a page never shows a partial frame. A pipeline that settled `Failed` is
     /// the error the next [`Self::render`] returns.
     pub fn ready(&self) -> bool {
+        self.pending_features().is_empty()
+    }
+
+    /// Whether the next frame will be whole (REND-47): [`Self::ready`], and, on a page, a frame
+    /// has run that held no feature and left no pipeline pending. A feature that makes a
+    /// pipeline in its first `prepare` or `build` is unknown to `ready` until that frame, so a
+    /// page's caller draws off screen until this is true, and shows only frames after it.
+    /// Natively the same as `ready`, which is always true.
+    pub fn settled(&self) -> bool {
+        !self.unproven && self.ready()
+    }
+
+    /// The enabled features with a pipeline still `Pending`, in build order (REND-47): what a
+    /// renderer that is not [`Self::ready`] waits for, nameable before any frame runs. Its own
+    /// recorded pipelines and those its [`RenderFeature::pipelines`] names count.
+    pub fn pending_features(&self) -> Vec<&'static str> {
         let cache = self.device.pipeline_cache();
+        let pending = |handle: PipelineHandle| {
+            !cache.released(handle) && cache.status(handle) == PipelineStatus::Pending
+        };
         self.features
             .iter()
             .filter(|slot| slot.enabled)
-            .flat_map(|slot| &slot.pipelines)
-            .all(|&handle| {
-                cache.released(handle) || cache.status(handle) != PipelineStatus::Pending
+            .filter(|slot| {
+                slot.pipelines.iter().any(|&h| pending(h))
+                    || slot.feature.pipelines().into_iter().any(pending)
             })
+            .map(|slot| slot.feature.name())
+            .collect()
     }
 
     /// Holds back every enabled feature with a pipeline still `Pending`, and every feature that
@@ -487,6 +513,11 @@ impl Renderer {
             if !slot.enabled {
                 continue;
             }
+            // The pipelines it names hold it while pending; one that failed is its owner's to
+            // report (the materials runtime refuses a stage whose fallback fails).
+            slot.held = slot.feature.pipelines().into_iter().any(|handle| {
+                !cache.released(handle) && cache.status(handle) == PipelineStatus::Pending
+            });
             for &handle in &slot.pipelines {
                 match cache.status(handle) {
                     PipelineStatus::Ready => {}
@@ -1027,7 +1058,12 @@ impl Renderer {
             self.translucent.clear();
             for slot in &mut self.features {
                 if slot.live() {
-                    slot.feature.build(view, &mut graph, &ctx);
+                    // Pipelines first made here are recorded too, so `ready` and the next
+                    // frame see them (REND-47).
+                    let ((), made) = crate::deferred::recording_pipelines(|| {
+                        slot.feature.build(view, &mut graph, &ctx)
+                    });
+                    slot.record(made);
                 }
             }
             translucent_late += self.translucent.clear() as u64;
@@ -1186,6 +1222,7 @@ impl Renderer {
         report.staging = device.staging().stats();
         self.scene.end_frame();
         self.frame += 1;
+        self.unproven = !report.pending_features.is_empty() || !self.ready();
         self.last_report = report.clone();
         Ok(report)
     }

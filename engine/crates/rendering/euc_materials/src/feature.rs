@@ -171,6 +171,15 @@ impl RenderFeature for MaterialFeature {
         Self::NAME
     }
 
+    /// The runtime's pinned fallbacks, made when a stage is added, which may be before this
+    /// feature is (REND-47; the #908 review's F2).
+    fn pipelines(&self) -> Vec<euc_rhi::PipelineHandle> {
+        self.runtime
+            .lock()
+            .map(|runtime| runtime.pinned_pipelines())
+            .unwrap_or_default()
+    }
+
     /// Draws material instances into the G-buffer, reading the visibility buffer when a
     /// producer made one.
     fn uses(&self) -> Vec<ResourceUse> {

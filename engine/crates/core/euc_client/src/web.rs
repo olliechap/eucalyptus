@@ -220,7 +220,7 @@ fn status() -> Option<web_sys::Element> {
 
 /// Sets the page's loading line, putting it back when the game had started and removed it (a
 /// recovery that failed, RHI-34).
-fn set_status(text: &str) {
+pub(crate) fn set_status(text: &str) {
     let status = status().or_else(|| {
         let document = web_sys::window()?.document()?;
         let status = document.create_element("p").ok()?;

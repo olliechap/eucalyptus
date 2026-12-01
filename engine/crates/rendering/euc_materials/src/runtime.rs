@@ -861,6 +861,19 @@ struct VtPlaceholder {
 pub const VT_PLACEHOLDER_COLOR: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
 
 impl MaterialRuntime {
+    /// The pinned pipelines: every stage's standard fallbacks (particle, terrain, volume,
+    /// foliage), which draw a material while its own pipeline compiles. The materials feature
+    /// names them to the renderer, so a page's first frame waits for them (REND-47).
+    /// Permutations are not here: they have these fallbacks.
+    pub fn pinned_pipelines(&self) -> Vec<PipelineHandle> {
+        self.pso
+            .handles
+            .values()
+            .filter(|(_, pinned)| *pinned)
+            .map(|(handle, _)| *handle)
+            .collect()
+    }
+
     /// Creates the parameter buffer (`mat.param_buffer_mb`) and the built-in textures.
     pub fn new(device: &Device, settings: MaterialSettings) -> Result<Self, MaterialError> {
         let size = settings.param_buffer_bytes().max(BLOCK_ALIGN);

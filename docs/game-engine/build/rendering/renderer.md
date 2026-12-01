@@ -4473,6 +4473,12 @@ first pipeline there. A native run, and so the WebGPU profile, cannot see it.
   features held whole with `FrameReport::pending_features`, the client's ready gate and the
   page's loading line, `IsoGpu::ready`, `PipelineCache::released`. Tests: `tests/page_pipelines.rs`
   (three), the released asserts in `released_pipelines_wait_for_their_last_submit`.
+- **#908 review (F2 to F5):** `RenderFeature::pipelines` (the materials feature's pinned
+  fallbacks), `Renderer::pending_features` and the client's one report after about 10 s,
+  `Renderer::settled` and the client's off-screen frames until a frame holds nothing, the
+  deferred and lighting features' shading-model pipelines made in `prepare`, `build` recorded
+  too, and the recording's drop guard with its once-per-label line on a page. Test:
+  `euc_client`'s `tests/page_ready.rs`.
 
 **Tests.** On a device under `Device::simulate_page`, a `Renderer` with its pipelines `Pending`
 reports `ready()` false and presents nothing; after a poll it is ready and its first frame matches

@@ -344,7 +344,7 @@ where
                 Ok(true) => {
                     // The game draws from the first frame its renderer is ready for (REND-47).
                     #[cfg(target_arch = "wasm32")]
-                    if !self.shown && client.renderer.ready() {
+                    if !self.shown && client.renderer.settled() {
                         crate::web::started();
                         self.shown = true;
                     }

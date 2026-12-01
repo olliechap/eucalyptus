@@ -110,6 +110,8 @@ euc_physics = { workspace = true }
 euc_replication = { workspace = true }
 # look.rs compares a masked card with a PNG golden by FLIP (KERN-28).
 euc_verify = { workspace = true }
+# page_ready.rs runs the client's features under a page's rules (`Device::simulate_page`, REND-47).
+euc_rhi = { workspace = true, features = ["test-support"] }
 
 [[test]]
 name = "smoke"
@@ -117,6 +119,10 @@ required-features = ["gameplay-vfx"]
 
 [[test]]
 name = "character_poses"
+required-features = ["world"]
+
+[[test]]
+name = "page_ready"
 required-features = ["world"]
 
 [lints.rust]
