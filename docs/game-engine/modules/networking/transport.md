@@ -954,8 +954,14 @@ exceptional.
   challenge would end it, but that is a wire and crypto change for a person. Online services
   should also rate-limit token minting per account and per server: filling one server's cache
   takes at least 65,536 / `net.token_expiry_s` tokens a second for it.
-- **Open question**: do we need browser clients (WebTransport) for spectating or cloud streaming
-  front-ends? Current lean: no for runtime; spectators get server-side encoded video.
+- **Decided (Ollie, 2026-12-01): browser clients.** This was the Open question "do we need browser
+  clients (WebTransport) for spectating or cloud streaming front-ends?", whose lean was no.
+  Browser game clients connect over WebTransport: unreliable datagrams carry the same packets as
+  UDP, with the transport's own channels, reliability and encryption, and the MTU capped at the
+  session's datagram size (TRAN-34). A separate gateway `service` relays each session to the
+  dedicated server over loopback UDP, so the server links no async runtime (TRAN-35). The design is
+  in [web-play.md](../../web-play.md) ("Online"). The gateway's crates are decided when they are
+  added.
 
 ## Design decisions
 

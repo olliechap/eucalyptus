@@ -1344,6 +1344,7 @@ Provisional on: PLAT-24.
 games get more than one core. Rust builds wasm32 with atomics only on nightly with `-Zbuild-std`,
 and the page needs `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers, which
 some hosts cannot set. Decide after the single-threaded 3D slice is measured in Chrome (VER-33).
+Ollie confirmed that order on 2026-12-01: the decision waits for VER-33's numbers.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs); [web-play.md](../../web-play.md) ("Threads").
 

@@ -90,13 +90,12 @@ keeping one cooked sound format for every platform.
 size-optimised, hashed and precompressed (PKG-24). The folder works on any static host
 (itch.io, GitHub Pages, a CDN): no server code for single-player.
 
-### Online (proposal)
+### Online (accepted)
 
-This step answers two Open questions, against the current lean of one of them, so it is a
-proposal for a person to accept and TRAN-34 is `blocked: decision` until then: `transport.md`'s
-"do we need browser clients (WebTransport)… Current lean: no for runtime", and
-`online-services.md`'s "region ping from a web build", which follows the transport's web path.
-Steps 1 and 2 do not wait on it.
+This step answers two Open questions: `transport.md`'s "do we need browser clients
+(WebTransport)…", whose lean was no for runtime, and `online-services.md`'s "region ping from a
+web build", which follows the transport's web path. Ollie accepted it on 2026-12-01, so both are
+now Decided and TRAN-34 is no longer `blocked: decision`. Steps 1 and 2 do not wait on it.
 
 Browsers cannot send raw UDP. **WebTransport** gives unreliable datagrams over QUIC in Chrome,
 which maps onto the transport's packets with the transport's own channels, reliability and
@@ -124,12 +123,13 @@ A person re-reads these; the plan does not edit them.
 - **Graphics** (above): decided by Ollie on 2026-11-27.
 - **`deny.toml`'s `webpki-root-certs` exception** (`reviews/p3b-crates-tran04-decision.md`) rests
   on the engine shipping no web build. BUILD-31 keeps TLS out of browser builds so it stays true
-  in effect.
+  in effect. Re-read by a person: it stands (Ollie, 2026-12-01, in the project chat).
 - **`check-server`'s wasm32 exemption** (BUILD-18) narrows when a web build ships; BUILD-31 runs
-  the async-runtime check on wasm32 and asks a person whether `wasm-bindgen-futures` counts.
+  the async-runtime check on wasm32. A person answered that `wasm-bindgen-futures` does not count
+  as an async runtime, since it only drives the page's own microtask queue (Ollie, 2026-12-01, in the project chat).
 - **`transport.md`'s Open question on browser clients** and **`online-services.md`'s on region
-  ping from a web build**: the online step is the proposal that answers them (TRAN-34 waits).
-- **Threads**: KERN-33 waits for a decision after VER-33.
+  ping from a web build**: answered by the online step, which Ollie accepted on 2026-12-01.
+- **Threads**: KERN-33 waits for a decision after VER-33. Ollie confirmed that order on 2026-12-01.
 - **New crates** for the gateway (`quinn`, `h3`, a WebTransport extension): decided when added.
 
 ## Order of work
@@ -141,7 +141,7 @@ A person re-reads these; the plan does not edit them.
 2. **3D in Chrome**: RHI-33, RHI-34, the RHI-35 audit and the per-feature fixes it files,
    MEM-18, AUD-20, APIPE-38, IO-17, VER-32, then the person's frame-budget run (VER-33) and the
    threads decision (KERN-33).
-3. **Online**, once the proposal above is accepted: TRAN-34, TRAN-35, ONLN-26, VER-34.
+3. **Online** (accepted 2026-12-01): TRAN-34, TRAN-35, ONLN-26, VER-34.
 
 Estimate: about 18 agent-days for step 1, 27 for step 2 (with threads, before the fixes the RHI-35 audit files) and 12 for step 3, before review.
 

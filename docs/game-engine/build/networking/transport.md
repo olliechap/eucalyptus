@@ -2175,7 +2175,7 @@ and closes in time with 0, at the first round trip and at the end.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | PLAT-24 | blocked: decision (transport.md Open question on browser clients) |
+| P4w | L | PLAT-24 | todo |
 
 **Scope.** In a browser the transport's socket is a WebTransport session (`web-sys`): unreliable
 datagrams carry the same packets UDP does today, so channels, reliability, encryption and
@@ -2188,7 +2188,8 @@ development gateways. A WebTransport datagram is at most the session's `maxDatag
 `wasm32-unknown-unknown`, which needs clang with the wasm target: check that before the WP is
 sized, and add the line to `CONTRIBUTING.md` beside cmake. This answers the Open question in
 [transport.md](../../modules/networking/transport.md) ("do we need browser clients
-(WebTransport)…", current lean: no), against its lean, so it waits for a person's answer.
+(WebTransport)…", whose lean was no), against its lean. Ollie accepted it on 2026-12-01, so it is
+ready.
 
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
 
