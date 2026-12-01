@@ -57,8 +57,10 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked
 
 It also needs `clang` on `PATH`, which compiles libzstd (`zstd-sys`) for wasm32: `apt-get install
 clang` on Debian or Ubuntu, LLVM's installer on Windows (`winget install LLVM.LLVM`, then add
-`C:\Program Files\LLVM\bin` to `PATH`), and on macOS Homebrew's LLVM (`brew install llvm`, put
-first on `PATH`), since Apple's clang has no wasm32 target.
+`C:\Program Files\LLVM\bin` to `PATH` and open a new terminal), and on macOS Homebrew's LLVM
+(`brew install llvm`, then put `$(brew --prefix llvm)/bin` first on `PATH`), since Apple's clang
+has no wasm32 target. `xtask web` checks this before it builds and prints the line for your OS. A
+clang under another name works through `CC_wasm32_unknown_unknown` (or `TARGET_CC`).
 
 `xtask ci`'s browser smoke (VER-31) builds the engine's 2D fixture that way and plays it in a
 headless Chromium, so the gate needs all of the above and a Chromium: Chrome or Chromium on `PATH`,

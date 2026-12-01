@@ -200,6 +200,9 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         "== web: {} ({}) for {TARGET} in release",
         game.name, game.bin
     );
+    if let Some(problem) = wasm_c_compiler_problem() {
+        return Err(format!("web: {problem}"));
+    }
     let status = cargo()
         .args(["build", "--release", "--target", TARGET, "--bin", &game.bin])
         .arg("--manifest-path")
@@ -683,13 +686,8 @@ pub fn smoke_missing(engine: &Path) -> Option<String> {
     if !sysroot.is_some_and(|root| root.join("lib/rustlib").join(TARGET).is_dir()) {
         missing.push(format!("no {TARGET} target (rustup target add {TARGET})"));
     }
-    let clang = Command::new("clang")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if !clang.is_ok_and(|s| s.success()) {
-        missing.push("no clang on PATH (it compiles libzstd for wasm32)".to_string());
+    if let Some(problem) = wasm_c_compiler_problem() {
+        missing.push(problem);
     }
     let pinned = fs::read_to_string(engine.join("Cargo.lock"))
         .ok()
@@ -699,6 +697,70 @@ pub fn smoke_missing(engine: &Path) -> Option<String> {
         missing.push(err.replace('\n', " "));
     }
     (!missing.is_empty()).then(|| missing.join("; "))
+}
+
+/// The C compiler the `cc` crate uses for wasm32, as it chooses it: `CC_wasm32_unknown_unknown`,
+/// `CC_wasm32-unknown-unknown` or `TARGET_CC` when set, otherwise `clang`.
+fn wasm_c_compiler() -> String {
+    ["CC_wasm32_unknown_unknown", "CC_wasm32-unknown-unknown", "TARGET_CC"]
+        .iter()
+        .find_map(|var| std::env::var(var).ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| "clang".to_string())
+}
+
+/// Why the wasm32 C compiler cannot build libzstd (`zstd-sys`), with the install line for this
+/// OS, or `None` when it can. `xtask web` checks this before building, so a missing clang is
+/// named up front rather than deep in a cargo error.
+pub fn wasm_c_compiler_problem() -> Option<String> {
+    let cc = wasm_c_compiler();
+    let targets = Command::new(&cc)
+        .arg("-print-targets")
+        .stderr(Stdio::null())
+        .output();
+    let state = match targets {
+        Err(_) => CcState::Missing,
+        Ok(out) if out.status.success() => {
+            if String::from_utf8_lossy(&out.stdout).contains("wasm32") {
+                CcState::Ready
+            } else {
+                CcState::NoWasm
+            }
+        }
+        // An old clang without `-print-targets`: let the build find out.
+        Ok(_) => CcState::Ready,
+    };
+    clang_hint(&cc, state, std::env::consts::OS)
+}
+
+/// What the probe found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CcState {
+    Ready,
+    Missing,
+    NoWasm,
+}
+
+/// The message for a compiler state on an OS, or `None` when it is ready.
+fn clang_hint(cc: &str, state: CcState, os: &str) -> Option<String> {
+    let what = match state {
+        CcState::Ready => return None,
+        CcState::Missing => format!("no `{cc}` on PATH"),
+        CcState::NoWasm => format!("`{cc}` has no wasm32 target"),
+    };
+    let install = match os {
+        "windows" => {
+            "install LLVM (`winget install LLVM.LLVM`), add `C:\\Program Files\\LLVM\\bin` to PATH \
+             and open a new terminal"
+        }
+        "macos" => {
+            "Apple's clang has no wasm32 target: `brew install llvm`, then put \
+             `$(brew --prefix llvm)/bin` first on PATH"
+        }
+        _ => "install clang (`apt-get install clang` on Debian or Ubuntu)",
+    };
+    Some(format!(
+        "{what}; it compiles libzstd for wasm32: {install} (CONTRIBUTING.md, \"Setting up\")"
+    ))
 }
 
 fn installed_wasm_bindgen() -> Option<String> {
@@ -1766,6 +1828,21 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_clang_names_the_install_line_for_each_os() {
+        assert_eq!(super::clang_hint("clang", super::CcState::Ready, "windows"), None);
+        let windows = super::clang_hint("clang", super::CcState::Missing, "windows").unwrap();
+        assert!(windows.starts_with("no `clang` on PATH"), "{windows}");
+        assert!(windows.contains("winget install LLVM.LLVM"), "{windows}");
+        assert!(windows.contains("C:\\Program Files\\LLVM\\bin"), "{windows}");
+        let mac = super::clang_hint("clang", super::CcState::NoWasm, "macos").unwrap();
+        assert!(mac.starts_with("`clang` has no wasm32 target"), "{mac}");
+        assert!(mac.contains("brew install llvm"), "{mac}");
+        let linux = super::clang_hint("clang-19", super::CcState::Missing, "linux").unwrap();
+        assert!(linux.contains("no `clang-19` on PATH"), "{linux}");
+        assert!(linux.contains("apt-get install clang"), "{linux}");
+    }
+
     use super::*;
     use std::io::Read;
 
