@@ -656,8 +656,13 @@ fn mime(path: &Path) -> &'static str {
     }
 }
 
-/// The size of the smoke's browser window, in CSS pixels: three canvas pixels per fixture pixel.
+/// The size of the smoke's browser window, in CSS pixels.
 const SMOKE_WINDOW: (u32, u32) = (960, 540);
+/// The page's viewport in the first run, in CSS pixels at a device pixel ratio of 1, set through
+/// CDP so it does not depend on what the window's chrome takes from [`SMOKE_WINDOW`]: Chrome for
+/// Testing's headless window left 960x340, Playwright's Chromium 960x397 (the P4m container's
+/// red ci after #907). It is the approved golden's size, so the golden still compares.
+const SMOKE_VIEWPORT: (u32, u32) = (960, 340);
 /// The second viewport the smoke plays at, in CSS pixels, and its device pixel ratio: another
 /// shape, and a canvas drawn at twice its CSS size (PLAT-26).
 const SMOKE_RESIZED: (u32, u32, u32) = (640, 480, 2);
@@ -1062,6 +1067,12 @@ fn smoke_on(
     ] {
         page.call(domain, serde_json::json!({}))?;
     }
+    // The viewport, whatever the window's chrome leaves (SMOKE_VIEWPORT).
+    let (w, h) = SMOKE_VIEWPORT;
+    page.call(
+        "Emulation.setDeviceMetricsOverride",
+        serde_json::json!({ "width": w, "height": h, "deviceScaleFactor": 1, "mobile": false }),
+    )?;
     // A headless page is in no focused, front window, and Chromium grants pointer lock only to
     // one ("The root document of this element is not valid for pointer lock").
     page.call(
@@ -1143,7 +1154,7 @@ fn smoke_on(
     if fixture {
         // The fixture asked for mouse look at start, which the browser refuses; the page asks
         // again at the next gesture (the key press above, or this click).
-        let (w, h) = SMOKE_WINDOW;
+        let (w, h) = SMOKE_VIEWPORT;
         for kind in ["mousePressed", "mouseReleased"] {
             page.call(
                 "Input.dispatchMouseEvent",
