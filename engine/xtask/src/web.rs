@@ -1018,11 +1018,17 @@ fn smoke_on(
             evaluate(&mut page, &wait_script(false))?;
             tries += 1;
         }
-        check_recovery(&console_lines(&page.events)).map_err(|err| {
-            failure(
-                &format!("web smoke failed ({}): {err}", gpu.backend()),
-                &page_errors(&page.events),
-            )
+        let lines = console_lines(&page.events);
+        let log = save_console(shot, gpu, &lines);
+        check_recovery(&lines).map_err(|err| {
+            let mut err = format!("web smoke failed ({}): {err}", gpu.backend());
+            for line in validation_error_lines(&lines) {
+                err.push_str(&format!("\n  {line}"));
+            }
+            if let Some(log) = &log {
+                err.push_str(&format!("\n  the page's console: {}", log.display()));
+            }
+            failure(&err, &page_errors(&page.events))
         })?;
     }
     for kind in ["keyDown", "keyUp"] {
@@ -1181,6 +1187,25 @@ fn is_flat(png: &[u8]) -> bool {
 /// Whether the screenshot saved at `shot` shows a drawn frame (not one flat colour).
 fn fixture_drawn(shot: &Path) -> bool {
     fs::read(shot).is_ok_and(|png| !is_flat(&png))
+}
+
+/// The fixture's line for each validation error, with the error's text (RHI-34).
+pub fn validation_error_lines(lines: &[String]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("euc: validation error:"))
+        .collect()
+}
+
+/// Saves the page's console beside the screenshot (`<stem>-<backend>-console.log`), so a person's
+/// run on real hardware can send it; `None` when it could not be written.
+fn save_console(shot: &Path, gpu: PageGpu, lines: &[String]) -> Option<PathBuf> {
+    let stem = shot.file_stem()?.to_string_lossy().into_owned();
+    let path = shot.with_file_name(format!("{stem}-{}-console.log", gpu.backend()));
+    let mut text = lines.join("\n");
+    text.push('\n');
+    fs::write(&path, text).ok().map(|()| path)
 }
 
 /// The page's lines the smoke judges (backend, loss and recovery, validation counts, frame
@@ -2147,6 +2172,22 @@ mod tests {
     }
 
     /// RHI-34 C8: the fixture's loss must be recovered, with no validation errors either side.
+    #[test]
+    fn the_validation_error_lines_carry_their_text() {
+        let lines: Vec<String> = [
+            "euc: validation errors 1",
+            "euc: validation error: RhiValidationError { message: \"bad\" }",
+            "euc: frames drawn 3",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            super::validation_error_lines(&lines),
+            ["euc: validation error: RhiValidationError { message: \"bad\" }"]
+        );
+    }
+
     #[test]
     fn a_recovery_needs_the_line_and_no_validation_errors() {
         let good = lines(&[
