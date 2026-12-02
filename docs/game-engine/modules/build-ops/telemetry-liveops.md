@@ -50,7 +50,7 @@
 
 **Done (refused batches are dropped, TELE-21, done).** A batch the ingest refuses (400, 413) is dropped and counted, not retried forever from the spool.
 
-**Built (one refusal a flush, TELE-22, review).** After ingest refuses a batch, nothing more is sent in that flush: what is held, spooled or still in the sink waits for the next flush (spooled, or kept in memory without a spool). So an ingest or proxy that wrongly answers 400 to everything drops at most one batch a flush, and the spool drains only as fast as flushes come, not in one go.
+**Built (one refusal a flush, TELE-22, done).** After ingest refuses a batch, nothing more is sent in that flush: what is held, spooled or still in the sink waits for the next flush (spooled, or kept in memory without a spool). So an ingest or proxy that wrongly answers 400 to everything drops at most one batch a flush, and the spool drains only as fast as flushes come, not in one go.
 
 **Done (network reporters wired, TELE-17, done).** The game client's profile roaming reports a failed online call as `online.error` (`ProfileRoaming::step_reported`). A dedicated server's telemetry session is `SessionId::for_this_run()`, random per run and never the online session. The reporters read consent through `Consent::allows`. `NetReporter` and `ServerNetReporter` are called by the host that owns the network endpoint and the `TelemetryClient`; no engine crate is that host yet, and `euc_gameplay_net` sits below telemetry, so a game calls them (`docs/games.md`, "Network telemetry").
 

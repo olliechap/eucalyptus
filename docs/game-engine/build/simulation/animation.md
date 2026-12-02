@@ -559,7 +559,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | ANIM-05, ANIM-06 | review |
+| P4m | M | ANIM-05, ANIM-06 | done |
 
 **Goal.** A `.mskel` reader that applies a `SkeletonRig` (`Skeleton::apply_rig`) to the imported
 skeleton, and a clip cook option that bakes a clip for a target skeleton through
@@ -571,7 +571,9 @@ ruling (`reviews/done-sweep/batch2-ruling-b.md` B8).
 **Spec.** [animation.md](../../modules/simulation/animation.md) (sockets and retargeting, ANIM-05;
 clip and graph cooking, ANIM-06).
 
-**Built (review).** See the module spec's Implementation status. `SkeletonRig::read_mskel` and `Skeleton::from_scene_with_mskel` (the skin with the `.mskel` beside it applied; `mskel_path` names it), and `cook_clip_with` with `ClipCookOptions { retarget: Some(RetargetBake { source, rate_hz }) }`, which bakes through `Retarget::new` and `AnimClip::retarget` and cooks the result for the target skeleton (`AnimClip::to_ir` turns the baked clip back into IR). A footstep moves to the target joint in the same humanoid slot. Both live in `euc_animation` beside `cook_clip`: the pipeline cannot depend on animation (animation depends on it), and nothing in the pipeline calls the clip processor yet (it waits for a processor interface, as ANIM-06 notes). Tests: `mskel_applies_to_the_imported_skeleton`, `clip_cook_bakes_a_retargeted_clip`.
+**Built.** See the module spec's Implementation status. `SkeletonRig::read_mskel` and `Skeleton::from_scene_with_mskel` (the skin with the `.mskel` beside it applied; `mskel_path` names it), and `cook_clip_with` with `ClipCookOptions { retarget: Some(RetargetBake { source, rate_hz }) }`, which bakes through `Retarget::new` and `AnimClip::retarget` and cooks the result for the target skeleton (`AnimClip::to_ir` turns the baked clip back into IR). A footstep moves to the target joint in the same humanoid slot. Both live in `euc_animation` beside `cook_clip`: the pipeline cannot depend on animation (animation depends on it), and nothing in the pipeline calls the clip processor yet (it waits for a processor interface, as ANIM-06 notes). Tests: `mskel_applies_to_the_imported_skeleton`, `clip_cook_bakes_a_retargeted_clip`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row ANIM-17; record `reviews/done-sweep/ANIM-17.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### ANIM-18 LOD viewer from the client camera; predicted pawns at Full
 
@@ -601,7 +603,7 @@ Re-review follow-up (PR #695): `gameplay_net.anim_lod_pin` was anchored before `
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ANIM-05 | review |
+| P4m | S | ANIM-05 | done |
 
 **Goal.** Animation writes a socket follower's transform, so an effect or item attached to a bone
 follows it. The binding layer review of VFX-05's attachment design asked for this WP (its condition
@@ -621,7 +623,9 @@ dev-dependency, within 0.1 mm of `Skeleton::socket_world`.
 **Spec.** [animation.md](../../modules/simulation/animation.md) (sockets),
 [vfx.md](../../modules/rendering/vfx.md) (attachment).
 
-**Built (review).** `SocketFollower { attach: SocketAttach::SocketName | SocketAttach::Joint, offset }`, and `anim.sockets` after `anim.evaluate` (writes `TRANSFORM_ACCESS`), on every side; errors count in `AnimStats::socket_errors`. The system keeps its queries and its follower and model-transform lists across ticks, reads each follower by reference and looks its socket up by name in place, so a steady tick allocates nothing (review B-S4). `SocketFollower` is not registered for replication or reflection. Tests: `follower_tracks_socket`, `follower_with_missing_socket_keeps_last_transform_and_counts_an_error`, `followers_hash_the_same_across_worker_counts`, and `effect_follows_animated_socket` in `euc_vfx` with `euc_animation` as a dev-dependency (dev-dependencies are not layer-checked; `layers.ron` is unchanged). Re-review follow-up: `tests/socket_alloc.rs` (no libtest harness, `euc_memory`'s counting allocator, `euc_memory` a new dev-dependency) checks that 16 followers over 240 ticks add no allocation to a tick, against a world with the same child entities and no `SocketFollower`; the earlier per-tick `Vec` and query version of the system failed it (3,360 allocations).
+**Built.** `SocketFollower { attach: SocketAttach::SocketName | SocketAttach::Joint, offset }`, and `anim.sockets` after `anim.evaluate` (writes `TRANSFORM_ACCESS`), on every side; errors count in `AnimStats::socket_errors`. The system keeps its queries and its follower and model-transform lists across ticks, reads each follower by reference and looks its socket up by name in place, so a steady tick allocates nothing (review B-S4). `SocketFollower` is not registered for replication or reflection. Tests: `follower_tracks_socket`, `follower_with_missing_socket_keeps_last_transform_and_counts_an_error`, `followers_hash_the_same_across_worker_counts`, and `effect_follows_animated_socket` in `euc_vfx` with `euc_animation` as a dev-dependency (dev-dependencies are not layer-checked; `layers.ron` is unchanged). Re-review follow-up: `tests/socket_alloc.rs` (no libtest harness, `euc_memory`'s counting allocator, `euc_memory` a new dev-dependency) checks that 16 followers over 240 ticks add no allocation to a tick, against a world with the same child entities and no `SocketFollower`; the earlier per-tick `Vec` and query version of the system failed it (3,360 allocations).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row ANIM-19; record `reviews/done-sweep/ANIM-19.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### ANIM-20a Predicted root motion: the animation side
 
@@ -704,7 +708,7 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ANIM-03 | review |
+| P4m | S | ANIM-03 | done |
 
 **Goal.** `anim.evaluate` runs after the tick's movement and physics in every world, so a tick's animation reads that tick's movement. Today `gameplay.anim_params` is anchored only before `anim.evaluate`, and nothing anchors either after movement. In the ANIM-08 test server, the scheduler ran `anim.evaluate` ahead of netcode's pawn step (measured with probe systems). Nothing guarantees that any world's animation reads the tick's own movement. ANIM-08 orders it on a networked server only (`gameplay_net.anim_from_mirrors` after `netcode.server.after`). The owner may move this WP earlier. Filed by ANIM-08.
 
@@ -714,7 +718,9 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 
 **Spec.** [animation.md](../../modules/simulation/animation.md), [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md).
 
-**Built (review).** `AnimationPlugin` adds `anim.evaluate` with `add_system_after(physics.sync_out)`, and `GameplayPlugin` adds `gameplay.anim_params` between `physics.sync_out` and `anim.evaluate`. `NetAnimPlugin` puts `gameplay_net.anim_from_mirrors` between `gameplay.anim_params` and `anim.evaluate` on both sides; the server anchor after `netcode.server.after` is removed. A collider posed from a bone at `physics.pose_colliders` reads tick T−1's pose on tick T, on every side (R11). Tests: `animation_runs_after_physics_sync_out` (it fails without the anchors once a system is added between the step and sync out), `a_pawn_that_starts_walking_has_speed_on_that_tick`; `the_server_evaluates_after_the_tick_moves` passes unchanged.
+**Built.** `AnimationPlugin` adds `anim.evaluate` with `add_system_after(physics.sync_out)`, and `GameplayPlugin` adds `gameplay.anim_params` between `physics.sync_out` and `anim.evaluate`. `NetAnimPlugin` puts `gameplay_net.anim_from_mirrors` between `gameplay.anim_params` and `anim.evaluate` on both sides; the server anchor after `netcode.server.after` is removed. A collider posed from a bone at `physics.pose_colliders` reads tick T−1's pose on tick T, on every side (R11). Tests: `animation_runs_after_physics_sync_out` (it fails without the anchors once a system is added between the step and sync out), `a_pawn_that_starts_walking_has_speed_on_that_tick`; `the_server_evaluates_after_the_tick_moves` passes unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row ANIM-21; record `reviews/done-sweep/ANIM-21.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### ANIM-22 A LOD viewer offline
 

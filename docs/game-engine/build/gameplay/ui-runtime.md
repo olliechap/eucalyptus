@@ -492,7 +492,7 @@ are held.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | UI-15 | review |
+| P4m | S | UI-15 | done |
 
 **Scope.** No modifier is reset when the window loses focus. After Alt-Tab the Alt release is
 often never delivered, so `alt` sticks and Ctrl+A, C, X and V stop working in text fields until
@@ -505,7 +505,7 @@ field.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (text input), UI-15.
 
-**Built (review).** Batch 7. The fix is in the platform, so it covers the action map as well
+**Built.** Batch 7. The fix is in the platform, so it covers the action map as well
 as text fields. After the review of #714 it releases every held input, not only the modifiers: a
 movement key held across Alt-Tab (or Cmd-Tab on macOS, where winit sends no synthetic releases)
 would otherwise stick. `RawInput` keeps the keys pushed as down, in order, and a bit for each
@@ -518,6 +518,8 @@ are released once each, in the order they went down; a released key, a released 
 repeat are not); `euc_ui` `tests/text_field.rs::modifiers_clear_when_focus_is_lost` (Alt down,
 focus lost and back, then Ctrl+A selects all; without the focus loss the stuck Alt makes it no
 shortcut).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row UI-17; record `reviews/done-sweep/UI-17.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### UI-18 Distance-field glyphs within their budget, off the painting thread
 

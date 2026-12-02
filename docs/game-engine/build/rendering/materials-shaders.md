@@ -1062,7 +1062,7 @@ They passed 30 runs in a row. With the fix, `pso_cook` passed 200 of 200 paralle
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MAT-07 | review |
+| P4m | S | MAT-07 | done |
 
 **Goal.** A failed decal upload loses nothing: the next successful frame uploads every slot not yet
 written, and the dirty list is bounded by the slot count. Today `update_decals` takes the dirty list
@@ -1084,7 +1084,9 @@ leave at most 10 entries).
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (decals).
 
-**Built (review).** The decal upload loop is `upload_decal_records(table, full, origin, write)`, over a writer closure. On a failed write the slots not yet written are marked dirty again, so the next frame retries them. `DecalGpu` has a `needs_full` flag, set when the buffer is made or the origin moves and cleared only after a full upload succeeds, in place of setting `origin` at creation; `sync_decal_records` reads and clears it, and `update_decals` calls it. The dirty `Vec` holds each slot once, with a per-slot dirty bit, so it never outgrows the slots. Tests: `runtime::tests::a_failed_decal_upload_retries_every_unwritten_slot` (the growth path through `sync_decal_records` and the flag: a failed full upload keeps it set, and with the re-marks dropped the next upload is still full and leaves no slot at zero, which fails if the flag is ignored; then the incremental path failing its second of three ranges) and `decal::tests::decal_dirty_list_is_bounded_by_the_slots` (10,000 `set_fade` and `set` calls on 10 decals leave 10 entries).
+**Built.** The decal upload loop is `upload_decal_records(table, full, origin, write)`, over a writer closure. On a failed write the slots not yet written are marked dirty again, so the next frame retries them. `DecalGpu` has a `needs_full` flag, set when the buffer is made or the origin moves and cleared only after a full upload succeeds, in place of setting `origin` at creation; `sync_decal_records` reads and clears it, and `update_decals` calls it. The dirty `Vec` holds each slot once, with a per-slot dirty bit, so it never outgrows the slots. Tests: `runtime::tests::a_failed_decal_upload_retries_every_unwritten_slot` (the growth path through `sync_decal_records` and the flag: a failed full upload keeps it set, and with the re-marks dropped the next upload is still full and leaves no slot at zero, which fails if the flag is ignored; then the incremental path failing its second of three ranges) and `decal::tests::decal_dirty_list_is_bounded_by_the_slots` (10,000 `set_fade` and `set` calls on 10 decals leave 10 entries).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row MAT-19; the #589 HOLD (M1) closed by 5102dee6 (recheck in the ruling); record `reviews/done-sweep/MAT-19.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MAT-20 Terrain layer maps from assets and a material per layer
 

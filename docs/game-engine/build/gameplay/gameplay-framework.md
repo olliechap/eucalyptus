@@ -2606,7 +2606,7 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-52 | review |
+| P4m | S | GAME-52 | done |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md` N6). GAME-52 made presentation allocation-free, but `frame_rig` still clones `CameraRig` every frame, so a frame with a running shake allocates, and shakes are when frames matter. Evaluate the rig in place or into scratch storage.
 
@@ -2614,7 +2614,9 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (camera).
 
-**Built (review).** Plan `plans/p4m-b15-plan.md` PR A as amended by `reviews/p4m-b15-plan-ruling.md` G1 to G3. `frame_rig` (`euc_gameplay/src/plugin.rs`) no longer clones the `CameraRig`: it computes the follow pose from the rig borrowed in the world, and only after its last early return (no physics, no rig, `follow_pose` returning `None`) takes the rig out with `std::mem::take` (the default rig's empty shake list holds no allocation), so a frame whose follow fails leaves the rig in the world untouched (G1). Nothing called while the rig is out reads this entity's `CameraRig`; `note_followed` may insert `RigFollowed`, which moves the entity to another archetype, so the rig goes back through a fresh `get_mut` (G2). The rig's output is unchanged: every existing camera, presentation and replay test passes as it was. Tests: `present_record_alloc` gains a case with two shakes that outlast the 600 presented frames (one started in the warm-up) and one that ends about a second into them, so the frame that drops a finished shake is counted (G3): zero allocations, and afterwards two shakes run and still offset the view. `a_rig_whose_target_is_gone_keeps_its_shakes` (`tests/shake.rs`): after the rig's follow target is despawned, ticks and presented frames leave the rig, its running shake and its state, equal to what it was.
+**Built.** Plan `plans/p4m-b15-plan.md` PR A as amended by `reviews/p4m-b15-plan-ruling.md` G1 to G3. `frame_rig` (`euc_gameplay/src/plugin.rs`) no longer clones the `CameraRig`: it computes the follow pose from the rig borrowed in the world, and only after its last early return (no physics, no rig, `follow_pose` returning `None`) takes the rig out with `std::mem::take` (the default rig's empty shake list holds no allocation), so a frame whose follow fails leaves the rig in the world untouched (G1). Nothing called while the rig is out reads this entity's `CameraRig`; `note_followed` may insert `RigFollowed`, which moves the entity to another archetype, so the rig goes back through a fresh `get_mut` (G2). The rig's output is unchanged: every existing camera, presentation and replay test passes as it was. Tests: `present_record_alloc` gains a case with two shakes that outlast the 600 presented frames (one started in the warm-up) and one that ends about a second into them, so the frame that drops a finished shake is counted (G3): zero allocations, and afterwards two shakes run and still offset the view. `a_rig_whose_target_is_gone_keeps_its_shakes` (`tests/shake.rs`): after the rig's follow target is despawned, ticks and presented frames leave the rig, its running shake and its state, equal to what it was.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row GAME-54; record `reviews/done-sweep/GAME-54.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### GAME-55 Set a predicted pawn's sprint meter from the server
 
