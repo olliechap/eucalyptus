@@ -717,6 +717,7 @@ mod tests {
                 "test telemetry debuginfo",
                 "test ui materials",
                 "test gameplay world saves",
+                "web storage",
                 "determinism",
                 "miri",
                 "layer check",
