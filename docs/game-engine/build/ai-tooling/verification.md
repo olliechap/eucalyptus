@@ -3222,8 +3222,14 @@ on a render feature the targets file does not list; the step runs in 10 minutes 
   under the profile. No test over 60 s alone creates a pair, so none is reported. The targets file
   is that cover, with no exemptions.
 - The page's Caps world showed that 14 tests of `euc_geometry`'s `visbuffer.rs` and `impostor.rs`
-  assumed the vis cull; they now return early where a device does not take it, as
-  `without_the_record_writing_cull_the_renderer_draws_the_visibility_buffer` covers that path.
+  assumed the vis cull. Where a device does not take it, 13 return early and print one line naming
+  the test and the missing capability; under `EUC_REQUIRE_GPU=1` a device without the web profile
+  panics instead, so ci's native adapter must take the fast path (D1). The 14th,
+  `culled_visbuffer_matches_culled_deferred_on_the_shared_scene`, then checks the fallback the
+  caps choose for a default `CullingFeature`: no records, the renderer's own raster and no
+  `VIS_RASTER_PASS`, and the same picture as deferred (D2).
+  `without_the_record_writing_cull_the_renderer_draws_the_visibility_buffer` forces that path
+  everywhere.
 - The subset (`ver42-subset-profile.log`, `ver42-subset-native.log`) creates the full run's pairs
   and the same 3 over 8, in about 2 minutes. Three mutations (`ver42-p3-m1.log` to `m3`) each fail
   it: `geometry.meshlet_cull` raised to 10 (risen); `lighting.reference`, which one test of the

@@ -82,6 +82,7 @@
         // ci/web-storage-allow.ron does not list, and no listed one rising. `web-storage --full`
         // derives the targets (VER-42; approved by the reviewer,
         // reviews/p4w-ver42-budget-ruling.md).
+        // Approved: reviews/p4w-pr914-review.md
         (name: "web storage", step: Xtask(["web-storage"])),
         (name: "determinism", step: Xtask(["determinism"])),
         // euc_memory's library tests under Miri on the nightly xtask pins, the virtual-memory tests
