@@ -382,6 +382,9 @@ struct Queue {
     /// [`JobMode::Shuffle`] draws each next job from here.
     shuffle: Option<Rng>,
     shutdown: bool,
+    /// Workers parked on [`Shared::work`]. A job queued while none is parked wakes no one: every
+    /// awake worker looks at the queue before it parks (KERN-36).
+    parked: usize,
 }
 
 impl Queue {
@@ -452,7 +455,17 @@ impl Shared {
 
     fn run_next(&self) -> bool {
         // Bind first so the queue lock is released before the job runs.
-        let job = lock(&self.queue).pop();
+        let (job, wake) = {
+            let mut queue = lock(&self.queue);
+            let job = queue.pop();
+            (job, !queue.is_empty() && queue.parked > 0)
+        };
+        // Jobs are left and a worker is parked: wake it to take the next (KERN-36). Whoever
+        // queues into an empty queue wakes the first, so a queued job always has an awake
+        // thread that will take it or wake one that does.
+        if wake {
+            self.work.notify_one();
+        }
         job.map(|job| job.run(self)).is_some()
     }
 }
@@ -573,7 +586,44 @@ impl JobSystem {
         if inline {
             job.run(&self.shared);
         } else {
-            lock(&self.shared.queue).lanes[lane as usize].push_back(job);
+            // Only a job queued into an empty queue wakes a worker; the worker that takes a job
+            // and leaves more wakes the next (`run_next`), so a burst of spawns costs its caller
+            // one wake-up, not one a job (KERN-36).
+            let wake = {
+                let mut queue = lock(&self.shared.queue);
+                let was_empty = queue.is_empty();
+                queue.lanes[lane as usize].push_back(job);
+                was_empty && queue.parked > 0
+            };
+            if wake {
+                self.shared.work.notify_one();
+            }
+        }
+    }
+
+    /// Queues `count` jobs from `make` as [`JobSystem::enqueue`] would, one after another. On a
+    /// pool of workers in the `Normal` mode it takes the queue's lock once for all of them and
+    /// wakes at most one parked worker a job (KERN-36); the ordered modes and a pool with no
+    /// workers queue or run each in turn, so their orders do not change.
+    fn enqueue_batch(&self, count: usize, mut make: impl FnMut(usize) -> Job) {
+        if !matches!(self.shared.mode, JobMode::Normal) || self.workers.is_empty() {
+            for index in 0..count {
+                self.enqueue(make(index));
+            }
+            return;
+        }
+        self.shared
+            .submitted
+            .fetch_add(count as u64, Ordering::Relaxed);
+        let wake = {
+            let mut queue = lock(&self.shared.queue);
+            for index in 0..count {
+                let job = make(index);
+                queue.lanes[job.priority as usize].push_back(job);
+            }
+            queue.parked.min(count)
+        };
+        for _ in 0..wake {
             self.shared.work.notify_one();
         }
     }
@@ -691,10 +741,12 @@ fn worker_loop(shared: &Shared) {
                 if let Some(hooks) = &hooks {
                     hook(|| hooks.park());
                 }
+                queue.parked += 1;
                 queue = shared
                     .work
                     .wait(queue)
                     .unwrap_or_else(PoisonError::into_inner);
+                queue.parked -= 1;
                 if let Some(hooks) = hooks {
                     hook(move || hooks.unpark());
                 }

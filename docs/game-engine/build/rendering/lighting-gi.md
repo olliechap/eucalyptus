@@ -7395,7 +7395,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | LGT-21 | todo |
+| P4m | XS | LGT-21 | review |
 
 **Goal.** Filed by the LGT-21 done ruling (`reviews/done-sweep/batch28-ruling.md` Q3; `reviews/done-sweep/retro-LGT-21.md` S1). The
 Tests line named `the_lightmap_mesh_step_is_cached_and_strict`, which was never written, and no
@@ -7405,6 +7405,8 @@ refactor cannot leave it with a stale key.
 **Tests.** `the_lightmap_mesh_step_is_cached_and_strict` (`euc_lighting_bake`): run
 `LightmapBaker::mesh` twice and the second call is a cache hit with equal bytes; change the mesh or
 the UVs and it misses; with verification on, the step is re-run and agrees.
+
+**Built (review).** `the_lightmap_mesh_step_is_cached_and_strict` (`euc_lighting_bake/tests/lightmaps.rs`) runs `LightmapBaker::mesh` through a `StepRunner` on a folded two-quad card: the first call misses and its bytes are `lightmap_cooked_mesh`'s, with the layout's UVs in the second UV set and the triangle count kept; the second hits with the same key and bytes; the same triangles with one corner moved, and a finer layout of the same mesh, each miss with another key; UVs laid out for another mesh are refused, not cooked; and on a runner with verification at 100% a hit is cooked again and agrees (`verified: Some(true)`, same bytes). No code changed.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback"), LGT-21.
 

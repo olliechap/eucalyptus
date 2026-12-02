@@ -32,6 +32,12 @@ const PARALLEL_DESC: JobDesc = JobDesc {
     tag: MemTag::Kernel,
 };
 
+/// How many times a scope's caller looks for its jobs' end, and for queued work to run, before
+/// it parks (KERN-36), with [`SCOPE_SPIN_PAUSES`] spin-loop hints between looks: tens of
+/// microseconds at most.
+const SCOPE_SPIN_ROUNDS: usize = 256;
+const SCOPE_SPIN_PAUSES: usize = 32;
+
 /// How many finished scopes' states a pool keeps for reuse (KERN-31). Each nested scope that
 /// runs at once takes one, so this is the depth a warm pool serves without allocating.
 pub(crate) const SCOPE_STATES_KEPT: usize = 64;
@@ -429,19 +435,17 @@ impl<'scope> Scope<'scope, '_> {
         // Raised for every part before any runs: with no workers each runs as it is queued.
         *lock(&self.state.pending) += count;
         let batch = std::ptr::from_ref(batch).cast::<()>();
-        for index in 0..count {
-            self.jobs.enqueue(Job {
-                work: Work::Part(Part {
-                    call,
-                    batch,
-                    index,
-                    state: Arc::clone(&self.state),
-                }),
-                name: PARALLEL_DESC.name,
-                priority: PARALLEL_DESC.priority,
-                completion: None,
-            });
-        }
+        self.jobs.enqueue_batch(count, |index| Job {
+            work: Work::Part(Part {
+                call,
+                batch,
+                index,
+                state: Arc::clone(&self.state),
+            }),
+            name: PARALLEL_DESC.name,
+            priority: PARALLEL_DESC.priority,
+            completion: None,
+        });
     }
 }
 
@@ -843,6 +847,18 @@ impl JobSystem {
     /// nothing. While a job is pending it runs queued jobs: with no workers (the shuffle mode)
     /// nothing else would. It cannot unwind: `help` and `lock` do not.
     fn finish_scope(&self, state: &ScopeState) {
+        // First spin: the jobs left are usually running on workers and end within microseconds,
+        // and a parked thread's wake-up costs far more than that (KERN-36).
+        for _ in 0..SCOPE_SPIN_ROUNDS {
+            if *lock(&state.pending) == 0 {
+                return;
+            }
+            if !self.shared.help() {
+                for _ in 0..SCOPE_SPIN_PAUSES {
+                    std::hint::spin_loop();
+                }
+            }
+        }
         loop {
             if *lock(&state.pending) == 0 {
                 return;

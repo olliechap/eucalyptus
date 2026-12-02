@@ -1585,7 +1585,7 @@ paragraph; scripting spec's agent surface row `script.api`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MCP-10 | todo |
+| P4m | XS | MCP-10 | review |
 
 **Goal.** Filed by the MCP-10 done ruling (`reviews/done-sweep/batch29-ruling.md` row 17; `reviews/mcp10-pr418-review.md` N2).
 `netsim_reconnect` steps up to 1,200 ticks without the session's wall check. Cutting it short
@@ -1594,6 +1594,8 @@ resumable form first, then check the wall budget between steps.
 
 **Tests.** A reconnect over the wall budget stops, logs the ticks it ran, and a second call
 resumes it to connected; one within the budget behaves as now.
+
+**Built (review).** `netsim_reconnect` (version 2) runs in a resumable form: a `PendingReconnect` on the session holds the client, the phase (the server knowing the client, then the client predicting its pawn) and the ticks spent in it, against 600 a phase as before. A call steps at most its new optional `max_ticks` (1 to 1,200) and checks the 30 s wall budget every 16 ticks, as `session_step` does. Cut short, it returns `truncated: true`, `connected: false` and `ticks_run`, and logs itself with the ticks it ran as `max_ticks`, so a replay stops at the same tick without reading the clock; the next `netsim_reconnect` for that client resumes it and logs a plain call. While one is pending, a reconnect of another client is refused with the pending client named. A reconnect within the budget logs and returns as before, with `connected` and `truncated` added. Tests: `net_session::tests::a_reconnect_past_its_wall_budget_stops_logs_and_resumes` (a budget of 0 stops at the first check, 16 ticks, logs `max_ticks: 16`, and a second call connects) and `tests/netsim.rs` `a_reconnect_cut_short_resumes_and_replays` (cut at 3 ticks and resumed, the session ends at the same tick and hashes as a reconnect in one call, and its call log replays to the same hash in a fresh server). `catalogue.json` regenerated.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10.
 

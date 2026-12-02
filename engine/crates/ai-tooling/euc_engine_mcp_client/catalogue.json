@@ -5263,6 +5263,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "max_ticks": {
+                "description": "Ticks this call steps at most; a pending reconnect resumes on the next call. The call log records a call cut short with the ticks it ran here.",
+                "maximum": 1200,
+                "minimum": 1,
+                "type": "integer"
+              },
               "session": {
                 "description": "A session id from session_open, such as `s1`.",
                 "type": "string"
@@ -5276,9 +5282,9 @@
           },
           "name": "netsim_reconnect",
           "permission": "net.simulate",
-          "summary": "Connects a disconnected client again, steps the session until the server has it and it predicts its pawn again (at most 1,200 ticks), and returns the ticks that took.",
+          "summary": "Connects a disconnected client again, steps the session until the server has it and it predicts its pawn again (at most 1,200 ticks), and returns the ticks that took. A call stops at 30 s of wall time, or at `max_ticks`, with `truncated` true, `connected` false and the ticks it ran in the call log; the reconnect is then pending, and the next netsim_reconnect for that client resumes it (no other client can start one until it finishes).",
           "title": "Reconnect a client",
-          "version": 1
+          "version": 2
         },
         {
           "examples": [
