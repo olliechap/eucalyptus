@@ -477,7 +477,7 @@ Person check: that building a game's values into its program (rather than a pack
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | SET-01 | review |
+| P4m | XS | SET-01 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the SET-01 done ruling (`reviews/done-sweep/batch17-ruling-b.md` B2). `settings_locks` needs
 the same `WorldWrite` as `settings_apply` and replaces the locks, so an agent could lift a lock and
@@ -489,7 +489,9 @@ ever bound to a live game's store, `settings_locks` is refused, or needs a permi
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (agent surface).
 
-**Built (review).** `SettingsSurface::with_game_store` binds the surface to a running game's player settings; there `settings_locks` is refused, so an agent cannot lift the game's locks and then write. Test: `agent_surface::tests::a_game_stores_locks_cannot_be_lifted_by_an_agent`.
+**Built.** `SettingsSurface::with_game_store` binds the surface to a running game's player settings; there `settings_locks` is refused, so an agent cannot lift the game's locks and then write. Test: `agent_surface::tests::a_game_stores_locks_cannot_be_lifted_by_an_agent`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row SET-12; record `reviews/done-sweep/SET-12.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### SET-13 The settings check counts a reader in any engine crate
 

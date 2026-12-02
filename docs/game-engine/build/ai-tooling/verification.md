@@ -2362,6 +2362,7 @@ Still open:
 - Person check: TERR-21: on real hardware, look at lit, shadowed ground cover in wind in a viewport (`standard.foliage` and a Foliage material of your own), and run `euc_terrain_render` `tests/ground_cover.rs` there; no golden is added.
 - Person check: PKG-19: on a packaged playtest build with a real GPU and window (at least one of Windows, or Linux on X11 or Wayland): a first launch with the PSO cache cleared shows the warm-up bar filling and reaching full; a second launch shows the boot walk's bar over the first frames, then gone; a resize or minimise during the first launch's walk does not fail the launch. (batch-m1-ruling.md P4)
 - Person check: BEH-21: on an ARM machine or on Windows, run `cargo test --release -p euc_gameplay_weapons --test arena -- --ignored bot_soak_ten_minutes --exact --nocapture` and confirm it passes with `most shooters 2`; the equality is by design, and another floating-point host could move it. (batch-m6-ruling.md P1)
+- Person check: ONLN-25: on Windows with developer mode on, run `cargo test -p euc_online --lib join::`; the log must show that the symlink was made (the assertion path of `a_symlink_swapped_in_after_the_check_is_refused_on_windows` ran) and that the test passed. (batch-m2-ruling.md)
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

@@ -42,7 +42,7 @@
 
 **Done (bounded binary reads, REFL-13, done).** `from_binary` caps what a list or struct reserves before it reads its items at 1,024, so the reservations of all open levels stay a small multiple of the input, however many items a damaged input declares.
 
-**Done (duplicate reflected names, REFL-12, review).** The derive refuses two fields, or two variants, that reflect under the same name, so a rename can no longer make one shadow another in `to_value` and `from_value`.
+**Done (duplicate reflected names, REFL-12, done).** The derive refuses two fields, or two variants, that reflect under the same name, so a rename can no longer make one shadow another in `to_value` and `from_value`.
 
 **Done (object-safe `Reflect`, REFL-11, done).** `Reflect: ReflectAny + Send + Sync` is object safe: a `&dyn Reflect` or `Box<dyn Reflect>` of a live value reports its `TypeInfo` (`reflect_type`), name and `Value`, and downcasts (`is`, `downcast_ref`, `downcast_mut`). `ReflectAny` (`reflect_type`, `as_any`, `as_any_mut`, `as_reflect`) has one blanket impl for every `Reflect` type. Construction is `FromReflect::from_value`, which `derive(Reflect)` and every hand-written impl implement. No saved byte changed.
 

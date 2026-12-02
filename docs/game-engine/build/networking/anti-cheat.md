@@ -592,6 +592,9 @@ that fail to open (`reviews/tran17-pr384-review.md`, N1).
     - N1: every honest connection in the `cross_continent` soaks counts one
       `malformed_packets` at about tick 488, filed as an `Info` code 9. TRAN-20 is filed to
       find the source. Until it reports, code 9 is not evidence for ACHT-07.
+      TRAN-20 reported: the count was an upstream duplicate, now counted in
+      `replays_rejected` only; code 9 is 0 on an honest connection
+      (reviews/done-sweep/batch-m3-ruling.md F1).
     - N4: `every_live_key_reaches_what_reads_it` calls the plugin's constructors, not the
       built plugin. Two keys go end to end through the plugin (`heartbeat_s`,
       `integrity_required`); the rest do not, and a version that reads `AntiCheatHandle` is
