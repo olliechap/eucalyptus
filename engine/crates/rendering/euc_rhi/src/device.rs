@@ -405,6 +405,14 @@ pub(crate) fn profile(
     (features & web, limits)
 }
 
+/// The storage buffers per stage a page gets on `supported`: the profile's limit without a
+/// lifted count (VER-42), which [`DeviceCaps`] reports whatever the wgpu device was given.
+pub(crate) fn page_storage_per_stage(supported: &wgpu::Limits) -> u32 {
+    profile(wgpu::Features::empty(), supported, true, None)
+        .1
+        .max_storage_buffers_per_shader_stage
+}
+
 /// Asks `adapter` for a device and its queue with the wanted features and limits. A browser's
 /// WebGPU answers only once its task queue runs, so the page awaits this; native backends
 /// answer at once.
@@ -1280,13 +1288,20 @@ impl Device {
             }
         });
         let mut info = AdapterInfo::from_wgpu(AdapterId(0), &adapter);
-        let caps = DeviceCaps::from_wgpu(
+        let mut caps = DeviceCaps::from_wgpu(
             device.features(),
             &device.limits(),
             &adapter.get_downlevel_capabilities(),
             queue.get_timestamp_period(),
             adapter.get_info().backend,
         );
+        let web_profile = desc.web_profile && !cfg!(target_arch = "wasm32");
+        if web_profile {
+            // A lifted storage count (VER-42) is for the wgpu device alone, so pipelines over a
+            // page's limit still compile and are counted; the engine sees the page's limit and
+            // makes the page's choices, fallbacks included (reviews/p4w-pr914-review.md C1).
+            caps.max_storage_buffers_per_stage = page_storage_per_stage(&adapter.limits());
+        }
         info.caps = caps.clone();
         // On a page nothing waits; on WebGPU there, creation pushes no error scope (RHI-34).
         let page = Arc::new(crate::page::PageWaits::new(
@@ -1330,7 +1345,6 @@ impl Device {
             .with_page(page),
         );
         pipelines.attach_timeline(&timeline);
-        let web_profile = desc.web_profile && !cfg!(target_arch = "wasm32");
         let storage_audit = desc
             .web_profile_storage_per_stage
             .filter(|_| !cfg!(target_arch = "wasm32"))
@@ -3421,6 +3435,17 @@ mod browser_tests {
         assert_eq!(
             limits.max_storage_buffers_per_shader_stage, 64,
             "native ignores it"
+        );
+        // The caps keep a page's limit whatever was lifted (reviews/p4w-pr914-review.md C1).
+        assert_eq!(page_storage_per_stage(&desktop), 8);
+        let below = wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 4,
+            ..wgpu::Limits::downlevel_defaults()
+        };
+        assert_eq!(
+            page_storage_per_stage(&below),
+            4,
+            "an adapter below keeps its own"
         );
     }
 

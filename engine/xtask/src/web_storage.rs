@@ -4,14 +4,15 @@
 //! over it; REND-48's recount left 6, all geometry culls (GEOM-28). This step keeps the number
 //! from growing while the fixes land. Its tests run with the WebGPU profile on
 //! (`EUC_RHI_WEB_PROFILE=1`) and pipelines' storage buffers counted (`EUC_RHI_WEB_STORAGE_COUNT`,
-//! which also lifts the limit, so every pipeline compiles): euc_rhi writes one line for each new
+//! which also lifts the wgpu device's limit, so every pipeline compiles, while the caps the engine
+//! reads keep a page's 8 and it makes a page's choices): euc_rhi writes one line for each new
 //! pipeline, with its label, a signature of its layouts and its storage buffers per stage. The
 //! step fails on a pipeline over 8 in a stage that the allow-list (`ci/web-storage-allow.ron`)
 //! does not name, or a listed one whose count in a stage rose; one that shrank or left is
 //! printed.
 //!
 //! Which tests run (`reviews/p4w-ver42-budget-ruling.md`):
-//! - `xtask web-storage --full` runs every test of the 16 crates that make a renderer, one
+//! - `xtask web-storage --full` runs every test of the 19 crates that make a renderer, one
 //!   process a test, and logs the pipelines each one creates. From that it picks the cheapest
 //!   tests that together create every (label, signature) pair, and checks that
 //!   `ci/web-storage-targets.ron` still covers them: if it does not, it fails and prints the
@@ -21,9 +22,16 @@
 //! - `--native` runs either without the profile, for the profile-only comparison.
 //!
 //! Both read the test binaries `cargo test --workspace` builds, so after ci's test step nothing
-//! compiles. First the step checks that test code makes its devices through `euc_rhi`'s test
-//! constructors, which alone take the profile (K2, `reviews/p4w-pr901-review.md`). The
-//! allow-list, the targets file and the step in `pre-merge.ron` are qa-lead paths.
+//! compiles. First the step checks the source (`scan`, `reviews/p4w-pr914-review.md`):
+//! - K2: test code in those crates makes its devices through `euc_rhi`'s test constructors,
+//!   which alone take the profile;
+//! - N1: no other code calls those constructors;
+//! - G1: every crate with a normal dependency on `euc_renderer` whose tests make a device is one
+//!   of [`CRATES`] or exempt in the targets file;
+//! - G2: every `impl RenderFeature` of those crates is in the targets file's feature list,
+//!   which `--full` writes.
+//!
+//! The allow-list, the targets file and the step in `pre-merge.ron` are qa-lead paths.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -35,7 +43,12 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-/// The crates whose tests make a renderer: the RHI-35 audit's 16.
+mod scan;
+
+/// The crates whose tests make a renderer: the RHI-35 audit's 16, and the three G1 found
+/// (reviews/p4w-pr914-review.md C3): `euc_client`, whose `page_ready` test makes the client's 3D
+/// feature set on a page, `euc_settings`, whose probe test times a render pass on a device, and
+/// `euc_engine_mcp`, whose capture tests draw.
 pub const CRATES: &[&str] = &[
     "euc_renderer",
     "euc_renderer_vt",
@@ -53,6 +66,9 @@ pub const CRATES: &[&str] = &[
     "euc_voxel",
     "euc_iso",
     "euc_ui",
+    "euc_client",
+    "euc_settings",
+    "euc_engine_mcp",
 ];
 
 /// The allow-list, from the workspace root (`engine/`).
@@ -82,7 +98,13 @@ pub const BUDGET: Duration = Duration::from_secs(10 * 60);
 /// A test slower than this is left out of the cover unless it alone creates a pipeline.
 pub const SLOW: Duration = Duration::from_secs(60);
 /// Test processes run at once.
-const JOBS: usize = 2;
+/// Half the cores, from 1 to 4: llvmpipe runs threads of its own (N2). 2 on the 4-core ci
+/// container.
+fn jobs() -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, |n| n.get() / 2)
+        .clamp(1, 4)
+}
 
 /// REND-48's recount (`ci-logs/p4w/rend48-recount-counts.log`): the allow-list may shrink below
 /// this, never grow past it (`the_allow_list_never_grows`).
@@ -416,11 +438,25 @@ pub struct Exempt {
     pub reason: String,
 }
 
+/// A crate that depends on `euc_renderer` and whose tests make a device but that the step
+/// leaves out (G1), with why.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CrateExempt {
+    pub name: String,
+    pub reason: String,
+}
+
 /// `ci/web-storage-targets.ron`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct Targets {
     #[serde(default)]
     pub exempt: Vec<Exempt>,
+    /// G1's exemptions.
+    #[serde(default)]
+    pub exempt_crates: Vec<CrateExempt>,
+    /// G2: the render features of [`CRATES`] when the file was derived, as `crate::Type`.
+    #[serde(default)]
+    pub features: Vec<String>,
     pub tests: Vec<TestId>,
 }
 
@@ -432,12 +468,20 @@ impl Targets {
     pub fn exempt_labels(&self) -> BTreeSet<String> {
         self.exempt.iter().map(|e| e.label.clone()).collect()
     }
+
+    pub fn exempt_crates(&self) -> BTreeMap<String, String> {
+        self.exempt_crates
+            .iter()
+            .map(|e| (e.name.clone(), e.reason.clone()))
+            .collect()
+    }
 }
 
 /// The targets file for a cover: each test with the pairs it is there for as a comment.
 pub fn write_targets(
     cover: &[TestRun],
-    exempt: &[Exempt],
+    kept: &Targets,
+    features: &BTreeSet<String>,
     full_runs: usize,
     pair_count: usize,
     source: &str,
@@ -453,12 +497,22 @@ pub fn write_targets(
         cover.len()
     );
     out.push_str("(\n    exempt: [\n");
-    for e in exempt {
+    for e in &kept.exempt {
         let _ = writeln!(
             out,
             "        (label: {:?}, reason: {:?}),",
             e.label, e.reason
         );
+    }
+    out.push_str("    ],\n    exempt_crates: [\n");
+    for e in &kept.exempt_crates {
+        let _ = writeln!(out, "        (name: {:?}, reason: {:?}),", e.name, e.reason);
+    }
+    out.push_str(
+        "    ],\n    // G2: the render features these tests were derived over.\n    features: [\n",
+    );
+    for feature in features {
+        let _ = writeln!(out, "        {feature:?},");
     }
     out.push_str("    ],\n    tests: [\n");
     for run in cover {
@@ -500,9 +554,9 @@ pub fn uncovered(runs: &[TestRun], targets: &Targets) -> BTreeSet<Pair> {
         .collect()
 }
 
-// ---------- K2: test devices take the profile ----------
+// ---------- The source checks: K2, N1, G1, G2 ----------
 
-/// Files a test-device check skips, with why. `Device::headless()` there is on purpose.
+/// Files K2 skips, with why. `Device::headless()` there is on purpose.
 const EXEMPT_FILES: &[(&str, &str)] = &[
     (
         "crates/rendering/euc_lighting/tests/bench.rs",
@@ -514,82 +568,160 @@ const EXEMPT_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Ways of making a GPU device that skip the test constructors: `Device::headless()`, and a
-/// `DeviceDesc::default()` passed to a device (a field read such as `.staging` is fine).
-fn skips_the_profile(line: &str) -> bool {
-    if line.contains("Device::headless()") {
-        return true;
-    }
-    line.match_indices("DeviceDesc::default()")
-        .any(|(at, found)| !line[at + found.len()..].starts_with('.'))
-}
+/// The crates K2 reads: [`CRATES`] and `euc_package`, whose PSO warm-up tests make devices.
+const K2_EXTRA: &[&str] = &["euc_package"];
 
-/// The test code of one source file: all of a file under `tests/` or `benches/`, and from the
-/// first `#[cfg(test)]` module on in any other.
-fn test_code(path: &Path, text: &str) -> Vec<(usize, String)> {
-    let in_test_dir = path.components().any(|part| {
-        part.as_os_str() == OsStr::new("tests") || part.as_os_str() == OsStr::new("benches")
-    });
-    let lines: Vec<&str> = text.lines().collect();
-    let start = if in_test_dir {
-        0
-    } else {
-        match lines.windows(2).position(|pair| {
-            pair[0].trim() == "#[cfg(test)]" && pair[1].trim_start().starts_with("mod ")
-        }) {
-            Some(at) => at,
-            None => return Vec::new(),
-        }
+/// Every crate directory under `crates/<group>/`, by its name.
+fn crate_dirs(root: &Path) -> BTreeMap<String, PathBuf> {
+    let mut dirs = BTreeMap::new();
+    let Ok(groups) = std::fs::read_dir(root.join("crates")) else {
+        return dirs;
     };
-    lines
-        .iter()
-        .enumerate()
-        .skip(start)
-        .map(|(index, line)| (index + 1, line.to_string()))
-        .collect()
-}
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
-            if path.file_name() != Some(OsStr::new("target")) {
-                rust_files(&path, out);
-            }
-        } else if path.extension() == Some(OsStr::new("rs")) {
-            out.push(path);
-        }
-    }
-}
-
-/// K2: test code under `crates/rendering` and `euc_package` makes GPU devices only through
-/// `Device::headless_for_test`, `Device::for_test` or `DeviceDesc::for_test`, so the profile
-/// reaches every test this step runs. Returns each line that does otherwise.
-pub fn check_test_devices(root: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    rust_files(&root.join("crates/rendering"), &mut files);
-    rust_files(&root.join("crates/build-ops/euc_package"), &mut files);
-    let mut found = Vec::new();
-    for path in files {
-        let relative = path.strip_prefix(root).unwrap_or(&path);
-        let name = relative.to_string_lossy().replace('\\', "/");
-        if EXEMPT_FILES.iter().any(|(exempt, _)| *exempt == name) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+    for group in groups.flatten() {
+        let Ok(crates) = std::fs::read_dir(group.path()) else {
             continue;
         };
-        for (number, line) in test_code(relative, &text) {
-            if skips_the_profile(&line) {
-                found.push(format!("{name}:{number}: {}", line.trim()));
+        for krate in crates.flatten() {
+            let path = krate.path();
+            if let Some(name) = path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .filter(|_| path.join("Cargo.toml").is_file())
+            {
+                dirs.insert(name.to_string(), path.clone());
+            }
+        }
+    }
+    dirs
+}
+
+fn shown(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// K2: test code in [`CRATES`] and `euc_package` makes GPU devices only through
+/// `Device::headless_for_test`, `Device::for_test` or `DeviceDesc::for_test`, so the profile
+/// reaches every test this step runs. Returns each place that does otherwise.
+pub fn check_test_devices(root: &Path) -> Vec<String> {
+    let dirs = crate_dirs(root);
+    let mut found = Vec::new();
+    for name in CRATES.iter().chain(K2_EXTRA) {
+        let Some(dir) = dirs.get(*name) else {
+            found.push(format!("{name}: no crate of that name under crates/"));
+            continue;
+        };
+        for source in scan::read_crate(dir) {
+            let name = shown(root, &source.path);
+            if EXEMPT_FILES.iter().any(|(exempt, _)| *exempt == name) {
+                continue;
+            }
+            for (number, what) in scan::devices_skipping_the_profile(&source) {
+                found.push(format!("{name}:{number}: {what}"));
             }
         }
     }
     found
+}
+
+/// N1: no code outside `euc_rhi`, test code and the test-only features calls a test
+/// constructor, so only test devices read `EUC_RHI_WEB_PROFILE` and `EUC_RHI_WEB_STORAGE_COUNT`.
+pub fn check_test_constructors(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for (name, dir) in crate_dirs(root) {
+        if name == "euc_rhi" {
+            continue;
+        }
+        for source in scan::read_crate(&dir) {
+            for (number, line) in scan::test_constructors_outside_tests(&source) {
+                found.push(format!("{}:{number}: {line}", shown(root, &source.path)));
+            }
+        }
+    }
+    found
+}
+
+/// G2: the render features of [`CRATES`], as `crate::Type`.
+pub fn render_features(root: &Path) -> BTreeSet<String> {
+    let dirs = crate_dirs(root);
+    CRATES
+        .iter()
+        .filter_map(|name| Some((*name, dirs.get(*name)?)))
+        .flat_map(|(name, dir)| scan::render_features(name, &scan::read_crate(dir)))
+        .collect()
+}
+
+/// G1: the crates with a normal dependency on `euc_renderer` whose tests make a device and that
+/// are neither in [`CRATES`] nor exempt in the targets file.
+fn unknown_renderer_crates(
+    cargo: &OsStr,
+    root: &Path,
+    targets: &Targets,
+) -> Result<Vec<String>, String> {
+    let output = Command::new(cargo)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(root)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|err| format!("web-storage: cargo metadata: {err}"))?;
+    if !output.status.success() {
+        return Err("web-storage: cargo metadata failed".into());
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("web-storage: cargo metadata: {err}"))?;
+    Ok(scan::unknown_renderer_crates(
+        &scan::packages(&metadata),
+        CRATES,
+        &targets.exempt_crates(),
+        scan::read_crate,
+    ))
+}
+
+/// The source checks, before anything runs. Returns what failed.
+fn source_checks(cargo: &OsStr, root: &Path, targets: &Targets, full: bool) -> Vec<String> {
+    let mut problems = Vec::new();
+    let skipping = check_test_devices(root);
+    if !skipping.is_empty() {
+        problems.push(format!(
+            "test code makes a GPU device without the test constructors, so it never takes the \
+             WebGPU profile; use Device::headless_for_test, Device::for_test or a desc from \
+             DeviceDesc::for_test:\n  {}",
+            skipping.join("\n  ")
+        ));
+    }
+    let outside = check_test_constructors(root);
+    if !outside.is_empty() {
+        problems.push(format!(
+            "a test constructor is called outside test code and the test-only features (N1):\n  {}",
+            outside.join("\n  ")
+        ));
+    }
+    match unknown_renderer_crates(cargo, root, targets) {
+        Ok(unknown) if !unknown.is_empty() => problems.push(format!(
+            "{} depend on euc_renderer and their tests make a device, but the step does not run \
+             them: add them to CRATES (xtask/src/web_storage.rs) and run --full, or exempt them \
+             in {TARGETS} with a reason (G1)",
+            unknown.join(", ")
+        )),
+        Ok(_) => {}
+        Err(err) => problems.push(err),
+    }
+    if !full {
+        let known: BTreeSet<&String> = targets.features.iter().collect();
+        let new: Vec<String> = render_features(root)
+            .into_iter()
+            .filter(|feature| !known.contains(feature))
+            .collect();
+        if !new.is_empty() {
+            problems.push(format!(
+                "a new render feature ({}): run --full and re-derive {TARGETS} (G2)",
+                new.join(", ")
+            ));
+        }
+    }
+    problems
 }
 
 // ---------- Running ----------
@@ -761,7 +893,7 @@ fn run_tests(binary: &Binary, names: &[String], native: bool) -> Result<Ran, Str
     })
 }
 
-/// Runs `jobs` on [`JOBS`] threads, in order of the returned results.
+/// Runs `jobs` on [`jobs()`] threads, in order of the returned results.
 fn parallel<T: Send + 'static, R: Send + 'static>(
     jobs: Vec<T>,
     work: impl Fn(T) -> R + Send + Sync + 'static,
@@ -771,7 +903,7 @@ fn parallel<T: Send + 'static, R: Send + 'static>(
     queue.lock().map(|mut q| q.reverse()).ok();
     let results = Arc::new(Mutex::new(Vec::with_capacity(total)));
     let work = Arc::new(work);
-    let threads: Vec<_> = (0..JOBS)
+    let threads: Vec<_> = (0..self::jobs())
         .map(|_| {
             let queue = Arc::clone(&queue);
             let results = Arc::clone(&results);
@@ -807,15 +939,6 @@ fn write_pairs(path: &Path, found: &BTreeMap<Pair, Counts>) -> Result<(), String
 
 /// Runs the step. Returns the summary line, or what failed.
 pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
-    let skipping = check_test_devices(root);
-    if !skipping.is_empty() {
-        return Err(format!(
-            "web-storage: test code makes a GPU device without the test constructors, so it \
-             never takes the WebGPU profile; use Device::headless_for_test, Device::for_test or \
-             DeviceDesc::for_test:\n  {}",
-            skipping.join("\n  ")
-        ));
-    }
     let allowed = parse_allow_list(
         &std::fs::read_to_string(root.join(ALLOW_LIST))
             .map_err(|err| format!("web-storage: cannot read {ALLOW_LIST}: {err}"))?,
@@ -824,6 +947,13 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         &std::fs::read_to_string(root.join(TARGETS))
             .map_err(|err| format!("web-storage: cannot read {TARGETS}: {err}"))?,
     )?;
+    let problems = source_checks(cargo, root, &targets, args.full);
+    if !problems.is_empty() {
+        return Err(format!(
+            "web-storage: {}",
+            problems.join("\n\nweb-storage: ")
+        ));
+    }
     let mode = if args.native {
         "native"
     } else {
@@ -878,8 +1008,9 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
     }
     let test_count: usize = jobs.iter().map(|(_, names)| names.len()).sum();
     println!(
-        "web-storage: running {test_count} tests in {} processes ({mode}, {JOBS} at a time)",
-        jobs.len()
+        "web-storage: running {test_count} tests in {} processes ({mode}, {} at a time)",
+        jobs.len(),
+        self::jobs()
     );
     let results = parallel(jobs.clone(), move |(binary, names)| {
         let ran = run_tests(&binary, &names, native);
@@ -987,9 +1118,11 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
                 slow.time.as_secs_f64()
             );
         }
+        let features = render_features(root);
         let text = write_targets(
             &new_cover,
-            &targets.exempt,
+            &targets,
+            &features,
             runs.len(),
             found.len(),
             &format!("{mode}, {} tests", runs.len()),
@@ -1012,6 +1145,21 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
             runs.iter().map(|r| r.time.as_secs_f64()).sum::<f64>(),
             candidate.display()
         );
+        let unlisted: Vec<&String> = features
+            .iter()
+            .filter(|feature| !targets.features.contains(feature))
+            .collect();
+        if !unlisted.is_empty() {
+            problems.push(format!(
+                "{TARGETS} does not list the render features {}; replace it with {}",
+                unlisted
+                    .iter()
+                    .map(|f| f.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                candidate.display()
+            ));
+        }
         let missing = uncovered(&runs, &targets);
         if !missing.is_empty() {
             for (label, sig) in &missing {
@@ -1213,13 +1361,13 @@ mod tests {
         assert_eq!(names(&picked), ["ab", "cd"]);
         assert!(slow.is_empty());
         let targets = Targets {
-            exempt: Vec::new(),
             tests: picked.iter().map(|run| run.test.clone()).collect(),
+            ..Targets::default()
         };
         assert!(uncovered(&runs, &targets).is_empty());
         let short = Targets {
-            exempt: Vec::new(),
             tests: vec![runs[1].test.clone()],
+            ..Targets::default()
         };
         assert_eq!(
             uncovered(&runs, &short),
@@ -1254,19 +1402,24 @@ mod tests {
     #[test]
     fn the_targets_file_round_trips() {
         let runs = [test("ab", 2, &["a", "b"])];
-        let text = write_targets(
-            &runs,
-            &[Exempt {
+        let kept = Targets {
+            exempt: vec![Exempt {
                 label: "test.pane".into(),
                 reason: "a fixture".into(),
             }],
-            10,
-            2,
-            "a log",
-        );
+            exempt_crates: vec![CrateExempt {
+                name: "euc_tool".into(),
+                reason: "makes no renderer".into(),
+            }],
+            ..Targets::default()
+        };
+        let features = BTreeSet::from(["euc_x::XFeature".to_string()]);
+        let text = write_targets(&runs, &kept, &features, 10, 2, "a log");
         let parsed = Targets::parse(&text).unwrap();
         assert_eq!(parsed.tests, vec![runs[0].test.clone()]);
         assert_eq!(parsed.exempt[0].label, "test.pane");
+        assert_eq!(parsed.exempt_crates, kept.exempt_crates);
+        assert_eq!(parsed.features, ["euc_x::XFeature"]);
         assert!(
             text.contains("// cargo test -p p --test t -- ab --exact: 2.0s, 2 pipelines: a#s, b#s")
         );
@@ -1303,32 +1456,241 @@ mod tests {
         assert!(Args::parse(vec!["--fast".into()]).is_err());
     }
 
+    /// A crate in memory: `(path under the crate, text)`.
+    fn fixture(files: &[(&str, &str)]) -> Vec<scan::Source> {
+        let dir = PathBuf::from("/c");
+        scan::sources(
+            &dir,
+            files
+                .iter()
+                .map(|(path, text)| (dir.join(path), text.to_string()))
+                .collect(),
+        )
+    }
+
+    fn skipping(sources: &[scan::Source], file: &str) -> Vec<usize> {
+        let source = sources
+            .iter()
+            .find(|s| s.path.ends_with(file))
+            .expect("the fixture's file");
+        scan::devices_skipping_the_profile(source)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect()
+    }
+
     #[test]
     fn test_devices_that_skip_the_profile_are_found() {
-        assert!(skips_the_profile("let d = Device::headless().unwrap();"));
-        assert!(skips_the_profile(
-            "create_device(id, &DeviceDesc::default())"
-        ));
-        assert!(skips_the_profile("    ..DeviceDesc::default()"));
-        assert!(!skips_the_profile(
-            "assert_eq!(DeviceDesc::default().staging, desc);"
-        ));
-        assert!(!skips_the_profile("Device::headless_for_test()"));
-        assert!(!skips_the_profile("..DeviceDesc::for_test()"));
-
-        let src = "fn tool() { Device::headless(); }\n#[cfg(test)]\nmod tests {\n    fn t() { Device::headless(); }\n}\n";
-        let lines = test_code(Path::new("crates/rendering/x/src/lib.rs"), src);
-        assert_eq!(lines.first().map(|(n, _)| *n), Some(2));
+        let src = "fn tool() { Device::headless(); }\n\
+                   #[cfg(test)]\n\
+                   mod tests {\n\
+                   \x20   fn a() { Device::headless(); }\n\
+                   \x20   fn b() { let d = DeviceDesc::default(); }\n\
+                   \x20   fn c() { assert_eq!(DeviceDesc::default().staging, x); }\n\
+                   \x20   fn d() { Device::headless_for_test(); }\n\
+                   }\n";
+        let crate_ = fixture(&[("src/lib.rs", src), ("tests/gpu.rs", src)]);
         assert_eq!(
-            lines.iter().filter(|(_, l)| skips_the_profile(l)).count(),
-            1,
+            skipping(&crate_, "src/lib.rs"),
+            [4, 5],
             "the tool's own device is not test code"
         );
-        let lines = test_code(Path::new("crates/rendering/x/tests/gpu.rs"), src);
-        assert_eq!(
-            lines.iter().filter(|(_, l)| skips_the_profile(l)).count(),
-            2
+        assert_eq!(skipping(&crate_, "tests/gpu.rs"), [1, 4, 5]);
+    }
+
+    /// C2 (reviews/p4w-pr914-review.md) 2: a test module declared out of line, by name or by
+    /// `#[path]`, is test code, and so is a module it declares.
+    #[test]
+    fn an_out_of_line_test_module_is_test_code() {
+        let crate_ = fixture(&[
+            ("src/lib.rs", "pub mod gpu;\n"),
+            (
+                "src/gpu/mod.rs",
+                "fn x() {}\n#[cfg(test)]\nmod chunks_tests;\n#[cfg(test)]\n#[path = \"other.rs\"]\nmod renamed;\n",
+            ),
+            ("src/gpu/chunks_tests.rs", "mod deeper;\nfn t() { Device::headless(); }\n"),
+            ("src/gpu/chunks_tests/deeper.rs", "fn t() { Device::headless(); }\n"),
+            ("src/gpu/other.rs", "fn t() { Device::headless(); }\n"),
+            ("src/gpu/shipped.rs", "fn t() { Device::headless(); }\n"),
+        ]);
+        assert_eq!(skipping(&crate_, "chunks_tests.rs"), [2]);
+        assert_eq!(skipping(&crate_, "deeper.rs"), [1]);
+        assert_eq!(skipping(&crate_, "other.rs"), [1]);
+        assert!(
+            skipping(&crate_, "shipped.rs").is_empty(),
+            "not declared from test code"
         );
+    }
+
+    /// C2 3: a `DeviceDesc` literal must be based on `DeviceDesc::for_test()`, and a device must
+    /// be made from a desc seen to come from it, across lines.
+    #[test]
+    fn a_desc_not_from_for_test_is_found() {
+        let src = "#[cfg(test)]\n\
+                   mod tests {\n\
+                   \x20   fn a() { let d = Device::headless_with(&DeviceDesc {\n\
+                   \x20       label: \"x\".into(),\n\
+                   \x20       ..Default::default()\n\
+                   \x20   }); }\n\
+                   \x20   fn b() { Device::headless_with(&DeviceDesc { label: \"x\".into(), ..DeviceDesc::for_test() }); }\n\
+                   \x20   fn c() { let desc = DeviceDesc { max_frames_in_flight: 2, label: \"y\".into(), staging: s, pso_cache: None, compressed_textures: true, web_profile: false, web_profile_storage_per_stage: None }; Device::headless_with(&desc); }\n\
+                   \x20   fn d() { let mut desc = DeviceDesc::for_test();\n\
+                   \x20       desc.label = \"z\".into();\n\
+                   \x20       instance.create_device(id, &desc); }\n\
+                   \x20   fn e(desc: &DeviceDesc) { Device::for_test(Device::headless_with(desc)); }\n\
+                   \x20   fn f() { instance.create_device_async(\n\
+                   \x20       id,\n\
+                   \x20       &made_elsewhere(),\n\
+                   \x20   ); }\n\
+                   \x20   fn helper() -> DeviceDesc { DeviceDesc::for_test() }\n\
+                   }\n";
+        let crate_ = fixture(&[("src/lib.rs", src)]);
+        assert_eq!(skipping(&crate_, "src/lib.rs"), [3, 8, 13]);
+        // Another crate's DeviceDesc (an input device) is not the RHI's.
+        let input = "use euc_platform::{DeviceDesc, RawInput};\n\
+                     fn t() { raw.connect(DeviceDesc { kind: Pad, ..Default::default() }); }\n\
+                     fn u() { Device::headless_with(&euc_rhi::DeviceDesc { ..Default::default() }); }\n";
+        let crate_ = fixture(&[("tests/input.rs", input)]);
+        assert_eq!(skipping(&crate_, "tests/input.rs"), [3]);
+    }
+
+    /// C2 4: every test module counts, whatever its cfg form; `any` and `not` do not.
+    #[test]
+    fn every_test_only_cfg_starts_test_code() {
+        assert!(scan::test_only_cfg("#[cfg(test)]"));
+        assert!(scan::test_only_cfg("#[cfg(all(test, feature = \"gpu\"))]"));
+        assert!(scan::test_only_cfg(
+            "#[cfg(all(not(target_arch = \"wasm32\"), test))]"
+        ));
+        assert!(scan::test_only_cfg("#[cfg(feature = \"test-support\")]"));
+        assert!(scan::test_only_cfg(
+            "#[cfg(any(test, feature = \"test-scene\"))]"
+        ));
+        assert!(!scan::test_only_cfg(
+            "#[cfg(any(test, feature = \"tools\"))]"
+        ));
+        assert!(!scan::test_only_cfg("#[cfg(not(test))]"));
+        assert!(!scan::test_only_cfg("#[cfg_attr(test, derive(Debug))]"));
+        let src = "#[cfg(test)]\n\
+                   mod first { fn a() {} }\n\
+                   fn shipped() { Device::headless(); }\n\
+                   #[cfg(all(test, not(target_arch = \"wasm32\")))]\n\
+                   mod second {\n\
+                   \x20   fn b() { let s = \"}\"; Device::headless(); }\n\
+                   }\n\
+                   impl X {\n\
+                   \x20   #[cfg(test)]\n\
+                   \x20   fn helper() { Device::headless(); }\n\
+                   }\n";
+        let crate_ = fixture(&[("src/lib.rs", src)]);
+        assert_eq!(skipping(&crate_, "src/lib.rs"), [6, 10]);
+    }
+
+    /// C2 1: K2 reads every crate the step runs, euc_ui under crates/gameplay among them.
+    #[test]
+    fn k2_reads_every_crate_the_step_runs() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let dirs = crate_dirs(&root);
+        for name in CRATES.iter().chain(K2_EXTRA) {
+            assert!(dirs.contains_key(*name), "{name}");
+        }
+        assert!(dirs["euc_ui"].ends_with("crates/gameplay/euc_ui"));
+    }
+
+    /// N1: a test constructor outside test code and the test-only features is found.
+    #[test]
+    fn test_constructors_outside_tests_are_found() {
+        let src = "pub fn tool() { Device::headless_for_test(); }\n\
+                   #[cfg(feature = \"test-scene\")]\n\
+                   pub fn scene() { Device::headless_for_test(); }\n\
+                   #[cfg(test)]\n\
+                   mod tests { fn t() { DeviceDesc::for_test(); } }\n\
+                   // Device::for_test( in a comment\n";
+        let crate_ = fixture(&[("src/lib.rs", src)]);
+        let found: Vec<usize> = scan::test_constructors_outside_tests(&crate_[0])
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
+        assert_eq!(found, [1]);
+    }
+
+    /// G1: a crate with a normal dependency on euc_renderer whose tests make a device fails
+    /// unless it is in CRATES or exempt; a dev-dependency or no device does not.
+    #[test]
+    fn a_crate_that_makes_renderers_outside_the_step_is_found() {
+        let metadata = serde_json::json!({ "packages": [
+            { "name": "euc_new", "manifest_path": "/w/new/Cargo.toml",
+              "dependencies": [{ "name": "euc_renderer", "kind": null }] },
+            { "name": "euc_dev_only", "manifest_path": "/w/dev/Cargo.toml",
+              "dependencies": [{ "name": "euc_renderer", "kind": "dev" }] },
+            { "name": "euc_no_device", "manifest_path": "/w/none/Cargo.toml",
+              "dependencies": [{ "name": "euc_renderer", "kind": null }] },
+            { "name": "euc_renderer_user", "manifest_path": "/w/user/Cargo.toml",
+              "dependencies": [{ "name": "euc_renderer", "kind": null }] },
+            { "name": "euc_exempt", "manifest_path": "/w/exempt/Cargo.toml",
+              "dependencies": [{ "name": "euc_renderer", "kind": null }] },
+        ]});
+        let packages = scan::packages(&metadata);
+        let read = |dir: &Path| {
+            let text = if dir.ends_with("none") {
+                "fn f() {}\n"
+            } else {
+                "#[cfg(test)]\nmod tests { fn t() { Device::headless_for_test(); } }\n"
+            };
+            scan::sources(dir, vec![(dir.join("src/lib.rs"), text.to_string())])
+        };
+        let exempt = BTreeMap::from([("euc_exempt".to_string(), "why".to_string())]);
+        assert_eq!(
+            scan::unknown_renderer_crates(&packages, &["euc_renderer_user"], &exempt, read),
+            ["euc_new"]
+        );
+    }
+
+    /// G1 on the tree: every crate that makes a renderer in its tests is run or exempt.
+    #[test]
+    fn every_crate_that_makes_renderers_is_run() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let targets =
+            Targets::parse(&std::fs::read_to_string(root.join(TARGETS)).unwrap()).unwrap();
+        assert_eq!(
+            unknown_renderer_crates(&cargo, &root, &targets).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    /// G2: render features are read from non-test code, and the checked-in targets file lists
+    /// every one of the tree's.
+    #[test]
+    fn render_features_are_found_and_listed() {
+        let src = "impl RenderFeature for SkyFeature {\n}\n\
+                   impl<T: Send> euc_renderer::RenderFeature for Generic<T> {}\n\
+                   impl Other for NotOne {}\n\
+                   #[cfg(test)]\n\
+                   mod tests { impl RenderFeature for TestOnly {} }\n";
+        let crate_ = fixture(&[("src/lib.rs", src)]);
+        assert_eq!(
+            scan::render_features("euc_x", &crate_),
+            BTreeSet::from([
+                "euc_x::Generic".to_string(),
+                "euc_x::SkyFeature".to_string()
+            ])
+        );
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let targets =
+            Targets::parse(&std::fs::read_to_string(root.join(TARGETS)).unwrap()).unwrap();
+        let listed: BTreeSet<String> = targets.features.into_iter().collect();
+        let found = render_features(&root);
+        assert!(!found.is_empty());
+        let missing: Vec<&String> = found.difference(&listed).collect();
+        assert!(missing.is_empty(), "run --full and re-derive: {missing:?}");
+    }
+
+    /// N1 on the tree.
+    #[test]
+    fn the_test_constructors_stay_in_test_code() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        assert_eq!(check_test_constructors(&root), Vec::<String>::new());
     }
 
     /// K2 on the tree as it is: every test device under crates/rendering and euc_package takes
