@@ -1363,7 +1363,7 @@ wind texture is refused.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VFX-09 | review |
+| P4m | S | VFX-09 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VFX-09 done ruling (`reviews/done-sweep/batch20-ruling-b.md` B2), from the non-blocking
 notes 3 and 4 of `reviews/vfx09-pr225-review.md`. The `as u16` casts in `impact.rs` silently truncate
@@ -1376,7 +1376,9 @@ behaviour.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (impacts).
 
-**Built (review).** `ImpactTable::cook` refuses a table with more cues, effect names or decal names than `MAX_IMPACT_TABLE_ENTRIES` (65,534) with `ImpactTableIssue::TooLarge { what, count }`. The `u16` indices are narrowed while the table is built and the size is checked after, so a table over the limit is refused before its truncated indices can be used. A NaN scale also places no mark now, where before it counted as `failed`. `Impacts::fire` spawns no decal when the cue's scale is 0: no mark at that energy is the curve's answer, not a failure, so `stats().failed` stays put. Tests: `tests/impacts.rs::a_table_over_the_index_limit_is_refused` and `a_zero_scale_leaves_no_mark_and_fails_nothing`.
+**Built.** `ImpactTable::cook` refuses a table with more cues, effect names or decal names than `MAX_IMPACT_TABLE_ENTRIES` (65,534) with `ImpactTableIssue::TooLarge { what, count }`. The `u16` indices are narrowed while the table is built and the size is checked after, so a table over the limit is refused before its truncated indices can be used. A NaN scale also places no mark now, where before it counted as `failed`. `Impacts::fire` spawns no decal when the cue's scale is 0: no mark at that energy is the curve's answer, not a failure, so `stats().failed` stays put. Tests: `tests/impacts.rs::a_table_over_the_index_limit_is_refused` and `a_zero_scale_leaves_no_mark_and_fails_nothing`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row VFX-24; record `reviews/done-sweep/VFX-24.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VFX-25 One occluder cap, enforced by gameplay
 

@@ -984,7 +984,7 @@ Tests (`scope.rs`): `parallel_rows_splits_several_buffers_in_step`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-05 | review |
+| P4m | S | KERN-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-05 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A2). `AppDesc::from_settings`
 has no caller outside its own tests: every `App::new` on main passes `AppDesc::default()` or a
@@ -1004,7 +1004,7 @@ Play at 60 Hz. A session opened with `kernel.deterministic: true` runs its jobs 
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (settings).
 
-**Built (review).** `euc_kernel/src/settings.rs`: `KERNEL_SETTINGS` (the settings file, built in),
+**Built.** `euc_kernel/src/settings.rs`: `KERNEL_SETTINGS` (the settings file, built in),
 `kernel_catalogue`, `kernel_settings(config, session)` (the game's `config/runtime-kernel.ron`,
 missing meaning defaults, resolved, then the session's values checked as `SessionValues` and
 layered last) and `AppDesc::from_game_config`. Play passes `Session` settings as repeated
@@ -1035,11 +1035,13 @@ order and the test checks both, saying so; review N6), `euc_client`
 `client_job_pool_follows_kernel_workers`. No test compiles a scaffolded game: the flow's test
 checks the program's calls and runs the same calls over the folder the flow wrote.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row KERN-23; record `reviews/done-sweep/KERN-23.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ### KERN-24 Server loop soak, thread CPU time and metrics
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | KERN-10 | review |
+| P4m | M | KERN-10 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-10 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A2) for KERN-10's Still
 open: a `server_tick_soak` at 128 Hz against the spec's jitter row (≤ 0.2 ms p99), run on the
@@ -1053,7 +1055,7 @@ setting here.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop).
 
-**Built (review).** `euc_platform::time::thread_cpu_ns()` (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`
+**Built.** `euc_platform::time::thread_cpu_ns()` (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`
 on Linux, Android, macOS and iOS; `GetThreadTimes`, kernel plus user, on Windows; `None` in a
 browser), two `unsafe` calls with `// SAFETY:` comments in the crate that may hold them, checked
 for Windows, macOS and wasm32 with `cargo check --target`. `LoopClock::thread_cpu_ns` (default
@@ -1072,6 +1074,8 @@ thread clock to it in shipped code. Tests: `euc_platform` `the_thread_clock_coun
 `euc_kernel` `busy_time_is_thread_cpu_time_when_the_clock_has_one`,
 `system_clock_reads_the_thread_clock_it_is_given`; `euc_diagnostics`
 `server_ticks_publish_as_registered_metrics` (a headless app, N ticks on `ManualLoopClock`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row KERN-24; MARK WITH CARRY, the server soak's Person check carried to VER-20 (already at `verification.md`:2055); record `reviews/done-sweep/KERN-24.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### KERN-25 A profiler zone ends on the thread that began it
 
@@ -1117,7 +1121,7 @@ runs. Keep `entered`/`exited`, and add ordered `entries()` and `exits()` cleared
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-26 | review |
+| P4m | S | KERN-26 | done |
 
 **Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P5). Give `Plugin` a
 `shutdown` hook the app runs in reverse plugin order when it exits, within the spec's 2 s drain
@@ -1129,7 +1133,7 @@ headless server is finished by the hook, not the drop.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (item 15).
 
-**Built (review).** `EnginePlugin::shutdown(&self) -> Option<ShutdownHook>`, where `ShutdownHook`
+**Built.** `EnginePlugin::shutdown(&self) -> Option<ShutdownHook>`, where `ShutdownHook`
 is `Box<dyn FnOnce(&mut App, Duration) + Send>`: `add_plugin` borrows its plugin, so the app
 takes the hook after `build` instead of keeping the plugin (the spec's sketch has
 `shutdown(&self, &mut App)`; a person may want the sketch updated). `App::shutdown()` runs the
@@ -1147,6 +1151,8 @@ panic's unwind); `euc_replication` `tests/handshake.rs`
 is still alive) and `a_recording_left_by_a_panic_is_finished_by_the_drop`, and
 `the_shutdown_hook_waits_at_least_the_floor_and_at_most_the_limit`. Not built: draining
 jobs against the limit and logging jobs still running (the pool drains when the app drops).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row KERN-27; record `reviews/done-sweep/KERN-27.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### KERN-28 Every standard material domain in the game client
 
