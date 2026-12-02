@@ -2688,7 +2688,9 @@ nightly, not pre-merge. Headless Chromium gives no WebGPU adapter by default: it
 `--enable-unsafe-webgpu` and SwiftShader's fallback adapter (`--use-webgpu-adapter=swiftshader`
 or its current equivalent), whose limits are tighter than a desktop GPU's, so its goldens are
 kept apart from the native lavapipe goldens. The RHI-35 audit's fix WPs are its dependencies,
-and VER-42's allow-list must be empty when it starts.
+and VER-42's allow-list must be empty when it starts. Before it runs, `xtask web-storage --full`
+passes at its head (`reviews/p4w-ver42-budget-ruling.md` §3), so the subset the pre-merge step runs
+still creates every pipeline.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
 
@@ -3117,16 +3119,31 @@ pending entry without a filed WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | RHI-35 | todo |
+| P4w | S | RHI-35 | review |
 
 **Goal.** Filed by the RHI-35 audit (ruling `reviews/p4w-rhi35-plan-ruling.md` Q5). A ratchet in
 `xtask ci`, so nothing new goes over budget while REND-48, GEOM-28, MAT-24 and CHAR-24 are built.
 Under `EUC_RHI_WEB_PROFILE=1`, with the per-stage storage count that the audit's pass 4 used built
-into `euc_rhi` behind the same test-only path, it runs the renderer-creating tests and compares the
-pipelines over 8 storage buffers in a stage with a checked-in allow-list, starting from REND-48's recount: the 6 `geometry.*` computes, at `cull.vis`, `cull_late.vis` and `vis_late_begin` 13, `cull` and `cull_late` 10 and `meshlet_cull` 9 (`ci-logs/p4w/rend48-recount-counts.log`). It fails on a pipeline not on the list or a listed one whose count rose, and prints what
-shrank; each fix WP removes its entries. When the list is empty the step becomes the full profile
-run of the 3D crates' tests. Its ci time budget is set here, about 10 minutes. Its `pre-merge.ron`
-step and the allow-list are qa-lead paths: that sign-off goes through the PR's review file.
+into `euc_rhi` behind the same test-only path, test devices log every pipeline they create (label,
+layout signature, storage buffers per stage), and the step compares the pipelines over 8 storage
+buffers in a stage with a checked-in allow-list, starting from REND-48's recount: the 6
+`geometry.*` computes, at `cull.vis`, `cull_late.vis` and `vis_late_begin` 13, `cull` and
+`cull_late` 10 and `meshlet_cull` 9 (`ci-logs/p4w/rend48-recount-counts.log`). It fails on a
+pipeline not on the list or a listed one whose count rose, and prints what shrank; each fix WP
+removes its entries. When the list is empty the step becomes the full profile run of the 3D crates'
+tests.
+
+Which tests it runs (`reviews/p4w-ver42-budget-ruling.md`): `xtask web-storage --full` runs every
+test of the 16 renderer-creating crates, one process a test, and derives the cheapest set of tests
+that together create every (label, signature) pair, leaving out tests over 60 s unless one alone
+creates a pair (reported). The set is `ci/web-storage-targets.ron`; `--full` fails and prints a new
+cover when the file no longer creates every pair. The pre-merge step runs only that set, after the
+test steps and on their binaries, with a 10-minute budget (warm, the 4-core ci container on
+llvmpipe) that warns and never fails; the change that pushes it over trims the set. `--full` is
+required evidence at VER-42's landing, in every done-sweep batch that marks a rendering WP, and
+before VER-32 runs; GEOM-28 and later fix WPs show their entries gone with it. Its `pre-merge.ron`
+step, the allow-list and the targets file are qa-lead paths: that sign-off goes through the PR's
+review file.
 - Before the allow-list is taken (K2, `reviews/p4w-pr901-review.md`): `euc_package/tests/pso_warmup.rs`,
   `euc_materials/tests/gpu.rs` and `euc_materials/tests/pso_cook.rs` make devices with
   `Device::headless()`, which the profile never reaches. They switch to
@@ -3143,7 +3160,49 @@ step and the allow-list are qa-lead paths: that sign-off goes through the PR's r
   (below WebGPU defaults)".
 
 **Tests.** A pipeline added over 8 fails the step; a listed one that rises fails it; one that
-shrinks passes and is printed; the allow-list cannot grow without failing; the first allow-list has no `renderer.*`, `materials.*` or character entry, which shows REND-48's, MAT-24's and CHAR-24's entries gone (`reviews/done-sweep/p4w-batch-a-ruling.md` Q4).
+shrinks passes and is printed; the allow-list cannot grow without failing; the subset creates every
+pair the full run creates, including every pair that exists only under the profile; three mutations
+(a listed count raised, a profile-only pipeline taken over 8, a new pipeline over 8) each fail the
+step; the step runs in 10 minutes or less in the full ci; the first allow-list has no `renderer.*`, `materials.*` or character entry, which shows REND-48's, MAT-24's and CHAR-24's entries gone (`reviews/done-sweep/p4w-batch-a-ruling.md` Q4).
+
+**Built.** `cargo run -p xtask -- web-storage [--full] [--native]`, the `web storage` step of
+`pre-merge.ron` (`xtask/src/web_storage.rs`):
+- K3: `DeviceDesc::web_profile_storage_per_stage` lifts the storage buffers per stage under the
+  profile, capped at the adapter's limit and never on wasm32. Only `DeviceDesc::for_test()` sets
+  it, from `EUC_RHI_WEB_STORAGE_COUNT`, with or without the profile; `profile()` takes it as an
+  argument and reads no variable. Such a device writes one stderr line per pipeline it creates:
+  label, layout signature (a hash of its bind group layouts), storage buffers per stage counted as
+  WebGPU counts them (a binding array by its length) and the test's thread name.
+- N2: the adapter line says "default limits" or "adapter limits (below WebGPU defaults)", and
+  names a lifted count.
+- K2: `pso_warmup.rs`, `euc_materials`' `gpu.rs` and `pso_cook.rs` (and `euc_rhi`'s `lost.rs`) make
+  their devices with `Device::headless_for_test()`, keeping their `unwrap` or `expect`;
+  `euc_rhi`'s conformance tests and `euc_rhi_vulkan`'s tests take `DeviceDesc::for_test()`. The step
+  first refuses a `Device::headless()` or a device-making `DeviceDesc::default()` in test code
+  (`tests/`, `benches/`, and a `#[cfg(test)]` module on) under `crates/rendering` and
+  `euc_package`. Exempt: `euc_lighting/tests/bench.rs`, and `euc_rhi/tests/web_profile.rs`, which
+  shows a device made outside the test constructors never takes the profile.
+- `--full` builds the 16 crates' test binaries, runs each of their 1,996 tests in a process of its
+  own (two at a time), and derives the cover: greedy by new pairs a second, then pruned of picks
+  the rest already cover. It writes the cover to `target/web-storage/targets.ron`, with each
+  test's command, time and pairs as comments, and fails when `ci/web-storage-targets.ron` misses a
+  pair. The step without `--full` runs only the targets file's tests and fails on a pair over 8
+  that the allow-list does not hold or that rose, and on a test that fails. `--native` runs either
+  without the profile; `--out` writes the pairs seen.
+- The full run with the profile that derived the cover
+  (`ci-logs/p4w/ver42-full-profile-derive.log`) creates 574 pairs, and
+  exactly the allow-list's 6 over 8; the cover is 84 tests (285 s of the 5,442 s all tests take,
+  run one by one). Natively (`ver42-full-native-derive.log`) the same 6, and 576 pairs: the profile's 574
+  and `renderer.wireframe.static` and `.skinned`, which need a feature WebGPU lacks. No pair exists
+  only under the profile, because the engine's profile-dependent branches (BC textures, timestamps,
+  `rg11b10` targets, `indirect_first_instance`) change formats, queries and
+  whether a pass runs, not bind group layouts. No test over 60 s alone creates a pair, so none
+  is reported. The targets file is that cover, with no exemptions.
+- The subset (`ver42-subset-profile.log`, `ver42-subset-native.log`) creates the full run's pairs
+  and the same 6, in about 2 minutes (125 s). Three mutations (`ver42-p3-m1.log` to `m3`) each fail it:
+  `geometry.meshlet_cull` raised to 10 (risen); `lighting.reference`, which one test of the 1,996
+  creates, taken to 9 (new; it stands for a profile-only pipeline, since there is none); and a new
+  9-buffer compute in `EnvironmentFeature`'s register (new).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-35.
 

@@ -147,7 +147,7 @@ fn a_new_device_after_loss_works() {
     submit(&device, "before", 1);
     device.simulate_loss("reset");
     drop(device);
-    let device = Device::headless().expect("recreated");
+    let device = Device::headless_for_test().expect("recreated");
     assert!(!device.is_lost());
     let target = buffer(&device, "again");
     device.write_buffer(target, 0, &[7; 16]).unwrap();

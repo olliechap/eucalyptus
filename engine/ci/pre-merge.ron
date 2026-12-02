@@ -77,6 +77,12 @@
         (name: "test ui materials", step: Cargo(["test", "-p", "euc_ui", "--features", "materials", "--test", "materials"])),
         // The same, tested: cell deltas saved and loaded with a streamed world (GAME-45).
         (name: "test gameplay world saves", step: Cargo(["test", "-p", "euc_gameplay", "--features", "world", "--test", "save_cells"])),
+        // The tests of ci/web-storage-targets.ron under the WebGPU profile, after the test
+        // steps, on the binaries "test" built: no pipeline over 8 storage buffers in a stage that
+        // ci/web-storage-allow.ron does not list, and no listed one rising. `web-storage --full`
+        // derives the targets (VER-42; approved by the reviewer,
+        // reviews/p4w-ver42-budget-ruling.md).
+        (name: "web storage", step: Xtask(["web-storage"])),
         (name: "determinism", step: Xtask(["determinism"])),
         // euc_memory's library tests under Miri on the nightly xtask pins, the virtual-memory tests
         // on its heap backend (MEM-15); then euc_kernel's scoped-job tests, whose jobs borrow

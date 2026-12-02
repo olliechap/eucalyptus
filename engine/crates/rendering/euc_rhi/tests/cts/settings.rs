@@ -128,7 +128,7 @@ fn a_device_made_from_the_settings_gets_their_staging_cap() {
     let settings = RhiSettings::from_lookup(&lookup(&pairs));
     let Some(device) = device_with(&DeviceDesc {
         staging: settings.staging_desc(),
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     }) else {
         return;
     };

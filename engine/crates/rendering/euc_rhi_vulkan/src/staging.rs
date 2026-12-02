@@ -676,7 +676,7 @@ mod tests {
         })
         .ok()?;
         let best = instance.best_adapter()?;
-        instance.create_device(best, &DeviceDesc::default()).ok()
+        instance.create_device(best, &DeviceDesc::for_test()).ok()
     }
 
     const RW: BufferUsage = BufferUsage::STORAGE

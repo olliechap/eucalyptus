@@ -273,7 +273,7 @@ needs! {
                 cap_bytes: STAGING_CHUNK_BYTES,
                 backing: StagingBacking::Auto,
             },
-            ..DeviceDesc::default()
+            ..DeviceDesc::for_test()
         }) else {
             return;
         };
@@ -304,7 +304,7 @@ fn over_cap_chunks_go_once_the_gpu_is_done() {
             cap_bytes: STAGING_CHUNK_BYTES,
             backing: StagingBacking::Auto,
         },
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     }) else {
         return;
     };

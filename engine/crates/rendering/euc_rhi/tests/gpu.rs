@@ -56,7 +56,7 @@ fn the_async_device_matches_the_blocking_one() {
         let instance = Instance::new_async(&InstanceDesc::default()).await?;
         let adapter = instance.best_adapter().ok_or(RhiError::NoAdapter)?;
         instance
-            .create_device_async(adapter, &DeviceDesc::default())
+            .create_device_async(adapter, &DeviceDesc::for_test())
             .await
     });
     let Some(device) = Device::for_test(made) else {

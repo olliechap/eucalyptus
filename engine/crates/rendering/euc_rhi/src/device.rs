@@ -119,6 +119,13 @@ pub struct DeviceDesc {
     /// driver what a page would refuse. A no-op on a page, whose browser sets the profile.
     /// [`DeviceDesc::for_test`] sets it from [`WEB_PROFILE_VAR`].
     pub web_profile: bool,
+    /// Counts pipelines' storage buffers for `xtask web-storage` (VER-42): every new pipeline
+    /// writes a [`STORAGE_COUNT_LINE`] to stderr, and under [`Self::web_profile`] the storage
+    /// buffers allowed per stage are lifted to this (capped at the adapter's own limit), so a
+    /// run counts the pipelines over WebGPU's 8 instead of failing at the first. Without the
+    /// profile nothing is lifted and the lines are the native count. Only
+    /// [`DeviceDesc::for_test`] sets it, from [`WEB_STORAGE_COUNT_VAR`]; never on a page.
+    pub web_profile_storage_per_stage: Option<u32>,
 }
 
 impl DeviceDesc {
@@ -127,6 +134,7 @@ impl DeviceDesc {
     pub fn for_test() -> Self {
         Self {
             web_profile: web_profile_requested(),
+            web_profile_storage_per_stage: web_storage_count_requested(),
             ..Self::default()
         }
     }
@@ -141,6 +149,7 @@ impl Default for DeviceDesc {
             pso_cache: None,
             staging: StagingDesc::default(),
             web_profile: false,
+            web_profile_storage_per_stage: None,
         }
     }
 }
@@ -368,20 +377,29 @@ pub(crate) fn device_limits(supported: &wgpu::Limits) -> wgpu::Limits {
 /// with `web` (RHI-35, [`WEB_PROFILE_VAR`]) only the features WebGPU defines, without
 /// immediates, and exactly its default
 /// limits. An adapter below those defaults keeps its own limits, as a browser's would.
+///
+/// `storage_per_stage` (VER-42, [`DeviceDesc::web_profile_storage_per_stage`]) lifts the
+/// storage buffers per stage under the profile to that many, never past the adapter's own.
 pub(crate) fn profile(
     features: wgpu::Features,
     supported: &wgpu::Limits,
     web: bool,
+    storage_per_stage: Option<u32>,
 ) -> (wgpu::Features, wgpu::Limits) {
     if !web {
         return (features, device_limits(supported));
     }
     let defaults = wgpu::Limits::default();
-    let limits = if defaults.check_limits(supported) {
+    let mut limits = if defaults.check_limits(supported) {
         defaults
     } else {
         supported.clone()
     };
+    if let Some(lifted) = storage_per_stage {
+        limits.max_storage_buffers_per_shader_stage = lifted
+            .min(supported.max_storage_buffers_per_shader_stage)
+            .max(limits.max_storage_buffers_per_shader_stage);
+    }
     // `wgpu` counts immediates as a WebGPU feature (a proposal); no browser ships it yet.
     let web = wgpu::Features::all_webgpu_mask() - wgpu::Features::IMMEDIATES;
     (features & web, limits)
@@ -399,7 +417,12 @@ async fn request_device(
         features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
     }
     let web = desc.web_profile && !cfg!(target_arch = "wasm32");
-    let (features, limits) = profile(features, &adapter.limits(), web);
+    let (features, limits) = profile(
+        features,
+        &adapter.limits(),
+        web,
+        desc.web_profile_storage_per_stage,
+    );
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some(&desc.label),
@@ -480,7 +503,7 @@ impl LayoutStore {
             .map(|(_, layout)| layout.clone())
     }
 
-    fn desc(&self, handle: BindGroupLayout) -> Option<BindGroupLayoutDesc> {
+    pub(crate) fn desc(&self, handle: BindGroupLayout) -> Option<BindGroupLayoutDesc> {
         let raw = handle.raw();
         self.layouts
             .lock()
@@ -1082,6 +1105,12 @@ pub(crate) struct Shared {
     pass_timer: Mutex<crate::pass_timer::PassTimer>,
     /// Whether it was made with [`DeviceDesc::web_profile`] (RHI-35).
     web_profile: bool,
+    /// With the profile, whether the adapter is below WebGPU's default limits, so the device
+    /// kept the adapter's own (VER-42's N2).
+    web_below_defaults: bool,
+    /// With [`DeviceDesc::web_profile_storage_per_stage`], the storage buffers per stage the
+    /// device was given; every new pipeline is logged (VER-42).
+    storage_audit: Option<u32>,
     /// Kept so surfaces made from it stay valid for the device's life.
     _instance: wgpu::Instance,
 }
@@ -1090,6 +1119,28 @@ pub(crate) struct Shared {
 /// sets [`DeviceDesc::web_profile`] in [`DeviceDesc::for_test`], and so in
 /// [`Device::headless_for_test`]. A device made any other way never reads it.
 pub const WEB_PROFILE_VAR: &str = "EUC_RHI_WEB_PROFILE";
+
+/// The environment variable that makes a test device log every pipeline's storage buffers per
+/// stage and, under [`WEB_PROFILE_VAR`], lifts its limit to the variable's number, so `xtask
+/// web-storage` can count the pipelines over WebGPU's 8 (VER-42): it sets
+/// [`DeviceDesc::web_profile_storage_per_stage`] in [`DeviceDesc::for_test`] only.
+pub const WEB_STORAGE_COUNT_VAR: &str = "EUC_RHI_WEB_STORAGE_COUNT";
+
+/// WebGPU's guaranteed storage buffers per shader stage (VER-42).
+pub const WEBGPU_STORAGE_PER_STAGE: u32 = 8;
+
+/// The start of the line a counting device writes to stderr for each new pipeline, followed by
+/// `<label> sig=<layout signature> vertex=V fragment=F compute=C test=<thread>`. `xtask
+/// web-storage` reads it (VER-42).
+pub const STORAGE_COUNT_LINE: &str = "euc_rhi pipeline storage:";
+
+/// [`WEB_STORAGE_COUNT_VAR`] as a number, if it is set to one. Never on a page.
+pub fn web_storage_count_requested() -> Option<u32> {
+    if cfg!(target_arch = "wasm32") {
+        return None;
+    }
+    std::env::var(WEB_STORAGE_COUNT_VAR).ok()?.parse().ok()
+}
 
 /// Whether [`WEB_PROFILE_VAR`] is `1`. Never on a page, whose browser sets the profile itself.
 pub fn web_profile_requested() -> bool {
@@ -1124,11 +1175,7 @@ fn device_for_test(made: Result<Device, RhiError>, required: bool) -> Option<Dev
                     info.device_type,
                     info.backend,
                     info.driver_version,
-                    if device.web_profile() {
-                        ", with WebGPU's features and default limits (EUC_RHI_WEB_PROFILE=1)"
-                    } else {
-                        ""
-                    }
+                    profile_note(&device)
                 );
             });
             Some(device)
@@ -1140,6 +1187,27 @@ fn device_for_test(made: Result<Device, RhiError>, required: bool) -> Option<Dev
         Err(RhiError::NoAdapter) => None,
         Err(err) => panic!("device: {err}"),
     }
+}
+
+/// What the adapter line adds: under the WebGPU profile, which limits it took (VER-42's N2);
+/// and whether pipelines' storage buffers are counted, at what limit.
+fn profile_note(device: &Device) -> String {
+    let mut note = String::new();
+    if device.web_profile() {
+        let limits = if device.shared.web_below_defaults {
+            "adapter limits (below WebGPU defaults)"
+        } else {
+            "default limits"
+        };
+        note = format!(", with WebGPU's features and {limits} ({WEB_PROFILE_VAR}=1)");
+    }
+    if let Some(count) = device.shared.storage_audit {
+        note.push_str(&format!(
+            ", pipelines' storage buffers counted with {count} allowed per stage \
+             ({WEB_STORAGE_COUNT_VAR})"
+        ));
+    }
+    note
 }
 
 /// The GPU device. Cheap to clone (`Arc` inside); every method is thread-safe.
@@ -1262,9 +1330,20 @@ impl Device {
             .with_page(page),
         );
         pipelines.attach_timeline(&timeline);
+        let web_profile = desc.web_profile && !cfg!(target_arch = "wasm32");
+        let storage_audit = desc
+            .web_profile_storage_per_stage
+            .filter(|_| !cfg!(target_arch = "wasm32"))
+            .map(|_| device.limits().max_storage_buffers_per_shader_stage);
+        if storage_audit.is_some() {
+            pipelines.audit_storage();
+        }
         Device {
             shared: Arc::new(Shared {
-                web_profile: desc.web_profile && !cfg!(target_arch = "wasm32"),
+                web_profile,
+                web_below_defaults: web_profile
+                    && !wgpu::Limits::default().check_limits(&adapter.limits()),
+                storage_audit,
                 label: desc.label.clone(),
                 adapter,
                 device,
@@ -3285,7 +3364,7 @@ mod browser_tests {
             max_bind_groups: 8,
             ..wgpu::Limits::default()
         };
-        let (features, limits) = profile(wanted_features(), &desktop, true);
+        let (features, limits) = profile(wanted_features(), &desktop, true, None);
         for native in [
             wgpu::Features::IMMEDIATES,
             wgpu::Features::MULTI_DRAW_INDIRECT_COUNT,
@@ -3306,12 +3385,43 @@ mod browser_tests {
         assert_eq!(limits, wgpu::Limits::default());
         assert_eq!(limits.max_storage_buffers_per_shader_stage, 8);
 
-        let (features, limits) = profile(wanted_features(), &desktop, false);
+        let (features, limits) = profile(wanted_features(), &desktop, false, None);
         assert_eq!(features, wanted_features());
         assert_eq!(limits.max_storage_buffers_per_shader_stage, 64);
 
         let small = wgpu::Limits::downlevel_webgl2_defaults();
-        assert_eq!(profile(wanted_features(), &small, true).1, small);
+        assert_eq!(profile(wanted_features(), &small, true, None).1, small);
+    }
+
+    /// VER-42: a lifted storage count raises only that limit, never past the adapter's own,
+    /// never below the default, and only under the profile.
+    #[test]
+    fn a_lifted_storage_count_raises_only_that_limit() {
+        let desktop = wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 64,
+            ..wgpu::Limits::default()
+        };
+        let (_, limits) = profile(wanted_features(), &desktop, true, Some(32));
+        assert_eq!(limits.max_storage_buffers_per_shader_stage, 32);
+        assert_eq!(
+            wgpu::Limits {
+                max_storage_buffers_per_shader_stage: 8,
+                ..limits
+            },
+            wgpu::Limits::default()
+        );
+        let (_, limits) = profile(wanted_features(), &desktop, true, Some(128));
+        assert_eq!(limits.max_storage_buffers_per_shader_stage, 64, "capped");
+        let (_, limits) = profile(wanted_features(), &desktop, true, Some(2));
+        assert_eq!(
+            limits.max_storage_buffers_per_shader_stage, 8,
+            "never below"
+        );
+        let (_, limits) = profile(wanted_features(), &desktop, false, Some(32));
+        assert_eq!(
+            limits.max_storage_buffers_per_shader_stage, 64,
+            "native ignores it"
+        );
     }
 
     /// RHI-33: a page's async instance asks for WebGPU first and WebGL2 after it; the blocking

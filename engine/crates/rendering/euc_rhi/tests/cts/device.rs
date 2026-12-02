@@ -27,7 +27,7 @@ needs! {
 fn headless_with_keeps_the_label() {
     let Some(device) = device_with(&DeviceDesc {
         label: "cts.labelled".into(),
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     }) else {
         return;
     };
@@ -39,7 +39,7 @@ fn frames_in_flight_come_from_the_desc() {
     for frames in 1..=3u8 {
         let Some(device) = device_with(&DeviceDesc {
             max_frames_in_flight: frames,
-            ..DeviceDesc::default()
+            ..DeviceDesc::for_test()
         }) else {
             return;
         };
@@ -71,7 +71,7 @@ needs! {
     fn end_frame_with_one_frame_in_flight_keeps_working() {
         let Some(device) = device_with(&DeviceDesc {
             max_frames_in_flight: 1,
-            ..DeviceDesc::default()
+            ..DeviceDesc::for_test()
         }) else {
             return;
         };
@@ -92,7 +92,7 @@ needs! {
 fn compressed_textures_false_turns_bc_off() {
     let Some(device) = device_with(&DeviceDesc {
         compressed_textures: false,
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     }) else {
         return;
     };
@@ -135,7 +135,7 @@ fn queues_report_their_kind() {
 fn an_encoder_knows_its_device() {
     let Some(device) = device_with(&DeviceDesc {
         label: "cts.owner".into(),
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     }) else {
         return;
     };
@@ -286,7 +286,7 @@ needs! {
                 cap_bytes: 32 << 20,
                 backing: StagingBacking::Auto,
             },
-            ..DeviceDesc::default()
+            ..DeviceDesc::for_test()
         }) else {
             return;
         };

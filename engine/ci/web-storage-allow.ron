@@ -1,0 +1,14 @@
+// VER-42: the pipelines allowed over WebGPU's 8 storage buffers per shader stage, with their
+// storage buffers in each stage. `xtask web-storage` (the "web storage budget" step of
+// pre-merge.ron) fails on a pipeline over 8 that is not here, or one whose count in a stage rose;
+// it prints one that shrank or left, and the WP that fixed it removes its entry. The list may only
+// shrink: xtask's `the_allow_list_never_grows` holds it to REND-48's recount
+// (`ci-logs/p4w/rend48-recount-counts.log`). All six are GEOM-28's culls. A qa-lead path.
+[
+    (pipeline: "geometry.cull", vertex: 3, fragment: 3, compute: 10),
+    (pipeline: "geometry.cull.vis", vertex: 3, fragment: 3, compute: 13),
+    (pipeline: "geometry.cull_late", vertex: 3, fragment: 3, compute: 10),
+    (pipeline: "geometry.cull_late.vis", vertex: 3, fragment: 3, compute: 13),
+    (pipeline: "geometry.meshlet_cull", vertex: 3, fragment: 3, compute: 9),
+    (pipeline: "geometry.vis_late_begin", vertex: 3, fragment: 3, compute: 13),
+]

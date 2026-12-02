@@ -15,7 +15,7 @@ const HEADER: usize = 32;
 fn cached(path: &Path) -> Option<Device> {
     device_with(&DeviceDesc {
         pso_cache: Some(path.to_path_buf()),
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     })
 }
 
