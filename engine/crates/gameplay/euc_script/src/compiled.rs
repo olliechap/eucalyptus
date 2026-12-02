@@ -1,6 +1,6 @@
 //! The runtime that graphs compiled to Rust run on (SCRIPT-06).
 //!
-//! [`crate::GraphCompiler::emit_rust`] turns a [`GraphProgram`](crate::GraphProgram) into a Rust
+//! [`crate::GraphCompiler::emit_rust`] turns a [`GraphProgram`] into a Rust
 //! module: one function per block, each op as typed Rust, against a [`Frame`], the same run
 //! state the interpreter uses. The module's [`CompiledGraph`] goes into the game's
 //! [`HostBindings`](crate::HostBindings) with `add_compiled`, and [`crate::ScriptHost`] runs it in

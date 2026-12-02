@@ -9,9 +9,9 @@
 //!
 //! State a session's systems read, such as a physics world, stays a resource in its `World`.
 //! State only a module's tools use, such as a paused flag, is a part made with
-//! [`get_or_insert_with`](SessionMut::get_or_insert_with); it is dropped with its session.
+//! `get_or_insert_with`; it is dropped with its session.
 //!
-//! Never call [`SessionAccess::with_session`] again inside its own closure: the session is
+//! Never call `SessionAccess::with_session` again inside its own closure: the session is
 //! already locked. A host returns an error for such a call rather than hang.
 
 use std::any::{Any, TypeId};
@@ -26,13 +26,13 @@ pub const MAX_STEP: u64 = 10_000;
 /// A host's open headless sessions.
 pub trait SessionAccess: Send + Sync {
     /// The open session ids, in order. Never call it inside
-    /// [`with_session`](Self::with_session)'s closure: the host holds its lock there, and
+    /// `with_session`'s closure: the host holds its lock there, and
     /// `euc_engine_mcp`'s store panics with a named message rather than hang (MCP-26).
     fn ids(&self) -> Vec<String>;
 
     /// Runs `f` on session `id` under the host's lock. An unknown id is
     /// [`ToolError::not_found`] with a hint that names the open sessions. Surfaces call
-    /// [`with_session`](Self::with_session), which wraps this one.
+    /// `with_session`, which wraps this one.
     fn with_session_dyn(
         &self,
         id: &str,
@@ -92,7 +92,7 @@ impl dyn SessionMut + '_ {
 
     /// The session's part of type `T`, made by `make` the first time. Only for parts a surface
     /// may change: a read-only part a host owns (such as the session's settings values) is read
-    /// with [`get`](Self::get), and asking for one here panics naming it (MCP-26).
+    /// with `get`, and asking for one here panics naming it (MCP-26).
     pub fn get_or_insert_with<T: Any + Send>(&mut self, make: impl FnOnce() -> T) -> &mut T {
         if self.part(TypeId::of::<T>()).is_none() {
             self.insert_part(Box::new(make()));

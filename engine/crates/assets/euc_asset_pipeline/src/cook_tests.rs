@@ -2038,6 +2038,98 @@ fn collider_budget_failure_names_rule() {
     assert!(errors.iter().any(|e| e.contains("collision")), "{errors:?}");
 }
 
+/// APIPE-26: `write_release` feeds `build_id_fields` whether the report holds a cooked collider.
+/// A release cook of the same mesh with and without a collider gives build ids that are each the
+/// hash of `build_id_fields(level, colliders)` and the artifacts, so they differ only by the
+/// collider fingerprint (and the collider artifact itself); a wiring that passed `false`, or
+/// `true` always, fails here.
+#[cfg(mesh)]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn release_build_ids_differ_only_by_the_collider_fingerprint() {
+    use euc_io::package::PackageReader;
+    let level = 3;
+    // The build id as `write_release` makes it, with the collider fields on or off.
+    let expected = |report: &crate::CookReport, colliders: bool| {
+        let mut build = ContentHash::hasher();
+        for field in crate::cook::build_id_fields(level, colliders) {
+            build.field(&field);
+        }
+        for artifact in report.artifacts() {
+            build.field(&artifact.hash.0);
+            build.field(&artifact.id.to_bytes());
+            build.field(artifact.type_id.as_bytes());
+        }
+        u128::from_le_bytes(build.finish().0[..16].try_into().unwrap())
+    };
+    let cook = |name: &str, collision: Option<&str>| {
+        let project = Project::new(name);
+        project.write("props/crate.glb", &two_boxes());
+        let settings: Vec<_> = collision
+            .map(|mode| ("collision", text(mode)))
+            .into_iter()
+            .collect();
+        scene_meta(
+            &project,
+            "props/crate.glb",
+            Some(AssetId(0x0190_0000_0000_7000_8000_0000_0000_0043)),
+            &settings,
+        );
+        let mut cooker = project.cooker();
+        cooker.set_zstd_level(level);
+        let out = project.0.join("ship");
+        let target = CookTarget::pc_client();
+        let mut db = project.db();
+        cooker
+            .cook(&mut db, &target, CookMode::Development, None)
+            .unwrap();
+        license_everything(&mut db, &project.content());
+        let report = cooker
+            .cook(&mut db, &target, CookMode::Release, Some(&out))
+            .unwrap();
+        let package = report
+            .package
+            .clone()
+            .expect("a release cook writes a package");
+        let build_id = PackageReader::open(&package, VerifyMode::Always)
+            .unwrap()
+            .header()
+            .build_id;
+        (report, build_id)
+    };
+    let (with, with_id) = cook("release-collider", Some("hull"));
+    let (without, without_id) = cook("release-no-collider", None);
+    assert!(with.artifacts().any(|a| a.type_id == types::COLLIDER));
+    assert!(without.artifacts().all(|a| a.type_id != types::COLLIDER));
+    // Each id is its artifacts under the fields its collider count calls for, and not the other.
+    assert_eq!(with_id, expected(&with, true));
+    assert_ne!(
+        with_id,
+        expected(&with, false),
+        "the collider fingerprint is in the id"
+    );
+    assert_eq!(without_id, expected(&without, false));
+    assert_ne!(
+        without_id,
+        expected(&without, true),
+        "no collider, no fingerprint"
+    );
+    // The two field lists differ by exactly the collider format and cooker.
+    let mut fields = crate::cook::build_id_fields(level, false);
+    fields.push(euc_physics_format::FORMAT_VERSION.to_le_bytes().to_vec());
+    fields.push(euc_physics_cook::fingerprint().to_vec());
+    assert_eq!(fields, crate::cook::build_id_fields(level, true));
+    // Every artifact but the collider is the same in both cooks.
+    let others = |report: &crate::CookReport| {
+        report
+            .artifacts()
+            .filter(|a| a.type_id != types::COLLIDER)
+            .map(|a| (a.id, a.hash))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(others(&with), others(&without));
+}
+
 #[cfg(mesh)]
 #[test]
 fn build_id_names_collider_cooker() {

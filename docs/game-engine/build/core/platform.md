@@ -1167,7 +1167,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | PLAT-02 | todo |
+| M1 | M | PLAT-02 | review |
 
 **Goal.** PLAT-02's Windows half, split out by the Decision Maker's ruling on PR #538
 (`reviews/plat02-plat05-pr538-review.md` Q13, 2026-11-20). An access violation or abort on Windows
@@ -1187,6 +1187,48 @@ here.
 **Review.** A person reviews the exception path: no allocation, lock or formatting in the handler.
 
 **Spec.** Module spec, crash handling.
+
+**Built.** On Windows `CrashHook::install` adds a vectored exception handler (first in line) and a
+C runtime `SIGABRT` handler (`euc_platform/src/crash.rs`, `mod windows`). The handler acts on 14
+fatal codes (access violation, in-page error, illegal and privileged instruction, stack overflow,
+integer divide and overflow, misalignment, array bounds, three floating-point traps, heap
+corruption and stack buffer overrun) and passes every other code on untouched, so a Rust or C++
+unwind, a breakpoint and a debugger's notice never write a report. Like the signal path it
+allocates, locks and formats nothing in the handler: the report's head, the report paths (as
+NUL-terminated UTF-16), a scratch buffer and a frame array are made at install; the handler
+copies bytes, writes digits by hand and calls only kernel32 functions that take no heap lock
+(`GetCurrentThreadId`, `RtlCaptureStackBackTrace`, warmed up at install, `GetSystemTimeAsFileTime`,
+`CreateFileW` with `CREATE_NEW`, `WriteFile`, `CloseHandle`, and `GetTickCount64`, `Sleep` and
+`TerminateProcess` for a waiting thread). The report's kind is `{"Exception": code}` (diagnostics'
+`CrashKind::Exception`) or `{"Signal": 22}` for `abort()`. The two-threads rule is the signal
+path's, now shared (`enter`, `Entry` and the `Scratch` buffers moved out of `mod unix`): the first
+thread in writes the report and passes the exception on, so the process dies of it with its code
+as the exit code; another thread waits up to `CONCURRENT_CRASH_WAIT_MS`, then ends the process
+with its own code; a fault on the writing thread inside the handler passes on at once. "A stack
+for it": `guard_current_thread` on Windows calls `SetThreadStackGuarantee` for
+`CRASH_SIGNAL_STACK_BYTES` (64 KiB), so a stack overflow leaves the handler room, and records the
+thread's name in a const thread-local the handler reads. A panic's report now has a stack on
+Windows too. Tests: `tests/crash.rs` now includes `tests/crash/unix.rs` (the old file, unchanged
+but for the panic location's file name) and `tests/crash/windows.rs`:
+`an_access_violation_writes_a_report_and_the_child_dies_of_it` (exit code `0xC0000005`, kind
+`Exception(0xC0000005)`, thread `crashing`, frames), `a_panic_writes_a_report_with_a_stack` and
+`a_c_abort_writes_a_report_and_the_child_still_aborts` (exit code 3, `Signal(22)`). Checked here:
+`cargo clippy -p euc_platform --target x86_64-pc-windows-msvc --no-default-features --features
+test-crash-gate --lib` with `-D warnings`, and the Windows test file against a stand-in for
+diagnostics' reader (the dev-dependencies' C builds need a Windows SDK); the Linux crash tests
+pass. Not run here: any Windows test, so the person check below stands.
+
+What the handler cannot see, recorded in the module's docs: a vectored handler runs before a
+frame's own `__try`, so a foreign library that handles its own access violation would get a
+report for a crash that never happened (move these codes to an unhandled-exception filter if one
+does); `std::process::abort` and `__fastfail` end the process without raising anything an
+in-process handler sees, so a `panic = "abort"` build is reported by the panic hook only.
+
+Still open:
+- Person check: on Ollie's Windows machine, run `cargo test -p euc_platform --test crash`: the
+  access violation, the panic and the C abort in a child each write one report diagnostics'
+  reader accepts, and the child still dies of the crash. Record the machine and the result here.
+- Person check: the exception path's review: no allocation, lock or formatting in the handler.
 
 ### PLAT-22 Wire the crash hook and hang watchdog into the client and kernel
 

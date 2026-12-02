@@ -62,7 +62,7 @@ impl IsoInstance {
     }
 }
 
-/// What [`instances`] made of a list of draws.
+/// What `instances` made of a list of draws.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IsoInstances {
     pub instances: Vec<IsoInstance>,

@@ -32,7 +32,7 @@ pub const FOREST_ROCK: TerrainLayerId = TerrainLayerId(1);
 pub const FOREST_MEADOW: TerrainLayerId = TerrainLayerId(2);
 pub const FOREST_ROAD: TerrainLayerId = TerrainLayerId(3);
 
-/// The forest's foliage types, by index in [`ForestDense::types`]. `GRASS` is ground cover,
+/// The forest's foliage types, by index in `ForestDense::types`. `GRASS` is ground cover,
 /// which the cook leaves to the GPU (TERR-09).
 pub const CONIFER: u16 = 0;
 pub const BROADLEAF: u16 = 1;

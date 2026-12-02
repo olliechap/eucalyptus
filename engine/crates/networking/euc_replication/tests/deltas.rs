@@ -88,7 +88,7 @@ impl Churn {
             } else {
                 None
             };
-            let v = self.rng.next();
+            let v = self.rng.next_u64();
             let w = &mut s.server.world;
             match self.rng.below(12) {
                 0 | 1 => w

@@ -1907,7 +1907,7 @@ computes level sizes unchecked (`texture.rs`:65 and :208).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | KERN-18 | todo |
+| P3c | XS | KERN-18 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-18 done ruling (`reviews/done-sweep/batch9-ruling-a.md` A6) for
 `reviews/genericity-pr264-review.md`'s follow-up, which no WP and no test covers: the collider
@@ -1917,6 +1917,15 @@ fingerprint `build_id_fields` adds in a release cook.
 the collider fingerprint.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (build ids).
+
+**Built.** `cook_tests.rs`'s `release_build_ids_differ_only_by_the_collider_fingerprint` cooks the
+same two-box glTF in a release cook with `collision: "hull"` and without it, reads each
+package's build id, and checks each against the id `write_release` would make from
+`build_id_fields(level, colliders)` and the artifacts: the cook with a collider matches the
+fields with the collider format and cooker and not those without, the one without matches only
+the fields without, the two field lists differ by exactly `FORMAT_VERSION` and the cooker's
+fingerprint, and every artifact but the collider is the same in both. A wiring that passed
+`false` or `true` always fails it. Test only; no code changed.
 
 ### APIPE-27 The asset database's read tools open read-only
 

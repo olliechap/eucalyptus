@@ -3,7 +3,7 @@
 //! - [`euc_test`]: a `#[test]` with tags, an invariant id, a determinism check and a timeout.
 //! - [`fixtures`]: a seeded synthetic world that is the same for a seed on every run.
 //! - [`assert_within`]: a tolerance check whose failure message is one line of JSON.
-//! - [`bench`]: benchmarks whose samples the perf gate compares with baselines.
+//! - [`bench`](mod@bench): benchmarks whose samples the perf gate compares with baselines.
 //! - [`scratch_dir`]: a fresh folder per test that no other test shares, removed on drop.
 //!
 //! ```ignore

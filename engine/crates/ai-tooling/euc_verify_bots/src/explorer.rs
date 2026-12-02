@@ -122,7 +122,7 @@ impl ExplorerBot {
         Self::new().with_linger_s(settings.stuck_s + LINGER_MARGIN_S)
     }
 
-    /// Lingers `seconds`, at most [`LINGER_MAX_S`], on a spot where it cannot move; 0 never
+    /// Lingers `seconds`, at most `LINGER_MAX_S`, on a spot where it cannot move; 0 never
     /// lingers, not even for a tick.
     pub fn with_linger_s(mut self, seconds: f64) -> Self {
         self.linger_s = seconds.clamp(0.0, LINGER_MAX_S);

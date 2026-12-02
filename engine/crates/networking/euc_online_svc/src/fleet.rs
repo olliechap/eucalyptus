@@ -9,7 +9,7 @@
 //!   C11 to C15): over TLS to `KUBERNETES_SERVICE_HOST`, an IP literal checked against the
 //!   certificate's IP SAN under the service-account CA only, with the projected service-account
 //!   token, reread before every call, as the bearer token. The deployment mode.
-//! - **Through `kubectl proxy`** ([`AgonesFleet::new`], `tools` builds only; ONLN-05 ruling R2):
+//! - **Through `kubectl proxy`** (`AgonesFleet::new`, `tools` builds only; ONLN-05 ruling R2):
 //!   plain HTTP to a loopback address. This path has no bearer token to send.
 //!
 //! The store keeps one [`Placement`] per live session. The store's lock is never held across an

@@ -980,4 +980,51 @@ mod tests {
         assert!(!root.join("engine/games/c").exists());
         let _ = fs::remove_dir_all(&root);
     }
+
+    /// MCP-25: a `games_create` refused for a credential in its URL leaves no token in the audit
+    /// log; the entry keeps the URL with its userinfo replaced.
+    #[test]
+    fn a_refused_credential_is_not_audited() {
+        let root = project("audit_credential");
+        let audit = euc_agent_surface::AuditLog::for_project(&root);
+        let mut registry = Registry::new(Grants::all()).with_audit(audit.clone());
+        registry.register(GamesSurface::new(&root)).unwrap();
+        let ctx = CallContext::new("claude-code");
+        let secret = "ghp_0000notarealtoken0000";
+        for (field, url) in [
+            ("engine_git", format!("HTTPS://user:{secret}@example.com/e")),
+            ("engine_git", format!("https://{secret}@example.com/e")),
+            (
+                "template_git",
+                format!("https://x:{secret}@example.com/starter"),
+            ),
+        ] {
+            let outside = root.with_file_name(format!(
+                "{}-out",
+                root.file_name().unwrap().to_string_lossy()
+            ));
+            let mut args = json!({ "name": "Leak", "repository": outside.join("leak").display().to_string(), "engine_rev": "0123456789abcdef0123456789abcdef01234567" });
+            args[field] = json!(url);
+            let refused = registry.call("games_create", &args, &ctx).unwrap_err();
+            assert!(refused.to_string().contains(field), "{refused}");
+        }
+        let log = fs::read_to_string(audit.path()).unwrap();
+        assert!(!log.contains(secret), "{log}");
+        assert!(!log.contains("notarealtoken"), "{log}");
+        let entries = audit.tail(3);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries[0].args["engine_git"],
+            "HTTPS://REDACTED@example.com/e"
+        );
+        assert_eq!(
+            entries[1].args["engine_git"],
+            "https://REDACTED@example.com/e"
+        );
+        assert_eq!(
+            entries[2].args["template_git"],
+            "https://REDACTED@example.com/starter"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 }

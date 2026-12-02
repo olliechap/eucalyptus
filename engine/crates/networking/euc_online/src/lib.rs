@@ -23,7 +23,7 @@
 //!   ([`beacon`], ONLN-06).
 //! - **Accounts.** Profiles, profile bytes ([`ProfileBytes`], at most [`PROFILE_BYTES_MAX`]),
 //!   account export and deletion, and telemetry's pseudonym [`TelemetryId`] (ONLN-02). With
-//!   the `tools` feature, [`dev`] mints and checks dev sign-in tokens.
+//!   the `tools` feature, `dev` mints and checks dev sign-in tokens.
 //! - **Parties and presence.** Parties, invites, presence and block lists ([`social`],
 //!   ONLN-03): the rules as plain data, which the service and the fake share.
 //! - **Private sessions and join tokens.** A party's private session ([`session`]) and the join

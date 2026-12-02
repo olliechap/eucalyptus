@@ -115,7 +115,7 @@ impl CrashUpload {
 }
 
 impl CrashUpload {
-    /// Whether the modules and the frames agree: at most [`MAX_MODULES`] modules, and every
+    /// Whether the modules and the frames agree: at most `MAX_MODULES` modules, and every
     /// `m<index>+0x<offset>` frame names a module the upload lists. Ingest refuses an upload
     /// that fails this (400). A module id that is not hex of a valid length never parses.
     pub fn modules_are_valid(&self) -> bool {

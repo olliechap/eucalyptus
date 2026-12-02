@@ -4,7 +4,7 @@
 //!
 //! [`PageRequests`] keeps what the game wants and says what to ask for at the next gesture; it is
 //! plain bookkeeping on every target, so its rules are tested natively. The calls that reach the
-//! browser ([`set_fullscreen`], [`is_fullscreen`], [`set_pointer_lock`], [`pointer_locked`]) exist
+//! browser (`set_fullscreen`, `is_fullscreen`, `set_pointer_lock`, `pointer_locked`) exist
 //! on wasm32 with the `window` feature, and catch a refusal, so the console stays clean.
 
 /// What to ask the browser for during a gesture.

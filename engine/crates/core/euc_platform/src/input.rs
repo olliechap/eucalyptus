@@ -1061,7 +1061,7 @@ impl RawInput {
 
     /// Sends haptics to a pad. Unknown devices fail; a device without rumble ignores the
     /// command. An SDL pad's command goes to the pad thread through a ring of
-    /// [`HAPTICS_RING`](crate::pad_map::HAPTICS_RING) commands; when it is full the command is
+    /// `HAPTICS_RING` commands; when it is full the command is
     /// refused. Every accepted command is also kept in [`RawInput::sent_haptics`].
     pub fn send_haptics(
         &mut self,

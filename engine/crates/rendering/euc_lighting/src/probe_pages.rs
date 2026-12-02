@@ -11,7 +11,7 @@
 //! point within half a spacing of its page's grid on the ground plane blends in the neighbour
 //! across the border ([`euc_renderer::forward_light::PROBE_PAGE_SEAMS`]), so cells meet without
 //! a seam. [`PagedProbes`] builds the whole layout at once and reads it on the CPU; the run time
-//! ([`ProbePages`]) keeps it up to date page by page and blends each page's time keys at its
+//! (`ProbePages`) keeps it up to date page by page and blends each page's time keys at its
 //! offset.
 
 use std::collections::BTreeMap;
@@ -54,7 +54,7 @@ pub struct ProbeCellDesc {
     pub points: Vec<LightKey>,
 }
 
-/// What [`ProbePages`] did, as of the last frame.
+/// What `ProbePages` did, as of the last frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProbePageStats {
     /// Cells placed.

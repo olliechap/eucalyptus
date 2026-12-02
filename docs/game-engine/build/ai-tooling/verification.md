@@ -1972,7 +1972,7 @@ Person check:
 |---|---|---|---|
 | P3b | S | — | todo |
 
-**Scope.** Run the net soaks (VER-05's loopback and MCP-23's real-UDP run) on the host the
+**Goal.** Run the net soaks (VER-05's loopback and MCP-23's real-UDP run) on the host the
 P3b → P4 gate runs on, and from those runs set the four provisional host-rule settings of
 MCP-23's C8 (`verify.soak_udp.probe_p99_ms`, `probe_max_ms`, `steal_pct` and
 `session_cpu_share`), or record why their defaults stand. The recorded runs on the shared 4-core
@@ -1980,11 +1980,43 @@ VM do not settle them (the probe's worst overshoot reached 82 ms against a 100 m
 NETC-25 PR 1 recorded host stalls of 23 to 45 ms), and no nightly host exists yet. The same WP
 gives VER-05's report-only server tick time its verdict, the person check on reference hardware
 with MCP-23's real-UDP run and TRAN-19, since it needs the same host. That verdict is VER-05's
-own and does not hold MCP-23 at review. Person check: a person sets the four values, and
-approves the tick-time verdict, from these runs. It is done when the four values are set, or
-the reason their defaults stand is recorded, and VER-05's tick-time verdict is recorded. It adds
-no row to the P3b → P4 gate, but must be closed before P3b is called complete. Filed by the
-MCP-23 done ruling (`reviews/wp-done-and-netc31-ruling.md`, D3).
+own and does not hold MCP-23 at review. It adds no row to the P3b → P4 gate, but must be closed
+before P3b is called complete. Filed by the MCP-23 done ruling
+(`reviews/wp-done-and-netc31-ruling.md`, D3).
+
+**Before it starts.** A person names the gate host: choosing the gate hosts is an Open question
+of the verification spec (hidden variants), and no nightly host exists. This WP does not choose
+it. It records the machine it ran on: CPU model and cores, memory, OS and kernel, whether it is
+a VM and shared, and the bench header's host line.
+
+**Steps.**
+1. On the gate host, from one engine commit: `cargo run -p xtask -- soak net --transport udp
+   --minutes 10 --clients 16 --seed S --loss L` for seeds 1, 2 and 3 at 0% and 1% loss, and the
+   loopback soak (`--transport loopback`) at the same seeds, keeping each run's log and JSON
+   under `ci-logs/ver18/`.
+2. Two runs with the host idle but for the soak, and one with a known load beside it (a
+   `stress-ng --cpu <cores/2>` or a cargo build), so the host rule is seen to judge the first and
+   call the second inconclusive.
+3. From the probe's p99 and worst overshoot, the steal share and the session's CPU share across
+   the idle runs, propose each value with its margin (for example the worst idle run's figure
+   times 1.5, rounded), or say why the default stands. A value goes into
+   `verification.settings.ron` only after the person check below; until then the proposal is a
+   table in the PR.
+4. From the same runs, VER-05's server tick time (p50, p95, p99 of the server `App`'s tick) at 16
+   clients against `kernel.server_tick_budget_ms`, with TRAN-19's figures beside it, for the
+   verdict.
+
+**Tests.** None new: the soaks and their judges are VER-05's and MCP-23's. The runs are the
+evidence.
+
+**Done when.** The runs above are recorded; the four values are set, or the reason their defaults
+stand is recorded; VER-05's tick-time verdict is recorded in its entry; `cargo run -p xtask --
+check-settings`.
+
+Still open:
+- Person check: a person names the gate host before the runs.
+- Person check: a person sets the four values, and approves the tick-time verdict, from these
+  runs.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
 settings `verify.soak_udp.*` in `verification.settings.ron`, VER-05 and MCP-23 in the engine-mcp

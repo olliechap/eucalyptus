@@ -59,9 +59,9 @@ include!(concat!(env!("OUT_DIR"), "/fingerprint.rs"));
 /// `register`/`unregister` on an `euc_ecs::World`; 2 adds [`PLUGIN_TYPE_NAME_SYMBOL`],
 /// `fn() -> &'static str` (SCRIPT-13).
 pub const PLUGIN_ABI: u32 = 2;
-/// Name of the header static [`export_plugin!`] writes.
+/// Name of the header static `export_plugin!` writes.
 pub const PLUGIN_HEADER_SYMBOL: &[u8] = b"EUC_PLUGIN_HEADER";
-/// Name of the entry point [`export_plugin!`] writes.
+/// Name of the entry point `export_plugin!` writes.
 pub const PLUGIN_CREATE_SYMBOL: &[u8] = b"euc_plugin_create";
 /// The `fn() -> &'static str` naming the type the entry point returns (SCRIPT-13).
 pub const PLUGIN_TYPE_NAME_SYMBOL: &[u8] = b"euc_plugin_type_name";

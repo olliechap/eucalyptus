@@ -661,7 +661,7 @@ fn replay_fixture(
             if heavy {
                 let mut bulk = Bulk0::filled(k as i64);
                 bulk.a = t as i64;
-                bulk.h = rng.next() as i64;
+                bulk.h = rng.next_u64() as i64;
                 w.insert(e, bulk).unwrap();
             }
         }

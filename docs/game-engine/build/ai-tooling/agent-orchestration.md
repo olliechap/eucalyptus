@@ -760,7 +760,7 @@ and `doc-in-capital-src` each raise `unsafe` and the path's API gate (all missed
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P3b | XS | — | review |
 
 **Goal.** Filed by the batch 30 done ruling (`reviews/done-sweep/batch30-ruling.md`, addendum). `plan --accept-order` lists a WP's
 open person checks only from `- Person check: …` bullets. Entries that write a bare
@@ -775,6 +775,20 @@ done ruling (`reviews/done-sweep/batch31-ruling.md` Q3): a "Still open:" heading
 under a bulleted Built paragraph (NARR-16's shape) lists each check.
 
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (`plan --accept-order`), AGENT-15.
+
+**Built.** `xtask/src/plan.rs`'s `person_checks` reads three forms: the `- Person check:`
+bullets of a `Still open:` list, which may now start after a blank line (LGT-22's shape) or be a
+`- Still open:` bullet whose sibling bullets carry the list on (NARR-16's shape under a bulleted
+Built paragraph); and every bullet of a bare `Person check:` list, up to the next blank line or
+heading (PROC-10's, GEOM-25's and LGT-08's shape). A bullet whose leading parenthetical marks it
+met, decided or carried (`(Delegated, Decision Maker, 2026-11-28: carried to VER-23, …)`, in any
+case) is closed and not listed. Tests in `plan.rs`:
+`a_bare_person_check_list_counts_each_open_bullet` (met, carried and decided bullets closed, an
+open one and a plain one listed, a heading ending the list),
+`a_still_open_list_after_a_blank_line_counts` and
+`still_open_bullets_under_a_bulleted_built_paragraph_count`; the earlier
+`still_open_person_checks` still passes. Not closed by this rule: bullets marked only
+"approved", "accepted", "moot" or "filed as", which the Goal does not name; a person may widen it.
 
 ## Module rules for implementers
 

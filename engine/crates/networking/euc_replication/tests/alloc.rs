@@ -151,7 +151,7 @@ fn damaged_batches_allocate_within_the_row() {
     for i in 0..5_000 {
         let mut m = good[..19].to_vec();
         let n = rng.below(400) as usize;
-        m.extend((0..n).map(|_| rng.next() as u8));
+        m.extend((0..n).map(|_| rng.next_u64() as u8));
         check(&m, &format!("random tail {i}"));
     }
 }
@@ -264,7 +264,7 @@ fn damaged_replay_files_allocate_no_more_than_a_block_and_a_message() {
             }
         }
         for _ in 0..rng.below(400) {
-            input.push(rng.next() as u8);
+            input.push(rng.next_u64() as u8);
         }
         check(&input, "random bytes", &mut world);
     }
@@ -416,19 +416,21 @@ fn random_rpc(rng: &mut Rng, ids: &[u16]) -> Vec<u8> {
     if pick == 0 {
         let mut m = match rng.below(5) {
             0 => rpc_message(
-                rng.next(),
+                rng.next_u64(),
                 ids[rng.below(ids.len() as u64) as usize],
                 None,
                 |w| w.write_bits(0, 16).unwrap(),
             ),
             1 => message(|w| {
                 w.write_bits(8, 8).unwrap();
-                w.write_bits(rng.next(), 64).unwrap();
+                w.write_bits(rng.next_u64(), 64).unwrap();
             }),
             _ => {
                 let id = ids[rng.below(ids.len() as u64) as usize];
                 let words = rng.below(140) as u16;
-                rpc_message(rng.next(), id, None, |w| Words(words).encode(w).unwrap())
+                rpc_message(rng.next_u64(), id, None, |w| {
+                    Words(words).encode(w).unwrap()
+                })
             }
         };
         if rng.chance(50) && !m.is_empty() {
@@ -438,7 +440,7 @@ fn random_rpc(rng: &mut Rng, ids: &[u16]) -> Vec<u8> {
         return m;
     }
     let len = rng.below(1200) as usize;
-    let mut m: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+    let mut m: Vec<u8> = (0..len).map(|_| rng.next_u64() as u8).collect();
     if pick == 1 && m.len() >= 11 {
         m[0] = 8;
         let id = ids[rng.below(ids.len() as u64) as usize];

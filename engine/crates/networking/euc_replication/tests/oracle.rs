@@ -32,7 +32,7 @@ impl Churn {
             if self.rng.chance(50) {
                 s.server
                     .world
-                    .insert(e, Label(self.rng.next() as u32))
+                    .insert(e, Label(self.rng.next_u64() as u32))
                     .unwrap();
             }
             self.live.push(e);
@@ -78,13 +78,13 @@ impl Churn {
                     )
                     .unwrap(),
                 4 => w.remove::<Pose>(e).unwrap(),
-                5 => w.insert(e, Label(self.rng.next() as u32)).unwrap(),
+                5 => w.insert(e, Label(self.rng.next_u64() as u32)).unwrap(),
                 6 => w.remove::<Label>(e).unwrap(),
                 7 => w
                     .insert(
                         e,
                         Secret {
-                            code: self.rng.next() as u32,
+                            code: self.rng.next_u64() as u32,
                         },
                     )
                     .unwrap(),
@@ -486,7 +486,10 @@ fn index_reuse_orders_despawn_before_spawn_in(mode: SendMode) {
         }
         for _ in 0..rng.below(4) {
             let e = s.spawn();
-            s.server.world.insert(e, Label(rng.next() as u32)).unwrap();
+            s.server
+                .world
+                .insert(e, Label(rng.next_u64() as u32))
+                .unwrap();
             insert_bulk(&mut s.server.world, e, 1, i64::MIN);
             live.push(e);
         }

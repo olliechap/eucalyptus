@@ -767,7 +767,7 @@ impl PredictionClient {
     /// Sizes a predicted spawn's wait from the server connection's link (NETC-48): one
     /// resend past the round trip, `rto + srtt`, in ticks. The history ring is the minimum:
     /// the wait is never shorter. It stays bounded, so a spawn that never comes still goes:
-    /// `rto + srtt` is capped at [`SPAWN_WAIT_MAX_MS`], so the wait is at most the larger of
+    /// `rto + srtt` is capped at `SPAWN_WAIT_MAX_MS`, so the wait is at most the larger of
     /// the ring and that cap in ticks. Before the first round-trip sample (`rto_ms == 0`), the
     /// ring alone. The `Spawn` is resent by the server, but the client's own RTO and round trip
     /// toward the server stand in for the server's: the two ends share one path, and each end

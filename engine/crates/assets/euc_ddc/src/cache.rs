@@ -528,7 +528,7 @@ impl DerivedDataCache {
         self.shared.as_ref().map(|s| (s.cache.describe(), s.write))
     }
 
-    /// Whether the shared cache failed [`SHARED_ERROR_LIMIT`] times in a row and is being left
+    /// Whether the shared cache failed `SHARED_ERROR_LIMIT` times in a row and is being left
     /// alone until the cache is reopened.
     pub fn shared_offline(&self) -> bool {
         self.shared

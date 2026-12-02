@@ -343,7 +343,8 @@ impl Registry {
                     ToolError::OutcomeUnknown(_) => Outcome::Unknown,
                     _ => Outcome::Error,
                 };
-                entry.error = Some(error.to_string());
+                let error = error.to_string();
+                entry.error = Some(crate::audit::redact_urls(&error).unwrap_or(error));
             }
             if let Err(error) = audit.append(&entry) {
                 eprintln!(

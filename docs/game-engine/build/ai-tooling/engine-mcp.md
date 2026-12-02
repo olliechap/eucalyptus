@@ -1094,7 +1094,7 @@ includes them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | MCP-17 | todo |
+| P3c | XS | MCP-17 | review |
 
 **Goal.** The audit entry for any tool argument that parses as a URL with userinfo records it with
 the userinfo replaced, so a credential `games_create` refuses never lands in `.eucalyptus/audit.jsonl`.
@@ -1104,6 +1104,17 @@ the MCP-17 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B10).
 **Tests.** A `games_create` call refused for a credential leaves no token in `audit.jsonl`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (audit log).
+
+**Built.** `AuditEntry::new` (`euc_agent_surface/src/audit.rs`) records every string in a call's
+arguments, at any depth, with the userinfo of each `scheme://userinfo@host` URL in it replaced by
+`REDACTED` (`redact_urls`: the scheme in any case, the authority up to `/`, `?`, `#` or
+whitespace, the userinfo up to its last `@`), before the size cap; the registry passes an error's
+text through the same function, since an error may echo a URL. A URL with no userinfo, an `@`
+after the authority and scp-style `user@host:path` are unchanged. Tests:
+`url_userinfo_is_redacted_wherever_it_is` (unit) and `games::tests::a_refused_credential_is_not_audited`
+in `euc_engine_mcp`: three `games_create` calls refused for a credential in `engine_git` (a
+password, a bare token) and `template_git` leave no token in `audit.jsonl`, and each entry keeps
+the URL as `https://REDACTED@host/...`.
 
 ### MCP-26 Session access guards
 

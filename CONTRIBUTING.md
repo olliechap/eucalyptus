@@ -150,7 +150,7 @@ cargo run -p xtask -- ci
 
 It stops at the first failure: the lockfile check (the lock is tracked and is the one Cargo
 resolves), format, clippy with warnings as errors, every test, the determinism
-double run, the layer, server, settings, build plan and budgets checks, and cargo-deny. A missing
+double run, the layer, server, settings, build plan, provenance and budgets checks, and cargo-deny. A missing
 cargo-deny, or one older than 0.20, fails the run. On a machine that cannot have it, or cannot
 reach the advisory database, `cargo run -p xtask -- ci --allow-missing deny` skips that step; the
 report records it as skipped and the last line names it, as in
@@ -162,7 +162,9 @@ nothing skipped is exactly `ci ok`.
 In a cloud container or on a small disk: export `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 CARGO_PROFILE_TEST_DEBUG=0` and delete `engine/target` before a full run, or the disk fills
 part way; run `git fetch origin main` first, because the Miri step compares against
-`origin/main` and a stale ref makes it think `euc_memory` changed; and stage `engine/Cargo.lock`
+`origin/main` and a stale ref makes it think `euc_memory` changed (in a shallow clone, run
+`git fetch --unshallow origin main` instead: the provenance check reads main's history back to
+the base in `reviews/direct-commits.ron`); and stage `engine/Cargo.lock`
 first when a manifest changed, because the lockfile check fails when the lock differs from the
 staged one. A full run takes about an hour on four cores. GitHub Actions does not run on pull requests here, so say in
 the pull request that `xtask ci` passed and on which system.

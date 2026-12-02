@@ -112,7 +112,7 @@ impl Input {
     }
 
     /// Feeds `recording` from the next frame on, one sample a frame, in place of the devices;
-    /// past its end each frame feeds nothing, [`FIXED_STEP_NS`] after the last. A recording made
+    /// past its end each frame feeds nothing, `FIXED_STEP_NS` after the last. A recording made
     /// with the same actions and contexts gives the same actions on the same frames.
     pub fn replay(&mut self, recording: InputRecording) {
         self.replay = Some(Replay {

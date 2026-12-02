@@ -730,7 +730,7 @@ pub struct AssetScan {
 }
 
 /// Every file under `dir` with an [`AssetFormat`], sorted, and whether the walk was cut
-/// short. Skips hidden folders and build output (see [`BUILD_MARKERS`]).
+/// short. Skips hidden folders and build output (see `BUILD_MARKERS`).
 pub fn scan_assets(dir: &Path) -> AssetScan {
     scan_with_limit(dir, MAX_WALK)
 }

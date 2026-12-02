@@ -596,7 +596,7 @@ impl JobSystem {
     /// Sizes the pool so that batches up to these sizes allocate nothing from the first one on
     /// (KERN-31), however the threads are scheduled: the queue lane that batches use gets room
     /// for `want.queue_depth` jobs at once, and `want.scope_states` scope states (at most
-    /// [`SCOPE_STATES_KEPT`], 64) are made and kept ready. Returns what it granted, which
+    /// `SCOPE_STATES_KEPT`, 64) are made and kept ready. Returns what it granted, which
     /// [`JobSystem::reserved`] reports too.
     ///
     /// `queue_depth` is the most jobs queued at once in the `Normal` lane: every part that

@@ -45,9 +45,13 @@
 //! delivered and the kernel ends the process with `SIGSEGV` and no report. A game or library
 //! that owns such a thread calls [`guard_current_thread`] on it. Rust's own threads have std's
 //! alternate stack (`SIGSTKSZ`, 8 KiB on x86-64 Linux), too small for glibc's unwinder to be
-//! sure of, so they are guarded as well. Windows (a vectored exception handler and
-//! `SetThreadStackGuarantee`, PLAT-21) and the out-of-process handler are still to do; both
-//! calls do nothing there.
+//! sure of, so they are guarded as well.
+//!
+//! On Windows (PLAT-21) a vectored exception handler and the C runtime's `SIGABRT` handler take
+//! the signal path's place, with the same buffers made at install and the same two-threads
+//! rule; [`guard_current_thread`] there reserves stack for the handler past the guard page
+//! (`SetThreadStackGuarantee`) and records the thread's name. See the `windows` module for
+//! what it cannot see. The out-of-process handler is still to do.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -56,17 +60,17 @@ use std::sync::{Mutex, OnceLock};
 use crate::PlatformError;
 
 /// Return addresses kept per report.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const MAX_FRAMES: usize = 64;
 /// The most a signal report holds; the rest of a long thread name or stack is cut.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const SCRATCH_BYTES: usize = 8 * 1024;
 /// Report file names tried in turn, as diagnostics names them.
 const REPORT_NAMES: usize = 8;
 /// How long a second crashing thread waits for the first to finish its report and end the
 /// process, before it ends the process itself. A report takes milliseconds; a slow disk can
 /// take seconds. Not a setting: it is a safety bound, and the handler reads no settings.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub const CONCURRENT_CRASH_WAIT_MS: u64 = 5_000;
 
 /// The alternate signal stack [`guard_current_thread`] gives a thread: the handler's frames and
@@ -78,7 +82,9 @@ pub const CRASH_SIGNAL_STACK_BYTES: usize = 64 * 1024;
 /// guard page, so a stack overflow on it writes a crash report, unless it already has one at
 /// least that big. The stack is freed when the thread ends. Calling it again is cheap and keeps
 /// the stack. It works whether or not a [`CrashHook`] is installed, so a thread can be guarded
-/// before the hook is. Off Unix it does nothing (Windows is PLAT-21).
+/// before the hook is. On Windows it reserves [`CRASH_SIGNAL_STACK_BYTES`] past the thread's
+/// guard page for the exception handler (`SetThreadStackGuarantee`) and records the thread's
+/// name for a report (PLAT-21). Elsewhere it does nothing.
 ///
 /// Call it at the top of a thread the engine did not start, such as a C library's worker or an
 /// audio driver's callback thread; [`spawn_guarded`] calls it for threads the caller starts.
@@ -87,7 +93,11 @@ pub fn guard_current_thread() -> Result<(), PlatformError> {
     {
         unix::guard_current_thread()
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows::guard_current_thread()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Ok(())
     }
@@ -116,7 +126,8 @@ pub struct CrashHook {
 }
 
 impl CrashHook {
-    /// Installs the panic hook and, on Unix, the signal handlers. Reports go into `dir`, made
+    /// Installs the panic hook and, on Unix, the signal handlers; on Windows, a vectored
+    /// exception handler and a C runtime `SIGABRT` handler (PLAT-21). Reports go into `dir`, made
     /// if missing, and carry `build_id` (16 hex digits from packaging, or `dev`). A second call
     /// returns an error and changes nothing.
     pub fn install(dir: PathBuf, build_id: &'static str) -> Result<Self, PlatformError> {
@@ -131,6 +142,8 @@ impl CrashHook {
         install_panic_hook();
         #[cfg(unix)]
         unix::install();
+        #[cfg(windows)]
+        windows::install();
         Ok(Self { dir })
     }
 
@@ -155,8 +168,11 @@ struct State {
     /// The same paths as bytes ending in a NUL, for `open` in the signal handler.
     #[cfg_attr(not(unix), allow(dead_code))]
     paths: Vec<Vec<u8>>,
-    #[cfg(unix)]
-    scratch: unix::Scratch,
+    /// The same paths as UTF-16 ending in a NUL, for `CreateFileW` in the exception handler.
+    #[cfg(windows)]
+    wide_paths: Vec<Vec<u16>>,
+    #[cfg(any(unix, windows))]
+    scratch: Scratch,
 }
 
 impl State {
@@ -185,13 +201,23 @@ impl State {
                 path
             })
             .collect();
+        #[cfg(windows)]
+        let wide_paths = files
+            .iter()
+            .map(|file| {
+                use std::os::windows::ffi::OsStrExt;
+                file.as_os_str().encode_wide().chain([0]).collect()
+            })
+            .collect();
         Self {
             prefix,
             head: AtomicPtr::new(head),
             files,
             paths,
-            #[cfg(unix)]
-            scratch: unix::Scratch::new(),
+            #[cfg(windows)]
+            wide_paths,
+            #[cfg(any(unix, windows))]
+            scratch: Scratch::new(),
         }
     }
 }
@@ -747,15 +773,63 @@ fn write_new(state: &State, bytes: &[u8]) -> Option<PathBuf> {
 
 /// Return addresses of the current stack, innermost first.
 fn stack() -> Vec<usize> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let mut frames = [0usize; MAX_FRAMES];
+        #[cfg(unix)]
         let n = unix::backtrace(&mut frames);
+        #[cfg(windows)]
+        let n = windows::backtrace(&mut frames);
         frames[..n].to_vec()
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         Vec::new()
+    }
+}
+
+// ---------- the report's owner and buffers, shared by the signal and exception paths ----------
+
+/// How a thread came into the handler.
+#[cfg(any(unix, windows))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Entry {
+    /// First in: this thread writes the report.
+    Won,
+    /// The writing thread faulted again inside the handler.
+    Nested,
+    /// Another thread is writing the report.
+    Lost,
+}
+
+/// Claims `owner` for thread `me` (never 0), or says who holds it.
+#[cfg(any(unix, windows))]
+pub(crate) fn enter(owner: &std::sync::atomic::AtomicUsize, me: usize) -> Entry {
+    match owner.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => Entry::Won,
+        Err(holder) if holder == me => Entry::Nested,
+        Err(_) => Entry::Lost,
+    }
+}
+
+/// The handler's buffers, made at install.
+#[cfg(any(unix, windows))]
+struct Scratch {
+    report: std::cell::UnsafeCell<Box<[u8]>>,
+    frames: std::cell::UnsafeCell<[usize; MAX_FRAMES]>,
+}
+
+// SAFETY: only the thread that owns the handler's `OWNER` touches `report` and `frames`.
+#[cfg(any(unix, windows))]
+unsafe impl Sync for Scratch {}
+
+#[cfg(any(unix, windows))]
+impl Scratch {
+    fn new() -> Self {
+        Self {
+            report: std::cell::UnsafeCell::new(vec![0u8; SCRATCH_BYTES].into_boxed_slice()),
+            frames: std::cell::UnsafeCell::new([0; MAX_FRAMES]),
+        }
     }
 }
 
@@ -763,12 +837,11 @@ fn stack() -> Vec<usize> {
 
 #[cfg(unix)]
 mod unix {
-    use std::cell::UnsafeCell;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use super::{
-        write_body, Fixed, CONCURRENT_CRASH_WAIT_MS, CRASH_SIGNAL_STACK_BYTES, MAX_FRAMES,
-        SCRATCH_BYTES, STATE,
+        enter, write_body, Entry, Fixed, CONCURRENT_CRASH_WAIT_MS, CRASH_SIGNAL_STACK_BYTES,
+        MAX_FRAMES, STATE,
     };
     use crate::PlatformError;
 
@@ -798,26 +871,6 @@ mod unix {
     fn current_thread() -> usize {
         // SAFETY: `pthread_self` has no preconditions and always succeeds.
         unsafe { libc::pthread_self() as usize }
-    }
-
-    /// How a thread came into the handler.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum Entry {
-        /// First in: this thread writes the report.
-        Won,
-        /// The writing thread faulted again inside the handler.
-        Nested,
-        /// Another thread is writing the report.
-        Lost,
-    }
-
-    /// Claims `owner` for thread `me`, or says who holds it.
-    pub(super) fn enter(owner: &AtomicUsize, me: usize) -> Entry {
-        match owner.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => Entry::Won,
-            Err(holder) if holder == me => Entry::Nested,
-            Err(_) => Entry::Lost,
-        }
     }
 
     /// `CLOCK_MONOTONIC` in milliseconds.
@@ -937,24 +990,6 @@ mod unix {
 
         pub(super) fn wait_ms() -> u64 {
             WAIT_MS.load(Ordering::SeqCst)
-        }
-    }
-
-    /// The handler's buffers, made at install.
-    pub(super) struct Scratch {
-        report: UnsafeCell<Box<[u8]>>,
-        frames: UnsafeCell<[usize; MAX_FRAMES]>,
-    }
-
-    // SAFETY: only the thread that owns `OWNER` touches `report` and `frames`.
-    unsafe impl Sync for Scratch {}
-
-    impl Scratch {
-        pub(super) fn new() -> Self {
-            Self {
-                report: UnsafeCell::new(vec![0u8; SCRATCH_BYTES].into_boxed_slice()),
-                frames: UnsafeCell::new([0; MAX_FRAMES]),
-            }
         }
     }
 
@@ -1345,6 +1380,339 @@ mod unix {
     }
 }
 
+// ---------- Windows exceptions (PLAT-21) ----------
+
+/// The Windows half of the handler. A vectored exception handler sees a fatal exception
+/// (an access violation, an illegal or privileged instruction, a stack overflow, an integer
+/// or floating-point trap, a misaligned access, an in-page error or a heap corruption) on the
+/// faulting thread, before any frame's own handler, and the C runtime's `SIGABRT` handler sees
+/// `abort()`. Every other code (a C++ or Rust unwind, a breakpoint, a debugger's notice) is
+/// passed on untouched. As on Unix the handler only copies bytes into buffers made at install
+/// and calls kernel32 functions that take no heap lock and allocate nothing
+/// (`GetCurrentThreadId`, `RtlCaptureStackBackTrace`, `GetSystemTimeAsFileTime`,
+/// `CreateFileW`, `WriteFile`, `CloseHandle`, `GetTickCount64`, `Sleep`, `TerminateProcess`).
+/// It reads the thread's name from a thread-local buffer [`super::guard_current_thread`] filled.
+///
+/// The first thread in writes the report and passes the exception on, so the process still
+/// dies of it with its code as the exit code; a second thread waits, bounded by
+/// [`CONCURRENT_CRASH_WAIT_MS`], for that, then ends the process with its own code. A fault on
+/// the writing thread inside the handler is passed on at once.
+///
+/// A vectored handler runs before a frame's `__try`, so a foreign library that probes memory
+/// and handles its own access violation would get a report written for a crash that never
+/// happened. Rust code has no `__try`; a library that does this is a reason to move these
+/// codes to an unhandled-exception filter. `std::process::abort` and `__fastfail` end the process
+/// without raising anything an in-process handler sees: only the panic hook reports a panic
+/// under `panic = "abort"`, and only an out-of-process handler can report a fast fail.
+#[cfg(windows)]
+mod windows {
+    use std::cell::Cell;
+    use std::sync::atomic::AtomicUsize;
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FILETIME, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, WriteFile, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+    };
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        AddVectoredExceptionHandler, RtlCaptureStackBackTrace, EXCEPTION_POINTERS,
+    };
+    use windows_sys::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentThreadId, SetThreadStackGuarantee, Sleep, TerminateProcess,
+    };
+
+    use super::{
+        enter, write_body, Entry, Fixed, State, CONCURRENT_CRASH_WAIT_MS, CRASH_SIGNAL_STACK_BYTES,
+        MAX_FRAMES, STATE,
+    };
+    use crate::PlatformError;
+
+    /// Pass the exception on to the next handler (`EXCEPTION_CONTINUE_SEARCH`).
+    const CONTINUE_SEARCH: i32 = 0;
+    /// The C runtime's `SIGABRT`.
+    const SIGABRT: i32 = 22;
+    /// The C runtime's `SIG_DFL`.
+    const SIG_DFL: usize = 0;
+
+    /// The exception codes a crash raises, with their messages.
+    const FATAL: [(u32, &[u8]); 14] = [
+        (
+            0xC000_0005,
+            b"EXCEPTION_ACCESS_VIOLATION: invalid memory access",
+        ),
+        (
+            0xC000_0006,
+            b"EXCEPTION_IN_PAGE_ERROR: a page could not be read in",
+        ),
+        (
+            0xC000_001D,
+            b"EXCEPTION_ILLEGAL_INSTRUCTION: illegal instruction",
+        ),
+        (
+            0xC000_0096,
+            b"EXCEPTION_PRIV_INSTRUCTION: privileged instruction",
+        ),
+        (0xC000_00FD, b"EXCEPTION_STACK_OVERFLOW: stack overflow"),
+        (
+            0xC000_0094,
+            b"EXCEPTION_INT_DIVIDE_BY_ZERO: integer division by zero",
+        ),
+        (0xC000_0095, b"EXCEPTION_INT_OVERFLOW: integer overflow"),
+        (
+            0x8000_0002,
+            b"EXCEPTION_DATATYPE_MISALIGNMENT: misaligned access",
+        ),
+        (
+            0xC000_008C,
+            b"EXCEPTION_ARRAY_BOUNDS_EXCEEDED: array bounds exceeded",
+        ),
+        (
+            0xC000_008E,
+            b"EXCEPTION_FLT_DIVIDE_BY_ZERO: floating-point division by zero",
+        ),
+        (
+            0xC000_0090,
+            b"EXCEPTION_FLT_INVALID_OPERATION: floating-point invalid operation",
+        ),
+        (
+            0xC000_0091,
+            b"EXCEPTION_FLT_OVERFLOW: floating-point overflow",
+        ),
+        (0xC000_0374, b"STATUS_HEAP_CORRUPTION: heap corruption"),
+        (
+            0xC000_0409,
+            b"STATUS_STACK_BUFFER_OVERRUN: stack buffer overrun",
+        ),
+    ];
+
+    /// The thread writing the report: the first thread into either handler's
+    /// `GetCurrentThreadId`, which is never 0, or 0 while no thread has crashed.
+    static OWNER: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        /// This thread's name and its length, recorded by `guard_current_thread`, for the
+        /// handler, which may not ask std (it allocates and locks). A `const` thread-local with
+        /// no destructor is a plain read of the thread's TLS block.
+        static NAME: Cell<([u8; 32], usize)> = const { Cell::new(([0; 32], 0)) };
+    }
+
+    unsafe extern "C" {
+        /// The C runtime's `signal`, from the UCRT every Rust MSVC or GNU program links.
+        fn signal(signum: i32, handler: usize) -> usize;
+        /// The C runtime's `raise`.
+        fn raise(signum: i32) -> i32;
+    }
+
+    /// Fills `frames` with return addresses, innermost first, and returns how many.
+    pub(super) fn backtrace(frames: &mut [usize; MAX_FRAMES]) -> usize {
+        // SAFETY: `usize` and `*mut c_void` have the same size and alignment, and
+        // `RtlCaptureStackBackTrace` writes at most `MAX_FRAMES` pointers; it takes no lock and
+        // allocates nothing.
+        let n = unsafe {
+            RtlCaptureStackBackTrace(
+                0,
+                MAX_FRAMES as u32,
+                frames.as_mut_ptr().cast(),
+                std::ptr::null_mut(),
+            )
+        };
+        usize::from(n).min(MAX_FRAMES)
+    }
+
+    pub(super) fn install() {
+        // Load what the stack walk needs now, so the handler never loads it.
+        let mut warm = [0usize; MAX_FRAMES];
+        backtrace(&mut warm);
+        let _ = guard_current_thread();
+        // SAFETY: `handle` has the `PVECTORED_EXCEPTION_HANDLER` shape and lives for the
+        // process; it is added first and never removed.
+        unsafe { AddVectoredExceptionHandler(1, Some(handle)) };
+        // SAFETY: `on_abort` has the shape the C runtime calls a handler with, and lives for
+        // the process.
+        unsafe { signal(SIGABRT, on_abort as extern "C" fn(i32) as usize) };
+    }
+
+    pub(super) fn guard_current_thread() -> Result<(), PlatformError> {
+        let name = std::thread::current();
+        let name = name.name().unwrap_or("unnamed").as_bytes();
+        let mut buf = [0u8; 32];
+        let len = name.len().min(buf.len());
+        buf[..len].copy_from_slice(&name[..len]);
+        NAME.with(|slot| slot.set((buf, len)));
+        let mut guarantee = CRASH_SIGNAL_STACK_BYTES as u32;
+        // SAFETY: `SetThreadStackGuarantee` reads the size and writes the previous one back.
+        // It only grows the guarantee: a thread that already has a bigger one keeps it.
+        if unsafe { SetThreadStackGuarantee(&mut guarantee) } == 0 {
+            return Err(PlatformError::Io {
+                path: "stack guarantee".into(),
+                message: format!(
+                    "SetThreadStackGuarantee: {}",
+                    std::io::Error::last_os_error()
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn message(code: u32) -> Option<&'static [u8]> {
+        FATAL.iter().find(|(c, _)| *c == code).map(|(_, m)| *m)
+    }
+
+    /// The vectored exception handler.
+    unsafe extern "system" fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: the system passes a valid `EXCEPTION_POINTERS` whose record is valid for the
+        // handler's call.
+        let code = unsafe {
+            match info.as_ref().and_then(|info| info.ExceptionRecord.as_ref()) {
+                Some(record) => record.ExceptionCode as u32,
+                None => return CONTINUE_SEARCH,
+            }
+        };
+        let Some(text) = message(code) else {
+            return CONTINUE_SEARCH;
+        };
+        crash(code, b"Exception", text);
+        CONTINUE_SEARCH
+    }
+
+    /// The C runtime's `SIGABRT` handler: `abort()` and `raise(SIGABRT)`.
+    extern "C" fn on_abort(signum: i32) {
+        crash(signum as u32, b"Signal", b"SIGABRT: abort");
+        // SAFETY: putting the default action back and raising again end the process as
+        // `abort` would have without the handler.
+        unsafe {
+            signal(SIGABRT, SIG_DFL);
+            raise(SIGABRT);
+        }
+    }
+
+    /// The two-threads rule, then the report. Returns when the caller should let the crash
+    /// end the process.
+    fn crash(code: u32, kind: &[u8], text: &[u8]) {
+        // SAFETY: `GetCurrentThreadId` reads the thread's TEB.
+        let me = unsafe { GetCurrentThreadId() } as usize;
+        match enter(&OWNER, me) {
+            Entry::Won => {
+                if let Some(state) = STATE.get() {
+                    write_report(state, code, kind, text);
+                }
+            }
+            // The report cannot be finished by a thread that faulted while writing it.
+            Entry::Nested => {}
+            Entry::Lost => {
+                // SAFETY: `GetTickCount64` and `Sleep` have no preconditions.
+                let deadline = unsafe { GetTickCount64() }.saturating_add(CONCURRENT_CRASH_WAIT_MS);
+                while unsafe { GetTickCount64() } < deadline {
+                    unsafe { Sleep(1) };
+                }
+                // The owner is stuck: end the process with this thread's own code.
+                // SAFETY: terminating the current process through its pseudo-handle.
+                unsafe { TerminateProcess(GetCurrentProcess(), code) };
+            }
+        }
+    }
+
+    fn now_unix_ms() -> i64 {
+        let mut now = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        // SAFETY: `GetSystemTimeAsFileTime` fills the struct it is given.
+        unsafe { GetSystemTimeAsFileTime(&mut now) };
+        let ticks = (u64::from(now.dwHighDateTime) << 32) | u64::from(now.dwLowDateTime);
+        // 100 ns ticks since 1601-01-01; the Unix epoch is 11,644,473,600 s later.
+        (ticks / 10_000) as i64 - 11_644_473_600_000
+    }
+
+    fn write_report(state: &State, code: u32, kind_name: &[u8], text: &[u8]) {
+        // SAFETY: this thread owns `OWNER`, so it is the only one using the scratch buffers;
+        // they were made at install and live as long as the process.
+        let (report, frames) = unsafe {
+            (
+                &mut **state.scratch.report.get(),
+                &mut *state.scratch.frames.get(),
+            )
+        };
+        let depth = backtrace(frames);
+        let (name, name_len) = NAME.with(Cell::get);
+        let (name, name_len) = if name_len == 0 {
+            let mut unknown = [0u8; 32];
+            unknown[..7].copy_from_slice(b"unknown");
+            (unknown, 7)
+        } else {
+            (name, name_len)
+        };
+        let head = state.head();
+        let mut out = Fixed {
+            buf: report,
+            len: 0,
+        };
+        let mut kind = [0u8; 48];
+        let mut kind_out = Fixed {
+            buf: &mut kind,
+            len: 0,
+        };
+        kind_out.push(b"{\"");
+        kind_out.push(kind_name);
+        kind_out.push(b"\":");
+        kind_out.decimal(i64::from(code));
+        kind_out.push(b"}");
+        let kind_len = kind_out.len;
+        write_body(
+            &mut out,
+            &kind[..kind_len],
+            text,
+            &name[..name_len],
+            &frames[..depth],
+            now_unix_ms(),
+        );
+        let len = out.len;
+        for path in &state.wide_paths {
+            // SAFETY: `path` is UTF-16 ending in a NUL (made at install); `CREATE_NEW` fails
+            // when the file exists, so a report is never written over.
+            let file = unsafe {
+                CreateFileW(
+                    path.as_ptr(),
+                    GENERIC_WRITE,
+                    0,
+                    std::ptr::null(),
+                    CREATE_NEW,
+                    FILE_ATTRIBUTE_NORMAL,
+                    std::ptr::null_mut(),
+                )
+            };
+            if file == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            if write_all(file, head) {
+                write_all(file, &report[..len]);
+            }
+            // SAFETY: `file` was opened above and is closed once.
+            unsafe { CloseHandle(file) };
+            return;
+        }
+    }
+
+    /// Writes all of `bytes` with `WriteFile` alone; false if a write fails.
+    fn write_all(file: windows_sys::Win32::Foundation::HANDLE, bytes: &[u8]) -> bool {
+        let mut written = 0;
+        while written < bytes.len() {
+            let rest = &bytes[written..];
+            let mut n = 0u32;
+            let chunk = rest.len().min(u32::MAX as usize) as u32;
+            // SAFETY: `rest` is a live slice of at least `chunk` bytes, `n` a live local.
+            let ok = unsafe { WriteFile(file, rest.as_ptr(), chunk, &mut n, std::ptr::null_mut()) };
+            if ok == 0 || n == 0 {
+                return false;
+            }
+            written += n as usize;
+        }
+        true
+    }
+}
+
 #[cfg(feature = "test-crash-gate")]
 #[cfg(unix)]
 pub use unix::gate::{set_crash_test_gate, CrashTestGate};
@@ -1393,12 +1761,12 @@ mod tests {
         assert_eq!(gnu_build_id(&[]), None);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn the_first_thread_in_owns_the_report_and_only_it_is_nested() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use super::unix::{enter, Entry};
+        use super::{enter, Entry};
 
         let owner = AtomicUsize::new(0);
         assert_eq!(enter(&owner, 7), Entry::Won);

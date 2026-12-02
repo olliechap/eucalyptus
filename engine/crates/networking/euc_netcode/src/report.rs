@@ -54,7 +54,7 @@ const CONFIRM_HITS_BITS: u32 = 6;
 const CONFIRM_ZONE_BITS: u32 = 3;
 
 /// The layout version this build writes and reads: [`TIMING_REPORT_SCHEMA_VERSION`], or 1 while
-/// `test-net`'s [`crate::faults::set_hit_confirms_off`] is on.
+/// `test-net`'s `crate::faults::set_hit_confirms_off` is on.
 pub fn timing_report_schema_version() -> u64 {
     if confirms_off() {
         1

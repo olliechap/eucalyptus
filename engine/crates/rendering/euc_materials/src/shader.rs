@@ -47,7 +47,7 @@ use crate::volume::{volume_module, VolumeStage};
 /// The surface helpers every material module shares: the surface and output structs, normal
 /// unpacking and perturbation, the view direction and the debug bin colour.
 /// It holds no implicit derivative and no implicit-derivative sample: each variant supplies the
-/// surface's one-pixel differences in [`SurfaceContext`]'s `*_dx` and `*_dy` fields.
+/// surface's one-pixel differences in `SurfaceContext`'s `*_dx` and `*_dy` fields.
 pub const MATERIAL_COMMON_WGSL: &str = r#"
 struct SurfaceContext {
     uv: vec2<f32>,

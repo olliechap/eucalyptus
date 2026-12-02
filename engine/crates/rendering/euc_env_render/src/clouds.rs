@@ -1,6 +1,6 @@
 //! Volumetric clouds on the CPU (ENV-06): the layers, the weather's cover about the eye, the
 //! noise the GPU bakes, the density of a layer, the view march and the shadow march. These are
-//! the twins of `env.clouds` and `env.cloud_shadow` in [`crate::clouds_gpu`].
+//! the twins of `env.clouds` and `env.cloud_shadow` in `crate::clouds_gpu`.
 //!
 //! A layer is a shell between two altitudes above the atmosphere's sea level. A column of it
 //! is cloudy where an equalised 2D coverage noise exceeds `1 − cover`, so the cloudy share of

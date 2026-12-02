@@ -25,7 +25,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 /// A stable localisation key: the 64-bit FNV-1a hash of a namespaced id such as
-/// `"hud.ammo.count"`. See the [module docs](self) for the exact contract.
+/// `"hud.ammo.count"`. See the module docs for the exact contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct LocKey(pub u64);
