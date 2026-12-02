@@ -50,7 +50,7 @@
 
 **Done (bounded transition log, BEH-22, done).** A brain keeps its 16 latest state changes, so the log no longer grows for a server session's life.
 
-**Done (the bot soak runs nightly, BEH-21, review).** The ten-minute combat bot soak (`bot_soak_ten_minutes`) is the nightly and release gate `gate.bot_soak`, in release; `cargo test` still skips it.
+**Done (the bot soak runs nightly, BEH-21, done).** The ten-minute combat bot soak (`bot_soak_ten_minutes`) is the nightly and release gate `gate.bot_soak`, in release; `cargo test` still skips it.
 
 **Still to do.** The dedicated server's session start reading `ai.bot_fill` and opening and closing seats as clients join and leave, and backfill of a living bot by a human (BEH-16). Taking cover and flanking from squad orders, threat maps, the studio debugger panel, utility sets, GOAP and the intent layer. Brains do not request paths yet.
 
