@@ -24,7 +24,7 @@
   stored blocks (`StoredRead::Blocks`) to a decode stage on kernel jobs at the spec's priorities
   (`Io::with_jobs`, `Content::open_with_jobs`, the client's `kernel.workers` pool), and
   `io.max_in_flight_mb` admits a read only when its stored and decoded sizes from the TOC fit.
-- IO-07 (review): package files are read through `euc_platform::ReadQueue`, on io_uring on
+- IO-07 (done): package files are read through `euc_platform::ReadQueue`, on io_uring on
   Linux or positional reads elsewhere, chosen by `io.backend` (`auto` falls back with a log line
   where io_uring is refused); an IO thread submits all of a read's blocks at once.
 - **Missing:** dictionary training, LZ4, GPU decompression and DirectStorage (licence open),
@@ -183,7 +183,7 @@ renderer's feedback; `Content` stops reading whole assets for streamed categorie
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | IO-01 | review |
+| P4 | L | IO-01 | done |
 
 **Goal.** Package reads go through a platform read queue with batched submission and
 completion polling, on io_uring on Linux and on positional reads (`pread`) everywhere else, with
@@ -348,13 +348,15 @@ threads is the lock that is gone; from the page cache io_uring completes reads i
 clearly faster on this machine.
 
 Still open:
-- Person check: the parity test and `bench_package_reads` on reference hardware with a cold
+- Person check (delegated, Decision Maker, 2026-12-02): Carried to VER-20 (reviews/done-sweep/batch34-ruling.md P2). The parity test and `bench_package_reads` on reference hardware with a cold
   cache (the spec's gate "throughput bench on reference hardware"), to confirm `auto` should
   prefer io_uring; if it does not win there, `auto` may better default to portable.
-- Person check: the `unsafe` in `reads_uring.rs` (module spec "Human review required": all
+- Person check (delegated, Decision Maker, 2026-12-02): the `unsafe` in `reads_uring.rs`: approved, reviews/done-sweep/retro-b34-prs.md §5. The `unsafe` in `reads_uring.rs` (module spec "Human review required": all
   `unsafe` and backend changes).
 - Direct IO with aligned buffer pools and registered buffers; loose `DirMount` reads still use
   `std::fs`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 6, with `reviews/done-sweep/retro-b34-prs.md` §5; the `unsafe` approved (Q4); the Windows `cargo check` passes (`extra-b34.log` L402); carry: the reference-hardware parity and bench to VER-20 (P2); filing: IO-19 (F2); record `reviews/done-sweep/IO-07.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### IO-08 GPU decompression and DirectStorage
 
@@ -1074,6 +1076,27 @@ them on later frames, with the package's table fetched first, reading the chunk 
 writes; the IO overlay shows bytes in flight. A game starts once its first level's chunks are in.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (backends).
+
+### IO-19 The io_uring ring keeps count of what a partial submit left
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | IO-07 | todo |
+
+**Goal.** Filed by the IO-07 done ruling (`reviews/done-sweep/batch34-ruling.md` F2; `reviews/done-sweep/retro-b34-prs.md` N5).
+`Ring::reap(wait = true)` sets `unsubmitted = 0` after an `io_uring_enter` that may have consumed
+fewer SQEs than it was asked to (`reads_uring.rs`, `reap`), and `submit` loops while `enter` returns
+0. Either can leave a read's SQE unsubmitted while `wait_completions` blocks on it: a liveness issue
+only, no memory is at risk. Subtract the count `enter` returns in `reap`, as `submit` does; treat a
+0 return with SQEs pending as an error (`EAGAIN`-like) rather than looping; keep `ReadQueue`'s
+contract unchanged.
+
+**Tests.** A unit test of the bookkeeping through a seam that makes `enter` consume fewer than asked
+(a `cfg(test)` hook), showing every read still completes; the parity, cancel and drop tests
+unchanged. This changes `unsafe`-adjacent code in `euc_platform`, so a person reads it (module
+spec, Human review required).
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-07.
 
 ## Module rules for implementers
 

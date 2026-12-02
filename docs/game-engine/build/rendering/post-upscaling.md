@@ -18,7 +18,7 @@
   rule winning (POST-04, done). TAAU from `r.post.scale` with a thin-feature lock, a bilinear
   fallback and a 67% competitive floor; the renderer's render-scale hook (POST-03, review).
   Depth of field, motion blur, chromatic aberration, vignette, flare ghosts, lens dirt and grain,
-  each off by default (POST-07, review).
+  each off by default (POST-07, done).
   scRGB and HDR10 output, the grade baked on the GPU, log LUTs and a Rec. 2020 working space
   (POST-08, review).
   Post volumes and per-camera overrides, with a stack, parameters and grading LUT a view
@@ -585,7 +585,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | — | review |
+| P4 | L | — | done |
 
 **Goal.** A camera can blur what is out of focus, smear what moves, and show its lens: depth of
 field from a physical lens, motion blur along the motion vectors, and chromatic aberration,
@@ -798,8 +798,10 @@ Still open:
   screenshots (`evidence/post07-ollie-2026-12-01/` in the project files, `01` to `09`). This
   is his visual approval of POST-07, and with it the test bounds above stand unchanged. No
   stored picture was approved as a golden.
-- Person check: time `post.dof.*` at 4K on the reference GPU against the spec's 0.8 ms target
+- Person check (delegated, Decision Maker, 2026-12-02): Carried to VER-20 (reviews/done-sweep/batch34-ruling.md P2). Time `post.dof.*` at 4K on the reference GPU against the spec's 0.8 ms target
   (1.2 ms limit) for the cinematic tier, and `post.mblur.*`, which has no budget row yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 7 and Q2: the look approved by Ollie (#909); carry: the 4K timing to VER-20 (P2); record `reviews/done-sweep/POST-07-b34.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### POST-08 HDR output and wide-gamut grading
 

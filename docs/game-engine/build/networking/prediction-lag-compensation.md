@@ -2001,7 +2001,7 @@ seeding a buffer from the reconciler's states when an entity leaves prediction; 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PHYS-20, NETC-07 | review |
+| P4m | XS | PHYS-20, NETC-07 | done |
 
 **Goal.** Filed by the NETC-18 done ruling (`reviews/done-sweep/batch29-ruling.md` Q5 and row 12; `reviews/phys20-pr378-review.md`
 :72 to :75 and N1 :165). PHYS-20 keeps statics in the rewind window and counts the ones it drops
@@ -2020,6 +2020,8 @@ ACHT-01 can discount verdicts taken then.
 - `euc_physics` tests/rewind.rs: `changed_statics_past_the_budget_are_counted_and_seen_live` gains the view-time checks, and `no_dropped_static_marks_no_view` is new.
 
 The counter is server-wide, as `view_failures` is, so it is a health signal. A single verdict's check is `misses_dropped_static(view_time)`, and the policy for such hits is ACHT-17 (#896 review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 11, reviewed in `reviews/p4m-b19-pr896-review.md` (ACHT-16 and ACHT-17 filed); record `reviews/done-sweep/NETC-52.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### NETC-53 Netcode calls `euc_math::det` for its transcendentals
 

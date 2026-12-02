@@ -1060,7 +1060,7 @@ count, so the held cap does not drop events early afterwards.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TELE-17 | review |
+| P4m | S | TELE-17 | done |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` S4). TELE-17 wired the online-error reporter and gave the network reporters consent checks and a per-run session id, but no engine code calls `NetReporter` or `ServerNetReporter`: `euc_gameplay_net` (L4) cannot depend on `euc_telemetry` (L5), and no engine crate runs a networked client loop or a dedicated server with telemetry. When the engine's networked client loop or dedicated server host is built, it calls both reporters; until then a game's host does (`docs/games.md`, "Network telemetry").
 
@@ -1090,6 +1090,8 @@ sends no `net.disconnect`, having no reason to give. No change to `euc_transport
 `DisconnectReason`. Test `a_link_that_vanishes_without_an_event_is_let_go` (`tests/net_host.rs`,
 over the loopback: the host drops the poll's events on the tick the server's kick arrives, and the
 reconnect is reported as a second `net.connect`; it fails without the change).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 12, reviewed in `reviews/p4m-b14b-pr836-review.md` (APPROVE; N3 fixed in #839); C3: `cargo test -p euc_telemetry --features net --test net_host` passes 4 of 4 at 370b9143 (`ci-logs/sweep2/tele23-net-host-370b9143.log`); filing: BUILD-37 (F1); record `reviews/done-sweep/TELE-23.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ## Module rules for implementers
 

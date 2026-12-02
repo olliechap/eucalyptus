@@ -37,7 +37,7 @@
   `SprintStamina`; the soak must `put` both before any soak pawn sprints with stamina.
 - VER-35 (review): `euc_verify_harness::scratch_dir`, a folder per test, and `xtask check-deps`'
   scratch path check against tests that share one.
-- VER-07 (review): `euc_verify_harness::fuzz`, a deterministic stable fuzzer; 116 targets in 36
+- VER-07 (done): `euc_verify_harness::fuzz`, a deterministic stable fuzzer; 116 targets in 36
   decoder crates, a smoke in `cargo test` and `xtask fuzz` for the nightly `gate.fuzz`.
 - VER-37 (review): `xtask mutants`, an in-repo `syn` mutator over the code a day's changes
   touched; `FindingKind::Test` and a task for a crate whose tests let more than 20% of mutants
@@ -471,7 +471,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VER-02 | review |
+| P4 | L | VER-02 | done |
 
 **Goal.** Every decoder that reads bytes a game did not make itself (saves, mods, downloaded
 content, cooked assets from a package, recordings, ghosts and challenge results) is fuzzed:
@@ -739,11 +739,14 @@ and that `gate.fuzz` is in a commit of its own.
   - `euc_audio::decode_media` reserves its declared length up front (within the Opus ratio), where
     `euc_audio_codec::decode_media` grows as packets decode (AUD-17); routing one through the other
     is a small cleanup for audio's owner.
-- **Person check:** `gate.fuzz` in `verify/gates/engine.ron` (its own commit, qa-lead); the
+- qa-lead approval of `gate.fuzz` in `verify/gates/engine.ron` for `96545088` (#851; the PR's own commit `504dd1eb`): given (delegated, Decision Maker, 2026-12-02), reviews/done-sweep/batch34-ruling.md Q3. VER-38's `hidden_variants` line is VER-38's.
+- **Person check** (delegated, Decision Maker, 2026-12-02: `gate.fuzz` met by the approval above; the allocation bounds, `verify.fuzz_seconds` 30 and the stable floor decided, reviews/done-sweep/batch34-ruling.md P5; the board line moot: the marking records the status)**:** `gate.fuzz` in `verify/gates/engine.ron` (its own commit, qa-lead); the
   allocation bounds above the default and their reasons; that `verify.fuzz_seconds` 30 keeps the
   nightly inside "Nightly wall time" (116 targets, about an hour with the release builds); that the
   coverage-free fuzzer on stable is the right floor beside the nightly `cargo fuzz` crate. The
   `eucalyptus` MCP server did not connect, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 5, with `reviews/done-sweep/retro-b34-prs.md` §4; `gate.fuzz` approved (Q3); its checks decided (P5); `cargo test -p xtask fuzz` and `fuzz --seconds 5` pass at 370b9143 (`extra-b34.log` L416 to L424, L681 to L683); record `reviews/done-sweep/VER-07.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### VER-37 Mutation workers
 
@@ -898,7 +901,7 @@ in a commit of its own.
 (Anti-gaming row), task slicing step 10.
 
 **Built (review).**
-- **Provisional on:** VER-07 (review), whose day-number seed and nightly runner this follows, and
+- **Provisional on:** VER-07 (done), whose day-number seed and nightly runner this follows, and
   VER-02's runner (review); the qa-lead approving `gate.mutation` (its own commit). Until a
   scheduled nightly runs `ci/nightly.ron`, the run happens when a person or agent runs
   `cargo run --release -p xtask -- mutants`.
@@ -1173,7 +1176,7 @@ that every error and `Debug` of the configuration is free of the address and tok
 (hidden-variant failure names the scenario id), task slicing step 10.
 
 **Built (review).**
-- **Provisional on:** VER-07 (review), whose fuzzer the hidden run extends, and VER-02's runner.
+- **Provisional on:** VER-07 (done), whose fuzzer the hidden run extends, and VER-02's runner.
   Nothing runs a hidden variant until the owner signs `verify/hidden-variants-policy.md` and sets
   the marker on a gate host; until then every run prints that hidden variants were skipped.
 - **Mechanism only.** No variant is stored anywhere, no store is created or configured, and no
@@ -2104,6 +2107,9 @@ Still open:
 - Person check: LGT-36: on the reference GPU, run `cargo test --release -p euc_lighting_bake --test time_keys -- --ignored --exact measure_time_key_costs --nocapture` and record `lighting.probe_blend` and the lightmap pass with one key and with two (lavapipe: 0.67 ms, 2.12 ms and 3.86 ms, `extra-b33-2.log`); the lightmap pass has no budget row yet, so the figures go to a person to set one.
 - Person check: REND-34: on the reference GPU, the cost of decoding compact static instances in vertex shaders against REND-32's expanded path over the same scene; a cost a person finds too high goes to a WP (a per-frame decode cache).
 - Person check: TERR-21: on the reference GPU, time ground-cover shadows (`foliage.ground_cover_shadow`) against the 'Shadow passes share (terrain + foliage)' row (1.0 ms target, 1.5 ms limit); `bench_ground_cover` draws no shadow view yet, so the run adds one or times a shadow view in a frame capture; a miss goes to a WP.
+- Person check: POST-07: time post.dof.* at 4K on the reference GPU against the spec's 0.8 ms target (1.2 ms limit) for the cinematic tier, and post.mblur.*, which has no budget row yet.
+- Person check: IO-07: on the reference machine with a cold page cache, run `euc_platform` `tests/read_queue.rs` and `cargo test --release -p euc_io --test native_reads bench_package_reads -- --nocapture`, and record MiB/s for `portable` and `io_uring`; if io_uring does not win, file a WP to make `io.backend`'s `auto` prefer portable.
+- Person check: LGT-02: on the reference GPU, run `cargo test --release -p euc_lighting --test bench -- --ignored bench_city --nocapture` and record `bench_city_day`, `bench_city_night_rain`, `bench_city_night_rain_competitive` and `bench_city_night_signs` against the module's budget rows (city day 5.0 ms target, 6.0 ms limit; city night rain 5.5 ms, 6.5 ms).
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -2267,6 +2273,9 @@ Still open:
 - Person check: LGT-36: on real GPU hardware, run `euc_lighting_bake` `tests/time_keys.rs` (end keys bit for bit, the midpoint against the CPU twin), and watch baked light follow a moving sun between two time keys in a viewport; no golden is added.
 - Person check: REND-34: on real GPU hardware, run `euc_renderer` `tests/static_instances.rs` and `tests/scene_accessors.rs` (compact static instances decoded in vertex shaders; lavapipe only so far), on a device with wgpu's default eight storage buffers a group if one is at hand.
 - Person check: TERR-21: on real hardware, look at lit, shadowed ground cover in wind in a viewport (`standard.foliage` and a Foliage material of your own), and run `euc_terrain_render` `tests/ground_cover.rs` there; no golden is added.
+- Person check: POP-12: on an ARM machine and on Windows, run `cargo test -p euc_population --test view_cone_strict` and confirm the pinned sweep hash `0x39d5_3a7f_3e78_9bb4` is the same as on x86_64 Linux.
+- Person check: BUILD-10: on Windows and on macOS, run `xtask cache snapshot` and then `cache restore` into a fresh checkout (on Windows with `--workspace` from another checkout's built xtask, as CONTRIBUTING's 'Warm builds' says), and confirm third-party crates are not compiled again; on a machine with sccache installed, run `eval "$(cargo run -q -p xtask -- cache env)"`, build two checkouts, and confirm `sccache --show-stats` reports cache hits.
+- Person check: REND-38: on real GPU hardware, run `euc_renderer` `tests/bench_model_parts.rs` (`shared_parts_upload_one_transform_a_prop`, then the ignored `bench_model_parts_*` in release) and `euc_client` `tests/scene_spawn.rs`, and watch a multi-material model move and cull as one in a viewport; no golden is added.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -2507,7 +2516,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-26 | review |
+| P4m | S | VER-26 | done |
 
 **Goal.** Filed by VER-26 from its inventory ([bench-wall-time-asserts.md](bench-wall-time-asserts.md)). Each listed assertion that holds a bench to a wall time, or waits on a helper thread's progress, becomes a recorded row (README rule 11) or gets a WP of its own. An entry that belongs to a plain test, or that checks a count, is struck off the list with the reason. No assertion is removed or loosened to pass: `euc_replication/tests/bench.rs`'s "the writer fell behind" stays (VER-26).
 
@@ -2528,6 +2537,8 @@ it, and VER-20 carries them as candidates for recorded rows. No assertion is rem
 elsewhere, and replication's "the writer fell behind" stays (VER-26).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (benchmarks and budgets).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 13, reviewed in `reviews/p4m-b14b-pr836-review.md` (APPROVE, V1 to V4); its VER-20 lines already there; record `reviews/done-sweep/VER-29.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### VER-30 The determinism checker runs ECS worlds on real jobs
 
@@ -3079,7 +3090,7 @@ off-tick entry is true of the whole crate. Every fix is bit-identical with stric
 pending entry without a filed WP.
 
 **Built (review).** As above.
-- Provisional on: POP-12 (review).
+- Provisional on: POP-12 (done).
 - **A clippy pass of its own, not the main `clippy.toml` or a text scan**, for the reasons
   above: it is type-aware and independent of each crate's wall-clock lint level. Its findings
   arrive as warnings in clippy's JSON, so one crate's findings never stop its dependents being

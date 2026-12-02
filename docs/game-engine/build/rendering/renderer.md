@@ -4337,7 +4337,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-37 | review |
+| P4 | M | REND-37 | done |
 
 **Goal.** Filed from PR #721's review. A multi-material model (REND-37) is one GPU-scene
 instance per part, so each part is its own slot, culling test and transform upload, and moving
@@ -4420,8 +4420,10 @@ Still open:
 - A part cannot have its own tint or emission: overrides are per model.
 - One slot and one 32-byte record per part remain; a model with many materials still uses many
   slots.
-- Person check: the change on real GPU hardware, and whether per-model overrides are the wanted
+- Person check (delegated, Decision Maker, 2026-12-02): the real-GPU run: Carried to VER-23 (reviews/done-sweep/batch34-ruling.md P1); per-model overrides decided as the default, reviews/done-sweep/batch34-ruling.md P8. The change on real GPU hardware, and whether per-model overrides are the wanted
   default.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 8, with `reviews/done-sweep/retro-b34-prs.md` §6; per-model overrides decided (P8); carry: the real-GPU run to VER-23 (P1); record `reviews/done-sweep/REND-38.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### REND-46 A view no longer drawn frees its per-view state
 
