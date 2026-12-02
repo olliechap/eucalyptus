@@ -1680,7 +1680,7 @@ required.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | POST-17 | review |
+| P4m | M | POST-17 | done |
 
 **Goal.** Filed by POST-17. Post's Performance budgets set its GPU memory at a 4K output to 180 MB
 (hard limit 240 MB), but one TAA view's history pairs alone are 332 MB there (`post.taa` and
@@ -1755,8 +1755,8 @@ its ruling (`reviews/p4m-b15-plan-ruling.md`, C1 to C5 and Q3).
   still measured allocations held to POST-22; the "Post GPU memory at 4K" row (180/240 MB) is
   unchanged; `verify/baselines` and the settings file are untouched.
 
-Still open:
-- Person check: post's GPU memory at a 4K output, after both format changes, over the 240 MB
+Recorded:
+- Done (delegated, Decision Maker, 2026-12-02, reviews/done-sweep/batch35-ruling-rhi.md): the measured case went to a person; Ollie chose the compact colour history and a raised limit on 2026-12-01, built as POST-23 (#906, reviews/p4m-pr906-review.md, 300 MB approved there). The 4K miss closes with POST-23. euc_rhi `Device::labelled_bytes`: architect sign-off in reviews/p4m-b15c-pr849-review.md :126. The case as measured: post's GPU memory at a 4K output, after both format changes, over the 240 MB
   hard limit in two of three cases under either accounting. `post_gpu_memory_at_4k` prints
   both under `--nocapture`: the whole-slot total counts every graph slot holding a `post.*`
   texture in full, and the post-added total leaves out the slots a renderer texture shares
@@ -1779,8 +1779,12 @@ Still open:
   No WP is filed; the person's choice files the one that builds it.
   - Chosen (Ollie, 2026-12-01, in the project chat: "whatever is best" on the recommendation):
     the first option plus a modest raise of the limit. Built as POST-23.
+
+Still open:
 - Still open for P7: the 180 MB target ("all target budgets met", v3).
 - Not tested: a surface past 65.5 km (no disocclusion is detected there).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK): the measured case went to a person and POST-23 (#906) builds the choice; `Device::labelled_bytes` signed off in `reviews/p4m-b15c-pr849-review.md` :126; record `reviews/done-sweep/POST-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### POST-23 TAA history in a compact colour format, and the 4K memory limit at 300 MB
 

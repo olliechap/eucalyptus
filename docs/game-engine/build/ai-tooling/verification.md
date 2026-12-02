@@ -2110,6 +2110,8 @@ Still open:
 - Person check: POST-07: time post.dof.* at 4K on the reference GPU against the spec's 0.8 ms target (1.2 ms limit) for the cinematic tier, and post.mblur.*, which has no budget row yet.
 - Person check: IO-07: on the reference machine with a cold page cache, run `euc_platform` `tests/read_queue.rs` and `cargo test --release -p euc_io --test native_reads bench_package_reads -- --nocapture`, and record MiB/s for `portable` and `io_uring`; if io_uring does not win, file a WP to make `io.backend`'s `auto` prefer portable.
 - Person check: LGT-02: on the reference GPU, run `cargo test --release -p euc_lighting --test bench -- --ignored bench_city --nocapture` and record `bench_city_day`, `bench_city_night_rain`, `bench_city_night_rain_competitive` and `bench_city_night_signs` against the module's budget rows (city day 5.0 ms target, 6.0 ms limit; city night rain 5.5 ms, 6.5 ms).
+- Person check: TRAN-12: on the reference VM, rerun `cargo test --release -p euc_transport -- --ignored bench_` and bring TRAN-11's row proposal with the figures (container figures: `ci-logs/sweep2/extra-b35.log` L48 to L66; reviews/done-sweep/batch35-ruling-security.md).
+- Person check: APIPE-22: run `bench_ddc_remote_batch` against a real S3-compatible store in the same region and record it against the budget row's 20 ms target and 60 ms hard limit (loopback: 4.26 ms, `ci-logs/sweep2/extra-b34.log` L814; reviews/done-sweep/batch35-ruling-security.md).
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -2909,7 +2911,7 @@ and names the path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | RHI-34 | review |
+| P4w | S | RHI-34 | done |
 
 **Goal.** Filed by the RHI-34 smoke ruling (`reviews/p4w-rhi34-smoke-ruling.md` F-A). Headless
 Chromium does not composite a WebGPU canvas, so RHI-34's WebGPU smoke run cannot judge its
@@ -2925,7 +2927,7 @@ logged colours match the screenshot.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-34.
 
-**Built (review).** Provisional on: RHI-34 (review), with its person check carried below.
+**Built.** RHI-34 is done (#913).
 - **The RHI.** `Device::read_texture_async` returns a `TextureReadback` (`try_take` after a poll,
   rows packed; `read_texture` is it plus a wait). `SwapchainDesc::readable` adds `COPY_SRC` where
   the surface allows it, and a browser's WebGPU canvas does though `wgpu` reports only
@@ -2980,13 +2982,11 @@ logged colours match the screenshot.
   both backends with the colours exact.
 
 Still open:
-- Person check: RHI-34's (VER-23's RHI-34 line): in desktop Chrome on a machine with a real GPU,
-  the fixture page's `euc: frame check` lines show the marker red after the recovery and green
-  after the key, and the quadrants their colours, on WebGPU and with
-  `--disable-features=WebGPU`; on macOS or Windows also that `xtask web --smoke` passes there,
-  where the WebGPU run keeps SwiftShader's GL. Record the Chrome version and the OS.
+- Carried to VER-23 (delegated, Decision Maker, 2026-12-02, reviews/done-sweep/batch35-ruling-rhi.md): VER-23's VER-40 lines (N5, the macOS and Windows smoke; and #911's check at the person's own window size) and its RHI-34 line (the WebGL2-on-hardware half). Windows' WebGPU half is recorded (Ollie, 2026-12-01); macOS and the D3D11 WebGL2 re-run remain.
 
 Architect sign-off (delegated, Decision Maker, 2026-11-30, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `euc_rhi` as changed by PR #892 at its merged head, approved, reviews/p4w-pr892-review.md. Merged as 7142bdd5, on the full ci at c030e433 (`ci-logs/p4w/pr892-ci-c030e433.log`), the targeted checks at 1525cdb7 (`ci-logs/p4w/pr892-targeted-1525cdb7.log`) and main's post-merge ci with Miri at 7142bdd5 (`ci-logs/p4w/main-postmerge-ci-7142bdd5.log`), each ending in "ci ok" or exit 0.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK WITH CARRY): the web smoke's frame checks pass on main (L21258 to L21269); RHI-34 is done (#913); carry: the macOS and Windows runs, #911's window-size check and RHI-34's WebGL2-on-hardware half stay on VER-23; record `reviews/done-sweep/VER-40.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### VER-41 No platform transcendentals in shared simulation code
 
@@ -3130,7 +3130,7 @@ pending entry without a filed WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | RHI-35 | review |
+| P4w | S | RHI-35 | done |
 
 **Goal.** Filed by the RHI-35 audit (ruling `reviews/p4w-rhi35-plan-ruling.md` Q5). A ratchet in
 `xtask ci`, so nothing new goes over budget while REND-48, GEOM-28, MAT-24 and CHAR-24 are built.
@@ -3248,6 +3248,8 @@ on a render feature the targets file does not list; the step runs in 10 minutes 
   still has none); and a new 9-buffer compute in `EnvironmentFeature`'s register (new).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-35.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK): the merged state matches `reviews/p4w-ver42-budget-ruling.md` and `reviews/p4w-pr914-review.md`; `pre-merge.ron` approved at :85; the `--full` run for this sweep is `ci-logs/p4w/geom28-full-profile.log` (exit 0); a strict `--full` exit 0 on main is owed at GEOM-28's merge; record `reviews/done-sweep/VER-42.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### VER-43 The web smoke's shots are one size on every OS
 

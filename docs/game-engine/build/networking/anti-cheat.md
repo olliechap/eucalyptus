@@ -154,7 +154,7 @@ with an outside impulse (N2), the slack and the sweep.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, REPL-14, REPL-26 | review |
+| P3b | M | ACHT-01, REPL-14, REPL-26 | done |
 
 **Goal.** A `RelevancyPolicy` that withholds entities a client cannot see or hear (with margins), to
 blunt wallhacks.
@@ -220,6 +220,8 @@ and the P6 potentially visible set carry the cost.
 its positions travel only in snapshot components on entities the policy judges (pawn mirrors,
 projectiles) or that hide with their carrier (weapons). The leaks that remain are named in the
 spec's Risks: kill feed and minimap, smoke and particles, and sounds with no loudness event.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK): F1 to F10 of `reviews/acht03-pr392-review.md` stand on main; `bench_visibility_16` median 0.0063 ms and p99 0.0220 ms (`extra-b35.log` L189), within the row; record `reviews/done-sweep/ACHT-03.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### ACHT-04 Input and RPC validators
 

@@ -473,7 +473,7 @@ item 18).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | DIAG-07 | review |
+| P4m | XS | DIAG-07 | done |
 
 **Goal.** Filed by the DIAG-07 done ruling (`reviews/done-sweep/batch27-ruling-A.md` P13; `reviews/done-sweep/retro-DIAG-07.md` S1). `is_private_field`
 misses `username`, `useremail` and `ipaddr` (its words match only whole), and `session_id`,
@@ -506,6 +506,8 @@ The #896 review's second round (D1, D2):
 
 The module spec now says that message text is not redacted (`retro-DIAG-07.md` N1).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK WITH FILING): #896's D1 to D3 are met on main; the `euc_transport` log field approved; filing: F-D1 into DIAG-13; record `reviews/done-sweep/DIAG-12.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
+
 ### DIAG-13 The capture log redacts private values by their shape
 
 | Milestone | Size | Depends on | Status |
@@ -514,7 +516,9 @@ The module spec now says that message text is not redacted (`retro-DIAG-07.md` N
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, D2). DIAG-12 redacts a field by its name and by private member names inside its value. A value that is itself an IP address or an email address passes when nothing names it: `%from` under an ordinary name, or an address formatted into a value's text. Detect those values by their shape, in a capture's log tail: IPv4 and IPv6 addresses (with or without a port) and email addresses, replaced in place as `<redacted>`, without redacting version strings (`1.2.3`), times (`12:30:05`) or `a::b` paths. Also audit the engine's own `tracing` fields for addresses and ids logged under ordinary names, as D2 did for `euc_transport`'s `peer_addr`.
 
-**Tests.** Addresses and emails in values are redacted in a capture's log tail; versions, times, paths and hashes are not.
+Also (F-D1, reviews/done-sweep/batch35-ruling-security.md): since #896's D1 fix, `value_names_private` starts a scan to the next unescaped quote at every `"`, an escaped `\"` included, so a value of n escaped quotes costs O(n²) and, with no length cap on field values, a 1 MB value can stall `CaptureSession::stop` for minutes. In the scan's `else` branch, step over `\` and the next byte so an escaped quote never opens a scan (the `\"token\":` case still matches through the identifier branch and the separator's quote skip), or cap the scanned length per value (for example 64 KiB) and redact past it.
+
+**Tests.** Addresses and emails in values are redacted in a capture's log tail; versions, times, paths and hashes are not. A value of 64 KiB of `\"` is scanned in linear time.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture sessions), DIAG-12.
 

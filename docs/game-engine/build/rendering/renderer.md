@@ -258,7 +258,7 @@ Accepted deviations (delegated review, `reviews/done-sweep/conformance-ruling-3.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | DIAG-05 | review |
+| P3a | M | DIAG-05 | done |
 
 **Goal.** Remaining debug views (wireframe, mip level, GPU timings overlay), a graph dump, and
 `render.*` tools (capture a view, list passes and timings, set a debug view) with contract tests.
@@ -268,6 +268,8 @@ Accepted deviations (delegated review, `reviews/done-sweep/conformance-ruling-3.
 **Review.** Tools are read-only except debug view selection.
 
 **Implementer notes.** Non-blocking timings needed `Device::read_timestamps_async` in `euc_rhi`, a protected path. The graph dump lists barriers per pass, not as one top-level list. `r.debug_view` stays without `live: true`: the renderer takes `DebugView` from code and the agent tool, not from settings. While pass timing is on, frames record on one encoder and parallel recording is skipped. After review: `read_timestamps_async` takes `(pool, first, count)` like the blocking read and returns nanoseconds through `TimestampReadback`, with one tick decoder in `euc_rhi`; the renderer keeps one timestamp pool across frames and frees it on drop; the `render_*` tools cache the adapter's caps for the debug view tools and make a device per rendering call, since `Renderer` and `GpuScene` do not free their GPU resources on drop (a follow-up for a later WP).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK WITH FILING): `euc_rhi` signed off in `reviews/rend08-async-timestamps-review.md` (:35; recheck APPROVED :44); filing: REND-50 (F1); record `reviews/done-sweep/REND-08.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### REND-04 Virtual texturing
 
@@ -4579,6 +4581,21 @@ hundreds of MB near `r.max_instances`.
 growth's uploaded bytes drop to the palettes plus the header.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+### REND-50 Renderer, GpuScene and ResourcePool free their GPU resources on drop
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-08 | todo |
+
+**Goal.** Filed by the REND-08 done ruling (`reviews/done-sweep/batch35-ruling-rhi.md`, F1); the follow-up of `reviews/rend08-async-timestamps-review.md`'s recheck, which REND-08's entry calls "a follow-up for a later WP". On main, `Renderer`'s `Drop` (renderer.rs:274) frees only its two timestamp pools, so a tool, the studio or REND-48's re-layout that builds renderers on one shared device leaks GPU memory per renderer. Make `Renderer`, `GpuScene` and `ResourcePool` free every GPU resource they made when dropped. Once they do, the `render_*` agent tools can keep one device across calls. Carry the review's three small items:
+- `wait_pass_timings` can return a frame twice;
+- the debug view's uniform is shared across views;
+- subtract the u64 ticks before the conversion to f64.
+
+**Tests.** Build and drop N renderers (with a scene and a pool) on one device and compare `Device::labelled_bytes` before and after: equal. A test for each of the three items. `euc_rhi` is not changed; if it must be, that part needs the architect's sign-off.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md), REND-08.
 
 ## Module rules for implementers
 
