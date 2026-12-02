@@ -2487,7 +2487,7 @@ mod tests {
     /// view block (`VIEW_WGSL`) gained the allocation and last frame's render size, and the
     /// render-rectangle helpers. REND-35 changed it again, and every static mesh module's: the
     /// vertex gained an RGBA colour (location 5) carried to the pixel stage.
-    const STANDARD_OPAQUE_HASH: &str = "ContentHash(11155015131173919928)";
+    const STANDARD_OPAQUE_HASH: &str = "ContentHash(17997917817073393807)";
 
     fn options(variant: ShaderVariant) -> CompileOptions {
         CompileOptions {
@@ -3596,20 +3596,29 @@ mod tests {
     /// Surface Resolve 18156288900439733033, Masked Raster 2691844741084243192 and Translucent
     /// Raster 1992296634963076793. The residency variant still adds to them without changing
     /// them (`the_residency_variant_changes_only_virtual_texture_modules`).
+    /// REND-48 changed them again with every module that reads the GPU scene (the scene's
+    /// tables packed into one binding, a re-cook of those modules): REND-41's were Surface Raster
+    /// 15298358762972360387, Surface Resolve 10938302932059688570, Masked Raster
+    /// 2566757039906239923 and Translucent Raster 5635519547997234740.
     const VT_HASHES_REND_41: [&str; 4] = [
-        "Surface Raster ContentHash(15298358762972360387)",
-        "Surface Resolve ContentHash(10938302932059688570)",
-        "Masked Raster ContentHash(2566757039906239923)",
-        "Translucent Raster ContentHash(5635519547997234740)",
+        "Surface Raster ContentHash(6659481844968456584)",
+        "Surface Resolve ContentHash(7585725430007914377)",
+        "Masked Raster ContentHash(17519699401512643282)",
+        "Translucent Raster ContentHash(1954117857619770797)",
     ];
 
     /// Recorded on `main` at `f99f2c5`, before REND-39 (`standard_modules_hash_as_before_virtual_textures`).
+    /// REND-48 changed the five modules that read the GPU scene, on purpose (the scene's tables
+    /// packed into one binding, so those pipelines are cooked again); the other seven are as
+    /// recorded. They were opaque Raster 11155015131173919928, opaque Resolve
+    /// 9307924111206687338, masked 4089439615912746946, translucent 9833956307634045834 and
+    /// decal 5541705431166228560.
     const STANDARD_HASHES_BEFORE_VT: [&str; 12] = [
-        "standard.opaque Raster ContentHash(11155015131173919928)",
-        "standard.opaque Resolve ContentHash(9307924111206687338)",
-        "standard.masked Raster ContentHash(4089439615912746946)",
-        "standard.translucent Raster ContentHash(9833956307634045834)",
-        "standard.decal Raster ContentHash(5541705431166228560)",
+        "standard.opaque Raster ContentHash(17997917817073393807)",
+        "standard.opaque Resolve ContentHash(11107529932119254425)",
+        "standard.masked Raster ContentHash(10310558537894507917)",
+        "standard.translucent Raster ContentHash(12730114573874445175)",
+        "standard.decal Raster ContentHash(6222414418571613703)",
         "standard.particle Raster ContentHash(3947866247421288849)",
         "standard.particle_flipbook Raster ContentHash(2142105916575439894)",
         "standard.post Raster ContentHash(18306229226686157486)",

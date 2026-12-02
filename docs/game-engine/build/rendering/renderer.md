@@ -4505,7 +4505,7 @@ the native image; a feature added later is left out whole until it settles, and 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-35, REND-47 | todo |
+| P4w | M | RHI-35, REND-47 | review |
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling `reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). WebGPU
 guarantees 8 storage buffers per shader stage. The scene group's seven (`SCENE_STORAGE_BUFFERS`)
@@ -4526,6 +4526,51 @@ module's tolerance and is what the profile run tests. There is no separate web 3
 
 **Tests.** The renderer's GPU tests pass under `EUC_RHI_WEB_PROFILE=1`; the budget test; VER-42's
 ratchet shows the renderer's entries gone.
+
+**Built.** Packing, no stage visibility: group 1 is `scene_data` (records from entry 1, full
+instances, static cells and both palettes after a 16-byte header that says where each starts),
+`materials` and `geometries`, all visible to every stage, so `SCENE_STORAGE_BUFFERS` is 3 and
+`SCENE_STORAGE_BUDGET` is 3. `tests/scene_accessors.rs` asserts the budget per stage and that the
+prelude declares what the layout has; the binding and its table readers stay private to the
+prelude, with `scene_palette` and `scene_prev_palette` the joints' accessors. A table that
+outgrows its room lays the buffer out again, written whole from the CPU's copy. One layout,
+`euc_renderer::scene_layout_desc`, which the materials generator calls; geometry's
+`VIS_CULL_STORAGE_BUFFERS` is the scene's count plus ten. No vertex-stage storage read was added.
+Recount (REND-48, `ci-logs/p4w/rend48-recount-counts.log`): the audit's pass 4 rerun with the scene at three storage buffers, all 178 test targets of the 16 crates passing, finds 6 pipelines over 8 in a stage, from 87: `geometry.cull.vis`, `geometry.cull_late.vis` and `geometry.vis_late_begin` (compute 13), `geometry.cull` and `geometry.cull_late` (10) and `geometry.meshlet_cull` (9). VER-42 is not built yet, so there is no allow-list to shrink: its list
+starts from these 6. Five standard material module hashes change (the prelude is in them), so
+their PSO payloads are cooked again; the constants in `compile.rs` record the old values.
+
+Review conditions (`reviews/p4w-pr912-review.md` C1 and C2). The packed buffer is held to the
+device's limit for one storage binding (`min(max_storage_buffer_binding_size, max_buffer_size)`):
+every spawn, static cell, move to the full layout and palette allocation checks the room it needs
+first, and fails with `RenderError::SceneTooLarge`, naming each table's bytes and the limit, when it
+would not fit, leaving the scene drawing as it was. A table that outgrows its room doubles while
+that fits and then grows to exactly what it needs; a new layout creates its buffer before the old
+one goes. `plan_tables_doubles_then_stops_at_what_fits_then_refuses` tests the arithmetic against a
+small limit, and `a_spawn_past_the_data_limit_is_refused_and_the_scene_draws_on` the scene.
+`every_table_grows_in_turn_and_the_gpu_follows_the_cpu` grows the records, full instances, cells
+and palettes in turn with the others populated, checks what the GPU reads against the CPU's copy
+after each, and pins a palette growth's uploaded bytes at every table whole (REND-49 takes it down).
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+### REND-49 Carry the packed tables over on the GPU when the layout changes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | REND-48 | todo |
+
+**Goal.** Filed by the REND-48 review (`reviews/p4w-pr912-review.md` C2). Since REND-48 packs the
+scene's per-instance tables into one buffer, any table that outgrows its room lays the whole buffer
+out again and re-encodes every slot from the CPU, where before only the grown table was rewritten:
+about 10 MB for a character spawned into a world of 262k compact and 16k full instances, and
+hundreds of MB near `r.max_instances`.
+- When the layout changes, copy each unchanged table from the old buffer to its new offset on the
+  GPU (`copy_buffer`, then `destroy_buffer`, which already waits for submitted work).
+- Write only the header and the grown table from the CPU.
+
+**Tests.** `every_table_grows_in_turn_and_the_gpu_follows_the_cpu` still passes, and its palette
+growth's uploaded bytes drop to the palettes plus the header.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
 

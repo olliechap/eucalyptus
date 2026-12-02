@@ -75,7 +75,7 @@
         (
             key: "r.max_instances",
             name: "GPU scene capacity",
-            help: "Most object instances the GPU scene holds at once. Static instances that fit use a compact 32-byte layout; the rest use 160 bytes.",
+            help: "Most object instances the GPU scene holds at once. Static instances that fit use a compact 32-byte layout; the rest use 176 bytes (a 32-byte record and 144 of full-instance data). All of them share one storage binding, which on the web is 128 MiB by default: about 4.19M compact or 760k full instances.",
             section: "GPU scene",
             kind: Int(min: 65536, max: 16000000),
             default: 16000000,

@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 
 use euc_math::{CellFrame, DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{
-    GpuInstance, GpuScene, InstanceDesc, InstanceOverrides, Mat4Ext, MaterialId, MaterialParams,
-    MeshData, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS,
+    scene_layout_desc, GpuInstance, GpuScene, InstanceDesc, InstanceOverrides, Mat4Ext, MaterialId,
+    MaterialParams, MeshData, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS,
+    SCENE_STORAGE_BUDGET, SCENE_STORAGE_BUFFERS,
 };
-use euc_rhi::Device;
+use euc_rhi::{BindingType, Device, ShaderStages};
 
-/// The per-instance bindings of `SCENE_WGSL`. Only the accessors in that prelude name them.
-const COLUMNS: [&str; 3] = ["scene_records", "scene_full", "scene_cells"];
+/// The packed instance binding of `SCENE_WGSL` and its private table readers (REND-48). Only the
+/// accessors in that prelude name them.
+const COLUMNS: [&str; 4] = ["scene_data", "scene_record", "scene_full", "scene_cell"];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -68,6 +70,40 @@ fn no_shader_outside_the_scene_prelude_reads_a_column() {
     for column in COLUMNS {
         assert!(prelude.contains(column), "{column}");
     }
+}
+
+/// The scene keeps to its storage budget (REND-48): at most [`SCENE_STORAGE_BUDGET`] storage
+/// buffers in any one stage, so every pass that binds it has five of WebGPU's eight left for its
+/// own; and the prelude declares the bindings the layout has.
+#[test]
+fn the_scene_takes_at_most_three_storage_buffers_a_stage() {
+    const { assert!(SCENE_STORAGE_BUDGET <= 3) };
+    let layout = scene_layout_desc();
+    for (name, stage) in [
+        ("vertex", ShaderStages::VERTEX),
+        ("fragment", ShaderStages::FRAGMENT),
+        ("compute", ShaderStages::COMPUTE),
+    ] {
+        let storage = layout
+            .entries
+            .iter()
+            .filter(|e| matches!(e.ty, BindingType::StorageBuffer { .. }))
+            .filter(|e| e.visibility.contains(stage))
+            .map(|e| e.count.unwrap_or(1))
+            .sum::<u32>();
+        assert!(
+            storage <= SCENE_STORAGE_BUDGET,
+            "{name}: {storage} storage buffers, over the budget of {SCENE_STORAGE_BUDGET}"
+        );
+    }
+    assert_eq!(layout.entries.len() as u32, SCENE_STORAGE_BUFFERS);
+    let prelude = euc_renderer::shaders::SCENE_WGSL;
+    let declared = prelude.matches("@group(1) @binding(").count() as u32;
+    assert_eq!(declared, SCENE_STORAGE_BUFFERS);
+    assert_eq!(
+        prelude.matches("var<storage").count() as u32,
+        SCENE_STORAGE_BUFFERS
+    );
 }
 
 fn at(x: f64, y: f64, z: f64) -> WorldPos {

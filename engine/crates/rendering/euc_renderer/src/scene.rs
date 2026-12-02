@@ -3,16 +3,21 @@
 //! contiguous ranges.
 //!
 //! Group 1 of every scene pass (see [`crate::shaders::SCENE_WGSL`], whose accessors are the only
-//! readers of the per-instance bindings):
+//! readers of the per-instance data). It is three storage buffers, visible to every stage, so a
+//! pass keeps five of WebGPU's eight a stage for its own (REND-48, [`SCENE_STORAGE_BUFFERS`]):
 //!
 //! | Binding | Content | Bytes |
 //! |---|---|---|
-//! | 0 | per slot, a record: a compact static instance's ([`StaticInstance`]), or a full instance's index, palette offset, flags, geometry and material | 32 |
-//! | 1 | per full instance: transform and previous transform (3 affine rows each, relative to the scene origin), world bounding sphere, tint, added emission ([`InstanceOverrides`]) | 144 |
-//! | 2 | per static cell: its frame's origin from the scene origin and its step sizes | 32 |
-//! | 3 | materials ([`MaterialParams`]) | 48 each |
-//! | 4 | geometry table ([`crate::mesh::GEOMETRY_STRIDE`]) | 112 each |
-//! | 5, 6 | joint palette and last frame's palette, 3 affine rows per joint | 48 each |
+//! | 0 | the instance data: five tables packed in one buffer, after a 16-byte header that says where the last four start ([`SceneTableBytes`]) | |
+//! | | per slot, a record: a compact static instance's ([`StaticInstance`]), or a full instance's index, palette offset, flags, geometry and material | 32 |
+//! | | per full instance: transform and previous transform (3 affine rows each, relative to the scene origin), world bounding sphere, tint, added emission ([`InstanceOverrides`]) | 144 |
+//! | | per static cell: its frame's origin from the scene origin and its step sizes | 32 |
+//! | | joint palette and last frame's palette, 3 affine rows per joint | 48 each |
+//! | 1 | materials ([`MaterialParams`]) | 48 each |
+//! | 2 | geometry table ([`crate::mesh::GEOMETRY_STRIDE`]) | 112 each |
+//!
+//! A table that outgrows its room lays the buffer out again: a new buffer, written whole from
+//! the CPU's copy, as a grown buffer was before.
 //!
 //! A removed material's entry goes back to the default parameters and is reused by the next
 //! [`GpuScene::add_material`].
@@ -136,9 +141,17 @@ pub const NO_SKIN: u32 = u32::MAX;
 const INITIAL_INSTANCES: u32 = 1024;
 const INITIAL_FULL: u32 = 256;
 const INITIAL_CELLS: u32 = 16;
-/// Storage buffers the scene binds in group 1 (REND-34): records, full instances, cells,
-/// materials, geometries and the two palettes.
-pub const SCENE_STORAGE_BUFFERS: u32 = 7;
+/// Storage buffers the scene binds in group 1, in every stage (REND-48): the packed instance
+/// data, materials and geometries. WebGPU guarantees eight a stage, so a pass that binds the
+/// scene has at least five for its own. A test holds the scene to this budget.
+pub const SCENE_STORAGE_BUFFERS: u32 = 3;
+/// Most storage buffers the scene may take in one stage (REND-48): what every pass that binds
+/// it designs the rest of its bindings to.
+pub const SCENE_STORAGE_BUDGET: u32 = 3;
+/// Bytes of an entry of the packed instance data: one `vec4`.
+const DATA_ENTRY: u64 = 16;
+/// Entries a joint takes in each palette.
+const JOINT_ENTRIES: u32 = 3;
 /// Bytes of a full instance's data: transform and previous transform (three affine rows each),
 /// the bounding sphere, the tint and the emission (REND-34).
 pub const FULL_INSTANCE_BYTES: u64 = 144;
@@ -444,22 +457,21 @@ pub struct GpuScene {
     origin: WorldPos,
     capacity: u32,
     max_instances: u32,
-    /// Per slot: a compact instance's record, or a full instance's ([`full_record`]).
-    records: Buffer,
-    /// Per full instance, by its index in `full`: [`FULL_INSTANCE_BYTES`].
-    full_buffer: Buffer,
-    full_capacity: u32,
-    /// Per static cell: [`STATIC_CELL_STRIDE`] bytes ([`cell_entry`]).
-    cell_buffer: Buffer,
-    cell_capacity: u32,
+    /// Group 1's binding 0: the header, then per slot a compact instance's record or a full
+    /// instance's ([`full_record`]), per full instance by its index in `full`
+    /// [`FULL_INSTANCE_BYTES`], per static cell [`STATIC_CELL_STRIDE`] bytes ([`cell_entry`]),
+    /// and the two palettes. `tables` says where each starts.
+    data: Buffer,
+    tables: DataTables,
+    /// The most bytes `data` may take: the device's storage binding and buffer limits, and
+    /// `u32::MAX` entries. A spawn or palette that would need more fails instead.
+    data_limit: u64,
     material_buffer: Buffer,
     /// Counts spawns, despawns and geometry changes ([`Self::draw_revision`]).
     draw_revision: u64,
     palette: Vec<[f32; 12]>,
     prev_palette: Vec<[f32; 12]>,
     palette_alloc: RangeAllocator,
-    palette_buffer: Buffer,
-    prev_palette_buffer: Buffer,
     palette_dirty: bool,
     layout: BindGroupLayout,
     bind_group: Option<BindGroup>,
@@ -497,20 +509,29 @@ impl GpuScene {
             ForwardLight::BYTES,
             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
         ))?;
-        // A device with too few storage buffers in a stage for the scene's seven (WebGL2 has
+        // A device with too few storage buffers in a stage for the scene's three (WebGL2 has
         // none) gets an empty layout, so a 2D renderer still opens on it: 2D pipelines never
         // bind the scene.
-        let entries = if Self::bindable(device) {
-            (0..SCENE_STORAGE_BUFFERS)
-                .map(|binding| {
-                    BindGroupLayoutEntry::new(binding, ShaderStages::ALL, BindingType::STORAGE_READ)
-                })
-                .collect()
+        let desc = if Self::bindable(device) {
+            scene_layout_desc()
         } else {
-            Vec::new()
+            BindGroupLayoutDesc::new("renderer.scene", Vec::new())
         };
-        let layout = device
-            .create_bind_group_layout(&BindGroupLayoutDesc::new("renderer.scene", entries))?;
+        let layout = device.create_bind_group_layout(&desc)?;
+        let caps = device.caps();
+        // A device without compute reports no storage binding size; it never binds the scene.
+        let binding = match caps.max_storage_buffer_binding_size {
+            0 => caps.max_buffer_size,
+            size => size,
+        };
+        let data_limit = binding.min(caps.max_buffer_size).min(entry_bytes(u32::MAX));
+        let initial = TableCounts {
+            records: capacity,
+            full: INITIAL_FULL,
+            cells: INITIAL_CELLS,
+            joints: INITIAL_JOINTS,
+        };
+        let tables = DataTables::new(plan_tables(initial, initial, max_instances, data_limit)?);
         let mut scene = Self {
             meshes: MeshPool::new(device)?,
             materials: vec![MaterialParams::default()],
@@ -539,23 +560,9 @@ impl GpuScene {
             origin: WorldPos::ORIGIN,
             capacity,
             max_instances: max_instances.max(1),
-            records: storage(
-                device,
-                "renderer.scene.records",
-                capacity as u64 * STATIC_INSTANCE_BYTES,
-            )?,
-            full_buffer: storage(
-                device,
-                "renderer.scene.full",
-                INITIAL_FULL as u64 * FULL_INSTANCE_BYTES,
-            )?,
-            full_capacity: INITIAL_FULL,
-            cell_buffer: storage(
-                device,
-                "renderer.scene.cells",
-                INITIAL_CELLS as u64 * STATIC_CELL_STRIDE,
-            )?,
-            cell_capacity: INITIAL_CELLS,
+            data: storage(device, "renderer.scene.data", tables.bytes())?,
+            tables,
+            data_limit,
             material_buffer: storage(
                 device,
                 "renderer.scene.materials",
@@ -565,12 +572,6 @@ impl GpuScene {
             palette: Vec::new(),
             prev_palette: Vec::new(),
             palette_alloc: RangeAllocator::new(INITIAL_JOINTS),
-            palette_buffer: storage(device, "renderer.scene.palette", INITIAL_JOINTS as u64 * 48)?,
-            prev_palette_buffer: storage(
-                device,
-                "renderer.scene.prev_palette",
-                INITIAL_JOINTS as u64 * 48,
-            )?,
             palette_dirty: false,
             layout,
             bind_group: None,
@@ -590,6 +591,7 @@ impl GpuScene {
         scene
             .prev_palette
             .resize(INITIAL_JOINTS as usize, IDENTITY_ROWS);
+        device.write_buffer(scene.data, 0, &scene.tables.header())?;
         Ok(scene)
     }
 
@@ -669,6 +671,7 @@ impl GpuScene {
         if self.full_at(slot).is_none() && overrides == InstanceOverrides::default() {
             return Ok(());
         }
+        self.room_to_promote(slot)?;
         self.full_mut(slot).overrides = overrides;
         self.mark(slot);
         Ok(())
@@ -785,6 +788,8 @@ impl GpuScene {
     ) -> Result<InstanceId, RenderError> {
         let owner = self.slot_or_err(model)?;
         self.check_spawn(geometry, material)?;
+        let promote = matches!(self.slots[owner as usize].kind, SlotKind::Compact(_));
+        self.room_for(1, u32::from(promote), 0, 0)?;
         let at = self.full_index(owner);
         let (index, slot) = self.new_slot();
         self.slots.push(Slot {
@@ -843,6 +848,7 @@ impl GpuScene {
                         capacity: MAX_STATIC_CELLS,
                     });
                 }
+                self.room_for(0, 0, 1, 0)?;
                 self.cells.push(CellSlot {
                     generation: 0,
                     cell: None,
@@ -998,7 +1004,6 @@ impl GpuScene {
         cell: Option<u32>,
     ) -> Result<InstanceId, RenderError> {
         self.check_spawn(desc.geometry, desc.material)?;
-        let (index, slot) = self.new_slot();
         let flags = desc.flags & !FLAG_MIRRORED;
         let record = cell.filter(|_| self.compact_static).and_then(|cell| {
             let frame = self.cells[cell as usize].cell.as_ref()?.frame;
@@ -1008,6 +1013,8 @@ impl GpuScene {
                 .then(|| StaticInstance::encode(&desc, &frame, cell).ok())
                 .flatten()
         });
+        self.room_for(1, u32::from(record.is_none()), 0, 0)?;
+        let (index, slot) = self.new_slot();
         let kind = match record {
             Some(record) => {
                 self.compact_count += 1;
@@ -1134,6 +1141,7 @@ impl GpuScene {
         scale: Vec3,
     ) -> Result<(), RenderError> {
         let slot = self.slot_or_err(id)?;
+        self.room_to_promote(slot)?;
         let at = self.full_index(slot);
         let pose = Pose {
             position,
@@ -1210,6 +1218,9 @@ impl GpuScene {
             )));
         };
         let skinned = entry.skinned;
+        if skinned {
+            self.room_to_promote(slot)?;
+        }
         match &mut self.slots[slot as usize].kind {
             SlotKind::Compact(record) if !skinned => record.set_geometry(geometry),
             _ => self.part_mut(slot).geometry = geometry,
@@ -1231,6 +1242,9 @@ impl GpuScene {
     pub fn set_flags(&mut self, id: InstanceId, flags: u32) -> Result<(), RenderError> {
         let slot = self.slot_or_err(id)?;
         let flags = flags & !FLAG_MIRRORED;
+        if flags & !crate::static_instance::STATIC_FLAG_MASK != 0 {
+            self.room_to_promote(slot)?;
+        }
         match &mut self.slots[slot as usize].kind {
             SlotKind::Compact(record) if flags & !crate::static_instance::STATIC_FLAG_MASK == 0 => {
                 record.set_flags(flags)
@@ -1246,8 +1260,34 @@ impl GpuScene {
     /// palette ([`Self::spawn_parts`]).
     pub fn set_skin(&mut self, id: InstanceId, joints: &[Mat4]) -> Result<(), RenderError> {
         let slot = self.slot_or_err(id)?;
-        let at = self.full_index(slot);
         let count = joints.len() as u32;
+        // A new range that does not fit the palette grows it: room for twice the palette, or
+        // failing that for exactly one more range, checked before anything changes.
+        let skin = self.full_at(slot).and_then(|i| i.skin);
+        let palette_room = match skin {
+            Some((_, n)) if n == count => None,
+            _ => {
+                let mut alloc = self.palette_alloc.clone();
+                if let Some((offset, n)) = skin {
+                    alloc.free(offset, n);
+                }
+                if alloc.alloc(count).is_some() {
+                    None
+                } else {
+                    let at_most = self.palette_alloc.capacity().saturating_add(count);
+                    let doubled = at_most.checked_next_power_of_two().unwrap_or(at_most);
+                    let promote = u32::from(self.full_at(slot).is_none());
+                    Some(match self.room_for(0, promote, 0, doubled) {
+                        Ok(()) => doubled,
+                        Err(_) => self.room_for(0, promote, 0, at_most).map(|()| at_most)?,
+                    })
+                }
+            }
+        };
+        if palette_room.is_none() {
+            self.room_to_promote(slot)?;
+        }
+        let at = self.full_index(slot);
         let offset = match self.full[at].skin {
             Some((offset, n)) if n == count => offset,
             existing => {
@@ -1258,7 +1298,8 @@ impl GpuScene {
                     if let Some(offset) = self.palette_alloc.alloc(count) {
                         break offset;
                     }
-                    let grown = (self.palette_alloc.capacity() + count).next_power_of_two();
+                    // At least `count` more at the end, so the next try fits; checked above.
+                    let grown = palette_room.unwrap_or(self.palette_alloc.capacity() + count);
                     self.palette_alloc.grow(grown);
                     self.palette.resize(grown as usize, IDENTITY_ROWS);
                     self.prev_palette.resize(grown as usize, IDENTITY_ROWS);
@@ -1553,39 +1594,13 @@ impl GpuScene {
             instances: self.len(),
             ..SceneStats::default()
         };
-        let needed = self.len().max(1);
-        if needed > self.capacity {
-            let capacity = needed
-                .next_power_of_two()
-                .min(self.max_instances.next_power_of_two());
-            device.destroy_buffer(self.records);
-            self.records = storage(
-                device,
-                "renderer.scene.records",
-                capacity as u64 * STATIC_INSTANCE_BYTES,
-            )?;
-            self.capacity = capacity;
-            self.epoch += 1;
-            for slot in 0..self.slots.len() as u32 {
-                self.mark(slot);
-            }
-        }
-        let full_needed = (self.full.len() as u32).max(1);
-        if full_needed > self.full_capacity {
-            let capacity = full_needed
-                .next_power_of_two()
-                .min(self.max_instances.next_power_of_two());
-            device.destroy_buffer(self.full_buffer);
-            self.full_buffer = storage(
-                device,
-                "renderer.scene.full",
-                capacity as u64 * FULL_INSTANCE_BYTES,
-            )?;
-            self.full_capacity = capacity;
-            self.epoch += 1;
-            for at in 0..self.full.len() {
-                self.mark(self.full[at].slot);
-            }
+        // Room for every table, grown in powers of two while that fits the data limit; a table
+        // that outgrew its room lays the instance data out again. Every spawn and palette
+        // checked that this fits ([`Self::room_for`]).
+        let counts = self.plan(self.in_use())?;
+        if counts != self.tables.counts {
+            self.lay_out(device, DataTables::new(counts))?;
+            self.capacity = counts.records;
         }
         if self.materials_dirty {
             if self.materials.len() as u32 > self.material_capacity {
@@ -1614,23 +1629,16 @@ impl GpuScene {
             self.materials_dirty = false;
         }
         if self.palette_dirty {
-            let joints = self.palette_alloc.capacity() as u64;
-            if device
-                .buffer_desc(self.palette_buffer)
-                .is_none_or(|d| d.size < joints * 48)
-            {
-                device.destroy_buffer(self.palette_buffer);
-                device.destroy_buffer(self.prev_palette_buffer);
-                self.palette_buffer = storage(device, "renderer.scene.palette", joints * 48)?;
-                self.prev_palette_buffer =
-                    storage(device, "renderer.scene.prev_palette", joints * 48)?;
-                self.epoch += 1;
-            }
             let rows = |p: &[[f32; 12]]| -> Vec<u8> {
                 p.iter().flatten().flat_map(|v| v.to_le_bytes()).collect()
             };
-            device.write_buffer(self.palette_buffer, 0, &rows(&self.palette))?;
-            device.write_buffer(self.prev_palette_buffer, 0, &rows(&self.prev_palette))?;
+            let (palette, prev_palette) = (self.tables.palette, self.tables.prev_palette);
+            device.write_buffer(self.data, entry_bytes(palette), &rows(&self.palette))?;
+            device.write_buffer(
+                self.data,
+                entry_bytes(prev_palette),
+                &rows(&self.prev_palette),
+            )?;
             stats.uploaded_bytes += self.palette.len() as u64 * 96;
             self.palette_dirty = false;
         }
@@ -1680,21 +1688,11 @@ impl GpuScene {
 
     /// Writes the cell table: where each static cell's frame is from the origin, and its steps.
     fn write_cells(&mut self, device: &Device, stats: &mut SceneStats) -> Result<(), RenderError> {
-        if self.cells.len() as u32 > self.cell_capacity {
-            self.cell_capacity = (self.cells.len() as u32).next_power_of_two();
-            device.destroy_buffer(self.cell_buffer);
-            self.cell_buffer = storage(
-                device,
-                "renderer.scene.cells",
-                self.cell_capacity as u64 * STATIC_CELL_STRIDE,
-            )?;
-            self.epoch += 1;
-        }
         let origin = self.origin;
         let cells = &self.cells;
         let bytes = cells.len() as u64 * STATIC_CELL_STRIDE;
         if bytes > 0 {
-            device.write_buffer_with(self.cell_buffer, 0, bytes, |out| {
+            device.write_buffer_with(self.data, entry_bytes(self.tables.cells), bytes, |out| {
                 let rows = out.as_chunks_mut::<{ STATIC_CELL_STRIDE as usize }>().0;
                 for (slot, entry) in cells.iter().zip(rows) {
                     let values = slot
@@ -1724,7 +1722,8 @@ impl GpuScene {
         let slots = &self.slots[start as usize..end as usize];
         let stride = STATIC_INSTANCE_BYTES;
         let bytes = (end - start) as u64 * stride;
-        device.write_buffer_with(self.records, start as u64 * stride, bytes, |out| {
+        let at = entry_bytes(1) + start as u64 * stride;
+        device.write_buffer_with(self.data, at, bytes, |out| {
             let rows = out.as_chunks_mut::<{ STATIC_INSTANCE_BYTES as usize }>().0;
             for (slot, row) in slots.iter().zip(rows) {
                 let record = match slot.kind {
@@ -1752,7 +1751,8 @@ impl GpuScene {
         let instances = &self.full[start as usize..end as usize];
         let stride = FULL_INSTANCE_BYTES;
         let bytes = (end - start) as u64 * stride;
-        device.write_buffer_with(self.full_buffer, start as u64 * stride, bytes, |out| {
+        let at = entry_bytes(self.tables.full) + start as u64 * stride;
+        device.write_buffer_with(self.data, at, bytes, |out| {
             let rows = out.as_chunks_mut::<{ FULL_INSTANCE_BYTES as usize }>().0;
             for (instance, row) in instances.iter().zip(rows) {
                 let mut values = [0.0f32; (FULL_INSTANCE_BYTES / 4) as usize];
@@ -1904,13 +1904,9 @@ impl GpuScene {
         // features never set it, and a 3D pipeline on such a device fails when it is made.
         let buffers = if Self::bindable(device) {
             vec![
-                self.records,
-                self.full_buffer,
-                self.cell_buffer,
+                self.data,
                 self.material_buffer,
                 self.meshes.geometry_table(),
-                self.palette_buffer,
-                self.prev_palette_buffer,
             ]
         } else {
             Vec::new()
@@ -1930,10 +1926,79 @@ impl GpuScene {
         self.layout
     }
 
-    /// `[records, full instances, cells]`: group 1's bindings 0 to 2. Shaders read them only
-    /// through `SCENE_WGSL`'s accessors; [`Self::read_instances`] reads what those give.
-    pub fn instance_buffers(&self) -> [Buffer; 3] {
-        [self.records, self.full_buffer, self.cell_buffer]
+    /// Group 1's binding 0, the packed instance data. Shaders read it only through
+    /// `SCENE_WGSL`'s accessors; [`Self::read_instances`] reads what those give.
+    pub fn instance_data(&self) -> Buffer {
+        self.data
+    }
+
+    /// The room each table of [`Self::instance_data`] has.
+    pub fn table_bytes(&self) -> SceneTableBytes {
+        self.tables.table_bytes()
+    }
+
+    /// Lays the instance data out as `tables` says, in a new buffer, and writes everything in it
+    /// again at this upload: the header, every record, every full instance, the cells and the
+    /// palettes.
+    /// The old buffer goes only once the new one exists, so a failed layout leaves the scene
+    /// drawing as it was.
+    fn lay_out(&mut self, device: &Device, tables: DataTables) -> Result<(), RenderError> {
+        let data = storage(device, "renderer.scene.data", tables.bytes())?;
+        device.destroy_buffer(std::mem::replace(&mut self.data, data));
+        self.tables = tables;
+        device.write_buffer(self.data, 0, &tables.header())?;
+        self.epoch += 1;
+        for slot in 0..self.slots.len() as u32 {
+            self.mark(slot);
+        }
+        self.full_moved = true;
+        self.cells_dirty = true;
+        self.palette_dirty = true;
+        Ok(())
+    }
+
+    /// What each table holds now: the room the next upload needs.
+    fn in_use(&self) -> TableCounts {
+        TableCounts {
+            records: self.len().max(1),
+            full: (self.full.len() as u32).max(1),
+            cells: self.cells.len() as u32,
+            joints: self.palette_alloc.capacity(),
+        }
+    }
+
+    /// The room the instance data takes to hold `need` ([`plan_tables`]).
+    fn plan(&self, need: TableCounts) -> Result<TableCounts, RenderError> {
+        plan_tables(
+            self.tables.counts,
+            need,
+            self.max_instances,
+            self.data_limit,
+        )
+    }
+
+    /// Fails with [`RenderError::SceneTooLarge`] when the instance data could not hold what the
+    /// scene has now plus `slots` slots, `full` full instances, `cells` static cells and joints
+    /// for a palette of `joints` in all: checked before anything changes, so a refused spawn
+    /// leaves the scene drawing as it was.
+    fn room_for(&self, slots: u32, full: u32, cells: u32, joints: u32) -> Result<(), RenderError> {
+        let now = self.in_use();
+        self.plan(TableCounts {
+            records: (self.len() + slots).max(1),
+            full: (self.full.len() as u32 + full).max(1),
+            cells: now.cells + cells,
+            joints: now.joints.max(joints),
+        })
+        .map(drop)
+    }
+
+    /// [`Self::room_for`] the full instance a compact one in `slot` becomes when it moves to the
+    /// full layout ([`Self::full_index`]); nothing for a full one.
+    fn room_to_promote(&self, slot: u32) -> Result<(), RenderError> {
+        match self.slots[slot as usize].kind {
+            SlotKind::Compact(_) => self.room_for(0, 1, 0, 0),
+            SlotKind::Full(_) => Ok(()),
+        }
     }
 
     fn slot_or_err(&self, id: InstanceId) -> Result<u32, RenderError> {
@@ -1965,6 +2030,173 @@ impl GpuScene {
         let scale = s.x.abs().max(s.y.abs()).max(s.z.abs());
         (m.transform_point(center), radius * scale)
     }
+}
+
+/// The group 1 layout the scene binds (REND-48): [`SCENE_STORAGE_BUFFERS`] read-only storage
+/// buffers, visible to every stage. A device that cannot bind it ([`GpuScene::bindable`]) gets
+/// an empty layout instead.
+pub fn scene_layout_desc() -> BindGroupLayoutDesc {
+    BindGroupLayoutDesc::new(
+        "renderer.scene",
+        (0..SCENE_STORAGE_BUFFERS)
+            .map(|b| BindGroupLayoutEntry::new(b, ShaderStages::ALL, BindingType::STORAGE_READ))
+            .collect(),
+    )
+}
+
+/// Bytes the packed instance data keeps for each of its tables ([`GpuScene::table_bytes`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneTableBytes {
+    pub header: u64,
+    pub records: u64,
+    pub full: u64,
+    pub cells: u64,
+    /// Both palettes.
+    pub palettes: u64,
+}
+
+impl SceneTableBytes {
+    pub fn total(&self) -> u64 {
+        self.header + self.records + self.full + self.cells + self.palettes
+    }
+}
+
+impl std::fmt::Display for SceneTableBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "header {}, records {}, full instances {}, static cells {}, palettes {}",
+            self.header, self.records, self.full, self.cells, self.palettes
+        )
+    }
+}
+
+/// How many of each table's items the packed instance data has room for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TableCounts {
+    /// Slots.
+    records: u32,
+    /// Full instances.
+    full: u32,
+    /// Static cells.
+    cells: u32,
+    /// Joints, in each palette.
+    joints: u32,
+}
+
+impl TableCounts {
+    /// The bytes each table takes, counted in `u64` so a count too large to lay out still
+    /// measures.
+    fn table_bytes(&self) -> SceneTableBytes {
+        SceneTableBytes {
+            header: DATA_ENTRY,
+            records: u64::from(self.records) * STATIC_INSTANCE_BYTES,
+            full: u64::from(self.full) * FULL_INSTANCE_BYTES,
+            cells: u64::from(self.cells) * STATIC_CELL_STRIDE,
+            palettes: u64::from(self.joints) * 2 * u64::from(JOINT_ENTRIES) * DATA_ENTRY,
+        }
+    }
+}
+
+/// The room the packed instance data needs to hold `need`, from the room `have` it has (REND-48):
+/// every table that outgrew its room grows to the next power of two (slots and full instances
+/// at most `max_instances`' power of two), or, when that would not fit `limit` bytes, to exactly
+/// what it needs, so growth stops at what fits rather than doubling past it. Joints grow to
+/// exactly `need.joints`: the palette allocator already rounds. Fails with
+/// [`RenderError::SceneTooLarge`] when even exactly `need` does not fit.
+fn plan_tables(
+    have: TableCounts,
+    need: TableCounts,
+    max_instances: u32,
+    limit: u64,
+) -> Result<TableCounts, RenderError> {
+    let cap = max_instances
+        .max(1)
+        .checked_next_power_of_two()
+        .unwrap_or(u32::MAX);
+    let grow = |have: u32, need: u32, cap: u32| {
+        if need > have {
+            need.checked_next_power_of_two()
+                .unwrap_or(need)
+                .min(cap)
+                .max(need)
+        } else {
+            have
+        }
+    };
+    let exact = TableCounts {
+        records: have.records.max(need.records),
+        full: have.full.max(need.full),
+        cells: have.cells.max(need.cells),
+        joints: have.joints.max(need.joints),
+    };
+    let doubled = TableCounts {
+        records: grow(have.records, need.records, cap),
+        full: grow(have.full, need.full, cap),
+        cells: grow(have.cells, need.cells, u32::MAX),
+        joints: exact.joints,
+    };
+    [doubled, exact]
+        .into_iter()
+        .find(|plan| plan.table_bytes().total() <= limit)
+        .ok_or(RenderError::SceneTooLarge {
+            tables: exact.table_bytes(),
+            limit,
+        })
+}
+
+/// Where each table of the packed instance data starts, in entries of [`DATA_ENTRY`] bytes. The
+/// records start at entry 1, after the header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DataTables {
+    counts: TableCounts,
+    full: u32,
+    cells: u32,
+    palette: u32,
+    prev_palette: u32,
+    entries: u32,
+}
+
+impl DataTables {
+    /// Room for `counts`, which must fit [`GpuScene`]'s data limit ([`plan_tables`]), itself
+    /// at most `u32::MAX` entries.
+    fn new(counts: TableCounts) -> Self {
+        let full_at = 1 + counts.records * (STATIC_INSTANCE_BYTES / DATA_ENTRY) as u32;
+        let cells_at = full_at + counts.full * (FULL_INSTANCE_BYTES / DATA_ENTRY) as u32;
+        let palette = cells_at + counts.cells * (STATIC_CELL_STRIDE / DATA_ENTRY) as u32;
+        let prev_palette = palette + counts.joints * JOINT_ENTRIES;
+        Self {
+            counts,
+            full: full_at,
+            cells: cells_at,
+            palette,
+            prev_palette,
+            entries: prev_palette + counts.joints * JOINT_ENTRIES,
+        }
+    }
+
+    fn bytes(&self) -> u64 {
+        entry_bytes(self.entries)
+    }
+
+    /// The header the shaders read: where the full instances, the cells and the two palettes
+    /// start.
+    fn header(&self) -> [u8; DATA_ENTRY as usize] {
+        let mut out = [0; DATA_ENTRY as usize];
+        let words = [self.full, self.cells, self.palette, self.prev_palette];
+        for (b, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            b.copy_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+
+    fn table_bytes(&self) -> SceneTableBytes {
+        self.counts.table_bytes()
+    }
+}
+
+fn entry_bytes(entries: u32) -> u64 {
+    u64::from(entries) * DATA_ENTRY
 }
 
 /// The record of a slot that holds `part`, drawn from entry `i` of the full layout: the entry's
@@ -2712,5 +2944,259 @@ mod tests {
         assert_eq!((c.x, r), (2.0, 3.0));
         assert_eq!(sphere_union(a, (Vec3::new(0.5, 0.0, 0.0), 0.25)), a);
         assert_eq!(sphere_union((Vec3::ZERO, 0.1), a), a);
+    }
+
+    #[test]
+    fn plan_tables_doubles_then_stops_at_what_fits_then_refuses() {
+        let have = TableCounts {
+            records: 4,
+            full: 2,
+            cells: 1,
+            joints: 3,
+        };
+        let need = TableCounts { records: 5, ..have };
+        let bytes = |c: TableCounts| c.table_bytes().total();
+        let plan = |h, n, m, l| plan_tables(h, n, m, l).ok();
+        // Room to double: the records double.
+        let doubled = TableCounts { records: 8, ..have };
+        assert_eq!(plan(have, need, 100, u64::MAX), Some(doubled));
+        assert_eq!(plan(have, need, 100, bytes(doubled)), Some(doubled));
+        // Not room to double: exactly what is needed, and no more.
+        assert_eq!(plan(have, need, 100, bytes(doubled) - 1), Some(need));
+        assert_eq!(plan(have, need, 100, bytes(need)), Some(need));
+        // Not even that: refused, naming every table's bytes and the limit.
+        let refused = plan_tables(have, need, 100, bytes(need) - 1).unwrap_err();
+        let RenderError::SceneTooLarge { tables, limit } = &refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!((*tables, *limit), (need.table_bytes(), bytes(need) - 1));
+        assert_eq!(
+            *tables,
+            SceneTableBytes {
+                header: 16,
+                records: 5 * STATIC_INSTANCE_BYTES,
+                full: 2 * FULL_INSTANCE_BYTES,
+                cells: STATIC_CELL_STRIDE,
+                palettes: 3 * 96,
+            }
+        );
+        let text = refused.to_string();
+        assert!(text.contains(&format!("{} bytes", bytes(need))), "{text}");
+        assert!(
+            text.contains(&format!("{}-byte limit", bytes(need) - 1)),
+            "{text}"
+        );
+        assert!(text.contains("full instances 288"), "{text}");
+        // Nothing to grow: the room stays, however small the limit, as long as it fits.
+        assert_eq!(plan(have, have, 100, bytes(have)), Some(have));
+        // Slots and full instances double at most to `max_instances`' power of two.
+        assert_eq!(plan(have, need, 5, u64::MAX).map(|c| c.records), Some(8));
+        let many = TableCounts { records: 6, ..have };
+        assert_eq!(
+            plan(TableCounts { records: 5, ..have }, many, 6, u64::MAX).map(|c| c.records),
+            Some(8)
+        );
+        // Joints grow exactly as the palette allocator asks.
+        let joints = TableCounts { joints: 9, ..have };
+        assert_eq!(plan(have, joints, 100, u64::MAX), Some(joints));
+        // Counts too large to lay out still measure, and refuse.
+        let huge = TableCounts {
+            records: u32::MAX,
+            ..have
+        };
+        assert!(matches!(
+            plan_tables(have, huge, u32::MAX, entry_bytes(u32::MAX)),
+            Err(RenderError::SceneTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn a_spawn_past_the_data_limit_is_refused_and_the_scene_draws_on() {
+        let Some((device, mut scene, geometry)) = scene() else {
+            return;
+        };
+        for i in 0..INITIAL_FULL {
+            scene
+                .spawn(InstanceDesc::new(geometry, at(i as f64)))
+                .unwrap();
+        }
+        scene.upload(&device).unwrap();
+        // Room for exactly three more full instances: growth stops there rather than doubling.
+        scene.data_limit = scene.table_bytes().total() + 3 * FULL_INSTANCE_BYTES;
+        for i in 0..3 {
+            scene
+                .spawn(InstanceDesc::new(geometry, at(1000.0 + i as f64)))
+                .unwrap();
+        }
+        scene.upload(&device).unwrap();
+        let room = scene.table_bytes();
+        assert_eq!(room.full, u64::from(INITIAL_FULL + 3) * FULL_INSTANCE_BYTES);
+        assert_eq!(room.total(), scene.data_limit);
+        let data = scene.instance_data();
+        // One more full instance does not fit: refused, and nothing changes.
+        let refused = scene
+            .spawn(InstanceDesc::new(geometry, at(2000.0)))
+            .unwrap_err();
+        let RenderError::SceneTooLarge { tables, limit } = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(limit, scene.data_limit);
+        assert_eq!(tables.total(), limit + FULL_INSTANCE_BYTES);
+        assert_eq!(scene.len(), INITIAL_FULL + 3);
+        // A compact static instance needs no full instance, so it fits; moving it to the full
+        // layout would need one, so that is refused too and it stays compact.
+        let cell = scene
+            .add_static_cell(CellFrame::new(at(0.0), 64.0).unwrap())
+            .unwrap();
+        let fixed = scene
+            .spawn_static(cell, InstanceDesc::new(geometry, at(5.0)))
+            .unwrap();
+        assert_eq!(scene.is_compact(fixed), Some(true));
+        assert!(matches!(
+            scene.set_transform(fixed, at(6.0), Quat::IDENTITY, Vec3::ONE),
+            Err(RenderError::SceneTooLarge { .. })
+        ));
+        assert!(matches!(
+            scene.set_skin(fixed, &[Mat4::IDENTITY]),
+            Err(RenderError::SceneTooLarge { .. })
+        ));
+        assert_eq!(scene.is_compact(fixed), Some(true));
+        // The scene keeps its buffer and draws everything it holds.
+        scene.upload(&device).unwrap();
+        assert_eq!(scene.instance_data(), data);
+        let gpu = scene.read_instances(&device).unwrap();
+        assert_eq!(gpu.len() as u32, scene.len());
+        assert_eq!(gpu[INITIAL_FULL as usize + 2].transform[3], 1002.0);
+        // Compact positions are quantised within the cell.
+        let x = gpu[scene.slot(fixed).unwrap() as usize].transform[3];
+        assert!((x - 5.0).abs() < 1e-3, "{x}");
+    }
+
+    /// Checks what the GPU reads for every instance in `ids` against the CPU's copy, and the
+    /// cells and both palettes byte for byte.
+    fn follows_the_cpu(device: &Device, scene: &mut GpuScene, ids: &[InstanceId]) {
+        let gpu = scene.read_instances(device).unwrap();
+        for &id in ids {
+            let slot = scene.slot(id).unwrap() as usize;
+            let cpu = scene.transform(id).unwrap().to_affine_rows();
+            for (g, c) in gpu[slot].transform.iter().zip(cpu) {
+                assert!((g - c).abs() < 1e-3, "{id:?}: {:?} vs {cpu:?}", gpu[slot]);
+            }
+        }
+        let floats = |values: &mut dyn Iterator<Item = f32>| -> Vec<u8> {
+            values.flat_map(f32::to_le_bytes).collect()
+        };
+        let read = |at: u32, bytes: &[u8]| {
+            device
+                .read_buffer(scene.data, entry_bytes(at), bytes.len() as u64)
+                .unwrap()
+        };
+        let cells = floats(&mut scene.cells.iter().flat_map(|c| {
+            c.cell
+                .as_ref()
+                .map_or([0.0; 8], |c| cell_entry(&c.frame, scene.origin))
+        }));
+        assert_eq!(read(scene.tables.cells, &cells), cells);
+        for (at, palette) in [
+            (scene.tables.palette, &scene.palette),
+            (scene.tables.prev_palette, &scene.prev_palette),
+        ] {
+            let bytes = floats(&mut palette.iter().flatten().copied());
+            assert_eq!(read(at, &bytes), bytes);
+        }
+    }
+
+    #[test]
+    fn every_table_grows_in_turn_and_the_gpu_follows_the_cpu() {
+        let Some((device, mut scene, geometry)) = scene() else {
+            return;
+        };
+        let cell = scene
+            .add_static_cell(CellFrame::new(at(0.0), 64.0).unwrap())
+            .unwrap();
+        let mut ids = Vec::new();
+        let compact = |scene: &mut GpuScene, i: usize| {
+            scene
+                .spawn_static(cell, InstanceDesc::new(geometry, at((i % 60) as f64)))
+                .unwrap()
+        };
+        for i in 0..8 {
+            ids.push(compact(&mut scene, i));
+            ids.push(
+                scene
+                    .spawn(InstanceDesc::new(geometry, at(100.0 + i as f64)))
+                    .unwrap(),
+            );
+        }
+        let joints = |n: usize, x: f32| -> Vec<Mat4> {
+            (0..n)
+                .map(|j| Mat4::from_translation(Vec3::new(x, j as f32, 0.0)))
+                .collect()
+        };
+        scene.set_skin(ids[1], &joints(4, 1.0)).unwrap();
+        scene.upload(&device).unwrap();
+        follows_the_cpu(&device, &mut scene, &ids);
+        let room = scene.table_bytes();
+
+        // Records: past the first 1,024 slots, with compact instances.
+        while scene.len() <= INITIAL_INSTANCES {
+            let i = scene.len() as usize;
+            ids.push(compact(&mut scene, i));
+        }
+        scene.upload(&device).unwrap();
+        let grown = scene.table_bytes();
+        assert_eq!(grown.records, 2048 * STATIC_INSTANCE_BYTES);
+        assert_eq!((grown.full, grown.palettes), (room.full, room.palettes));
+        follows_the_cpu(&device, &mut scene, &ids);
+
+        // Full instances: past the first 256.
+        while scene.full.len() as u32 <= INITIAL_FULL {
+            let x = 200.0 + scene.full.len() as f64;
+            ids.push(scene.spawn(InstanceDesc::new(geometry, at(x))).unwrap());
+        }
+        scene.upload(&device).unwrap();
+        assert_eq!(scene.table_bytes().full, 512 * FULL_INSTANCE_BYTES);
+        follows_the_cpu(&device, &mut scene, &ids);
+
+        // Static cells: past the first 16, each with an instance in it.
+        while scene.cells.len() as u32 <= INITIAL_CELLS {
+            let x = 64.0 * scene.cells.len() as f64;
+            let cell = scene
+                .add_static_cell(CellFrame::new(at(x), 64.0).unwrap())
+                .unwrap();
+            let id = scene
+                .spawn_static(cell, InstanceDesc::new(geometry, at(x + 1.0)))
+                .unwrap();
+            assert_eq!(scene.is_compact(id), Some(true));
+            ids.push(id);
+        }
+        scene.upload(&device).unwrap();
+        assert_eq!(scene.table_bytes().cells, 32 * STATIC_CELL_STRIDE);
+        follows_the_cpu(&device, &mut scene, &ids);
+
+        // Palettes: a skeleton that does not fit what is free. Laying the data out again
+        // uploads every table whole, the cost REND-49 takes down to the palettes and header.
+        scene.set_skin(ids[3], &joints(1100, 2.0)).unwrap();
+        let stats = scene.upload(&device).unwrap();
+        assert_eq!(scene.table_bytes().palettes, 4096 * 2 * 48);
+        let whole = u64::from(scene.len()) * STATIC_INSTANCE_BYTES
+            + scene.full.len() as u64 * FULL_INSTANCE_BYTES
+            + scene.cells.len() as u64 * STATIC_CELL_STRIDE
+            + scene.palette.len() as u64 * 96;
+        assert_eq!(stats.uploaded_bytes, whole);
+        assert_eq!(
+            (
+                scene.len(),
+                scene.full.len(),
+                scene.cells.len(),
+                scene.palette.len()
+            ),
+            (1290, 257, 17, 4096)
+        );
+        assert_eq!(
+            stats.uploaded_bytes,
+            1290 * 32 + 257 * 144 + 17 * 32 + 4096 * 96
+        );
+        follows_the_cpu(&device, &mut scene, &ids);
     }
 }

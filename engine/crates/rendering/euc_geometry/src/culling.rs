@@ -83,11 +83,11 @@ pub const IMPOSTER_FADE_M: &str = "geo.imposter_fade_m";
 /// The first pass's occlusion-culled instances, per view: a count, three words of padding,
 /// then one `slot | lod << 28` word each.
 const LATE_CANDIDATES: &str = "geometry.late.candidates";
-/// Storage buffers per stage the cull's `visbuffer` variant binds: the scene's seven
-/// ([`euc_renderer::SCENE_STORAGE_BUFFERS`]), and its own ten. Adapters with fewer (D3D12
-/// resource binding tiers 1 and 2 report 16) cull without it, and the renderer's own id raster
-/// draws the visibility buffer there.
-pub const VIS_CULL_STORAGE_BUFFERS: u32 = 17;
+/// Storage buffers per stage the cull's `visbuffer` variant binds: the scene's
+/// ([`euc_renderer::SCENE_STORAGE_BUFFERS`]), and its own ten. Adapters with fewer (WebGPU's
+/// default is 8) cull without it, and the renderer's own id raster draws the visibility buffer
+/// there.
+pub const VIS_CULL_STORAGE_BUFFERS: u32 = euc_renderer::SCENE_STORAGE_BUFFERS + 10;
 /// `u32` counters in a view's stats buffer ([`CullStats`]).
 const STATS_WORDS: u64 = 16;
 /// The batcher's table, per view ([`crate::instancing`]).
@@ -1895,8 +1895,11 @@ mod tests {
     fn only_the_visbuffer_variant_binds_past_sixteen_storage_buffers() {
         let storage = |source: &str| source.matches("var<storage").count() as u32;
         // The cull without records fits the 16 that D3D12 binding tiers 1 and 2 give a stage,
-        // the impostor hand-over included.
-        assert_eq!(storage(&cull_source(false)), 14);
+        // the impostor hand-over included: the scene's three (REND-48) and its own seven.
+        assert_eq!(
+            storage(&cull_source(false)),
+            euc_renderer::SCENE_STORAGE_BUFFERS + 7
+        );
         assert_eq!(storage(&cull_source(true)), VIS_CULL_STORAGE_BUFFERS);
     }
 }
