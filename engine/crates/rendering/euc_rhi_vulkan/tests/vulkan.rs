@@ -41,7 +41,7 @@ fn device() -> Option<Device> {
     let instance = instance()?;
     Some(
         instance
-            .create_device(instance.best_adapter()?, &DeviceDesc::default())
+            .create_device(instance.best_adapter()?, &DeviceDesc::for_test())
             .unwrap(),
     )
 }
@@ -84,7 +84,7 @@ fn another_backend_preference_lists_nothing() {
         assert!(instance.adapters().is_empty());
         assert_eq!(instance.best_adapter(), None);
         assert!(matches!(
-            instance.create_device(euc_rhi::AdapterId(0), &DeviceDesc::default()),
+            instance.create_device(euc_rhi::AdapterId(0), &DeviceDesc::for_test()),
             Err(RhiError::NoAdapter)
         ));
     }
@@ -129,7 +129,7 @@ fn caps_agree_with_wgpu_on_the_same_adapter() {
     };
     // A device's caps, since an adapter's carry no timestamp period on wgpu.
     let wgpu_device = wgpu_instance
-        .create_device(wgpu.id, &DeviceDesc::default())
+        .create_device(wgpu.id, &DeviceDesc::for_test())
         .unwrap();
     let (ours, theirs) = (device.caps(), wgpu_device.caps());
     assert_eq!(ours.texture_compression_bc, theirs.texture_compression_bc);

@@ -70,7 +70,7 @@ fn best_adapter_prefers_hardware_over_software() {
 fn a_device_opens_on_the_best_adapter() {
     let Some(instance) = instance() else { return };
     let id = instance.best_adapter().unwrap();
-    let device = instance.create_device(id, &DeviceDesc::default()).unwrap();
+    let device = instance.create_device(id, &DeviceDesc::for_test()).unwrap();
     let listed = &instance.adapters()[id.0 as usize];
     assert_eq!(device.info().name, listed.name);
     assert_eq!(device.info().id, id);
@@ -82,7 +82,7 @@ fn an_unknown_adapter_id_is_an_error() {
     let Some(instance) = instance() else { return };
     let past = AdapterId(instance.adapters().len() as u32 + 7);
     assert!(instance
-        .create_device(past, &DeviceDesc::default())
+        .create_device(past, &DeviceDesc::for_test())
         .is_err());
 }
 

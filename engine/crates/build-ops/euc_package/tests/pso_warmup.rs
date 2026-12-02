@@ -39,7 +39,7 @@ fn the_materials_pso_payload_warms_a_new_device() {
     .unwrap();
     assert_eq!(warmup.entries().len(), manifest.records.len());
 
-    let device = Device::headless().unwrap();
+    let device = Device::headless_for_test().unwrap();
     let before = device.pipeline_cache().stats();
     let prewarmer = PsoPrewarmer::from_payload(&device, &dir).unwrap();
     let info = device.info();

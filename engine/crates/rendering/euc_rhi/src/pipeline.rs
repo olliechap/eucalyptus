@@ -22,9 +22,9 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 use web_time::Instant;
 
-use crate::binding::BindGroupLayout;
+use crate::binding::{BindGroupLayout, BindGroupLayoutDesc, BindingType};
 use crate::pso_disk::{self, Fingerprint, PsoCacheDrop, PsoDiskReport};
-use crate::types::{CompareFunction, Format};
+use crate::types::{CompareFunction, Format, ShaderStages};
 use crate::validation::{ErrorLog, ValidationKind};
 use crate::LayoutStore;
 
@@ -625,6 +625,59 @@ impl Drop for PipelineUses {
 }
 
 /// Everything a compile needs, gathered on the calling thread.
+/// Storage buffers that `layouts` put in each stage, as vertex, fragment and compute, the way
+/// WebGPU's `maxStorageBuffersPerShaderStage` counts them: a binding array counts its length
+/// (VER-42).
+pub(crate) fn storage_per_stage(layouts: &[BindGroupLayoutDesc]) -> [u32; 3] {
+    let mut counts = [0u32; 3];
+    for entry in layouts.iter().flat_map(|layout| &layout.entries) {
+        if !matches!(entry.ty, BindingType::StorageBuffer { .. }) {
+            continue;
+        }
+        let n = entry.count.unwrap_or(1);
+        for (stage, count) in [
+            ShaderStages::VERTEX,
+            ShaderStages::FRAGMENT,
+            ShaderStages::COMPUTE,
+        ]
+        .into_iter()
+        .zip(&mut counts)
+        {
+            if entry.visibility.contains(stage) {
+                *count = count.saturating_add(n);
+            }
+        }
+    }
+    counts
+}
+
+/// A signature of a pipeline's layouts: the hash of their descriptions, so two pipelines with
+/// one label but other bindings (a profile-only permutation) count apart (VER-42).
+pub(crate) fn layout_signature(layouts: &[BindGroupLayoutDesc]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    layouts.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The [`crate::STORAGE_COUNT_LINE`] for a pipeline. The fields after the label read from the
+/// end, so a label with a space in it still parses. The test is the harness's thread name.
+pub(crate) fn storage_count_line(
+    label: &str,
+    signature: u64,
+    [vertex, fragment, compute]: [u32; 3],
+    test: &str,
+) -> String {
+    let test: String = test
+        .chars()
+        .map(|c| if c.is_whitespace() { '_' } else { c })
+        .collect();
+    format!(
+        "{} {label} sig={signature:016x} vertex={vertex} fragment={fragment} compute={compute} \
+         test={test}",
+        crate::STORAGE_COUNT_LINE
+    )
+}
+
 struct Job {
     handle: PipelineHandle,
     desc: PipelineDesc,
@@ -635,6 +688,8 @@ struct Job {
 pub(crate) struct CacheInner {
     device: wgpu::Device,
     features: wgpu::Features,
+    /// Logs each new pipeline over WebGPU's storage buffers per stage (VER-42).
+    storage_audit: AtomicBool,
     layouts: Arc<LayoutStore>,
     errors: Arc<ErrorLog>,
     entries: Mutex<Vec<Entry>>,
@@ -859,6 +914,7 @@ impl PipelineCache {
             inner: Arc::new(CacheInner {
                 device,
                 features,
+                storage_audit: AtomicBool::new(false),
                 layouts,
                 errors,
                 entries: Mutex::new(Vec::new()),
@@ -889,6 +945,12 @@ impl PipelineCache {
                 settling: Mutex::new(Vec::new()),
             }),
         }
+    }
+
+    /// From now on, each new pipeline writes a [`crate::STORAGE_COUNT_LINE`] with its storage
+    /// buffers per stage to stderr (VER-42).
+    pub(crate) fn audit_storage(&self) {
+        self.inner.storage_audit.store(true, Ordering::Relaxed);
     }
 
     /// Returns at once. A new pipeline is `Pending` and compiles on the cache's background thread.
@@ -1325,6 +1387,23 @@ impl PipelineCache {
                     .get(*layout)
                     .ok_or_else(|| format!("bind group layout {layout:?} does not exist"))?,
             );
+        }
+        if self.inner.storage_audit.load(Ordering::Relaxed) {
+            let descs: Vec<BindGroupLayoutDesc> = desc
+                .layouts()
+                .iter()
+                .filter_map(|layout| self.inner.layouts.desc(*layout))
+                .collect();
+            let line = storage_count_line(
+                desc.label(),
+                layout_signature(&descs),
+                storage_per_stage(&descs),
+                std::thread::current().name().unwrap_or("-"),
+            );
+            // Straight to the stderr handle: the test harness captures eprintln! from a passing
+            // test, and xtask web-storage reads this line.
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "{line}");
         }
         Ok(Job {
             handle,
@@ -1835,6 +1914,48 @@ impl Drop for CacheInner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binding::BindGroupLayoutEntry;
+
+    /// VER-42: storage buffers are counted per stage they are visible in, a binding array by
+    /// its length, and a layout's signature tells its bindings apart.
+    #[test]
+    fn storage_buffers_are_counted_per_stage() {
+        let entry = |binding, visibility, ty| BindGroupLayoutEntry::new(binding, visibility, ty);
+        let scene = BindGroupLayoutDesc::new(
+            "scene",
+            vec![
+                entry(0, ShaderStages::ALL, BindingType::STORAGE_READ),
+                entry(1, ShaderStages::ALL, BindingType::STORAGE_READ),
+                entry(2, ShaderStages::ALL, BindingType::UniformBuffer),
+            ],
+        );
+        let pass = BindGroupLayoutDesc::new(
+            "pass",
+            vec![
+                entry(0, ShaderStages::COMPUTE, BindingType::STORAGE_RW),
+                entry(1, ShaderStages::FRAGMENT, BindingType::STORAGE_READ),
+                entry(2, ShaderStages::COMPUTE, BindingType::TEXTURE_2D),
+                BindGroupLayoutEntry {
+                    count: Some(6),
+                    ..entry(3, ShaderStages::COMPUTE, BindingType::STORAGE_READ)
+                },
+            ],
+        );
+        let counts = storage_per_stage(&[scene.clone(), pass.clone()]);
+        assert_eq!(counts, [2, 3, 9]);
+        assert_eq!(
+            storage_count_line("geometry.cull", 0xab, counts, "a::b c"),
+            "euc_rhi pipeline storage: geometry.cull sig=00000000000000ab vertex=2 fragment=3 \
+             compute=9 test=a::b_c"
+        );
+        let signature = layout_signature(&[scene.clone(), pass.clone()]);
+        assert_eq!(signature, layout_signature(&[scene.clone(), pass]));
+        assert_ne!(
+            signature,
+            layout_signature(&[scene]),
+            "other layouts, other signature"
+        );
+    }
 
     /// `n` compute pipelines that differ in their shader, so each is its own compile.
     fn computes(library: &ShaderLibrary, n: u32) -> Vec<PipelineDesc> {

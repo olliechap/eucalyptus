@@ -17,7 +17,7 @@ pub const WAIT: Duration = Duration::from_secs(60);
 /// A device on the best Vulkan adapter, with the validation layer on when it is installed, or
 /// `None` when the machine has none (the test then passes), unless `EUC_REQUIRE_GPU=1`.
 pub fn device() -> Option<Device> {
-    device_with(&DeviceDesc::default())
+    device_with(&DeviceDesc::for_test())
 }
 
 pub fn device_with(desc: &DeviceDesc) -> Option<Device> {
@@ -70,7 +70,7 @@ pub fn device_on(backing: StagingBacking) -> Option<Device> {
             backing,
             ..StagingDesc::default()
         },
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     })
 }
 

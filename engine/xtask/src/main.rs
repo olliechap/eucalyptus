@@ -32,6 +32,7 @@ mod starter;
 mod target_guard;
 mod wasm_test;
 mod web;
+mod web_storage;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -71,6 +72,7 @@ fn main() {
         Some("test-no-default") => test_no_default(args.collect()),
         Some("web") => web(args.collect()),
         Some("wasm-test") => wasm_test_cmd(),
+        Some("web-storage") => web_storage_cmd(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       {}", cache::USAGE);
@@ -121,6 +123,9 @@ fn main() {
             eprintln!("       {}", starter::USAGE);
             eprintln!("       {}", web::USAGE);
             eprintln!("       cargo run -p xtask -- wasm-test");
+            eprintln!(
+                "       cargo run -p xtask -- web-storage [--full] [--native] [--out <file>]"
+            );
             std::process::exit(2);
         }
     }
@@ -1449,6 +1454,20 @@ fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path, adapter: Opt
 }
 
 /// `xtask wasm-test` (BUILD-33): the browser build's own tests, in node.
+/// No new pipeline over WebGPU's 8 storage buffers per stage (VER-42, `web_storage`).
+fn web_storage_cmd(args: Vec<String>) {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let result = web_storage::Args::parse(args)
+        .and_then(|args| web_storage::run(&workspace_root(), &cargo, &args));
+    match result {
+        Ok(line) => println!("{line}"),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn wasm_test_cmd() {
     match wasm_test::run(&workspace_root()) {
         Ok(passed) => println!(

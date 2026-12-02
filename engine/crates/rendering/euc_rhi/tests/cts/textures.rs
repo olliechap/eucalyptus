@@ -471,7 +471,7 @@ needs! {
 fn bc_formats_are_unsupported_when_turned_off() {
     let Some(device) = device_with(&DeviceDesc {
         compressed_textures: false,
-        ..DeviceDesc::default()
+        ..DeviceDesc::for_test()
     }) else {
         return;
     };

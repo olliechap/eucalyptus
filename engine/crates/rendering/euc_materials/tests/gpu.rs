@@ -1148,7 +1148,7 @@ fn the_cooked_pso_manifest_round_trips_and_prewarms_a_new_device() {
     }
 
     // Install-time warm-up on a fresh device, then the runtime finds every pipeline there.
-    let device = Device::headless().unwrap();
+    let device = Device::headless_for_test().unwrap();
     let prewarmer = PsoPrewarmer::from_payload(&device, &dir).unwrap();
     let (ready, errors) = prewarmer.prewarm_all(&back);
     assert_eq!((ready, errors), (18, Vec::new()));

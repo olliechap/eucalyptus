@@ -219,7 +219,7 @@ fn cook_with_decals_and_particles(resolve: bool) -> (PsoManifest, PsoManifest) {
     cook.add_particle_stage(common::rig::test_quads()).unwrap();
     let from_cook = cook.manifest().unwrap();
 
-    let device = Device::headless().expect("adapter");
+    let device = Device::headless_for_test().expect("adapter");
     let mut runtime = MaterialRuntime::new(&device, settings()).unwrap();
     runtime.set_resolve(resolve);
     for material in materials() {
