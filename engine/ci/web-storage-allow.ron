@@ -3,12 +3,8 @@
 // pre-merge.ron) fails on a pipeline over 8 that is not here, or one whose count in a stage rose;
 // it prints one that shrank or left, and the WP that fixed it removes its entry. The list may only
 // shrink: xtask's `the_allow_list_never_grows` holds it to REND-48's recount
-// (`ci-logs/p4w/rend48-recount-counts.log`). All three are GEOM-28's culls. The recount's
-// `cull.vis`, `cull_late.vis` and `vis_late_begin` (13) left when the count took the page's caps:
-// they are fast paths a page at 8 never creates (reviews/p4w-pr914-review.md C1,
-// `ci-logs/p4w/ver42-full-profile.log`). A qa-lead path.
+// (`ci-logs/p4w/rend48-recount-counts.log`). It is empty: GEOM-28 brought the last three,
+// `geometry.cull`, `cull_late` and `meshlet_cull`, within 8 (the cull table a texture, the late
+// candidates in the stats buffer). A qa-lead path.
 [
-    (pipeline: "geometry.cull", vertex: 3, fragment: 3, compute: 10),
-    (pipeline: "geometry.cull_late", vertex: 3, fragment: 3, compute: 10),
-    (pipeline: "geometry.meshlet_cull", vertex: 3, fragment: 3, compute: 9),
 ]

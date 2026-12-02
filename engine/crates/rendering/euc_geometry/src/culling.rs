@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::impostor::{Impostors, IMPOSTOR_HANDOVER};
 use crate::instancing::{
-    batch_keys, table_size, BatchRun, Batcher, CullDataBuffer, InstanceCulling,
+    batch_keys, table_size, BatchRun, Batcher, CullDataBuffer, InstanceCulling, CULL_TABLE_WGSL,
 };
 use crate::meshlet::{MeshletCull, MeshletPath, MeshletReader, Meshlets};
 use crate::visbuffer::{
@@ -80,16 +80,17 @@ pub const DEFAULT_IMPOSTER_FADE_M: f32 = 8.0;
 /// The setting that sets the width of the band past an instance's impostor distance over
 /// which its mesh and its impostor cross-fade, in metres (GEOM-25); 0 switches at once.
 pub const IMPOSTER_FADE_M: &str = "geo.imposter_fade_m";
-/// The first pass's occlusion-culled instances, per view: a count, three words of padding,
-/// then one `slot | lod << 28` word each.
-const LATE_CANDIDATES: &str = "geometry.late.candidates";
 /// Storage buffers per stage the cull's `visbuffer` variant binds: the scene's
-/// ([`euc_renderer::SCENE_STORAGE_BUFFERS`]), and its own ten. Adapters with fewer (WebGPU's
+/// ([`euc_renderer::SCENE_STORAGE_BUFFERS`]), and its own eight. Adapters with fewer (WebGPU's
 /// default is 8) cull without it, and the renderer's own id raster draws the visibility buffer
-/// there.
-pub const VIS_CULL_STORAGE_BUFFERS: u32 = euc_renderer::SCENE_STORAGE_BUFFERS + 10;
+/// there. The cull without it binds the scene's and five of its own, within 8 (GEOM-28).
+pub const VIS_CULL_STORAGE_BUFFERS: u32 = euc_renderer::SCENE_STORAGE_BUFFERS + 8;
 /// `u32` counters in a view's stats buffer ([`CullStats`]).
 const STATS_WORDS: u64 = 16;
+/// Words of a view's stats buffer before the first pass's occlusion-culled instances: the
+/// stats, then the candidates' count and three words of padding; one `slot | lod << 28` word
+/// each follows, one per scene slot.
+const CANDIDATE_WORDS: u64 = STATS_WORDS + 4;
 /// The batcher's table, per view ([`crate::instancing`]).
 const BATCH_TABLE: &str = "geometry.batch.table";
 
@@ -121,13 +122,14 @@ struct DrawArgs {
 @group(2) @binding(1) var<storage, read_write> args: array<DrawArgs>;
 @group(2) @binding(2) var<storage, read_write> counts: array<atomic<u32>>;
 @group(2) @binding(3) var<storage, read_write> visible_out: array<u32>;
+// The view's stats in words 0 to 15, then the occlusion-culled instances for the second pass:
+// a count at `CANDIDATES`, entries from `CANDIDATES + 4` (one buffer, so the cull stays within
+// WebGPU's 8 storage buffers a stage, GEOM-28).
 @group(2) @binding(4) var<storage, read_write> stats: array<atomic<u32>>;
 @group(2) @binding(5) var hzb: texture_2d<f32>;
-// The occlusion-culled instances for the second pass: a count at 0, entries from 4.
-@group(2) @binding(6) var<storage, read_write> candidates: array<atomic<u32>>;
-// Per slot, with `FLAG_CULL_DATA` (`crate::InstanceCullData`): the LOD bias, the least and the
-// greatest draw distance (0 for none).
-@group(2) @binding(7) var<storage, read> cull_data: array<vec4<f32>>;
+// Per slot, with `FLAG_CULL_DATA`, the cull table (`crate::instancing::CULL_TABLE_WGSL`).
+@group(2) @binding(6) var cull_table: texture_2d<u32>;
+const CANDIDATES: u32 = 16u;
 
 const FLAG_HZB: u32 = 1u;
 const FLAG_SHADOW: u32 = 2u;
@@ -158,7 +160,7 @@ const INSTANCE_HIDDEN: u32 = 2u;
 // One more than the index of the impostor `geometry`'s instances are handed to, 0 for none:
 // one `u32` per geometry after the per-slot cull data (`crate::instancing`).
 fn impostor_kind(geometry: u32) -> u32 {
-    return bitcast<u32>(cull_data[params.capacity + geometry / 4u][geometry % 4u]);
+    return cull_entry(params.capacity + geometry / 4u)[geometry % 4u];
 }
 
 // Appends `slot` to impostor `kind`'s run of the view's hand-over buffer: six more vertices in
@@ -277,12 +279,12 @@ fn occluded_in(c: vec3<f32>, r: f32, view_proj: mat4x4<f32>, size: vec2<f32>) ->
 const CULL_VIS_WGSL: &str = r#"
 // The instances handed to the impostor path (`FLAG_IMPOSTORS`): one indirect draw per impostor,
 // then each impostor's run of slots.
-@group(2) @binding(11) var<storage, read_write> handover: array<atomic<u32>>;
+@group(2) @binding(10) var<storage, read_write> handover: array<atomic<u32>>;
 // The visibility buffer's records and draws (`crate::visbuffer`), written with `FLAG_VIS`.
-@group(2) @binding(8) var<storage, read_write> vis_clusters: array<vec4<u32>>;
-@group(2) @binding(9) var<storage, read_write> vis_draws: array<atomic<u32>>;
+@group(2) @binding(7) var<storage, read_write> vis_clusters: array<vec4<u32>>;
+@group(2) @binding(8) var<storage, read_write> vis_draws: array<atomic<u32>>;
 // One bit per slot: the instance's records come from the meshlet cull (`FLAG_MESHLET_SLOTS`).
-@group(2) @binding(10) var<storage, read> meshlet_slots: array<u32>;
+@group(2) @binding(9) var<storage, read> meshlet_slots: array<u32>;
 
 // With `FLAG_VIS`: the records of a kept instance at `lod`, runs of 128 triangles of its range
 // as `euc_renderer::vis::clusters_of` cuts them, appended to its group, with the impostor's
@@ -333,7 +335,7 @@ fn vis_late_begin() {
 /// The cull without the visibility buffer: no bindings past 7, no records.
 const CULL_NO_VIS_WGSL: &str = r#"
 // The instances handed to the impostor path, as in the `visbuffer` variant.
-@group(2) @binding(8) var<storage, read_write> handover: array<atomic<u32>>;
+@group(2) @binding(7) var<storage, read_write> handover: array<atomic<u32>>;
 fn write_clusters(slot: u32, info: vec4<u32>, lod: u32, late: bool, fade: u32) {}
 
 "#;
@@ -378,7 +380,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     var fade_word = 0u;
     var tested = false;
     if ((params.flags & FLAG_CULL_DATA) != 0u) {
-        let data = cull_data[slot];
+        let data = cull_data(slot);
         // Main perspective views only: a shadow or orthographic view's camera is not the
         // player's.
         if (((params.flags & FLAG_SHADOW) == 0u) & (camera.w > 0.0)) {
@@ -423,8 +425,8 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!tested && (params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
         atomicAdd(&stats[2], 1u);
         if ((params.flags & FLAG_TWO_PASS) != 0u) {
-            let n = atomicAdd(&candidates[0], 1u);
-            atomicStore(&candidates[4u + n], slot | (lod << 28u));
+            let n = atomicAdd(&stats[CANDIDATES], 1u);
+            atomicStore(&stats[CANDIDATES + 4u + n], slot | (lod << 28u));
         }
         if ((params.flags & FLAG_LIST_CULLED) == 0u) {
             return;
@@ -452,10 +454,10 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
 // culled to visible in the stats and go into the late lists, in the first pass's bins.
 @compute @workgroup_size(64)
 fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= atomicLoad(&candidates[0])) {
+    if (gid.x >= atomicLoad(&stats[CANDIDATES])) {
         return;
     }
-    let word = atomicLoad(&candidates[4u + gid.x]);
+    let word = atomicLoad(&stats[CANDIDATES + 4u + gid.x]);
     let slot = word & 0x0fffffffu;
     let lod = word >> 28u;
     let sphere = instance_sphere(slot);
@@ -671,11 +673,10 @@ struct CullGpu {
     /// Bound in place of the HZB where there is none.
     dummy_hzb: Texture,
     /// Bound in place of the candidate list with one pass.
-    dummy_candidates: Buffer,
     /// Bound in place of the meshlet slot bits without meshlets.
     dummy_slots: Buffer,
     /// Bound in place of the per-slot cull data without an [`InstanceCulling`] table.
-    dummy_cull_data: Buffer,
+    dummy_cull_data: Texture,
     /// Bound in place of the impostor hand-over buffer where no instance is handed over.
     dummy_handover: Buffer,
     /// Regroups the draw lists into instanced draws ([`crate::instancing`]).
@@ -777,7 +778,8 @@ pub struct CullingFeature {
     pub two_pass: bool,
     /// Keep main views' draw lists from the frame this turned on (`geo.freeze_culling`).
     pub freeze: bool,
-    views: HashMap<ViewId, Buffer>,
+    /// Each view's cull parameters, and the scene capacity its stats buffer has room for.
+    views: HashMap<ViewId, (Buffer, u32)>,
     frozen: HashMap<ViewId, Snapshot>,
     stats: CullStatsReader,
     /// `geo.debug_view`, shared with the [`crate::debug::GeometryDebugFeature`].
@@ -984,27 +986,41 @@ impl CullingFeature {
         Some(buffer)
     }
 
-    fn view_buffers(&mut self, device: &Device, view: ViewId) -> Option<(Buffer, Buffer)> {
-        if let Some(params) = self.views.get(&view) {
-            let stats = *self.stats.0.lock().ok()?.get(&view)?;
-            return Some((*params, stats));
+    /// The view's parameters and its stats buffer, with room after the stats for the
+    /// candidates of a scene of `capacity` slots.
+    fn view_buffers(
+        &mut self,
+        device: &Device,
+        view: ViewId,
+        capacity: u32,
+    ) -> Option<(Buffer, Buffer)> {
+        let mut stats_map = self.stats.0.lock().ok()?;
+        if let Some((params, room)) = self.views.get(&view) {
+            let stats = *stats_map.get(&view)?;
+            if *room >= capacity {
+                return Some((*params, stats));
+            }
+            device.destroy_buffer(stats);
         }
-        let params = device
-            .create_buffer(&BufferDesc::new(
-                "geometry.cull.params",
-                48,
-                BufferUsage::UNIFORM,
-            ))
-            .ok()?;
+        let params = match self.views.get(&view) {
+            Some((params, _)) => *params,
+            None => device
+                .create_buffer(&BufferDesc::new(
+                    "geometry.cull.params",
+                    48,
+                    BufferUsage::UNIFORM,
+                ))
+                .ok()?,
+        };
         let stats = device
             .create_buffer(&BufferDesc::new(
                 "geometry.cull.stats",
-                STATS_WORDS * 4,
+                (CANDIDATE_WORDS + u64::from(capacity)) * 4,
                 BufferUsage::STORAGE | BufferUsage::COPY_SRC,
             ))
             .ok()?;
-        self.views.insert(view, params);
-        self.stats.0.lock().ok()?.insert(view, stats);
+        self.views.insert(view, (params, capacity));
+        stats_map.insert(view, stats);
         Some((params, stats))
     }
 }
@@ -1030,7 +1046,7 @@ fn cull_source(vis: bool) -> String {
         CULL_NO_VIS_WGSL.to_string()
     };
     format!(
-        "{VIEW_WGSL}{SCENE_WGSL}{CULL_WGSL}{BAND_WGSL}{OCCLUSION_WGSL}{PICK_LOD_WGSL}{records}{CULL_MAIN_WGSL}"
+        "{VIEW_WGSL}{SCENE_WGSL}{CULL_WGSL}{CULL_TABLE_WGSL}{BAND_WGSL}{OCCLUSION_WGSL}{PICK_LOD_WGSL}{records}{CULL_MAIN_WGSL}"
     )
 }
 
@@ -1076,8 +1092,7 @@ impl RenderFeature for CullingFeature {
             BindingType::STORAGE_RW,
             BindingType::STORAGE_RW,
             BindingType::TEXTURE_2D_UNFILTERED,
-            BindingType::STORAGE_RW,
-            BindingType::STORAGE_READ,
+            BindingType::TEXTURE_2D_UINT,
         ];
         let mut plain_entries = cull_entries.clone();
         plain_entries.push(BindingType::STORAGE_RW);
@@ -1171,9 +1186,14 @@ impl RenderFeature for CullingFeature {
                 Format::R32Float,
                 TextureUsage::SAMPLED,
             ))?,
-            dummy_candidates: storage("geometry.late.none", 16)?,
             dummy_slots: storage("geometry.meshlet.slots.none", 16)?,
-            dummy_cull_data: storage("geometry.instance_cull.none", 16)?,
+            dummy_cull_data: device.create_texture(&TextureDesc::d2(
+                "geometry.instance_cull.none",
+                1,
+                1,
+                Format::Rgba32Uint,
+                TextureUsage::SAMPLED,
+            ))?,
             dummy_handover: storage("geometry.impostors.handover.none", 16)?,
             batcher: Batcher::register(ctx, |label, source, entry, layouts| {
                 compute(ctx, label, source, entry, layouts)
@@ -1190,7 +1210,9 @@ impl RenderFeature for CullingFeature {
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
-        let Some((params_buffer, stats_buffer)) = self.view_buffers(ctx.device, view.id) else {
+        let capacity = ctx.scene.capacity();
+        let Some((params_buffer, stats_buffer)) = self.view_buffers(ctx.device, view.id, capacity)
+        else {
             return;
         };
         if self.gpu.is_none() {
@@ -1205,7 +1227,6 @@ impl RenderFeature for CullingFeature {
             .instance_cull
             .as_mut()
             .and_then(|c| c.sync(ctx.device, ctx.scene, self.impostors.as_ref()));
-        let capacity = ctx.scene.capacity();
         let instance_count = ctx.scene.len();
         let shadow = view.kind == ViewKind::Shadow;
         let list_culled = !shadow && crate::debug::lists_culled(&self.debug);
@@ -1286,12 +1307,6 @@ impl RenderFeature for CullingFeature {
             {
                 graph.create_buffer(name, GraphBufferDesc { size: size.max(16) });
             }
-            graph.create_buffer(
-                LATE_CANDIDATES,
-                GraphBufferDesc {
-                    size: (4 + capacity as u64) * 4,
-                },
-            );
         }
 
         // The visibility buffer's records: every kept instance's under `visbuffer`, otherwise
@@ -1393,7 +1408,6 @@ impl RenderFeature for CullingFeature {
             )
         });
         let (cull, cull_layout, dummy) = (gpu.cull, gpu.cull_layout, gpu.dummy_hzb);
-        let dummy_candidates = gpu.dummy_candidates;
         let (vis_cull, dummy_slots) = (gpu.vis, gpu.dummy_slots);
         let (batcher, dummy_cull_data) = (gpu.batcher, gpu.dummy_cull_data);
         let dummy_handover = gpu.dummy_handover;
@@ -1412,7 +1426,6 @@ impl RenderFeature for CullingFeature {
                 };
                 let mut write = |name: &str| pass.buffer(name).map(|b| pass.write_buffer(b, usage));
                 let outputs = (write(DRAW_ARGS), write(DRAW_COUNTS), write(DRAW_VISIBLE));
-                let candidates = write(LATE_CANDIDATES);
                 let handover_out = write(IMPOSTOR_HANDOVER);
                 let table = if replay.is_none() {
                     write(BATCH_TABLE)
@@ -1461,14 +1474,13 @@ impl RenderFeature for CullingFeature {
                     let hzb_texture = previous.and_then(|t| ctx.texture(t));
                     let hzb_valid = previous.is_some_and(|t| ctx.resources.history_valid(t))
                         && hzb_texture.is_some();
-                    let candidates = candidates.and_then(|b| ctx.buffer(b));
                     let handover = handover_out
                         .and_then(|b| ctx.buffer(b))
                         .zip(handover_args.as_ref());
                     let flags = u32::from(hzb_valid)
                         | if shadow { 2 } else { 0 }
                         | if list_culled { 4 } else { 0 }
-                        | if candidates.is_some() { 8 } else { 0 }
+                        | if two_pass { 8 } else { 0 }
                         | if vis.is_some() { 16 } else { 0 }
                         | if vis.is_some() && meshlet_slots.is_some() {
                             32
@@ -1498,10 +1510,8 @@ impl RenderFeature for CullingFeature {
                     }
                     ctx.encoder.clear_buffer(args, 0, None);
                     ctx.encoder.clear_buffer(counts, 0, None);
-                    ctx.encoder.clear_buffer(stats_buffer, 0, None);
-                    if let Some(candidates) = candidates {
-                        ctx.encoder.clear_buffer(candidates, 0, Some(16));
-                    }
+                    ctx.encoder
+                        .clear_buffer(stats_buffer, 0, Some(CANDIDATE_WORDS * 4));
                     if let Some((_, draws)) = vis {
                         ctx.encoder
                             .update_buffer(draws, 0, &initial_draws(vis_capacity));
@@ -1513,8 +1523,7 @@ impl RenderFeature for CullingFeature {
                         BindingResource::buffer(visible),
                         BindingResource::buffer(stats_buffer),
                         BindingResource::Texture(hzb_texture.unwrap_or(dummy)),
-                        BindingResource::buffer(candidates.unwrap_or(dummy_candidates)),
-                        BindingResource::buffer(cull_data.unwrap_or(dummy_cull_data)),
+                        BindingResource::Texture(cull_data.unwrap_or(dummy_cull_data)),
                     ];
                     let (pipeline, layout) = match (vis, vis_cull) {
                         (Some((clusters, draws)), Some(v)) => {
@@ -1641,7 +1650,6 @@ impl RenderFeature for CullingFeature {
                         pass.buffer(name)
                             .map(|b| pass.write_buffer(b, BufferWrite::Storage))
                     };
-                    let candidates = write(LATE_CANDIDATES);
                     let table = write(BATCH_TABLE);
                     let outputs = (
                         write(LATE_DRAW_ARGS),
@@ -1657,14 +1665,12 @@ impl RenderFeature for CullingFeature {
                     pass.side_effect();
                     Box::new(move |ctx| {
                         let (
-                            Some(candidates),
                             Some(args),
                             Some(counts),
                             Some(visible),
                             Some(hzb),
                             Some(view_buffer),
                         ) = (
-                            candidates.and_then(|b| ctx.buffer(b)),
                             outputs.0.and_then(|b| ctx.buffer(b)),
                             outputs.1.and_then(|b| ctx.buffer(b)),
                             outputs.2.and_then(|b| ctx.buffer(b)),
@@ -1688,8 +1694,7 @@ impl RenderFeature for CullingFeature {
                             BindingResource::buffer(visible),
                             BindingResource::buffer(stats_buffer),
                             BindingResource::Texture(hzb),
-                            BindingResource::buffer(candidates),
-                            BindingResource::buffer(cull_data.unwrap_or(dummy_cull_data)),
+                            BindingResource::Texture(cull_data.unwrap_or(dummy_cull_data)),
                         ];
                         let (pipeline, layout, late_begin) = match (vis, vis_cull) {
                             (Some((clusters, draws)), Some(v)) => {
@@ -1892,14 +1897,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_visbuffer_variant_binds_past_sixteen_storage_buffers() {
+    fn only_the_visbuffer_variant_binds_past_webgpus_eight_storage_buffers() {
         let storage = |source: &str| source.matches("var<storage").count() as u32;
-        // The cull without records fits the 16 that D3D12 binding tiers 1 and 2 give a stage,
-        // the impostor hand-over included: the scene's three (REND-48) and its own seven.
+        // The cull without records fits WebGPU's default 8 a stage (GEOM-28), the impostor
+        // hand-over included: the scene's three (REND-48) and its own five, the cull table
+        // being a texture and the candidates sharing the stats buffer.
         assert_eq!(
             storage(&cull_source(false)),
-            euc_renderer::SCENE_STORAGE_BUFFERS + 7
+            euc_renderer::SCENE_STORAGE_BUFFERS + 5
         );
+        assert!(storage(&cull_source(false)) <= 8);
         assert_eq!(storage(&cull_source(true)), VIS_CULL_STORAGE_BUFFERS);
+        const { assert!(VIS_CULL_STORAGE_BUFFERS > 8) };
     }
 }

@@ -33,9 +33,28 @@ use euc_renderer::{
     GeometryId, GpuScene, InstanceDesc, InstanceId, MaterialId, PrepareContext, RenderError,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc, BufferUsage,
-    CommandEncoder, ComputePassDesc, Device, PipelineHandle,
+    BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, CommandEncoder,
+    ComputePassDesc, Device, Format, PipelineHandle, Texture, TextureDesc, TextureRegion,
+    TextureUsage,
 };
+
+/// Entries in a row of the cull table's texture ([`CullDataBuffer`]).
+pub(crate) const CULL_TABLE_WIDTH: u32 = 256;
+
+/// How the culls read the cull table, a `texture_2d<u32>` bound as `cull_table`: entry `i` is
+/// texel `(i % CULL_TABLE_WIDTH, i / CULL_TABLE_WIDTH)`. A texture, not a storage buffer, so the
+/// culls stay within WebGPU's 8 storage buffers a stage (GEOM-28).
+pub(crate) const CULL_TABLE_WGSL: &str = r#"
+const CULL_TABLE_WIDTH: u32 = 256u;
+fn cull_entry(i: u32) -> vec4<u32> {
+    return textureLoad(cull_table, vec2<i32>(i32(i % CULL_TABLE_WIDTH), i32(i / CULL_TABLE_WIDTH)), 0);
+}
+// Slot `slot`'s `crate::InstanceCullData`: the LOD bias, the least and the greatest draw
+// distance (0 for none) and the impostor distance.
+fn cull_data(slot: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(cull_entry(slot));
+}
+"#;
 
 /// Words before the per-key entries of the batch table: four per bin, for up to
 /// [`crate::DEBUG_DRAW_BINS`] bins.
@@ -627,11 +646,13 @@ impl InstanceCulling {
 }
 
 /// The GPU side of an [`InstanceCulling`] table: one 16-byte entry per scene slot, then the
-/// impostor of each geometry (GEOM-24).
+/// impostor of each geometry (GEOM-24), in an `Rgba32Uint` texture [`CULL_TABLE_WIDTH`] entries
+/// wide ([`CULL_TABLE_WGSL`]).
 pub(crate) struct CullDataBuffer {
     pub(crate) table: InstanceCulling,
-    pub(crate) buffer: Option<Buffer>,
-    size: u64,
+    pub(crate) texture: Option<Texture>,
+    /// Rows of the texture.
+    rows: u32,
     /// `(scene draw revision, scene capacity, table revision, geometry revision, impostor
     /// map revision)` when written.
     written: Option<(u64, u32, u64, u64, u64)>,
@@ -645,8 +666,8 @@ impl CullDataBuffer {
     pub(crate) fn new(table: InstanceCulling) -> Self {
         Self {
             table,
-            buffer: None,
-            size: 0,
+            texture: None,
+            rows: 0,
             written: None,
             writes: 0,
             handover: Handover::default(),
@@ -660,7 +681,7 @@ impl CullDataBuffer {
         device: &Device,
         scene: &GpuScene,
         impostors: Option<&Impostors>,
-    ) -> Option<Buffer> {
+    ) -> Option<Texture> {
         let key = (
             scene.draw_revision(),
             scene.capacity(),
@@ -669,33 +690,45 @@ impl CullDataBuffer {
             impostors.map_or(0, Impostors::geometry_revision),
         );
         if self.written == Some(key) {
-            return self.buffer;
+            return self.texture;
         }
         let map = impostors.map(|i| i.geometry_map().1).unwrap_or_default();
-        let (bytes, handover) = self.table.slot_bytes(scene, &map);
-        let size = bytes.len() as u64;
-        if self.buffer.is_none() || self.size < size {
-            if let Some(old) = self.buffer.take() {
-                device.destroy_buffer(old);
+        let (mut bytes, handover) = self.table.slot_bytes(scene, &map);
+        let row = CULL_TABLE_WIDTH as usize * 16;
+        let rows = bytes.len().div_ceil(row).max(1);
+        bytes.resize(rows * row, 0);
+        let rows = rows as u32;
+        if self.texture.is_none() || self.rows < rows {
+            if let Some(old) = self.texture.take() {
+                device.destroy_texture(old);
             }
-            self.buffer = device
-                .create_buffer(&BufferDesc::new(
+            self.texture = device
+                .create_texture(&TextureDesc::d2(
                     "geometry.instance_cull",
-                    size,
-                    BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                    CULL_TABLE_WIDTH,
+                    rows,
+                    Format::Rgba32Uint,
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
                 ))
                 .ok();
-            self.size = size;
+            self.rows = rows;
         }
-        let buffer = self.buffer?;
-        device.write_buffer(buffer, 0, &bytes).ok()?;
+        let texture = self.texture?;
+        device
+            .write_texture(
+                texture,
+                &TextureRegion::full(CULL_TABLE_WIDTH, rows),
+                &bytes,
+                None,
+            )
+            .ok()?;
         if let Some(impostors) = impostors {
             impostors.set_handover(handover.clone());
         }
         self.handover = handover;
         self.written = Some(key);
         self.writes += 1;
-        Some(buffer)
+        Some(texture)
     }
 }
 

@@ -1320,7 +1320,6 @@ mod tests {
     #[test]
     fn no_renderer_materials_or_character_pipeline_is_listed() {
         let listed = checked_in();
-        assert!(!listed.is_empty());
         for label in listed.keys() {
             assert!(
                 label.starts_with("geometry."),
