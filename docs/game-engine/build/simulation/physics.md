@@ -1734,7 +1734,7 @@ and `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PHYS-05 | review |
+| P4m | XS | PHYS-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PHYS-05 done ruling (`reviews/done-sweep/batch20-ruling-b.md` B7).
 `euc_animation/src/ragdoll.rs` computes `sin.atan2(d.w)` with the platform function, and that value
@@ -1745,7 +1745,9 @@ must match across OSes. Use `euc_math::det::atan2`.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (ragdolls).
 
-**Built (review).** The ragdoll's drive angle is `2 · det::atan2(sin, w)`, so strict mode gives the same bits on every platform. Test: `euc_animation/tests/ragdoll_strict.rs` hashes the drive velocities of fixed poses in strict mode against a golden (the platform path gives another hash, so it discriminates).
+**Built.** The ragdoll's drive angle is `2 · det::atan2(sin, w)`, so strict mode gives the same bits on every platform. Test: `euc_animation/tests/ragdoll_strict.rs` hashes the drive velocities of fixed poses in strict mode against a golden (the platform path gives another hash, so it discriminates).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row PHYS-40; record `reviews/done-sweep/PHYS-40.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PHYS-41 Precise query: the ball's cost and a production-path golden
 
@@ -1794,7 +1796,7 @@ digest is pinned.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-41 | review |
+| P4m | S | PHYS-41 | done |
 
 **Goal.** Filed by PHYS-41. A ball part's precise query measures 173 to 205 ns at PHYS-41's head
 against 144 to 147 ns on main before PHYS-34, interleaved on one 4-vCPU cloud host
@@ -1810,7 +1812,7 @@ main's cost without moving either golden.
 **Tests.** The ball's time per query against main's before PHYS-34, logged from a production
 build; both goldens unchanged.
 
-**Built (review).** One change, kept after three were measured; every log is in `ci-logs/p4m/`.
+**Built.** One change, kept after three were measured; every log is in `ci-logs/p4m/`.
 - **The production timing.** `faults::precise_time` (behind `test-faults`, which no shipped build
   turns on) times PHYS-34's ten classes, the cases moved into `local_frame/precise_time.rs` and
   shared with the lib test `phys34_time`. `tests/phys42_time.rs` calls it, so the lib is built
@@ -1845,6 +1847,8 @@ build; both goldens unchanged.
   unchanged (`phys42-goldens-try-b.log`), as do their quick forms and `precise_alloc` in the suite.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (queries).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row PHYS-42; record `reviews/done-sweep/PHYS-42.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PHYS-43 Projectile sweeps within the hard limit by default
 
@@ -1982,7 +1986,7 @@ with a note. Remove the three files' entries from the allow file.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** `cook_convex` never returns a hull over `max_hull_vertices`. `check_budgets` accepts the
 budget from 4 (`euc_physics_cook/src/lib.rs`:307), but `limit_vertices` (`convex.rs`:375) always
@@ -1999,7 +2003,9 @@ caller of the API can. Off the P3b → P4 gate. Filed by the PHYS-04 done ruling
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (collider cooking, PHYS-04).
 
-**Built (review).** `check_budgets` refuses `max_hull_vertices` below 8 ("is not 8 to 255"), matching the setting's floor, since `limit_vertices` seeds up to six axis extremes. Test: `tests/cook.rs::a_vertex_budget_below_eight_is_refused_and_eight_holds` (a 3,000-vertex torus: limits 4 to 7 are `CookError::Input`, 8 gives at most 8 vertices).
+**Built.** `check_budgets` refuses `max_hull_vertices` below 8 ("is not 8 to 255"), matching the setting's floor, since `limit_vertices` seeds up to six axis extremes. Test: `tests/cook.rs::a_vertex_budget_below_eight_is_refused_and_eight_holds` (a 3,000-vertex torus: limits 4 to 7 are `CookError::Input`, 8 gives at most 8 vertices).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row PHYS-38; record `reviews/done-sweep/PHYS-38.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PHYS-39 The mover's cost in crowds and at far origin
 

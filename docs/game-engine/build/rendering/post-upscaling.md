@@ -1664,15 +1664,17 @@ required.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | POST-05 | review |
+| P4m | S | POST-05 | done |
 
 **Goal.** Filed from the review of PR #702 and planned in the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`, POST-21). `PostStack::apply_setting` clamped each number setting to bounds written in code, which disagreed with `post-upscaling.settings.ron`: `r.post.drs_target_ms` from 1 against the file's 4, and `drs_min_scale` and `drs_max_scale` from 0.33 against the file's 0.5. The settings file is the one source of truth for a range: take the bounds from it, built in with `include_str!` (the kernel's `euc_kernel/src/settings.rs` precedent). The competitive profile's `rules.check` path in `try_setting` does not change (module rule 2).
 
 **Tests.** Every number `r.post.*` key in the settings file, read from the file rather than a hand-kept list, clamps `min - ε` to `min` and `max + ε` to `max`, and keeps a value inside its range.
 
-**Built (review).** `euc_post::bounds` builds the file in (`POST_SETTINGS`) and reads every `Float` and `Int` range once (`number_ranges`); `bounds::clamp` is the only clamp for `r.post.scale`, `taa_gamma`, the four DRS numbers, `exposure_compensation`, `paper_white`, `hdr_peak_nits`, `sharpen` and `colorblind_strength`, and a key the file gives no range is not applied. `try_setting`'s profile check is unchanged. Test: `stack::tests::every_number_setting_is_clamped_to_the_files_range` (it fails on the old clamps at `drs_target_ms`).
+**Built.** `euc_post::bounds` builds the file in (`POST_SETTINGS`) and reads every `Float` and `Int` range once (`number_ranges`); `bounds::clamp` is the only clamp for `r.post.scale`, `taa_gamma`, the four DRS numbers, `exposure_compensation`, `paper_white`, `hdr_peak_nits`, `sharpen` and `colorblind_strength`, and a key the file gives no range is not applied. `try_setting`'s profile check is unchanged. Test: `stack::tests::every_number_setting_is_clamped_to_the_files_range` (it fails on the old clamps at `drs_target_ms`).
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (settings), and its settings file.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row POST-21; record `reviews/done-sweep/POST-21.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### POST-22 Post GPU memory at 4K within its limit
 

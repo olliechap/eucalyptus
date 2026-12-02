@@ -50,9 +50,9 @@
 
 **Done (handshake schema check, INPUT-09, done).** `INPUT_SCHEMA_NAME` (`"euc.input"`) is the name the input schema takes in a transport channel layout: netcode adds `ChannelLayoutBuilder::schema(INPUT_SCHEMA_NAME, schema.hash())` to both ends, and a client whose net actions differ from the server's is refused in the handshake with `DisconnectReason::LayoutMismatch` before it connects. `euc_input` has no transport dependency. `schema_hash_is_pinned` pins a schema's hash, which `.mrec` headers and the handshake carry.
 
-**Done (bounded recordings, INPUT-18, review).** An input frame recording keeps at most 216,000 frames (`input.record.max_frames`, not live yet); past it frames are dropped and the stop and inject tools say so. Decoding a recording reserves no more frames than its stream's bytes would hold, growing as frames decode (TERR-30, review).
+**Done (bounded recordings, INPUT-18, done).** An input frame recording keeps at most 216,000 frames (`input.record.max_frames`, not live yet); past it frames are dropped and the stop and inject tools say so. Decoding a recording reserves no more frames than its stream's bytes would hold, growing as frames decode (TERR-30, review).
 
-**Done (input schema names, INPUT-16, review).** An input schema refuses empty, NUL-holding and duplicate button or axis names.
+**Done (input schema names, INPUT-16, done).** An input schema refuses empty, NUL-holding and duplicate button or axis names.
 
 **Still to do.** The `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, and drawing the overlay over a viewport. Writing frames into an `Events<InputFrame>` and onto entities from a kernel phase, look feeding the frame's view angles, running aim assist each tick and its `input_aim_assist_trace` tool and benchmark, `HapticAsset` through the asset database, adaptive triggers in a platform backend (PLAT-12; trigger motors run on SDL since PLAT-10), and accessibility options. Late latch for gamepad look and for gyro samples still in the ring, a person check of pad motion on real pads (PLAT-10), and per-event latency stats (`input_latency_stats`, `input.latency_markers`).
 
