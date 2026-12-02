@@ -873,17 +873,17 @@ the dilated tick clock (NETC-01 review).
   - Only predicted component types can be interpolated: props, doors, NPCs and `AnimNetState`
     have no path yet. NETC-17 plans it. (Built by NETC-17: `Prediction::interpolate_only`.)
   - Remote projectiles vanish about one interpolation delay early: the despawn is applied at once,
-    not at render time. Filed as NETC-46; built there (review).
-  - The spec's per-class delay multiplier for entities updated at lower rates. Filed as NETC-46; built there (review).
-  - Blending out the extrapolation error over 150 ms when data resumes. Filed as NETC-46; built there (review).
-  - A swept check of extrapolation against static collision. Filed as NETC-46; built there (review).
-  - Per-class caps: everything uses the pawn cap. Filed as NETC-46; built there (review).
+    not at render time. Filed as NETC-46; built there (done).
+  - The spec's per-class delay multiplier for entities updated at lower rates. Filed as NETC-46; built there (done).
+  - Blending out the extrapolation error over 150 ms when data resumes. Filed as NETC-46; built there (done).
+  - A swept check of extrapolation against static collision. Filed as NETC-46; built there (done).
+  - Per-class caps: everything uses the pawn cap. Filed as NETC-46; built there (done).
   - The `#[interpolated]` derive (NETC-17).
   - The input message's interp delay (NETC-06's message version): done, as each frame's view lag
     (NETC-06 part A).
-  - Seeding a buffer from the reconciler's states when an entity leaves prediction. Filed as NETC-46; built there (review).
+  - Seeding a buffer from the reconciler's states when an entity leaves prediction. Filed as NETC-46; built there (done).
   - Nothing reads `netcode.interp_delay_*` or `extrapolate_cap_ms` from settings yet;
-    `NetcodeConfig` passes them. Filed as NETC-46; built there (review).
+    `NetcodeConfig` passes them. Filed as NETC-46; built there (done).
 
 **From REPL-07.** Under a saturated budget an entity is sent at least every `tick_rate / min_hz`
 ticks, and lower priorities wait that long. With the default class `min_hz` of 1, a far prop can
@@ -1954,7 +1954,7 @@ If this is the cause, the fault is in the evidence method, not the engine.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | NETC-05 | review |
+| P4m | M | NETC-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the NETC-05 done ruling (`reviews/done-sweep/batch17-ruling-a.md` A5), for NETC-05's unfiled
 Still open items: remote projectiles despawn at render time, not one interpolation delay early; the
@@ -1996,6 +1996,8 @@ seeding a buffer from the reconciler's states when an entity leaves prediction; 
   `euc_gameplay_net` declares `NetPawn` hit-relevant and opts `NetProjectile` in.
 - **Benches.** `bench_interp_450` is unchanged in steady state (nothing is cast);
   `bench_interp_extrapolating_450` reports every entity extrapolating at the sweep budget.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row NETC-46; record `reviews/done-sweep/NETC-46.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### NETC-52 A `degraded` counter for views taken while the rewind window holds dropped statics
 
@@ -3375,7 +3377,7 @@ gets a person's review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-32 | review |
+| P4m | S | NETC-32 | done |
 
 **Goal.** NETC-32 confirms hitscan fire only. A projectile's impact and a melee swing reach the
 shooter the same way: a `FireOutcome` from the system that judges them, under the same
@@ -3386,7 +3388,7 @@ ci`.
 
 **Review.** Networking code gets a person's review.
 
-**Built (review).** Provisional on: NETC-32 (`review`). `euc_gameplay_net` sends the same
+**Built.** Provisional on: NETC-32 (`review`). `euc_gameplay_net` sends the same
 `FireOutcome` for a client's projectile and melee fire events, once each is judged; netcode,
 the confirm's wire form, the relevancy rule and the ring are NETC-32's, unchanged.
 - **Projectiles.** At launch the server opens the fire event (`PendingOutcomes`, in the new
@@ -3419,11 +3421,13 @@ the confirm's wire form, the relevancy rule and the ring are NETC-32's, unchange
   never evicting another's; an orphaned swing and projectile aged out, counted, never confirmed;
   a swing counting up to 32 targets.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row NETC-49; MARK WITH FILING, filed ECS-34 (the #709 review's N4, the per-tick event copy); record `reviews/done-sweep/NETC-49.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ### NETC-50 Remove the heard-tick verdict proxy
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-32, NETC-51 | review |
+| P4m | S | NETC-32, NETC-51 | done |
 
 **Goal.** Once NETC-32's confirm rows have run green over a batch of soaks, the heard-tick
 proxy (`verdicts_heard`, `verdicts_unheard` and the shot-to-verdict ticks) goes from both soaks,
@@ -3434,7 +3438,7 @@ ci`.
 
 **Review.** Verification code: a person's review.
 
-**Built (review).** Provisional on: NETC-32 (`review`) and NETC-51 (`review`). Merged after
+**Built.** Provisional on: NETC-32 (`review`) and NETC-51 (`review`). Merged after
 NETC-51 by ruling (`reviews/netc50-merge-order-ruling.md`, R1, R4): NETC-51's per-shot judging to
 confirm leg, split by downstream loss, takes over the proxy's diagnostic role (its judged-to-heard
 split, `VerdictBreakdown::hear_*`, which goes here), and its batch (loopback seeds 1 to 3, 600 s)
@@ -3467,6 +3471,8 @@ is green.
 - Tests: `records::tests` (a confirmed shot, a judged shot with no confirm, a shot in the last
   moments, the unfired shots); `net_soak_udp::tests::a_judged_shot_with_no_confirm_fails_hit_verdicts`;
   `tests/net_soak.rs` and `tests/net_soak_udp.rs` pass.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row NETC-50; record `reviews/done-sweep/NETC-50.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### NETC-51 Hit confirms over the hard bound at 1% loss
 
@@ -3942,7 +3948,7 @@ session's first three valid 10-minute UDP runs at 1%; `cargo run -p xtask -- ci`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-07 | review |
+| P4m | S | NETC-07 | done |
 
 **Goal.** A predicted spawn never expires because its server entity needed one reliable resend:
 the player sees it pop. Filed by the P4m batch 3a review. NETC-07 keeps a predicted spawn until
@@ -3961,7 +3967,7 @@ the fixed ring; keep the bound on a spawn that never comes.
 
 **Review.** Networking code gets a person's review.
 
-**Built (review).** `PredictionClient::note_link` sizes the wait from the server connection's
+**Built.** `PredictionClient::note_link` sizes the wait from the server connection's
 `TransportStats::rto_ms` (new): `rto + srtt` in ticks, never below the history ring, capped at
 `SPAWN_WAIT_MAX_MS` (2 s); `spawn_wait_ticks` reads it. **Deviation (the test).** Measured at
 main, the lossy test's two expired copies are not one-resend cases: on its 60 ms round trip (RTO
@@ -3978,6 +3984,8 @@ the deviation on two conditions (`reviews/p4m-b8a-pr691-review.md`, ruling (b)),
 (the ring with no sample and with a small round trip, `rto + srtt` in ticks rounded up between,
 and the larger of the ring and the cap far over it, at 30, 60 and 128 Hz), and the prediction
 spec records `[1, 1]` and why.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m3-ruling.md` row NETC-48; record `reviews/done-sweep/NETC-48.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### NETC-41 Server teleports a client accepts
 

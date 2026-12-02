@@ -474,7 +474,7 @@ are held.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | UI-09 | review |
+| P4m | XS | UI-09 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the UI-09 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B4), from the two nits in
 `reviews/ui09-pr410-review.md`, unfixed on main.
@@ -486,7 +486,9 @@ are held.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (session browser).
 
-**Built (review).** A session row holding the player's party uses `sessions.row.party` (or `sessions.row.unmeasured.party`), which say "Your party" in text as well as by colour. The leader's line is `sessions.member.leading` ("{name}  Leader  {state}"), so a ready leader still shows "Leader". The `session_browser` golden is re-blessed. Tests: `tests/session_browser.rs::the_screen_lists_sessions_and_the_party`, `tests/goldens.rs::session_browser_matches_its_golden`.
+**Built.** A session row holding the player's party uses `sessions.row.party` (or `sessions.row.unmeasured.party`), which say "Your party" in text as well as by colour. The leader's line is `sessions.member.leading` ("{name}  Leader  {state}"), so a ready leader still shows "Leader". The `session_browser` golden is re-blessed. Tests: `tests/session_browser.rs::the_screen_lists_sessions_and_the_party`, `tests/goldens.rs::session_browser_matches_its_golden`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row UI-16; record `reviews/done-sweep/UI-16.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### UI-17 Modifiers clear when focus is lost
 

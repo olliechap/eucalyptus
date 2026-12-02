@@ -1241,7 +1241,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Filed by the review of PR #704 (`reviews/anim20-pr704-review.md`). `xtask plan`'s `is_id` accepted only two-digit ids, so a WP split in parts with a letter suffix (ANIM-20a, ANIM-20b, ISO-07a to ISO-07c) was not a package: it had no status, its dependencies were never checked, and `plan --ready` never listed it. Accept an optional lowercase letter after the two digits.
 
@@ -1249,7 +1249,9 @@ Person check:
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (plan).
 
-**Built (review).** `is_id` in `xtask/src/plan.rs` takes two digits and an optional lowercase letter (`ISO-07c` yes; `ISO-07C`, `ISO-7a`, `ISO-07ab` no). `check-plan` now counts every split package: the split ones, which all pass its checks. ANIM-23 now depends on ANIM-20b. Tests: `plan::tests::a_split_work_package_has_a_status_and_dependencies` (fails with the old `is_id`) and `an_id_defined_twice_is_a_problem` (the duplicate check had no test; this id first collided with the BUILD-28 batch 6a filed).
+**Built.** `is_id` in `xtask/src/plan.rs` takes two digits and an optional lowercase letter (`ISO-07c` yes; `ISO-07C`, `ISO-7a`, `ISO-07ab` no). `check-plan` now counts every split package: the split ones, which all pass its checks. ANIM-23 now depends on ANIM-20b. Tests: `plan::tests::a_split_work_package_has_a_status_and_dependencies` (fails with the old `is_id`) and `an_id_defined_twice_is_a_problem` (the duplicate check had no test; this id first collided with the BUILD-28 batch 6a filed).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row BUILD-29; retro read in the ruling (#707 has no review on record); record `reviews/done-sweep/BUILD-29.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### BUILD-30 `xtask web`: build a game for the browser
 

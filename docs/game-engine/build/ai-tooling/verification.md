@@ -2110,6 +2110,7 @@ Still open:
 - Person check: TERR-21: on the reference GPU, time ground-cover shadows (`foliage.ground_cover_shadow`) against the 'Shadow passes share (terrain + foliage)' row (1.0 ms target, 1.5 ms limit); `bench_ground_cover` draws no shadow view yet, so the run adds one or times a shadow view in a frame capture; a miss goes to a WP.
 - Person check: ADB-09: on the reference runner, run `cargo test --release -p euc_asset_db --test registry -- --ignored bench_mreg_resolve` and record `euc_asset_db::bench_mreg_resolve` with `budgets-sync --write` (target 100 ns, hard 300 ns; 118.6 ns median on a 4-vCPU cloud host, `ci-logs/p4m/adb09-bench-mreg-resolve-d6cbdea.log`); a row over its target goes to a person to rule on the row. (batch-m1-ruling.md P1)
 - Person check: AUD-16: on the reference runner, run `cargo test --release -p euc_audio_world --test bench -- --ignored bench_occlusion` and record `euc_audio::bench_occlusion` with `budgets-sync --write` (target 0.20 ms, hard 0.40 ms; 0.017 ms median on a 4-vCPU cloud host, `ci-logs/p4m/aud16-bench-occlusion.log`); a row over its target goes to a person to rule on the row. (batch-m1-ruling.md P3)
+- Person check: VFX-21: run `bench_reserved_idle` and `bench_reserved_40_effects` on the reference runner and record their samples (container: 40 effects at 8,000 slots 0.0036 ms, idle about 0.0001 ms, against the 0.35 ms CPU target; no budget row). (batch-m2-ruling.md)
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -2279,6 +2280,7 @@ Still open:
 - Person check: TERR-21: on real hardware, look at lit, shadowed ground cover in wind in a viewport (`standard.foliage` and a Foliage material of your own), and run `euc_terrain_render` `tests/ground_cover.rs` there; no golden is added.
 - Person check: PKG-19: on a packaged playtest build with a real GPU and window (at least one of Windows, or Linux on X11 or Wayland): a first launch with the PSO cache cleared shows the warm-up bar filling and reaching full; a second launch shows the boot walk's bar over the first frames, then gone; a resize or minimise during the first launch's walk does not fail the launch. (batch-m1-ruling.md P4)
 - Person check: BEH-21: on an ARM machine or on Windows, run `cargo test --release -p euc_gameplay_weapons --test arena -- --ignored bot_soak_ten_minutes --exact --nocapture` and confirm it passes with `most shooters 2`; the equality is by design, and another floating-point host could move it. (batch-m6-ruling.md P1)
+- Person check: ONLN-25: on Windows with developer mode on, run `cargo test -p euc_online --lib join::`; the log must show that the symlink was made (the assertion path of `a_symlink_swapped_in_after_the_check_is_refused_on_windows` ran) and that the test passed. (batch-m2-ruling.md)
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

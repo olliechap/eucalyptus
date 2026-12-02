@@ -1908,6 +1908,24 @@ when all of them decode.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
 
+### ECS-34 Read a tick's events without copying them
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | NETC-49 | todo |
+
+**Goal.** Filed by NETC-49's done ruling (`reviews/done-sweep/batch-m2-ruling.md`, the #709 review's N4).
+`World::read_events::<ShotImpact>()` copies the tick's events into a new `Vec` once a tick for
+each melee weapon with an open swing: an allocation on the server's steady tick, which the
+gameplay-networking spec records and anti-cheat.md lists for the gather too, but no WP owns. Add
+a borrowing event reader (`World::events_iter::<E>()`) or a reused scratch buffer, and move those
+callers to it.
+
+**Tests.** A server tick with open melee swings allocates nothing (an allocation-counting test as
+in `euc_replication/tests/alloc.rs`); the gather's copy is gone too.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (events).
+
 ## Module rules for implementers
 
 From the module spec's invariants; put them in every ECS prompt.
