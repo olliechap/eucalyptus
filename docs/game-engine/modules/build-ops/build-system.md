@@ -48,9 +48,9 @@
 
 **Done (determinism lints' gaps closed, BUILD-22, review).** `clippy.toml` also denies `Instant::elapsed`, `SystemTime::elapsed`, `getrandom::fill`, `u32` and `u64`, and `rand::rng` and `rand::random`; every existing use has a local allow with its reason. `euc_kernel`, `euc_platform`, `euc_diagnostics` and `euc_transport` deny `disallowed_types` (the transport's keyed hash is one allowed alias), and `xtask check-deps` fails a shared or server crate that does not deny both lints, outside `euc_io` and those four for methods and proc-macro crates.
 
-**Done (changed manifests reach the cross-check, BUILD-23, review).** A changed manifest always reaches the manifest cross-check under `--affected`, and the cross-check runs offline.
+**Done (changed manifests reach the cross-check, BUILD-23, done).** A changed manifest always reaches the manifest cross-check under `--affected`, and the cross-check runs offline.
 
-**Done (peers on one layer, BUILD-25, review).** A peer edge in the layer map joins two crates on one layer; a peer across layers is refused by every reader.
+**Done (peers on one layer, BUILD-25, done).** A peer edge in the layer map joins two crates on one layer; a peer across layers is refused by every reader.
 
 **Done (no game content, checked by structure, BUILD-26, review).** `xtask check-deps` runs a content check over the repository's tracked and untracked files. It refuses a crate under `engine/crates` whose package is not named `euc_*` (outside `fixtures/` folders); any path under `engine/games/`, `games/` or `docs/game/` and any `game.ron`; a file under `engine/content/` that `engine/content/manifest.ron` does not list with its origin, and an entry that matches nothing; and an image, audio, font, model or archive file outside `engine/content/` and `engine/licence_texts/` that no entry of `engine/asset-allowlist.ron` covers with a reason. It holds no titles: each game keeps its own denylist.
 

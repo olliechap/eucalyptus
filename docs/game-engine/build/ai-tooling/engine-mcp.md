@@ -1242,7 +1242,7 @@ fake listener, a connection error leaves `serve` serving and a listener error st
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MCP-04, MCP-06 | review |
+| P4m | S | MCP-04, MCP-06 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the review of #528 (`reviews/mcp06-nav12-pr528-review.md`
 Y7 and Y5). MCP-06 capped process sessions at 8 per registry, but `serve --http` builds one
@@ -1262,7 +1262,9 @@ properties), so the test passes under `Grants::all()`.
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sessions, transports). Read
 alongside MCP-04's M2 by its reviewer.
 
-**Built (review).** Built the budget, not only the doc. `ProcessConfig` carries a `ChildBudget` (a shared count with a maximum, `MAX_CHILDREN` = 64) that every registry made from the config or its clones shares. Every session child holds a `ChildPermit` that gives its place back when the child is dropped, after the child is stopped: a live session's child takes one place or the open is refused with the count; a warm child takes one only while 41 places stay free (8 live sessions and a UDP session's server and 32 clients), so warm pools cannot starve live sessions; a UDP session takes 1 + clients places before any child starts. `serve --http`'s `Maker` makes the config once and passes it to each MCP session's registry through the new `serve_registry_with`, so the server as a whole runs at most 64 session children. `MAX_SESSIONS` (8) stays per registry, and its doc and the module spec now say so: over HTTP it is per MCP session. Tests in `tests/process.rs`: `registries_from_one_config_share_the_child_budget` (two registries, a budget of 3: the fourth process session is refused, an in-process one still opens, a close frees a place, and dropping both registries returns every place) and `warm_children_leave_room_for_live_sessions` (a pool size of 64 leaves room for 8 live sessions and a UDP session). `a_replayed_log_runs_only_session_tools` now asserts that the refused call names the missing permission.
+**Built.** Built the budget, not only the doc. `ProcessConfig` carries a `ChildBudget` (a shared count with a maximum, `MAX_CHILDREN` = 64) that every registry made from the config or its clones shares. Every session child holds a `ChildPermit` that gives its place back when the child is dropped, after the child is stopped: a live session's child takes one place or the open is refused with the count; a warm child takes one only while 41 places stay free (8 live sessions and a UDP session's server and 32 clients), so warm pools cannot starve live sessions; a UDP session takes 1 + clients places before any child starts. `serve --http`'s `Maker` makes the config once and passes it to each MCP session's registry through the new `serve_registry_with`, so the server as a whole runs at most 64 session children. `MAX_SESSIONS` (8) stays per registry, and its doc and the module spec now say so: over HTTP it is per MCP session. Tests in `tests/process.rs`: `registries_from_one_config_share_the_child_budget` (two registries, a budget of 3: the fourth process session is refused, an in-process one still opens, a close frees a place, and dropping both registries returns every place) and `warm_children_leave_room_for_live_sessions` (a pool size of 64 leaves room for 8 live sessions and a UDP session). `a_replayed_log_runs_only_session_tools` now asserts that the refused call names the missing permission.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row MCP-30; record `reviews/done-sweep/MCP-30.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MCP-31 Resource store reads by range and robust paging
 

@@ -305,7 +305,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | PKG-03, ACHT-06 | review |
+| P4m | M | PKG-03, ACHT-06 | done |
 
 **Scope.** Filed by ACHT-10's ruling (`reviews/acht10-plan-review.md`, M9). Packaging writes each
 client platform package's `BuildManifest` as `integrity.ron`, derived from the signed
@@ -320,7 +320,7 @@ a one-byte change to the executable or a module does not.
 
 Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`, PKG-13 and its addendum), S to M: the sidecar ships inside the client; modules are chosen by content; the image accepts only signed packages (a loose file only behind `--accepted-unsigned`); the read lives in a new `side = "server"` crate, `euc_anticheat_server`, and fails closed. Crates: `euc_package`, `euc_anticheat`, `euc_anticheat_integrity`, `euc_anticheat_server` (new), `euc_verify_scenes`, and `layers.ron` (protected).
 
-**Built (review).** `euc_package::integrity` (`build_manifest`, `is_native_object`, `accepted_from_package`, `accepted_unsigned`); `pack` writes `integrity.ron` after sealing, unlisted; `verify_install`, `write_archive`, `extract_archive` and the store layouts carry it. `ServerImageInput::accepted` places `/server/integrity/<id>.ron`, sets `EUC_ACCEPTED_MANIFESTS` in the config's `Env`, and records the sorted ids in the `org.eucalyptus.accepted-manifests` label and `ServerImage::accepted_manifests`, with `accepted-unsigned`; a build accepted twice is refused. The CLI takes `--accepted`, `--trust`, `--dev` and `--accepted-unsigned`. `euc_anticheat_server::accepted_for_launch` and `read_accepted_dir` fail closed; `AcceptedManifests::from_ron_files` is pure. The soak server launches through it. Tests: `euc_package/tests/integrity.rs` (modules by content, `libfoo.so.1` listed and a Java class not; the sidecar ships unlisted; a client from its signed zip attests `Ok` against the set read from the unpacked image layer, and a one-byte change to the executable or to a module does not; a tampered or missing sidecar, an untrusted key, a dev key under the strict policy and a loose file are refused; the labels and `server.json` carry the ids), `euc_anticheat_server/tests/launch.rs` (unset or empty variable, relative path, missing or empty folder, malformed, duplicate, stray file or folder, integrity off reads nothing, valid manifests load), `euc_anticheat/tests/integrity.rs` (`accepted_files`). The follow-up the addendum asks for is BUILD-28.
+**Built.** `euc_package::integrity` (`build_manifest`, `is_native_object`, `accepted_from_package`, `accepted_unsigned`); `pack` writes `integrity.ron` after sealing, unlisted; `verify_install`, `write_archive`, `extract_archive` and the store layouts carry it. `ServerImageInput::accepted` places `/server/integrity/<id>.ron`, sets `EUC_ACCEPTED_MANIFESTS` in the config's `Env`, and records the sorted ids in the `org.eucalyptus.accepted-manifests` label and `ServerImage::accepted_manifests`, with `accepted-unsigned`; a build accepted twice is refused. The CLI takes `--accepted`, `--trust`, `--dev` and `--accepted-unsigned`. `euc_anticheat_server::accepted_for_launch` and `read_accepted_dir` fail closed; `AcceptedManifests::from_ron_files` is pure. The soak server launches through it. Tests: `euc_package/tests/integrity.rs` (modules by content, `libfoo.so.1` listed and a Java class not; the sidecar ships unlisted; a client from its signed zip attests `Ok` against the set read from the unpacked image layer, and a one-byte change to the executable or to a module does not; a tampered or missing sidecar, an untrusted key, a dev key under the strict policy and a loose file are refused; the labels and `server.json` carry the ids), `euc_anticheat_server/tests/launch.rs` (unset or empty variable, relative path, missing or empty folder, malformed, duplicate, stray file or folder, integrity off reads nothing, valid manifests load), `euc_anticheat/tests/integrity.rs` (`accepted_files`). The follow-up the addendum asks for is BUILD-28.
 
 Review fixes on #706 (`reviews/p4m-b6a-pr706-review-pkg.md`):
 - A game file named `integrity.ron` at the package root is refused when the manifest is checked, so the sidecar's name is reserved.
@@ -329,6 +329,8 @@ Review fixes on #706 (`reviews/p4m-b6a-pr706-review-pkg.md`):
 - Deviation from the addendum: under `accept_dev` (a `tools` dev server), an unset `EUC_ACCEPTED_MANIFESTS` gives an empty accepted set instead of a refusal, so a local session runs without an image. Without `accept_dev` it fails the launch.
 
 **Spec.** Anti-cheat's module spec, Integrity; this module's spec, the manifest.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row PKG-13; with the architect sign-off on c165d43 (`engine/layers.ron`) given (A2); record `reviews/done-sweep/PKG-13.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PKG-14 One release id at run time
 
@@ -439,7 +441,7 @@ that reaches `tools` or a client crate is refused; the cluster script uses the p
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PKG-03 | review |
+| P4m | S | PKG-03 | done |
 
 Filed from reviews/phys21-22-pr437-review.md (N1). `cargo build --all-targets` unifies
 dev-dependency features, so a binary built beside tests carries them: the `test-faults`
@@ -461,7 +463,7 @@ is refused; the shipping closure packs.
 
 **Done when.** `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
 
-**Built (review).** Following `reviews/p4m-b6a-plan-ruling.md` (PKG-18), the rule is by name: `server_image::is_test_only_feature` is true for every feature whose name starts with `test-` (`test-faults`, `test-net`, `test-hooks`, `test-crash-gate`, `test-scene` and any added later) and for `euc_ecs`'s `determinism-fixture` and `cross-build-fixture`. `prove_features` refuses any such feature on any crate, naming each `crate/feature`. The check runs after the client and tool crate check and the `editor` and `tools` check. `FeatureProof` gains `test_only` (always `false` in an image), and the image config gains the label `org.eucalyptus.test-only: "false"`.
+**Built.** Following `reviews/p4m-b6a-plan-ruling.md` (PKG-18), the rule is by name: `server_image::is_test_only_feature` is true for every feature whose name starts with `test-` (`test-faults`, `test-net`, `test-hooks`, `test-crash-gate`, `test-scene` and any added later) and for `euc_ecs`'s `determinism-fixture` and `cross-build-fixture`. `prove_features` refuses any such feature on any crate, naming each `crate/feature`. The check runs after the client and tool crate check and the `editor` and `tools` check. `FeatureProof` gains `test_only` (always `false` in an image), and the image config gains the label `org.eucalyptus.test-only: "false"`.
 
 `xtask check-test-hooks`, the session hosts' check (MCP-23, VER-14), already covered the four hosts and is a step of `xtask ci`. It moves to the same rule on any crate. One exception: a tools host may have a test-only feature that the same crate's own `tools` feature turns on. Today that is only `euc_renderer/test-scene`, which backs the `render_*` surface (REND-08). A server image refuses that case through `tools` itself.
 
@@ -471,6 +473,8 @@ Tests:
   - `a_closure_with_physics_test_faults_is_refused`, `a_closure_with_platform_test_crash_gate_is_refused` and `a_closure_with_platform_test_net_is_refused` use real `build_closure` closures from `cargo tree`.
   - `the_shipping_closure_packs` covers `euc_gameplay_net` over normal edges.
 - `xtask` `soak::tests` covers the prefix, the fixtures on any crate, and the tools exception.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row PKG-18; record `reviews/done-sweep/PKG-18.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PKG-19 A loading screen draws the PSO warm-up progress
 

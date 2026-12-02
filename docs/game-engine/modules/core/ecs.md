@@ -48,7 +48,7 @@
 
 **Done (restore decodes first, ECS-31, review).** A restore decodes every row before it changes the world, so a damaged snapshot leaves the world as it was.
 
-**Done (chunk tests under Miri, ECS-29, review).** The ECS chunk tests, the only `unsafe` under the ECS, run under Miri, and a change to the chunk storage requires them.
+**Done (chunk tests under Miri, ECS-29, done).** The ECS chunk tests, the only `unsafe` under the ECS, run under Miri, and a change to the chunk storage requires them.
 
 **Built (events read in place, BEH-20, done).** `World::events::<T>()` iterates last run's events of a type by reference, in the order they were sent, without copying them out as `read_events` does; perception reads its `Stimulus` events through it, so a warm perceive allocates nothing.
 
