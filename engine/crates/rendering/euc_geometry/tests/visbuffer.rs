@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use common::{neighbourhood_edge, Capture, Frame};
 use euc_geometry::{
     build_meshlets, CullStats, CullingFeature, Impostors, InstanceCullData, InstanceCulling,
-    Meshlets, VisFrame, VIS_RASTER_LATE_PASS, VIS_RASTER_PASS,
+    Meshlets, VisFrame, VIS_CULL_STORAGE_BUFFERS, VIS_RASTER_LATE_PASS, VIS_RASTER_PASS,
 };
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::test_scene::{uv_sphere, SharedScene};
@@ -100,6 +100,17 @@ fn gpu_driven() -> Option<Device> {
     device.caps().gpu_driven().then_some(device)
 }
 
+/// A GPU-driven device whose culling writes the records: the vis cull needs
+/// [`VIS_CULL_STORAGE_BUFFERS`] in a stage and indirect draws with a first instance, which a
+/// page at WebGPU's default 8 does not have (it takes the path
+/// `without_the_record_writing_cull_the_renderer_draws_the_visibility_buffer` checks).
+fn vis_culled() -> Option<Device> {
+    let device = gpu_driven()?;
+    let caps = device.caps();
+    (caps.indirect_first_instance && caps.max_storage_buffers_per_stage >= VIS_CULL_STORAGE_BUFFERS)
+        .then_some(device)
+}
+
 /// Each slot's records, sorted, from every group.
 fn by_slot(frame: &VisFrame) -> BTreeMap<u32, Vec<VisCluster>> {
     let mut slots: BTreeMap<u32, Vec<VisCluster>> = BTreeMap::new();
@@ -153,7 +164,7 @@ fn shared(device: &Device, pipeline: PipelineKind) -> (Frame, Rig, Vec<String>) 
 
 #[test]
 fn culled_visbuffer_matches_culled_deferred_on_the_shared_scene() {
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     let (raster, _, _) = shared(&device, PipelineKind::Deferred);
@@ -228,7 +239,7 @@ fn lod_row(rig: &mut Rig) -> ([u32; 3], u32, u32, u32) {
 
 #[test]
 fn the_records_follow_culling_and_its_lods() {
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
@@ -272,7 +283,7 @@ fn the_records_follow_culling_and_its_lods() {
 
 #[test]
 fn a_disoccluded_instance_is_in_the_visibility_buffer_the_same_frame() {
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     let mut rig = Rig::new(&device, PipelineKind::VisBuffer, CullingFeature::new());
@@ -312,7 +323,7 @@ fn a_disoccluded_instance_is_in_the_visibility_buffer_the_same_frame() {
 
 #[test]
 fn meshlet_and_plain_instances_are_each_drawn_once() {
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     let meshlets = Meshlets::new();
@@ -462,7 +473,7 @@ fn half(bits: u16) -> f32 {
 
 #[test]
 fn a_reused_geometry_id_gets_records_for_its_new_mesh() {
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
@@ -507,7 +518,7 @@ fn culling_counter(rig: &Rig, name: &str) -> u64 {
 
 #[test]
 fn per_instance_cpu_work_runs_only_when_the_slots_change() {
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     let meshlets = Meshlets::new();
@@ -568,7 +579,7 @@ fn per_instance_cpu_work_runs_only_when_the_slots_change() {
 
 #[test]
 fn a_frozen_view_keeps_its_records() {
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     for freeze in [true, false] {
@@ -652,7 +663,7 @@ fn without_the_record_writing_cull_the_renderer_draws_the_visibility_buffer() {
 
 #[test]
 fn draws_stay_inside_their_regions_when_the_records_overflow() {
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     let culling = CullingFeature::new().with_record_cap(2);
@@ -700,7 +711,7 @@ fn draws_stay_inside_their_regions_when_the_records_overflow() {
 /// the visibility buffer, inside its bound, and counts what it dropped.
 #[test]
 fn a_bounded_record_space_keeps_culling_and_counts_what_it_drops() {
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     // Four records a group: 192 bytes.
@@ -795,7 +806,7 @@ fn sorted(frame: &VisFrame) -> Vec<(u32, u32, u32)> {
 /// instance path and are each still drawn once.
 #[test]
 fn the_meshlet_cull_spans_dispatch_rows_and_bounds_its_items() {
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     let run = |limits: Option<(u32, Option<u64>)>| {
@@ -849,7 +860,7 @@ fn the_meshlet_cull_spans_dispatch_rows_and_bounds_its_items() {
 /// LOD 0 for is drawn once, from the instance cull at that LOD.
 #[test]
 fn meshlet_instances_keep_their_distance_range_and_lod_bias() {
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     let meshlets = Meshlets::new();
@@ -918,7 +929,7 @@ fn a_meshlet_instance_past_its_impostor_distance_is_handed_over() {
     use euc_geometry_build::impostor::{
         BakeMaterial, BakeMesh, BakeSection, ImpostorBake, ImpostorSettings,
     };
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     let meshlets = Meshlets::new();
@@ -993,7 +1004,7 @@ fn a_meshlet_instance_in_the_band_writes_records_with_its_share() {
         BakeMaterial, BakeMesh, BakeSection, ImpostorBake, ImpostorSettings,
     };
     use euc_reflect::settings::SettingValue;
-    let Some(device) = gpu_driven() else {
+    let Some(device) = vis_culled() else {
         return;
     };
     let meshlets = Meshlets::new();

@@ -1825,6 +1825,14 @@ fn the_visibility_buffer_cross_fades_over_the_band() {
     else {
         return;
     };
+    // The records come from the vis cull, which a page at WebGPU's default 8 storage buffers
+    // a stage does not take.
+    let caps = rig.r.device().caps();
+    if !caps.indirect_first_instance
+        || caps.max_storage_buffers_per_stage < euc_geometry::VIS_CULL_STORAGE_BUFFERS
+    {
+        return;
+    }
     let mesh = slab([0.5, 1.0, 0.5]);
     let kind = rig
         .impostors
