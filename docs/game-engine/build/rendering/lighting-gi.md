@@ -16,7 +16,7 @@
   live; GPU tests on the software driver. Slope-scaled raster bias on shadow casters, and
   `light_list`, `light_get_settings` and `light_pass_timings` in the engine MCP server (LGT-01, done).
 - `bench.rs`: the city-block `LightingBench` and `measurable`; `tests/bench.rs` has
-  `bench_city_day`, which records only on a real GPU with timestamps (LGT-02, review).
+  `bench_city_day`, which records only on a real GPU with timestamps (LGT-02, done).
 - Contact shadows in the resolve and screen-space reflections with probe fallback; GGX
   materials and point lights in the path-traced reference; `bench_city_night_rain` (LGT-04, done).
 - Rectangle, disc and triangle area lights shaded by LTC with a self-fitted table
@@ -129,7 +129,7 @@ tools (list lights, read shadow and GI settings, pass timings).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | DIAG-05 | review |
+| M1 | S | DIAG-05 | done |
 
 **Goal.** A benchmark scene and `euc-verify` budget rows that record lighting pass times on a real GPU
 when one is present (skipped on the software driver), so budgets stop being unmeasured.
@@ -139,6 +139,8 @@ when one is present (skipped on the software driver), so budgets stop being unme
 **Done when.** `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
 
 **Review.** Software-driver timings never fail a budget.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 14, with `reviews/done-sweep/retro-b34-prs.md` §7 and Q6: the benches skip cleanly on a software rasteriser (`extra-b34.log` L960 to L996); carry: the real-GPU sample to VER-20 (P2); record `reviews/done-sweep/LGT-02.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### LGT-03 Path-traced reference
 

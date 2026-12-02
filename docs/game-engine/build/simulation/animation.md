@@ -720,15 +720,17 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ANIM-18 | review |
+| P4m | S | ANIM-18 | done |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md` S1). ANIM-18 sets `AnimLodViewer` only on a networked client, so every character in an offline world runs at Full. Give offline worlds the viewer too, from the side that owns the camera, on one condition: every pawn whose root motion feeds `gameplay.movement` is pinned at Full, so its movement never depends on where the camera is and offline determinism and replays hold.
 
 **Tests.** An offline world with the camera 20 m from a root-motion pawn and a cosmetic character: the pawn stays at Full and its movement trace is bit-identical to a run with no viewer; the cosmetic character runs at Half.
 
-**Built.** As amended by `reviews/p4m-b15-plan-ruling.md` (B1 to B6, Q2): `GameplayPlugin` gives every world a `CameraLodViewer`, with no setting (the opt-out is removing it); `gameplay.anim_lod_pin`, immediately before `anim.evaluate`, pins at Full every pawn `gameplay.movement` steps (through the step's own `stepped_by_movement`) and every character a hit zone is posed from, and removes only the pins it set; `GameplayNetPlugin` inserts `NetworkedAnimLod`, so the offline pins stand down on both sides and a server has no viewer. Tests: `pinned_characters_simulate_the_same_wherever_the_camera_is` and `a_character_that_loses_its_hit_zones_loses_its_pin_but_a_games_pin_stays` (`euc_gameplay_weapons`), `a_server_world_with_a_camera_gets_no_viewer` and the rewritten `an_offline_world_with_a_camera_gets_a_viewer_and_pins_its_pawns` (`euc_gameplay_net`), and the rewritten no-opt-in case of `the_lod_viewer_follows_the_camera_only_where_a_world_opts_in` (`euc_gameplay`).
+**Built.** As amended by `reviews/p4m-b15-plan-ruling.md` (B1 to B6, Q2): `GameplayPlugin` gives every world a `CameraLodViewer`, with no setting (the opt-out is removing it); `gameplay.anim_lod_pin`, immediately before `anim.evaluate`, pins at Full every pawn `gameplay.movement` steps (through the step's own `stepped_by_movement`) and every character a hit zone is posed from, and removes only the pins it set; `GameplayNetPlugin` inserts `NetworkedAnimLod`, so the offline pins stand down on both sides and a server has no viewer. On a networked client the offline pins stand down, so a remote pawn with hit zones can be posed at Half or Quarter for the client's own hit claims; the server validates at Full (unchanged since ANIM-18; batch34-ruling.md D2). Tests: `pinned_characters_simulate_the_same_wherever_the_camera_is` and `a_character_that_loses_its_hit_zones_loses_its_pin_but_a_games_pin_stays` (`euc_gameplay_weapons`), `a_server_world_with_a_camera_gets_no_viewer` and the rewritten `an_offline_world_with_a_camera_gets_a_viewer_and_pins_its_pawns` (`euc_gameplay_net`), and the rewritten no-opt-in case of `the_lod_viewer_follows_the_camera_only_where_a_world_opts_in` (`euc_gameplay`).
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (LOD update rates).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 9, reviewed in `reviews/p4m-b15b-pr845-review.md` (C1 met; N1 and N2 are GAME-56); D2; record `reviews/done-sweep/ANIM-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 
 ### ANIM-23 `anim_predict` allocates nothing in steady state

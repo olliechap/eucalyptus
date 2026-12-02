@@ -20,7 +20,7 @@
   §7.1 rule 5 forbids this; nothing checks it yet (BUILD-02 adds the check).
 - PLAT-04 (review): `Char`, `ImePreedit` and `ImeCommit` raw input with an IME string side ring,
   `push_text_from_window_event` and `set_text_input`.
-- PLAT-05 (review): `RawMouseThread`, the mouse on its own thread through a lock-free ring
+- PLAT-05 (done): `RawMouseThread`, the mouse on its own thread through a lock-free ring
   (`raw_mouse.rs`), with Linux evdev and Windows Raw Input backends and a winit fallback.
 - PLAT-06 (done): batched `submit_datagrams`/`poll_datagrams` (`sendmmsg`/`recvmmsg` on Linux,
   one call per datagram elsewhere) and dual stack, buffer sizes and DSCP in `UdpOptions`, through
@@ -35,7 +35,7 @@
   guarded 64 KiB alternate signal stack, so a stack overflow there writes a crash report.
 - PLAT-17 (done): on Linux a crash report lists every loaded shared library with a build-id
   as a module; `refresh_crash_modules` (called by `DynLib`) gathers the list again.
-- For IO-07 (review): `ReadQueue` (`reads.rs`, `reads_uring.rs`), batched file reads on io_uring
+- For IO-07 (done): `ReadQueue` (`reads.rs`, `reads_uring.rs`), batched file reads on io_uring
   on Linux or positional reads elsewhere, with `submit_reads`, `poll_completions`,
   `wait_completions` and `cancel`; IOCP is IO-18.
 - **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring` datagrams, RIO,
@@ -194,7 +194,7 @@ event points into by id.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | PLAT-01 | review |
+| P3a | L | PLAT-01 | done |
 
 **Goal** (narrowed by delegated review, Decision Maker, 2026-11-22, `reviews/done-sweep/batch23-ruling-a.md` addendum D1). A dedicated input thread reads raw mouse input at device rate (up to 8 kHz) on
 Linux (evdev) and Windows (Raw Input), timestamped on the same clock as `now_ns`, so aim feels the
@@ -243,6 +243,8 @@ Still open:
     max 20.465 ms; Left, Right, Middle, Back and Forward 1 press and 1 release each; ring 0
     coalesced, 0 dropped.
 - Moved out (narrowed by delegated review, Decision Maker, 2026-11-22, `reviews/done-sweep/batch23-ruling-a.md` addendum D1): macOS IOHID is PLAT-18; raw keyboard and gamepads on the thread are PLAT-19.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 2 and Q1: Ollie's two Windows `raw_input` runs (#909) close its last check; record `reviews/done-sweep/PLAT-05-b34.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### PLAT-06 Batched UDP and socket options
 
@@ -639,7 +641,7 @@ check.
 - `cargo deny check` (installed, not skipped), `cargo run -p xtask -- check-server`,
   `cargo run -p xtask -- check-deps`;
 - `cargo run -p xtask -- ci`;
-- the PR and `Built` carry `Provisional on: PLAT-05 (review), INPUT-06 (review)` and these
+- the PR and `Built` carry `Provisional on: PLAT-05 (done), INPUT-06 (review)` and these
   Still open bullets:
   - Person check: a DualSense or Switch Pro gyro on Windows and on Linux (motion turns the view,
     buttons and rumble work, unplug and replug keep the device id), next to PLAT-05's 1 kHz check
@@ -663,7 +665,7 @@ check.
 - PLAT-D9 holds: presses and releases are never lost while any `PadMotion` remains.
 - The PR claims nothing about Windows or macOS beyond what was built.
 
-**Built.** Provisional on: PLAT-05 (review), INPUT-06 (review).
+**Built.** Provisional on: PLAT-05 (done), INPUT-06 (review).
 - `sdl3-sys` 0.7.2 (SDL 3.4.18) with the ruling's features, under
   `cfg(any(target_os = "linux", windows))`; the ruling's `deny.toml` wrapper and feature rules;
   `sdl3-sys` in `FORBIDDEN`, with `a_shared_crate_with_sdl3_is_refused`.

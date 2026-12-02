@@ -94,7 +94,7 @@ across tiers; zero flips inside the band; spawns out of view and past the minimu
 view kept; caps; killed members; the plugin on an app). Not built: making agents to meet the
 density field (POP-11), occlusion, the vehicle look-ahead, spawn budget presets.
 
-**Built, in review (view cones through `det`, POP-12).** `ViewCone::sees` compares against
+**Done (view cones through `det`, POP-12).** `ViewCone::sees` compares against
 `det::cos(half_angle_rad)`, so in strict mode the same agents are in view on every platform;
 outside it the bits are the old ones. `pop_spawn` places agents with `det::soft::cos64` and
 `sin64` in every mode, and the spawn tile's area squares by multiplication, not `powi`. The

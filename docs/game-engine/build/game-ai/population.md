@@ -18,7 +18,7 @@ partition's cells (POP-10, review): `"district"` and `"spawn_capacity"` payload 
 (review): records for every member without an entity, stepped at 1 Hz near a source and
 0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual agents come
 alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s
-dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. View cones and `pop_spawn` are on `det` (POP-12, review). The `pop_*` agent surface is POP-05 (review): a generated city in a
+dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. View cones and `pop_spawn` are on `det` (POP-12, done). The `pop_*` agent surface is POP-05 (review): a generated city in a
 headless session, density per tile and heatmaps. The other
 WPs are outlines. Settings: 18 keys, 9 live.
 
@@ -1171,7 +1171,7 @@ sources by their look-ahead), and retire surpluses out of view; `pop.density_sca
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | POP-04 | review |
+| P4 | XS | POP-04 | done |
 
 **Goal.** Filed by the POP-04 done ruling (`reviews/done-sweep/batch30-ruling.md` F2;
 `reviews/done-sweep/retro-b30-prs.md` POP-04 S1). `ViewCone::sees` uses the platform `cos` in a
@@ -1206,12 +1206,12 @@ signature.
 **Tests.** `tests/view_cone_strict.rs`: a sweep of 62 half angles with 33 points each at
 1e-7 rad steps across the edge (about an ulp of the cosine), where `sees` must equal the dot
 against `det::soft::cos` point for point and both sides of the edges occur; the sweep's
-decisions are pinned by an FNV-1a hash; and no file in `src` calls a platform transcendental.
+decisions are pinned by an FNV-1a hash; and no file in `src` calls a platform transcendental (since VER-41, #899, `xtask check-det-math` checks this for every shared crate, `euc_population` among them; the crate's own scan was removed; batch34-ruling.md D1).
 Every existing `euc_population` test passes unchanged.
 
 **Settings.** None.
 
-**Done when.** `sees` and `pop_spawn` are on `det`; the strict test, the guard and the crate's
+**Done when.** `sees` and `pop_spawn` are on `det`; the strict test, `check-det-math` and the crate's
 suite pass; the module spec, this file and `progress.md` say so.
 
 **Review.** Outside strict mode the cone's bits are the old ones; no existing golden moved;
@@ -1254,12 +1254,14 @@ Choices made here:
 Still open:
 - VER-41 (outline): a workspace check that stops platform transcendentals in simulation code
   of every shared crate, not only `euc_gameplay` and `euc_population`.
-- Person check: the pinned sweep hash is a new golden (verification rule 2); approve it, and
+- Person check (delegated, Decision Maker, 2026-12-02): the hash `0x39d5_3a7f_3e78_9bb4` approved, reviews/done-sweep/batch34-ruling.md P4; the ARM and Windows run: Carried to VER-23 (reviews/done-sweep/batch34-ruling.md P1). The pinned sweep hash is a new golden (verification rule 2); approve it, and
   run `cargo test -p euc_population --test view_cone_strict` on ARM and Windows (VER-23's
   cross-platform run) to see the same hash.
-- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-02: moot: the marking records the status.) The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 **Spec.** [population.md](../../modules/game-ai/population.md), POP-04.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 3, with `reviews/done-sweep/retro-b34-prs.md` §2; the sweep hash approved (P4); D1; carry: the ARM and Windows run to VER-23 (P1); record `reviews/done-sweep/POP-12.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ## Module rules for implementers
 
