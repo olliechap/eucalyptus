@@ -515,7 +515,7 @@ gate in release.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the batch 18 done ruling (`reviews/done-sweep/batch18-ruling-b.md` B3), from the BEH-09 read.
 `BrainRuntime::transitions` (`runtime.rs`:154) pushes every state change for every brain, traced or
@@ -526,7 +526,9 @@ think, with the trace taking what it needs first.
 
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (runtime).
 
-**Built (review).** `BrainRuntime::transitions` keeps the latest `MAX_KEPT_TRANSITIONS` (16), dropping the oldest before a push; a think makes at most one, so `record_trace` still finds this tick's. Test: `the_transition_log_stays_bounded_over_10000_state_changes` (`tests/brain.rs`; length and capacity stop growing).
+**Built.** `BrainRuntime::transitions` keeps the latest `MAX_KEPT_TRANSITIONS` (16), dropping the oldest before a push; a think makes at most one, so `record_trace` still finds this tick's. Test: `the_transition_log_stays_bounded_over_10000_state_changes` (`tests/brain.rs`; length and capacity stop growing).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row BEH-22; record `reviews/done-sweep/BEH-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### BEH-23 Perception rays within the hard limit
 

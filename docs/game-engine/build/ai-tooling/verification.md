@@ -2352,6 +2352,7 @@ Still open:
 - Person check: LGT-36: on real GPU hardware, run `euc_lighting_bake` `tests/time_keys.rs` (end keys bit for bit, the midpoint against the CPU twin), and watch baked light follow a moving sun between two time keys in a viewport; no golden is added.
 - Person check: REND-34: on real GPU hardware, run `euc_renderer` `tests/static_instances.rs` and `tests/scene_accessors.rs` (compact static instances decoded in vertex shaders; lavapipe only so far), on a device with wgpu's default eight storage buffers a group if one is at hand.
 - Person check: TERR-21: on real hardware, look at lit, shadowed ground cover in wind in a viewport (`standard.foliage` and a Foliage material of your own), and run `euc_terrain_render` `tests/ground_cover.rs` there; no golden is added.
+- Person check: PKG-19: on a packaged playtest build with a real GPU and window (at least one of Windows, or Linux on X11 or Wayland): a first launch with the PSO cache cleared shows the warm-up bar filling and reaching full; a second launch shows the boot walk's bar over the first frames, then gone; a resize or minimise during the first launch's walk does not fail the launch. (batch-m1-ruling.md P4)
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

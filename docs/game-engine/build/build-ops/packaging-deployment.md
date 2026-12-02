@@ -480,7 +480,7 @@ Tests:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PKG-04 | review |
+| P4m | S | PKG-04 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PKG-04 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A5, F3): the Goal's last
 clause, "a loading screen shows warm-up progress", is not built (the client drops the boot walk's
@@ -490,7 +490,7 @@ handle). `euc_client` keeps `LaunchWarmup` and draws first-launch progress throu
 
 **Tests.** Progress reaches `total` on lavapipe.
 
-**Built (review).** Planned in the batch 6b plan (`plans/p4m-batch6-plan.md`, 6b-1).
+**Built.** Planned in the batch 6b plan (`plans/p4m-batch6-plan.md`, 6b-1).
 - `euc_package::prewarm`: `WarmupBar` (`new`, `quads`, `draw`, `overlay`, `due`, `present`)
   over `euc_rhi::SpriteRenderer`; `warm_pipelines_with(game, device, progress)`, which
   `warm_pipelines` now calls with a no-op; `LaunchWarmup::progress`.
@@ -513,10 +513,30 @@ Still open:
 - Person check: a packaged playtest build on a real GPU and window (at least one of Windows or
   Linux, X11 or Wayland). A first launch with the PSO cache cleared shows the bar filling and
   reaching full; a second launch shows the boot walk's bar over the first frames, then gone; a
-  resize or minimise during the first launch's walk does not fail the launch.
+  resize or minimise during the first launch's walk does not fail the launch. Carried to VER-23 (batch-m1-ruling.md P4).
 - Not done (PR 710 review N3): the overlay makes an atlas and a vertex buffer each frame while
   the boot walk runs, and draws over whatever the game shows with no opt-out, beside
-  `Client::warmup_progress` for a game's own bar.
+  `Client::warmup_progress` for a game's own bar. Filed as PKG-28.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (PSO warm-up).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row PKG-19; MARK WITH CARRY AND FILING, the window run carried to VER-23 (P4), filed PKG-28 (F3); record `reviews/done-sweep/PKG-19.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
+### PKG-28 The warm-up overlay reuses its buffers, and a game can draw its own bar
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PKG-19 | todo |
+
+**Goal.** Filed by PKG-19's done ruling (`reviews/done-sweep/batch-m1-ruling.md`, F3): the PR 710 review's N3, recorded under
+PKG-19 as not done. `WarmupBar` makes an atlas and a vertex buffer every frame while the boot walk
+runs, and draws over whatever the game shows with no opt-out. Keep both across frames, and add a
+setting or client option that leaves the overlay off for a game that draws
+`Client::warmup_progress` itself. The setting goes in `packaging-deployment.settings.ron`, not
+live until read.
+
+**Tests.** A boot walk of N frames creates the atlas and buffer once; with the overlay off,
+nothing is drawn and `warmup_progress` still reaches the total.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (PSO warm-up).
 
@@ -572,7 +592,7 @@ the host file is written.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PKG-21 | review |
+| P4m | XS | PKG-21 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PKG-21 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B7), from the decision
 maker's two notes on #574; they are outside PKG-21's threat model, so not security items.
@@ -585,7 +605,9 @@ maker's two notes on #574; they are outside PKG-21's threat model, so not securi
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (agent surface).
 
-**Built (review).** `files_under` refuses a link to a folder inside the root by name ("is a link to a folder; replace it with the folder itself") instead of listing it as a file. `crates_from_metadata` reads a dependency's licence file only when its canonical path is inside the crate's own folder (a registry or git crate, one with a `source`) or, for a path crate only, the workspace root from `cargo metadata`, and reads at most 1 MiB of it; path crates are first-party and their texts are not read today, so every text read comes from the crate's own folder; otherwise the pack fails naming the crate and the `licence_texts/` override. Tests: `agent_surface::tests::a_link_to_a_folder_inside_a_packed_folder_is_refused_by_name`, `notices::tests::a_licence_file_outside_the_crate_and_workspace_is_refused` (a climbing `license-file`, refused for a registry crate even inside the workspace, a path crate's workspace file accepted by `contained_licence`, and a `LICENSE` link out of the crate).
+**Built.** `files_under` refuses a link to a folder inside the root by name ("is a link to a folder; replace it with the folder itself") instead of listing it as a file. `crates_from_metadata` reads a dependency's licence file only when its canonical path is inside the crate's own folder (a registry or git crate, one with a `source`) or, for a path crate only, the workspace root from `cargo metadata`, and reads at most 1 MiB of it; path crates are first-party and their texts are not read today, so every text read comes from the crate's own folder; otherwise the pack fails naming the crate and the `licence_texts/` override. Tests: `agent_surface::tests::a_link_to_a_folder_inside_a_packed_folder_is_refused_by_name`, `notices::tests::a_licence_file_outside_the_crate_and_workspace_is_refused` (a climbing `license-file`, refused for a registry crate even inside the workspace, a path crate's workspace file accepted by `contained_licence`, and a `LICENSE` link out of the crate).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row PKG-22; record `reviews/done-sweep/PKG-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PKG-23 MSVC C code carries no build-machine paths
 

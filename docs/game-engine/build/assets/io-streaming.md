@@ -783,7 +783,7 @@ them in `stats.cancelled` (reviews/ioadmit-pr316-review.md, N3).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | IO-04 | review |
+| P4m | M | IO-04 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the IO-04 done ruling (`reviews/done-sweep/batch16-ruling-a.md` A4). `euc_engine_mcp`
 registers `IoSurface::new(root)`, an idle service of the server's own that no game reads through,
@@ -796,11 +796,13 @@ categories.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (agent surface and overlay).
 
-**Built (review).**
+**Built.**
 - **A session's service.** Every `io_*` tool takes an optional `session`. Without it the tool reads the server's own service as before; with it, it reads that session's `SessionIo` part, the `Io` the session streams through, attached with `euc_io::attach_session_io`. A session with none attached is not found ("No IO service is attached to this session") and nothing is started: a read never spawns a service. `IoSurface::with_sessions` takes the host's `SessionAccess`, and `euc_engine_mcp` registers it with its sessions, as the other session surfaces do. `session` on a host without sessions is an invalid argument; an unknown session is not found and names the open ones. `catalogue.json` is regenerated.
 - **The real service, attached.** `world_setup` takes `disk`: `scripted` (the default, unchanged) or `io`, a real `euc_io` service over a memory mount of the generated cells, read through `euc_world::IoBridge` on the service's threads and attached to the session. `euc_world_cook::install_partition_with_io` does the same for a host's own partition and service. The world-partition spec says so.
 - **The streaming page.** `OverlayPageId::Streaming` (`diag.overlay = "streaming"`, after net in the overlay key's cycle) shows the `euc.io.*` rows. While it shows, `euc_client` publishes its content's IO service each frame as `IO_METRICS` (`publish_io`): each category's resident bytes, the categories over budget, the queue, reads in flight, the prefetch share and the deadline misses. The rows are listed by name, like the other pages. Off the page nothing is read, since the residency report allocates.
 - **Tests** (`euc_engine_mcp/tests/io.rs`). `a_streaming_session_shows_its_reads_in_the_io_tools`: `world_setup` with `disk: "io"` and a pinned region, stepped until the reads finish; `io_stats` with `session` shows the partition's submitted and completed requests and bytes read from the real service, `io_mounts` its mount, and the server's own service none of it. `a_host_attached_service_shows_its_asset_in_io_residency`: `io_stats` reads 0 submitted, a texture is read through the attached service, and the next call reads 1, so both calls read the same service; `io_residency`, `io_mounts` and `io_overlay` show the texture. `a_session_that_streams_through_no_service_is_an_error_and_starts_none`: every tool errors and the session has no `SessionIo` afterwards. `a_partition_installed_with_an_io_service_attaches_it`: a second install leaves the first service attached. `a_session_needs_a_host_that_runs_sessions` (`euc_io`). `overlay_draws_the_streaming_page_categories` and `io_gauges_follow_the_categories` (`euc_client`): the page draws every category's row, with the texture's 4,096 bytes; `pages_cycle` (`euc_diagnostics`) includes the page.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row IO-13; record `reviews/done-sweep/IO-13.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### IO-14 Loose reads refuse symlinks out of their root
 

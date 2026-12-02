@@ -403,7 +403,7 @@ Test (`trigger.rs`): the key-repeat case in `tap_double_tap_and_pulse`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | INPUT-01 | review |
+| P4m | XS | INPUT-01 | done |
 
 **Goal.** `InputSchema::new` refuses empty, duplicate and NUL-containing button and axis names. With
 NUL, buttons `["a\0", "b"]` and `["a", "\0b"]` hash alike while their indices mean different
@@ -415,7 +415,9 @@ hash for valid names does not move. Off the P3b → P4 gate. Filed by the INPUT-
 
 **Spec.** [input.md](../../modules/gameplay/input.md) (schemas).
 
-**Built (review).** `InputSchema::new` checks its button names and its axis names: an empty name, a name holding NUL, or a name used twice within buttons or within axes is an `InputError` naming it. Test: `frame::name_tests::empty_duplicate_and_nul_names_are_refused`.
+**Built.** `InputSchema::new` checks its button names and its axis names: an empty name, a name holding NUL, or a name used twice within buttons or within axes is an `InputError` naming it. Test: `frame::name_tests::empty_duplicate_and_nul_names_are_refused`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row INPUT-16; record `reviews/done-sweep/INPUT-16.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### INPUT-17 Run aim assist each tick
 
@@ -449,7 +451,7 @@ The gyro flag (`LookSource::mark`) is still the game's to set when it fills a fr
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | INPUT-03 | review |
+| P4m | S | INPUT-03 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the INPUT-03 done ruling (`reviews/done-sweep/batch16-ruling-b.md` B6).
 `InputFrameRecorder::record` appends without a limit (`frame_record.rs`:83), so an agent with
@@ -462,7 +464,9 @@ the `input_diff_recordings` example (`agent_surface.rs`:527), which names files 
 
 **Spec.** [input.md](../../modules/gameplay/input.md) (agent surface).
 
-**Built (review).** `InputFrameRecorder` keeps at most `max_frames` frames a recording (`DEFAULT_MAX_RECORDED_FRAMES`, 216,000, an hour of one player at 60 Hz; `with_max_frames` sets another), `record` returns whether it kept the frame, and `is_capped` says the limit was hit. `input_inject` reports `recording_capped` when a frame was dropped, `input_record_stop` reports `capped`, and `SessionInput::set_recording_limit` sets the limit. New setting `input.record.max_frames` (Session, not live). The `input_diff_recordings` example now names `r1` and `r2`. Test: `frame_record::tests::a_recording_past_the_cap_stops_and_reports_it`.
+**Built.** `InputFrameRecorder` keeps at most `max_frames` frames a recording (`DEFAULT_MAX_RECORDED_FRAMES`, 216,000, an hour of one player at 60 Hz; `with_max_frames` sets another), `record` returns whether it kept the frame, and `is_capped` says the limit was hit. `input_inject` reports `recording_capped` when a frame was dropped, `input_record_stop` reports `capped`, and `SessionInput::set_recording_limit` sets the limit. New setting `input.record.max_frames` (Session, not live). The `input_diff_recordings` example now names `r1` and `r2`. Test: `frame_record::tests::a_recording_past_the_cap_stops_and_reports_it`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row INPUT-18; record `reviews/done-sweep/INPUT-18.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ## Module rules for implementers
 

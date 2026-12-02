@@ -307,7 +307,7 @@ perceptual-hash duplicate detection.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ADB-05 | review |
+| P4m | S | ADB-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ADB-05 done ruling (`reviews/done-sweep/batch18-ruling-b.md` B4), for the binding
 review's recheck follow-ups: a nightly `cargo fuzz` target on `RuntimeRegistry::from_bytes` (the spec's
@@ -321,16 +321,18 @@ decided by a person).
 
 **Spec.** [asset-database.md](../../modules/assets/asset-database.md) (runtime registry).
 
-**Built (review).**
+**Built.**
 - Fuzz: `engine/fuzz/fuzz_targets/mreg_from_bytes.rs` reads the bytes as given and with the trailer hash resealed, then resolves every entry and redirect of what opens; seed `seeds/mreg_from_bytes/small`. 120 s locally, clean (`ci-logs/p4m/b6b-fuzz-d6cbdea.log`). No nightly job runs `cargo fuzz` targets yet, so none was added to a gate.
 - Baseline: the `bench_mreg_resolve` row is already in `verify/baselines/reference/euc_asset_db.json` with no samples. Samples come from the reference runner, so they stay a person's check; a stamped release run here gives a median of 118.6 ns on a 4-vCPU cloud host (`ci-logs/p4m/adb09-bench-mreg-resolve-d6cbdea.log`), over the 100 ns target and inside the 300 ns limit.
 - Tests: `cook_tests::content_loads_the_same_from_its_folder_and_its_package` now opens a package beside a registry that layers two packages, reads its own id and refuses an id in the other with "in another package"; `cook_tests::the_registry_is_the_same_on_a_second_cook` compares the `.mreg` of two cooks byte for byte.
 - Design: the module spec's Runtime registry has "Layering registries at mount", an Open section for a person: a stack in mount order, top-down lookup with redirects through the stack, tombstones for patch removals, DLC collisions refused at mount, and a merged index past eight layers.
 
 Still open:
-- Person check: record `bench_mreg_resolve` samples on the reference runner.
+- Person check: record `bench_mreg_resolve` samples on the reference runner. Carried to VER-20 (batch-m1-ruling.md P1).
 - Person decision: the layering design.
-- The nightly `cargo fuzz` target the Goal asks for: the target and seeds exist, but no gate runs `cargo fuzz` yet. VER-07 (fuzz and mutation workers) owns nightly scheduling, with REPL-28's `-malloc_limit_mb=64 -rss_limit_mb=2048`.
+- The nightly `cargo fuzz` target the Goal asks for: the target and seeds exist, but no gate runs `cargo fuzz` yet. VER-07 (fuzz and mutation workers) owns nightly scheduling, with REPL-28's `-malloc_limit_mb=64 -rss_limit_mb=2048`. Nightly: VER-07's `gate.fuzz` (batch-m1-ruling.md P1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row ADB-09; MARK WITH CARRY, the bench samples carried to VER-20 (P1); record `reviews/done-sweep/ADB-09.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### ADB-10 `.meta` writes refuse a linked folder out of the content
 

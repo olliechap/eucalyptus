@@ -2502,7 +2502,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-11 | review |
+| P4m | S | GAME-11 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-11 done ruling (`reviews/done-sweep/batch19-ruling-b.md` B2). `load_checkpoint_save`
 applies the slot before it looks at the journal inside, and checkpoint saves are written on a later
@@ -2515,13 +2515,15 @@ is still pending.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (missions).
 
-**Built (review).** `retry_mission` reads and decodes the checkpoint slot and checks its journal (this mission, under way, at the checkpoint the failed journal last reached) before restoring it; otherwise the world stays and the journal rewinds as without a save. Tests: `euc_narrative/tests/mission.rs::a_retry_ignores_a_checkpoint_save_of_another_mission`, `a_retry_ignores_a_checkpoint_save_from_before_the_checkpoint` (both fail on the old code).
+**Built.** `retry_mission` reads and decodes the checkpoint slot and checks its journal (this mission, under way, at the checkpoint the failed journal last reached) before restoring it; otherwise the world stays and the journal rewinds as without a save. Tests: `euc_narrative/tests/mission.rs::a_retry_ignores_a_checkpoint_save_of_another_mission`, `a_retry_ignores_a_checkpoint_save_from_before_the_checkpoint` (both fail on the old code).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row GAME-49; record `reviews/done-sweep/GAME-49.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### GAME-50 gameplay_* reads are capped and skip linked folders
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-25 done ruling (`reviews/done-sweep/batch19-ruling-a.md` A5, F2). `read` reads any
 project file whole, with no size cap or extension check, and reads `full` after checking `real`;
@@ -2532,7 +2534,9 @@ project file whole, with no size cap or extension check, and reads `full` after 
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (agent surface).
 
-**Built (review).** `GameplaySurface::read` accepts only `.move.ron` and `.scenario.ron` (checked on the argument and on the canonical path, so a link named like an asset cannot read another file), reads the canonical path it checked, and refuses a file over `MAX_GAMEPLAY_ASSET_BYTES` (1 MiB) through a `take` read. The asset walk uses `DirEntry::file_type`, so it never descends into a linked folder. Test: `agent_surface::tests::oversize_assets_other_files_and_linked_folders_are_refused_or_skipped` (oversize scenario, a `.txt`, a link loop, a link out of `content/`, a `.scenario.ron` link to a `.txt`).
+**Built.** `GameplaySurface::read` accepts only `.move.ron` and `.scenario.ron` (checked on the argument and on the canonical path, so a link named like an asset cannot read another file), reads the canonical path it checked, and refuses a file over `MAX_GAMEPLAY_ASSET_BYTES` (1 MiB) through a `take` read. The asset walk uses `DirEntry::file_type`, so it never descends into a linked folder. Test: `agent_surface::tests::oversize_assets_other_files_and_linked_folders_are_refused_or_skipped` (oversize scenario, a `.txt`, a link loop, a link out of `content/`, a `.scenario.ron` link to a `.txt`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row GAME-50; record `reviews/done-sweep/GAME-50.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### GAME-51 3D sprint stamina on the shared `Stamina`
 

@@ -1107,7 +1107,7 @@ thread clock to it in shipped code. Tests: `euc_platform` `the_thread_clock_coun
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ANIM-02 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B6). `Zone` holds an
 `Arc<dyn ProfilerHooks>`, so it is `Send`; a zone dropped on another thread pops that thread's span
@@ -1118,7 +1118,9 @@ stack (`TracyProfiler::close`), which ends the wrong zone or none. Make `Zone` `
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (profiling).
 
-**Built (review).** `Zone` holds a `PhantomData<*const ()>`, so it is neither `Send` nor `Sync` and a profiler zone cannot end on another thread than the one it began on. Test: a `compile_fail` doctest that moves a zone into `std::thread::spawn`.
+**Built.** `Zone` holds a `PhantomData<*const ()>`, so it is neither `Send` nor `Sync` and a profiler zone cannot end on another thread than the one it began on. Test: a `compile_fail` doctest that moves a zone into `std::thread::spawn`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row KERN-25; record `reviews/done-sweep/KERN-25.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### KERN-26 Every app state change in a frame is observable
 
