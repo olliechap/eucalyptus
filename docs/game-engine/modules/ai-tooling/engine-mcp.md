@@ -89,7 +89,7 @@ This server has no TLS. On an address other than loopback, the client's token an
 
 **Done (sync lane claims, MCP-28, done).** A call the sync lane has started reports its real outcome (up to `mcp.sync_claimed_timeout_ms` since MCP-33, past which it is `outcome_unknown`), so a timed-out retry cannot apply a call twice, and calls whose callers gave up no longer pile up while no frame runs.
 
-**Done (server-wide child budget, MCP-30, review).** Session children count against one server-wide budget of 64 shared by every HTTP session's registry, with warm children kept out of the places live and UDP sessions need; the 8-session cap is per registry, and the docs say so.
+**Done (server-wide child budget, MCP-30, done).** Session children count against one server-wide budget of 64 shared by every HTTP session's registry, with warm children kept out of the places live and UDP sessions need; the 8-session cap is per registry, and the docs say so.
 
 **Done (HTTP readers off the serving thread, MCP-29, review).** Each connection is read and answered on a reader thread of its own, at most 64 open and 16 from one address, while sessions and calls stay on the serving thread; a connection's accept error no longer stops the server.
 

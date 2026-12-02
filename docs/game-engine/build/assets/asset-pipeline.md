@@ -2166,7 +2166,7 @@ import (for example at `MAX_OBJ_BYTES`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | APIPE-03 | review |
+| P4m | XS | APIPE-03 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B1.4).
 `CountingAllocator::alloc` records a size only when `System.alloc` returns non-null
@@ -2182,9 +2182,11 @@ qa-lead in the ruling).
 
 Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`): B1.4 signs only the gate edit in advance; the `global.rs` change takes the architect's sign-off at review. The test's size is one no host grants, and a refusal moves only `largest`.
 
-**Built (review).** `CountingAllocator::alloc` does `fetch_max` on `largest` before `System.alloc` (euc_memory, its own commit, no sign-off claimed in advance). `gate.import_robustness` passes `--config profile.release.overflow-checks=true` (verify/gates, its own commit, B1.4). Test: `euc_memory` `global::tests::a_refused_request_still_raises_largest` (a near-`isize::MAX` request is refused; `largest` equals it, `allocations` and `live_bytes` do not move; native only, as Miri reports such a request). The gate's run with the new flag: `ci-logs/p4m/apipe33-gate-import-robustness.log`.
+**Built.** `CountingAllocator::alloc` does `fetch_max` on `largest` before `System.alloc` (euc_memory, its own commit, no sign-off claimed in advance). `gate.import_robustness` passes `--config profile.release.overflow-checks=true` (verify/gates, its own commit, B1.4). Test: `euc_memory` `global::tests::a_refused_request_still_raises_largest` (a near-`isize::MAX` request is refused; `largest` equals it, `allocations` and `live_bytes` do not move; native only, as Miri reports such a request). The gate's run with the new flag: `ci-logs/p4m/apipe33-gate-import-robustness.log`.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (robustness).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row APIPE-33; with the architect sign-off on a90e723 (`euc_memory/src/global.rs`) given (A2); record `reviews/done-sweep/APIPE-33.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### APIPE-34 Audio codec follow-ups from the APIPE-08 review
 
