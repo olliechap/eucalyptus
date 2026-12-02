@@ -711,7 +711,7 @@ positive), and `an_oversized_unclaimed_file_in_a_crate_fails_closed` (in a crate
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AGENT-21 | review |
+| P4m | S | AGENT-21 | done |
 
 **Goal.** Filed by the #731 re-review (`reviews/p4m-b9-pr731-review.md`, S10), applying the
 AGENT-21 ruling. `known_kind` exempted every `*.md`, `Cargo.toml`, `Cargo.lock`, `deny.toml` and
@@ -729,7 +729,7 @@ API gate, one for a nested `Cargo.lock`, and the oversized check for a doc and a
 
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md).
 
-**Built (review).** `known_kind` holds for `Cargo.toml` and Markdown only when no folder in the
+**Built.** `known_kind` holds for `Cargo.toml` and Markdown only when no folder in the
 path is `src`, `tests`, `benches` or `examples` (`in_source_folder`), and for `Cargo.lock`,
 `deny.toml` and `rust-toolchain.toml` only in a folder `WORKSPACE_ROOTS` lists (the repository
 root, `engine/` and `engine/fuzz/`, where the repository keeps them), so a `rustls` bump in
@@ -755,6 +755,8 @@ and `doc-in-capital-src` each raise `unsafe` and the path's API gate (all missed
 `manifest-unsafe-lint` raises only the manifest rule's `unsafe`. Cost: every tracked known kind
 (250) added whole as a one-file change raises the same gates as at 42efa7f6, 104 files, all crate
 `Cargo.toml` files whose `[lints]` say `unsafe_code` (`ci-logs/p4m/agent22-known-kinds-measure.log`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row AGENT-22; record `reviews/done-sweep/AGENT-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### AGENT-23 `plan --accept-order` reads a bare "Person check:" list
 

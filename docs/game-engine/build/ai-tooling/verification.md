@@ -2104,6 +2104,8 @@ Still open:
 - Person check: LGT-36: on the reference GPU, run `cargo test --release -p euc_lighting_bake --test time_keys -- --ignored --exact measure_time_key_costs --nocapture` and record `lighting.probe_blend` and the lightmap pass with one key and with two (lavapipe: 0.67 ms, 2.12 ms and 3.86 ms, `extra-b33-2.log`); the lightmap pass has no budget row yet, so the figures go to a person to set one.
 - Person check: REND-34: on the reference GPU, the cost of decoding compact static instances in vertex shaders against REND-32's expanded path over the same scene; a cost a person finds too high goes to a WP (a per-frame decode cache).
 - Person check: TERR-21: on the reference GPU, time ground-cover shadows (`foliage.ground_cover_shadow`) against the 'Shadow passes share (terrain + foliage)' row (1.0 ms target, 1.5 ms limit); `bench_ground_cover` draws no shadow view yet, so the run adds one or times a shadow view in a frame capture; a miss goes to a WP.
+- Person check: ADB-09: on the reference runner, run `cargo test --release -p euc_asset_db --test registry -- --ignored bench_mreg_resolve` and record `euc_asset_db::bench_mreg_resolve` with `budgets-sync --write` (target 100 ns, hard 300 ns; 118.6 ns median on a 4-vCPU cloud host, `ci-logs/p4m/adb09-bench-mreg-resolve-d6cbdea.log`); a row over its target goes to a person to rule on the row. (batch-m1-ruling.md P1)
+- Person check: AUD-16: on the reference runner, run `cargo test --release -p euc_audio_world --test bench -- --ignored bench_occlusion` and record `euc_audio::bench_occlusion` with `budgets-sync --write` (target 0.20 ms, hard 0.40 ms; 0.017 ms median on a 4-vCPU cloud host, `ci-logs/p4m/aud16-bench-occlusion.log`); a row over its target goes to a person to rule on the row. (batch-m1-ruling.md P3)
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -2267,6 +2269,7 @@ Still open:
 - Person check: LGT-36: on real GPU hardware, run `euc_lighting_bake` `tests/time_keys.rs` (end keys bit for bit, the midpoint against the CPU twin), and watch baked light follow a moving sun between two time keys in a viewport; no golden is added.
 - Person check: REND-34: on real GPU hardware, run `euc_renderer` `tests/static_instances.rs` and `tests/scene_accessors.rs` (compact static instances decoded in vertex shaders; lavapipe only so far), on a device with wgpu's default eight storage buffers a group if one is at hand.
 - Person check: TERR-21: on real hardware, look at lit, shadowed ground cover in wind in a viewport (`standard.foliage` and a Foliage material of your own), and run `euc_terrain_render` `tests/ground_cover.rs` there; no golden is added.
+- Person check: PKG-19: on a packaged playtest build with a real GPU and window (at least one of Windows, or Linux on X11 or Wayland): a first launch with the PSO cache cleared shows the warm-up bar filling and reaching full; a second launch shows the boot walk's bar over the first frames, then gone; a resize or minimise during the first launch's walk does not fail the launch. (batch-m1-ruling.md P4)
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

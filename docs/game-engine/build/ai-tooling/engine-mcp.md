@@ -1109,7 +1109,7 @@ the MCP-17 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B10).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Session access cannot hang or panic on a misuse, and a part's drop on `session_close` has a
 regression test. Off the P3b → P4 gate. Filed by the MCP-15 done ruling
@@ -1125,7 +1125,9 @@ regression test. Off the P3b → P4 gate. Filed by the MCP-15 done ruling
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sessions).
 
-**Built (review).** `SessionAccess::ids` asserts it is not called inside `with_session` ("read the ids before the closure"), and a session part fetched read-only panics with a message naming the part if `get_or_insert_with` is asked to insert. Tests: `sessions::tests::a_part_drops_with_its_session`, `ids_inside_with_session_fails_fast`.
+**Built.** `SessionAccess::ids` asserts it is not called inside `with_session` ("read the ids before the closure"), and a session part fetched read-only panics with a message naming the part if `get_or_insert_with` is asked to insert. Tests: `sessions::tests::a_part_drops_with_its_session`, `ids_inside_with_session_fails_fast`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row MCP-26; record `reviews/done-sweep/MCP-26.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MCP-27 Token quota use shared across HTTP sessions
 
@@ -1199,7 +1201,7 @@ timed-out calls with no frame running leave the queue bounded.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | MCP-04 | review |
+| P4m | M | MCP-04 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-04 with MCP-27 plan ruling
 (`reviews/mcp04-mcp27-plan-review.md` P7). `HttpServer::serve` handles one connection at a time on
@@ -1226,7 +1228,7 @@ fake listener, a connection error leaves `serve` serving and a listener error st
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (transports).
 
-**Built (review).** `HttpServer::serve` keeps every session on its own thread and runs each call there, one at a time, so the session table, `TokenLedger` and the session caps see one request at a time as before; nothing about quotas changes. A thread of its own accepts connections, and each connection gets a reader thread (`mcp-http-read`): it reads the head under the 30 s deadline, sends it to the serving thread to decide (a `Job::Decide`), reads the body, sends the whole request (`Job::Handle`) and writes the reply under the reply deadline. Time a request waits on the serving thread moves its request deadline out by as much, so another client's slow call is not charged to it. A `Gate` admits at most 64 connections (`MAX_CONNECTIONS`) and 16 from one IP address (`MAX_CONNECTIONS_PER_PEER`); a connection beyond either gets 503 with `Retry-After: 1`, written without blocking, and is closed. Behind an SSH tunnel every client shares the tunnel's address and its 16. An `initialize` checks the session limits again when it is served, since other requests may have opened sessions after its head was decided. `serve` goes on accepting after `ConnectionAborted`, `ConnectionReset` and `Interrupted`, and returns any other `accept` error. `serve_one` still answers one connection on the calling thread. Tests in `http.rs`: `trickling_connections_do_not_delay_a_whole_request` (32 connections trickling a byte every 100 ms; a whole `initialize` from a 33rd is answered 200 in under 5 s; the per-address limit is raised in the test because every connection comes from 127.0.0.1), `one_address_holds_at_most_its_share_of_readers` (a limit of 2: the third gets 503 at once, and a place comes back when a connection closes) and `a_connection_error_keeps_serving_and_a_listener_error_stops` (a fake `accept` that returns `ConnectionAborted`, `ConnectionReset`, a real connection, then a listener error: the connection is answered and `serve` returns the last error). The module docs in `http.rs` and the module spec say how many connections are read at once.
+**Built.** `HttpServer::serve` keeps every session on its own thread and runs each call there, one at a time, so the session table, `TokenLedger` and the session caps see one request at a time as before; nothing about quotas changes. A thread of its own accepts connections, and each connection gets a reader thread (`mcp-http-read`): it reads the head under the 30 s deadline, sends it to the serving thread to decide (a `Job::Decide`), reads the body, sends the whole request (`Job::Handle`) and writes the reply under the reply deadline. Time a request waits on the serving thread moves its request deadline out by as much, so another client's slow call is not charged to it. A `Gate` admits at most 64 connections (`MAX_CONNECTIONS`) and 16 from one IP address (`MAX_CONNECTIONS_PER_PEER`); a connection beyond either gets 503 with `Retry-After: 1`, written without blocking, and is closed. Behind an SSH tunnel every client shares the tunnel's address and its 16. An `initialize` checks the session limits again when it is served, since other requests may have opened sessions after its head was decided. `serve` goes on accepting after `ConnectionAborted`, `ConnectionReset` and `Interrupted`, and returns any other `accept` error. `serve_one` still answers one connection on the calling thread. Tests in `http.rs`: `trickling_connections_do_not_delay_a_whole_request` (32 connections trickling a byte every 100 ms; a whole `initialize` from a 33rd is answered 200 in under 5 s; the per-address limit is raised in the test because every connection comes from 127.0.0.1), `one_address_holds_at_most_its_share_of_readers` (a limit of 2: the third gets 503 at once, and a place comes back when a connection closes) and `a_connection_error_keeps_serving_and_a_listener_error_stops` (a fake `accept` that returns `ConnectionAborted`, `ConnectionReset`, a real connection, then a listener error: the connection is answered and `serve` returns the last error). The module docs in `http.rs` and the module spec say how many connections are read at once.
 
 **Review fixes (#661 review, `reviews/mcp29-pr661-review.md`).**
 - S1: a connection past the gate goes to one refusing thread (a queue of 16; beyond it the connection is closed with no reply). That thread writes the 503, ends the reply, and takes up to 64 KiB of the request within 2 s before closing, so a client that has sent its request reads the 503 instead of a reset. `one_address_holds_at_most_its_share_of_readers` and `the_total_connection_limit_holds` send a whole `initialize` and read the 503 with `Retry-After`.
@@ -1237,6 +1239,8 @@ fake listener, a connection error leaves `serve` serving and a listener error st
 - N3: a drop guard in `serve_from` sets a stop flag and makes one connection to wake `accept`, so the accept thread exits and its listener clone closes, even when a call panics. `a_panicking_serving_thread_lets_the_port_go` checks that the port can be bound again.
 - N4, a deviation from the Goal: the readers hand the serving thread the head before the body. The serving thread does the head's authentication (the token's signature check), which is short and bounded, so that all session state stays on one thread.
 - The limits stay constants: only this file's tests change the two fields.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row MCP-29; record `reviews/done-sweep/MCP-29.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MCP-30 A server-wide child budget across HTTP sessions
 
@@ -1291,7 +1295,7 @@ directory survive each other's sweep; a page cut inside a UTF-8 sequence still a
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-08 done ruling (`reviews/done-sweep/batch19-ruling-a.md` A3, F1).
 `euc_engine_mcp_client`'s `send` uses `read_to_string` and `Stdio::request` uses `read_line`; both
@@ -1303,13 +1307,15 @@ through `Read::take`) and use `connect_timeout`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (typed client).
 
-**Built (review).** `euc_engine_mcp_client` caps every reply at `MAX_REPLY_BYTES` (64 MiB): `Stdio` reads a line through `read_line_capped`, and `Http` reads its response in chunks under one deadline for the whole reply (`TIMEOUT`), so a server that trickles bytes cannot hold a call open. `TcpStream::connect_timeout` replaces `connect`. Tests: `tests::a_pipe_line_past_the_cap_is_a_protocol_error`, `a_server_that_streams_past_the_cap_gets_a_protocol_error`, `a_trickling_server_runs_into_the_whole_reply_deadline`.
+**Built.** `euc_engine_mcp_client` caps every reply at `MAX_REPLY_BYTES` (64 MiB): `Stdio` reads a line through `read_line_capped`, and `Http` reads its response in chunks under one deadline for the whole reply (`TIMEOUT`), so a server that trickles bytes cannot hold a call open. `TcpStream::connect_timeout` replaces `connect`. Tests: `tests::a_pipe_line_past_the_cap_is_a_protocol_error`, `a_server_that_streams_past_the_cap_gets_a_protocol_error`, `a_trickling_server_runs_into_the_whole_reply_deadline`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row MCP-32; record `reviews/done-sweep/MCP-32.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MCP-33 Follow-ups from the batch 4a review
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MCP-28, MCP-31 | review |
+| P4m | S | MCP-28, MCP-31 | done |
 
 **Goal.** Filed by the #608 review (`reviews/p4m-b4a-pr608-review.md`, N1 and N3).
 - **N1 (MCP-28).** Once a drain has claimed a call, `wait` blocks with no bound, so a world hung
@@ -1323,7 +1329,7 @@ the second timeout; the catalogue's `offset` minimum is `0`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md).
 
-**Built (review).** Batch 8.
+**Built.** Batch 8.
 - **N1.** The long second timeout, the recommended option of the design question put to the
   person (pending; switching to "wait forever" is one line). `SyncTicket::wait` waits for a call
   a drain has claimed up to the lane's claimed timeout, the new setting
@@ -1346,6 +1352,8 @@ the second timeout; the catalogue's `offset` minimum is `0`.
   `reflect::tests::integer_bounds_are_integers` and `euc_engine_mcp_client`'s
   `integer_arguments_have_integer_bounds`, which checks every integer bound in the served
   catalogue.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row MCP-33; N1, the long second timeout with `ToolError::OutcomeUnknown`, decided as built (P6); record `reviews/done-sweep/MCP-33.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MCP-34 The 2D starter's web check
 

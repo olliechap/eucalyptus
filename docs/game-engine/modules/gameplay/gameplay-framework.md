@@ -108,9 +108,9 @@
 
 **Done (moving before posing, NETC-20, done).** `gameplay.movement` runs before `physics.pose_colliders`, and `gameplay.hit_zones` between it and `physics.sync_in`. The rule for a game: pose a collider from a pawn (a hit zone, a socket, an attached volume) after `physics.pose_colliders` and before `physics.sync_in`, with `add_system_between`, on every side; then it is posed from the pawn's pose for the tick, whether movement, netcode's server step or a client's follow moved the pawn.
 
-**Done (capped gameplay reads, GAME-50, review).** The `gameplay_*` tools read only `.move.ron` and `.scenario.ron` files of at most 1 MiB, read the canonical path they checked, and do not walk into linked folders.
+**Done (capped gameplay reads, GAME-50, done).** The `gameplay_*` tools read only `.move.ron` and `.scenario.ron` files of at most 1 MiB, read the canonical path they checked, and do not walk into linked folders.
 
-**Done (checked checkpoint save, GAME-49, review).** A mission retry checks the checkpoint save's mission and checkpoint before it loads it.
+**Done (checked checkpoint save, GAME-49, done).** A mission retry checks the checkpoint save's mission and checkpoint before it loads it.
 
 **Done (one smoke validity rule, GAME-47, done).** Smoke spawns share one validity rule, with sizes bounded at 100 km, so an invalid one neither blocks nor draws, and the blocking depth uses `det::ln`.
 
