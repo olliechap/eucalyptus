@@ -3123,8 +3123,7 @@ pending entry without a filed WP.
 `xtask ci`, so nothing new goes over budget while REND-48, GEOM-28, MAT-24 and CHAR-24 are built.
 Under `EUC_RHI_WEB_PROFILE=1`, with the per-stage storage count that the audit's pass 4 used built
 into `euc_rhi` behind the same test-only path, it runs the renderer-creating tests and compares the
-pipelines over 8 storage buffers in a stage with a checked-in allow-list, starting from the audit's
-87. It fails on a pipeline not on the list or a listed one whose count rose, and prints what
+pipelines over 8 storage buffers in a stage with a checked-in allow-list, starting from REND-48's recount: the 6 `geometry.*` computes, at `cull.vis`, `cull_late.vis` and `vis_late_begin` 13, `cull` and `cull_late` 10 and `meshlet_cull` 9 (`ci-logs/p4w/rend48-recount-counts.log`). It fails on a pipeline not on the list or a listed one whose count rose, and prints what
 shrank; each fix WP removes its entries. When the list is empty the step becomes the full profile
 run of the 3D crates' tests. Its ci time budget is set here, about 10 minutes. Its `pre-merge.ron`
 step and the allow-list are qa-lead paths: that sign-off goes through the PR's review file.
@@ -3144,7 +3143,7 @@ step and the allow-list are qa-lead paths: that sign-off goes through the PR's r
   (below WebGPU defaults)".
 
 **Tests.** A pipeline added over 8 fails the step; a listed one that rises fails it; one that
-shrinks passes and is printed; the allow-list cannot grow without failing.
+shrinks passes and is printed; the allow-list cannot grow without failing; the first allow-list has no `renderer.*`, `materials.*` or character entry, which shows REND-48's, MAT-24's and CHAR-24's entries gone (`reviews/done-sweep/p4w-batch-a-ruling.md` Q4).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-35.
 

@@ -2634,7 +2634,9 @@ Architect sign-off (delegated, Decision Maker, 2026-11-28, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | RHI-33 | review |
+| P4w | L | RHI-33 | done |
+
+Marked done: `reviews/done-sweep/p4w-batch-a-ruling.md` (delegated, Decision Maker, 2026-12-02). Merged as 50b6c414 (#882); its person check is carried to VER-23.
 
 **Scope.** The RHI pops error scopes with `pollster::block_on` after each creation and waits on
 readbacks; on WebGPU those futures resolve only when the browser's task queue runs, so a blocking
@@ -2751,7 +2753,9 @@ Architect sign-off (delegated, Decision Maker, 2026-11-30, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-33, RHI-34 | review |
+| P4w | M | RHI-33, RHI-34 | done |
+
+Marked done: `reviews/done-sweep/p4w-batch-a-ruling.md` (delegated, Decision Maker, 2026-12-02). Merged as 2c1fb629 (#901).
 
 **Scope.** WebGPU has no immediates (push constants), multi-draw-indirect-count, binding arrays or
 polygon-mode line. The device asks for them only where they exist and `Caps` says so. Run each 3D
@@ -2816,7 +2820,7 @@ The audit also moves the 3D blocking readbacks that return `WouldBlock` on a pag
   VER-32's real WebGPU run is the proof.
 
 Still open:
-- WebGPU compatibility mode, a person's call, is recorded in the renderer spec's open questions.
+- WebGPU compatibility mode: Open for a person (renderer spec Risks); not part of this WP.
 
 ## Module rules for implementers
 
