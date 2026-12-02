@@ -1599,6 +1599,19 @@ resumes it to connected; one within the budget behaves as now.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10.
 
+
+### MCP-37 A replayed call runs without the wall budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | MCP-36 | todo |
+
+**Goal.** Filed from the PR #915 review (`reviews/p4m-pr915-review.md`, N5). `replay_calls` runs each logged call through the same handlers as a live call, so a logged `session_step`, `netsim_run_until`'s logged step or a `netsim_reconnect` still checks the 30 s wall budget. A slow host could cut a replayed call short where the original ran on, and the replay would then end at another tick. The logged `ticks` and `max_ticks` already bound every replayed call, so in a replay context (`CallContext` "replay") run them with no wall budget.
+
+**Tests.** A replay whose logged step would cross the budget on the host (a budget of 0 in the test) still runs every logged tick and reaches the same hash; a live call keeps its budget.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10, MCP-36.
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.

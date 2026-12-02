@@ -489,7 +489,9 @@ impl NetSession {
         let mut ran = 0u64;
         let stop = |ran: u64| {
             ran >= max_ticks
-                || (ran > 0 && ran % 16 == 0 && started.elapsed().as_secs_f64() >= budget_s)
+                || (ran > 0
+                    && ran.is_multiple_of(16)
+                    && started.elapsed().as_secs_f64() >= budget_s)
         };
         if !pending.owned {
             let mut conn = self.scene.conn(client);

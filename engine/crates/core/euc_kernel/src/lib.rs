@@ -424,6 +424,9 @@ struct Shared {
     /// The largest `queue_depth` and `scope_states` asked of [`JobSystem::reserve`] (BEH-23).
     reserved_depth: AtomicUsize,
     reserved_states: AtomicUsize,
+    /// How many times a scope's caller looks before it parks ([`scope::scope_spin_rounds`]):
+    /// 0 with no workers or one CPU, where spinning only holds up the threads it waits for.
+    spin_rounds: usize,
 }
 
 thread_local! {
@@ -521,6 +524,10 @@ impl JobSystem {
                 ..Queue::default()
             }),
             scope_states: Mutex::new(Vec::with_capacity(scope::SCOPE_STATES_KEPT)),
+            spin_rounds: scope::scope_spin_rounds(
+                workers,
+                std::thread::available_parallelism().map_or(1, usize::from),
+            ),
             ..Shared::default()
         });
         let workers = (0..workers)
