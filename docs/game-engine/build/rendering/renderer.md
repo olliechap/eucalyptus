@@ -4439,7 +4439,9 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-35 | review |
+| P4w | M | RHI-35 | done |
+
+Marked done: `reviews/done-sweep/p4w-batch-a-ruling.md` (delegated, Decision Maker, 2026-12-02). Merged as c978a574 (#908).
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`, its addendum; ruling `reviews/p4w-rhi35-plan-ruling.md`
 Q6 to Q9). On a WebGPU page every pipeline is `Pending` until a later poll (RHI-34), but the 3D
@@ -4505,7 +4507,9 @@ the native image; a feature added later is left out whole until it settles, and 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-35, REND-47 | review |
+| P4w | M | RHI-35, REND-47 | done |
+
+Marked done: `reviews/done-sweep/p4w-batch-a-ruling.md` (delegated, Decision Maker, 2026-12-02). Merged as c144f777 (#912); filing D1 is in VER-42.
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling `reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). WebGPU
 guarantees 8 storage buffers per shader stage. The scene group's seven (`SCENE_STORAGE_BUFFERS`)
