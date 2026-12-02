@@ -1826,11 +1826,21 @@ fn the_visibility_buffer_cross_fades_over_the_band() {
         return;
     };
     // The records come from the vis cull, which a page at WebGPU's default 8 storage buffers
-    // a stage does not take.
+    // a stage does not take. One line says so; in ci (`EUC_REQUIRE_GPU=1`) a native device must
+    // take it (reviews/p4w-pr914-review.md D1).
     let caps = rig.r.device().caps();
-    if !caps.indirect_first_instance
-        || caps.max_storage_buffers_per_stage < euc_geometry::VIS_CULL_STORAGE_BUFFERS
-    {
+    let needs = euc_geometry::VIS_CULL_STORAGE_BUFFERS;
+    if !caps.indirect_first_instance || caps.max_storage_buffers_per_stage < needs {
+        let line = format!(
+            "the_visibility_buffer_cross_fades_over_the_band skipped: the vis cull is not taken \
+             (indirect_first_instance={}, storage per stage={}, needs {needs})",
+            caps.indirect_first_instance, caps.max_storage_buffers_per_stage
+        );
+        assert!(
+            !euc_rhi::gpu_required() || rig.r.device().web_profile(),
+            "{line}; EUC_REQUIRE_GPU=1 requires a native device to take it"
+        );
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{line}\n"));
         return;
     }
     let mesh = slab([0.5, 1.0, 0.5]);

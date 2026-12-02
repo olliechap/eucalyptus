@@ -6,6 +6,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::io::Write;
 
 use common::{neighbourhood_edge, Capture, Frame};
 use euc_geometry::{
@@ -100,15 +101,40 @@ fn gpu_driven() -> Option<Device> {
     device.caps().gpu_driven().then_some(device)
 }
 
-/// A GPU-driven device whose culling writes the records: the vis cull needs
-/// [`VIS_CULL_STORAGE_BUFFERS`] in a stage and indirect draws with a first instance, which a
-/// page at WebGPU's default 8 does not have (it takes the path
-/// `without_the_record_writing_cull_the_renderer_draws_the_visibility_buffer` checks).
-fn vis_culled() -> Option<Device> {
-    let device = gpu_driven()?;
+/// Whether culling on `device` takes the vis cull, whose records these tests read: the engine's
+/// gate (`CullingFeature`'s build) wants [`VIS_CULL_STORAGE_BUFFERS`] storage buffers in a stage
+/// and indirect draws with a first instance, which a page at WebGPU's default 8 does not have.
+/// Where it is not taken one line says so and what the test does instead (`instead`). In ci
+/// (`EUC_REQUIRE_GPU=1`) a device without the web profile must take it, so a native adapter that
+/// lost the capability fails instead of passing silently (reviews/p4w-pr914-review.md D1).
+fn vis_cull_taken(device: &Device, instead: &str) -> bool {
     let caps = device.caps();
-    (caps.indirect_first_instance && caps.max_storage_buffers_per_stage >= VIS_CULL_STORAGE_BUFFERS)
-        .then_some(device)
+    if caps.indirect_first_instance
+        && caps.max_storage_buffers_per_stage >= VIS_CULL_STORAGE_BUFFERS
+    {
+        return true;
+    }
+    let test = std::thread::current().name().unwrap_or("?").to_owned();
+    let line = format!(
+        "{test} {instead}: the vis cull is not taken (indirect_first_instance={}, storage per \
+         stage={}, needs {VIS_CULL_STORAGE_BUFFERS})",
+        caps.indirect_first_instance, caps.max_storage_buffers_per_stage
+    );
+    assert!(
+        !euc_rhi::gpu_required() || device.web_profile(),
+        "{line}; EUC_REQUIRE_GPU=1 requires a native device to take it"
+    );
+    // Straight to the handle, past the test harness's capture, so a passing run shows it.
+    let _ = writeln!(std::io::stderr(), "{line}");
+    false
+}
+
+/// A GPU-driven device whose culling writes the records, or `None` with a line saying why (the
+/// path a page takes is checked by
+/// `without_the_record_writing_cull_the_renderer_draws_the_visibility_buffer` and by
+/// `culled_visbuffer_matches_culled_deferred_on_the_shared_scene`).
+fn vis_culled() -> Option<Device> {
+    gpu_driven().filter(|device| vis_cull_taken(device, "skipped"))
 }
 
 /// Each slot's records, sorted, from every group.
@@ -164,12 +190,27 @@ fn shared(device: &Device, pipeline: PipelineKind) -> (Frame, Rig, Vec<String>) 
 
 #[test]
 fn culled_visbuffer_matches_culled_deferred_on_the_shared_scene() {
-    let Some(device) = vis_culled() else {
+    let Some(device) = gpu_driven() else {
         return;
     };
     let (raster, _, _) = shared(&device, PipelineKind::Deferred);
     let (vis, rig, passes) = shared(&device, PipelineKind::VisBuffer);
     assert_eq!(device.take_validation_errors(), Vec::new());
+    if !vis_cull_taken(&device, "checks the fallback the caps choose") {
+        // A default culling feature under these caps (a page's) takes the fallback: no records,
+        // the renderer's own raster, and the same picture (reviews/p4w-pr914-review.md D2).
+        assert_eq!(rig.counter("produced"), 0);
+        assert!(
+            passes.contains(&format!("view0/{RENDERER_RASTER_PASS}")),
+            "{passes:?}"
+        );
+        assert!(
+            !passes.contains(&format!("view0/{VIS_RASTER_PASS}")),
+            "{passes:?}"
+        );
+        assert_matches(&raster, &vis);
+        return;
+    }
     // Culling produces the ids; the renderer classifies them and draws none itself.
     assert_eq!(rig.counter("active"), 1);
     assert_eq!(rig.counter("produced"), 1);
