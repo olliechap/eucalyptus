@@ -1585,7 +1585,7 @@ paragraph; scripting spec's agent surface row `script.api`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MCP-10 | todo |
+| P4m | XS | MCP-10 | review |
 
 **Goal.** Filed by the MCP-10 done ruling (`reviews/done-sweep/batch29-ruling.md` row 17; `reviews/mcp10-pr418-review.md` N2).
 `netsim_reconnect` steps up to 1,200 ticks without the session's wall check. Cutting it short
@@ -1595,7 +1595,22 @@ resumable form first, then check the wall budget between steps.
 **Tests.** A reconnect over the wall budget stops, logs the ticks it ran, and a second call
 resumes it to connected; one within the budget behaves as now.
 
+**Built (review).** `netsim_reconnect` (version 2) runs in a resumable form: a `PendingReconnect` on the session holds the client, the phase (the server knowing the client, then the client predicting its pawn) and the ticks spent in it, against 600 a phase as before. A call steps at most its new optional `max_ticks` (1 to 1,200) and checks the 30 s wall budget every 16 ticks, as `session_step` does. Cut short, it returns `truncated: true`, `connected: false` and `ticks_run`, and logs itself with the ticks it ran as `max_ticks`, so a replay stops at the same tick without reading the clock; the next `netsim_reconnect` for that client resumes it and logs a plain call. While one is pending, a reconnect of another client is refused with the pending client named. A reconnect within the budget logs and returns as before, with `connected` and `truncated` added. Tests: `net_session::tests::a_reconnect_past_its_wall_budget_stops_logs_and_resumes` (a budget of 0 stops at the first check, 16 ticks, logs `max_ticks: 16`, and a second call connects) and `tests/netsim.rs` `a_reconnect_cut_short_resumes_and_replays` (cut at 3 ticks and resumed, the session ends at the same tick and hashes as a reconnect in one call, and its call log replays to the same hash in a fresh server). `catalogue.json` regenerated.
+
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10.
+
+
+### MCP-37 A replayed call runs without the wall budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | MCP-36 | todo |
+
+**Goal.** Filed from the PR #915 review (`reviews/p4m-pr915-review.md`, N5). `replay_calls` runs each logged call through the same handlers as a live call, so a logged `session_step`, `netsim_run_until`'s logged step or a `netsim_reconnect` still checks the 30 s wall budget. A slow host could cut a replayed call short where the original ran on, and the replay would then end at another tick. The logged `ticks` and `max_ticks` already bound every replayed call, so in a replay context (`CallContext` "replay") run them with no wall budget.
+
+**Tests.** A replay whose logged step would cross the budget on the host (a budget of 0 in the test) still runs every logged tick and reaches the same hash; a live call keeps its budget.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10, MCP-36.
 
 ## Module rules for implementers
 

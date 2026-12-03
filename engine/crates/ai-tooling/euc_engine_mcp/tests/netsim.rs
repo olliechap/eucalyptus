@@ -210,6 +210,118 @@ fn a_client_drops_and_comes_back() {
     assert!(twice.contains("is connected"), "{twice}");
 }
 
+/// MCP-36: a reconnect cut short (here by `max_ticks`, the same stop the wall budget takes)
+/// leaves the client pending, the next call for it resumes it to connected, and the session ends
+/// where a reconnect in one call ends; the call log replays it to the same hash.
+#[test]
+fn a_reconnect_cut_short_resumes_and_replays() {
+    let root = project("reconnect_resume");
+    let mut registry = engine_registry(&root, Grants::all()).unwrap();
+    let drop_and_wait = |registry: &mut Registry, id: &str| {
+        call(
+            registry,
+            "netsim_disconnect",
+            json!({ "session": id, "client": 1 }),
+        )
+        .unwrap();
+        call(
+            registry,
+            "session_step",
+            json!({ "session": id, "ticks": 2400 }),
+        )
+        .unwrap();
+    };
+    // In one call, as before.
+    let whole = call(
+        &mut registry,
+        "netsim_open",
+        json!({ "clients": 2, "seed": 5 }),
+    )
+    .unwrap();
+    let whole_id = whole["session"].as_str().unwrap().to_string();
+    drop_and_wait(&mut registry, &whole_id);
+    let one = call(
+        &mut registry,
+        "netsim_reconnect",
+        json!({ "session": whole_id, "client": 1 }),
+    )
+    .unwrap();
+    assert_eq!(
+        (one["connected"].as_bool(), one["truncated"].as_bool()),
+        (Some(true), Some(false))
+    );
+    let total = one["ticks_run"].as_u64().unwrap();
+    assert!(total > 3, "{one}");
+
+    // Cut after 3 ticks, then resumed.
+    let cut = call(
+        &mut registry,
+        "netsim_open",
+        json!({ "clients": 2, "seed": 5 }),
+    )
+    .unwrap();
+    let id = cut["session"].as_str().unwrap().to_string();
+    drop_and_wait(&mut registry, &id);
+    let first = call(
+        &mut registry,
+        "netsim_reconnect",
+        json!({ "session": id, "client": 1, "max_ticks": 3 }),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            first["ticks_run"].as_u64(),
+            first["connected"].as_bool(),
+            first["truncated"].as_bool()
+        ),
+        (Some(3), Some(false), Some(true)),
+        "{first}"
+    );
+    // While it is pending no other reconnect starts.
+    let other = call(
+        &mut registry,
+        "netsim_reconnect",
+        json!({ "session": id, "client": 0 }),
+    )
+    .unwrap_err();
+    assert!(other.contains("client 1's reconnect is pending"), "{other}");
+    let rest = call(
+        &mut registry,
+        "netsim_reconnect",
+        json!({ "session": id, "client": 1 }),
+    )
+    .unwrap();
+    assert_eq!(
+        (rest["connected"].as_bool(), rest["truncated"].as_bool()),
+        (Some(true), Some(false))
+    );
+    assert_eq!(
+        first["ticks_run"].as_u64().unwrap() + rest["ticks_run"].as_u64().unwrap(),
+        total
+    );
+    assert_eq!(rest["tick"], one["tick"]);
+    assert_eq!(rest["hashes"], one["hashes"]);
+    let stats = call(&mut registry, "netsim_stats", json!({ "session": id })).unwrap();
+    assert_eq!(stats["clients"][1]["owns_pawn"], true, "{stats}");
+
+    // The log holds the ticks the first call ran, and replays to the same hash.
+    let log = call(&mut registry, "session_call_log", json!({ "session": id })).unwrap();
+    let reconnects: Vec<&Value> = log["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["tool"] == "netsim_reconnect")
+        .collect();
+    assert_eq!(reconnects.len(), 2, "{log}");
+    assert_eq!(reconnects[0]["args"]["max_ticks"], 3);
+    assert!(reconnects[1]["args"].get("max_ticks").is_none());
+    let fresh_root = project("reconnect_resume_fresh");
+    let mut fresh = engine_registry(&fresh_root, Grants::all()).unwrap();
+    let report = replay_calls(&mut fresh, &log, &log["open"]).unwrap();
+    assert_eq!(report["same_hash"], true, "{report} {log}");
+    assert_eq!(report["same_ticks"], true, "{report}");
+}
+
 /// A session with loss, a link change, a drop and a reconnect: everything the log must hold.
 fn busy_session(registry: &mut Registry, seed: u64) -> Value {
     let opened = call(
