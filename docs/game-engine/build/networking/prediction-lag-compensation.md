@@ -3818,7 +3818,11 @@ and NETC-45.
 **What was seen.** Flood-capped synthesised ticks over NETC-25 PR 2's runs: 84 in fix run 1
 (UDP, 10 minutes, seed 1, 1%), 3 in fix run 3, 19 in the final 2-minute UDP run at seed 3 and
 0%, and 0 in the other 20. One unheard shot with its claim inside h came beside a capped tick
-(fix run 1, client 10's shot 523, whose cause is NETC-39's fire offset).**Why** (plan rulings I11 and I12, `reviews/netc25-pr509-review.md`, addendum 1). The burst comes
+(fix run 1, client 10's shot 523, whose cause is NETC-39's fire offset). NETC-45's gate run at seed 2 and 1%
+(`ci-logs/netc45/fix-udp-seed2-loss1-ee87558d.json`, valid by VER-18, prediction row green) hit
+the flood cap 13 times in a stall and failed only `unfired_shots`: 8 of 26872 shots got no
+verdict, 1 with its claim inside h (fired late 1, phantom 7; claims never received 7, mismatched
+1).**Why** (plan rulings I11 and I12, `reviews/netc25-pr509-review.md`, addendum 1). The burst comes
 from drivers that step one frame per due tick back to back: the UDP session child
 (`euc_engine_mcp/src/net_udp.rs`) and PIE's Simulate loop (`euc_kernel/src/pie/game.rs`). The
 kernel's own frame loop runs up to `MAX_TICKS_PER_ADVANCE` (8) ticks in one frame, and netcode
