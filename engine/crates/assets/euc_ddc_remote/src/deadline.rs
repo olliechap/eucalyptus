@@ -4,9 +4,6 @@
 //! the request began, which ends a blocked read or write, a TLS handshake included. Name lookup
 //! runs on a thread of its own that the request stops waiting for.
 
-// A request's deadline is wall time by nature; nothing here runs on the fixed tick.
-#![allow(clippy::disallowed_methods)]
-
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -51,6 +48,7 @@ fn start() -> bool {
     RUNNING.load(std::sync::atomic::Ordering::Acquire)
 }
 
+#[allow(clippy::disallowed_methods)] // A request's deadline is wall time by nature; never on the fixed tick.
 fn watchdog() {
     let mut state = state();
     loop {
@@ -84,6 +82,7 @@ pub(crate) struct Deadline {
 }
 
 impl Deadline {
+    #[allow(clippy::disallowed_methods)] // A request's deadline is wall time by nature; never on the fixed tick.
     pub(crate) fn new(within: Duration) -> Self {
         Self {
             at: Instant::now() + within,
@@ -92,6 +91,7 @@ impl Deadline {
     }
 
     /// The time left, or `None` once it has run out.
+    #[allow(clippy::disallowed_methods)] // A request's deadline is wall time by nature; never on the fixed tick.
     pub(crate) fn remaining(&self) -> Option<Duration> {
         let left = self.at.saturating_duration_since(Instant::now());
         (!left.is_zero()).then_some(left)
@@ -238,6 +238,7 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // A request's deadline is wall time by nature; never on the fixed tick.
     fn a_deadline_shuts_a_blocked_read_down_and_says_so() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -267,6 +268,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // A request's deadline is wall time by nature; never on the fixed tick.
     fn hung_lookups_are_capped_and_a_request_past_the_cap_fails_at_once() {
         static OWN: Lookups = Lookups(AtomicUsize::new(0));
         let (release, held) = mpsc::channel::<()>();
