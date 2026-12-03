@@ -3946,7 +3946,7 @@ snap always goes to the newest state).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-28 | review |
+| P3b | M | NETC-28 | done |
 
 **Goal.** Find and fix why many clients snapped to server states older than their history at the
 same moment, on a host that reads quiet. The soak's `prediction` row is a gate row. Split out of
@@ -4078,6 +4078,12 @@ test pins exactly that set: `unfired_shots` (2, down from 10 with the skip disab
 NETC-43's; and `hit_confirms`, one confirm over its hard limit during the unexcused stall, recorded
 in the verification build spec's code-stands notes and not fixed here. The ring now bounds only
 the steady lag (NETC-29), not the stall budget.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-03):
+`reviews/done-sweep/netc45-ruling.md`. The gate host is the cloud-container class Ollie
+named (VER-18), and these runs on a 2.10 GHz container of it are valid by the host rule (Q1).
+The Review line is met by `reviews/netc45-fix-ruling.md` and `reviews/netc45-pr921-review.md`.
+ci at e36ab10fa (`ci-logs/ci-netc45-e36ab10fa.log`), engine identical to main 6cb8cd0b.
 
 ### NETC-48 A predicted spawn's key window covers a resend
 
