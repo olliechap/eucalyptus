@@ -276,6 +276,14 @@ fn shadow_views_cull_without_occlusion_and_skip_non_casters() {
     assert_eq!((s.tested, s.visible), (1, 1), "{s:?}");
     let s = stats.read(r.device(), ViewId(0)).unwrap();
     assert_eq!((s.tested, s.visible), (2, 2), "{s:?}");
+    // Only the two-pass main view keeps room for candidates, one word a scene slot, after its
+    // 16 stats words and the candidates' count and padding.
+    let capacity = u64::from(r.scene().capacity());
+    assert_eq!(stats.stats_bytes(r.device(), ViewId(1)), Some(20 * 4));
+    assert_eq!(
+        stats.stats_bytes(r.device(), ViewId(0)),
+        Some((20 + capacity) * 4)
+    );
     assert!(!r
         .last_report()
         .passes

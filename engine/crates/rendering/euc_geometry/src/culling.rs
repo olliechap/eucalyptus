@@ -581,6 +581,14 @@ impl CullStatsReader {
             impostors: w[13],
         })
     }
+
+    /// Bytes of `view`'s stats buffer: the stats, then room for the second pass's candidates
+    /// in a two-pass view. For tests.
+    #[doc(hidden)]
+    pub fn stats_bytes(&self, device: &Device, view: ViewId) -> Option<u64> {
+        let buffer = *self.0.lock().ok()?.get(&view)?;
+        device.buffer_desc(buffer).map(|d| d.size)
+    }
 }
 
 /// One frozen view's draw lists, and its visibility buffer records under the `visbuffer`
@@ -802,6 +810,8 @@ pub struct CullingFeature {
     record_bytes: Option<u64>,
     /// Per-instance cull data ([`Self::with_instance_culling`]).
     instance_cull: Option<CullDataBuffer>,
+    /// [`Self::with_cull_table_width`].
+    cull_table_width: Option<u32>,
     /// Regroup the draw lists into instanced draws (on unless [`Self::without_batching`]).
     batching: bool,
     /// Per view: the batcher's parameters.
@@ -837,6 +847,7 @@ impl Default for CullingFeature {
             record_cap: None,
             record_bytes: None,
             instance_cull: None,
+            cull_table_width: None,
             batching: true,
             batch_params: HashMap::new(),
             impostors: None,
@@ -903,6 +914,14 @@ impl CullingFeature {
     /// ([`crate::instancing`]).
     pub fn with_instance_culling(mut self, table: InstanceCulling) -> Self {
         self.instance_cull = Some(CullDataBuffer::new(table));
+        self
+    }
+
+    /// Bounds the cull table's rows at `width` entries below the device's 2D texture limit, so
+    /// a test reads entries past its first row with a small scene (GEOM-28).
+    #[doc(hidden)]
+    pub fn with_cull_table_width(mut self, width: u32) -> Self {
+        self.cull_table_width = Some(width);
         self
     }
 
@@ -986,8 +1005,9 @@ impl CullingFeature {
         Some(buffer)
     }
 
-    /// The view's parameters and its stats buffer, with room after the stats for the
-    /// candidates of a scene of `capacity` slots.
+    /// The view's parameters and its stats buffer, with room after the stats for `capacity`
+    /// candidates: the scene's slots in a two-pass view, none in any other (shadow views
+    /// among them).
     fn view_buffers(
         &mut self,
         device: &Device,
@@ -1210,8 +1230,13 @@ impl RenderFeature for CullingFeature {
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let shadow = view.kind == ViewKind::Shadow;
+        let two_pass = !shadow && self.occlusion && self.two_pass && !self.freeze;
+        // Only a two-pass view keeps candidates, so only its stats buffer has room for them.
         let capacity = ctx.scene.capacity();
-        let Some((params_buffer, stats_buffer)) = self.view_buffers(ctx.device, view.id, capacity)
+        let candidates = if two_pass { capacity } else { 0 };
+        let Some((params_buffer, stats_buffer)) =
+            self.view_buffers(ctx.device, view.id, candidates)
         else {
             return;
         };
@@ -1223,14 +1248,19 @@ impl RenderFeature for CullingFeature {
         } else {
             None
         };
-        let cull_data = self
-            .instance_cull
-            .as_mut()
-            .and_then(|c| c.sync(ctx.device, ctx.scene, self.impostors.as_ref()));
+        let cull_data = self.instance_cull.as_mut().and_then(|c| {
+            // A table that does not fit was refused in `prepare`, failing the frame.
+            c.sync(
+                ctx.device,
+                ctx.scene,
+                self.impostors.as_ref(),
+                self.cull_table_width,
+            )
+            .ok()
+            .flatten()
+        });
         let instance_count = ctx.scene.len();
-        let shadow = view.kind == ViewKind::Shadow;
         let list_culled = !shadow && crate::debug::lists_culled(&self.debug);
-        let two_pass = !shadow && self.occlusion && self.two_pass && !self.freeze;
         // Instances handed to the impostor path (GEOM-24): with the impostor table and cull
         // data, impostors drawn, from a camera that measures distance, never in a frozen view.
         let origin = ctx.scene.origin();
@@ -1790,6 +1820,16 @@ impl RenderFeature for CullingFeature {
         }
         if let Some(meshlets) = &mut self.meshlets {
             meshlets.prepare(ctx)?;
+        }
+        // Writes the cull table, so one that outgrows the device's 2D textures fails the frame
+        // here, saying so, rather than the cull quietly dropping its cull data.
+        if let Some(cull) = &mut self.instance_cull {
+            cull.sync(
+                ctx.device,
+                ctx.scene,
+                self.impostors.as_ref(),
+                self.cull_table_width,
+            )?;
         }
         // What lighting's CPU-culled shadow maps switch by (LGT-19): this feature's instance
         // culling and band, so they hand over exactly the instances this cull does.

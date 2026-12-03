@@ -5,6 +5,8 @@
 // shrink: xtask's `the_allow_list_never_grows` holds it to REND-48's recount
 // (`ci-logs/p4w/rend48-recount-counts.log`). It is empty: GEOM-28 brought the last three,
 // `geometry.cull`, `cull_late` and `meshlet_cull`, within 8 (the cull table a texture, the late
-// candidates in the stats buffer). A qa-lead path.
+// candidates in the stats buffer), and xtask's `the_allow_list_is_empty` holds it empty. A
+// qa-lead path.
+// Approved (architect and qa-lead, delegated, Decision Maker, 2026-12-03): empty, held empty by xtask's the_allow_list_is_empty; reviews/p4w-pr919-review.md
 [
 ]

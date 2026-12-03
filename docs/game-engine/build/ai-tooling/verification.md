@@ -3130,8 +3130,9 @@ buffers in a stage with a checked-in allow-list, starting from REND-48's recount
 `geometry.*` computes, at `cull.vis`, `cull_late.vis` and `vis_late_begin` 13, `cull` and
 `cull_late` 10 and `meshlet_cull` 9 (`ci-logs/p4w/rend48-recount-counts.log`). It fails on a
 pipeline not on the list or a listed one whose count rose, and prints what shrank; each fix WP
-removes its entries. When the list is empty the step becomes the full profile run of the 3D crates'
-tests.
+removes its entries. When the list is empty (since GEOM-28) the step keeps running the targets
+file's subset: `--full` took 54 minutes at GEOM-28 (`ci-logs/p4w/geom28-full-profile.log`), so it
+runs at the done-sweep milestones and before VER-32, never in ci (`reviews/p4w-pr919-review.md` C4).
 
 Which tests it runs (`reviews/p4w-ver42-budget-ruling.md`): `xtask web-storage --full` runs every
 test of the 19 crates whose tests make renderers, one process a test, and derives the cheapest set of tests
