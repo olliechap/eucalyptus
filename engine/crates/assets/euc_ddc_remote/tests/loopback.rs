@@ -132,6 +132,36 @@ fn a_silent_server_times_out() {
     assert!(err.to_string().contains("first request"), "{err}");
 }
 
+/// APIPE-44: a server that sends a byte inside every socket timeout is still cut off when the
+/// whole request has taken `ddc.shared_timeout_ms`.
+#[test]
+#[allow(clippy::disallowed_methods)] // Times the deadline on the wall clock; not sim code.
+fn a_dribbling_server_is_cut_off_at_the_deadline() {
+    let server = LoopbackServer::start();
+    server.set_mode(Mode::Dribble);
+    let opts = RemoteOptions {
+        timeout: Duration::from_millis(300),
+        ..RemoteOptions::default()
+    };
+    let share = RemoteShare::open(&server.url(""), false, &opts, &none()).unwrap();
+    let start = Instant::now();
+    // Without the deadline the body takes 1,024 bytes at 20 ms: about 20 s.
+    let err = share.get(&key(1)).unwrap_err();
+    assert!(err.to_string().contains("timed out"), "{err}");
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    // The next request starts its own time, on a new connection, and is cut off the same way.
+    let start = Instant::now();
+    assert!(share.get(&key(2)).is_err());
+    assert!(start.elapsed() < Duration::from_secs(3));
+    // A server that answers normally is unaffected.
+    server.set_mode(Mode::Normal);
+    assert_eq!(share.get(&key(3)).unwrap(), None);
+}
+
 #[test]
 fn bad_answers_are_errors() {
     let server = LoopbackServer::start();
@@ -255,7 +285,10 @@ fn s3_reads_anonymously_without_keys() {
 #[test]
 fn a_bearer_token_goes_to_an_http_cache() {
     let server = LoopbackServer::start();
-    let env = RemoteEnv::from_pairs([("EUC_DDC_HTTP_TOKEN", "test-token-not-a-secret")]);
+    let env = RemoteEnv::from_pairs([
+        ("EUC_DDC_HTTP_TOKEN", "test-token-not-a-secret"),
+        ("EUC_DDC_HTTP_HOST", "127.0.0.1"),
+    ]);
     let share = RemoteShare::open(&server.url("/c"), false, &options(), &env).unwrap();
     share.get(&key(1)).unwrap();
     assert_eq!(

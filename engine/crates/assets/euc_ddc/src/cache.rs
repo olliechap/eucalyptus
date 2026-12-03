@@ -35,12 +35,52 @@ pub const DROP_FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum DdcError {
     #[error("{path}: {reason}")]
     Io { path: String, reason: String },
-    /// `ddc.shared_url` names something this build cannot open.
-    #[error("shared cache address {url:?}: {reason}")]
+    /// `ddc.shared_url` names something this build cannot open. Build it with
+    /// [`DdcError::shared_url`], which takes any user and password out of the address; the
+    /// message takes them out again, for a value built by hand.
+    #[error("shared cache address {:?}: {reason}", redact_address(url))]
     SharedUrl { url: String, reason: String },
 }
 
+/// `url` with every `scheme://user:password@host` reduced to `scheme://<redacted>@host`, so an
+/// error or a log line never prints a password someone wrote into `ddc.shared_url` (APIPE-44).
+/// An address with a user or password is refused, and the refusal quotes the address. Each
+/// `://` in the text is redacted, so an address nested in a query (`?endpoint=https://…`) is
+/// too; everything up to the last `@` before the next `?`, `#`, `&` or space goes, which errs
+/// towards hiding a path rather than showing a password with a `/` in it.
+pub fn redact_address(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    let mut rest = url;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| matches!(c, '?' | '#' | '&') || c.is_whitespace())
+            .unwrap_or(tail.len());
+        let (segment, after) = tail.split_at(end);
+        match segment.rfind('@') {
+            Some(at) => {
+                out.push_str("<redacted>");
+                out.push_str(&segment[at..]);
+            }
+            None => out.push_str(segment),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 impl DdcError {
+    /// A [`DdcError::SharedUrl`] for `url`, its user and password taken out
+    /// ([`redact_address`]).
+    pub fn shared_url(url: &str, reason: impl Into<String>) -> Self {
+        DdcError::SharedUrl {
+            url: redact_address(url),
+            reason: reason.into(),
+        }
+    }
+
     pub(crate) fn io(path: &Path, err: std::io::Error) -> Self {
         DdcError::Io {
             path: path.display().to_string(),
@@ -768,6 +808,34 @@ impl DerivedDataCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_never_prints_its_password() {
+        let cases = [
+            ("https://user:pw@host/ddc", "https://<redacted>@host/ddc"),
+            ("https://pw@host", "https://<redacted>@host"),
+            ("https://user:p/w@host/ddc", "https://<redacted>@host/ddc"),
+            ("s3://key:pw@bucket/p", "s3://<redacted>@bucket/p"),
+            (
+                "s3://b?region=x&endpoint=https://u:pw@h:9000&style=path",
+                "s3://b?region=x&endpoint=https://<redacted>@h:9000&style=path",
+            ),
+            ("https://host/ddc", "https://host/ddc"),
+            ("/mnt/team@home/ddc", "/mnt/team@home/ddc"),
+            ("", ""),
+        ];
+        for (url, shown) in cases {
+            assert_eq!(redact_address(url), shown);
+        }
+        let by_hand = DdcError::SharedUrl {
+            url: "https://user:pw@host".into(),
+            reason: "refused".into(),
+        };
+        assert!(!by_hand.to_string().contains("pw"), "{by_hand}");
+        let built = DdcError::shared_url("https://user:pw@host", "refused");
+        assert!(!format!("{built:?}").contains("pw"));
+        assert_eq!(built.to_string(), by_hand.to_string());
+    }
     use crate::shared::FolderShare;
 
     pub(crate) fn scratch(name: &str) -> PathBuf {

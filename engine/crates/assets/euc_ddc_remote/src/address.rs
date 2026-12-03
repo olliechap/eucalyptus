@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+use euc_ddc::redact_address as redact;
+
 /// The environment variables this crate reads, and no others. Credentials live here, on CI and
 /// farm workers, never in a project file.
 pub const ENV_NAMES: &[&str] = &[
@@ -14,6 +16,7 @@ pub const ENV_NAMES: &[&str] = &[
     "AWS_ENDPOINT_URL_S3",
     "AWS_ENDPOINT_URL",
     "EUC_DDC_HTTP_TOKEN",
+    "EUC_DDC_HTTP_HOST",
     "EUC_DDC_CA_FILE",
 ];
 
@@ -179,7 +182,9 @@ pub(crate) fn parse_http(url: &str) -> Result<(Endpoint, String), String> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, ""),
     };
-    if authority.contains('@') {
+    // Anywhere in the address, not only the authority: a password with a `/` in it would
+    // otherwise split into a host, a port and a path, and an error would quote a piece of it.
+    if rest.contains('@') {
         return Err(
             "credentials never go in the address; set them in the environment of the machine"
                 .into(),
@@ -247,6 +252,10 @@ pub(crate) struct S3Address {
     pub endpoint: Endpoint,
     /// The path in front of every object key: `/bucket[/prefix]` or `[/prefix]`.
     pub base: String,
+    /// Whether the machine's keys may go to this endpoint (APIPE-44): AWS's own, or one the
+    /// machine's environment names. An `?endpoint=` in the address, which a project file
+    /// chooses, is trusted only when it is the environment's endpoint too.
+    pub keys_allowed: bool,
 }
 
 fn bucket_ok(bucket: &str) -> bool {
@@ -292,7 +301,7 @@ pub(crate) fn parse_s3(url: &str, env: &RemoteEnv) -> Result<S3Address, String> 
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (name, value) = pair
             .split_once('=')
-            .ok_or_else(|| format!("{pair:?} is not name=value"))?;
+            .ok_or_else(|| "each s3 address setting is name=value".to_string())?;
         match name {
             "region" => region = Some(value.to_string()),
             "endpoint" => endpoint = Some(value.to_string()),
@@ -322,18 +331,33 @@ pub(crate) fn parse_s3(url: &str, env: &RemoteEnv) -> Result<S3Address, String> 
     {
         return Err(format!("{region:?} is not a region"));
     }
-    let custom = endpoint
-        .or_else(|| env.get("AWS_ENDPOINT_URL_S3").map(str::to_string))
-        .or_else(|| env.get("AWS_ENDPOINT_URL").map(str::to_string));
-    let (mut endpoint, aws) = match &custom {
-        Some(url) => {
-            let (endpoint, path) =
-                parse_http(url.trim()).map_err(|e| format!("endpoint {url:?}: {e}"))?;
-            if !path.is_empty() {
-                return Err(format!("endpoint {url:?}: an endpoint has no path"));
-            }
-            (endpoint, false)
+    let parse_endpoint = |url: &str| -> Result<Endpoint, String> {
+        let (endpoint, path) =
+            parse_http(url.trim()).map_err(|e| format!("endpoint {:?}: {e}", redact(url)))?;
+        if !path.is_empty() {
+            return Err(format!(
+                "endpoint {:?}: an endpoint has no path",
+                redact(url)
+            ));
         }
+        Ok(endpoint)
+    };
+    let machine = env
+        .get("AWS_ENDPOINT_URL_S3")
+        .or_else(|| env.get("AWS_ENDPOINT_URL"))
+        .map(parse_endpoint)
+        .transpose()?;
+    let from_address = endpoint.as_deref().map(parse_endpoint).transpose()?;
+    let keys_allowed = match &from_address {
+        Some(chosen) => machine.as_ref().is_some_and(|machine| {
+            machine.scheme == chosen.scheme
+                && machine.port == chosen.port
+                && machine.host.eq_ignore_ascii_case(&chosen.host)
+        }),
+        None => true,
+    };
+    let (mut endpoint, aws) = match from_address.or(machine) {
+        Some(endpoint) => (endpoint, false),
         None => (
             Endpoint {
                 scheme: Scheme::Https,
@@ -370,6 +394,7 @@ pub(crate) fn parse_s3(url: &str, env: &RemoteEnv) -> Result<S3Address, String> 
         style,
         endpoint,
         base,
+        keys_allowed,
     })
 }
 

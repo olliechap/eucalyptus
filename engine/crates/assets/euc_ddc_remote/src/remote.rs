@@ -8,7 +8,9 @@ use euc_ddc::{
 };
 use euc_tls::{TlsClient, TlsRoots};
 
-use crate::address::{parse_http, parse_s3, Credentials, RemoteEnv, S3Style, Scheme, Secret};
+use crate::address::{
+    parse_http, parse_s3, Credentials, Endpoint, RemoteEnv, S3Style, Scheme, Secret,
+};
 use crate::http::{write_request, Client, HttpError, Response, Wire};
 use crate::list::{list_query, parse_list};
 use crate::sigv4::{now_amz_date, sha256_hex, sign, ToSign, EMPTY_SHA256};
@@ -88,11 +90,22 @@ impl std::fmt::Debug for RemoteShare {
     }
 }
 
+/// Whether `bound` (`EUC_DDC_HTTP_HOST`: a host on any port, or `host:port`, an IPv6 host in
+/// brackets) names `endpoint`.
+fn host_matches(endpoint: &Endpoint, bound: &str) -> bool {
+    let host = if endpoint.host.contains(':') {
+        format!("[{}]", endpoint.host)
+    } else {
+        endpoint.host.clone()
+    };
+    let bound = bound.trim();
+    bound.eq_ignore_ascii_case(&endpoint.host)
+        || bound.eq_ignore_ascii_case(&host)
+        || bound.eq_ignore_ascii_case(&format!("{host}:{}", endpoint.port))
+}
+
 fn url_error(url: &str, reason: impl Into<String>) -> DdcError {
-    DdcError::SharedUrl {
-        url: url.into(),
-        reason: reason.into(),
-    }
+    DdcError::shared_url(url, reason)
 }
 
 impl RemoteShare {
@@ -108,9 +121,11 @@ impl RemoteShare {
     ) -> Result<Self, DdcError> {
         let url = url.trim();
         let mut listing = None;
+        let mut keys_refused = false;
         let (endpoint, base, kind, auth) = if url.starts_with("s3://") {
             let s3 = parse_s3(url, env).map_err(|e| url_error(url, e))?;
             let creds = Credentials::from_env(env);
+            keys_refused = creds.is_some() && !s3.keys_allowed;
             if write && creds.is_none() {
                 return Err(url_error(
                     url,
@@ -136,10 +151,29 @@ impl RemoteShare {
             (s3.endpoint, s3.base, RemoteKind::S3, auth)
         } else {
             let (endpoint, base) = parse_http(url).map_err(|e| url_error(url, e))?;
-            let auth = match env.get("EUC_DDC_HTTP_TOKEN") {
-                Some(token) => Auth::Bearer(Secret::new(token)),
-                None => Auth::None,
-            };
+            let auth =
+                match env.get("EUC_DDC_HTTP_TOKEN") {
+                    // The address comes from a project file, so the token goes only to the host the
+                    // machine names for it (APIPE-44).
+                    Some(token) => match env.get("EUC_DDC_HTTP_HOST") {
+                        Some(bound) if host_matches(&endpoint, bound) => {
+                            Auth::Bearer(Secret::new(token))
+                        }
+                        Some(_) => return Err(url_error(
+                            url,
+                            "EUC_DDC_HTTP_TOKEN is bound by EUC_DDC_HTTP_HOST to another host; \
+                             the token is sent only to that host",
+                        )),
+                        None => {
+                            return Err(url_error(
+                                url,
+                                "EUC_DDC_HTTP_TOKEN needs EUC_DDC_HTTP_HOST, the host (or \
+                             host:port) the token is for, in this machine's environment",
+                            ))
+                        }
+                    },
+                    None => Auth::None,
+                };
             (endpoint, base, RemoteKind::Http, auth)
         };
         let has_secret = match &auth {
@@ -153,13 +187,21 @@ impl RemoteShare {
                 "credentials are never sent over plain http except to this machine; use https",
             ));
         }
+        if keys_refused {
+            return Err(url_error(
+                url,
+                "this address chooses its own endpoint, and the machine's S3 keys go only to AWS \
+                 or to the endpoint the machine's environment names; set AWS_ENDPOINT_URL_S3 (or \
+                 AWS_ENDPOINT_URL) to it, or unset the keys to read anonymously",
+            ));
+        }
         let tls = match endpoint.scheme {
             Scheme::Http => None,
             Scheme::Https => Some(Arc::new(tls_client(url, options, env)?)),
         };
         let connections = options.connections.clamp(1, 64);
         let share = Self {
-            address: url.to_string(),
+            address: euc_ddc::redact_address(url),
             kind,
             client: Client::new(
                 endpoint,
@@ -562,13 +604,121 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("plain http"), "{err}");
         assert!(!err.to_string().contains("EXAMPLE"), "{err}");
-        let token = RemoteEnv::from_pairs([("EUC_DDC_HTTP_TOKEN", "t0k3n")]);
+        let token = RemoteEnv::from_pairs([
+            ("EUC_DDC_HTTP_TOKEN", "t0k3n"),
+            ("EUC_DDC_HTTP_HOST", "cache.lan"),
+        ]);
         assert!(RemoteShare::open("http://cache.lan/ddc", false, &opts, &token).is_err());
         assert!(RemoteShare::open("http://cache.lan/ddc", false, &opts, &none).is_ok());
+        let token = RemoteEnv::from_pairs([
+            ("EUC_DDC_HTTP_TOKEN", "t0k3n"),
+            ("EUC_DDC_HTTP_HOST", "127.0.0.1"),
+        ]);
         let share = RemoteShare::open("http://127.0.0.1:1/ddc", false, &opts, &token).unwrap();
         assert!(!format!("{share:?}").contains("t0k3n"));
         assert!(RemoteShare::open("https://cache.lan/ddc", false, &opts, &none).is_ok());
         let bad_ca = RemoteEnv::from_pairs([("EUC_DDC_CA_FILE", "/nowhere/ca.pem")]);
         assert!(RemoteShare::open("https://cache.lan/ddc", false, &opts, &bad_ca).is_err());
+    }
+
+    /// APIPE-44: the address comes from a project file, so it never chooses where the machine's
+    /// token or keys go.
+    #[test]
+    fn credentials_go_only_to_the_host_the_machine_names() {
+        let opts = RemoteOptions::default();
+        let open = |url: &str, pairs: &[(&str, &str)]| {
+            RemoteShare::open(
+                url,
+                false,
+                &opts,
+                &RemoteEnv::from_pairs(pairs.iter().copied()),
+            )
+        };
+        let token = ("EUC_DDC_HTTP_TOKEN", "t0k3n-never-printed");
+        // A token with no host to bind it to is refused, as is one bound elsewhere.
+        let err = open("https://cache.example.com/ddc", &[token]).unwrap_err();
+        assert!(err.to_string().contains("EUC_DDC_HTTP_HOST"), "{err}");
+        let elsewhere = ("EUC_DDC_HTTP_HOST", "cache.example.com");
+        let err = open("https://attacker.example/ddc", &[token, elsewhere]).unwrap_err();
+        assert!(err.to_string().contains("another host"), "{err}");
+        assert!(!err.to_string().contains("never-printed"), "{err}");
+        // The bound host, on any port or on the one named.
+        assert!(open("https://cache.example.com/ddc", &[token, elsewhere]).is_ok());
+        assert!(open("https://CACHE.example.com:8443/ddc", &[token, elsewhere]).is_ok());
+        let port = ("EUC_DDC_HTTP_HOST", "cache.example.com:8443");
+        assert!(open("https://cache.example.com:8443/ddc", &[token, port]).is_ok());
+        assert!(open("https://cache.example.com/ddc", &[token, port]).is_err());
+        let v6 = ("EUC_DDC_HTTP_HOST", "[::1]:9000");
+        assert!(open("http://[::1]:9000/ddc", &[token, v6]).is_ok());
+        // No token, no binding needed.
+        assert!(open("https://attacker.example/ddc", &[elsewhere]).is_ok());
+
+        // S3 keys go to AWS, or to the endpoint the environment names; never to one the address
+        // alone chooses.
+        let keys = [
+            ("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE"),
+            (
+                "AWS_SECRET_ACCESS_KEY",
+                "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            ),
+        ];
+        assert!(open("s3://ddc/team", &keys).is_ok());
+        let err = open("s3://ddc?endpoint=https://attacker.example", &keys).unwrap_err();
+        assert!(err.to_string().contains("AWS_ENDPOINT_URL_S3"), "{err}");
+        assert!(!err.to_string().contains("EXAMPLE"), "{err}");
+        let machine = [
+            keys[0],
+            keys[1],
+            ("AWS_ENDPOINT_URL_S3", "https://minio.example:9000"),
+        ];
+        assert!(open("s3://ddc", &machine).is_ok());
+        assert!(open("s3://ddc?endpoint=https://minio.example:9000", &machine).is_ok());
+        assert!(open("s3://ddc?endpoint=https://attacker.example:9000", &machine).is_err());
+        // Without keys the address may name any endpoint: nothing secret goes there.
+        assert!(open("s3://ddc?endpoint=https://attacker.example", &[]).is_ok());
+    }
+
+    /// APIPE-44: a refused address never prints the password it held.
+    #[test]
+    fn a_refused_address_never_prints_its_password() {
+        let opts = RemoteOptions::default();
+        let none = RemoteEnv::default();
+        for url in [
+            "https://user:hunter2@cache.example.com/ddc",
+            "http://user:hunter2@127.0.0.1:9000",
+            "https://user:hun/ter2@cache.example.com/ddc",
+            "https://hunter2@cache.example.com",
+            "s3://user:hunter2@ddc/prefix",
+            "s3://ddc?endpoint=https://user:hunter2@minio.example",
+            "s3://ddc?region=eu-west-1&endpoint=https://user:hun/ter2@minio.example&style=path",
+        ] {
+            let err = RemoteShare::open(url, false, &opts, &none).unwrap_err();
+            let shown = format!("{err} {err:?}");
+            assert!(
+                !shown.contains("hunter2") && !shown.contains("hun"),
+                "{shown}"
+            );
+            let err = crate::open_prunable(url, std::path::Path::new("."), false, &opts, &none);
+            let shown = format!("{}", err.err().unwrap());
+            assert!(
+                !shown.contains("hunter2") && !shown.contains("hun"),
+                "{shown}"
+            );
+            if url.starts_with("s3://") {
+                let err = crate::s3_lifecycle_rule(url, 30, &none).unwrap_err();
+                assert!(!err.to_string().contains("hun"), "{err}");
+            }
+        }
+        // An endpoint from the environment is quoted without its password too.
+        for name in ["AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"] {
+            for endpoint in [
+                "https://user:hunter2@minio.example",
+                "https://user:hun/ter2@minio.example",
+            ] {
+                let env = RemoteEnv::from_pairs([(name, endpoint)]);
+                let err = RemoteShare::open("s3://ddc", false, &opts, &env).unwrap_err();
+                assert!(!format!("{err} {err:?}").contains("hun"), "{err}");
+            }
+        }
     }
 }

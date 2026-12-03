@@ -32,7 +32,7 @@ euc_verify_harness = { workspace = true }
 unsafe_code = "forbid"
 
 [lints.clippy]
-# Shared: the determinism lints apply. The one wall-clock read is the SigV4 request date, which
-# is allowed where it is; timeouts are on the sockets.
+# Shared: the determinism lints apply. The wall-clock reads are the SigV4 request date and a
+# request's deadline (APIPE-44), each allowed where it is.
 disallowed_methods = "deny"
 disallowed_types = "deny"
