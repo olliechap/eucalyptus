@@ -48,6 +48,7 @@ fn time(runs: usize, gap: Duration, mut f: impl FnMut()) -> (f64, f64) {
 #[test]
 #[ignore = "a release measurement: run it with --ignored --nocapture"]
 fn bench_scope_wake() {
+    let _alone = euc_verify_harness::bench::exclusive();
     let jobs = JobSystem::new(3);
     let sums: Vec<AtomicU32> = (0..32).map(|_| AtomicU32::new(0)).collect();
     for _ in 0..200 {

@@ -32,6 +32,9 @@ serde_json = { workspace = true }
 # `server_tick_soak` measures busy time on the platform's thread clock (KERN-24). Dev only: the
 # kernel itself takes the clock from its caller.
 euc_platform = { workspace = true }
+# For `bench::exclusive()` in tests/scope_wake.rs (VER-26). Without the fixtures, which need the
+# ECS.
+euc_verify_harness = { workspace = true, default-features = false }
 
 # The browser build's tests, run by `xtask wasm-test` (BUILD-33).
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
