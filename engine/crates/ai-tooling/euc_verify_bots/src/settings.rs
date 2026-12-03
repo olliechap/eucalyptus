@@ -22,8 +22,8 @@ pub const SOAK_UDP_PROBE_MAX_MS: &str = "verify.soak_udp.probe_max_ms";
 pub const SOAK_UDP_STEAL_PCT: &str = "verify.soak_udp.steal_pct";
 pub const SOAK_UDP_SESSION_CPU_SHARE: &str = "verify.soak_udp.session_cpu_share";
 
-/// When the net soak over UDP is inconclusive because of its host (MCP-23 C8): provisional
-/// thresholds, set by a person after the recorded runs.
+/// When the net soak over UDP is inconclusive because of its host (MCP-23 C8): the thresholds
+/// set by the VER-18 ruling (`reviews/ver18-host-rule-ruling.md`).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct HostRule {
     pub probe_p99_ms: f64,
@@ -35,9 +35,9 @@ pub struct HostRule {
 impl Default for HostRule {
     fn default() -> Self {
         Self {
-            probe_p99_ms: 4.0,
+            probe_p99_ms: 3.0,
             probe_max_ms: 100.0,
-            steal_pct: 5.0,
+            steal_pct: 2.0,
             session_cpu_share: 0.5,
         }
     }

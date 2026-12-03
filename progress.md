@@ -98,7 +98,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **AI tooling and build** | | | | | | |
 | Agent orchestration | v1 (partial): task board, harness launch, content agents | ↑ worktrees, approval gates | v2: harness plans by default, merge-queue bisect | ↑ | ↑ live-ops tasks | v3: 500 runs |
 | Engine MCP | v1: tools, sessions, studio serving | ↑ networked multi-world sessions | v2: GPU sessions, warm pools | ↑ | ↑ | v3: session forks |
-| Verification | v1 ↑: harness, gates, goldens, determinism checker | ↑ transport fuzz tests; bots; ↑ deterministic 16-client net soak (VER-05, done), the real-UDP run open | v2: streaming gates | ↑ city bots | ↑ 150-player soak | v3: flagship soaks |
+| Verification | v1 ↑: harness, gates, goldens, determinism checker | ↑ transport fuzz tests; bots; ↑ deterministic 16-client net soak (VER-05, done), the real-UDP run (MCP-23, done; its host-rule values set from the gate-host runs, VER-18, review; an independent host CPU signal, VER-44, todo) | v2: streaming gates | ↑ city bots | ↑ 150-player soak | v3: flagship soaks |
 | Build system | v1 (partial): workspace, layer check, CI | ↑ sccache | v2: remote execution | ↑ | ↑ | v3: hermetic builds |
 | Packaging and deployment | v1: signed archives, store depots, PSO warm-up | ↑ server images | ↑ patching | ↑ consoles | v2: live patches, DLC | v3: streaming host |
 | Telemetry and live ops | S: local crash report | ✅ v1: events, consent, upload, symbolication, remote config | ↑ | ↑ | v2: experiments, heatmaps, alerts | v3: flagship scale |

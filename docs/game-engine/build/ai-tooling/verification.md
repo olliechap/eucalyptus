@@ -264,7 +264,7 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `done`).
   sat 9 or 10 ticks from their late frame).
 - **Report-only.** Server tick time (p50, p95, p99 of the server `App`'s tick only,
   `judged: false`; the verdict is a person check on reference hardware with MCP-23's real-UDP
-  run and TRAN-19, carried to VER-18 (Decision Maker, 2026-11-28, reviews/done-sweep/batch29-ruling.md P6)), interpolation starvation, re-simulated tick share, upstream bytes, bytes
+  run and TRAN-19, carried to VER-18 (Decision Maker, 2026-11-28, reviews/done-sweep/batch29-ruling.md P6); verdict (VER-18, `reviews/ver18-host-rule-ruling.md` Q3): met on loopback (p99 2.06 to 2.23 ms against `kernel.server_tick_budget_ms` 3.0); not met over UDP on the gate host (p99 2.51 to 3.42 ms, over in three of six runs); cause not established, carried to VER-20), interpolation starvation, re-simulated tick share, upstream bytes, bytes
   by component and by relevant entity (from `ReplicationServer::client_stats`).
 - **The short form** (C5): `tests/net_soak.rs`,
   `sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same`: 16 clients, the gate's
@@ -2013,7 +2013,9 @@ evidence.
 stand is recorded; VER-05's tick-time verdict is recorded in its entry; `cargo run -p xtask --
 check-settings`.
 
-**Runs (2026-12-02).** The gate host is a cloud container like the ones agents work in, as Ollie
+**Runs (2026-12-02).** The first six rows had nothing beside the session; five passed and the
+seed 1, 0% run failed its prediction row (NETC-45's snap), so its figures are host figures only.
+The gate host is a cloud container like the ones agents work in, as Ollie
 chose in the project thread on 2026-12-02: an Intel Xeon at 2.30 GHz, 4 cores, 15 GB, Linux
 6.18 under KVM, a shared VM (`ci-logs/ver18/host.txt`). Every run is from e6fc627e, built
 `--release` (`cargo run --release -p xtask -- soak net ...`: a debug xtask builds the session
@@ -2022,7 +2024,7 @@ debug, and a debug session cannot hold 60 Hz with 16 clients on this host). Logs
 
 | Run | Verdict | Probe p99 | Probe max | Steal | Session CPU share | Server tick p99 |
 |---|---|---|---|---|---|---|
-| UDP seed 1, 0% | FAIL (prediction: clients 4 and 11, NETC-45) | 1.03 ms | 16.2 ms | 0.69% | 0.31 | 3.42 ms |
+| UDP seed 1, 0% | FAIL: prediction row, clients 4 and 11 (NETC-45); not a passing idle run | 1.03 ms | 16.2 ms | 0.69% | 0.31 | 3.42 ms |
 | UDP seed 1, 1% | pass | 0.82 ms | 51.3 ms | 0.74% | 0.32 | 3.15 ms |
 | UDP seed 2, 0% | pass | 0.98 ms | 20.9 ms | 0.72% | 0.30 | 2.71 ms |
 | UDP seed 2, 1% | pass | 0.81 ms | 11.8 ms | 0.59% | 0.30 | 2.51 ms |
@@ -2034,33 +2036,33 @@ debug, and a debug session cannot hold 60 Hz with 16 clients on this host). Logs
 The loopback soak (its own profile: 100 ms, 1%) passed at seeds 1, 2 and 3, with the server
 tick at p50 1.07, 1.15 and 1.08 ms, p95 1.72, 1.69 and 1.62 ms, and p99 2.23, 2.20 and 2.06 ms.
 
-**Proposal (for the person check).**
-- `probe_p99_ms`: 1.5 (worst idle run 1.03 × 1.5), from 4.0.
-- `probe_max_ms`: 80 (worst idle run 51.3 × 1.5, rounded), from 100.
-- `steal_pct`: 1.5 (worst idle run 0.74 × 2, since steal moves with the neighbours), from 5.0.
-- `session_cpu_share`: the default 0.5 stands. Idle runs used 0.30 to 0.32 of the host, so a
-  session alone never excuses itself, and the share only decides whether an overloaded host
-  makes the run inconclusive.
-- **Step 2 did not come out as planned.** Neither loaded run was called inconclusive, and the
-  proposed values would catch only the first (probe p99 1.93 ms). Busy loops do not delay a
-  thread that sleeps 1 ms, so the probe barely sees CPU-bound load beside the session, and
-  steal does not count it. What does show it is the server's own tick time: p99 5.6 to 6.6 ms
-  loaded against 2.5 to 3.4 ms idle. A person decides whether the host rule should also read
-  the server tick p99 (for example inconclusive above 5 ms), or whether CPU-bound load that
-  the session still meets its budgets under should stay judged.
-- **Tick-time verdict, proposed.** Against `kernel.server_tick_budget_ms` (3.0 ms), loopback
-  meets it (p99 2.06 to 2.23 ms). The UDP run is over it at p99 in three of six idle runs (3.02,
-  3.15 and 3.42 ms), with the server sharing 4 cores with 16 client processes and the driver;
-  the UDP report gives p99 only. Proposed verdict: met on loopback; on UDP the overrun is the
-  shared host's, to be read again on a host where the clients are not on the server's cores.
+**Ruling (2026-12-03).** Given by the Decision Maker as delegated qa-lead under Ollie's standing
+instruction, in `reviews/ver18-host-rule-ruling.md`, which is also the qa-lead sign-off for the
+setting change:
+- **Q1, the values.** Approved with changes: `probe_p99_ms` 3.0, `probe_max_ms` 100,
+  `steal_pct` 2.0, `session_cpu_share` 0.5. Six runs were too few to set them: 108 earlier
+  logged UDP soaks reached a probe p99 of 2.17 ms, a worst probe of 82 and 96 ms and steal of
+  1.31%, so the values first proposed here (1.5, 80, 1.5) would trip on about one run in
+  seven. Set in `verification.settings.ron` and `euc_verify_bots::HostRule`'s defaults.
+- **Q2, CPU-bound load.** The server tick time as a host-rule input is rejected, because it is
+  circular: a slow server would make its run inconclusive instead of failing. So CPU-bound load
+  that the session still meets its budgets under stays judged, and step 2's expectation that a
+  busy-loop run is called inconclusive does not hold with this probe. VER-44 adds an
+  independent host signal, the CPU used outside the session.
+- **Q3, VER-05's tick-time verdict.** Met on loopback; not met over UDP on the gate host (p99
+  over the 3.0 ms budget in three of the six UDP runs: 3.02, 3.15 and 3.42 ms); cause not
+  established. Steal stayed under 0.75% and the overrun follows the seed, so putting it on the
+  host is not supported. Carried to VER-20: a run with the server pinned apart from the clients.
+  Recorded in VER-05's entry.
 
 Still open:
 - (Met: Ollie named a cloud container as the gate host, 2026-12-02.) Person check: a person
   names the gate host before the runs.
-- Person check: a person sets the four values, and approves the tick-time verdict, from these
-  runs.
-- Person check: a person decides whether the host rule should also read the server tick time,
-  since the probe did not flag CPU-bound load (step 2).
+- (Decided: `reviews/ver18-host-rule-ruling.md` Q1 and Q3.) Person check: a person sets the
+  four values, and approves the tick-time verdict, from these runs.
+- (Decided: `reviews/ver18-host-rule-ruling.md` Q2, VER-44 filed.) Person check: a person
+  decides whether the host rule should also read the server tick time, since the probe did not
+  flag CPU-bound load (step 2).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
 settings `verify.soak_udp.*` in `verification.settings.ron`, VER-05 and MCP-23 in the engine-mcp
@@ -2127,6 +2129,7 @@ Still open:
 - Person check: GEOM-14: the FLIP numbers are lavapipe's; check them on a real GPU.
 - Person check: REND-10: a run on real GPU hardware (the tests ran on lavapipe only), including a backend where the expansion's nine storage buffers a stage are not available.
 - Person check: VER-06: run the full-length cases on reference hardware and read the planner's time per tick (see VER-06's measurement). Since VER-28 (review) `gate.streaming_full` logs the partition update's time per tick; on a 4-core container 88% of it is the HLOD runtime (WPART-32), not the planner.
+- Person check: VER-18: the 10-minute UDP net soak (16 clients, seeds 1 to 3, 0% and 1%) with the server pinned to cores apart from the clients', reading VER-05's server tick p50, p95 and p99 against `kernel.server_tick_budget_ms` (3.0 ms). On the shared 4-core gate host its p99 was over the budget in three of six runs with the cause not established (`reviews/ver18-host-rule-ruling.md` Q3).
 - Person check: TRAN-02: run `cargo test -p euc_platform -p euc_transport` on macOS (one IO thread, `poll(2)`); every `test result:` line ok, no `FAILED` or `panicked`.
 - Person check: KERN-24: run `server_tick_soak` (`cargo test -p euc_kernel --release --test server_soak -- --ignored --nocapture`, 60 s) on the reference machine against the fixed-step jitter row (tick start spacing at 128 Hz, ≤ 0.2 ms p99, hard limit 0.5 ms). A miss with plain sleep files the spin margin and its setting.
 - Person check: DIAG-09: run `cargo test --release -p euc_diagnostics --test bench -- --ignored bench_` on the reference machine and record the samples of `bench_counter_inc`, `bench_histogram` and `bench_aggregate` in `verify/baselines/reference/euc_diagnostics.json` (≤ 8 ns, ≤ 40 ns, ≤ 0.08 ms; hard limits 20 ns, 80 ns, 0.15 ms). A miss on the record benches points at `Metrics::record`'s per-call shard lookup.
@@ -3343,6 +3346,43 @@ at the pinned size, mean 0 (`ci-logs/p4w/rend48-ci-f5962730.log`). Left:
 - A person's Windows and macOS runs.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, VER-40.
+
+### VER-44 The UDP soak's host rule reads CPU used outside the session
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | VER-18 | todo |
+
+**Goal.** Filed by the VER-18 ruling (`reviews/ver18-host-rule-ruling.md` Q2). The host rule of
+MCP-23's C8 did not see CPU-bound load beside the session: two VER-18 runs with two and four busy
+loops on the 4-core gate host were judged, because busy loops barely delay a probe thread that
+sleeps 1 ms, and steal does not count them. The server's own tick time showed the load, but it
+cannot be a host-rule input, because a slow server would then be inconclusive instead of failing.
+Add an independent signal: the CPU the host spent outside the session's processes over the run.
+
+**Steps.**
+1. Read `/proc/stat` (the host's busy time) at the start and end of the run, as the steal figure
+   is read now, and subtract the session's own CPU time (the server and client children and
+   `net-soak`, as `session_cpu_share` already sums it). Report the rest as a share of the host's
+   CPU, `other_cpu_share`, beside the probe and steal figures. Where `/proc/stat` is not there,
+   the figure is `None` and the rule ignores it, as for steal.
+2. A new setting, `verify.soak_udp.other_cpu_share`, in `verification.settings.ron`: the run is
+   inconclusive when the CPU used outside the session is over it. Its value is proposed from
+   VER-18's idle runs and its loaded runs (rerun with the new report), and set by a person.
+3. The report's host line and JSON carry the figure.
+
+**Tests.** In `euc_verify_bots`, a unit test of the rule: a run whose other CPU share is over the
+setting is inconclusive whatever the probe reads, and one under it is judged. A test of the
+`/proc/stat` reading against a fixture file.
+
+**Done when.** The figure is in the report; a rerun of VER-18's loaded run with four busy loops is
+called inconclusive and an idle run is judged; `cargo run -p xtask -- check-settings`.
+
+Still open:
+- Person check: a person sets `verify.soak_udp.other_cpu_share` from the runs.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), MCP-23's C8
+in the engine-mcp build spec, VER-18.
 
 ## Module rules for implementers
 

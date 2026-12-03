@@ -377,10 +377,10 @@
         (
             key: "verify.soak_udp.probe_p99_ms",
             name: "UDP soak: host probe p99",
-            help: "The net soak over UDP is inconclusive, not judged, when its host probe (a thread sleeping 1 ms in a loop) overshoots by more than this at p99 and the session's own processes used under the CPU share below (MCP-23 C8). Provisional: a person sets the final value after the recorded runs.",
+            help: "The net soak over UDP is inconclusive, not judged, when its host probe (a thread sleeping 1 ms in a loop) overshoots by more than this at p99 and the session's own processes used under the CPU share below (MCP-23 C8). Set by the VER-18 ruling (reviews/ver18-host-rule-ruling.md).",
             section: "Soak",
             kind: Float(min: 0.0, max: 1000.0),
-            default: 4.0,
+            default: 3.0,
             unit: "ms",
             scope: Project,
             phase: 3,
@@ -390,7 +390,7 @@
         (
             key: "verify.soak_udp.probe_max_ms",
             name: "UDP soak: host probe worst",
-            help: "As the p99 row, for the probe's single worst overshoot (MCP-23 C8). Provisional.",
+            help: "As the p99 row, for the probe's single worst overshoot (MCP-23 C8). Set by the VER-18 ruling.",
             section: "Soak",
             kind: Float(min: 0.0, max: 10000.0),
             default: 100.0,
@@ -403,10 +403,10 @@
         (
             key: "verify.soak_udp.steal_pct",
             name: "UDP soak: host steal",
-            help: "As the p99 row, for the host's steal time over the run, as a share of its CPU time (MCP-23 C8). Provisional.",
+            help: "As the p99 row, for the host's steal time over the run, as a share of its CPU time (MCP-23 C8). Set by the VER-18 ruling.",
             section: "Soak",
             kind: Float(min: 0.0, max: 100.0),
-            default: 5.0,
+            default: 2.0,
             unit: "%",
             scope: Project,
             phase: 3,
@@ -416,7 +416,7 @@
         (
             key: "verify.soak_udp.session_cpu_share",
             name: "UDP soak: session CPU share",
-            help: "A run whose host looked overloaded is inconclusive only when the session's own processes (the server and client children and net-soak) used less than this share of the host's CPU over the run; otherwise the session caused the load and the run is judged (MCP-23 C8). Provisional.",
+            help: "A run whose host looked overloaded is inconclusive only when the session's own processes (the server and client children and net-soak) used less than this share of the host's CPU over the run; otherwise the session caused the load and the run is judged (MCP-23 C8). Set by the VER-18 ruling.",
             section: "Soak",
             kind: Float(min: 0.0, max: 1.0),
             default: 0.5,

@@ -3922,7 +3922,12 @@ UDP, 10 minutes, seed 1, 1%; steal 0.52%, probe max 36.6 ms): clients 4, 6, 7, 1
 and 15 snapped to 2 or 4 states older than their history, first at predicted ticks 11465 to
 11467, after a stall in which clients 1 and 6 sent frames 36 to 43 ms late (ticks 11451 to
 11455) and 84 synthesised ticks were flood-capped. It first came with the physics floor and has
-recurred without it.
+recurred without it. It recurred again at 0% loss in VER-18's run on the gate host
+(`ci-logs/ver18/udp-seed1-loss0.log`, UDP, 10 minutes, seed 1, 0%, release build of e6fc627e):
+clients 4 and 11 snapped to 2 states each older than their history at predicted ticks 34571
+and 34572, after every client's inputs for server ticks 34555 to 34560 reached the server 60 to
+143 ms late at once (`margin_drift`), a stall of the whole host of about 140 ms; the driver's
+probe saw a worst overshoot of only 16 ms. So loss is not needed for it.
 
 **Steps.**
 1. **The cause, from a run's own records.** Rerun the 10-minute UDP soak at seed 1 and 1% loss
