@@ -4056,12 +4056,15 @@ forced nudge walks the lead past the ring, now counts the states taken (compared
 asserts at least 50 compares inside the history and no window longer than the ring. A server that
 drops ticks past its catch-up shifts the steady lag past a window: NETC-54.
 
-**Gate runs (2026-12-03, release build of 2b13e294, `ci-logs/netc45/`).** The session's first
-three valid 10-minute UDP runs at 1% (seeds 1, 2 and 3) and one at seed 1 and 0% all passed, with
-the `prediction` row green: no snap after the warm-up in any. Each was valid by the VER-18 host
-rule (probe p99 0.83 to 1.00 ms, max 20 to 70 ms, steal 0.78 to 0.93%, session share 0.31 to
-0.33). None of them stalled past the ring: no skip window opened in any, so the loopback fixture
-of run 4's stall stands in for the skip, as the ruling allows. `tests/alloc.rs` runs the stall scene and shows a
+**Gate runs (2026-12-03, release build of ee87558db, `ci-logs/netc45/`).** Rerun after the
+per-entity bound, replacing the runs at 2b13e294. The session's first three valid 10-minute UDP
+runs at 1% (seeds 1, 2 and 3) and one at seed 1 and 0% all have the `prediction` row green: no
+snap after the warm-up in any. Each was valid by the VER-18 host rule (probe p99 1.51 to 2.15 ms,
+max 30 to 83 ms, steal 1.00 to 1.39%, session share 0.36 to 0.39). Seeds 1 and 3 at 1% and seed 1
+at 0% passed. Seed 2 failed only `unfired_shots` (8 shots, NETC-43's known red), after a stall
+that hit the flood cap 13 times; in it three clients each skipped 2 states older than the ring in
+one window, all three recovered, the longest 1 tick, with no snap. That is the skip on the gate
+host; the loopback fixture of run 4's stall covers it too. `tests/alloc.rs` runs the stall scene and shows a
 reconcile that only skips allocates no more than one that compares and corrects nothing.
 `euc_verify_bots`' `a_whole_host_stall_skips_the_old_states_and_the_prediction_row_passes` runs
 run 4's stall (the server silent 13 frames to 16 clients, then catching up 8 ticks a frame, and
