@@ -2040,6 +2040,31 @@ never feeds simulation state. Remove both entries.
 **Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md);
 VER-41 in [verification](../ai-tooling/verification.md).
 
+### NETC-54 Server ticks dropped past the catch-up shift the steady lag
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-45 | todo |
+
+**Goal.** Filed by NETC-45 (`reviews/netc45-fix-ruling.md`, Addendum 1, A3). A server stalled
+for more than `kernel.max_catchup_ticks` (8) ticks runs 8 when it wakes and drops the rest. Its
+tick then falls behind the clients' estimate by the dropped ticks, so every state arrives that
+many ticks older until clock sync's dilation takes the lead back down. In NETC-45's loopback
+fixture with one long server frame after a 13-frame stall (6 ticks dropped), states stayed older
+than the 16-tick ring for about 27 frames: each client's skip window expired and it snapped.
+
+**Scope.** Tell clients about dropped server ticks so clock sync corrects at once. The likely
+fix is a dropped-tick count in the timing report and an immediate clock-sync correction; the
+choice goes to review before the code. If a gate snap follows a server frame with ticks dropped,
+it counts against this WP and moves it to P3b.
+
+**Tests.** `euc_verify_bots`' `a_host_stall_that_drops_server_ticks_does_not_snap` (ignored,
+`NETC-54`) passes with its ignore removed.
+
+**Done when.** That test passes; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code gets a person's review.
+
 ## Module rules for implementers
 
 1. The server decides every outcome; the client predicts and is corrected.
@@ -3189,6 +3214,11 @@ covers a 250 ms round trip in the loopback scene with no `too_old`.
 **Review.** Whether to refuse, warn or derive is a person's decision; the WP's plan says what
 each costs.
 
+**Since NETC-45 (2026-12-03).** A stall's states older than the ring are skipped inside a bounded
+window after a compare inside the history (`reviews/netc45-fix-ruling.md`), so the ring now bounds
+only the steady lag, not the stall budget. This is information for the decision above, not a
+decision.
+
 ### NETC-30 Clock sync's connect start differs between clients
 
 | Milestone | Size | Depends on | Status |
@@ -3204,7 +3234,9 @@ lead built snaps on every state for the session, so a consistent start would sti
 predicting with a lead near 0, so their first states were at or ahead of their newest tick
 (`ahead` snaps at start, then early late inputs); client 9 began at tick 64 with its lead
 already about 8 ticks, so its first compared state (tick 63) was older than its first predicted
-tick.
+tick. NETC-45's loopback spike scenario (seed 1, client 0 at 400 ms for 2 ticks): after clock
+sync's resync its client snaps to 54 states ahead of its newest tick, the same with and without
+NETC-45's skip (`reviews/netc45-fix-ruling.md`, Addendum 1, A2).
 
 **Scope.** Measure, per client at the connect `Resync`: `server_estimate`,
 `lead_target_ticks`, whether `srtt` was known and how many timing reports had been taken. Say
@@ -3786,7 +3818,11 @@ and NETC-45.
 **What was seen.** Flood-capped synthesised ticks over NETC-25 PR 2's runs: 84 in fix run 1
 (UDP, 10 minutes, seed 1, 1%), 3 in fix run 3, 19 in the final 2-minute UDP run at seed 3 and
 0%, and 0 in the other 20. One unheard shot with its claim inside h came beside a capped tick
-(fix run 1, client 10's shot 523, whose cause is NETC-39's fire offset).**Why** (plan rulings I11 and I12, `reviews/netc25-pr509-review.md`, addendum 1). The burst comes
+(fix run 1, client 10's shot 523, whose cause is NETC-39's fire offset). NETC-45's gate run at seed 2 and 1%
+(`ci-logs/netc45/fix-udp-seed2-loss1-ee87558d.json`, valid by VER-18, prediction row green) hit
+the flood cap 13 times in a stall and failed only `unfired_shots`: 8 of 26872 shots got no
+verdict, 1 with its claim inside h (fired late 1, phantom 7; claims never received 7, mismatched
+1).**Why** (plan rulings I11 and I12, `reviews/netc25-pr509-review.md`, addendum 1). The burst comes
 from drivers that step one frame per due tick back to back: the UDP session child
 (`euc_engine_mcp/src/net_udp.rs`) and PIE's Simulate loop (`euc_kernel/src/pie/game.rs`). The
 kernel's own frame loop runs up to `MAX_TICKS_PER_ADVANCE` (8) ticks in one frame, and netcode
@@ -3910,7 +3946,7 @@ snap always goes to the newest state).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-28 | todo |
+| P3b | M | NETC-28 | review |
 
 **Goal.** Find and fix why many clients snapped to server states older than their history at the
 same moment, on a host that reads quiet. The soak's `prediction` row is a gate row. Split out of
@@ -3967,6 +4003,81 @@ recurrence, not host noise (`reviews/netc51-pr711-review.md`, re-review).
 session's first three valid 10-minute UDP runs at 1%; `cargo run -p xtask -- ci`.
 
 **Review.** Networking code gets a person's review.
+
+**Cause (step 1, 2026-12-03).** Cause (a), downstream delay, in a stall of the whole host,
+including the client-side gaps. Run 4 (`ci-logs/netc45/udp-seed1-loss0-instrumented.log`, UDP, 10
+minutes, seed 1, 0%, with temporary per-client prediction records since removed): the server's
+states stopped for about 200 ms on every client (the last before the gap 6773 or 6774, then 12 to
+13 frames with none), and the first state back was 16 to 20 ticks behind each client's newest
+predicted tick, 1 to 5 past the ring's oldest, so it was `too_old` and the client snapped; six
+clients at 6774 to 6779, and client 13 at 27556. Some clients' own frames stalled too: two had a
+70 to 75 ms gap and then stepped 4 ticks at once, and client 13's frames stopped for 165 ms and
+then stepped 8 ticks (27560 to 27568). Cause (b), a lead jump, is not it: clock sync moved the
+lead about 1 ms a frame, with no resync or hold. The probe's worst overshoot was 54.9 ms and steal
+1.04%, inside the VER-18 rule.
+
+**Built (review).** The fix is the delegated ruling's option 3
+(`reviews/netc45-fix-ruling.md`): a bounded skip of states older than the ring, armed only after
+a compare inside the history. `PredictionClient` keeps `armed`, set by any compare inside the
+history (matched or corrected) and cleared at every snap (`too_old` or `ahead`) and resync
+(connect included), and an open skip window (`skip_window()`: its first skip's newest tick and
+its deadline `newest + ring_ticks`). A state older than the ring that is not forced
+(`force_too_old`) is skipped and counted in `too_old_skipped` when the client is armed and no
+window is open or its deadline has not come; otherwise it snaps as before. The bound is also per
+entity (`reviews/netc45-pr921-review.md`, C1): an entity whose states were skipped and that has
+not itself been compared inside the history by `ring_ticks` after its own first skip snaps at its
+next too-old state, even when another entity's compares closed the client's window, so a vehicle
+whose states stay too old cannot skip for ever beside a pawn that compares. A skip comes before
+the compare count, the `ServerStateTick` label and a predicted despawn's overrule, writes nothing,
+is not kept (`carried`), drops no ring slot and leaves `history_from` alone; the first state
+inside the ring supersedes it on the snapshot stream. A compare inside the history closes the
+window as recovered (one `debug` line with its length in ticks); a window that finds none ends at
+the next too-old state at or past its deadline, which snaps (the existing `warn`). A missing slot
+inside the ring's window, a forced too-old and `ahead` still snap at once. No setting changes:
+the deadline is the ring. `ReconcileReport` and `PredictionStats` gain `too_old_skipped`;
+`PredictionStats` also counts `skip_windows`, `skip_windows_recovered` and
+`longest_skip_window_ticks`, and `netcode_prediction` shows them. The soak's `prediction` row
+(UDP and loopback) reports the skips (in all, after the warm-up, in an excused window), the
+windows, the longest and each recovered window's recovery tick (the first 64), and judges a skip
+at or past its window's deadline (`late_skips_past_deadline`), which the rule cannot take; a snap
+after the warm-up still fails, which covers a window that expired. An excused window's
+`recovered_tick` now also starts from a skip. Tests in `tests/prediction.rs`, each failing with
+the skip disabled: a 200 ms server stall (both clients, first state back 20 ticks behind), a
+whole-host stall with a client stepping 8 ticks at once, 500 ms and 1 s stalls, a window that
+finds no state inside the ring and snaps once (then no skip until a compare re-arms), a skip's
+lack of side effects with a change after it arriving on the first state inside the ring, a missing
+slot and a forced too-old in an open window snapping at once, a spike held past the deadline,
+and a pawn and a vehicle whose states alone stay older than the ring (`lag_states`, a `test-net`
+seam), where the vehicle snaps within `ring_ticks` of its first skip while the pawn compares, a
+test that fails with the per-entity bound disabled.
+The scene runs the server's stall with catch-up and the client's frame stall. NETC-28's two spike
+tests now assert no snap and `too_old_skipped > 0`, renamed; `euc_verify_bots`' spike scenario,
+renamed, asserts no too-old snap and a skip (its client still snaps the states ahead of its newest
+tick after clock sync's resync, 54 of the 56 excused snaps before, which the skip does not cover);
+the two 4-tick-ring tests are unchanged. One pin outside that list moved, by the ruling's
+Addendum 1 (A1): `tests/plugins.rs`' `a_nudged_client_predicts_what_the_server_simulates`, whose
+forced nudge walks the lead past the ring, now counts the states taken (compared or skipped) and
+asserts at least 50 compares inside the history and no window longer than the ring. A server that
+drops ticks past its catch-up shifts the steady lag past a window: NETC-54.
+
+**Gate runs (2026-12-03, release build of ee87558db, `ci-logs/netc45/`).** Rerun after the
+per-entity bound, replacing the runs at 2b13e294. The session's first three valid 10-minute UDP
+runs at 1% (seeds 1, 2 and 3) and one at seed 1 and 0% all have the `prediction` row green: no
+snap after the warm-up in any. Each was valid by the VER-18 host rule (probe p99 1.51 to 2.15 ms,
+max 30 to 83 ms, steal 1.00 to 1.39%, session share 0.36 to 0.39). Seeds 1 and 3 at 1% and seed 1
+at 0% passed. Seed 2 failed only `unfired_shots` (8 shots, NETC-43's known red), after a stall
+that hit the flood cap 13 times; in it three clients each skipped 2 states older than the ring in
+one window, all three recovered, the longest 1 tick, with no snap. That is the skip on the gate
+host; the loopback fixture of run 4's stall covers it too. `tests/alloc.rs` runs the stall scene and shows a
+reconcile that only skips allocates no more than one that compares and corrects nothing.
+`euc_verify_bots`' `a_whole_host_stall_skips_the_old_states_and_the_prediction_row_passes` runs
+run 4's stall (the server silent 13 frames to 16 clients, then catching up 8 ticks a frame, and
+client 0's frames paused 165 ms, then one long frame) in the loopback soak: the row fails with the skip disabled and passes with
+it. With the skip the stall still fails two other rows of that run, neither NETC-45's, and the
+test pins exactly that set: `unfired_shots` (2, down from 10 with the skip disabled), which is
+NETC-43's; and `hit_confirms`, one confirm over its hard limit during the unexcused stall, recorded
+in the verification build spec's code-stands notes and not fixed here. The ring now bounds only
+the steady lag (NETC-29), not the stall budget.
 
 ### NETC-48 A predicted spawn's key window covers a resend
 

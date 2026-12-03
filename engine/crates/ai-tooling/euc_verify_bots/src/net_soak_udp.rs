@@ -495,6 +495,29 @@ impl UdpSoakReport {
             sum(&|r| r.prediction.late_too_old + r.prediction.late_ahead),
             snapped,
         );
+        // NETC-45: the skip windows, each client's with its recoveries.
+        let windows: Vec<String> = c
+            .iter()
+            .filter(|r| r.prediction.skip_windows > 0)
+            .map(|r| {
+                format!(
+                    "{}: {} windows, recovered at {:?}",
+                    r.client, r.prediction.skip_windows, r.prediction.skip_window_recoveries
+                )
+            })
+            .collect();
+        out += &format!(
+            "  prediction skips of states older than the ring (NETC-45): {} in {} windows, {} recovered, longest {} ticks, past a window's deadline {} (judged); by client {:?} (reported)\n",
+            sum(&|r| r.prediction.too_old_skipped),
+            sum(&|r| r.prediction.skip_windows),
+            sum(&|r| r.prediction.skip_windows_recovered),
+            c.iter()
+                .map(|r| r.prediction.longest_skip_window_ticks)
+                .max()
+                .unwrap_or(0),
+            sum(&|r| r.prediction.late_skips_past_deadline),
+            windows,
+        );
         out += &format!(
             "  shots {}, judged by the server {}, no verdict by the give-up {} ({} unexplained); hit confirms (NETC-32) {}, fire to confirm p50 {} p99 {} max {} ticks (reported on UDP), judged and unconfirmed {}\n",
             self.unfired_shots.shots,
@@ -1921,7 +1944,7 @@ mod tests {
     fn every_judged_udp_row_can_fail() {
         assert_eq!(failed(&mut green()), Vec::<&str>::new());
         type Fault = fn(&mut UdpSoakReport);
-        let cases: [(&str, Fault); 25] = [
+        let cases: [(&str, Fault); 26] = [
             ("stability", |r| r.clients[0].unstable_ticks = 1),
             ("stability", |r| r.stopped = Some("SIGTERM".into())),
             // #465 F4: the floors.
@@ -1957,6 +1980,10 @@ mod tests {
             }),
             ("prediction", |r| {
                 r.clients[0].prediction.late_stale_skips = 1
+            }),
+            // NETC-45: a skip of a state older than the ring at or past its window's deadline.
+            ("prediction", |r| {
+                r.clients[1].prediction.late_skips_past_deadline = 1
             }),
             ("detectors", |r| {
                 r.detectors = vec!["stuck: player 0".into()]

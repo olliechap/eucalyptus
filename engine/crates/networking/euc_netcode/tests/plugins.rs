@@ -1373,7 +1373,18 @@ fn a_nudged_client_predicts_what_the_server_simulates() {
     assert!(compared > 40, "{compared}");
     let after = stats(&s);
     assert_eq!(after.rollbacks, before.rollbacks, "{after:?}");
-    assert!(after.compared > before.compared + 100, "{after:?}");
+    // NETC-45 (`reviews/netc45-fix-ruling.md`, Addendum 1, A1): the states taken, compared or
+    // skipped as older than the ring. The forced nudge walks the lead past the ring; since
+    // NETC-45 a skip of such a state is not a compare.
+    let taken = |s: &euc_netcode::PredictionStats| s.compared + s.too_old_skipped;
+    assert!(taken(&after) > taken(&before) + 100, "{after:?}");
+    let in_history = |s: &euc_netcode::PredictionStats| s.compared - s.too_old - s.ahead;
+    assert!(in_history(&after) >= in_history(&before) + 50, "{after:?}");
+    let ring = s.clients[0]
+        .netcode
+        .inspect(|predict, _, _| predict.config().ring_ticks() as u64)
+        .unwrap();
+    assert!(after.longest_skip_window_ticks <= ring, "{after:?}");
 }
 
 /// A correction is drawn through physics' `VisualOffset`: the drawn pose is the simulated pose

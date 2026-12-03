@@ -171,6 +171,77 @@ pub struct SoakConfig {
     pub drops: Vec<ScriptedDrop>,
     /// Snapshots to one client dropped on purpose (NETC-51's scenarios; none in the gate).
     pub down_drops: Vec<DownDrop>,
+    /// A whole-host stall (NETC-45's fixture; none in the gate).
+    pub stall: Option<HostStall>,
+}
+
+/// NETC-45: a whole-host stall, as the gate host's in MCP-23's run 4. The server runs no frame
+/// for `server_frames` frames from measured frame `at`, so every client hears nothing, and then
+/// catches the ticks up, at most the kernel's catch-up a frame (`MAX_TICKS_PER_ADVANCE`), with
+/// none dropped: run 4's states came back 16 to 20 ticks behind and then caught up (with
+/// `server_catch_up` off it runs one long frame instead, dropping the ticks past the catch-up,
+/// NETC-54's case). Inside that,
+/// `client`'s frames stop for `client_frames` frames from `client_at`, and one frame then takes
+/// their time, running at most the catch-up and dropping the rest, as its kernel does. Nothing
+/// is excused: the stall's states older than the ring are skipped, not snapped to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct HostStall {
+    pub at: u64,
+    pub server_frames: u64,
+    pub server_catch_up: bool,
+    pub client: usize,
+    pub client_at: u64,
+    pub client_frames: u64,
+}
+
+impl HostStall {
+    /// Run 4's: the server silent for 13 frames 10 s in, and client 0's frames paused for 10
+    /// (165 ms) from its third.
+    pub fn netc45() -> Self {
+        Self {
+            at: 600,
+            server_frames: 13,
+            server_catch_up: true,
+            client: 0,
+            client_at: 603,
+            client_frames: 10,
+        }
+    }
+
+    /// The length of the client's frame `frame`: `None` while paused, then one frame with their
+    /// time, else one frame.
+    fn client_dt(&self, frame: u64) -> Option<f64> {
+        let (at, frames) = (self.client_at, self.client_frames);
+        if frame >= at && frame < at + frames {
+            None
+        } else if frame == at + frames {
+            Some((frames + 1) as f64 * harness::DT)
+        } else {
+            Some(harness::DT)
+        }
+    }
+
+    /// The length of the server's frame `frame`: `None` while paused, then frames of at most
+    /// the kernel's catch-up until the paused ticks are run, else one frame.
+    fn server_dt(&self, frame: u64) -> Option<f64> {
+        let (at, frames) = (self.at, self.server_frames);
+        if frame < at {
+            return Some(harness::DT);
+        }
+        if frame < at + frames {
+            return None;
+        }
+        if !self.server_catch_up {
+            let long = frame == at + frames;
+            return Some(if long { frames + 1 } else { 1 } as f64 * harness::DT);
+        }
+        // Ticks run by the end of the k-th frame after the pause.
+        let cap = u64::from(euc_kernel::MAX_TICKS_PER_ADVANCE);
+        let ran = |k: u64| (frames + k + 1).min(cap * (k + 1));
+        let k = frame - (at + frames);
+        let ticks = ran(k) - k.checked_sub(1).map_or(0, ran);
+        Some(ticks as f64 * harness::DT)
+    }
 }
 
 /// Drops the upstream datagrams of `client`'s frame that sends script tick `script_tick` as its
@@ -250,6 +321,7 @@ impl SoakConfig {
             spike: None,
             drops: Vec::new(),
             down_drops: Vec::new(),
+            stall: None,
         }
     }
 
@@ -791,13 +863,23 @@ impl SoakReport {
             max(&|r| r.down_wire_avg_bytes_per_s),
         );
         out += &format!(
-            "  prediction (from connect): compared {}, inside the history {}, skipped from before the history {} ({} at start), snaps after the warm-up {} judged, {} in a spike (reported){}\n",
+            "  prediction (from connect): compared {}, inside the history {}, skipped from before the history {} ({} at start), snaps after the warm-up {} judged, {} in a spike (reported); older than the ring skipped {} in {} windows ({} recovered, longest {} ticks, {} in a spike), past a window's deadline {} (judged){}\n",
             sum(&|r| r.prediction.compared),
             sum(&|r| r.prediction.in_history),
             sum(&|r| r.prediction.before_history),
             sum(&|r| r.prediction.start_before_history),
             sum(&|r| r.prediction.late_too_old + r.prediction.late_ahead),
             sum(&|r| r.prediction.excused_snaps),
+            sum(&|r| r.prediction.too_old_skipped),
+            sum(&|r| r.prediction.skip_windows),
+            sum(&|r| r.prediction.skip_windows_recovered),
+            self.clients
+                .iter()
+                .map(|r| r.prediction.longest_skip_window_ticks)
+                .max()
+                .unwrap_or(0),
+            sum(&|r| r.prediction.excused_too_old_skipped),
+            sum(&|r| r.prediction.late_skips_past_deadline),
             self.config.spike.map_or(String::new(), |s| {
                 let r = self.clients.get(s.client);
                 let p = r.map(|r| &r.prediction);
@@ -1940,7 +2022,12 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         }
         // One tick of the whole scene: the server's frame, timed, then each client's.
         let started = std::time::Instant::now();
-        scene.server.step_frames(1, harness::DT);
+        let server_dt = config
+            .stall
+            .map_or(Some(harness::DT), |s| s.server_dt(frame));
+        if let Some(dt) = server_dt {
+            scene.server.step_frames(1, dt);
+        }
         let us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
         if tick_us.len() < 36_000 {
             tick_us.push(us);
@@ -1973,7 +2060,13 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 }
                 lock(&client._endpoint).set_conditioner(&lossy);
             }
-            client.app.step_frames(1, harness::DT);
+            let dt = config
+                .stall
+                .filter(|s| s.client == i)
+                .map_or(Some(harness::DT), |s| s.client_dt(frame));
+            if let Some(dt) = dt {
+                client.app.step_frames(1, dt);
+            }
             if drop || down {
                 lock(&client._endpoint).set_conditioner(&conditioner(config, i));
             }
@@ -3181,6 +3274,24 @@ mod tests {
     }
     use soak::records::{PredictionSample, PredictionWatch};
 
+    /// NETC-45: the stall's server frames catch up every paused tick at most 8 a frame, and the
+    /// client's one long frame takes its pause's time.
+    #[test]
+    fn a_host_stall_catches_the_server_up_and_steps_the_client_once() {
+        let s = HostStall::netc45();
+        let ticks = |dt: Option<f64>| dt.map(|dt| (dt / harness::DT).round() as u64);
+        let server: Vec<Option<u64>> = (598..618).map(|f| ticks(s.server_dt(f))).collect();
+        let mut want = vec![Some(1), Some(1)];
+        want.extend([None; 13]);
+        want.extend([Some(8), Some(7), Some(1), Some(1), Some(1)]);
+        assert_eq!(server, want);
+        let client: Vec<Option<u64>> = (602..615).map(|f| ticks(s.client_dt(f))).collect();
+        let mut want = vec![Some(1)];
+        want.extend([None; 10]);
+        want.extend([Some(11), Some(1)]);
+        assert_eq!(client, want);
+    }
+
     /// NETC-28 P3 and P7: the spike's excused window comes from the tick rate and the ring, and
     /// a snap inside it is reported while one a tick after it fails the `prediction` row.
     #[test]
@@ -3209,6 +3320,7 @@ mod tests {
                     history_from: Some(1),
                     ring_ticks: 16,
                     tick_hz: 60,
+                    skip_window: None,
                 };
                 w.observe(&sample, s.excuses(frame, 60, 16));
             }
