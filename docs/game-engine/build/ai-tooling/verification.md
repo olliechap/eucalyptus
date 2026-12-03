@@ -35,6 +35,11 @@
 - Note (no WP; `reviews/p4m-b14b-pr836-review.md` N1): `net_soak` does not `put` the GAME-53
   mirrors `NetSprint` and `NetSprintParams`. That is harmless while no soak pawn carries
   `SprintStamina`; the soak must `put` both before any soak pawn sprints with stamina.
+- Note (no WP; `reviews/netc45-pr921-review.md` C3): `euc_verify_bots`' host-stall fixture
+  (`a_whole_host_stall_skips_the_old_states_and_the_prediction_row_passes`, run 4's 216 ms
+  whole-host stall, unexcused) fails `hit_confirms` with one confirm over its hard limit, and
+  `unfired_shots` (NETC-43). Reported, not fixed: whether a confirm's latency limit should excuse
+  a whole-host stall is open. The test pins exactly those two failing rows.
 - VER-35 (review): `euc_verify_harness::scratch_dir`, a folder per test, and `xtask check-deps`'
   scratch path check against tests that share one.
 - VER-07 (review): `euc_verify_harness::fuzz`, a deterministic stable fuzzer; 116 targets in 36

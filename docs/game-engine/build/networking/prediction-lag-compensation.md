@@ -4019,7 +4019,11 @@ history (matched or corrected) and cleared at every snap (`too_old` or `ahead`) 
 (connect included), and an open skip window (`skip_window()`: its first skip's newest tick and
 its deadline `newest + ring_ticks`). A state older than the ring that is not forced
 (`force_too_old`) is skipped and counted in `too_old_skipped` when the client is armed and no
-window is open or its deadline has not come; otherwise it snaps as before. A skip comes before
+window is open or its deadline has not come; otherwise it snaps as before. The bound is also per
+entity (`reviews/netc45-pr921-review.md`, C1): an entity whose states were skipped and that has
+not itself been compared inside the history by `ring_ticks` after its own first skip snaps at its
+next too-old state, even when another entity's compares closed the client's window, so a vehicle
+whose states stay too old cannot skip for ever beside a pawn that compares. A skip comes before
 the compare count, the `ServerStateTick` label and a predicted despawn's overrule, writes nothing,
 is not kept (`carried`), drops no ring slot and leaves `history_from` alone; the first state
 inside the ring supersedes it on the snapshot stream. A compare inside the history closes the
@@ -4038,7 +4042,10 @@ the skip disabled: a 200 ms server stall (both clients, first state back 20 tick
 whole-host stall with a client stepping 8 ticks at once, 500 ms and 1 s stalls, a window that
 finds no state inside the ring and snaps once (then no skip until a compare re-arms), a skip's
 lack of side effects with a change after it arriving on the first state inside the ring, a missing
-slot and a forced too-old in an open window snapping at once, and a spike held past the deadline.
+slot and a forced too-old in an open window snapping at once, a spike held past the deadline,
+and a pawn and a vehicle whose states alone stay older than the ring (`lag_states`, a `test-net`
+seam), where the vehicle snaps within `ring_ticks` of its first skip while the pawn compares, a
+test that fails with the per-entity bound disabled.
 The scene runs the server's stall with catch-up and the client's frame stall. NETC-28's two spike
 tests now assert no snap and `too_old_skipped > 0`, renamed; `euc_verify_bots`' spike scenario,
 renamed, asserts no too-old snap and a skip (its client still snaps the states ahead of its newest
@@ -4059,7 +4066,11 @@ reconcile that only skips allocates no more than one that compares and corrects 
 `euc_verify_bots`' `a_whole_host_stall_skips_the_old_states_and_the_prediction_row_passes` runs
 run 4's stall (the server silent 13 frames to 16 clients, then catching up 8 ticks a frame, and
 client 0's frames paused 165 ms, then one long frame) in the loopback soak: the row fails with the skip disabled and passes with
-it. The ring now bounds only the steady lag (NETC-29), not the stall budget.
+it. With the skip the stall still fails two other rows of that run, neither NETC-45's, and the
+test pins exactly that set: `unfired_shots` (2, down from 10 with the skip disabled), which is
+NETC-43's; and `hit_confirms`, one confirm over its hard limit during the unexcused stall, recorded
+in the verification build spec's code-stands notes and not fixed here. The ring now bounds only
+the steady lag (NETC-29), not the stall budget.
 
 ### NETC-48 A predicted spawn's key window covers a resend
 

@@ -3046,6 +3046,84 @@ pub(crate) fn skip_allocations(count: fn() -> u64) -> (u64, u64, u64) {
     })
 }
 
+/// NETC-45 review, C1: a client predicts its pawn and a vehicle, and only the vehicle's states
+/// stay older than the ring. The pawn's compares inside the history close the client's skip
+/// window on every reconcile, but the bound is per entity: the vehicle snaps within
+/// `ring_ticks` of its first skip, while the pawn compared inside the history all along. Once
+/// the vehicle's states arrive in time again, the client compares without snapping.
+#[test]
+fn a_vehicle_whose_states_stay_older_than_the_ring_snaps_within_a_ring_of_its_first_skip() {
+    let ring = PredictionConfig::default().ring_ticks() as u64;
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    let conn = s.conn(0).unwrap();
+    let enter = s.tick + 10;
+    s.server_world.set_owner(s.vehicle, Some(conn), Some(enter));
+    s.run(60);
+    let vehicle = s.proxy(0, s.vehicle).unwrap();
+    assert!(s.clients[0].world.get::<Predicted>(vehicle).is_some());
+    let before = s.clients[0].predict.stats().clone();
+    assert_eq!(
+        (before.too_old, before.too_old_skipped),
+        (0, 0),
+        "{before:?}"
+    );
+    s.clients[0].predict.lag_states(vehicle, ring);
+    let mut first_skip = None;
+    let mut snapped = None;
+    // Reconciles in which the pawn compared inside the history while the vehicle skipped.
+    let mut pawn_compares = 0;
+    for _ in 0..4 * ring {
+        s.step();
+        let c = &s.clients[0];
+        let r = c.predict.last_report();
+        let newest = c.predict.newest_tick().unwrap();
+        if r.too_old > 0 {
+            snapped = Some(newest);
+            break;
+        }
+        if r.too_old_skipped > 0 {
+            first_skip.get_or_insert(newest);
+            if r.compared > 0 {
+                pawn_compares += 1;
+            }
+        }
+    }
+    let st = s.clients[0].predict.stats().clone();
+    let first_skip = first_skip.unwrap_or_else(|| panic!("nothing skipped: {st:?}"));
+    let snapped = snapped.unwrap_or_else(|| panic!("the vehicle never snapped: {st:?}"));
+    assert!(
+        snapped - first_skip <= ring,
+        "{first_skip} {snapped} {st:?}"
+    );
+    assert_eq!(
+        s.clients[0]
+            .world
+            .get::<ServerStateTick>(vehicle)
+            .map(|l| l.outcome),
+        Some(ServerStateOutcome::Snapped)
+    );
+    // The pawn's compares closed the client's window: more than one opened, each recovered.
+    assert!(pawn_compares >= ring / 2, "{pawn_compares} {st:?}");
+    assert!(st.skip_windows - before.skip_windows > 1, "{st:?}");
+    assert_eq!(st.ahead, before.ahead, "{st:?}");
+    s.clients[0].predict.lag_states(vehicle, 0);
+    s.run(60);
+    let settled = s.clients[0].predict.stats().clone();
+    s.run(60);
+    let st = s.clients[0].predict.stats();
+    assert_eq!(
+        (st.too_old, st.ahead, st.too_old_skipped),
+        (settled.too_old, settled.ahead, settled.too_old_skipped),
+        "{st:?}"
+    );
+    assert!(in_history(st) - in_history(&settled) >= 60, "{st:?}");
+    let (predicted, server) = s.pair(0, s.pawns[0]);
+    assert!(
+        PawnState::matches(&predicted, &server),
+        "{predicted:?} {server:?}"
+    );
+}
+
 /// The scene `tests/alloc.rs` counts: a skip-only reconcile on each client.
 #[test]
 fn the_allocation_scene_skips_on_each_client() {

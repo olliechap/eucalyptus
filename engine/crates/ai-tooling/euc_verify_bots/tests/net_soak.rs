@@ -468,8 +468,16 @@ fn a_whole_host_stall_skips_the_old_states_and_the_prediction_row_passes() {
     config.stall = Some(stall);
     let report = run(&config, &budgets());
     let summary = report.summary();
-    assert!(
-        !criteria(&report).contains(&"prediction"),
+    // The prediction row passes. The stall still fails two other rows, neither NETC-45's and
+    // both reported, not fixed, here: one hit confirm over its limit during the unexcused stall
+    // (verification's open items) and unfired shots (NETC-43). The loopback soak is
+    // deterministic, so any other row failing is a new regression.
+    let mut failed = criteria(&report);
+    failed.sort_unstable();
+    failed.dedup();
+    assert_eq!(
+        failed,
+        ["hit_confirms", "unfired_shots"],
         "{:?}\n{summary}",
         report.failures
     );
