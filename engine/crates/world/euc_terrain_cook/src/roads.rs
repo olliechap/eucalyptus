@@ -156,7 +156,7 @@ impl RoadCurve {
     }
 
     /// Half the road's greatest width plus its falloff. The conform reaches
-    /// [`FLAT_MARGIN_SAMPLES`] samples further.
+    /// `FLAT_MARGIN_SAMPLES` samples further.
     pub fn reach_m(&self) -> f64 {
         self.max_half_width_m() + f64::from(self.road.flatten_falloff_m)
     }
@@ -277,7 +277,7 @@ impl SourceSet {
     ///
     /// Roads are applied from the lowest priority to the highest (the lower id first on a
     /// tie), so where two overlap the greater priority wins. Under a road, and for
-    /// [`FLAT_MARGIN_SAMPLES`] samples beside it and past its ends, the ground takes the road
+    /// `FLAT_MARGIN_SAMPLES` samples beside it and past its ends, the ground takes the road
     /// surface's height, banked across its width; beyond that it blends back to its own
     /// height over the road's falloff. The surface layer is
     /// painted under the road and the shoulder layer over the falloff. A `Path` paints only.

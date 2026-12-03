@@ -121,7 +121,7 @@ pub struct MaterialCounters {
     pub pso_hits: u64,
     pub pso_misses: u64,
     /// Pipelines the runtime asked for that the device had not compiled or started: none
-    /// after a warm-up that covered every material drawn ([`PrewarmGate`]).
+    /// after a warm-up that covered every material drawn (`PrewarmGate`).
     pub pso_compiles: u64,
     /// Pipelines the runtime holds: its modules' and its stages' standard ones.
     pub pso_live: u32,

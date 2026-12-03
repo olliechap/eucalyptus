@@ -436,7 +436,7 @@ fn source_rate(config: &TransportConfig, inbox_slots: usize) -> (u32, u32) {
 /// TRAN-19: the preallocated slots per IO thread for `config` on `threads` threads (receive batch
 /// and inbox; each slot holds `MAX_DATAGRAM` bytes). The inbox holds one drain's worth (a 60 Hz
 /// tick) of datagrams at `net.recv_datagrams_per_s` from an even share of `net.max_connections`,
-/// plus TRAN-18's unconfirmed share of [`BASE_INBOX`]: 5,340 at the defaults on one thread, 1,940
+/// plus TRAN-18's unconfirmed share of `BASE_INBOX`: 5,340 at the defaults on one thread, 1,940
 /// on each of three. An honest client sends at most half that rate at the help's 1,000 fps bound,
 /// so a thread holds twice its even share of such clients. Never fewer than [`IO_SLOTS`] nor
 /// more than [`MAX_IO_SLOTS`].

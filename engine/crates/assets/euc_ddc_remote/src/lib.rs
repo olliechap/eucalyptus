@@ -8,7 +8,7 @@
 //! - Requests go over a small blocking HTTP/1.1 client on std `TcpStream` and `euc_tls`
 //!   (rustls with ring); no async runtime is linked. Every read is bounded by the declared
 //!   length and [`MAX_REMOTE_ENTRY_BYTES`], and every socket times out.
-//! - [`SharedCache::contains_many`](euc_ddc::SharedCache::contains_many) pipelines HEADs over a
+//! - [`SharedCache::contains_many`] pipelines HEADs over a
 //!   few connections, so a cook's batched lookup costs a few round trips.
 //! - Writes leave the cook worker: the backend asks for write-behind and
 //!   [`euc_ddc::DerivedDataCache`] queues them.

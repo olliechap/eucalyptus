@@ -239,7 +239,7 @@ impl CiReport {
 /// The cargo-deny version `CONTRIBUTING.md` installs and `.github/workflows/engine.yml` pins.
 pub const RECOMMENDED_DENY: &str = "0.20.2";
 
-/// The command that installs a step's `requires` tool: cargo-deny at [`RECOMMENDED_DENY`],
+/// The command that installs a step's `requires` tool: cargo-deny at `RECOMMENDED_DENY`,
 /// any other tool at its latest.
 pub fn install_hint(tool: &str) -> String {
     match tool {
@@ -727,6 +727,9 @@ mod tests {
                 "proto check",
                 "settings check",
                 "build plan check",
+                "provenance check",
+                "rustdoc",
+                "fuzz clippy",
                 "budgets check",
                 "browser smoke",
                 "clippy browser crates wasm32",

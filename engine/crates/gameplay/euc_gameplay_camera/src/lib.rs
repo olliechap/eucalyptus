@@ -15,7 +15,7 @@
 //! pose, so spectator, replay and photo cameras can use the same rigs. Nothing authoritative
 //! reads [`CameraView`].
 //!
-//! Shake (GAME-30, [`shake`]) is one more cosmetic layer: the rig holds its running shakes, and
+//! Shake (GAME-30, `shake`) is one more cosmetic layer: the rig holds its running shakes, and
 //! [`CameraRig::update_shaken`] turns the view by their offset and moves the point the sweep
 //! starts from, so the camera still stays out of walls.
 //!

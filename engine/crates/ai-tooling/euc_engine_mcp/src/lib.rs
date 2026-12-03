@@ -1,7 +1,7 @@
 //! The engine's MCP server: every agent surface, served to any harness over stdio.
 //!
 //! [`engine_registry`] collects the engine's surfaces for one project into a
-//! [`Registry`](euc_agent_surface::Registry). [`McpServer`] serves that registry over the Model
+//! [`euc_agent_surface::Registry`]. [`McpServer`] serves that registry over the Model
 //! Context Protocol, which Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code and other
 //! harnesses speak. The `eucalyptus-mcp` binary wires the two together; see
 //! `docs/agents.md` for setup.

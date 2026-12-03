@@ -326,7 +326,7 @@ impl Workspace {
     /// refused.
     ///
     /// A changed `Cargo.lock` the set allows is still refused unless the diff also changes a
-    /// manifest of the same workspace ([`Self::lock_paired`]): a lock changes only with its
+    /// manifest of the same workspace (`Self::lock_paired`): a lock changes only with its
     /// `Cargo.toml`, and a lock-only change (`cargo update`) is a person's task, not an
     /// implementation task (AGENT-16). Its entry is `<path>: ` and the reason, so the person sees
     /// why.

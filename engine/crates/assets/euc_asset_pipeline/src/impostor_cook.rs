@@ -11,7 +11,7 @@
 //! so the output is still a function of the key, and a cache hit reads no mesh and no texture.
 //!
 //! The baker draws on the CPU with arithmetic that rounds one way on every machine, and the
-//! block encoders are the texture cook's, so the step is [`Determinism::Strict`]: one machine
+//! block encoders are the texture cook's, so the step is `Determinism::Strict`: one machine
 //! may serve another's impostors from a shared cache. Frames are drawn through
 //! [`CookCtx::par_map`] and put together in order.
 

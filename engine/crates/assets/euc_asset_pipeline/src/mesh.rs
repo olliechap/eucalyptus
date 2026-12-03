@@ -180,7 +180,7 @@ pub fn generate_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]
 /// is "up" in a texture whose V runs down, as glTF's does.
 ///
 /// A vertex shared by triangles whose UVs are mirrored relative to each other gets one averaged
-/// sign; run [`split_mirrored_vertices`] first to give each side its own vertex, as MikkTSpace
+/// sign; run `split_mirrored_vertices` first to give each side its own vertex, as MikkTSpace
 /// does. Vertices no triangle with usable UVs touches get a tangent perpendicular to the normal.
 pub fn generate_tangents(
     positions: &[[f32; 3]],

@@ -180,8 +180,8 @@ const RECORD_VERSION: u16 = 1;
 
 impl HlodCookRecord {
     /// `magic "MHRC", version u16, world u128, step_count u32`, then per step: cell u64,
-    /// impostors u8, recipe [32], output [32], child_count u32, child_count × (cell u64, hash
-    /// [32]); little-endian. A cache file, not shipped.
+    /// impostors u8, recipe \[32\], output \[32\], child_count u32, child_count × (cell u64, hash
+    /// \[32\]); little-endian. A cache file, not shipped.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&RECORD_MAGIC);

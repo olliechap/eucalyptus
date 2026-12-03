@@ -5,7 +5,7 @@
 //! reviews/onln11-expansion-review.md, Q1).
 //!
 //! What it accepts: `HTTP/1.1` or `HTTP/1.0` with a three-digit status (the reason phrase is
-//! ignored); CRLF line ends only; up to [`MAX_INFORMATIONAL`] 1xx heads before the final one
+//! ignored); CRLF line ends only; up to `MAX_INFORMATIONAL` 1xx heads before the final one
 //! (never `101`); a `Content-Length`, `chunked` or close-delimited body. It refuses
 //! `Content-Length` with `Transfer-Encoding`, any coding but `chunked`, `Transfer-Encoding` on
 //! HTTP/1.0, differing `Content-Length`s, a repeated `content-type`, obs-fold, and every length

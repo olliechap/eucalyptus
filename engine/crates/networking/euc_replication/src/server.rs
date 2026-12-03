@@ -1957,7 +1957,7 @@ impl ReplicationServer {
 
     /// Queues a `Multicast` RPC about `about`, sent in the next [`Self::send`] to every client
     /// for which `about` is relevant then: one whose view has it spawned, checked after that
-    /// send's relevancy pass, `Spawn`s and `Despawn`s ([`multicast_relevant`]), so a client the
+    /// send's relevancy pass, `Spawn`s and `Despawn`s (`multicast_relevant`), so a client the
     /// entity is not relevant to never gets it. Refused as [`Self::send_rpc_to`] is, the queue
     /// being [`MAX_QUEUED_RPCS`] for all clients together. A reliable copy transport refuses for
     /// backpressure waits in that client's queue, in order, as a `ToClient` RPC does, and is

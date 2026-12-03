@@ -267,7 +267,7 @@ fn exchange(
 }
 
 /// HTTP/1.1 over TLS to the ingest endpoint, one connection per request (TELE-03). The server's
-/// certificate is checked against [`TlsRoots`]: the OS trust store, or a studio's PEM roots. A
+/// certificate is checked against `TlsRoots`: the OS trust store, or a studio's PEM roots. A
 /// certificate that fails the check fails the send before any request byte is written.
 #[cfg(feature = "https")]
 #[derive(Clone, Debug)]
@@ -655,7 +655,7 @@ pub struct UploadReport {
     /// from a correct client: anything else is a bug in what the client kept (TELE-10).
     pub refused: usize,
     /// Events held across a region change that were dropped because the held events passed
-    /// their byte cap ([`HELD_BYTES`]), since the last flush.
+    /// their byte cap (`HELD_BYTES`), since the last flush.
     pub held_dropped: usize,
     /// Batches ingest refused with 400 or 413: they can never succeed, so they were dropped,
     /// not spooled or resent (TELE-21). At most one a flush: after a refusal nothing more is
@@ -823,7 +823,7 @@ impl Uploader {
     }
 
     /// Holds `events` in memory under `region` until the next flush. The held events together
-    /// stay under [`HELD_BYTES`] of JSON; past it the oldest are dropped and counted in
+    /// stay under `HELD_BYTES` of JSON; past it the oldest are dropped and counted in
     /// [`UploadReport::held_dropped`].
     pub fn hold(
         &mut self,

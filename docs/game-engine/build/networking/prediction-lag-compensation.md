@@ -3922,11 +3922,41 @@ UDP, 10 minutes, seed 1, 1%; steal 0.52%, probe max 36.6 ms): clients 4, 6, 7, 1
 and 15 snapped to 2 or 4 states older than their history, first at predicted ticks 11465 to
 11467, after a stall in which clients 1 and 6 sent frames 36 to 43 ms late (ticks 11451 to
 11455) and 84 synthesised ticks were flood-capped. It first came with the physics floor and has
-recurred without it.
+recurred without it. It recurred again at 0% loss in VER-18's run on the gate host
+(`ci-logs/ver18/udp-seed1-loss0.log`, UDP, 10 minutes, seed 1, 0%, release build of e6fc627e):
+clients 4 and 11 snapped to 2 states each older than their history at predicted ticks 34571
+and 34572, after every client's inputs for server ticks 34555 to 34560 reached the server 60 to
+143 ms late at once (`margin_drift`), a stall of the whole host of about 140 ms; the driver's
+probe saw a worst overshoot of only 16 ms. So loss is not needed for it.
 
-**Scope.** First the cause: downstream delay or a lead jump that put many clients' compared states
-outside their history at once. Then the fix, with NETC-28's A′ rule and its pins unchanged unless
-a reviewer agrees.
+**Steps.**
+1. **The cause, from a run's own records.** Rerun the 10-minute UDP soak at seed 1 and 1% loss
+   with the soak's per-client prediction records on, until a run shows the snap, and read for
+   each snapping client, tick by tick around the first snap: the newest predicted tick, the
+   compared server tick, `history_from`, the ring's oldest tick, the client's lead (input delay
+   plus the clock-sync offset) and when each state's datagram arrived and was read. Two causes
+   are named: (a) downstream delay, a batch of states read late after a host stall, all older
+   than the ring when they are compared; (b) a lead jump, the clock sync moving a client's lead
+   forward by more than the ring's slack at once, after a stall in which frames went out late,
+   so states already in flight land older than the newest history. The records say which, or
+   name a third.
+2. **The fix, at the cause.** Keep NETC-28's A′ rule and its pins (`history_from`, the skip
+   region, `before_history`, the warm-up and the row's rules) unless a reviewer agrees to a
+   change. Candidates by cause: for (a), read and compare states in arrival order before the
+   tick that predicts past them, or size the ring from the measured stall budget; for (b),
+   start a new history at a lead jump as at a resync, so the states in flight are skipped as
+   `before_history` and not snapped, or limit how far one clock-sync step moves the lead. The
+   choice and its numbers go to review before the code.
+3. **The row.** The soak's `prediction` row is green in a session's first three valid 10-minute
+   UDP runs at 1% (valid as the host rule of MCP-23 C8 reads it); each run's log and JSON are
+   recorded under `ci-logs/`.
+
+**Tests.** In `euc_netcode`'s `tests/prediction.rs`, a deterministic reproduction of the
+cause, failing before the fix: for (a), several clients each read a batch of states delayed past
+their ring in one frame; for (b), a lead that jumps by more than the ring's slack mid-session
+with states in flight. Each then compares in history again within two lags and never snaps
+after the warm-up. NETC-28's tests stay as they are. In `euc_verify_bots`, a fixture run with
+the injected stall the records showed fails the row before the fix and passes after.
 
 **Recurrence (NETC-51's UDP run, 2026-11-25).** `ci-logs/p4m/netc51-soak-udp-7d6537e0.log` (UDP,
 10 minutes, seed 1, 1%; steal 1.3%, probe max 39.1 ms): clients 1 and 8 each snapped to 2 states

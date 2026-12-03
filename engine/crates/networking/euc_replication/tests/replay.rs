@@ -2115,7 +2115,7 @@ fn a_damaged_file_never_panics() {
             noise.extend_from_slice(&1u64.to_le_bytes());
         }
         for _ in 0..rng.below(300) {
-            noise.push(rng.next() as u8);
+            noise.push(rng.next_u64() as u8);
         }
         let _ = p.opened(&noise);
     }

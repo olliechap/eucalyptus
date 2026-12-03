@@ -2,7 +2,7 @@
 //! [`MATERIAL_FLAG_TRANSLUCENT`] over the lit HDR at [`InsertionPoint::Translucency`], sorted
 //! back to front on the CPU and tested against the opaque depth without writing it.
 //!
-//! An instance draws with the [`TranslucentDraw`] a material feature registered for its material
+//! An instance draws with the `TranslucentDraw` a material feature registered for its material
 //! on the [`GpuScene`], or with the renderer's default translucent pipelines, which shade the GPU
 //! scene's material entry (base colour alpha is the opacity). Both shade with
 //! [`crate::shaders::TRANSLUCENT_WGSL`]'s `translucent_shade`, lit through the forward-lighting

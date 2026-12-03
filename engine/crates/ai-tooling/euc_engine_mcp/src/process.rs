@@ -48,7 +48,7 @@ const WARM_HEADROOM: usize =
     crate::sessions::MAX_SESSIONS + 1 + crate::net_session::MAX_NET_CLIENTS as usize;
 
 /// The server-wide count of session children (MCP-30). Clones share the count. Each child holds
-/// a [`ChildPermit`] that gives its place back when the child is dropped.
+/// a `ChildPermit` that gives its place back when the child is dropped.
 #[derive(Clone)]
 pub struct ChildBudget {
     used: Arc<AtomicUsize>,

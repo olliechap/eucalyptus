@@ -79,9 +79,9 @@ pub struct TransportStats {
     /// Times congestion control cut the send ceiling.
     pub congestion_cuts: u64,
     /// Loss scans the server skipped while `Connected`'s round trip was open, for at most
-    /// [`crate::connection::HANDSHAKE_HOLD_US`] (TRAN-24).
+    /// `crate::connection::HANDSHAKE_HOLD_US` (TRAN-24).
     pub handshake_loss_holds: u64,
-    /// Connections whose handshake loss hold ended on [`crate::connection::HANDSHAKE_HOLD_US`]
+    /// Connections whose handshake loss hold ended on `crate::connection::HANDSHAKE_HOLD_US`
     /// rather than by `Connected`'s round trip closing: at most 1 (TRAN-32, ruling J7).
     pub handshake_holds_expired: u64,
     /// The handshake's round-trip seed was exact (TRAN-31): on the server, from the `Connected`

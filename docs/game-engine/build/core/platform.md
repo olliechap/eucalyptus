@@ -1167,7 +1167,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | PLAT-02 | todo |
+| M1 | M | PLAT-02 | review |
 
 **Goal.** PLAT-02's Windows half, split out by the Decision Maker's ruling on PR #538
 (`reviews/plat02-plat05-pr538-review.md` Q13, 2026-11-20). An access violation or abort on Windows
@@ -1187,6 +1187,63 @@ here.
 **Review.** A person reviews the exception path: no allocation, lock or formatting in the handler.
 
 **Spec.** Module spec, crash handling.
+
+**Built.** On Windows `CrashHook::install` adds a vectored exception handler (first in line) and a
+C runtime `SIGABRT` handler (`euc_platform/src/crash.rs`, `mod windows`). The handler acts on 14
+fatal codes (access violation, in-page error, illegal and privileged instruction, stack overflow,
+integer divide and overflow, misalignment, array bounds, three floating-point traps, heap
+corruption and stack buffer overrun) and passes every other code on untouched, so a Rust or C++
+unwind, a breakpoint and a debugger's notice never write a report. Like the signal path it
+allocates, locks and formats nothing in the handler: the report's head, the report paths (as
+NUL-terminated UTF-16), a scratch buffer and a frame array are made at install; the handler
+copies bytes, writes digits by hand and calls only kernel32 functions that take no heap lock
+(`GetCurrentThreadId`, `RtlCaptureStackBackTrace`, warmed up at install, `GetSystemTimeAsFileTime`,
+`CreateFileW` with `CREATE_NEW`, `WriteFile`, `CloseHandle`, and `GetTickCount64`, `Sleep` and
+`TerminateProcess` for a waiting thread). The report's kind is `{"Exception": code}` (diagnostics'
+`CrashKind::Exception`) or `{"Signal": 22}` for `abort()`. The two-threads rule is the signal
+path's, now shared (`enter`, `Entry` and the `Scratch` buffers moved out of `mod unix`): the first
+thread in writes the report and passes the exception on, so the process dies of it with its code
+as the exit code; another thread waits up to `CONCURRENT_CRASH_WAIT_MS`, then ends the process
+with its own code; a fault on the writing thread inside the handler passes on at once. "A stack
+for it": `guard_current_thread` on Windows calls `SetThreadStackGuarantee` for
+`CRASH_SIGNAL_STACK_BYTES` (64 KiB), so a stack overflow leaves the handler room, and records the
+thread's name in a const thread-local the handler reads. A panic's report now has a stack on
+Windows too. Tests: `tests/crash.rs` now includes `tests/crash/unix.rs` (the old file, unchanged
+but for the panic location's file name) and `tests/crash/windows.rs`:
+`an_access_violation_writes_a_report_and_the_child_dies_of_it` (exit code `0xC0000005`, kind
+`Exception(0xC0000005)`, thread `crashing`, frames), `a_panic_writes_a_report_with_a_stack` and
+`a_c_abort_writes_a_report_and_the_child_still_aborts` (exit code 3, `Signal(22)`). Checked here:
+`cargo clippy -p euc_platform --target x86_64-pc-windows-msvc --no-default-features --features
+test-crash-gate --lib` with `-D warnings`, and the Windows test file against a stand-in for
+diagnostics' reader (the dev-dependencies' C builds need a Windows SDK); the Linux crash tests
+pass. Not run here: any Windows test, so the person check below stands.
+
+First Windows run (Ollie's Surface Pro, x86_64 Windows, 2026-12-03, at 56e57616): 5 of 6 passed.
+The access violation and the C abort wrote their reports and their children died of them.
+`a_panic_writes_a_report_with_a_stack` failed on its own assertion that the child exits with
+an error: a panic ends only the thread it is on, which the child joins, so the hook writes the
+report and the process exits 0, as on Unix, whose test never checked the status. The test now
+checks the report alone, plus the panic's location in `crash/windows.rs`, as the Unix test
+does. Second run (the same machine, at pre-rebase ddf99e4c, which is bd98c3c5f here): all 6 passed.
+
+What the handler cannot see, recorded in the module's docs: a vectored handler runs before a
+frame's own `__try`, so a foreign library that handles its own access violation would get a
+report for a crash that never happened (move these codes to an unhandled-exception filter if one
+does); `std::process::abort` and `__fastfail` end the process without raising anything an
+in-process handler sees, so a `panic = "abort"` build is reported by the panic hook only.
+
+Still open:
+- (Met: Ollie ran it on his Surface Pro, x86_64 Windows, MSVC, 2026-12-03. His first run, at pre-rebase 56e57616, passed 5 of 6, and the panic test's status check was the test's bug. His second, at pre-rebase ddf99e4c, which is this PR's bd98c3c5f, passed 6 of 6. The crate and its tests are unchanged since; the KERN-36 euc_kernel change from main is the only difference in the test binary. Evidence: `evidence/plat21-ollie-2026-12-03/crash-tests-surface-pro.txt`, from his messages cmsg_01LTfZgig7JEGHXLqUk7Vi14M61DfQmC5NqmDJfKcoCmTs and cmsg_01LTfZgig7JEGHXLqUk7Vi14J2ZEmx1J9wkuZPcvbaiYKb. Confirmed, delegated qa-lead, Decision Maker, 2026-12-03, reviews/pr916-review.md Addendum: qa-lead.) Person check: on Ollie's Windows machine, run `cargo test -p euc_platform --test crash`: the
+  access violation, the panic and the C abort in a child each write one report diagnostics'
+  reader accepts, and the child still dies of the access violation and the abort. Record the
+  machine and the result here.
+- Person check: the exception path's review: no allocation, lock or formatting in the handler.
+  Record with it (#916 review S1, `reviews/pr916-review.md`): the handler is a vectored one, so it
+  sees first-chance exceptions before any `__try` or SEH frame. A fatal code that a foreign
+  library (a GPU driver, an anti-virus hook) raises and handles itself writes a false report and
+  latches the owner; a later real crash on another thread then takes the lost path, waits
+  `CONCURRENT_CRASH_WAIT_MS` (5 s) and calls `TerminateProcess`, so a second handled first-chance
+  exception kills a healthy process. PLAT-29 is the fix.
 
 ### PLAT-22 Wire the crash hook and hang watchdog into the client and kernel
 
@@ -1789,6 +1846,42 @@ datagram that never comes and never on a machine's speed.
 **Tests.** The same tests pass with the waits replaced; none reads `Instant` for a threshold.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (networking sockets).
+
+### PLAT-29 The Windows crash handler sees only unhandled exceptions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | PLAT-21 | todo |
+
+**Goal.** Filed by the #916 review (`reviews/pr916-review.md` S1, C1). PLAT-21's handler is a
+vectored exception handler, first in line, so it runs on first-chance exceptions before any
+`__try` or SEH frame. A fatal code that a foreign library (a GPU driver, an anti-virus hook)
+raises and handles itself writes a false report and latches the handler's owner. A later real
+crash on another thread then takes the lost path: it waits `CONCURRENT_CRASH_WAIT_MS` (5 s) and
+calls `TerminateProcess`, so a second handled first-chance exception ends a healthy process.
+
+**Steps.**
+1. Move the 14 fatal codes to `SetUnhandledExceptionFilter`, which sees only exceptions no frame
+   handled. Keep the previous filter and call it after the report.
+2. Keep the vectored handler for `STATUS_STACK_OVERFLOW` only, with the existing
+   `SetThreadStackGuarantee`, since a filter may not get the stack to run on after an overflow.
+3. Check that a debugger attached still sees the exception first, and that the C runtime's
+   `SIGABRT` path is unchanged.
+4. Update the module spec's crash paragraph and PLAT-21's notes.
+
+**Tests.** In `tests/crash/windows.rs`, a child that raises an access violation and handles it
+itself (a small C fixture with `__try`/`__except`, built by the test's build script) writes no
+report and goes on; a real access violation on another thread after it still writes exactly one
+report, and the child dies of it. The existing three Windows tests pass unchanged.
+
+**Done when.** The tests above pass on Windows (a person runs them), and the exception-path review
+of PLAT-21 reads the new path.
+
+Still open:
+- Person check: a person runs `cargo test -p euc_platform --features test-crash-gate --test crash`
+  on Windows and records the result.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (crash handling).
 
 ## Module rules for implementers
 

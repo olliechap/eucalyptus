@@ -627,7 +627,7 @@ impl Shape {
         self.pen = p;
     }
 
-    /// A cubic, as quadratics within [`CUBIC_TOLERANCE`] texels of it.
+    /// A cubic, as quadratics within `CUBIC_TOLERANCE` texels of it.
     pub fn cubic_to(&mut self, c1: P, c2: P, p: P) {
         let p0 = self.pen;
         let at = |t: f64| {

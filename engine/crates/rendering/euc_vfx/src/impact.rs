@@ -161,7 +161,7 @@ pub enum ImpactTableIssue {
     UnboundEffect(String),
     UnboundDecals(String),
     /// More than [`MAX_IMPACT_TABLE_ENTRIES`] cues, effect names or decal names: their cooked
-    /// indices are `u16`, and 65,535 is [`NONE`] (VFX-24).
+    /// indices are `u16`, and 65,535 is `NONE` (VFX-24).
     TooLarge {
         what: String,
         count: usize,

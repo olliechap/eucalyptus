@@ -100,7 +100,7 @@ type Corner = (u32, Option<u32>, Option<u32>);
 pub type MtlRead<'a> = dyn FnMut(&str, usize) -> Result<Vec<u8>, AssetError> + 'a;
 
 /// Imports an OBJ at content-relative `path`; `read` fetches its `.mtl` files by
-/// content-relative path, each read bounded by what is left of [`MAX_OBJ_MTL_BYTES`].
+/// content-relative path, each read bounded by what is left of `MAX_OBJ_MTL_BYTES`.
 pub fn import_obj(path: &str, bytes: &[u8], read: &mut MtlRead) -> Result<SceneIr, AssetError> {
     import_obj_capped(path, bytes, read, CAPS)
 }
