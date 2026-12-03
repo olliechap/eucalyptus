@@ -1460,3 +1460,99 @@ fn registered_names_are_the_worlds_own_copies() {
         Some(listed.as_ptr())
     );
 }
+
+// ---------- ECS-33: the cached schedule plan ----------
+
+fn plan_pos(mut q: Query<&mut Position>) {
+    for p in q.iter_mut() {
+        p.0 += 1.0;
+    }
+}
+fn plan_vel(mut q: Query<&mut Velocity>) {
+    for v in q.iter_mut() {
+        v.0 += 1.0;
+    }
+}
+fn plan_read_pos(q: Query<&Position>) {
+    for p in q.iter() {
+        std::hint::black_box(p);
+    }
+}
+fn plan_frame(mut q: Query<&mut Mark>) {
+    for m in q.iter_mut() {
+        m.0 += 1;
+    }
+}
+
+/// Every run's cached plan equals a fresh plan, as systems are added (with anchors, in two
+/// labels) between runs in both modes, and when an exclusive system runs another schedule from
+/// inside its body.
+#[test]
+fn a_cached_plan_equals_a_fresh_replan() {
+    let mut world = World::new(WorldDesc::default());
+    for _ in 0..4 {
+        let e = world.spawn();
+        world.insert(e, Position(0.0)).unwrap();
+        world.insert(e, Velocity(0.0)).unwrap();
+        world.insert(e, Mark(0)).unwrap();
+    }
+    let check = |world: &mut World| {
+        for mode in [ExecutorMode::Parallel, ExecutorMode::Deterministic] {
+            world.set_executor(mode);
+            world.run_schedule();
+            world.run_label(ScheduleLabel::Frame);
+            for label in [ScheduleLabel::Tick, ScheduleLabel::Frame] {
+                let [cached, fresh] = world.plan_against_fresh(label, mode);
+                assert_eq!(cached, fresh, "{label:?} {mode:?}");
+            }
+            let shown: Vec<Vec<&str>> = world.last_plan().to_vec();
+            let fresh = world.plan(ScheduleLabel::Frame, mode);
+            assert_eq!(shown, fresh.names, "last_plan shows the last run's plan");
+        }
+    };
+    world.add_fn_system(plan_pos).unwrap();
+    world.add_fn_system(plan_vel).unwrap();
+    check(&mut world);
+    world.add_fn_system(plan_read_pos).unwrap();
+    world
+        .add_fn_system_to(ScheduleLabel::Frame, plan_frame)
+        .unwrap();
+    check(&mut world);
+    world.add_system_before(
+        "plan_vel",
+        SystemDesc {
+            name: "first",
+            reads: &[],
+            writes: &[],
+        },
+        |_| {},
+    );
+    world.add_system_after(
+        "plan_pos",
+        SystemDesc {
+            name: "after_pos",
+            reads: &["Position"],
+            writes: &[],
+        },
+        |_| {},
+    );
+    check(&mut world);
+    // An exclusive system that runs the Frame schedule from inside its body, while its own
+    // body is out of its slot: the plans it makes and keeps match fresh ones.
+    world
+        .add_fn_system(|world: &mut World| world.run_label(ScheduleLabel::Frame))
+        .unwrap();
+    check(&mut world);
+    check(&mut world);
+    // A nested run of the schedule the outer run holds plans its own copy and keeps one.
+    world.add_scheduled_system(
+        ScheduleLabel::Frame,
+        SystemDesc {
+            name: "nested_frame",
+            reads: &[],
+            writes: &[],
+        },
+        |_| {},
+    );
+    check(&mut world);
+}

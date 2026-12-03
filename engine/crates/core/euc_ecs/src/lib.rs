@@ -616,8 +616,8 @@ struct WaveSlot {
     done: bool,
 }
 
-/// Claims every slot's parameters from one pool split off `world`, then runs the calls at once
-/// on `jobs` (or in order without a pool) and waits for them all. Each call is a kernel job
+/// Claims each slot's parameters from one pool split off `world` and runs its call at once on
+/// `jobs` (or in order without a pool), then waits for them all. Each call is a kernel job
 /// named after its system, so the kernel's profiler hooks time every system.
 fn run_prepared<'a>(
     world: &'a mut World,
@@ -625,8 +625,10 @@ fn run_prepared<'a>(
     jobs: Option<&euc_kernel::JobSystem>,
 ) {
     let mut pool = system::Pool::new(world);
-    let mut calls = Vec::with_capacity(slots.len());
-    for slot in slots.iter_mut() {
+    // Each call is prepared just before it is spawned, so no list holds them (ECS-33). The
+    // claims are disjoint (the planner put only non-conflicting systems in the wave), so a call
+    // that already runs never sees a later system's claim.
+    let mut calls = slots.iter_mut().map(|slot| {
         let WaveSlot {
             name,
             tick,
@@ -638,8 +640,8 @@ fn run_prepared<'a>(
         let call = body
             .prepare(&mut pool, *tick)
             .expect("a parallel wave holds only function systems");
-        calls.push((*name, nanos, done, call));
-    }
+        (*name, nanos, done, call)
+    });
     let timed = |name: &'static str,
                  nanos: &mut u128,
                  done: &mut bool,
@@ -651,7 +653,7 @@ fn run_prepared<'a>(
     };
     match jobs {
         Some(jobs) => jobs.scope(|scope| {
-            for (name, nanos, done, call) in calls {
+            for (name, nanos, done, call) in calls.by_ref() {
                 let desc = euc_kernel::JobDesc {
                     name,
                     priority: euc_kernel::TaskPriority::Normal,
@@ -685,6 +687,29 @@ fn named_panic<R>(name: &str, f: impl FnOnce() -> R) -> R {
     }
 }
 
+/// A schedule's systems in order and packed into waves, for one executor mode (ECS-33). The
+/// order and waves depend only on each system's label, name, anchors, access and kind, all set
+/// when it is pushed, so a plan stands until the schedule version moves.
+struct Plan {
+    label: ScheduleLabel,
+    mode: ExecutorMode,
+    /// [`World::schedule_version`] when it was planned.
+    version: u64,
+    order: Vec<usize>,
+    waves: Vec<Vec<usize>>,
+    /// The waves by system name, for [`World::last_plan`].
+    names: Vec<Vec<&'static str>>,
+}
+
+/// The lists one schedule run fills and empties, kept in the world between runs so a warm run
+/// reuses their capacity (ECS-33). A run that panics leaves fresh ones behind.
+#[derive(Default)]
+struct RunLists {
+    ran: Vec<(usize, SyncItem)>,
+    sync: Vec<SyncItem>,
+    slots: Vec<WaveSlot>,
+}
+
 /// What a schedule run applies at its sync point, in system order.
 enum SyncItem {
     Ops(Vec<WorldOp>),
@@ -708,6 +733,9 @@ struct SystemEntry {
     body: Body,
     /// A function system's parameter access; `None` for systems that take the world.
     access: Option<query::Access>,
+    /// Added with `add_fn_system*` (`Body::Boxed`), recorded at push: the planner reads this,
+    /// not `body`, which a run swaps out while the system runs (ECS-33).
+    boxed: bool,
     nanos: u128,
 }
 
@@ -781,7 +809,15 @@ pub struct World {
     executor: ExecutorMode,
     /// The pool parallel waves run on; without one they run on the calling thread.
     jobs: Option<Arc<euc_kernel::JobSystem>>,
-    last_waves: Vec<Vec<&'static str>>,
+    /// Each schedule's order and waves (ECS-33), planned once and kept until a system is added.
+    plans: Vec<Plan>,
+    /// The plan [`Self::last_plan`] shows: the last schedule run's label and mode.
+    last_run: Option<(ScheduleLabel, ExecutorMode)>,
+    /// Bumped by every change to the systems a plan reads: each push, and any future remove,
+    /// replace or relabel. A cached plan stands while it is unchanged (ECS-33).
+    schedule_version: u64,
+    /// Lists a schedule run fills and empties, kept so a warm run reuses them (ECS-33).
+    run_lists: RunLists,
     tag: MemTag,
     /// Bumped when the table list is rebuilt, so cached query matches start again.
     archetype_epoch: u64,
@@ -826,7 +862,10 @@ impl World {
             change_tick: AtomicU64::new(1),
             executor: ExecutorMode::Deterministic,
             jobs: None,
-            last_waves: Vec::new(),
+            plans: Vec::new(),
+            last_run: None,
+            schedule_version: 0,
+            run_lists: RunLists::default(),
             tag: MemTag::Ecs,
             archetype_epoch: 0,
             guids: BTreeMap::new(),
@@ -896,7 +935,9 @@ impl World {
     }
 
     pub fn last_plan(&self) -> &[Vec<&'static str>] {
-        &self.last_waves
+        self.last_run
+            .and_then(|(label, mode)| self.cached_plan(label, mode))
+            .map_or(&[], |plan| &plan.names)
     }
 
     /// Register a component. Storage is fixed the first time a type is registered or stored:
@@ -1454,6 +1495,7 @@ impl World {
         desc: SystemDesc,
         system: impl FnMut(&mut World) + Send + 'static,
     ) {
+        self.schedule_version += 1;
         self.systems.push(SystemEntry {
             desc: interned_desc(desc),
             label: ScheduleLabel::Tick,
@@ -1462,6 +1504,7 @@ impl World {
             run_if: None,
             body: Body::Legacy(Box::new(system)),
             access: None,
+            boxed: false,
             nanos: 0,
         });
     }
@@ -2102,22 +2145,48 @@ impl World {
             Some(Anchor::After(name)) => (None, Some(intern(name))),
             None => (None, None),
         };
+        self.schedule_version += 1;
         self.systems.push(SystemEntry {
             desc: interned_desc(desc),
             label,
             before,
             after,
             run_if,
+            boxed: matches!(body, Body::Boxed(_)),
             body,
             access: access.map(query::Access::interned),
             nanos: 0,
         });
     }
 
-    fn execute(&mut self, label: ScheduleLabel, mode: ExecutorMode) {
+    /// The plan for `label` in `mode` while it still stands.
+    fn cached_plan(&self, label: ScheduleLabel, mode: ExecutorMode) -> Option<&Plan> {
+        self.plans.iter().find(|plan| {
+            plan.label == label && plan.mode == mode && plan.version == self.schedule_version
+        })
+    }
+
+    /// Takes `label`'s plan in `mode` out of the cache, or plans it if none stands. A run inside
+    /// a system's run (an exclusive system running a schedule) whose plan the outer run holds
+    /// plans its own copy.
+    fn take_plan(&mut self, label: ScheduleLabel, mode: ExecutorMode) -> Plan {
+        let version = self.schedule_version;
+        self.plans.retain(|plan| plan.version == version);
+        if let Some(at) = self
+            .plans
+            .iter()
+            .position(|plan| plan.label == label && plan.mode == mode)
+        {
+            return self.plans.swap_remove(at);
+        }
+        self.plan(label, mode)
+    }
+
+    /// `label`'s order and waves in `mode`, planned from the systems as they stand.
+    fn plan(&self, label: ScheduleLabel, mode: ExecutorMode) -> Plan {
         let order = self.ordered(label);
         let waves = self.pack(&order, mode);
-        self.last_waves = waves
+        let names = waves
             .iter()
             .map(|wave| {
                 wave.iter()
@@ -2125,15 +2194,66 @@ impl World {
                     .collect()
             })
             .collect();
+        Plan {
+            label,
+            mode,
+            version: self.schedule_version,
+            order,
+            waves,
+            names,
+        }
+    }
+
+    /// Puts a plan taken by [`Self::take_plan`] back, unless a system was added since or a run
+    /// inside this one put the same schedule's plan back first.
+    fn keep_plan(&mut self, plan: Plan) {
+        if plan.version == self.schedule_version
+            && self.cached_plan(plan.label, plan.mode).is_none()
+        {
+            self.plans.push(plan);
+        }
+    }
+
+    /// The order and waves the next run of `label` in `mode` uses, then a fresh plan's, for the
+    /// plan-cache test.
+    #[cfg(test)]
+    fn plan_against_fresh(
+        &mut self,
+        label: ScheduleLabel,
+        mode: ExecutorMode,
+    ) -> [(Vec<usize>, Vec<Vec<usize>>); 2] {
+        let cached = self.take_plan(label, mode);
+        let fresh = self.plan(label, mode);
+        let out = [
+            (cached.order.clone(), cached.waves.clone()),
+            (fresh.order, fresh.waves),
+        ];
+        self.keep_plan(cached);
+        out
+    }
+
+    fn execute(&mut self, label: ScheduleLabel, mode: ExecutorMode) {
+        let plan = self.take_plan(label, mode);
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.execute_plan(&plan, mode)));
+        self.keep_plan(plan);
+        self.last_run = Some((label, mode));
+        if let Err(payload) = outcome {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    fn execute_plan(&mut self, plan: &Plan, mode: ExecutorMode) {
+        let Plan { order, waves, .. } = plan;
         let head = SyncItem::Ops(std::mem::take(&mut self.deferred));
-        let mut ran: Vec<(usize, SyncItem)> = Vec::new();
+        let mut lists = std::mem::take(&mut self.run_lists);
+        let ran = &mut lists.ran;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            for wave in &waves {
+            for wave in waves {
                 let together = mode == ExecutorMode::Parallel
                     && wave.len() > 1
                     && wave.iter().all(|index| self.is_function_system(*index));
                 if together {
-                    self.run_wave(wave, &mut ran);
+                    self.run_wave(wave, ran, &mut lists.slots);
                     continue;
                 }
                 for &index in wave {
@@ -2149,10 +2269,15 @@ impl World {
         }));
         // The sync point applies in schedule order, however the waves packed and whatever ran
         // at once, so both executor modes leave the same world.
+        // Each system runs at most once a run, so the keys are distinct and an unstable sort
+        // (which never allocates) gives the same order.
         let position = |index: usize| order.iter().position(|o| *o == index);
-        ran.sort_by_key(|(index, _)| position(*index));
-        let mut sync = vec![head];
-        sync.extend(ran.into_iter().map(|(_, item)| item));
+        lists
+            .ran
+            .sort_unstable_by_key(|(index, _)| position(*index));
+        let mut sync = std::mem::take(&mut lists.sync);
+        sync.push(head);
+        sync.extend(lists.ran.drain(..).map(|(_, item)| item));
         if let Err(payload) = outcome {
             // A system panicked (ECS-26): every body is back in its slot, and the panicking
             // run's own buffer is dropped. What the systems that finished buffered stays
@@ -2161,7 +2286,9 @@ impl World {
             self.keep_pending(sync);
             std::panic::resume_unwind(payload);
         }
-        self.apply_sync(sync);
+        self.apply_sync(&mut sync);
+        lists.sync = sync;
+        self.run_lists = lists;
         self.flip_events();
     }
 
@@ -2207,7 +2334,7 @@ impl World {
     /// A function system with declared access: one a parallel wave may run on a job.
     fn is_function_system(&self, index: usize) -> bool {
         let system = &self.systems[index];
-        matches!(system.body, Body::Boxed(_)) && system.access.is_some()
+        system.boxed && system.access.is_some()
     }
 
     /// Runs a wave of function systems at once on the job pool (ECS-04). The planner put them
@@ -2216,8 +2343,13 @@ impl World {
     ///
     /// Every body taken out for the wave goes back before a panic leaves it (ECS-26), whichever
     /// system or run condition panicked, so no system is left a no-op.
-    fn run_wave(&mut self, wave: &[usize], ran: &mut Vec<(usize, SyncItem)>) {
-        let mut slots = Vec::with_capacity(wave.len());
+    fn run_wave(
+        &mut self,
+        wave: &[usize],
+        ran: &mut Vec<(usize, SyncItem)>,
+        slots: &mut Vec<WaveSlot>,
+    ) {
+        slots.clear();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             for &index in wave {
                 if !self.allowed(index) {
@@ -2242,13 +2374,13 @@ impl World {
                     done: false,
                 });
             }
-            for slot in &mut slots {
+            for slot in slots.iter_mut() {
                 slot.body.update(self);
             }
             let jobs = self.jobs.clone();
-            run_prepared(self, &mut slots, jobs.as_deref());
+            run_prepared(self, slots, jobs.as_deref());
         }));
-        for mut slot in slots {
+        for mut slot in slots.drain(..) {
             // A system whose run did not return drops what it buffered; one that finished
             // keeps it for the sync point, even when a wave-mate panicked.
             if slot.done {
@@ -2283,10 +2415,10 @@ impl World {
     /// When a command panics, its system's body is back in place first (ECS-26), and what had
     /// not applied stays pending for the next sync point: the rest of an exclusive system's
     /// changes and the later systems' (see [`World::keep_pending`]).
-    fn apply_sync(&mut self, sync: Vec<SyncItem>) {
+    fn apply_sync(&mut self, sync: &mut Vec<SyncItem>) {
         // Entities reserved during the run come alive before any command names them.
         self.flush_reserved();
-        let mut items = sync.into_iter();
+        let mut items = sync.drain(..);
         while let Some(item) = items.next() {
             let outcome = match item {
                 // An item that panics part-way drops the rest of itself (one system's changes
@@ -2486,9 +2618,10 @@ impl World {
 
     fn pair_conflict(&self, left: usize, right: usize) -> bool {
         let (l, r) = (&self.systems[left], &self.systems[right]);
-        match (&l.body, &r.body) {
+        // By the kind recorded at push, not `body`, which a run swaps out (ECS-33).
+        match (l.boxed, r.boxed) {
             // Two function systems conflict where their parameters do.
-            (Body::Boxed(_), Body::Boxed(_)) => {
+            (true, true) => {
                 return match (&l.access, &r.access) {
                     (Some(a), Some(b)) => a.conflict_with(b).is_some(),
                     // An exclusive system conflicts with everything.
@@ -2496,8 +2629,8 @@ impl World {
                 };
             }
             // A system that takes the world conflicts with every function system.
-            (Body::Boxed(_), Body::Legacy(_)) | (Body::Legacy(_), Body::Boxed(_)) => return true,
-            (Body::Legacy(_), Body::Legacy(_)) => {}
+            (true, false) | (false, true) => return true,
+            (false, false) => {}
         }
         let a = &l.desc;
         let b = &r.desc;

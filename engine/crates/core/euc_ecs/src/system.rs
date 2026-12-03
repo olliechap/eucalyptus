@@ -80,7 +80,13 @@ impl<'w> Pool<'w> {
             ..
         } = world;
         let mut tables = Vec::with_capacity(archetypes.len());
-        let mut columns = Vec::new();
+        // Sized up front: one allocation however many columns there are (ECS-33).
+        let mut columns = Vec::with_capacity(
+            archetypes
+                .iter()
+                .map(|archetype| archetype.parts().1.len())
+                .sum(),
+        );
         for archetype in archetypes.iter_mut() {
             let start = columns.len();
             let (entities, slots) = archetype.parts_mut();
@@ -125,7 +131,13 @@ impl<'w> Pool<'w> {
     /// The columns of `matched` archetypes and the sparse sets that `access` needs.
     fn claim(&mut self, access: &Access, matched: &[usize], system: &str) -> Claimed<'w> {
         let mut archetypes = Vec::with_capacity(matched.len());
-        let mut columns = Vec::new();
+        // At most every column of every matched table: one allocation however many it takes.
+        let mut columns = Vec::with_capacity(
+            matched
+                .iter()
+                .map(|index| self.archetypes[*index].1.len())
+                .sum(),
+        );
         for &index in matched {
             let (entities, range) = self.archetypes[index].clone();
             let start = columns.len();
@@ -233,16 +245,20 @@ pub struct Query<'w, 's, D: QueryData, F: QueryFilter = ()> {
     _state: QueryMarker<'s, D, F>,
 }
 
-impl<D: QueryData, F: QueryFilter> Query<'_, '_, D, F> {
-    pub fn iter(&self) -> QueryIter<'_, D, F>
+impl<'w, D: QueryData, F: QueryFilter> Query<'w, '_, D, F> {
+    pub fn iter(&self) -> QueryIter<'_, 'w, D, F>
     where
         D: ReadOnlyQueryData,
     {
-        self.claimed.shared().iterate(self.tick, self.since)
+        self.claimed
+            .iter_shared(None, self.tick, self.since)
+            .expect("a whole claim always iterates")
     }
 
-    pub fn iter_mut(&mut self) -> QueryIter<'_, D, F> {
-        self.claimed.unique().iterate(self.tick, self.since)
+    pub fn iter_mut(&mut self) -> QueryIter<'_, 'w, D, F> {
+        self.claimed
+            .iter_unique(None, self.tick, self.since)
+            .expect("a whole claim always iterates")
     }
 
     pub fn get(&self, entity: Entity) -> Option<D::Item<'_>>
@@ -250,21 +266,17 @@ impl<D: QueryData, F: QueryFilter> Query<'_, '_, D, F> {
         D: ReadOnlyQueryData,
     {
         let (archetype, row) = self.index.archetype_row(entity)?;
-        let mut iter: QueryIter<'_, D, F> = self
-            .claimed
-            .shared()
-            .only(archetype)?
-            .iterate(self.tick, self.since);
+        let mut iter: QueryIter<'_, 'w, D, F> =
+            self.claimed
+                .iter_shared(Some(archetype), self.tick, self.since)?;
         iter.at(row)
     }
 
     pub fn get_mut(&mut self, entity: Entity) -> Option<D::Item<'_>> {
         let (archetype, row) = self.index.archetype_row(entity)?;
-        let mut iter: QueryIter<'_, D, F> = self
-            .claimed
-            .unique()
-            .only(archetype)?
-            .iterate(self.tick, self.since);
+        let mut iter: QueryIter<'_, 'w, D, F> =
+            self.claimed
+                .iter_unique(Some(archetype), self.tick, self.since)?;
         iter.at(row)
     }
 }
