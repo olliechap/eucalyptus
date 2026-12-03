@@ -7,13 +7,14 @@
 //! crate a game server links, waiting on its move to a shared crate (ONLN-05).
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use euc_tls::{TlsClient, TlsStream};
 
 use crate::address::{Endpoint, Scheme};
+use crate::deadline::{self, Deadline};
 
 /// The most bytes of one response head (status line and headers), and of a chunked body's
 /// trailer section.
@@ -90,6 +91,15 @@ impl From<std::io::Error> for HttpError {
 enum Stream {
     Plain(TcpStream),
     Tls(Box<TlsStream>),
+}
+
+impl Stream {
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            Stream::Plain(s) => s,
+            Stream::Tls(s) => s.tcp(),
+        }
+    }
 }
 
 impl Read for Stream {
@@ -209,17 +219,19 @@ impl Client {
         self.endpoint.host_header()
     }
 
-    fn connect(&self) -> Result<Conn, HttpError> {
-        let addrs: Vec<_> = (self.endpoint.host.as_str(), self.endpoint.port)
-            .to_socket_addrs()
-            .map_err(|e| HttpError::Connect(format!("{}: {e}", self.endpoint.host)))?
-            .collect();
+    /// A new connection, within `deadline`: the name lookup, the connect and the TLS handshake.
+    fn connect(&self, deadline: &mut Deadline) -> Result<Conn, HttpError> {
+        let left = deadline.remaining().ok_or_else(deadline::timed_out)?;
+        let addrs = deadline::resolve(&self.endpoint.host, self.endpoint.port, left)
+            .map_err(HttpError::Connect)?;
         let mut last = format!("{} has no address", self.endpoint.host);
         for addr in addrs {
-            match TcpStream::connect_timeout(&addr, self.timeout) {
+            let left = deadline.remaining().ok_or_else(deadline::timed_out)?;
+            match TcpStream::connect_timeout(&addr, left.min(self.timeout)) {
                 Ok(tcp) => {
                     tcp.set_read_timeout(Some(self.timeout))?;
                     tcp.set_write_timeout(Some(self.timeout))?;
+                    deadline.watch(&tcp);
                     let _ = tcp.set_nodelay(true);
                     let stream = match (&self.endpoint.scheme, &self.tls) {
                         (Scheme::Https, Some(tls)) => Stream::Tls(Box::new(
@@ -242,14 +254,15 @@ impl Client {
         Err(HttpError::Connect(last))
     }
 
-    fn take(&self) -> Result<Conn, HttpError> {
+    fn take(&self, deadline: &mut Deadline) -> Result<Conn, HttpError> {
         let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
         match idle {
             Some(mut conn) => {
                 conn.reused = true;
+                deadline.watch(conn.io.get_ref().tcp());
                 Ok(conn)
             }
-            None => self.connect(),
+            None => self.connect(deadline),
         }
     }
 
@@ -260,105 +273,164 @@ impl Client {
         }
     }
 
-    /// Sends one request and reads its answer. A reused connection the server had closed is
-    /// retried once on a fresh one.
+    /// Sends one request and reads its answer, all within the timeout (APIPE-44). A reused
+    /// connection the server had closed is retried once on a fresh one, in the same time.
     pub(crate) fn send(&self, wire: &Wire) -> Result<Response, HttpError> {
-        let mut conn = self.take()?;
+        let mut deadline = Deadline::new(self.timeout);
+        let result = self.send_within(wire, &mut deadline);
+        let fired = deadline.finish();
+        match result {
+            // The connection was shut down under the request: whatever it failed with, it ran
+            // out of time.
+            Err(_) if fired => Err(HttpError::Io(deadline::timed_out())),
+            Ok((response, conn)) => {
+                if let (false, Some(mut conn)) = (fired, conn) {
+                    conn.reused = false;
+                    self.give_back(conn);
+                }
+                Ok(response)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// [`Client::send`]'s answer, and its connection when it may carry another request.
+    fn send_within(
+        &self,
+        wire: &Wire,
+        deadline: &mut Deadline,
+    ) -> Result<(Response, Option<Conn>), HttpError> {
+        let mut conn = self.take(deadline)?;
         let result = exchange(&mut conn, wire, self.max_body);
-        let (mut conn, result) = match result {
+        let (conn, result) = match result {
             // A stale keep-alive connection, never a timeout: that would double the wait.
-            Err(HttpError::Closed) if conn.reused => {
-                let mut fresh = self.connect()?;
+            Err(HttpError::Closed) if conn.reused && deadline.remaining().is_some() => {
+                let mut fresh = self.connect(deadline)?;
                 let result = exchange(&mut fresh, wire, self.max_body);
                 (fresh, result)
             }
-            Err(HttpError::Io(ref e)) if conn.reused && !is_timeout(e) => {
-                let mut fresh = self.connect()?;
+            Err(HttpError::Io(ref e))
+                if conn.reused && !is_timeout(e) && deadline.remaining().is_some() =>
+            {
+                let mut fresh = self.connect(deadline)?;
                 let result = exchange(&mut fresh, wire, self.max_body);
                 (fresh, result)
             }
             other => (conn, other),
         };
         let response = result?;
-        if response.keep_alive {
-            conn.reused = false;
-            self.give_back(conn);
-        }
-        Ok(response)
+        let keep = response.keep_alive.then_some(conn);
+        Ok((response, keep))
     }
 
     /// Sends bodiless-answer requests (HEAD) back to back on one connection, in windows of
     /// [`PIPELINE_WINDOW`], and returns their statuses in order. If the server closes the
-    /// connection, the unanswered requests go again on a new one.
+    /// connection, the unanswered requests go again on a new one. Each window, its connection
+    /// included, has the timeout as its deadline (APIPE-44).
     pub(crate) fn pipeline(&self, wires: &[Wire]) -> Result<Vec<u16>, HttpError> {
         debug_assert!(wires.iter().all(|w| w.head));
         let mut statuses = Vec::with_capacity(wires.len());
         let mut stalls = 0;
         let mut conn: Option<Conn> = None;
         while statuses.len() < wires.len() {
-            let mut open = match conn.take() {
-                Some(open) => open,
-                None => self.take()?,
+            let mut deadline = Deadline::new(self.timeout);
+            let window = self.pipeline_window(
+                wires,
+                &mut statuses,
+                &mut stalls,
+                conn.take(),
+                &mut deadline,
+            );
+            let fired = deadline.finish();
+            conn = match window {
+                Err(_) if fired => return Err(HttpError::Io(deadline::timed_out())),
+                Err(e) => return Err(e),
+                // A connection shut down just as its window finished is not kept.
+                Ok(next) => next.filter(|_| !fired),
             };
-            let start = statuses.len();
-            let end = (start + PIPELINE_WINDOW).min(wires.len());
-            let mut batch = Vec::new();
-            for wire in &wires[start..end] {
-                batch.extend_from_slice(&wire.bytes);
-            }
-            let written = open
-                .io
-                .get_mut()
-                .write_all(&batch)
-                .and_then(|()| open.io.get_mut().flush());
-            let mut closed = written.is_err();
-            if !closed {
-                for _ in start..end {
-                    match read_response(&mut open.io, true, self.max_body) {
-                        Ok(response) => {
-                            statuses.push(response.status);
-                            if !response.keep_alive {
-                                closed = true;
-                                break;
-                            }
-                        }
-                        Err(HttpError::Closed) => {
-                            closed = true;
-                            break;
-                        }
-                        Err(HttpError::Io(ref e))
-                            if open.reused && statuses.len() == start && !is_timeout(e) =>
-                        {
-                            closed = true;
-                            break;
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-            if statuses.len() == start {
-                stalls += 1;
-                if stalls > MAX_STALLS {
-                    return Err(match written {
-                        Err(e) => HttpError::Io(e),
-                        Ok(()) => HttpError::Closed,
-                    });
-                }
-            } else {
-                stalls = 0;
-            }
-            if !closed {
-                open.reused = false;
-                conn = Some(open);
-            } else if statuses.len() < wires.len() {
-                // A fresh connection for the rest, never a stale pooled one.
-                conn = Some(self.connect()?);
-            }
         }
         if let Some(open) = conn {
             self.give_back(open);
         }
         Ok(statuses)
+    }
+
+    /// One window of [`Client::pipeline`]: the connection to go on with, if any.
+    fn pipeline_window(
+        &self,
+        wires: &[Wire],
+        statuses: &mut Vec<u16>,
+        stalls: &mut usize,
+        conn: Option<Conn>,
+        deadline: &mut Deadline,
+    ) -> Result<Option<Conn>, HttpError> {
+        let mut open = match conn {
+            Some(open) => {
+                deadline.watch(open.io.get_ref().tcp());
+                open
+            }
+            None => self.take(deadline)?,
+        };
+        let start = statuses.len();
+        let end = (start + PIPELINE_WINDOW).min(wires.len());
+        let mut batch = Vec::new();
+        for wire in &wires[start..end] {
+            batch.extend_from_slice(&wire.bytes);
+        }
+        let written = open
+            .io
+            .get_mut()
+            .write_all(&batch)
+            .and_then(|()| open.io.get_mut().flush());
+        let mut closed = written.is_err();
+        if !closed {
+            for _ in start..end {
+                match read_response(&mut open.io, true, self.max_body) {
+                    Ok(response) => {
+                        statuses.push(response.status);
+                        if !response.keep_alive {
+                            closed = true;
+                            break;
+                        }
+                    }
+                    Err(HttpError::Closed) => {
+                        closed = true;
+                        break;
+                    }
+                    Err(HttpError::Io(ref e))
+                        if open.reused && statuses.len() == start && !is_timeout(e) =>
+                    {
+                        closed = true;
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        if closed && deadline.remaining().is_none() {
+            return Err(HttpError::Io(deadline::timed_out()));
+        }
+        if statuses.len() == start {
+            *stalls += 1;
+            if *stalls > MAX_STALLS {
+                return Err(match written {
+                    Err(e) => HttpError::Io(e),
+                    Ok(()) => HttpError::Closed,
+                });
+            }
+        } else {
+            *stalls = 0;
+        }
+        if !closed {
+            open.reused = false;
+            Ok(Some(open))
+        } else if statuses.len() < wires.len() {
+            // A fresh connection for the rest, never a stale pooled one; it gets its own
+            // window's time.
+            Ok(Some(self.connect(&mut Deadline::new(self.timeout))?))
+        } else {
+            Ok(None)
+        }
     }
 }
 
