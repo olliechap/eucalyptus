@@ -698,13 +698,34 @@ wire_struct! {
         pub excused_before_history: u64,
         pub excused_resyncs: u64,
         /// The newest predicted tick at the excused window's first tick, and the one at which
-        /// the client next compared a state inside its history after the window's last snap.
+        /// the client next compared a state inside its history after the window's last snap, or
+        /// its last skip of a state older than the ring (NETC-45).
         pub excused_from_tick: Option<u64>,
         pub recovered_tick: Option<u64>,
         /// The predicted tick of the first judged snap or stale skip.
         pub first_bad_tick: Option<u64>,
+        /// NETC-45: entity states older than the ring skipped, not snapped to, after a compare
+        /// inside the history: in all, after the warm-up outside an excused window (reported)
+        /// and inside one.
+        pub too_old_skipped: u64,
+        pub late_too_old_skipped: u64,
+        pub excused_too_old_skipped: u64,
+        /// Skip windows opened, the ones a compare inside the history closed, and the longest
+        /// of those in predicted ticks.
+        pub skip_windows: u64,
+        pub skip_windows_recovered: u64,
+        pub longest_skip_window_ticks: u64,
+        /// Each recovered window's recovery: the newest predicted tick at the compare inside the
+        /// history that closed it, the first [`PREDICTION_RECOVERIES_KEPT`] of them.
+        pub skip_window_recoveries: Vec<u64>,
+        /// After the warm-up: skips taken at or past their window's deadline, `ring_ticks`
+        /// after its first skip (judged: the rule cannot take one).
+        pub late_skips_past_deadline: u64,
     }
 }
+
+/// The skip windows' recoveries a [`PredictionRow`] lists (NETC-45).
+pub const PREDICTION_RECOVERIES_KEPT: usize = 64;
 
 impl PredictionRow {
     /// Why the row fails client `client`, or `None`.
@@ -737,6 +758,11 @@ impl PredictionRow {
                 "client {client} skipped {} states as from before its history when the history had run a whole {}-tick ring{at}",
                 self.late_stale_skips, self.ring_ticks
             ))
+        } else if self.late_skips_past_deadline > 0 {
+            Some(format!(
+                "client {client} skipped {} states older than its history at or past their skip window's deadline, {} ticks after its first skip{at}",
+                self.late_skips_past_deadline, self.ring_ticks
+            ))
         } else {
             None
         }
@@ -751,6 +777,8 @@ pub struct PredictionSample {
     pub history_from: Option<u64>,
     pub ring_ticks: usize,
     pub tick_hz: u32,
+    /// The open skip window (NETC-45): its first skip's newest tick and its deadline.
+    pub skip_window: Option<(u64, u64)>,
 }
 
 impl PredictionSample {
@@ -762,6 +790,7 @@ impl PredictionSample {
             history_from: p.history_from(),
             ring_ticks: p.config().ring_ticks(),
             tick_hz: p.config().tick_hz,
+            skip_window: p.skip_window(),
         }
     }
 }
@@ -783,6 +812,7 @@ impl PredictionWatch {
             history_from,
             ring_ticks,
             tick_hz,
+            skip_window,
         } = sample;
         let d = |now: u64, then: u64| now.saturating_sub(then);
         let too_old = d(stats.too_old, self.last.too_old);
@@ -791,6 +821,11 @@ impl PredictionWatch {
         let resyncs = d(stats.resyncs, self.last.resyncs);
         let ticks = d(stats.predicted_ticks, self.last.predicted_ticks);
         let in_history = d(stats.compared, self.last.compared).saturating_sub(too_old + ahead);
+        let skipped_old = d(stats.too_old_skipped, self.last.too_old_skipped);
+        let recovered = d(
+            stats.skip_windows_recovered,
+            self.last.skip_windows_recovered,
+        );
         let r = &mut self.row;
         r.predicted_ticks = stats.predicted_ticks;
         r.ring_ticks = *ring_ticks as u64;
@@ -801,6 +836,13 @@ impl PredictionWatch {
         r.ahead = stats.ahead;
         r.before_history = stats.before_history;
         r.resyncs = stats.resyncs;
+        r.too_old_skipped = stats.too_old_skipped;
+        r.skip_windows = stats.skip_windows;
+        r.skip_windows_recovered = stats.skip_windows_recovered;
+        r.longest_skip_window_ticks = stats.longest_skip_window_ticks;
+        if recovered > 0 && r.skip_window_recoveries.len() < PREDICTION_RECOVERIES_KEPT {
+            r.skip_window_recoveries.extend(*newest);
+        }
         if stats.predicted_ticks <= r.warmup_ticks {
             r.start_snaps += too_old + ahead;
             r.start_before_history += skipped;
@@ -811,6 +853,7 @@ impl PredictionWatch {
             r.excused_snaps += too_old + ahead;
             r.excused_before_history += skipped;
             r.excused_resyncs += resyncs;
+            r.excused_too_old_skipped += skipped_old;
         } else {
             r.late_predicted_ticks += ticks;
             r.late_in_history += in_history;
@@ -829,14 +872,26 @@ impl PredictionWatch {
             if stale {
                 r.late_stale_skips += skipped;
             }
-            if r.first_bad_tick.is_none() && (too_old + ahead > 0 || stale) {
+            r.late_too_old_skipped += skipped_old;
+            // NETC-45: a skip older than the ring is only inside its window, before the deadline
+            // `ring_ticks` after the window's first skip. The skips seen now were taken on one
+            // of the ticks predicted since the last observation, inside the window still open:
+            // the oldest of them is the slack.
+            let past_deadline = skipped_old > 0
+                && newest
+                    .zip(*skip_window)
+                    .is_some_and(|(n, (_, until))| n.saturating_sub(ticks) >= until);
+            if past_deadline {
+                r.late_skips_past_deadline += skipped_old;
+            }
+            if r.first_bad_tick.is_none() && (too_old + ahead > 0 || stale || past_deadline) {
                 r.first_bad_tick = *newest;
             }
         }
         // The recovery from an excused window: the first compare inside the history after its
-        // last snap.
-        if r.excused_snaps > 0 {
-            if excused && too_old + ahead > 0 {
+        // last snap, or after its last skip of a state older than the ring (NETC-45).
+        if r.excused_snaps + r.excused_too_old_skipped > 0 {
+            if excused && too_old + ahead + skipped_old > 0 {
                 r.recovered_tick = None;
             } else if r.recovered_tick.is_none() && in_history > 0 {
                 r.recovered_tick = *newest;
@@ -1394,6 +1449,8 @@ mod tests {
         watch: PredictionWatch,
         stats: euc_netcode::PredictionStats,
         from: u64,
+        /// The open skip window (NETC-45).
+        window: Option<(u64, u64)>,
     }
 
     impl Feed {
@@ -1402,6 +1459,7 @@ mod tests {
                 watch: PredictionWatch::default(),
                 stats: euc_netcode::PredictionStats::default(),
                 from: 1,
+                window: None,
             }
         }
 
@@ -1418,9 +1476,31 @@ mod tests {
                     history_from: Some(self.from),
                     ring_ticks: 16,
                     tick_hz: 60,
+                    skip_window: self.window,
                 },
                 excused,
             );
+        }
+
+        /// NETC-45: one tick that compares `compared` states inside the history and skips `old`
+        /// states older than the ring, opening a skip window of 16 ticks at the first skip and
+        /// closing it, recovered, at the next compare. As in a client, the reconcile runs at the
+        /// newest tick before the tick predicted.
+        fn tick_old(&mut self, compared: u64, old: u64, excused: bool) {
+            let newest = self.stats.predicted_ticks;
+            if old > 0 && self.window.is_none() {
+                self.window = Some((newest, newest + 16));
+                self.stats.skip_windows += 1;
+            }
+            self.stats.too_old_skipped += old;
+            if compared > 0
+                && let Some((from, _)) = self.window.take()
+            {
+                self.stats.skip_windows_recovered += 1;
+                self.stats.longest_skip_window_ticks =
+                    self.stats.longest_skip_window_ticks.max(newest - from);
+            }
+            self.tick(compared, 0, 0, excused);
         }
 
         fn row(&self) -> &PredictionRow {
@@ -1490,6 +1570,68 @@ mod tests {
         );
         assert_eq!((r.excused_snaps, r.excused_before_history), (3, 3));
         assert_eq!(r.fault(0), None, "{r:?}");
+        // NETC-45: an excused window with no snap, only states older than the ring skipped:
+        // the recovery is the first compare inside the history after its last skip.
+        let mut f = Feed::new();
+        for _ in 0..150 {
+            f.tick(1, 0, 0, false);
+        }
+        f.tick_old(1, 0, true);
+        f.tick_old(0, 2, true);
+        f.tick_old(0, 0, true);
+        f.tick_old(0, 1, true);
+        assert_eq!(f.row().recovered_tick, None);
+        f.tick_old(1, 0, true);
+        let r = f.row();
+        assert_eq!(
+            (r.excused_from_tick, r.recovered_tick),
+            (Some(151), Some(155))
+        );
+        assert_eq!(
+            (
+                r.excused_snaps,
+                r.excused_too_old_skipped,
+                r.too_old_skipped
+            ),
+            (0, 3, 3)
+        );
+        assert_eq!(
+            (
+                r.skip_windows,
+                r.skip_windows_recovered,
+                r.longest_skip_window_ticks
+            ),
+            (1, 1, 3)
+        );
+        assert_eq!(r.skip_window_recoveries, vec![155]);
+        assert_eq!(r.fault(0), None, "{r:?}");
+    }
+
+    /// NETC-45: after the warm-up, skips of states older than the ring inside their window are
+    /// reported and pass; one taken at or past the window's deadline fails the row.
+    #[test]
+    fn the_prediction_row_judges_a_skip_past_its_window_s_deadline() {
+        let mut f = Feed::new();
+        for _ in 0..150 {
+            f.tick(1, 0, 0, false);
+        }
+        // A window opened by a reconcile at newest tick 150 closes 16 ticks later, at 166:
+        // skips by the reconciles at 150 to 165 are inside. Each is seen a tick later.
+        f.tick_old(0, 1, false);
+        for _ in 0..14 {
+            f.tick_old(0, 1, false);
+        }
+        f.tick_old(0, 1, false);
+        assert_eq!(f.row().late_too_old_skipped, 16);
+        assert_eq!(f.row().fault(0), None, "{:?}", f.row());
+        f.tick_old(0, 1, false);
+        let r = f.row();
+        assert_eq!(r.late_skips_past_deadline, 1, "{r:?}");
+        let why = r.fault(0).unwrap();
+        assert!(
+            why.contains("deadline") && why.contains("tick 167"),
+            "{why}"
+        );
     }
 
     fn fired(rows: &[(u32, u64, u64)]) -> BTreeMap<u32, (u64, u64)> {

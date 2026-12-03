@@ -1811,6 +1811,7 @@ dependencies = [
  "euc_kernel",
  "euc_math",
  "euc_memory",
+ "euc_netcode",
  "euc_netcode_macros",
  "euc_physics",
  "euc_reflect",

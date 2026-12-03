@@ -1,0 +1,2 @@
+host: Model name: Intel(R) Xeon(R) Processor @ 2.10GHz; 4 cores; 15 GB; Linux 6.18.44-fc-v1157; KVM VM (cloud container, shared)
+engine commit: 2b13e2947b2d (the fix; the runs' build identity)

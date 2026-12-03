@@ -42,6 +42,8 @@ euc_agent_surface = { workspace = true, features = ["host"] }
 euc_memory = { workspace = true }
 serde_json = { workspace = true }
 euc_verify_harness = { workspace = true }
+# tests/prediction.rs forces a state down the too-old branch inside a skip window (NETC-45).
+euc_netcode = { path = ".", default-features = false, features = ["test-net"] }
 
 # The allocation count runs alone, without libtest's threads.
 [[test]]

@@ -107,6 +107,11 @@ pub struct ReconcileReport {
     pub components_mismatched: Vec<&'static str>,
     /// Server states older than the history ring: the entity snapped to them.
     pub too_old: u32,
+    /// Server states older than the history ring that were skipped, not snapped to: taken
+    /// after a compare inside the history, inside a skip window of `ring_ticks` predicted ticks
+    /// from the first skip, for the states in flight across a stall (NETC-45). A skip writes
+    /// nothing; the first state back inside the ring is compared as usual.
+    pub too_old_skipped: u32,
     /// Server states inside the ring's window but from before the current history began (a
     /// snap, a resync or the first predicted tick started it): skipped, neither compared nor
     /// snapped, their values kept for the first state inside the history (NETC-28).
@@ -144,6 +149,14 @@ pub struct PredictionStats {
     pub before_history: u64,
     /// Server states the client snapped to: `too_old` plus `ahead` (NETC-28).
     pub snaps: u64,
+    /// See [`ReconcileReport::too_old_skipped`] (NETC-45).
+    pub too_old_skipped: u64,
+    /// Skip windows opened: the first too-old state skipped after a compare inside the history.
+    pub skip_windows: u64,
+    /// Of those, the ones a compare inside the history closed; the rest ended in a snap.
+    pub skip_windows_recovered: u64,
+    /// The longest skip window a compare closed, in predicted ticks from its first skip.
+    pub longest_skip_window_ticks: u64,
     pub late_ownership: u64,
     pub resyncs: u64,
     /// Predicted spawns a server entity matched by key (NETC-14).
@@ -301,6 +314,12 @@ pub struct PredictionClient {
     /// their pending values are kept, and compared whole with the first state inside the
     /// history. Sorted by entity.
     carried: Vec<(Entity, u64)>,
+    /// Whether a compare inside the history happened since the last snap or resync: only then is
+    /// a state older than the ring skipped instead of snapped to (NETC-45).
+    armed: bool,
+    /// The open skip window: the newest predicted tick at its first skip, and the newest tick
+    /// before which a too-old state may still be skipped (`ring_ticks` later).
+    skip_window: Option<(u64, u64)>,
     /// Whether the last reconcile snapped, and the newest tick of the last snap warning: one
     /// warning a streak of snapping reconciles, at most one a `tick_hz` predicted ticks.
     snapping: bool,
@@ -375,6 +394,8 @@ impl PredictionClient {
             newest: None,
             history_from: None,
             carried: Vec::new(),
+            armed: false,
+            skip_window: None,
             snapping: false,
             snap_warned: None,
             seen: BTreeMap::new(),
@@ -423,6 +444,18 @@ impl PredictionClient {
 
     #[cfg(not(feature = "test-net"))]
     fn take_forced_too_old(&mut self, _entity: Entity) -> bool {
+        false
+    }
+
+    /// Whether `entity`'s next compared state is forced down the too-old branch, without taking
+    /// it.
+    #[cfg(feature = "test-net")]
+    fn is_forced_too_old(&self, entity: Entity) -> bool {
+        self.forced_too_old.contains(&entity)
+    }
+
+    #[cfg(not(feature = "test-net"))]
+    fn is_forced_too_old(&self, _entity: Entity) -> bool {
         false
     }
 
@@ -494,6 +527,12 @@ impl PredictionClient {
     /// window from before it are skipped.
     pub fn history_from(&self) -> Option<u64> {
         self.history_from
+    }
+
+    /// The open skip window (NETC-45): the newest predicted tick at its first skip, and the
+    /// newest tick before which a state older than the ring may still be skipped.
+    pub fn skip_window(&self) -> Option<(u64, u64)> {
+        self.skip_window
     }
 
     /// Entities whose skipped server values are kept for the first state inside the history
@@ -627,6 +666,9 @@ impl PredictionClient {
         // The history starts again at the next predicted tick.
         self.history_from = None;
         self.carried.clear();
+        // Nothing compared inside the new history yet: a state older than the ring snaps.
+        self.armed = false;
+        self.skip_window = None;
         for c in lock(&self.shared).iter_mut() {
             c.clear();
         }
@@ -1344,6 +1386,39 @@ impl PredictionClient {
         }
     }
 
+    /// The skip rule after one reconcile (NETC-45): a snap disarms it and drops the window; a
+    /// compare inside the history arms it and closes the window as recovered; a first skip
+    /// opens a window of `ring_ticks` predicted ticks.
+    fn update_skip_window(
+        &mut self,
+        report: &ReconcileReport,
+        snap: bool,
+        in_history: bool,
+        newest: u64,
+    ) {
+        if snap {
+            self.armed = false;
+            self.skip_window = None;
+            return;
+        }
+        if report.too_old_skipped > 0 && self.skip_window.is_none() {
+            self.skip_window = Some((newest, newest + self.ring.len() as u64));
+            self.stats.skip_windows += 1;
+        }
+        if in_history {
+            self.armed = true;
+            if let Some((from, _)) = self.skip_window.take() {
+                let ticks = newest - from;
+                self.stats.skip_windows_recovered += 1;
+                self.stats.longest_skip_window_ticks =
+                    self.stats.longest_skip_window_ticks.max(ticks);
+                tracing::debug!(
+                    "netcode: skipped server states older than the history for {ticks} ticks after a stall, then compared inside it at tick {newest}"
+                );
+            }
+        }
+    }
+
     /// One warning a streak of snapping reconciles, at most one a second of predicted ticks
     /// (never wall clock: this runs on the fixed tick).
     /// Returns whether it warned.
@@ -1414,6 +1489,9 @@ impl PredictionClient {
         entities.sort_unstable_by_key(|e| e.to_bits());
         entities.dedup();
         let oldest = newest + 1 - (self.ring.len() as u64).min(newest + 1);
+        // The skip rule's state at the start of this reconcile (NETC-45).
+        let armed = self.armed;
+        let skip_open = self.skip_window.is_none_or(|(_, until)| newest < until);
         // What the world held before any correction, for the visual error.
         if !entities.is_empty()
             && let Some(set) = self.set.as_ref()
@@ -1426,6 +1504,8 @@ impl PredictionClient {
         let mut snap = false;
         // The first state snapped to, and why, for the warning.
         let mut first_snap: Option<(u64, &'static str)> = None;
+        // Whether a state was compared inside the history.
+        let mut in_history = false;
         for &e in &entities {
             let Some(t) = lock(&self.shared)
                 .iter()
@@ -1462,6 +1542,22 @@ impl PredictionClient {
                     Ok(k) => self.carried[k].1 = t,
                     Err(k) => self.carried.insert(k, (e, t)),
                 }
+                continue;
+            }
+            // A state older than the ring, after a compare inside the history: the states in
+            // flight across a stall (NETC-45). Skipped and counted inside a window of a ring's
+            // ticks from the first skip; it writes nothing, and the first state back inside the
+            // ring supersedes it on the snapshot stream (every predicted component is on it,
+            // NETC-31). Unarmed (since a snap or resync), past the window, or forced, it snaps
+            // below as before.
+            if t < oldest
+                && armed
+                && skip_open
+                && !self.is_forced_too_old(e)
+                && (world.get::<Predicted>(e).is_some()
+                    || world.get::<PredictedDespawn>(e).is_some())
+            {
+                report.too_old_skipped += 1;
                 continue;
             }
             // A server state at or after a predicted despawn overrules it: the entity is
@@ -1501,6 +1597,7 @@ impl PredictionClient {
                 snap = true;
                 continue;
             };
+            in_history = true;
             if overruled {
                 let _ = world.insert(e, state(ServerStateOutcome::Corrected));
                 wrong.push((e, t));
@@ -1536,6 +1633,7 @@ impl PredictionClient {
             self.capture(world, newest);
             self.history_from = Some(newest);
         }
+        self.update_skip_window(&report, snap, in_history, newest);
         let _ = self.warn_snap(first_snap, newest);
         if report.before_history > 0 {
             tracing::debug!(
@@ -1649,6 +1747,7 @@ impl PredictionClient {
         s.ahead += u64::from(report.ahead);
         s.before_history += u64::from(report.before_history);
         s.snaps += u64::from(report.too_old) + u64::from(report.ahead);
+        s.too_old_skipped += u64::from(report.too_old_skipped);
         s.late_ownership += u64::from(report.late_ownership);
         self.last = report.clone();
         report

@@ -1,0 +1,102 @@
+    Finished `release` profile [optimized] target(s) in 0.18s
+     Running `target/release/xtask soak net --transport udp --minutes 10 --clients 16 --seed 2 --loss 1 --out /tmp/claude-0/runs/udp-seed2-loss1.json`
+building eucalyptus-session, then net-soak, from 2b13e2947b2d
+net soak over UDP PASSED: 16 clients, 600 wall s, seed 2, 100 ms round trip, 1% loss (harness:soak, real sockets on one host's loopback, not deterministic; build 2b13e2947b2d)
+  down per client (payload): worst average 22149 B/s, worst 60-tick window 24263 B, worst wall second 24629 B (reported)
+  corrections 48103, visible snaps 0, largest 1.375 m, p99 0.482 m
+  prediction (from connect): compared 923012, inside the history 922974, skipped from before the history 0 (0 at start), snaps after the 120-tick warm-up 0; start-up snaps by client ["1: 4", "2: 6", "4: 8", "5: 4", "6: 4", "7: 4", "9: 8"] (reported)
+  prediction skips of states older than the ring (NETC-45): 0 in 0 windows, 0 recovered, longest 0 ticks, past a window's deadline 0 (judged); by client [] (reported)
+  shots 26869, judged by the server 26864, no verdict by the give-up 5 (0 unexplained); hit confirms (NETC-32) 26864, fire to confirm p50 10 p99 12 max 14 ticks (reported on UDP), judged and unconfirmed 0
+  shot paths (NETC-25, reported): 26869 shots, 26864 heard in time; never fired 0, fired late 0, fired on a synthesised frame 0, fired on a real frame with no claim 0, mismatched claim 0, verdict late 0, phantom 5, first fired in re-simulation 0, unexplained 0; claims in time 26827, late only 37, dropped past the newest three 0, never received 5, mismatched 0; server phantoms 5 (4 confirmed by a sent release); fire tick less predicted [(-2, 2), (-1, 3), (0, 26856), (1, 5), (2, 3)]
+  input causes (NETC-25): synthesised ticks: one interval late 340, two or more intervals late 38, unaccounted gap 0, client late 123, margin drift 90, in host before take 0, during take frame 25, flood cap 0, unknown 0; late frames (late-bump steps): one interval late 338, two or more intervals late 38, unaccounted gap 0, client late 122, margin drift 90, in host before take 0, during take frame 25, flood cap 0, unknown 0; beside unheard shots within 1 tick: one interval late 2, two or more intervals late 0, unaccounted gap 0, client late 1, margin drift 0, in host before take 0, during take frame 0, flood cap 0, unknown 0; further: one interval late 2, two or more intervals late 0, unaccounted gap 0, client late 0, margin drift 0, in host before take 0, during take frame 0, flood cap 0, unknown 0; distances [("client_late", 1, 1), ("one_interval_late", 1, 2), ("one_interval_late", 2, 2)]; synthesised ticks by (run length, place) [(1, 1, 337), (2, 1, 38), (2, 2, 3)]; lost messages 5776 in runs [(1, 5662), (2, 57)] (conditioner's upstream drops Some(5807), its drop log 5773 dropped and 0 maybe); burst E 2.63 from the conditioner's drop log, bound 8
+  input timing, client 0: target 1.886 (p50 1.682, p99 2.320, p99 after the first 60 s 2.357; at the 3-tick clamp 0 takes, longest 0 ticks), J 0.356, late bump 0.268, margin p5 1.233 p50 1.304 (ticks), recovered 591, ahead of the window 0
+  input timing, client 1: target 2.272 (p50 1.896, p99 3.000, p99 after the first 60 s 3.000; at the 3-tick clamp 913 takes, longest 533 ticks), J 0.310, late bump 0.625, margin p5 0.674 p50 1.675 (ticks), recovered 591, ahead of the window 0
+  input timing, client 2: target 2.038 (p50 1.788, p99 3.000, p99 after the first 60 s 2.595; at the 3-tick clamp 369 takes, longest 368 ticks), J 0.379, late bump 0.506, margin p5 0.484 p50 1.483 (ticks), recovered 547, ahead of the window 0
+  input timing, client 3: target 2.827 (p50 1.591, p99 3.000, p99 after the first 60 s 2.940; at the 3-tick clamp 695 takes, longest 372 ticks), J 0.476, late bump 1.250, margin p5 1.190 p50 1.199 (ticks), recovered 552, ahead of the window 0
+  input timing, client 4: target 2.533 (p50 1.826, p99 3.000, p99 after the first 60 s 3.000; at the 3-tick clamp 960 takes, longest 558 ticks), J 0.609, late bump 0.625, margin p5 0.563 p50 1.562 (ticks), recovered 576, ahead of the window 0
+  input timing, client 5: target 2.498 (p50 1.679, p99 3.000, p99 after the first 60 s 2.650; at the 3-tick clamp 402 takes, longest 368 ticks), J 0.274, late bump 0.813, margin p5 1.130 p50 1.375 (ticks), recovered 578, ahead of the window 0
+  input timing, client 6: target 2.257 (p50 1.688, p99 3.000, p99 after the first 60 s 2.130; at the 3-tick clamp 381 takes, longest 374 ticks), J 0.214, late bump 0.533, margin p5 1.374 p50 1.391 (ticks), recovered 512, ahead of the window 0
+  input timing, client 7: target 1.778 (p50 1.723, p99 3.000, p99 after the first 60 s 2.990; at the 3-tick clamp 613 takes, longest 375 ticks), J 0.329, late bump 0.316, margin p5 1.131 p50 2.103 (ticks), recovered 709, ahead of the window 0
+  input timing, client 8: target 2.981 (p50 1.949, p99 3.000, p99 after the first 60 s 3.000; at the 3-tick clamp 995 takes, longest 402 ticks), J 0.476, late bump 1.250, margin p5 0.716 p50 1.717 (ticks), recovered 572, ahead of the window 0
+  input timing, client 9: target 2.218 (p50 1.802, p99 3.000, p99 after the first 60 s 2.956; at the 3-tick clamp 611 takes, longest 373 ticks), J 0.361, late bump 0.528, margin p5 0.626 p50 1.628 (ticks), recovered 606, ahead of the window 0
+  input timing, client 10: target 2.197 (p50 2.045, p99 2.589, p99 after the first 60 s 2.600; at the 3-tick clamp 0 takes, longest 0 ticks), J 0.567, late bump 0.491, margin p5 0.949 p50 1.951 (ticks), recovered 624, ahead of the window 0
+  input timing, client 11: target 1.635 (p50 1.638, p99 3.000, p99 after the first 60 s 2.286; at the 3-tick clamp 409 takes, longest 390 ticks), J 0.353, late bump 0.000, margin p5 1.173 p50 1.195 (ticks), recovered 627, ahead of the window 0
+  input timing, client 12: target 2.806 (p50 2.059, p99 3.000, p99 after the first 60 s 2.960; at the 3-tick clamp 695 takes, longest 381 ticks), J 0.334, late bump 1.250, margin p5 0.935 p50 1.937 (ticks), recovered 605, ahead of the window 0
+  input timing, client 13: target 2.280 (p50 1.635, p99 3.000, p99 after the first 60 s 2.334; at the 3-tick clamp 378 takes, longest 373 ticks), J 0.491, late bump 0.379, margin p5 1.094 p50 1.105 (ticks), recovered 683, ahead of the window 0
+  input timing, client 14: target 2.483 (p50 1.980, p99 3.000, p99 after the first 60 s 2.664; at the 3-tick clamp 391 takes, longest 375 ticks), J 0.495, late bump 0.639, margin p5 0.800 p50 1.802 (ticks), recovered 644, ahead of the window 0
+  input timing, client 15: target 2.443 (p50 1.687, p99 3.000, p99 after the first 60 s 3.000; at the 3-tick clamp 931 takes, longest 538 ticks), J 0.251, late bump 0.625, margin p5 1.234 p50 1.306 (ticks), recovered 557, ahead of the window 0
+  late claims (NETC-25 PR 2, L14): unheard with the claim at the server within h = 16 ticks 0 (bar 0); remainder: claim never received 0, past the newest three 0, expired by delay 0; late verdicts 37 (by delay [(1, 23), (2, 9), (3, 3), (7, 1), (10, 1)], max 10 ticks)
+  claims around corrections (NETC-44): first fired in re-simulation 0 (0 after no correction within h, bar 0; 0 on loopback at 0% loss); claims re-sent for a shot the server fired earlier 0 (bar 0); first-time claims held back as replays 0
+  late-claim classes at the server (reported): matched 37 (agreed 35, fire rate 0), expired 0, unmatched 0 (also in ACHT-01's unmatched), duplicate 0, let go by a full queue 0
+  stale aim (P2-13, reported): shots fired on a synthesised frame or late: both hit 0, the server's trace hit and the client's missed 0, the client's hit and the server's missed 0, both missed 0, no trace found 0; phantoms the server's trace hit 5, missed 0
+  after its take, client 0 tick 9247: margin_drift, received 2521 us after the take's poll, 329 us after its frame's end
+  after its take, client 0 tick 10600: margin_drift, received 17234 us after the take's poll, 15227 us after its frame's end
+  after its take, client 0 tick 10601: during_take_frame, received 496 us after the take's poll, -1665 us after its frame's end
+  after its take, client 0 tick 13529: margin_drift, received 4945 us after the take's poll, 2852 us after its frame's end
+  after its take, client 0 tick 15761: during_take_frame, received 1964 us after the take's poll, -671 us after its frame's end
+  after its take, client 1 tick 9247: during_take_frame, received 1313 us after the take's poll, -879 us after its frame's end
+  after its take, client 1 tick 10606: margin_drift, received 37505 us after the take's poll, 36037 us after its frame's end
+  after its take, client 1 tick 10607: margin_drift, received 20857 us after the take's poll, 18702 us after its frame's end
+  after its take, client 1 tick 10608: margin_drift, received 4180 us after the take's poll, 2437 us after its frame's end
+  after its take, client 1 tick 15175: during_take_frame, received 848 us after the take's poll, -2308 us after its frame's end
+  after its take, client 1 tick 19721: margin_drift, received 3525 us after the take's poll, 1643 us after its frame's end
+  after its take, client 1 tick 20758: margin_drift, received 15101 us after the take's poll, 13062 us after its frame's end
+  after its take, client 1 tick 34881: margin_drift, received 191849 us after the take's poll, 189835 us after its frame's end
+  after its take, client 1 tick 34882: margin_drift, received 175198 us after the take's poll, 172636 us after its frame's end
+  after its take, client 1 tick 34883: margin_drift, received 158444 us after the take's poll, 156746 us after its frame's end
+  after its take, client 1 tick 34884: margin_drift, received 141854 us after the take's poll, 140026 us after its frame's end
+  after its take, client 1 tick 34892: client_late, received 72037 us after the take's poll, 69915 us after its frame's end
+  after its take, client 2 tick 9246: margin_drift, received 19133 us after the take's poll, 17175 us after its frame's end
+  after its take, client 2 tick 9247: margin_drift, received 2521 us after the take's poll, 329 us after its frame's end
+  after its take, client 2 tick 15761: during_take_frame, received 1964 us after the take's poll, -671 us after its frame's end
+  after its take, client 2 tick 18994: margin_drift, received 3337 us after the take's poll, 1405 us after its frame's end
+  after its take, client 2 tick 19038: during_take_frame, received 1030 us after the take's poll, -364 us after its frame's end
+  after its take, client 2 tick 35149: margin_drift, received 40034 us after the take's poll, 37607 us after its frame's end
+  after its take, client 2 tick 35150: margin_drift, received 22512 us after the take's poll, 18417 us after its frame's end
+  after its take, client 2 tick 35151: margin_drift, received 6700 us after the take's poll, 4311 us after its frame's end
+  after its take, client 3 tick 11722: during_take_frame, received 470 us after the take's poll, -1554 us after its frame's end
+  after its take, client 3 tick 15761: during_take_frame, received 590 us after the take's poll, -2045 us after its frame's end
+  after its take, client 3 tick 35729: margin_drift, received 42410 us after the take's poll, 40059 us after its frame's end
+  after its take, client 3 tick 35730: margin_drift, received 25727 us after the take's poll, 23474 us after its frame's end
+  after its take, client 3 tick 35731: client_late, received 9041 us after the take's poll, 7110 us after its frame's end
+  after its take, client 3 tick 35736: margin_drift, received 1880 us after the take's poll, 34 us after its frame's end
+  after its take, client 3 tick 35777: margin_drift, received 11113 us after the take's poll, 9240 us after its frame's end
+  after its take, client 4 tick 5844: margin_drift, received 17251 us after the take's poll, 14689 us after its frame's end
+  after its take, client 4 tick 11722: margin_drift, received 2155 us after the take's poll, 131 us after its frame's end
+  after its take, client 4 tick 34881: margin_drift, received 191815 us after the take's poll, 189801 us after its frame's end
+  after its take, client 4 tick 34882: margin_drift, received 175164 us after the take's poll, 172602 us after its frame's end
+  after its take, client 4 tick 34891: client_late, received 90627 us after the take's poll, 88947 us after its frame's end
+  after its take, client 5 tick 5844: margin_drift, received 16717 us after the take's poll, 14155 us after its frame's end
+  after its take, client 5 tick 5845: during_take_frame, received 13 us after the take's poll, -2547 us after its frame's end
+  after its take, client 5 tick 11721: margin_drift, received 7535 us after the take's poll, 5202 us after its frame's end
+  after its take, client 5 tick 11722: during_take_frame, received 470 us after the take's poll, -1554 us after its frame's end
+  after its take, client 5 tick 14668: margin_drift, received 21446 us after the take's poll, 19256 us after its frame's end
+  after its take, client 5 tick 14669: margin_drift, received 4795 us after the take's poll, 2413 us after its frame's end
+  after its take, client 5 tick 20759: margin_drift, received 10830 us after the take's poll, 8690 us after its frame's end
+  after its take, client 5 tick 35002: margin_drift, received 6620 us after the take's poll, 5034 us after its frame's end
+  after its take, client 5 tick 35966: margin_drift, received 40718 us after the take's poll, 39104 us after its frame's end
+  after its take, client 5 tick 35967: margin_drift, received 24074 us after the take's poll, 22592 us after its frame's end
+  after its take, client 5 tick 35968: margin_drift, received 7370 us after the take's poll, 5330 us after its frame's end
+  after its take, client 6 tick 13529: margin_drift, received 3506 us after the take's poll, 1413 us after its frame's end
+  after its take, client 6 tick 15761: during_take_frame, received 590 us after the take's poll, -2045 us after its frame's end
+  after its take, client 6 tick 18994: margin_drift, received 4976 us after the take's poll, 3044 us after its frame's end
+  after its take, client 6 tick 36166: margin_drift, received 16405 us after the take's poll, 14459 us after its frame's end
+  after its take, client 7 tick 10606: margin_drift, received 37622 us after the take's poll, 36154 us after its frame's end
+  after its take, client 7 tick 10607: margin_drift, received 20974 us after the take's poll, 18819 us after its frame's end
+  after its take, client 7 tick 10608: margin_drift, received 4297 us after the take's poll, 2554 us after its frame's end
+  after its take, client 7 tick 11722: during_take_frame, received 470 us after the take's poll, -1554 us after its frame's end
+  after its take, client 7 tick 14666: margin_drift, received 54800 us after the take's poll, 52702 us after its frame's end
+  after its take, client 7 tick 14667: margin_drift, received 38132 us after the take's poll, 35978 us after its frame's end
+  after its take, client 7 tick 14668: margin_drift, received 21446 us after the take's poll, 19256 us after its frame's end
+  after its take, client 7 tick 14669: margin_drift, received 4795 us after the take's poll, 2413 us after its frame's end
+  after its take, client 7 tick 20759: margin_drift, received 16757 us after the take's poll, 14617 us after its frame's end
+  after its take, client 7 tick 20760: during_take_frame, received 74 us after the take's poll, -1532 us after its frame's end
+  after its take, client 7 tick 23625: margin_drift, received 15857 us after the take's poll, 13362 us after its frame's end
+  after its take, client 7 tick 35150: margin_drift, received 34593 us after the take's poll, 30498 us after its frame's end
+  ticks: server 36003, fewest of any client 35980, fewest shots of any client 1678
+  convergence: within 0.000 m after 240 settle ticks (tolerance 0.05 m)
+  server kernel drops: Some(0) over 3 IO threads (judged); 569213 datagrams received, 0 malformed, 0 foreign; IO refused 0 (inbox full), 0 (source budget), 0 (unconfirmed budget), 0 (unconfirmed share) (reported)
+  anti-cheat: 6 validators, info 1403, review 0, restrict 0, cases 0; Review and above by kind []; detector rows dropped on 0 ticks
+  host probe: overshoot p99 0.94 ms, max 70.23 ms over 536440 samples; steal Some(0.9267224213460773)%; session CPU share Some(0.3319792911190761); children peak RSS 1014 MB
+  server tick p99 3033 us, late ticks 5, skipped 0 (reported); run took 609.4 s
+report: /tmp/claude-0/runs/udp-seed2-loss1.json

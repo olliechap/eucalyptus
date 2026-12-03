@@ -11,6 +11,10 @@ use euc_netcode::{NetCapture, NetVisualOffset, PressViews, VisualDecay};
 use euc_physics::VisualOffset;
 
 mod interp_fixture;
+// NETC-45: the prediction scene, for its stall. Its tests are not built here.
+#[allow(dead_code, unused_imports)]
+#[path = "prediction.rs"]
+mod prediction;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -145,4 +149,19 @@ fn main() {
     assert_eq!(allocations() - before, 0);
     assert!(capture.is_empty());
     println!("netcode alloc: recording a capture allocates nothing");
+
+    // NETC-45: a reconcile that only skips server states older than the ring, after a stall,
+    // allocates nothing for the skip: no more than the fewest of a reconcile that compares
+    // inside the history and corrects nothing. That baseline (one today) is reconcile's own,
+    // from before NETC-45.
+    let (reconciles, skip, plain) = prediction::skip_allocations(allocations);
+    assert!(reconciles >= 2, "{reconciles} skip-only reconciles");
+    assert!(plain < u64::MAX, "no plain reconcile was counted");
+    assert!(
+        skip <= plain,
+        "a skip-only reconcile allocated {skip} times, a plain one {plain}"
+    );
+    println!(
+        "netcode alloc: {reconciles} reconciles that skip old states allocate nothing for the skip ({skip} each, as a plain reconcile)"
+    );
 }
