@@ -39,6 +39,7 @@ use euc_rhi::{
 };
 
 use crate::culling::{BAND_WGSL, OCCLUSION_WGSL, PICK_LOD_WGSL};
+use crate::instancing::CULL_TABLE_WGSL;
 use crate::visbuffer::{initial_draws, VisReader, ID_RASTER_WGSL, VIS_DRAWS, VIS_GROUPS};
 
 /// Most triangles in one meshlet, as the asset pipeline cooks them.
@@ -463,9 +464,10 @@ struct CullParams {
 // Tested, frustum culled, cone culled, occlusion culled, visible.
 @group(2) @binding(5) var<storage, read_write> stats: array<atomic<u32>>;
 @group(2) @binding(6) var hzb: texture_2d<f32>;
-// Per slot, with `FLAG_CULL_DATA` (`crate::InstanceCullData`): the LOD bias, the least and the
-// greatest draw distance (0 for none), as the instance cull reads them.
-@group(2) @binding(7) var<storage, read> cull_data: array<vec4<f32>>;
+// Per slot, with `FLAG_CULL_DATA`, the cull table as the instance cull reads it
+// (`crate::instancing::CULL_TABLE_WGSL`): a texture, so this cull stays within WebGPU's 8
+// storage buffers a stage (GEOM-28).
+@group(2) @binding(7) var cull_table: texture_2d<u32>;
 
 const FLAG_HZB: u32 = 1u;
 // Per-instance cull data is bound.
@@ -478,6 +480,13 @@ const FLAG_LOD_HANDOFF: u32 = 4u;
 const FLAG_IMPOSTOR_HANDOFF: u32 = 8u;
 const INSTANCE_HIDDEN: u32 = 2u;
 "#;
+
+/// The meshlet cull's WGSL.
+fn meshlet_cull_source() -> String {
+    format!(
+        "{VIEW_WGSL}{SCENE_WGSL}{MESHLET_HEADER_WGSL}{CULL_TABLE_WGSL}{BAND_WGSL}{OCCLUSION_WGSL}{PICK_LOD_WGSL}{ID_RASTER_WGSL}{MESHLET_CULL_WGSL}"
+    )
+}
 
 pub(crate) const MESHLET_CULL_WGSL: &str = r#"
 @compute @workgroup_size(64)
@@ -518,7 +527,7 @@ fn meshlet_cull(
     // The impostor's share while the instance is in its cross-fade band (GEOM-26).
     var fade = 0u;
     if ((params.flags & FLAG_CULL_DATA) != 0u) {
-        let data = cull_data[slot];
+        let data = cull_data(slot);
         if (u_view.camera_pos.w > 0.0) {
             let distance = length(instance_sphere(slot).xyz - u_view.camera_pos.xyz);
             if (distance < data.y || (data.z > 0.0 && distance >= data.z)) {
@@ -626,9 +635,9 @@ pub(crate) struct MeshletCull {
     /// The error threshold in pixels (`geo.error_threshold_px`).
     pub(crate) threshold_px: f32,
     /// The per-instance cull data ([`crate::InstanceCulling`]), when any instance has some.
-    pub(crate) data: Option<Buffer>,
-    /// A buffer to bind without cull data.
-    pub(crate) dummy_data: Buffer,
+    pub(crate) data: Option<Texture>,
+    /// A texture to bind without cull data.
+    pub(crate) dummy_data: Texture,
     /// The instance cull draws meshlet instances it picks past LOD 0 (`visbuffer`).
     pub(crate) lod_handoff: bool,
     /// The instance cull hands instances past their impostor distance to the impostor path.
@@ -820,7 +829,7 @@ impl MeshletPath {
             BindingType::STORAGE_RW,
             BindingType::STORAGE_RW,
             BindingType::TEXTURE_2D_UNFILTERED,
-            BindingType::STORAGE_READ,
+            BindingType::TEXTURE_2D_UINT,
         ]
         .into_iter()
         .enumerate()
@@ -830,9 +839,7 @@ impl MeshletPath {
             "geometry.meshlet_cull",
             entries,
         ))?;
-        let source = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{MESHLET_HEADER_WGSL}{BAND_WGSL}{OCCLUSION_WGSL}{PICK_LOD_WGSL}{ID_RASTER_WGSL}{MESHLET_CULL_WGSL}"
-        );
+        let source = meshlet_cull_source();
         let cull = create_pipeline(
             device,
             ctx.shaders,
@@ -1086,7 +1093,7 @@ impl MeshletPath {
                                 BindingResource::buffer(draws),
                                 BindingResource::buffer(stats),
                                 BindingResource::Texture(hzb_texture.unwrap_or(dummy_hzb)),
-                                BindingResource::buffer(cull_data.unwrap_or(instance.dummy_data)),
+                                BindingResource::Texture(cull_data.unwrap_or(instance.dummy_data)),
                             ],
                         ),
                     );
@@ -1103,6 +1110,15 @@ impl MeshletPath {
 mod tests {
     use super::*;
     use euc_renderer::test_scene::uv_sphere;
+
+    #[test]
+    fn the_meshlet_cull_binds_within_webgpus_eight_storage_buffers() {
+        // The scene's three (REND-48) and its own five, the cull table being a texture
+        // (GEOM-28).
+        let storage = meshlet_cull_source().matches("var<storage").count() as u32;
+        assert_eq!(storage, euc_renderer::SCENE_STORAGE_BUFFERS + 5);
+        assert!(storage <= 8);
+    }
 
     #[test]
     fn built_meshlets_cover_the_mesh_within_the_limits() {

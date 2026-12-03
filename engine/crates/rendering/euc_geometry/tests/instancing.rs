@@ -233,11 +233,23 @@ fn disoccluded_instances_are_batched_in_the_late_lists() {
 
 #[test]
 fn instances_outside_their_distance_range_are_not_drawn() {
+    distance_range(None);
+}
+
+/// With the cull table 4 entries wide, the row's 25 entries span 7 rows of its texture, so the
+/// cull reads past row 0 (GEOM-28).
+#[test]
+fn cull_data_past_the_first_row_of_the_table_is_read() {
+    distance_range(Some(4));
+}
+
+fn distance_range(table_width: Option<u32>) {
     let culling = InstanceCulling::new();
-    let Some((mut r, stats)) = renderer(
-        CullingFeature::new().with_instance_culling(culling.clone()),
-        1024,
-    ) else {
+    let mut feature = CullingFeature::new().with_instance_culling(culling.clone());
+    if let Some(width) = table_width {
+        feature = feature.with_cull_table_width(width);
+    }
+    let Some((mut r, stats)) = renderer(feature, 1024) else {
         return;
     };
     let tree = species(&mut r, 0.2);

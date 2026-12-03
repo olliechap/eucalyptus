@@ -1314,19 +1314,18 @@ mod tests {
         }
     }
 
-    /// D1 (`reviews/done-sweep/p4w-batch-a-ruling.md` Q4): the first allow-list has no
-    /// renderer, materials or character entry, which shows REND-48's, MAT-24's and CHAR-24's
-    /// entries gone.
+    /// D1 (`reviews/done-sweep/p4w-batch-a-ruling.md` Q4): the first allow-list had no
+    /// renderer, materials or character entry, which showed REND-48's, MAT-24's and CHAR-24's
+    /// entries gone. GEOM-28 brought the last entries within 8, so the list is empty and stays
+    /// so: a pipeline over 8 now fails the step, whatever its module (`reviews/p4w-pr919-review.md`).
     #[test]
-    fn no_renderer_materials_or_character_pipeline_is_listed() {
+    fn the_allow_list_is_empty() {
         let listed = checked_in();
-        assert!(!listed.is_empty());
-        for label in listed.keys() {
-            assert!(
-                label.starts_with("geometry."),
-                "{label}: only GEOM-28's culls may be listed"
-            );
-        }
+        assert!(
+            listed.is_empty(),
+            "ci/web-storage-allow.ron lists {:?}; it is held empty since GEOM-28",
+            listed.keys().collect::<Vec<_>>()
+        );
     }
 
     fn test(name: &str, secs: u64, made: &[&str]) -> TestRun {

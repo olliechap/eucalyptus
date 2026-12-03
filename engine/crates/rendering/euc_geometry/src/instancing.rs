@@ -33,9 +33,26 @@ use euc_renderer::{
     GeometryId, GpuScene, InstanceDesc, InstanceId, MaterialId, PrepareContext, RenderError,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc, BufferUsage,
-    CommandEncoder, ComputePassDesc, Device, PipelineHandle,
+    BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, CommandEncoder,
+    ComputePassDesc, Device, Format, PipelineHandle, Texture, TextureDesc, TextureRegion,
+    TextureUsage,
 };
+
+/// How the culls read the cull table, a `texture_2d<u32>` bound as `cull_table`: entry `i` is
+/// texel `(i % width, i / width)`, the width being the texture's own ([`CullDataBuffer`] takes it
+/// from the device's 2D texture limit). A texture, not a storage buffer, so the culls stay within
+/// WebGPU's 8 storage buffers a stage (GEOM-28).
+pub(crate) const CULL_TABLE_WGSL: &str = r#"
+fn cull_entry(i: u32) -> vec4<u32> {
+    let width = textureDimensions(cull_table).x;
+    return textureLoad(cull_table, vec2<i32>(i32(i % width), i32(i / width)), 0);
+}
+// Slot `slot`'s `crate::InstanceCullData`: the LOD bias, the least and the greatest draw
+// distance (0 for none) and the impostor distance.
+fn cull_data(slot: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(cull_entry(slot));
+}
+"#;
 
 /// Words before the per-key entries of the batch table: four per bin, for up to
 /// [`crate::DEBUG_DRAW_BINS`] bins.
@@ -627,11 +644,15 @@ impl InstanceCulling {
 }
 
 /// The GPU side of an [`InstanceCulling`] table: one 16-byte entry per scene slot, then the
-/// impostor of each geometry (GEOM-24).
+/// impostor of each geometry (GEOM-24), in an `Rgba32Uint` texture as wide as the device's 2D
+/// texture limit allows ([`CULL_TABLE_WGSL`]).
 pub(crate) struct CullDataBuffer {
     pub(crate) table: InstanceCulling,
-    pub(crate) buffer: Option<Buffer>,
-    size: u64,
+    pub(crate) texture: Option<Texture>,
+    /// Entries in a row of the texture.
+    width: u32,
+    /// Rows of the texture.
+    rows: u32,
     /// `(scene draw revision, scene capacity, table revision, geometry revision, impostor
     /// map revision)` when written.
     written: Option<(u64, u32, u64, u64, u64)>,
@@ -645,8 +666,9 @@ impl CullDataBuffer {
     pub(crate) fn new(table: InstanceCulling) -> Self {
         Self {
             table,
-            buffer: None,
-            size: 0,
+            texture: None,
+            width: 0,
+            rows: 0,
             written: None,
             writes: 0,
             handover: Handover::default(),
@@ -654,13 +676,17 @@ impl CullDataBuffer {
     }
 
     /// Writes the entries when the scene's slots or geometries, the table or `impostors`'
-    /// geometry map changed, and gives `impostors` the hand-over layout.
+    /// geometry map changed, and gives `impostors` the hand-over layout. The texture is as wide
+    /// as the device's 2D texture limit, or `width_cap` when lower
+    /// ([`crate::CullingFeature::with_cull_table_width`]). Fails, writing nothing, when the
+    /// entries need more rows than that limit too, or the texture cannot be made.
     pub(crate) fn sync(
         &mut self,
         device: &Device,
         scene: &GpuScene,
         impostors: Option<&Impostors>,
-    ) -> Option<Buffer> {
+        width_cap: Option<u32>,
+    ) -> Result<Option<Texture>, RenderError> {
         let key = (
             scene.draw_revision(),
             scene.capacity(),
@@ -669,34 +695,64 @@ impl CullDataBuffer {
             impostors.map_or(0, Impostors::geometry_revision),
         );
         if self.written == Some(key) {
-            return self.buffer;
+            return Ok(self.texture);
         }
         let map = impostors.map(|i| i.geometry_map().1).unwrap_or_default();
-        let (bytes, handover) = self.table.slot_bytes(scene, &map);
-        let size = bytes.len() as u64;
-        if self.buffer.is_none() || self.size < size {
-            if let Some(old) = self.buffer.take() {
-                device.destroy_buffer(old);
-            }
-            self.buffer = device
-                .create_buffer(&BufferDesc::new(
+        let (mut bytes, handover) = self.table.slot_bytes(scene, &map);
+        let entries = bytes.len().div_ceil(16) as u64;
+        let (width, rows) =
+            cull_table_shape(entries, width_cap, device.caps().max_texture_dimension_2d)?;
+        bytes.resize(rows as usize * width as usize * 16, 0);
+        let texture = match self.texture {
+            Some(texture) if self.width == width && self.rows >= rows => texture,
+            old => {
+                if let Some(old) = old {
+                    self.texture = None;
+                    device.destroy_texture(old);
+                }
+                let texture = device.create_texture(&TextureDesc::d2(
                     "geometry.instance_cull",
-                    size,
-                    BufferUsage::STORAGE | BufferUsage::COPY_DST,
-                ))
-                .ok();
-            self.size = size;
-        }
-        let buffer = self.buffer?;
-        device.write_buffer(buffer, 0, &bytes).ok()?;
+                    width,
+                    rows,
+                    Format::Rgba32Uint,
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+                ))?;
+                self.texture = Some(texture);
+                self.width = width;
+                self.rows = rows;
+                texture
+            }
+        };
+        device.write_texture(texture, &TextureRegion::full(width, rows), &bytes, None)?;
         if let Some(impostors) = impostors {
             impostors.set_handover(handover.clone());
         }
         self.handover = handover;
         self.written = Some(key);
         self.writes += 1;
-        Some(buffer)
+        Ok(Some(texture))
     }
+}
+
+/// The cull table's texture for `entries` entries, `(width, rows)`: as wide as `limit` (the
+/// device's `max_texture_dimension_2d`), or `width_cap` when lower, and as many rows as the
+/// entries need. Refused when they need more rows than `limit`.
+pub(crate) fn cull_table_shape(
+    entries: u64,
+    width_cap: Option<u32>,
+    limit: u32,
+) -> Result<(u32, u32), RenderError> {
+    let limit = limit.max(1);
+    let width = width_cap.map_or(limit, |w| w.clamp(1, limit));
+    let rows = entries.div_ceil(u64::from(width)).max(1);
+    if rows > u64::from(limit) {
+        return Err(RenderError::Rhi(euc_rhi::RhiError::Device(format!(
+            "the instance cull table needs {entries} entries, over the {} a {width} by {limit} \
+             texture holds on this device (max_texture_dimension_2d {limit})",
+            u64::from(width) * u64::from(limit)
+        ))));
+    }
+    Ok((width, rows as u32))
 }
 
 /// Where one instance of a batch stands.
@@ -879,6 +935,30 @@ mod tests {
         assert!(mesh_only.draws_mesh(400.0) && !mesh_only.draws_impostor(400.0));
         assert!(d.with_impostor(-1.0).check().is_err());
         assert!(d.with_impostor(f32::NAN).check().is_err());
+    }
+
+    #[test]
+    fn the_cull_table_is_as_wide_as_the_device_allows_and_refuses_what_does_not_fit() {
+        // As wide as the limit, so a 2,048-texel device holds 2,048 squared entries.
+        assert_eq!(cull_table_shape(1, None, 2048).unwrap(), (2048, 1));
+        assert_eq!(cull_table_shape(2049, None, 2048).unwrap(), (2048, 2));
+        assert_eq!(
+            cull_table_shape(2048 * 2048, None, 2048).unwrap(),
+            (2048, 2048)
+        );
+        // 256 wide (the old fixed width) would have stopped at 2,097,152 on an 8,192 device.
+        assert_eq!(
+            cull_table_shape(2_097_153, None, 8192).unwrap(),
+            (8192, 257)
+        );
+        // A cap narrows it, never past the limit, never to 0.
+        assert_eq!(cull_table_shape(10, Some(4), 2048).unwrap(), (4, 3));
+        assert_eq!(cull_table_shape(10, Some(0), 2048).unwrap(), (1, 10));
+        assert_eq!(cull_table_shape(10, Some(9999), 2048).unwrap(), (2048, 1));
+        // Past width times limit it is refused, saying why.
+        let err = cull_table_shape(2048 * 2048 + 1, None, 2048).unwrap_err();
+        assert!(err.to_string().contains("4194305 entries"), "{err}");
+        assert!(cull_table_shape(9, Some(4), 2).is_err());
     }
 
     #[test]
