@@ -1970,7 +1970,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
 **Goal.** Run the net soaks (VER-05's loopback and MCP-23's real-UDP run) on the host the
 P3b → P4 gate runs on, and from those runs set the four provisional host-rule settings of
@@ -2013,10 +2013,54 @@ evidence.
 stand is recorded; VER-05's tick-time verdict is recorded in its entry; `cargo run -p xtask --
 check-settings`.
 
+**Runs (2026-12-02).** The gate host is a cloud container like the ones agents work in, as Ollie
+chose in the project thread on 2026-12-02: an Intel Xeon at 2.30 GHz, 4 cores, 15 GB, Linux
+6.18 under KVM, a shared VM (`ci-logs/ver18/host.txt`). Every run is from e6fc627e, built
+`--release` (`cargo run --release -p xtask -- soak net ...`: a debug xtask builds the session
+debug, and a debug session cannot hold 60 Hz with 16 clients on this host). Logs under
+`ci-logs/ver18/`.
+
+| Run | Verdict | Probe p99 | Probe max | Steal | Session CPU share | Server tick p99 |
+|---|---|---|---|---|---|---|
+| UDP seed 1, 0% | FAIL (prediction: clients 4 and 11, NETC-45) | 1.03 ms | 16.2 ms | 0.69% | 0.31 | 3.42 ms |
+| UDP seed 1, 1% | pass | 0.82 ms | 51.3 ms | 0.74% | 0.32 | 3.15 ms |
+| UDP seed 2, 0% | pass | 0.98 ms | 20.9 ms | 0.72% | 0.30 | 2.71 ms |
+| UDP seed 2, 1% | pass | 0.81 ms | 11.8 ms | 0.59% | 0.30 | 2.51 ms |
+| UDP seed 3, 0% | pass | 0.68 ms | 44.4 ms | 0.73% | 0.30 | 3.02 ms |
+| UDP seed 3, 1% | pass | 0.95 ms | 37.2 ms | 0.70% | 0.30 | 2.99 ms |
+| UDP seed 1, 1%, 2 busy loops beside it | pass (judged) | 1.93 ms | 38.4 ms | 0.65% | 0.27 | 6.56 ms |
+| UDP seed 1, 1%, 4 busy loops beside it | pass (judged) | 0.83 ms | 16.3 ms | 0.23% | 0.22 | 5.65 ms |
+
+The loopback soak (its own profile: 100 ms, 1%) passed at seeds 1, 2 and 3, with the server
+tick at p50 1.07, 1.15 and 1.08 ms, p95 1.72, 1.69 and 1.62 ms, and p99 2.23, 2.20 and 2.06 ms.
+
+**Proposal (for the person check).**
+- `probe_p99_ms`: 1.5 (worst idle run 1.03 × 1.5), from 4.0.
+- `probe_max_ms`: 80 (worst idle run 51.3 × 1.5, rounded), from 100.
+- `steal_pct`: 1.5 (worst idle run 0.74 × 2, since steal moves with the neighbours), from 5.0.
+- `session_cpu_share`: the default 0.5 stands. Idle runs used 0.30 to 0.32 of the host, so a
+  session alone never excuses itself, and the share only decides whether an overloaded host
+  makes the run inconclusive.
+- **Step 2 did not come out as planned.** Neither loaded run was called inconclusive, and the
+  proposed values would catch only the first (probe p99 1.93 ms). Busy loops do not delay a
+  thread that sleeps 1 ms, so the probe barely sees CPU-bound load beside the session, and
+  steal does not count it. What does show it is the server's own tick time: p99 5.6 to 6.6 ms
+  loaded against 2.5 to 3.4 ms idle. A person decides whether the host rule should also read
+  the server tick p99 (for example inconclusive above 5 ms), or whether CPU-bound load that
+  the session still meets its budgets under should stay judged.
+- **Tick-time verdict, proposed.** Against `kernel.server_tick_budget_ms` (3.0 ms), loopback
+  meets it (p99 2.06 to 2.23 ms). The UDP run is over it at p99 in three of six idle runs (3.02,
+  3.15 and 3.42 ms), with the server sharing 4 cores with 16 client processes and the driver;
+  the UDP report gives p99 only. Proposed verdict: met on loopback; on UDP the overrun is the
+  shared host's, to be read again on a host where the clients are not on the server's cores.
+
 Still open:
-- Person check: a person names the gate host before the runs.
+- (Met: Ollie named a cloud container as the gate host, 2026-12-02.) Person check: a person
+  names the gate host before the runs.
 - Person check: a person sets the four values, and approves the tick-time verdict, from these
   runs.
+- Person check: a person decides whether the host rule should also read the server tick time,
+  since the probe did not flag CPU-bound load (step 2).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
 settings `verify.soak_udp.*` in `verification.settings.ron`, VER-05 and MCP-23 in the engine-mcp
