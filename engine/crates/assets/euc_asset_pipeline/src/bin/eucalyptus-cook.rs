@@ -385,9 +385,10 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
             if settings.ddc_shared_url.is_empty() {
                 println!("shared cache: none (ddc.shared_url is empty)");
             } else {
+                // Never a password someone wrote into the address (APIPE-44).
                 println!(
                     "shared cache: {} ({})",
-                    settings.ddc_shared_url,
+                    euc_asset_pipeline::ddc::redact_address(&settings.ddc_shared_url),
                     if settings.ddc_shared_write {
                         "read and write"
                     } else {

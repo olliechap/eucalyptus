@@ -329,7 +329,7 @@ pub(crate) fn parse_s3(url: &str, env: &RemoteEnv) -> Result<S3Address, String> 
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     {
-        return Err(format!("{region:?} is not a region"));
+        return Err("a region holds only lowercase letters, digits and dashes".into());
     }
     let parse_endpoint = |url: &str| -> Result<Endpoint, String> {
         let (endpoint, path) =

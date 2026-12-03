@@ -691,22 +691,25 @@ mod tests {
             "s3://user:hunter2@ddc/prefix",
             "s3://ddc?endpoint=https://user:hunter2@minio.example",
             "s3://ddc?region=eu-west-1&endpoint=https://user:hun/ter2@minio.example&style=path",
+            // A password holding ? # & or a space, and a token in a query (the #920 review).
+            "https://user:hun?ter2@cache.example.com/ddc",
+            "https://user:hun#ter2@cache.example.com/ddc",
+            "https://user:hun&ter2@cache.example.com/ddc",
+            "https://user:hun ter2@cache.example.com/ddc",
+            "https://cache.example.com/ddc?access_token=hunter2",
+            "s3://ddc?endpoint=https://minio.example?token=hunter2",
+            "s3://ddc?endpoint=https://minio.example&token=hunter2",
+            "s3://ddc?region=HUNTER2",
         ] {
             let err = RemoteShare::open(url, false, &opts, &none).unwrap_err();
             let shown = format!("{err} {err:?}");
-            assert!(
-                !shown.contains("hunter2") && !shown.contains("hun"),
-                "{shown}"
-            );
+            assert!(!shown.to_lowercase().contains("hun"), "{shown}");
             let err = crate::open_prunable(url, std::path::Path::new("."), false, &opts, &none);
             let shown = format!("{}", err.err().unwrap());
-            assert!(
-                !shown.contains("hunter2") && !shown.contains("hun"),
-                "{shown}"
-            );
+            assert!(!shown.to_lowercase().contains("hun"), "{shown}");
             if url.starts_with("s3://") {
                 let err = crate::s3_lifecycle_rule(url, 30, &none).unwrap_err();
-                assert!(!err.to_string().contains("hun"), "{err}");
+                assert!(!err.to_string().to_lowercase().contains("hun"), "{err}");
             }
         }
         // An endpoint from the environment is quoted without its password too.

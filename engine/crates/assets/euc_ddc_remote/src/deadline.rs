@@ -8,6 +8,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Condvar, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
@@ -152,21 +153,73 @@ pub(crate) fn timed_out() -> std::io::Error {
     )
 }
 
+/// The most name lookups in flight at once, counting the ones a request stopped waiting for. A
+/// resolver that hangs leaves one thread behind per timed-out request; past this many, a
+/// request fails at once instead of starting another (the #920 review, B3).
+pub(crate) const MAX_LOOKUPS: usize = 16;
+
+/// Lookups in flight, for [`resolve`].
+pub(crate) struct Lookups(AtomicUsize);
+
+static LOOKUPS: Lookups = Lookups(AtomicUsize::new(0));
+
+/// Holds one of [`MAX_LOOKUPS`] places until the lookup thread ends.
+struct Place(&'static Lookups);
+
+impl Place {
+    fn take(lookups: &'static Lookups) -> Option<Self> {
+        lookups
+            .0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_LOOKUPS).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Place(lookups))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0 .0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+type Found = std::io::Result<Vec<SocketAddr>>;
+
 /// `host`'s addresses, looked up within `within`. An IP address needs no lookup; a name is
-/// looked up on a thread of its own, which is left to finish alone if it takes too long.
+/// looked up on a thread of its own, which is left to finish alone if it takes too long, and at
+/// most [`MAX_LOOKUPS`] of those run at once.
 pub(crate) fn resolve(host: &str, port: u16, within: Duration) -> Result<Vec<SocketAddr>, String> {
+    resolve_with(host, port, within, &LOOKUPS, |name, port| {
+        (name.as_str(), port)
+            .to_socket_addrs()
+            .map(|addrs| addrs.collect())
+    })
+}
+
+fn resolve_with(
+    host: &str,
+    port: u16,
+    within: Duration,
+    lookups: &'static Lookups,
+    lookup: impl FnOnce(String, u16) -> Found + Send + 'static,
+) -> Result<Vec<SocketAddr>, String> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
+    let place = Place::take(lookups).ok_or_else(|| {
+        format!(
+            "{host}: {MAX_LOOKUPS} name lookups are still running past their deadline; the \
+             resolver is not answering"
+        )
+    })?;
     let (send, answer) = mpsc::channel();
     let name = host.to_string();
     std::thread::Builder::new()
         .name("euc-ddc-lookup".into())
         .spawn(move || {
-            let found = (name.as_str(), port)
-                .to_socket_addrs()
-                .map(|addrs| addrs.collect::<Vec<_>>());
-            let _ = send.send(found);
+            let _place = place;
+            let _ = send.send(lookup(name, port));
         })
         .map_err(|e| format!("{host}: {e}"))?;
     match answer.recv_timeout(within) {
@@ -211,5 +264,59 @@ mod tests {
         assert_eq!(addrs, vec!["127.0.0.1:80".parse().unwrap()]);
         let addrs = resolve("::1", 443, Duration::from_millis(1)).unwrap();
         assert_eq!(addrs, vec!["[::1]:443".parse().unwrap()]);
+    }
+
+    #[test]
+    fn hung_lookups_are_capped_and_a_request_past_the_cap_fails_at_once() {
+        static OWN: Lookups = Lookups(AtomicUsize::new(0));
+        let (release, held) = mpsc::channel::<()>();
+        let held = std::sync::Arc::new(Mutex::new(held));
+        let hang = |held: std::sync::Arc<Mutex<mpsc::Receiver<()>>>| {
+            move |_: String, _: u16| -> Found {
+                let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                Ok(Vec::new())
+            }
+        };
+        // Every lookup hangs: each request times out and leaves its thread behind.
+        for _ in 0..MAX_LOOKUPS {
+            let err = resolve_with(
+                "hangs.example",
+                443,
+                Duration::from_millis(5),
+                &OWN,
+                hang(held.clone()),
+            )
+            .unwrap_err();
+            assert!(err.contains("ran past"), "{err}");
+        }
+        assert_eq!(OWN.0.load(Ordering::Acquire), MAX_LOOKUPS);
+        // Past the cap a request fails at once and starts no thread.
+        let began = Instant::now();
+        let err = resolve_with(
+            "hangs.example",
+            443,
+            Duration::from_secs(60),
+            &OWN,
+            hang(held.clone()),
+        )
+        .unwrap_err();
+        assert!(err.contains("still running"), "{err}");
+        assert!(began.elapsed() < Duration::from_secs(5));
+        assert_eq!(OWN.0.load(Ordering::Acquire), MAX_LOOKUPS);
+        // When the resolver answers, the places come back.
+        drop(release);
+        while OWN.0.load(Ordering::Acquire) > 0 {
+            assert!(began.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let found = resolve_with(
+            "answers.example",
+            443,
+            Duration::from_secs(5),
+            &OWN,
+            |_, port| Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))]),
+        )
+        .unwrap();
+        assert_eq!(found, vec!["127.0.0.1:443".parse().unwrap()]);
     }
 }

@@ -42,33 +42,60 @@ pub enum DdcError {
     SharedUrl { url: String, reason: String },
 }
 
-/// `url` with every `scheme://user:password@host` reduced to `scheme://<redacted>@host`, so an
-/// error or a log line never prints a password someone wrote into `ddc.shared_url` (APIPE-44).
-/// An address with a user or password is refused, and the refusal quotes the address. Each
-/// `://` in the text is redacted, so an address nested in a query (`?endpoint=https://…`) is
-/// too; everything up to the last `@` before the next `?`, `#`, `&` or space goes, which errs
-/// towards hiding a path rather than showing a password with a `/` in it.
+/// `url` with whatever could be a secret taken out, so an error or a log line never prints a
+/// password or token someone wrote into `ddc.shared_url` (APIPE-44). An address with either is
+/// refused, and the refusal quotes the address.
+///
+/// - The user and password go by structure, not by which characters they hold: no part of a
+///   valid address holds an `@`, so everything after the scheme up to the last `@` goes
+///   (`https://u:p@host/x` is `https://<redacted>@host/x`), whatever `/`, `?`, `#`, `&` or
+///   space the password has. An address nested in `?endpoint=` is covered by the same cut.
+/// - A query keeps only the s3 settings that are never secret, when they are well formed (a
+///   `region` of lowercase letters, digits and dashes, a `style` of `path` or `virtual`, and an
+///   `endpoint` with no query of its own); any other value is `<redacted>`, so a
+///   `?access_token=…`, or a secret pasted into the wrong setting, never prints. A fragment is
+///   `#<redacted>`.
+///
+/// Text with no `scheme://`, a folder path, is returned as it is.
 pub fn redact_address(url: &str) -> String {
-    let mut out = String::with_capacity(url.len());
-    let mut rest = url;
-    while let Some(i) = rest.find("://") {
-        let (head, tail) = rest.split_at(i + 3);
-        out.push_str(head);
-        let end = tail
-            .find(|c: char| matches!(c, '?' | '#' | '&') || c.is_whitespace())
-            .unwrap_or(tail.len());
-        let (segment, after) = tail.split_at(end);
-        match segment.rfind('@') {
-            Some(at) => {
-                out.push_str("<redacted>");
-                out.push_str(&segment[at..]);
-            }
-            None => out.push_str(segment),
+    let Some(i) = url.find("://") else {
+        return url.to_string();
+    };
+    let (head, rest) = url.split_at(i + 3);
+    let rest = match rest.rfind('@') {
+        Some(at) => format!("<redacted>{}", &rest[at..]),
+        None => rest.to_string(),
+    };
+    let (rest, fragment) = match rest.split_once('#') {
+        Some((before, _)) => (before, "#<redacted>"),
+        None => (rest.as_str(), ""),
+    };
+    let rest = match rest.split_once('?') {
+        Some((location, query)) => {
+            let pairs: Vec<String> = query
+                .split('&')
+                .map(|pair| match pair.split_once('=') {
+                    Some(("style", value @ ("path" | "virtual"))) => format!("style={value}"),
+                    Some(("region", value))
+                        if value
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
+                    {
+                        format!("region={value}")
+                    }
+                    Some(("endpoint", value)) if !value.contains('?') => {
+                        format!("endpoint={value}")
+                    }
+                    Some((name, _)) => format!("{name}=<redacted>"),
+                    None if pair.is_empty() => String::new(),
+                    None => "<redacted>".to_string(),
+                })
+                .collect();
+            format!("{location}?{}", pairs.join("&"))
         }
-        rest = after;
-    }
-    out.push_str(rest);
-    out
+        None => rest.to_string(),
+    };
+    format!("{head}{rest}{fragment}")
 }
 
 impl DdcError {
@@ -816,9 +843,34 @@ mod tests {
             ("https://pw@host", "https://<redacted>@host"),
             ("https://user:p/w@host/ddc", "https://<redacted>@host/ddc"),
             ("s3://key:pw@bucket/p", "s3://<redacted>@bucket/p"),
+            // A password with any of ? # & or a space is cut by the last @, not at them.
+            ("https://u:p?w@host/ddc", "https://<redacted>@host/ddc"),
+            ("https://u:p#w@host/ddc", "https://<redacted>@host/ddc"),
+            ("https://u:p&w@host/ddc", "https://<redacted>@host/ddc"),
+            ("https://u:p w@host/ddc", "https://<redacted>@host/ddc"),
+            ("https://u:p@w@host", "https://<redacted>@host"),
+            // A nested endpoint's user and password go with everything before them.
             (
                 "s3://b?region=x&endpoint=https://u:pw@h:9000&style=path",
-                "s3://b?region=x&endpoint=https://<redacted>@h:9000&style=path",
+                "s3://<redacted>@h:9000&style=path",
+            ),
+            // A query keeps only what is never secret.
+            (
+                "s3://b/p?region=eu-west-1&endpoint=https://h:9000&style=path",
+                "s3://b/p?region=eu-west-1&endpoint=https://h:9000&style=path",
+            ),
+            (
+                "https://host/ddc?access_token=pw&x",
+                "https://host/ddc?access_token=<redacted>&<redacted>",
+            ),
+            (
+                "s3://b?endpoint=https://h?token=pw",
+                "s3://b?endpoint=<redacted>",
+            ),
+            ("https://host/ddc#pw", "https://host/ddc#<redacted>"),
+            (
+                "s3://b?region=PW&style=pw",
+                "s3://b?region=<redacted>&style=<redacted>",
             ),
             ("https://host/ddc", "https://host/ddc"),
             ("/mnt/team@home/ddc", "/mnt/team@home/ddc"),

@@ -309,8 +309,13 @@ impl AssetSurface {
         let dir = self.root.join(DDC_DIR);
         let settings = PipelineSettings::load(&self.root).map_err(fail)?;
         let max_bytes = settings.ddc_max_bytes();
-        let shared = (!settings.ddc_shared_url.is_empty())
-            .then(|| json!({ "url": settings.ddc_shared_url, "write": settings.ddc_shared_write }));
+        let shared = (!settings.ddc_shared_url.is_empty()).then(|| {
+            // Never a password someone wrote into the address (APIPE-44).
+            json!({
+                "url": crate::ddc::redact_address(&settings.ddc_shared_url),
+                "write": settings.ddc_shared_write,
+            })
+        });
         if !dir.is_dir() {
             // Opening the cache would create it; an absent cache is empty.
             return Ok(json!({
