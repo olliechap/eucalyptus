@@ -114,8 +114,9 @@ fn child_panics() {
 #[test]
 fn a_panic_writes_a_report_with_a_stack() {
     let dir = temp("panic");
-    let status = run_child("child_panics", &dir);
-    assert!(!status.success(), "{status}");
+    // The panic ends only its thread, which the child joins: the hook writes the report and
+    // the process goes on, as on Unix. So the child's exit status says nothing here.
+    run_child("child_panics", &dir);
     let report = only_report(&dir);
     assert_eq!(report.kind, CrashKind::Panic);
     assert!(
@@ -123,6 +124,7 @@ fn a_panic_writes_a_report_with_a_stack() {
         "{}",
         report.message
     );
+    assert!(report.message.contains("crash/windows.rs"), "{}", report.message);
     assert_eq!(report.thread, "crashing");
     assert!(!report.frames.is_empty(), "a stack was captured");
     let _ = std::fs::remove_dir_all(&dir);
