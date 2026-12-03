@@ -1224,7 +1224,7 @@ The access violation and the C abort wrote their reports and their children died
 an error: a panic ends only the thread it is on, which the child joins, so the hook writes the
 report and the process exits 0, as on Unix, whose test never checked the status. The test now
 checks the report alone, plus the panic's location in `crash/windows.rs`, as the Unix test
-does. Second run (the same machine, at ddf99e4c): all 6 passed.
+does. Second run (the same machine, at pre-rebase ddf99e4c, which is bd98c3c5f here): all 6 passed.
 
 What the handler cannot see, recorded in the module's docs: a vectored handler runs before a
 frame's own `__try`, so a foreign library that handles its own access violation would get a
@@ -1233,12 +1233,17 @@ does); `std::process::abort` and `__fastfail` end the process without raising an
 in-process handler sees, so a `panic = "abort"` build is reported by the panic hook only.
 
 Still open:
-- (Met: Ollie's Surface Pro, x86_64 Windows, 2026-12-03 at ddf99e4c: `test result: ok. 6
-  passed; 0 failed`.) Person check: on Ollie's Windows machine, run `cargo test -p euc_platform --test crash`: the
+- (Met: Ollie ran it on his Surface Pro, x86_64 Windows, MSVC, 2026-12-03. His first run, at pre-rebase 56e57616, passed 5 of 6, and the panic test's status check was the test's bug. His second, at pre-rebase ddf99e4c, which is this PR's bd98c3c5f, passed 6 of 6. The crate and its tests are unchanged since; the KERN-36 euc_kernel change from main is the only difference in the test binary. Evidence: `evidence/plat21-ollie-2026-12-03/crash-tests-surface-pro.txt`, from his messages cmsg_01LTfZgig7JEGHXLqUk7Vi14M61DfQmC5NqmDJfKcoCmTs and cmsg_01LTfZgig7JEGHXLqUk7Vi14J2ZEmx1J9wkuZPcvbaiYKb. Confirmed, delegated qa-lead, Decision Maker, 2026-12-03, reviews/pr916-review.md Addendum: qa-lead.) Person check: on Ollie's Windows machine, run `cargo test -p euc_platform --test crash`: the
   access violation, the panic and the C abort in a child each write one report diagnostics'
   reader accepts, and the child still dies of the access violation and the abort. Record the
   machine and the result here.
 - Person check: the exception path's review: no allocation, lock or formatting in the handler.
+  Record with it (#916 review S1, `reviews/pr916-review.md`): the handler is a vectored one, so it
+  sees first-chance exceptions before any `__try` or SEH frame. A fatal code that a foreign
+  library (a GPU driver, an anti-virus hook) raises and handles itself writes a false report and
+  latches the owner; a later real crash on another thread then takes the lost path, waits
+  `CONCURRENT_CRASH_WAIT_MS` (5 s) and calls `TerminateProcess`, so a second handled first-chance
+  exception kills a healthy process. PLAT-29 is the fix.
 
 ### PLAT-22 Wire the crash hook and hang watchdog into the client and kernel
 
@@ -1841,6 +1846,42 @@ datagram that never comes and never on a machine's speed.
 **Tests.** The same tests pass with the waits replaced; none reads `Instant` for a threshold.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (networking sockets).
+
+### PLAT-29 The Windows crash handler sees only unhandled exceptions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | PLAT-21 | todo |
+
+**Goal.** Filed by the #916 review (`reviews/pr916-review.md` S1, C1). PLAT-21's handler is a
+vectored exception handler, first in line, so it runs on first-chance exceptions before any
+`__try` or SEH frame. A fatal code that a foreign library (a GPU driver, an anti-virus hook)
+raises and handles itself writes a false report and latches the handler's owner. A later real
+crash on another thread then takes the lost path: it waits `CONCURRENT_CRASH_WAIT_MS` (5 s) and
+calls `TerminateProcess`, so a second handled first-chance exception ends a healthy process.
+
+**Steps.**
+1. Move the 14 fatal codes to `SetUnhandledExceptionFilter`, which sees only exceptions no frame
+   handled. Keep the previous filter and call it after the report.
+2. Keep the vectored handler for `STATUS_STACK_OVERFLOW` only, with the existing
+   `SetThreadStackGuarantee`, since a filter may not get the stack to run on after an overflow.
+3. Check that a debugger attached still sees the exception first, and that the C runtime's
+   `SIGABRT` path is unchanged.
+4. Update the module spec's crash paragraph and PLAT-21's notes.
+
+**Tests.** In `tests/crash/windows.rs`, a child that raises an access violation and handles it
+itself (a small C fixture with `__try`/`__except`, built by the test's build script) writes no
+report and goes on; a real access violation on another thread after it still writes exactly one
+report, and the child dies of it. The existing three Windows tests pass unchanged.
+
+**Done when.** The tests above pass on Windows (a person runs them), and the exception-path review
+of PLAT-21 reads the new path.
+
+Still open:
+- Person check: a person runs `cargo test -p euc_platform --features test-crash-gate --test crash`
+  on Windows and records the result.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (crash handling).
 
 ## Module rules for implementers
 

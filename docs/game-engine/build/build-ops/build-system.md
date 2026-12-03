@@ -1759,7 +1759,43 @@ rustdoc`: `cargo doc --no-deps --workspace` with `RUSTDOCFLAGS=-D warnings`, the
 Both pass on the branch. Tests: `rustdoc_fails_on_a_broken_intra_doc_link` and
 `fuzz_clippy_fails_on_a_lint` (scratch one-crate workspaces, each failing first and passing once
 fixed), `the_manifest_argument`, and `the_pre_merge_pipeline_reads` names both steps. Protected
-path: `engine/ci/pre-merge.ron` (qa-lead).
+path: `engine/ci/pre-merge.ron` (qa-lead), approved in `reviews/pr916-review.md` (Addendum:
+qa-lead). Coverage limit: rustdoc runs for the host target only and `DOCUMENTED_ALONE` is a fixed
+list, so `cfg(windows)` and `wasm32` docs (PLAT-21's Windows module among them) are not
+link-checked. The fuzz workspace's lock is not committed, so the fuzz step can drift (BUILD-39).
+
+### BUILD-39 The fuzz workspace builds from a committed lock
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | BUILD-36 | todo |
+
+**Goal.** Filed by the #916 review (`reviews/pr916-review.md`, Addendum: qa-lead, F1).
+`engine/fuzz/Cargo.lock` is not committed (`engine/fuzz/.gitignore`, under BUILD-17's rule), so
+the `fuzz clippy` step resolves registry crates from whatever lock the machine has, or freshly
+from crates.io in a new clone. A later semver-compatible release can fail it on a tree that did
+not change. The failure is loud and names the crate, so this is a drift risk, not a silent one.
+
+**Steps.**
+1. Commit `engine/fuzz/Cargo.lock`: drop it from `engine/fuzz/.gitignore` and amend BUILD-17's
+   "only the workspace's own lock" rule for this one dev-only workspace. The agent-orchestration
+   plan validator already treats `engine/fuzz/Cargo.lock` as a lock root.
+2. `xtask fuzz-clippy` passes `--locked`.
+3. Extend `check-lockfile`, or the fuzz step, to refuse a fuzz lock that disagrees with
+   `engine/Cargo.lock` on a crate both use.
+4. A change to `pre-merge.ron` or to the lock rule needs qa-lead approval at its review.
+
+Until it lands: if `fuzz clippy` fails on a dependency the tree did not change, rerun it after
+`cargo update --manifest-path fuzz/Cargo.toml --precise` back to the last good version, and
+record the failure here.
+
+**Tests.** A fixture workspace with no lock fails `fuzz_clippy` under `--locked`.
+
+**Done when.** The lock is committed, the step runs `--locked`, the agreement check refuses a
+disagreeing fixture, and `cargo run -p xtask -- ci` passes.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the ci steps), BUILD-17,
+BUILD-36.
 
 ## Module rules for implementers
 
