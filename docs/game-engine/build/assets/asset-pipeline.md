@@ -3228,6 +3228,44 @@ Person check:
   `euc.virtual_texture`.
 - `cook.vt_fallback_px` and its default of 256.
 
+### APIPE-46 Shared-cache lookup cap counts only abandoned lookups, and tighter address redaction
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | APIPE-22 | todo |
+
+**Goal.** Two follow-ups from the #920 review of APIPE-44 (the remote shared-cache hardening,
+`reviews/p4m-pr920-review.md`). First (S1): a healthy resolver never makes a request fail. The
+name-lookup cap in `euc_ddc_remote/src/deadline.rs` (`MAX_LOOKUPS`, 16) counts every lookup in
+flight, live ones included. A cold cook on a machine with many cores can start more than 16
+connections at once, because each concurrent `send` with no idle connection resolves the host
+and the pool does not cap concurrency; the 17th then fails at once with "the resolver is not
+answering", a false shared-cache miss. Second (N6): an address pasted with a secret in the wrong
+place still prints it.
+
+**Read first.** Module spec: the Implementation status paragraph on APIPE-44. `reviews/
+p4m-pr920-review.md` (B3 and S1, and B1's "Left over (nit N6)"). `euc_ddc_remote/src/
+{deadline,http,address,remote}.rs`; `euc_ddc/src/cache.rs` (`redact_address`).
+
+**Change.**
+- `deadline.rs`: the cap bounds only lookups whose request stopped waiting. A `Place` is marked
+  abandoned when `resolve_with`'s `recv_timeout` gives up, and `Place::take` caps on the number
+  abandoned and still running; a lookup that answers in time never counts against it. (The
+  alternative the review allows, waiting for a place within the time left instead of failing,
+  is acceptable if it keeps the same bound on threads.)
+- `redact_address` (N6): a query pair whose name is not `style`, `region` or `endpoint` prints
+  as `<redacted>` whole, name included; `endpoint` is kept only when it starts with `http://` or
+  `https://` (the rest of the rule as now); a `region` keeps its current check. Whether a
+  lowercase `region` may still hold a pasted token is noted in Still open, not fixed by guessing.
+
+**Tests.** `deadline` unit: more than `MAX_LOOKUPS` lookups that answer slowly but within their
+deadline all succeed; the existing hung-lookup test still bites (16 abandoned, the 17th fails at
+once, the places come back). `euc_ddc` unit: `?SECRETNAME=x` and `endpoint=SECRETVALUE` print no
+`SECRET`; a well-formed `style`, `region` and `https://` endpoint are kept.
+
+**Done when.** `cargo test -p euc_ddc -p euc_ddc_remote`; `cargo run -p xtask -- ci`; the module
+spec's Implementation status and `progress.md` say so.
+
 ## Module rules for implementers
 
 1. A cook is deterministic: same sources, settings and versions give the same bytes.
