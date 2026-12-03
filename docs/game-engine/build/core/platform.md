@@ -1224,7 +1224,7 @@ The access violation and the C abort wrote their reports and their children died
 an error: a panic ends only the thread it is on, which the child joins, so the hook writes the
 report and the process exits 0, as on Unix, whose test never checked the status. The test now
 checks the report alone, plus the panic's location in `crash/windows.rs`, as the Unix test
-does.
+does. Second run (the same machine, at ddf99e4c): all 6 passed.
 
 What the handler cannot see, recorded in the module's docs: a vectored handler runs before a
 frame's own `__try`, so a foreign library that handles its own access violation would get a
@@ -1233,11 +1233,11 @@ does); `std::process::abort` and `__fastfail` end the process without raising an
 in-process handler sees, so a `panic = "abort"` build is reported by the panic hook only.
 
 Still open:
-- Person check: on Ollie's Windows machine, run `cargo test -p euc_platform --test crash`: the
+- (Met: Ollie's Surface Pro, x86_64 Windows, 2026-12-03 at ddf99e4c: `test result: ok. 6
+  passed; 0 failed`.) Person check: on Ollie's Windows machine, run `cargo test -p euc_platform --test crash`: the
   access violation, the panic and the C abort in a child each write one report diagnostics'
   reader accepts, and the child still dies of the access violation and the abort. Record the
-  machine and the result here. (The first run, above, needs a rerun after the panic test's
-  fix.)
+  machine and the result here.
 - Person check: the exception path's review: no allocation, lock or formatting in the handler.
 
 ### PLAT-22 Wire the crash hook and hang watchdog into the client and kernel
