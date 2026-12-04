@@ -170,15 +170,6 @@ fn main() {
     }
     scene.frames(WARM_UP);
     {
-        let c = scene.clients[0].world.lock().unwrap();
-        let plan: Vec<_> = c.last_plan().iter().flatten().copied().collect();
-        let i = plan.iter().position(|n| *n == FOLLOW_SEATS).unwrap();
-        eprintln!(
-            "DEBUG client {:?}",
-            &plan[i.saturating_sub(3)..(i + 4).min(plan.len())]
-        );
-    }
-    {
         let mut c = scene.clients[0].world.lock().unwrap();
         let seated = c.query::<(&NetRiderSeat, &RiderSeat)>().iter(&c).count();
         assert_eq!(seated, 1, "the client seated the rider in the warm-up");
