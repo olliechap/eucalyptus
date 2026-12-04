@@ -416,11 +416,8 @@ fn a_server_refill_reaches_the_owner_as_one_correction() {
         assert_eq!(meter(&w, pawn).value(), full.value());
     }
     scene.frames(60);
-    assert!(
-        scene.rollbacks(0) <= 1,
-        "{} corrections for one refill",
-        scene.rollbacks(0)
-    );
+    // The owner cannot predict a refill, so reaching the full meter took exactly one.
+    assert_eq!(scene.rollbacks(0), 1, "corrections for one refill");
     // The tick the server refilled at. The correction loads the server's state at a snapshot's
     // tick and re-simulates the ticks after it, so every tick after the refill agrees.
     let refilled = scene

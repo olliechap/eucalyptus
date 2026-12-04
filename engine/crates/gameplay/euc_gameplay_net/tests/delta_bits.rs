@@ -190,6 +190,12 @@ fn the_mount_and_warp_mirrors_move_the_anim_schema_hash() {
     println!("before {old:#018x}, after {new:#018x}");
     assert_eq!(old, BEFORE_ANIM_26, "the registry before ANIM-26 moved");
     assert_ne!(new, old);
+    // ANIM-26's registry (`NetMotionWarp` and `NetRiderSeat`): any later change to the animation
+    // wire is a deliberate edit of this value.
+    assert_eq!(
+        new, 0x87a2_ad8e_8f81_151e,
+        "the registry after ANIM-26 moved"
+    );
     let mut builder = ReplicationRegistryBuilder::default();
     GameplayNetPlugin::register_replication(&mut builder).unwrap();
     euc_gameplay_net::NetAnimPlugin::register_replication(&mut builder).unwrap();

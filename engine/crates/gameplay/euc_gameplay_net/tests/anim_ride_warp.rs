@@ -12,7 +12,7 @@ use common::*;
 use euc_animation::{
     AnimGraphInstance, MotionWarp, Placement, RiderSeat, SocketAttach, WarpTarget,
 };
-use euc_ecs::{Entity, Resource, With, World};
+use euc_ecs::{Entity, Resource, With, Without, World};
 use euc_gameplay::{
     request_dismount, spawn_player, start_mount, ControllerKind, MountSeat, Mountable,
     MovementParams, PawnInput, PlayerId, RidePhase,
@@ -407,6 +407,38 @@ fn a_networked_vault_with_a_warp_predicts_bit_for_bit() {
         "re-simulated tick {:?} after the hand-over",
         client.last_resim
     );
+}
+
+/// `NetMotionWarp` is owner-only: with two clients vaulting, the server steps a warp on both
+/// pawns and each client holds one on its own pawn only, never on the other client's.
+#[test]
+fn a_warp_reaches_only_its_owner() {
+    let mut scene = Scene::with(2, CLEAN, false, warp_setup());
+    run_script(&mut scene);
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        let held: Vec<bool> = w
+            .query_filtered::<Option<&NetMotionWarp>, With<NetPawn>>()
+            .iter(&w)
+            .map(|m| m.is_some())
+            .collect();
+        assert_eq!(held, [true, true], "the server steps both warps");
+    }
+    for (i, client) in scene.clients.iter().enumerate() {
+        let mut w = client.world.lock().unwrap();
+        let own = w
+            .query_filtered::<Option<&NetMotionWarp>, (With<NetPawn>, With<Predicted>)>()
+            .iter(&w)
+            .filter(|m| m.is_some())
+            .count();
+        let others: Vec<bool> = w
+            .query_filtered::<Option<&NetMotionWarp>, (With<NetPawn>, Without<Predicted>)>()
+            .iter(&w)
+            .map(|m| m.is_some())
+            .collect();
+        assert_eq!(own, 1, "client {i} holds its own pawn's warp");
+        assert_eq!(others, [false], "client {i} holds the other client's warp");
+    }
 }
 
 /// The test's claim, under loss: with 10% loss, 60 ms of latency and the server moving the pawn
