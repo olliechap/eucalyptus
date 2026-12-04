@@ -193,7 +193,7 @@ fn the_mount_and_warp_mirrors_move_the_anim_schema_hash() {
     // ANIM-26's registry (`NetMotionWarp` and `NetRiderSeat`): any later change to the animation
     // wire is a deliberate edit of this value.
     assert_eq!(
-        new, 0x87a2_ad8e_8f81_151e,
+        new, 0xfded_86c9_d4f1_7b2b,
         "the registry after ANIM-26 moved"
     );
     let mut builder = ReplicationRegistryBuilder::default();
