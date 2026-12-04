@@ -126,9 +126,10 @@ pub use sprite_sheet::{
 };
 pub use texture::{
     bc4_decode_block, bc4_encode_block, bc6h_crossed_channels, bc6h_decode_block,
-    bc6h_encode_block, bc6h_encode_block_mode11, bc6h_encode_block_nudges, bc7_decode_block,
-    bc7_encode_block, cook_texture, cook_texture_with, psnr, Bc6hNudges, Compression,
-    CookedTexture, TextureCookOptions, TextureFormat, TEXTURE_PROCESSOR_VERSION,
+    bc6h_encode_block, bc6h_encode_block_mode11, bc6h_encode_block_nudges,
+    bc6h_encode_block_runtime, bc7_decode_block, bc7_encode_block, cook_texture, cook_texture_with,
+    psnr, Bc6hNudges, Compression, CookedTexture, TextureCookOptions, TextureFormat,
+    TEXTURE_PROCESSOR_VERSION,
 };
 
 use std::path::{Path, PathBuf};

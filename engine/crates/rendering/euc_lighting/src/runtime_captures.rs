@@ -42,7 +42,7 @@ use crate::captures::{
 use crate::gpu::{f32_bytes, layout};
 use crate::shaders::{
     capture_encode_wgsl, CAPTURE_COMMON_WGSL, CAPTURE_DOWNSAMPLE_WGSL, CAPTURE_FACE_WGSL,
-    CAPTURE_PREFILTER_WGSL, CAPTURE_RELIGHT_WGSL,
+    CAPTURE_NUDGE_WITHIN, CAPTURE_PREFILTER_WGSL, CAPTURE_RELIGHT_WGSL,
 };
 use crate::timing::GpuTimer;
 use crate::LIT_HDR;
@@ -295,7 +295,12 @@ impl CaptureUpdate {
     ) -> Result<((PipelineHandle, BindGroupLayout), EncodeTargets), RenderError> {
         let variant = &mut self.encode[usize::from(two_region)];
         if variant.is_none() {
-            *variant = Some(encode_pipeline(device, shaders, two_region)?);
+            *variant = Some(encode_pipeline(
+                device,
+                shaders,
+                two_region,
+                CAPTURE_NUDGE_WITHIN,
+            )?);
         }
         let encode = variant.expect("made above");
         if let Some(t) = &self.targets
@@ -907,11 +912,13 @@ fn relight_pipeline(
 
 /// `lighting.capture_encode` (LGT-32): a record, a half 2D-array texture read by `textureLoad`,
 /// and the block buffer; with the two-region modes, `lighting.capture_encode_two_region`
-/// (LGT-34), the same layout.
+/// (LGT-34), the same layout, nudging within `nudge_within` (run-time captures:
+/// [`CAPTURE_NUDGE_WITHIN`]; any other ratio is a test's variant and says so in its label).
 fn encode_pipeline(
     device: &Device,
     shaders: &ShaderLibrary,
     two_region: bool,
+    nudge_within: (u32, u32),
 ) -> Result<(PipelineHandle, BindGroupLayout), RenderError> {
     let c = ShaderStages::COMPUTE;
     let group = layout(
@@ -934,12 +941,18 @@ fn encode_pipeline(
         device,
         shaders,
         PipelineDesc::Compute(ComputePipelineDesc {
-            label: if two_region {
-                "lighting.capture_encode_two_region".into()
-            } else {
-                "lighting.capture_encode".into()
+            label: match (two_region, nudge_within == CAPTURE_NUDGE_WITHIN) {
+                (false, _) => "lighting.capture_encode".into(),
+                (true, true) => "lighting.capture_encode_two_region".into(),
+                (true, false) => format!(
+                    "lighting.capture_encode_two_region_{}_{}",
+                    nudge_within.0, nudge_within.1
+                ),
             },
-            shader: shaders.stage(&capture_encode_wgsl(two_region), "capture_encode"),
+            shader: shaders.stage(
+                &capture_encode_wgsl(two_region, nudge_within),
+                "capture_encode",
+            ),
             layouts: vec![group],
             push_constant_bytes: 0,
         }),
@@ -950,7 +963,8 @@ fn encode_pipeline(
 /// Encodes `texels` (`width` × `height`, row-major, both multiples of 4) to BC6H blocks on the
 /// GPU with the encoder run-time captures use (LGT-32), blocks row-major. The texels go up as
 /// halves first, as a capture's prefiltered mips are; for the tests that hold it to the texture
-/// cook's `bc6h_encode_block` (`two_region`, LGT-34) or `bc6h_encode_block_mode11`.
+/// cook's `bc6h_encode_block_runtime` (`two_region`, LGT-34, APIPE-40 review C6) or
+/// `bc6h_encode_block_mode11`.
 #[doc(hidden)]
 pub fn gpu_bc6h_encode(
     device: &Device,
@@ -960,6 +974,30 @@ pub fn gpu_bc6h_encode(
     texels: &[[f32; 3]],
     two_region: bool,
 ) -> Result<Vec<[u8; 16]>, RenderError> {
+    gpu_bc6h_encode_nudging(
+        device,
+        shaders,
+        width,
+        height,
+        texels,
+        two_region,
+        CAPTURE_NUDGE_WITHIN,
+    )
+}
+
+/// [`gpu_bc6h_encode`] with the two-region search nudging every mode within `nudge_within` of
+/// the best (1/1 or 5/4): 5/4 builds the cook's policy, held to `bc6h_encode_block`, which no
+/// run-time capture uses yet (APIPE-40 review C6).
+#[doc(hidden)]
+pub fn gpu_bc6h_encode_nudging(
+    device: &Device,
+    shaders: &ShaderLibrary,
+    width: u32,
+    height: u32,
+    texels: &[[f32; 3]],
+    two_region: bool,
+    nudge_within: (u32, u32),
+) -> Result<Vec<[u8; 16]>, RenderError> {
     let bad = RenderError::BadTexture;
     if !width.is_multiple_of(4) || !height.is_multiple_of(4) || width == 0 || height == 0 {
         return Err(bad(format!("{width}x{height} is not whole blocks")));
@@ -967,7 +1005,7 @@ pub fn gpu_bc6h_encode(
     if texels.len() != (width * height) as usize {
         return Err(bad(format!("{} texels for {width}x{height}", texels.len())));
     }
-    let (pipeline, group) = encode_pipeline(device, shaders, two_region)?;
+    let (pipeline, group) = encode_pipeline(device, shaders, two_region, nudge_within)?;
     let texture = device.create_texture(&TextureDesc::d2(
         "lighting.bc6h_encode_test",
         width,

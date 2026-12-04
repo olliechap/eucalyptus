@@ -92,7 +92,7 @@ pub use radiance_cache::{
 };
 pub use radiance_cache_gpu::{RadianceCacheGpu, RADIANCE_CACHE_PROBES, RADIANCE_CACHE_UPDATE_PASS};
 #[doc(hidden)]
-pub use runtime_captures::gpu_bc6h_encode;
+pub use runtime_captures::{gpu_bc6h_encode, gpu_bc6h_encode_nudging};
 pub use runtime_captures::{PREFILTER_SAMPLES, RUNTIME_CAPTURE_VIEW};
 pub use screen_probes::{
     CpuScreenProbes, ScreenInputs, ScreenProbe, ScreenProbeLayout, ScreenProbeSettings,

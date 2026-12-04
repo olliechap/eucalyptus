@@ -2540,6 +2540,28 @@ probes' noise (LGT-46) and the reference's own noise (0.024 against itself blurr
 
 **Spec.** "Testing and acceptance criteria" (Golden, Leaking); LGT-45's Built paragraph.
 
+### LGT-48 The cook's BC6H nudge for run-time captures at Ultra
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | APIPE-40 | todo |
+
+**Scope.** Filed by the #926 review of APIPE-40 (`reviews/p4m-pr926-review-b.md` C6, optional).
+The cook nudges every two-region mode within 5/4 of the best; run-time captures' GPU encoder
+(`lighting.capture_encode_two_region`) nudges the best block alone (1/1, LGT-34's choice and
+cost), so baked and run-time captures can differ in a few blocks, always in the cook's favour.
+Once a reference-GPU sample of `bench_capture_encode` (High) shows headroom under the "Capture
+BC6H encode" row (≤ 0.3 ms, hard limit 0.6 ms; VER-20's person check), add an Ultra-only
+setting (declared in `lighting-gi.settings.ron`) that builds the 5/4 variant
+(`capture_encode_wgsl(true, (5, 4))`, which `runtime_captures`' parity tests already hold to
+`bc6h_encode_block` bit for bit on llvmpipe) for run-time captures, with that variant's cost
+measured on the reference GPU (on lavapipe, before review C6, the 5/4 encode was 303.7 ms
+against 168.9 ms for LGT-34's). The
+cook's bytes and `TEXTURE_PROCESSOR_VERSION` do not move.
+
+**Spec.** "Performance budgets" (Capture BC6H encode); APIPE-40's Built paragraph
+(`build/assets/asset-pipeline.md`).
+
 ### LGT-10 Hardware RT GI and hit lighting
 
 | Milestone | Size | Depends on | Status |

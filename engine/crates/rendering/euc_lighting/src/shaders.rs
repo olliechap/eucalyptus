@@ -2867,11 +2867,33 @@ fn capture_prefilter(@builtin(global_invocation_id) gid: vec3<u32>) {
 /// palette and the 64-bit error sums and their conversion to f32. The power iteration, the
 /// partition score and the least squares keep the CPU's float steps (WGSL's division and
 /// `sqrt` are not correctly rounded everywhere).
-/// `capture_encode`'s source: [`CAPTURE_ENCODE_WGSL`] with `ENC_TWO_REGION` set (LGT-34). Off,
-/// the two-region search is dead code and the encoder is LGT-32's mode 11 encoder.
-pub fn capture_encode_wgsl(two_region: bool) -> String {
-    format!("const ENC_TWO_REGION: bool = {two_region};\n{CAPTURE_ENCODE_WGSL}")
+/// `capture_encode`'s source: [`CAPTURE_ENCODE_WGSL`] with `ENC_TWO_REGION` set (LGT-34) and the
+/// two-region search's nudge ratio `ENC_NUDGE_WITHIN` (APIPE-40 review C6): at 5/4 every mode
+/// within 5/4 of the best mode's error is nudged, at 1/1 the best block alone. Off, the
+/// two-region search is dead code and the encoder is LGT-32's mode 11 encoder. Run-time captures
+/// use [`CAPTURE_NUDGE_WITHIN`] (1/1, `bc6h_encode_block_runtime`); 5/4 is the cook's
+/// (`bc6h_encode_block`), built only by the parity tests until a setting asks for it.
+///
+/// # Panics
+///
+/// If `nudge_within` is neither 1/1 nor 5/4, the two ratios the WGSL computes.
+pub fn capture_encode_wgsl(two_region: bool, nudge_within: (u32, u32)) -> String {
+    assert!(
+        matches!(nudge_within, (1, 1) | (5, 4)),
+        "the capture encoder nudges within 1/1 or 5/4, not {nudge_within:?}"
+    );
+    let (n, d) = nudge_within;
+    format!(
+        "const ENC_TWO_REGION: bool = {two_region};\n\
+         const ENC_NUDGE_WITHIN: vec2<u32> = vec2<u32>({n}u, {d}u);\n{CAPTURE_ENCODE_WGSL}"
+    )
 }
+
+/// The nudge ratio of the shipping two-region capture encoder (`lighting.capture_encode_two_region`):
+/// the best block alone, the first of equal errors in partition-then-mode order, LGT-34's choice
+/// and cost (APIPE-40 review C6). The cook nudges within
+/// 5/4; a wider run-time nudge is a later setting.
+pub const CAPTURE_NUDGE_WITHIN: (u32, u32) = (1, 1);
 
 pub const CAPTURE_ENCODE_WGSL: &str = r#"
 struct CaptureEncodeParams {
@@ -3048,9 +3070,11 @@ fn enc_corner(low: vec3<f32>, high: vec3<f32>, mask: u32, flip: bool) -> vec3<f3
 // the pipeline's source sets ENC_TWO_REGION: every partition scored by a line through each
 // region (from the region's sums, in the CPU's order of additions), the best two (the lower
 // partition on equal scores) fitted in the ten modes when the best score is below mode 11's
-// error, two least-squares refits, the anchors' swaps, two rounds of nudges for every mode
-// within a quarter of the best mode's error (APIPE-40); the block with less error than mode
-// 11's is written. Integers where WGSL leaves floats loose: quantisation's
+// error, two least-squares refits, the anchors' swaps, two rounds of nudges for the modes
+// ENC_NUDGE_WITHIN allows (APIPE-40 review C6: at 1/1, the shipping pipeline's, the best block
+// alone, the first of equal errors in partition-then-mode order, LGT-34's choice and cost; at
+// 5/4, the cook's, every mode within 5/4 of the best, in a variant the parity tests build); the
+// block with less error than mode 11's is written. Integers where WGSL leaves floats loose: quantisation's
 // rounding, palettes, errors (64 bits as two words), the first of equal errors and the 64-bit
 // error's conversion to f32. The power iteration, the score and the least squares keep the CPU's
 // float steps, as the mode 11 search does.
@@ -3441,6 +3465,15 @@ fn enc_five_quarters(x: vec2<u32>) -> vec2<u32> {
     return vec2<u32>(hi5 >> 2u, (lo5 >> 2u) | (hi5 << 30u));
 }
 
+// The error up to which a mode is nudged at 5/4: `x * 5 / 4` rounded down. ENC_NUDGE_WITHIN is
+// 1/1 or 5/4 (`capture_encode_wgsl` allows no other); 1/1 nudges the best block alone instead.
+fn enc_nudge_limit(x: vec2<u32>) -> vec2<u32> {
+    if (ENC_NUDGE_WITHIN.x == ENC_NUDGE_WITHIN.y) {
+        return x;
+    }
+    return enc_five_quarters(x);
+}
+
 // `bc6h_two_region_nudge`: each endpoint channel a step or two, at the mode's precision, while
 // that lowers the error, for two rounds.
 fn enc_nudge(mode: u32, p: u32, start: EncFit) -> EncFit {
@@ -3507,6 +3540,7 @@ fn enc_two_region(mode11: vec2<u32>) -> EncBlock {
     // The best fit in each mode over the two partitions; equal errors keep the first partition.
     var has = array<bool, 10>();
     var parts = array<u32, 10>();
+    var ranks = array<u32, 10>();
     var fits: array<EncFit, 10>;
     for (var t = 0u; t < 2u; t = t + 1u) {
         let p = part[t];
@@ -3536,6 +3570,7 @@ fn enc_two_region(mode11: vec2<u32>) -> EncBlock {
             if (f.x == 1u && (!has[mode] || enc_less(f.yz, fits[mode].err))) {
                 has[mode] = true;
                 parts[mode] = p;
+                ranks[mode] = t;
                 fits[mode] = EncFit(f_ends, f_idx, f.yz);
             }
         }
@@ -3551,10 +3586,34 @@ fn enc_two_region(mode11: vec2<u32>) -> EncBlock {
     if (!any) {
         return none;
     }
-    // Every mode within a quarter of the best mode's error (rounded down) is nudged (APIPE-40);
-    // the least error after the nudges wins, then the least before them, then the lower mode:
-    // the CPU's stable sort and its first of equal errors.
-    let limit = enc_five_quarters(least);
+    // The modes to nudge, lowest first, listed before any is nudged so that every thread calls
+    // `enc_nudge` at the same place in its loop. At 1/1 the best block alone: the first of equal
+    // errors in partition-then-mode order, as LGT-34 chose it. At 5/4 every mode within 5/4 of
+    // the best mode's error (rounded down, APIPE-40); the least error after the nudges wins,
+    // then the least before them, then the lower mode: the CPU's stable sort and its first of
+    // equal errors.
+    var queue = array<u32, 10>();
+    var queued = 0u;
+    if (ENC_NUDGE_WITHIN.x == ENC_NUDGE_WITHIN.y) {
+        var first = 0u;
+        var found = false;
+        for (var mode = 0u; mode < 10u; mode = mode + 1u) {
+            if (has[mode] && all(fits[mode].err == least) && (!found || ranks[mode] < ranks[first])) {
+                found = true;
+                first = mode;
+            }
+        }
+        queue[0] = first;
+        queued = 1u;
+    } else {
+        let limit = enc_nudge_limit(least);
+        for (var mode = 0u; mode < 10u; mode = mode + 1u) {
+            if (has[mode] && !enc_less(limit, fits[mode].err)) {
+                queue[queued] = mode;
+                queued = queued + 1u;
+            }
+        }
+    }
     var b_has = false;
     var b_mode = 0u;
     var b_part = 0u;
@@ -3562,10 +3621,8 @@ fn enc_two_region(mode11: vec2<u32>) -> EncBlock {
     var b_ends: array<vec3<u32>, 4>;
     var b_idx: array<u32, 16>;
     var b_err = vec2<u32>(0u);
-    for (var mode = 0u; mode < 10u; mode = mode + 1u) {
-        if (!has[mode] || enc_less(limit, fits[mode].err)) {
-            continue;
-        }
+    for (var k = 0u; k < queued; k = k + 1u) {
+        let mode = queue[k];
         let n = enc_nudge(mode, parts[mode], fits[mode]);
         let tie = all(n.err == b_err) && enc_less(fits[mode].err, b_pre);
         if (!b_has || enc_less(n.err, b_err) || tie) {
