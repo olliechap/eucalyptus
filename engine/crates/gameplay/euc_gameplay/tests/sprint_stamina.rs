@@ -104,3 +104,31 @@ fn a_meter_that_never_empties_leaves_movement_unchanged() {
     assert_eq!(plain, gated);
     assert!(plain.first_in(MovementMode::Sprinting).is_some());
 }
+
+#[test]
+fn set_sprint_meter_refills_a_pawn_before_its_next_step() {
+    // GAME-55: a pickup's refill, offline. The request is read once, before the step gates.
+    let mut h = harness();
+    let _ = h.world.insert(h.pawn, SprintStamina::full(params()));
+    for _ in 0..70 {
+        h.step(sprint());
+    }
+    assert!(meter(&h).meter.exhausted(), "the sprint emptied the meter");
+    let full = Stamina::full(&params());
+    h.world.insert(h.pawn, SetSprintMeter(full)).unwrap();
+    let sample = h.step(sprint());
+    assert_eq!(sample.mode, MovementMode::Sprinting, "the refill granted it");
+    let mut shadow = full;
+    shadow.step(&params(), true, 1.0 / 60.0);
+    assert_eq!(meter(&h).meter, shadow, "the step drained the refilled meter");
+    assert!(
+        h.world.get::<SetSprintMeter>(h.pawn).is_none(),
+        "the request was read once"
+    );
+    // A pawn without sprint stamina drops the request.
+    let _ = h.world.remove::<SprintStamina>(h.pawn);
+    h.world.insert(h.pawn, SetSprintMeter(full)).unwrap();
+    h.step(sprint());
+    assert!(h.world.get::<SetSprintMeter>(h.pawn).is_none());
+    assert!(h.world.get::<SprintStamina>(h.pawn).is_none());
+}

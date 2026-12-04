@@ -2616,11 +2616,13 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-53 | todo |
+| P4m | S | GAME-53 | review |
 
 **Goal.** Filed by the review of PR #836 (`reviews/p4m-b14b-pr836-review.md` N2). While a pawn is predicted, the server's `NetSprint` is its meter's source and the pawn step overwrites `SprintStamina.meter` every tick, so a game that refills the meter directly (a pickup, say) has no effect until prediction hands the pawn back; the params, by contrast, follow `SprintStamina` live. Give a game a server-side way to set a predicted pawn's meter (for example a component or call the server's pawn step reads into `NetSprint` before it steps the meter), so the change reaches the owner as a correction like any other server state. Until then `SprintStamina`'s docs state the limit.
 
 **Tests.** A server-side refill of an owned pawn's meter reaches the owner's prediction within one round trip on a clean link, with one correction at most, and the meters agree afterwards; an unowned pawn's refill keeps working as today.
+
+**Built (review).** `SetSprintMeter(Stamina)` in `euc_gameplay`: the server (or `gameplay.movement` offline) reads it once before the step gates, puts it in `SprintStamina` and, on a predicted pawn, in `NetSprint`, so the owner gets it as a correction. Tests in both crates' `tests/sprint_stamina.rs`.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
 
