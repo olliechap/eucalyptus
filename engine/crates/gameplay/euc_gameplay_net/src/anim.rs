@@ -618,6 +618,7 @@ impl NetAnimPlugin {
             writes: &[euc_animation::ANIM_ACCESS],
         };
         world.insert_resource(NetAnimStats::default());
+        world.insert_resource(crate::riders::SeatScratch::default());
         // Every world evaluates after `physics.sync_out` (ANIM-21): on the server that is after
         // netcode's pawn step, and on a client its prediction steps the pawn before the world
         // schedule runs, so tick T's animation reads tick T's movement on both sides.

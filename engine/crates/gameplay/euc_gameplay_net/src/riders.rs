@@ -18,7 +18,7 @@
 //! is predicted.
 
 use euc_animation::{AnimGraphInstance, RiderSeat, SocketAttach};
-use euc_ecs::{Component, Entity, With, World};
+use euc_ecs::{Component, Entity, Resource, With, World};
 use euc_math::{Quat, Transform, Vec3};
 use euc_netcode::Predicted;
 use euc_reflect::Reflect;
@@ -133,25 +133,55 @@ impl NetRiderSeat {
     }
 }
 
-fn sorted(mut ids: Vec<Entity>) -> Vec<Entity> {
+/// The seat systems' lists, kept between ticks so a tick with riders allocates nothing once
+/// they have grown to fit.
+#[derive(Default)]
+pub(crate) struct SeatScratch {
+    riders: Vec<Entity>,
+    /// Client mounts by `NetEntity`, sorted, for a binary search per rider.
+    mounts: Vec<(u32, Entity)>,
+}
+
+impl Resource for SeatScratch {}
+
+fn take_scratch(world: &mut World) -> SeatScratch {
+    world
+        .resource_mut::<SeatScratch>()
+        .map(std::mem::take)
+        .unwrap_or_default()
+}
+
+fn put_scratch(world: &mut World, scratch: SeatScratch) {
+    // In place: `insert_resource` boxes the value, so it is inserted only when missing.
+    match world.resource_mut::<SeatScratch>() {
+        Some(slot) => *slot = scratch,
+        None => world.insert_resource(scratch),
+    }
+}
+
+fn sort_dedup(ids: &mut Vec<Entity>) {
     ids.sort_unstable_by_key(|e| e.to_bits());
     ids.dedup();
-    ids
 }
 
 /// [`PUBLISH_SEATS`]: each networked rider's seat, written only when it changed, and removed
 /// from a networked entity that is no longer seated.
 pub(crate) fn publish_seats(world: &mut World) {
-    let mut riders: Vec<Entity> = world
-        .query_filtered::<Entity, (With<RiderSeat>, With<NetReplicate>)>()
-        .iter(world)
-        .collect();
+    let mut scratch = take_scratch(world);
+    let riders = &mut scratch.riders;
+    riders.clear();
+    riders.extend(
+        world
+            .query_filtered::<Entity, (With<RiderSeat>, With<NetReplicate>)>()
+            .iter(world),
+    );
     riders.extend(
         world
             .query_filtered::<Entity, With<NetRiderSeat>>()
             .iter(world),
     );
-    for e in sorted(riders) {
+    sort_dedup(riders);
+    for &e in riders.iter() {
         let net = world.get::<RiderSeat>(e).and_then(|seat| {
             let mount = world.get::<NetId>(seat.mount)?.0;
             let instance = world.get::<AnimGraphInstance>(seat.mount)?;
@@ -170,6 +200,7 @@ pub(crate) fn publish_seats(world: &mut World) {
             }
         }
     }
+    put_scratch(world, scratch);
 }
 
 /// Whether `current` seats on what `wanted` names, with its offset and blend.
@@ -184,22 +215,27 @@ fn same_seat(current: &RiderSeat, wanted: &RiderSeat) -> bool {
 /// [`FOLLOW_SEATS`]: each replicated rider the client does not predict sits where its mirror
 /// says; a replicated entity whose mirror went stands up.
 pub(crate) fn follow_seats(world: &mut World) {
-    let riders = sorted(
+    let mut scratch = take_scratch(world);
+    let SeatScratch { riders, mounts } = &mut scratch;
+    riders.clear();
+    riders.extend(
         world
             .query_filtered::<Entity, With<NetRiderSeat>>()
-            .iter(world)
-            .collect(),
+            .iter(world),
     );
-    let mut mounts: Vec<(NetEntity, Entity)> = Vec::new();
+    sort_dedup(riders);
+    mounts.clear();
     if !riders.is_empty() {
-        mounts = world
-            .query::<(Entity, &NetId)>()
-            .iter(world)
-            .map(|(e, id)| (id.0, e))
-            .collect();
-        mounts.sort_unstable_by_key(|(id, e)| (id.to_bits(), e.to_bits()));
+        // A mount plays a graph, so only replicated entities with one are candidates.
+        mounts.extend(
+            world
+                .query_filtered::<(Entity, &NetId), With<AnimGraphInstance>>()
+                .iter(world)
+                .map(|(e, id)| (id.0.to_bits(), e)),
+        );
+        mounts.sort_unstable_by_key(|(id, e)| (*id, e.to_bits()));
     }
-    for e in riders {
+    for &e in riders.iter() {
         if world.get::<Predicted>(e).is_some() {
             continue;
         }
@@ -207,10 +243,10 @@ pub(crate) fn follow_seats(world: &mut World) {
             continue;
         };
         // The mount, once it is here and plays its graph; until then the rider waits.
-        let Some(mount) = mounts
-            .iter()
-            .find(|(id, _)| *id == net.mount)
-            .map(|(_, m)| *m)
+        let id = net.mount.to_bits();
+        let Some(&(_, mount)) = mounts
+            .get(mounts.partition_point(|(m, _)| *m < id))
+            .filter(|(m, _)| *m == id)
         else {
             continue;
         };
@@ -228,14 +264,21 @@ pub(crate) fn follow_seats(world: &mut World) {
         }
         let _ = world.insert(e, wanted);
     }
-    let unseated: Vec<Entity> = world
-        .query_filtered::<Entity, (With<RiderSeat>, With<NetId>)>()
-        .iter(world)
-        .filter(|e| world.get::<NetRiderSeat>(*e).is_none() && world.get::<Predicted>(*e).is_none())
-        .collect();
-    for e in sorted(unseated) {
+    // A replicated rider whose mirror went stands up.
+    riders.clear();
+    riders.extend(
+        world
+            .query_filtered::<Entity, (With<RiderSeat>, With<NetId>)>()
+            .iter(world)
+            .filter(|e| {
+                world.get::<NetRiderSeat>(*e).is_none() && world.get::<Predicted>(*e).is_none()
+            }),
+    );
+    sort_dedup(riders);
+    for &e in riders.iter() {
         let _ = world.remove::<RiderSeat>(e);
     }
+    put_scratch(world, scratch);
 }
 
 #[cfg(test)]
