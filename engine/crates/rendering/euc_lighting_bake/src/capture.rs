@@ -14,7 +14,7 @@
 //! (`MRCP`), which the run time loads with `ReflectionCapture::from_bytes` and places with
 //! `LightingHandle::set_reflection_capture`.
 
-use euc_asset_pipeline::bc6h_encode_block;
+use euc_asset_pipeline::{bc6h_encode_block, TEXTURE_PROCESSOR_VERSION};
 use euc_ddc::{CacheKey, CookCtx, CookStep, StepInputs, StepRunner};
 use euc_lighting::captures::{
     block_texels, cube_face_dir, CaptureBox, CaptureDesc, Prefilter, FIXED_TERMS, MAX_SUN_KEYS,
@@ -28,7 +28,9 @@ use crate::{BakeError, BakeScene};
 
 /// The name of the capture bake step in cache keys and cook reports.
 pub const CAPTURE_BAKE_STEP: &str = "euc.lighting.capture_bake";
-/// The step's version: bump it whenever the same inputs would bake different bytes.
+/// The step's version: bump it whenever the same inputs would bake different bytes. The step's
+/// version in cache keys also carries the texture cook's ([`TEXTURE_PROCESSOR_VERSION`]), whose
+/// BC6H encoder writes the capture's blocks, so an encoder change re-keys the bake (APIPE-40).
 pub const CAPTURE_BAKE_STEP_VERSION: u32 = 3;
 /// Most paths a texel may trace.
 pub const MAX_SAMPLES_PER_CAPTURE_TEXEL: u32 = 1 << 16;
@@ -462,7 +464,8 @@ impl CookStep for CaptureBakeStep {
     }
 
     fn version(&self) -> u32 {
-        CAPTURE_BAKE_STEP_VERSION
+        // Either half changing changes the bytes.
+        (TEXTURE_PROCESSOR_VERSION << 16) | CAPTURE_BAKE_STEP_VERSION
     }
 
     fn run(&self, ctx: &mut CookCtx<'_>) -> Result<Vec<u8>, String> {

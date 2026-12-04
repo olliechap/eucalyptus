@@ -2675,8 +2675,46 @@ lavapipe on every block `runtime_captures` checks. Re-pinned, person checks:
 `TEXTURE_PROCESSOR_VERSION` 5 → 6, so every source's cook key moves and every texture re-cooks
 once: `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`'s three keys
 (and the sound's key without `opus`) and `a_png_key_is_pinned_and_sheets_key_on_their_own_input`'s
-PNG key. The `bc6h_format_golden` bytes did not move. Not measured here: the GPU encode's cost
-on lavapipe (`tests/bench.rs`), which nudges more modes a block.
+PNG key. The `bc6h_format_golden` bytes did not move.
+
+Review conditions (`reviews/p4m-pr926-review-b.md` C1 to C4):
+- **Parity (C1).** `gpu_bc6h_matches_the_cpu_encoder` (`euc_lighting` `tests/runtime_captures.rs`)
+  now also encodes `bc6h_round_trip_error_bound`'s crossed channels (64 × 48, 192 blocks; the
+  generator is shared as `euc_asset_pipeline::bc6h_crossed_channels`, hidden from the docs). On
+  llvmpipe or lavapipe (by adapter name, `software_adapter`) `hold_to_the_cpu` asserts every
+  two-region block bit for bit on all three inputs; other adapters keep LGT-32's tolerance.
+  Measured on llvmpipe (`ci-logs/p4m/apipe40-c1-parity.log`): test blocks 2304 of 2304 (1318
+  two-region), two-hue blocks 576 of 576, crossed channels 192 of 192 (184 two-region). The
+  test also asks the CPU encoder how it chose each crossed block (`bc6h_encode_block_nudges`, a
+  hidden diagnostic beside `bc6h_encode_block`; the cook never calls it): 62 blocks had more than
+  one mode nudged and 6 of them were won by a mode other than the best before nudging, the case
+  APIPE-40's choice changes, and the test fails if none is.
+- **Bake keys (C2).** `CaptureBakeStep` and `LightmapBakeStep` (`euc_lighting_bake`) write their
+  blocks with the cook's encoders, so their versions in cache keys now carry
+  `TEXTURE_PROCESSOR_VERSION` as `ImpostorStep` carries its baker's:
+  `(TEXTURE_PROCESSOR_VERSION << 16) | CAPTURE_BAKE_STEP_VERSION` (3 → 0x60003) and
+  `(TEXTURE_PROCESSOR_VERSION << 16) | LIGHTMAP_BAKE_STEP_VERSION` (2 → 0x60002).
+  `ImpostorStep` (BC7 and BC4, the same gap since APIPE-14) carries it too:
+  `(TEXTURE_PROCESSOR_VERSION << 24) | (IMPOSTOR_BAKER_VERSION << 16) | IMPOSTOR_STEP_VERSION`
+  (0x10001 → 0x6010001), with a compile-time check that each part fits its bits. Every baked
+  capture, lightmap and impostor re-bakes once. No test pins these steps' cache keys (the pinned
+  lightmap and UV hashes are of the bytes, which do not move), so nothing is re-pinned;
+  `the_bake_steps_key_on_the_texture_cooks_version` (`euc_lighting_bake` `tests/lightmaps.rs`)
+  holds the two lighting steps' versions. Person check: the three step versions above, and that
+  a warm cache re-bakes captures, lightmaps and impostors once. `euc_lighting_bake` already
+  depends on `euc_asset_pipeline`, so no crate edge was added.
+- **The key without Opus (C3).** `cargo test -p euc_asset_pipeline --no-default-features
+  --features mesh,remote --lib cook_tests::png_scene_and_sound_keys` passes
+  (`ci-logs/p4m/apipe40-c3-nonopus-key.log`). The pre-merge step that keeps it checked is filed as
+  APIPE-47 (`engine/ci` is the qa-lead's).
+- **GPU cost (C4).** Lavapipe (llvmpipe, LLVM 20.1.2, this container, 15 frames each,
+  `ci-logs/p4m/apipe40-c4-bench.log`), main acf1285b → this head:
+  `measure_capture_encode_two_region` mode 11 30.6 → 30.4 ms, two-region 168.9 → 303.7 ms
+  (5.5× → 10.0× mode 11's); the `bench_capture_encode` row's median through
+  `measure_capture_costs_on_any_adapter` (High, two-region on) 219.0 → 382.9 ms, about 1.75×.
+  `bench_capture_encode` itself records nothing on a software rasteriser. Person check (VER-20):
+  the row on the reference GPU against the 0.6 ms hard limit; a miss needs a ruling on a cheaper
+  nudge, moved on the CPU and GPU together, since the cook's bytes follow the CPU's.
 
 ### APIPE-41 The asset pipeline's tests pass with its import feature off, and CI keeps it so
 
@@ -3293,6 +3331,41 @@ once, the places come back). `euc_ddc` unit: `?SECRETNAME=x` and `endpoint=SECRE
 
 **Done when.** `cargo test -p euc_ddc -p euc_ddc_remote`; `cargo run -p xtask -- ci`; the module
 spec's Implementation status and `progress.md` say so.
+
+### APIPE-47 Pre-merge runs the cook tests with meshes and without Opus
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | APIPE-41 | todo |
+
+**Goal.** Filed by the #926 review of APIPE-40 (`reviews/p4m-pr926-review-b.md` C3). The
+pinned-keys test `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` is
+`#[cfg(mesh)]` and pins the sound's key twice, with Opus and, under `cfg!(not(feature = "opus"))`,
+without it. The pre-merge suites build the pipeline with the defaults (`mesh` and `opus`) and
+trimmed to `import` and to `import,opus` (APIPE-41), none of which is `mesh` without `opus`, so
+the key without Opus is never checked by ci: APIPE-40 re-pinned it from a hand run
+(`ci-logs/p4m/apipe40-c3-nonopus-key.log`). APIPE-41 said pre-merge runs "those builds' whole
+suites"; this build is outside them.
+
+**Read first.** APIPE-41 (Built paragraph, its CI choices); `engine/ci/pre-merge.ron` (`test no
+mesh cook`, `test no mesh cook with opus`); `euc_asset_pipeline`'s `Cargo.toml` features and
+`src/cook_tests.rs`; `euc_build/src/ci.rs` (`the_pre_merge_pipeline_reads`).
+
+**Change.**
+- `engine/ci/pre-merge.ron`: a step that runs the cook tests with `mesh` and without `opus`, for
+  example `(name: "test mesh cook without opus", step: Cargo(["test", "-p", "euc_asset_pipeline",
+  "--no-default-features", "--features", "mesh,remote", "--lib", "cook_tests"]))`, or the whole
+  `--tests` suite of that build if its cost is acceptable (measure both and say which).
+- `euc_build`'s `the_pre_merge_pipeline_reads` lists it.
+
+**Tests.** `cargo test -p euc_build the_pre_merge_pipeline_reads`; the new step passes.
+
+**Review.** `engine/ci` is a protected area: the step is a person check for the qa-lead, who signs
+it off before merge.
+
+**Done when.** `cargo test -p euc_asset_pipeline --no-default-features --features mesh,remote
+--lib cook_tests`; `cargo test -p euc_build the_pre_merge_pipeline_reads`; `cargo run -p xtask --
+ci`, whose run shows the new step; the qa-lead sign-off for `engine/ci/pre-merge.ron`.
 
 ## Module rules for implementers
 

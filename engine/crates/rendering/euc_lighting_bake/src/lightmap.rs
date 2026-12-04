@@ -12,7 +12,7 @@
 //! method lights static surfaces with it.
 
 use euc_asset_format::{CookedTexture, TextureFormat, TextureUsage};
-use euc_asset_pipeline::{bc6h_encode_block, bc7_encode_block};
+use euc_asset_pipeline::{bc6h_encode_block, bc7_encode_block, TEXTURE_PROCESSOR_VERSION};
 use euc_ddc::{CacheKey, CookCtx, CookStep, StepInputs, StepRunner};
 
 use crate::scene::{BakeScene, Reader, Writer, V3};
@@ -29,7 +29,10 @@ pub const LIGHTMAP_UV_STEP: &str = "euc.lighting.lightmap_uvs";
 pub const LIGHTMAP_UV_STEP_VERSION: u32 = 1;
 /// The name of the lightmap bake step in cache keys and cook reports.
 pub const LIGHTMAP_BAKE_STEP: &str = "euc.lighting.lightmap_bake";
-/// The bake step's version: bump it whenever the same inputs would bake different bytes.
+/// The bake step's version: bump it whenever the same inputs would bake different bytes. The
+/// step's version in cache keys also carries the texture cook's
+/// ([`TEXTURE_PROCESSOR_VERSION`]), whose BC6H and BC7 encoders write the atlases' blocks, so an
+/// encoder change re-keys the bake (APIPE-40).
 pub const LIGHTMAP_BAKE_STEP_VERSION: u32 = 2;
 pub use euc_lighting::lightmap::{Lightmap, SHADOW_MASK_LIGHTS};
 /// Most meshes in one bake's receivers.
@@ -904,7 +907,8 @@ impl CookStep for LightmapBakeStep {
     }
 
     fn version(&self) -> u32 {
-        LIGHTMAP_BAKE_STEP_VERSION
+        // Either half changing changes the bytes.
+        (TEXTURE_PROCESSOR_VERSION << 16) | LIGHTMAP_BAKE_STEP_VERSION
     }
 
     fn run(&self, ctx: &mut CookCtx<'_>) -> Result<Vec<u8>, String> {

@@ -944,6 +944,49 @@ fn bc6h_two_region_refit(
 /// The best two-region block for `halves`, or `None` when no partition's estimate beats
 /// mode 11's error `mode11` (or nothing fits).
 fn bc6h_two_region(halves: &[[u16; 3]; 16], mode11: u64) -> Option<TwoRegion> {
+    bc6h_two_region_ranked(halves, mode11).map(|(two, _)| two)
+}
+
+/// How the two-region search chose a block (APIPE-40): how many modes it nudged, and the rank
+/// of the winner among them by its error before the nudges (0: the best before nudging).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bc6hNudges {
+    /// The modes whose endpoints were nudged: those within `BC6H_NUDGE_WITHIN` of the best.
+    pub nudged: usize,
+    /// The winner's place among the nudged modes, best before nudging first.
+    pub winner_rank: usize,
+}
+
+/// `bc6h_encode_block`'s block for `texels` and, when it is a two-region block, how the search
+/// chose it. A diagnostic for the GPU encoder's parity tests (APIPE-40), which need blocks where
+/// more than one mode is nudged and a mode other than the first wins; the cook never calls it.
+#[doc(hidden)]
+pub fn bc6h_encode_block_nudges(texels: &[[f32; 3]; 16]) -> ([u8; 16], Option<Bc6hNudges>) {
+    let halves: [[u16; 3]; 16] = texels.map(|t| t.map(bc6h_half));
+    let (block, error) = bc6h_mode11(&halves);
+    match bc6h_two_region_ranked(&halves, error) {
+        Some((two, nudges)) if two.error < error => (two.pack(), Some(nudges)),
+        _ => (block, None),
+    }
+}
+
+/// `bc6h_round_trip_error_bound`'s crossed channels, `w` by `h`, row-major RGB: red and green
+/// climb along x (green's share along y) and blue falls along y, so the channels vary in two
+/// directions, the one-line worst case APIPE-40 fixed. Shared with `euc_lighting`'s GPU parity
+/// test, which holds the run-time encoder to `bc6h_encode_block` on it.
+#[doc(hidden)]
+pub fn bc6h_crossed_channels(w: u32, h: u32) -> Vec<[f32; 3]> {
+    (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            let level = 0.02 * 2f32.powf(x * 0.2);
+            [level, level * (0.3 + y * 0.01), 40.0 / (1.0 + y * 0.25)]
+        })
+        .collect()
+}
+
+/// `bc6h_two_region` with how it chose its block.
+fn bc6h_two_region_ranked(halves: &[[u16; 3]; 16], mode11: u64) -> Option<(TwoRegion, Bc6hNudges)> {
     let points: [[f32; 3]; 16] = halves.map(|h| h.map(|v| f32::from(v) * 64.0 / 31.0));
     let products: [[f32; 10]; 16] = points.map(|p| {
         [
@@ -1019,11 +1062,21 @@ fn bc6h_two_region(halves: &[[u16; 3]; 16], mode11: u64) -> Option<TwoRegion> {
     // Best first; equal errors keep the lower mode (a stable sort).
     fits.sort_by_key(|f| f.error);
     let limit = fits.first()?.error.saturating_mul(BC6H_NUDGE_WITHIN.0) / BC6H_NUDGE_WITHIN.1;
-    fits.into_iter()
-        .take_while(|f| f.error <= limit)
+    let nudged = fits.iter().take_while(|f| f.error <= limit).count();
+    let (winner_rank, two) = fits
+        .into_iter()
+        .take(nudged)
         .map(|f| bc6h_two_region_nudge(halves, f))
+        .enumerate()
         // Equal errors keep the block that was better before its nudges.
-        .reduce(|best, f| if f.error < best.error { f } else { best })
+        .reduce(|best, f| if f.1.error < best.1.error { f } else { best })?;
+    Some((
+        two,
+        Bc6hNudges {
+            nudged,
+            winner_rank,
+        },
+    ))
 }
 
 /// Nudges each endpoint channel of `best` a step or two, at its mode's precision, while that
@@ -1456,17 +1509,9 @@ mod tests {
         assert!(worst < 0.09, "worst log2 error {worst}");
         // Channels that vary independently in two directions are the worst case for one line a
         // block, which the two-region modes fit as two.
-        let crossed: Vec<f32> = (0..w * h)
-            .flat_map(|i| {
-                let (x, y) = ((i % w) as f32, (i / w) as f32);
-                let level = 0.02 * 2f32.powf(x * 0.2);
-                [
-                    level,
-                    level * (0.3 + y * 0.01),
-                    40.0 / (1.0 + y * 0.25),
-                    1.0,
-                ]
-            })
+        let crossed: Vec<f32> = bc6h_crossed_channels(w, h)
+            .into_iter()
+            .flat_map(|[r, g, b]| [r, g, b, 1.0])
             .collect();
         let back: Vec<f32> = cook_hdr(crossed.clone(), w, h, false)
             .level_rgba16f(0)

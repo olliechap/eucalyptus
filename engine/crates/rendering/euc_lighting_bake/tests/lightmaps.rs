@@ -726,6 +726,26 @@ fn the_lightmap_bytes_are_pinned() {
     );
 }
 
+/// APIPE-40: the lightmap and capture bake steps write their blocks with the texture cook's
+/// encoders, so their versions in cache keys carry `TEXTURE_PROCESSOR_VERSION`: an encoder
+/// change re-keys them and a warm cache never serves the old encoder's bytes.
+#[test]
+fn the_bake_steps_key_on_the_texture_cooks_version() {
+    use euc_asset_pipeline::TEXTURE_PROCESSOR_VERSION;
+    use euc_ddc::CookStep;
+    use euc_lighting_bake::{
+        CaptureBakeStep, CAPTURE_BAKE_STEP_VERSION, LIGHTMAP_BAKE_STEP_VERSION,
+    };
+    assert_eq!(
+        LightmapBakeStep.version(),
+        (TEXTURE_PROCESSOR_VERSION << 16) | LIGHTMAP_BAKE_STEP_VERSION
+    );
+    assert_eq!(
+        CaptureBakeStep.version(),
+        (TEXTURE_PROCESSOR_VERSION << 16) | CAPTURE_BAKE_STEP_VERSION
+    );
+}
+
 fn assert_robust<T: PartialEq + std::fmt::Debug>(
     name: &str,
     value: &T,

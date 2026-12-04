@@ -33,14 +33,23 @@ use euc_reflect::settings::{SettingValue, Values};
 
 use crate::ir::{AlphaMode, MaterialIr};
 use crate::mesh::decode_cooked_mesh;
-use crate::texture::{bc4_encode_block, bc7_encode_block, Compression};
+use crate::texture::{bc4_encode_block, bc7_encode_block, Compression, TEXTURE_PROCESSOR_VERSION};
 use crate::{AssetError, MemoryGate};
 
 /// The name of the impostor step in cache keys and cook reports.
 pub const IMPOSTOR_STEP_NAME: &str = "euc.geometry.impostor";
 /// The step's own version: the recipe, the packed output and the block compression. The
-/// step's version in cache keys also carries the baker's ([`IMPOSTOR_BAKER_VERSION`]).
+/// step's version in cache keys also carries the baker's ([`IMPOSTOR_BAKER_VERSION`]) and the
+/// texture cook's ([`TEXTURE_PROCESSOR_VERSION`]), whose BC7 and BC4 encoders write the planes'
+/// blocks, so an encoder change re-keys the step (APIPE-40).
 pub const IMPOSTOR_STEP_VERSION: u32 = 1;
+
+// The three versions share the step's u32: 8, 8 and 16 bits.
+const _: () = assert!(
+    TEXTURE_PROCESSOR_VERSION < 1 << 8
+        && IMPOSTOR_BAKER_VERSION < 1 << 8
+        && IMPOSTOR_STEP_VERSION < 1 << 16
+);
 
 /// The project settings the step reads; geometry declares them.
 pub use euc_geometry_build::impostor::{IMPOSTOR_ATLAS_KEY, IMPOSTOR_VIEWS_KEY};
@@ -439,8 +448,8 @@ impl CookStep for ImpostorStep<'_> {
     }
 
     fn version(&self) -> u32 {
-        // Either half changing changes the bytes.
-        (IMPOSTOR_BAKER_VERSION << 16) | IMPOSTOR_STEP_VERSION
+        // Any of the three changing changes the bytes.
+        (TEXTURE_PROCESSOR_VERSION << 24) | (IMPOSTOR_BAKER_VERSION << 16) | IMPOSTOR_STEP_VERSION
     }
 
     fn run(&self, ctx: &mut CookCtx<'_>) -> Result<Vec<u8>, String> {
