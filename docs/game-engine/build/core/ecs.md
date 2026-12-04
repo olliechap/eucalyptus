@@ -1892,11 +1892,33 @@ when all of them decode.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-34 | todo |
+| P4m | S | KERN-34 | review |
 
-**Goal.** Filed by the KERN-34 plan ruling (`reviews/p4m-b14-plan-ruling.md`, K6). Since KERN-34 a parallel wave's kernel jobs allocate nothing (`tests/wave_alloc.rs`: a warm wave on a reserved pool makes exactly the allocations the same wave makes with no pool). What is left is the ECS's own: `run_prepared` gets each system's call as a `Box<dyn FnOnce>` from `RunSystem::prepare` and pushes the calls into a fresh `Vec`, and `run_wave` builds a fresh `Vec` of slots, every wave (51 allocations a warm schedule run with four systems in one wave, 80 with eight). Keep the calls and slots in buffers the world reuses, and run a prepared system without boxing its call, so a warm wave allocates nothing.
+**Goal.** Filed by the KERN-34 plan ruling (`reviews/p4m-b14-plan-ruling.md`, K6). Since KERN-34 a parallel wave's kernel jobs allocate nothing (`tests/wave_alloc.rs`: a warm wave on a reserved pool makes exactly the allocations the same wave makes with no pool). What is left is the ECS's own. Remove the schedule's per-run waste and every allocation on the iteration path: (a) cache the plan; (b) reuse the run's lists; (c) spawn each call as it is prepared, with no list of calls; (d) query iteration allocates nothing, in every executor mode and on every path that iterates. Left to ECS-35: what is still allocated per run, the prepared call's box, the claim lists and `Pool::new`'s lists.
 
-**Tests.** `wave_alloc.rs` asserts 0 allocations a warm run on a reserved pool, in every pool mode, with `boxed_spawns` still 0.
+Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trace showed most of a warm run's allocations were the replan, the run's lists and query iteration, and the rest needs a change to how system parameters are fetched, which is ECS-35. The original Tests line ("0 allocations a warm run") moved to ECS-35.
+
+**Tests.** `wave_alloc.rs` pins a warm schedule run's count exactly, `F + P·n` at 2, 4 and 8 systems in one wave, on a reserved pool in every pool mode and with none, with `boxed_spawns` 0, and the Deterministic executor's count; a comment names ECS-35 as the WP that brings them to 0. A separate test pins 0 allocations for iteration alone (`iter`, `iter_mut`, `get`, `get_mut` of a function system's `Query`, over table and sparse components), counted inside the system body, under both executors and through the one-system path. A plan-cache test checks the cached plan against a fresh one as systems are added between runs, in both modes, with an exclusive system that runs another schedule from inside its body. `bench_schedule_500_systems` before and after.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
+
+**Built (review).**
+- **The plan is cached.** Each schedule's order and waves (and the names `last_plan` shows) are planned once per (label, mode) and kept until `schedule_version` moves; every system push bumps it. Whether a system is a function system is recorded at push, so a plan made while a system's body is out of its slot (an exclusive system running a schedule) is the same plan. A run takes its plan out and puts it back, so a nested run of the same schedule plans its own copy.
+- **The run's lists are reused.** The ran, sync and wave-slot lists live in the world between runs; the sync point drains them. The ran list is sorted with an unstable sort, which never allocates (each system runs once a run, so the keys are distinct).
+- **No list of calls.** Each wave call is prepared just before it is spawned, inside the job scope.
+- **Iteration borrows the claim.** A function system's `Query` iterates its claimed lists in place (`QueryIter` gains the claim's lifetime, `QueryIter<'w, 'c, D, F>`); `get` and `get_mut` walk only their archetype's span. The pool's and a claim's column lists are sized up front, one allocation each.
+- **Counts.** A warm run in one parallel wave makes `2 + 3·n` allocations (the wave's pool: 2; per system: its call's box and its claim's two lists), on every pool mode and with none; the Deterministic executor makes `5·n` (each system's own pool too). Iteration makes 0 once each thread's ECS-25 slot pool is warm.
+- **Bench.** `bench_schedule_500_systems` (release, cloud container): 2.6 to 3.2 µs a system before, 0.34 to 0.37 µs after.
+
+### ECS-35 A warm schedule run allocates nothing
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | ECS-33 | todo |
+
+**Goal.** Filed by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`, Q3). After ECS-33 a warm schedule run still makes `2 + 3·n` allocations in a parallel wave (`5·n` one system at a time): the wave's pool lists (`Pool::new`), each system's claim lists, and the boxed call `RunSystem::prepare` returns. Remove them with no `unsafe`: (1) each system's query keeps its matched archetype and column indices (plain `usize`) in its own state, updated when the archetype count grows, instead of rebuilding its claim lists each run; (2) the `'w` references a run still needs go in buffers the system owns, reused between element types by the in-place `collect` of an empty `Vec` (ECS-25's precedent; a std implementation detail the pinned count notices if it stops holding, commented beside the code); (3) no box for the prepared call: the job captures `&mut dyn RunSystem` and its slot and calls a method that runs with the prepared parameters, keeping `spawn_inline`'s compile-time check. A short plan before code shows the `SystemParam` and `RunSystem` signature change; `SystemParam` is public API, so the PR notes it for human review. The lifetime-erased route (raw pointers, transmuting for reuse) needs a plan ruling first, the module's human review for `unsafe`, invariant 7, one module in `MIRI_PATHS`, Miri many-seeds and Tree Borrows at the committed head, and a test that moves the `World` between runs.
+
+**Tests.** `wave_alloc.rs` asserts 0 allocations a warm run on a reserved pool, in every pool mode, with `boxed_spawns` still 0. The Parallel and Deterministic agreement, the order goldens and the determinism double run are unchanged.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
 

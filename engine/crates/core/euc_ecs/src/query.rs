@@ -1211,17 +1211,17 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
 
     fn begin<'w>(
         &'w mut self,
-        archs: Archs<'w>,
-        sparse: (Sparse<'w>, &[TypeId]),
+        archs: Archs<'w, 'w>,
+        sparse: (Sparse<'w, 'w>, &[TypeId]),
         tick: u32,
-    ) -> QueryIter<'w, D, F> {
+    ) -> QueryIter<'w, 'w, D, F> {
         let since = self.last_run;
         self.last_run = tick;
         QueryIter::new(&self.matched, archs, sparse, tick, since)
     }
 
     /// Every matching row, reading only.
-    pub fn iter<'w>(&'w mut self, world: &'w World) -> QueryIter<'w, D, F>
+    pub fn iter<'w>(&'w mut self, world: &'w World) -> QueryIter<'w, 'w, D, F>
     where
         D: ReadOnlyQueryData,
     {
@@ -1237,7 +1237,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
     }
 
     /// Every matching row. A row fetched through `&mut T` is marked changed.
-    pub fn iter_mut<'w>(&'w mut self, world: &'w mut World) -> QueryIter<'w, D, F> {
+    pub fn iter_mut<'w>(&'w mut self, world: &'w mut World) -> QueryIter<'w, 'w, D, F> {
         self.update(world);
         let tick = world.stamp_now();
         world.advance_change_tick();
@@ -1263,7 +1263,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         let since = self.last_run;
         let (archetypes, sparse, types) = world.query_parts();
         self.matched.binary_search(&archetype).ok()?;
-        let mut iter = QueryIter::<D, F>::new(
+        let mut iter = QueryIter::<'_, '_, D, F>::new(
             &[],
             Archs::Shared(archetypes),
             (Sparse::Shared(sparse), types),
@@ -1282,7 +1282,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         let since = self.last_run;
         let (archetypes, sparse, types) = world.query_parts_mut();
         self.matched.binary_search(&archetype).ok()?;
-        let mut iter = QueryIter::<D, F>::new(
+        let mut iter = QueryIter::<'_, '_, D, F>::new(
             &[],
             Archs::Unique {
                 rest: archetypes,
@@ -1321,7 +1321,8 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
     }
 }
 
-enum Archs<'w> {
+/// `'w` is how long the iteration's rows live; `'c` is the claim's, which outlives it.
+enum Archs<'w, 'c> {
     Shared(&'w [Archetype]),
     /// The tables after `offset`; matched ones are split off in ascending order.
     Unique {
@@ -1329,16 +1330,34 @@ enum Archs<'w> {
         offset: usize,
     },
     /// Columns a system claimed: each archetype's entities and how many of `columns` are its.
+    /// They are borrowed from the claim for the iteration, never copied (ECS-33).
     Claimed {
-        archetypes: std::vec::IntoIter<(&'w [Entity], usize)>,
-        columns: std::vec::IntoIter<Offer<'w>>,
+        archetypes: std::slice::Iter<'w, (usize, &'c [Entity], usize)>,
+        columns: Offers<'w, 'c>,
     },
 }
 
-enum Sparse<'w> {
+enum Sparse<'w, 'c> {
     Shared(&'w BTreeMap<TypeId, SparseSet>),
     Unique(&'w mut BTreeMap<TypeId, SparseSet>),
-    Claimed(Vec<Offer<'w>>),
+    Claimed(Offers<'w, 'c>),
+}
+
+/// A claim's offers, borrowed for one iteration: shared for a read-only one.
+enum Offers<'w, 'c> {
+    Shared(std::slice::Iter<'w, Offer<'c>>),
+    Unique(std::slice::IterMut<'w, Offer<'c>>),
+}
+
+impl<'w> Iterator for Offers<'w, '_> {
+    type Item = Offer<'w>;
+
+    fn next(&mut self) -> Option<Offer<'w>> {
+        match self {
+            Offers::Shared(offers) => offers.next().map(Offer::share),
+            Offers::Unique(offers) => offers.next().map(Offer::reborrow),
+        }
+    }
 }
 
 /// The columns a system's query claimed for one run (ECS-03), in matched-archetype order.
@@ -1351,66 +1370,76 @@ pub(crate) struct Claimed<'w> {
 }
 
 impl<'w> Claimed<'w> {
-    /// A read-only view for one iteration. It allocates the two lists.
-    pub(crate) fn shared(&self) -> Claimed<'_> {
-        Claimed {
-            archetypes: self.archetypes.clone(),
-            columns: self.columns.iter().map(Offer::share).collect(),
-            sparse: self.sparse.iter().map(Offer::share).collect(),
-            sparse_types: self.sparse_types,
-        }
+    /// A read-only iteration of the claim, or of the archetype at world index `only`. It
+    /// borrows the claim's lists and allocates nothing (ECS-33).
+    pub(crate) fn iter_shared<D: QueryData, F: QueryFilter>(
+        &self,
+        only: Option<usize>,
+        tick: u32,
+        since: u32,
+    ) -> Option<QueryIter<'_, 'w, D, F>> {
+        let (archetypes, columns) = self.span(only)?;
+        Some(QueryIter::new(
+            &[],
+            Archs::Claimed {
+                archetypes: self.archetypes[archetypes].iter(),
+                columns: Offers::Shared(self.columns[columns].iter()),
+            },
+            (
+                Sparse::Claimed(Offers::Shared(self.sparse.iter())),
+                self.sparse_types,
+            ),
+            tick,
+            since,
+        ))
     }
 
-    /// A writing view for one iteration. It allocates the two lists.
-    pub(crate) fn unique(&mut self) -> Claimed<'_> {
-        Claimed {
-            archetypes: self.archetypes.clone(),
-            columns: self.columns.iter_mut().map(Offer::reborrow).collect(),
-            sparse: self.sparse.iter_mut().map(Offer::reborrow).collect(),
-            sparse_types: self.sparse_types,
-        }
+    /// A writing iteration of the claim, or of the archetype at world index `only`. It borrows
+    /// the claim's lists and allocates nothing (ECS-33).
+    pub(crate) fn iter_unique<D: QueryData, F: QueryFilter>(
+        &mut self,
+        only: Option<usize>,
+        tick: u32,
+        since: u32,
+    ) -> Option<QueryIter<'_, 'w, D, F>> {
+        let (archetypes, columns) = self.span(only)?;
+        Some(QueryIter::new(
+            &[],
+            Archs::Claimed {
+                archetypes: self.archetypes[archetypes].iter(),
+                columns: Offers::Unique(self.columns[columns].iter_mut()),
+            },
+            (
+                Sparse::Claimed(Offers::Unique(self.sparse.iter_mut())),
+                self.sparse_types,
+            ),
+            tick,
+            since,
+        ))
     }
 
-    /// Keeps only the archetype at world index `archetype`.
-    pub(crate) fn only(mut self, archetype: usize) -> Option<Self> {
+    /// The archetype and column ranges an iteration walks: all of them, or only the archetype
+    /// at world index `only` (`None` when the claim does not hold it).
+    fn span(
+        &self,
+        only: Option<usize>,
+    ) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        let Some(archetype) = only else {
+            return Some((0..self.archetypes.len(), 0..self.columns.len()));
+        };
         let position = self
             .archetypes
             .binary_search_by_key(&archetype, |(index, _, _)| *index)
             .ok()?;
         let start: usize = self.archetypes[..position].iter().map(|(_, _, n)| n).sum();
         let count = self.archetypes[position].2;
-        self.columns.truncate(start + count);
-        self.columns.drain(..start);
-        self.archetypes = vec![self.archetypes[position]];
-        Some(self)
-    }
-
-    pub(crate) fn iterate<D: QueryData, F: QueryFilter>(
-        self,
-        tick: u32,
-        since: u32,
-    ) -> QueryIter<'w, D, F> {
-        let archetypes: Vec<(&[Entity], usize)> = self
-            .archetypes
-            .iter()
-            .map(|(_, entities, count)| (*entities, *count))
-            .collect();
-        QueryIter::new(
-            &[],
-            Archs::Claimed {
-                archetypes: archetypes.into_iter(),
-                columns: self.columns.into_iter(),
-            },
-            (Sparse::Claimed(self.sparse), self.sparse_types),
-            tick,
-            since,
-        )
+        Some((position..position + 1, start..start + count))
     }
 }
 
 /// The rows of a [`QueryState`] iteration.
-pub struct QueryIter<'w, D: QueryData, F: QueryFilter> {
-    archs: Archs<'w>,
+pub struct QueryIter<'w, 'c, D: QueryData, F: QueryFilter> {
+    archs: Archs<'w, 'c>,
     matched: std::slice::Iter<'w, usize>,
     entities: &'w [Entity],
     row: usize,
@@ -1420,11 +1449,11 @@ pub struct QueryIter<'w, D: QueryData, F: QueryFilter> {
     since: u32,
 }
 
-impl<'w, D: QueryData, F: QueryFilter> QueryIter<'w, D, F> {
+impl<'w, 'c, D: QueryData, F: QueryFilter> QueryIter<'w, 'c, D, F> {
     fn new(
         matched: &'w [usize],
-        archs: Archs<'w>,
-        (sparse, sparse_types): (Sparse<'w>, &[TypeId]),
+        archs: Archs<'w, 'c>,
+        (sparse, sparse_types): (Sparse<'w, 'c>, &[TypeId]),
         tick: u32,
         since: u32,
     ) -> Self {
@@ -1479,19 +1508,16 @@ impl<'w, D: QueryData, F: QueryFilter> QueryIter<'w, D, F> {
             columns,
         } = &mut self.archs
         {
-            let Some((entities, count)) = archetypes.next() else {
+            let Some(&(_, entities, count)) = archetypes.next() else {
                 return false;
             };
             D::reset_table(&mut self.data);
             F::reset_table(&mut self.filter);
             self.row = 0;
             self.entities = entities;
-            let mut rest = std::mem::take(columns);
-            for offer in rest.by_ref().take(count) {
-                self.offer(offer);
-            }
-            if let Archs::Claimed { columns, .. } = &mut self.archs {
-                *columns = rest;
+            for mut offer in columns.by_ref().take(count) {
+                D::offer(&mut self.data, &mut offer);
+                F::offer(&mut self.filter, &offer);
             }
             return true;
         }
@@ -1577,7 +1603,7 @@ impl<'w, D: QueryData, F: QueryFilter> QueryIter<'w, D, F> {
     }
 }
 
-impl<'w, D: QueryData, F: QueryFilter> Iterator for QueryIter<'w, D, F> {
+impl<'w, D: QueryData, F: QueryFilter> Iterator for QueryIter<'w, '_, D, F> {
     type Item = D::Item<'w>;
 
     fn next(&mut self) -> Option<D::Item<'w>> {
@@ -1594,7 +1620,7 @@ impl<'w, D: QueryData, F: QueryFilter> Iterator for QueryIter<'w, D, F> {
 
 /// One chunk's rows in [`QueryState::for_each_chunk`]: iterate it for the rows that pass.
 pub struct ChunkView<'a, 'w, D: QueryData, F: QueryFilter> {
-    iter: &'a mut QueryIter<'w, D, F>,
+    iter: &'a mut QueryIter<'w, 'w, D, F>,
     end: usize,
     entities: &'w [Entity],
 }
