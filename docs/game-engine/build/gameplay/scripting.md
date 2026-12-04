@@ -1656,7 +1656,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-17 | todo |
+| P4m | S | SCRIPT-17 | review |
 
 **Scope.** Filed by the review of PR #804 (`reviews/p4m-b13a-pr804-review.md` S1). SCRIPT-15's
 names and SCRIPT-17's type info copies and access lists are deduplicated by sets that are statics
@@ -1669,6 +1669,29 @@ already grew by goes (the loader, thread-locals or the host's own per-load state
 record it. Test: `plugin_host --leak` reports no growth of the copies after the first load.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
+**Built (review).** Measured with `plugin_host --leak 2000` on the fixture (debug, Linux x86-64), and with valgrind memcheck (`--keep-debuginfo=yes`, so an unloaded library's frames keep their names) over 10 and 60 reloads.
+
+| Per reload | Before (main acf1285b) | After |
+|---|---|---|
+| New copies of what the plugin registers | 774 bytes (2,505 heap bytes with the library's set nodes) | 0 bytes over 2,010 reloads |
+| Heap lost (valgrind, definitely lost) | 13,001 bytes | 0 bytes (16 bytes once, not per reload) |
+| Resident growth | 17,807 bytes | 4,098 bytes |
+
+- **The copies' interners are the world's.** `euc_ecs`'s `World` holds an `Interners` (private): function pointers to `intern`, `intern_list` and `euc_reflect::detached`, filled by `World::new` with the functions of the copy of `euc_ecs` that ran it. Every registration path calls through them: `register_component`, `register_reflected`, `register_reflect`, `register_reflect_resource`, `add_system_between` and `push_system` (the system's name, access lists, anchors and its query access's type names; `query::Access::interned` takes the interner). The host makes the worlds a plugin registers into (`load_plugin`, `swap_plugin` and the world setup), so a library's registration, compiled into its own copy of `euc_ecs`, makes its copies in the host's sets: a reload is handed the first load's copies, and copies are bounded by the distinct descriptions the process has seen. `intern` is no longer `pub(crate)`; nothing calls the sets directly. The pointers are read only at registration, never on a tick, so the hot path is unchanged and allocates nothing. A world a library makes with its own `World::new` would use the library's sets; no host path does that.
+- **Where the 15.1 KB went** (valgrind; resident figures from `/proc/self/statm`):
+  - 10,496 bytes: `euc_memory`'s budget state. `MemorySystem::state` built it on the heap on first use, in a `OnceLock` static (`reserved`, `subtree`, `refused` and `tag_levels`, 256 entries each). The library's copy of `euc_memory` built its own the first time the fixture's system allocated a chunk (`AlignedBlock::new_zeroed` reserves against it), and the unload dropped the static that pointed to it. **Fixed:** the state is a `Mutex` static with fixed arrays, built at compile time, so a library's copy is part of its image and is unmapped with it; behaviour and API are unchanged.
+  - 4,096 bytes, one page: mimalloc's C code, which `euc_memory` links into every library. Its process constructor (`mi_process_attach` → `_mi_page_map_init`) runs at each `dlopen` and maps a 2,359,296-byte `MAP_NORESERVE` page map that nothing unmaps at `dlclose` (strace: one such mapping left per load, 412 after 411 loads with the host's own; `strace -k` names the stack). The page it touches stays resident, and 2.25 MB of address space is reserved per reload. **Recorded, not fixed:** it is third-party initialisation of a library the plugin does not allocate with (a plugin library uses the system allocator, SCRIPT-14). Not linking mimalloc into a plugin library needs a feature on `euc_memory` that the game's `cdylib` build turns off, which is a build-shape decision for the memory and scripting owners.
+  - The rest of the old figure is the allocator's overhead for those blocks. The loader, thread-locals and the host's own per-load state leave nothing per reload: valgrind finds no other block lost or still reachable that grows with the reload count, and the loader's mappings other than mimalloc's are all unmapped.
+- **ABI and goldens.** `PLUGIN_ABI` (2) and `BUILD_FINGERPRINT` are unchanged: the entry point's signature does not change, and `World`'s layout, which gains one field, is covered by the existing rule that host and library are built from the same source by the same compiler (SCRIPT-14). No golden moves. The fingerprint hashes the toolchain, flags, features and `Cargo.lock`, not the engine's source, so a library built from an older engine checkout with the same lock would still be accepted with a different `World` layout; that was already true for any change to `World` and is not changed here.
+- **Tests.**
+  - `euc_script` `tests/plugin_reload.rs` `each_reload_leaks_only_the_copies_of_one_load` now asserts that `plugin_host --leak 200` reports `new copies 0 bytes` (each name, access list and description it reads from the world, counted by address, over 210 reloads), as well as the copies' size; before this change the same count was 774 bytes a reload. `type_info_and_access_taken_from_a_library_plugins_world_outlive_the_library` also checks that the second load is handed the first load's `TypeInfo` copy (`reloaded same copy true`).
+  - `euc_ecs` `registration_copies_through_the_worlds_interners`: a world whose interners count their calls registers a reflected component, a named component, a reflected resource and three systems (one with anchors, one a function system), and every copy goes through them (two type descriptions, six access lists, the names); a world from `World::new` names this crate's own `intern`.
+  - `euc_memory`'s tests pass with the static state.
+
+Still open:
+- mimalloc's page map, 4 KB resident and 2.25 MB of address space per reload, as above.
+- Person check: memory owner, `euc_memory`'s budget state moved from a heap `OnceLock` to a static (`budget.rs`); no behaviour change.
 
 ### SCRIPT-24 Graph Rust at cook time
 

@@ -19,7 +19,7 @@
 
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{tag_stats, MemTag, MemoryError};
 
@@ -82,14 +82,19 @@ pub struct PressureConfig {
     pub critical_pct: u8,
 }
 
+impl PressureConfig {
+    /// The defaults, usable in a `const`.
+    const DEFAULT: Self = Self {
+        platform_limit_bytes: 0,
+        soft_pct: 85,
+        hard_pct: 92,
+        critical_pct: 97,
+    };
+}
+
 impl Default for PressureConfig {
     fn default() -> Self {
-        Self {
-            platform_limit_bytes: 0,
-            soft_pct: 85,
-            hard_pct: 92,
-            critical_pct: 97,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -142,18 +147,18 @@ pub(crate) struct MemoryState {
     /// At most one budget per tag: [`MemorySystem::init`] keeps the first.
     budgets: Vec<MemoryBudget>,
     /// Each tag's own reservations.
-    reserved: Vec<u64>,
+    reserved: [u64; 256],
     /// Each tag's own reservations and every descendant's, which its budget covers.
-    subtree: Vec<u64>,
+    subtree: [u64; 256],
     /// Tags refused a reservation since they last reserved or released, and not yet decayed.
-    refused: Vec<Option<Refusal>>,
+    refused: [Option<Refusal>; 256],
     pressure: PressureConfig,
     /// The worst level of any scope: what `pressure` and `on_pressure` report.
     level: PressureLevel,
     /// The level of [`PressureScope::Global`].
     global_level: PressureLevel,
     /// The level of each tag's scope; `Ok` for a tag with no budget.
-    tag_levels: Vec<PressureLevel>,
+    tag_levels: [PressureLevel; 256],
     /// Bumped on every level change, so deliveries can tell the newest.
     seq: u64,
     /// How many times [`MemorySystem::end_frame`] has run.
@@ -205,7 +210,22 @@ static DELIVERY: Mutex<Delivery> = Mutex::new(Delivery {
     busy: false,
 });
 
-static MEMORY: OnceLock<Mutex<MemoryState>> = OnceLock::new();
+/// The state, in the static itself rather than on the heap (SCRIPT-23): a plugin library links
+/// its own copy of this crate, and a heap state its first reservation made would be leaked when
+/// the library unloads, 10.5 KB a hot reload. A static is unmapped with the library.
+static MEMORY: Mutex<MemoryState> = Mutex::new(MemoryState {
+    budgets: Vec::new(),
+    reserved: [0; 256],
+    subtree: [0; 256],
+    refused: [None; 256],
+    pressure: PressureConfig::DEFAULT,
+    level: PressureLevel::Ok,
+    global_level: PressureLevel::Ok,
+    tag_levels: [PressureLevel::Ok; 256],
+    seq: 0,
+    frame: 0,
+    hold_frames: REFUSAL_HOLD_FRAMES,
+});
 static SUBSCRIBERS: Mutex<Subscribers> = Mutex::new(Subscribers {
     next: 1,
     list: Vec::new(),
@@ -331,24 +351,7 @@ pub struct MemorySystem;
 
 impl MemorySystem {
     pub(crate) fn state() -> MutexGuard<'static, MemoryState> {
-        MEMORY
-            .get_or_init(|| {
-                Mutex::new(MemoryState {
-                    budgets: Vec::new(),
-                    reserved: vec![0; 256],
-                    subtree: vec![0; 256],
-                    refused: vec![None; 256],
-                    pressure: PressureConfig::default(),
-                    level: PressureLevel::Ok,
-                    global_level: PressureLevel::Ok,
-                    tag_levels: vec![PressureLevel::Ok; 256],
-                    seq: 0,
-                    frame: 0,
-                    hold_frames: REFUSAL_HOLD_FRAMES,
-                })
-            })
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        MEMORY.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Re-evaluates the level under the state lock, and tells subscribers of a change once the

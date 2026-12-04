@@ -49,10 +49,10 @@ impl Access {
         Self::default()
     }
 
-    /// The same access with every type name interned (SCRIPT-17): a world keeps this copy of
-    /// a system's access, so the names stay readable after a plugin library that registered
-    /// the system is unloaded.
-    pub(crate) fn interned(mut self) -> Self {
+    /// The same access with every type name interned by `intern`, the world's interner
+    /// (SCRIPT-17, SCRIPT-23): a world keeps this copy of a system's access, so the names stay
+    /// readable after a plugin library that registered the system is unloaded.
+    pub(crate) fn interned(mut self, intern: fn(&'static str) -> &'static str) -> Self {
         for list in [
             &mut self.reads,
             &mut self.writes,
@@ -61,7 +61,7 @@ impl Access {
             &mut self.res_writes,
         ] {
             for (_, name) in list.iter_mut() {
-                *name = crate::intern(name);
+                *name = intern(name);
             }
         }
         self
