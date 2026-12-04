@@ -625,6 +625,18 @@ impl AnimGraphInstance {
             .map(|m| m.time_s)
     }
 
+    /// The clip time of the montage with index `montage` in the graph, if it is playing
+    /// (ANIM-26: [`crate::WarpStep`] names its montage by index).
+    pub fn montage_time_of(&self, montage: u16) -> Option<f32> {
+        let decl = self.graph.montages.get(usize::from(montage))?;
+        self.montages
+            .get(decl.slot as usize)
+            .copied()
+            .flatten()
+            .filter(|m| m.montage == montage)
+            .map(|m| m.time_s)
+    }
+
     /// Bends this tick's root motion by a [`crate::MotionWarp`] (ANIM-09), given the montage's
     /// clip time before the tick (`before_s`, from [`Self::montage_time`]) and the target in the
     /// entity's current model frame ([`crate::MotionWarp::in_frame`]). Returns the share of the
@@ -637,19 +649,39 @@ impl AnimGraphInstance {
         target: euc_math::Vec3,
         target_yaw: Option<f32>,
     ) -> Option<f32> {
+        let i = self.graph.montage_index(&warp.montage)?;
+        self.warp_root_motion_of(
+            &crate::WarpStep {
+                montage: i,
+                window_s: warp.window_s,
+                target,
+                target_yaw,
+                max_scale: warp.max_scale,
+            },
+            before_s,
+        )
+    }
+
+    /// [`Self::warp_root_motion`] for a warp whose montage is named by index.
+    fn warp_root_motion_of(
+        &mut self,
+        warp: &crate::WarpStep,
+        before_s: Option<f32>,
+    ) -> Option<f32> {
+        let (target, target_yaw) = (warp.target, warp.target_yaw);
         let [w0, w1] = warp.window_s;
         if !(w0.is_finite() && w1.is_finite() && w1 > w0) || !self.root_motion_enabled {
             return None;
         }
-        let i = self.graph.montage_index(&warp.montage)?;
-        let decl = &self.graph.montages[i as usize];
+        let i = warp.montage;
+        let decl = self.graph.montages.get(usize::from(i))?;
         if !decl.root_motion {
             return None;
         }
         let clip = &self.graph.clips[decl.clip as usize];
         // The tick's span of clip time. A montage that ended this tick is at its clip's end,
         // and lands now if its window had begun.
-        let (after, ended) = match self.montage_time(&warp.montage) {
+        let (after, ended) = match self.montage_time_of(i) {
             Some(t) => (t, false),
             None => (clip.duration_s, true),
         };
@@ -889,8 +921,26 @@ impl AnimGraphInstance {
     /// [`Self::predicted_state`] carries on its grid (whole ticks of `dt_s`, the unit phase
     /// grid, the root delta's grid), so the stored state reloads exactly.
     pub fn advance_logic(&mut self, dt_s: f32, notifies: &mut Vec<AnimNotify>) -> RootMotionDelta {
+        self.advance_logic_warped(dt_s, notifies, None)
+    }
+
+    /// [`Self::advance_logic`] with a warp (ANIM-26): `warp` bends the tick's root motion after
+    /// the logic step and before a predicted instance puts it on the root delta's grid, as
+    /// `anim.evaluate` bends an evaluated one's. Its target is in the entity's model frame at the
+    /// tick's start ([`crate::WarpTarget::in_frame`]). `None` is [`Self::advance_logic`].
+    pub fn advance_logic_warped(
+        &mut self,
+        dt_s: f32,
+        notifies: &mut Vec<AnimNotify>,
+        warp: Option<&crate::WarpStep>,
+    ) -> RootMotionDelta {
         let dt = Self::tick_length(dt_s);
+        let before = warp.and_then(|w| self.montage_time_of(w.montage));
         self.logic(dt, notifies);
+        // Only a montage that was playing at the tick's start is warped.
+        if let (Some(w), Some(_)) = (warp, before) {
+            self.warp_root_motion_of(w, before);
+        }
         if self.predicted_dt.is_some() {
             self.predicted_dt = Some(dt);
             self.snap_predicted(dt);

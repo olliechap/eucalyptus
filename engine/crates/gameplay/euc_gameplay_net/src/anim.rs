@@ -28,17 +28,27 @@
 //!   graph or generation is not applied, and is counted.
 //! - **Root motion** is off on every other networked pawn: `GameplayNetPlugin` drops it
 //!   (R2, R8).
+//! - **Warps on predicted pawns** (ANIM-26): a predicted pawn's warp is its [`NetMotionWarp`],
+//!   a predicted mirror (owner only), not the local `MotionWarp` that `anim.evaluate` reads.
+//!   [`ANIM_PREDICT`] puts its target in the frame of the pawn's `NetPawn` at the tick and bends
+//!   the tick's root motion after `advance_logic` and before it goes on the root delta's grid
+//!   (`AnimGraphInstance::advance_logic_warped`), and makes the mirror inactive once the
+//!   window is over. Netcode's history rolls it back with the pawn, so a correction re-simulates the same
+//!   warp. Insert it in the prediction list with its montage, from the tick's input and
+//!   predicted state, as the montage itself is started.
+//! - **Seats** (ANIM-26): a rider's `RiderSeat` travels as `NetRiderSeat` (`riders.rs`).
 
 use std::sync::Arc;
 
 use euc_animation::{
     AnimConfig, AnimExternalStep, AnimGraphInstance, AnimNetMotion, AnimNetState, AnimNotifies,
-    AnimNotify, AnimNotifyEvent, BoundGraph, NetMachine, NetMachineMotion, NetMontage,
-    NetMontageMotion, NetRootDelta, RootMotionDelta, NET_MACHINES, NET_PARAMS,
+    AnimNotify, AnimNotifyEvent, BoundGraph, MotionWarp, NetMachine, NetMachineMotion, NetMontage,
+    NetMontageMotion, NetRootDelta, Placement, RootMotionDelta, WarpStep, WarpTarget, NET_MACHINES,
+    NET_PARAMS,
 };
 use euc_ecs::{Component, Entity, QueryState, Resource, SystemDesc, With, World};
 use euc_gameplay::MovementParams;
-use euc_math::{Quat, Vec3};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
     Drawn, Interpolated, Predicted, PredictedComponent, Prediction, PredictionContext,
 };
@@ -411,6 +421,96 @@ impl NetAnimMotion {
     }
 }
 
+/// A predicted pawn's warp target on the wire (ANIM-26): the `MotionWarp` of the montage it is
+/// playing, with the montage by its index in the graph and every number exact (raw `f32` bits),
+/// so both sides bend the root motion by the same bits. Owner only, as [`NetAnimMotion`]: only
+/// the owner predicts the pawn's graph, and every other client follows its `NetAnim`.
+///
+/// Predicted: netcode's history rolls it back with the pawn's other mirrors, so a re-simulated
+/// tick warps toward the target that tick had, and a correction restores the server's.
+/// [`ANIM_PREDICT`] gives every pawn it steps an inactive one, so both sides always hold it, and
+/// makes it inactive once its window is over (or its montage stopped). A game replaces it in the
+/// prediction list on the tick it starts the montage ([`Self::capture`]).
+#[derive(Reflect, NetCodec, Replicated, Clone, Copy, Debug, Default, PartialEq)]
+#[replicated(stream = snapshot, condition = OwnerOnly, priority = 0.5)]
+pub struct NetMotionWarp {
+    /// Whether the warp applies: a finished one is kept inactive rather than removed, since a
+    /// snapshot without the component would remove the owner's newer, predicted one.
+    pub active: bool,
+    /// The montage's index in the graph.
+    pub montage: u16,
+    pub window0: f32,
+    pub window1: f32,
+    /// The target's feet, world metres.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// Whether the target sets the facing, to `yaw` (the entity's yaw, radians).
+    pub turn: bool,
+    pub yaw: f32,
+    pub max_scale: f32,
+}
+
+impl Component for NetMotionWarp {}
+
+/// Both sides compute a predicted pawn's warp from the same bits, so it matches only when equal.
+impl PredictedComponent for NetMotionWarp {
+    fn matches(predicted: &Self, server: &Self) -> bool {
+        predicted == server
+    }
+}
+
+impl NetMotionWarp {
+    /// `warp` as sent, for an instance of `graph`: `None` for a montage the graph does not
+    /// declare. The target's position goes to `f32`, as a pawn's does in `NetPawn`.
+    pub fn capture(warp: &MotionWarp, graph: &BoundGraph) -> Option<Self> {
+        let montage = graph.montage_index(&warp.montage)?;
+        let p = warp.target.position.0;
+        Some(Self {
+            active: true,
+            montage,
+            window0: warp.window_s[0],
+            window1: warp.window_s[1],
+            x: p.x as f32,
+            y: p.y as f32,
+            z: p.z as f32,
+            turn: warp.target.yaw.is_some(),
+            yaw: warp.target.yaw.unwrap_or(0.0),
+            max_scale: warp.max_scale,
+        })
+    }
+
+    /// The target it carries.
+    pub fn target(&self) -> WarpTarget {
+        WarpTarget {
+            position: WorldPos(DVec3::new(
+                f64::from(self.x),
+                f64::from(self.y),
+                f64::from(self.z),
+            )),
+            yaw: self.turn.then_some(self.yaw),
+        }
+    }
+
+    /// This tick's warp for a pawn at `pawn` whose model faces `facing` (its `ModelFacing`):
+    /// the target in the frame the pawn step applies the tick's root delta in
+    /// ([`root_motion_of`]).
+    pub fn step(&self, pawn: &NetPawn, facing: f32) -> WarpStep {
+        let placement = Placement::new(
+            pawn.feet(),
+            pawn.rotation() * Quat::from_axis_angle(Vec3::UP, facing),
+        );
+        let (target, target_yaw) = self.target().in_frame(placement, pawn.yaw);
+        WarpStep {
+            montage: self.montage,
+            window_s: [self.window0, self.window1],
+            target,
+            target_yaw,
+            max_scale: self.max_scale,
+        }
+    }
+}
+
 /// What the networked animation systems did, counted since the world started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NetAnimStats {
@@ -478,24 +578,29 @@ pub struct NetAnimPlugin {
 }
 
 impl NetAnimPlugin {
-    /// Registers [`NetAnim`], [`NetAnimMotion`] and [`NetAnimGraph`] with replication.
+    /// Registers [`NetAnim`], [`NetAnimMotion`], [`NetAnimGraph`], [`NetMotionWarp`] and
+    /// [`crate::NetRiderSeat`] (ANIM-26) with replication.
     pub fn register_replication(
         builder: &mut ReplicationRegistryBuilder,
     ) -> Result<(), RegistryError> {
         builder.register::<NetAnim>()?;
         builder.register::<NetAnimMotion>()?;
         builder.register::<NetAnimGraph>()?;
+        builder.register::<NetMotionWarp>()?;
+        builder.register::<crate::NetRiderSeat>()?;
         Ok(())
     }
 
     /// Registers [`NetAnim`] as predicted and interpolated (predicted for a pawn prediction
     /// steps, drawn as `Drawn<NetAnim>` for every other entity), [`NetAnimMotion`] as
-    /// predicted, `AnimExternalStep` as carried, and [`ANIM_PREDICT`] after the physics step
+    /// predicted, [`NetMotionWarp`] as predicted (ANIM-26), `AnimExternalStep` as carried, and
+    /// [`ANIM_PREDICT`] after the physics step
     /// (R12, R13, R15). Register it after `GameplayNetPlugin::register`, so it runs after the
     /// pawn step.
     pub fn register(&self, prediction: &mut Prediction) {
         prediction.interpolate::<NetAnim>();
         prediction.register::<NetAnimMotion>();
+        prediction.register::<NetMotionWarp>();
         prediction.carry::<AnimExternalStep>();
         let server = self.side == NetAnimSide::Server;
         let mut state = AnimPredict::default();
@@ -531,6 +636,11 @@ impl NetAnimPlugin {
                     |w: &mut World| release(w, true),
                 );
                 world.add_system_after(euc_animation::EVALUATE, desc(PUBLISH_ANIM), publish);
+                world.add_system_after(
+                    euc_animation::MOUNTS,
+                    desc(crate::PUBLISH_SEATS),
+                    crate::riders::publish_seats,
+                );
             }
             NetAnimSide::Client => {
                 world.add_system_between(
@@ -544,6 +654,12 @@ impl NetAnimPlugin {
                     euc_animation::EVALUATE,
                     desc(FOLLOW_ANIM),
                     follow,
+                );
+                world.add_system_between(
+                    FOLLOW_ANIM,
+                    euc_animation::EVALUATE,
+                    desc(crate::FOLLOW_SEATS),
+                    crate::riders::follow_seats,
                 );
             }
         }
@@ -741,6 +857,22 @@ fn anim_predict(
             None => None,
         };
         let movement = mirrored_movement(world, e, fallback.as_ref());
+        // ANIM-26: the tick's warp, its target in the frame the next pawn step applies the
+        // tick's root delta in.
+        let net_warp = world.get::<NetMotionWarp>(e).copied();
+        if net_warp.is_none() {
+            let _ = world.insert(e, NetMotionWarp::default());
+        }
+        let warp = net_warp
+            .filter(|w| w.active)
+            .as_ref()
+            .zip(world.get::<NetPawn>(e))
+            .map(|(w, pawn)| {
+                let facing = world
+                    .get::<euc_animation::ModelFacing>(e)
+                    .map_or(0.0, |f| f.0);
+                w.step(pawn, facing)
+            });
         let Some(instance) = world.get_mut::<AnimGraphInstance>(e) else {
             continue;
         };
@@ -775,7 +907,8 @@ fn anim_predict(
         }
         instance.root_motion_enabled = config.root_motion;
         notifies.clear();
-        instance.advance_logic(dt, notifies);
+        instance.advance_logic_warped(dt, notifies, warp.as_ref());
+        let warp_done = warp.is_some_and(|w| w.is_done(instance));
         let clamped = instance.root_motion_clamped();
         let out = instance.predicted_state();
         track.last = Some(cx.tick);
@@ -792,6 +925,9 @@ fn anim_predict(
                 let _ = world.insert(e, motion);
             }
             track.stored = Some((anim, motion));
+        }
+        if warp_done && let Some(w) = world.get_mut::<NetMotionWarp>(e) {
+            w.active = false;
         }
         match world.get_mut::<NetAnimPredict>(e) {
             Some(t) => *t = track,
@@ -871,6 +1007,7 @@ fn release(world: &mut World, server: bool) {
         }
         let _ = world.remove::<AnimExternalStep>(e);
         let _ = world.remove::<NetAnimPredict>(e);
+        let _ = world.remove::<NetMotionWarp>(e);
         if server {
             let _ = world.remove::<NetAnimMotion>(e);
         }
@@ -1365,5 +1502,52 @@ mod tests {
         m.machines[1].previous = Some(300);
         m.machines[1].from_frozen = false;
         assert!(NetAnimMotion::capture(&m).is_none());
+    }
+
+    /// ANIM-26: a warp travels exactly, and costs what the module spec reports.
+    #[test]
+    fn a_warp_round_trips_exactly_and_costs_what_the_spec_reports() {
+        let g = net_pawn_root_graph();
+        let warp = euc_animation::MotionWarp::new(
+            "lunge",
+            [0.1, 0.8],
+            WarpTarget {
+                position: WorldPos(DVec3::new(-2.6, 0.02, 1.0 / 3.0)),
+                yaw: Some(0.1 + 0.2),
+            },
+        );
+        let net = NetMotionWarp::capture(&warp, &g).unwrap();
+        assert!(net.active);
+        assert_eq!(usize::from(net.montage), 1);
+        let mut buf = [0u8; 64];
+        let mut w = BitWriter::new(&mut buf);
+        net.encode(&mut w).unwrap();
+        w.finish();
+        assert_eq!(
+            NetMotionWarp::decode(&mut BitReader::new(&buf)).unwrap(),
+            net
+        );
+        assert_eq!(net.target().yaw, Some(0.1 + 0.2));
+        assert!(NetMotionWarp::capture(
+            &euc_animation::MotionWarp::new("nope", [0.0, 1.0], warp.target),
+            &g
+        )
+        .is_none());
+        // Two flags, the 16-bit montage and seven raw floats; a delta is a changed bit per field
+        // and each changed field in full.
+        assert_eq!(NetMotionWarp::MAX_BITS, 2 + 16 + 7 * 32);
+        let bits = |t: &NetMotionWarp, b: &NetMotionWarp| {
+            let mut buf = [0u8; 64];
+            let mut w = BitWriter::new(&mut buf);
+            t.encode_delta(b, &mut w).unwrap();
+            w.bits_written()
+        };
+        assert_eq!(bits(&net, &net), 10);
+        let done = NetMotionWarp {
+            active: false,
+            ..net
+        };
+        assert_eq!(bits(&done, &net), 10 + 1);
+        assert!(bits(&net, &NetMotionWarp::default()) <= 10 + 242);
     }
 }

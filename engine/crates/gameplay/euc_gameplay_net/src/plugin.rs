@@ -6,7 +6,7 @@ use euc_ecs::{Entity, SystemDesc, With, World};
 use euc_gameplay::{
     intent_from_frame, pawn_capsule, step_movement, AimRig, AimStance, CharacterMovement,
     ExternalStep, IntentBindings, MoveIntent, MovementParams, PawnEye, PawnInput, PawnStep,
-    SprintStamina, GAMEPLAY_ACCESS, MOVEMENT,
+    SetSprintMeter, SprintStamina, GAMEPLAY_ACCESS, MOVEMENT,
 };
 use euc_input::InputFrameAssembler;
 use euc_math::Vec3;
@@ -518,13 +518,20 @@ fn step_pawns(
 /// is written from it only when it differs, so it is sent only then. The meter is the pawn's
 /// `NetSprint`, captured from `SprintStamina` when absent: `gameplay_net.hand_over` captures it
 /// each time prediction takes the pawn over and removes it when prediction gives the pawn back,
-/// so a stale meter never survives a hand-over. A pawn that lost its `SprintStamina` loses both
-/// mirrors. On a client both mirrors at the tick being simulated are the source.
+/// so a stale meter never survives a hand-over. A [`SetSprintMeter`] the game inserted replaces
+/// the meter for this step (GAME-55); the step writes it into `NetSprint`, so the owner gets it
+/// as a correction. A pawn that lost its `SprintStamina` loses both mirrors. On a client both
+/// mirrors at the tick being simulated are the source.
 fn sprint_of(world: &mut World, e: Entity, server: bool) -> Option<SprintStamina> {
     if !server {
         let meter = world.get::<NetSprint>(e)?;
         let params = world.get::<NetSprintParams>(e)?;
         return Some(meter.sprint(params));
+    }
+    // A game's request to set the meter (GAME-55) is read once, before the step gates.
+    let set = world.get::<SetSprintMeter>(e).map(|s| s.0);
+    if set.is_some() {
+        let _ = world.remove::<SetSprintMeter>(e);
     }
     let Some(own) = world.get::<SprintStamina>(e).copied() else {
         if world.get::<NetSprint>(e).is_some() {
@@ -539,7 +546,7 @@ fn sprint_of(world: &mut World, e: Entity, server: bool) -> Option<SprintStamina
     if world.get::<NetSprintParams>(e) != Some(&params) {
         let _ = world.insert(e, params);
     }
-    let meter = world.get::<NetSprint>(e).map_or(own.meter, NetSprint::load);
+    let meter = set.unwrap_or_else(|| world.get::<NetSprint>(e).map_or(own.meter, NetSprint::load));
     Some(SprintStamina {
         params: own.params,
         meter,

@@ -23,7 +23,7 @@ use crate::{
     CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, ExternalStep, FreeRoam,
     GameplayError, MovementMode, MovementParams, Pawn, PawnEye, PawnInput, PawnStep, Persistent,
     PlayerController, RespawnPoint, RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
-    SprintStamina,
+    SetSprintMeter, SprintStamina,
 };
 
 pub const CONTROLLERS: &str = "gameplay.controllers";
@@ -287,9 +287,34 @@ pub(crate) fn stepped_by_movement(world: &World, entity: Entity) -> bool {
         && world.get::<ExternalStep>(entity).is_none()
 }
 
+/// Puts each [`SetSprintMeter`] on a pawn this system steps into its [`SprintStamina`], and
+/// removes the request (GAME-55). A pawn without `SprintStamina` drops it. A pawn something else
+/// steps keeps it for that stepper.
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
+fn set_sprint_meters(world: &mut World) {
+    for entity in sorted(world.entities_with::<SetSprintMeter>()) {
+        if !stepped_by_movement(world, entity) {
+            continue;
+        }
+        let Some(SetSprintMeter(meter)) = world.get::<SetSprintMeter>(entity).copied() else {
+            continue;
+        };
+        let _ = world.remove::<SetSprintMeter>(entity);
+        if let Some(mut sprint) = world.get::<SprintStamina>(entity).copied() {
+            sprint.meter = meter;
+            let _ = world.insert(entity, sprint);
+        }
+    }
+}
+
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 fn movement(world: &mut World) {
+    if world.resource::<PhysicsWorld>().is_none() {
+        return;
+    }
+    set_sprint_meters(world);
     let Some(physics) = world.resource::<PhysicsWorld>() else {
         return;
     };

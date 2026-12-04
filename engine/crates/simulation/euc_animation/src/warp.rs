@@ -30,6 +30,46 @@ pub struct WarpTarget {
     pub yaw: Option<f32>,
 }
 
+impl WarpTarget {
+    /// The target in the frame of `placement` (an entity's [`crate::placement_of`], or one built
+    /// from a predicted pawn's mirror): its position in model space, and the turn left to the
+    /// target facing given the entity's own `entity_yaw`.
+    pub fn in_frame(&self, placement: Placement, entity_yaw: f32) -> (Vec3, Option<f32>) {
+        (
+            placement.to_model(self.position),
+            self.yaw.map(|y| wrap_angle(y - entity_yaw)),
+        )
+    }
+}
+
+/// One tick of a warp with its target already in the entity's model frame and its montage
+/// named by index in the graph (ANIM-26): what
+/// [`AnimGraphInstance::advance_logic_warped`] takes, so a predicted step names no montage by
+/// string and allocates nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WarpStep {
+    /// The montage's index in the graph (`BoundGraph::montage_index`).
+    pub montage: u16,
+    /// Clip seconds, as [`MotionWarp::window_s`].
+    pub window_s: [f32; 2],
+    /// Where the entity must end, in its model frame at the tick's start.
+    pub target: Vec3,
+    /// The turn left to make, radians, or `None`.
+    pub target_yaw: Option<f32>,
+    /// As [`MotionWarp::max_scale`].
+    pub max_scale: f32,
+}
+
+impl WarpStep {
+    /// The montage is no longer playing, or its clip time has passed the window, as
+    /// [`MotionWarp::is_done`].
+    pub fn is_done(&self, instance: &AnimGraphInstance) -> bool {
+        instance
+            .montage_time_of(self.montage)
+            .is_none_or(|t| t >= self.window_s[1])
+    }
+}
+
 /// Warps the root motion of a montage on this entity over a window of its clip.
 ///
 /// Gameplay inserts it with the montage and removes it when [`Self::is_done`]. A window should
@@ -70,10 +110,7 @@ impl MotionWarp {
     /// position in model space, and the turn left to the target facing given the entity's own
     /// `entity_yaw`.
     pub fn in_frame(&self, placement: Placement, entity_yaw: f32) -> (Vec3, Option<f32>) {
-        (
-            placement.to_model(self.target.position),
-            self.target.yaw.map(|y| wrap_angle(y - entity_yaw)),
-        )
+        self.target.in_frame(placement, entity_yaw)
     }
 }
 
