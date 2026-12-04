@@ -27,6 +27,8 @@
   their fits' errors, the same bytes; `bench_bc7_4k` within its target by scaling.
 - APIPE-41 (review): every test passes with the importers, mesh or Opus off; pre-merge runs
   those builds' whole suites.
+- APIPE-40 (review): BC6H two-region nudges every mode near the best; the crossed-channel worst
+  texel is 0.1787 stops (0.18 target); `TEXTURE_PROCESSOR_VERSION` 6.
 - APIPE-22 (review): `euc_ddc_remote` opens `s3://` and `https://` shared caches; batched
   lookups, write-back off the cook workers, credentials from the environment only.
 - APIPE-42 (review): `eucalyptus-cook ddc prune --shared` (a dry run unless `--apply`) prunes a
@@ -2633,7 +2635,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | LGT-33, APIPE-14 | todo |
+| P4m | S | LGT-33, APIPE-14 | review |
 
 **Goal.** Filed by the LGT-33 done ruling (`reviews/done-sweep/batch28-ruling.md` row 16; `reviews/done-sweep/retro-LGT-33.md` S1
 and N1). On the crossed-channel image in `bc6h_round_trip_error_bound` the two-region encoder's
@@ -2649,6 +2651,32 @@ and listed as a person check.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (texture compression),
 APIPE-14, LGT-33.
+
+**Built (review).** The wider search, not modes 12 to 14 (one region cannot follow channels that
+vary in two directions). `bc6h_two_region` now keeps the best fit in each of the ten two-region
+modes (over the two partitions fitted, as before) and nudges every mode whose error after the
+refits is within a quarter of the best mode's (`BC6H_NUDGE_WITHIN`, 5/4), not only the best; the
+least error after the nudges wins (then the least before them, then the lower mode), in
+`bc6h_two_region_nudge`. The worst texel was a coarse mode's: in the image's top row blue
+crosses a half-float exponent step (40 to 32) inside one region, so the region's single blue
+value has a 28-half-step window that keeps both rows within 0.18 stops; the 8-bit mode 7 won on
+the sum of squares before nudging and missed it (0.217), and the 9-bit mode 6, fourth before
+nudging, lands inside it after (0.1787). The cook encoder's error sums write `x * x` where they
+had `.powi(2)` (the estimate's off-line distance, its scale and the anchor distance); that alone
+left every byte as it was. Measured on `bc6h_round_trip_error_bound`, crossed channels: mean
+0.0278 → 0.0278 stops, worst 0.2167 → 0.1787; gradients unchanged (0.0134, 0.0695). The test now
+asserts the crossed mean ≤ 0.029 and worst ≤ 0.18 (they were < 0.036 and < 0.28). Cost, this
+container: the test takes 2.3 s → 2.7 s in a debug build and 0.06 s → 0.08 s in release; the
+crossed image's 192 blocks encode in about 0.72 s → 0.97 s in a debug build. The GPU capture
+encoder (`euc_lighting`'s `capture_encode`, LGT-34), held bit for bit to `bc6h_encode_block`,
+runs the same choice (`enc_nudge`, `enc_five_quarters`), and is still the cook's bit for bit on
+lavapipe on every block `runtime_captures` checks. Re-pinned, person checks:
+`bc6h_encode_is_deterministic`'s hash (`0xcbdfc4687ed65286` → `0xc0ab347228d967a2`);
+`TEXTURE_PROCESSOR_VERSION` 5 → 6, so every source's cook key moves and every texture re-cooks
+once: `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`'s three keys
+(and the sound's key without `opus`) and `a_png_key_is_pinned_and_sheets_key_on_their_own_input`'s
+PNG key. The `bc6h_format_golden` bytes did not move. Not measured here: the GPU encode's cost
+on lavapipe (`tests/bench.rs`), which nudges more modes a block.
 
 ### APIPE-41 The asset pipeline's tests pass with its import feature off, and CI keeps it so
 

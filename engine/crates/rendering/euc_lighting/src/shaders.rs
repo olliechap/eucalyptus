@@ -3048,8 +3048,9 @@ fn enc_corner(low: vec3<f32>, high: vec3<f32>, mask: u32, flip: bool) -> vec3<f3
 // the pipeline's source sets ENC_TWO_REGION: every partition scored by a line through each
 // region (from the region's sums, in the CPU's order of additions), the best two (the lower
 // partition on equal scores) fitted in the ten modes when the best score is below mode 11's
-// error, two least-squares refits, the anchors' swaps, two rounds of nudges; the block with
-// less error than mode 11's is written. Integers where WGSL leaves floats loose: quantisation's
+// error, two least-squares refits, the anchors' swaps, two rounds of nudges for every mode
+// within a quarter of the best mode's error (APIPE-40); the block with less error than mode
+// 11's is written. Integers where WGSL leaves floats loose: quantisation's
 // rounding, palettes, errors (64 bits as two words), the first of equal errors and the 64-bit
 // error's conversion to f32. The power iteration, the score and the least squares keep the CPU's
 // float steps, as the mode 11 search does.
@@ -3424,6 +3425,54 @@ struct EncBlock {
     words: vec4<u32>,
 };
 
+// A two-region fit: its endpoints (swapped for the anchors), indices and error (high, low).
+struct EncFit {
+    ends: array<vec3<u32>, 4>,
+    idx: array<u32, 16>,
+    err: vec2<u32>,
+};
+
+// `x * 5 / 4` rounded down, for a 64-bit error as (high, low); the errors stay far below 2^62.
+fn enc_five_quarters(x: vec2<u32>) -> vec2<u32> {
+    let hi4 = (x.x << 2u) | (x.y >> 30u);
+    let lo4 = x.y << 2u;
+    let lo5 = lo4 + x.y;
+    let hi5 = hi4 + x.x + select(0u, 1u, lo5 < lo4);
+    return vec2<u32>(hi5 >> 2u, (lo5 >> 2u) | (hi5 << 30u));
+}
+
+// `bc6h_two_region_nudge`: each endpoint channel a step or two, at the mode's precision, while
+// that lowers the error, for two rounds.
+fn enc_nudge(mode: u32, p: u32, start: EncFit) -> EncFit {
+    var best = start;
+    let max_q = i32((1u << ENC_MODES[mode].y) - 1u);
+    for (var pass_ = 0; pass_ < 2; pass_ = pass_ + 1) {
+        var improved = false;
+        for (var e = 0u; e < 4u; e = e + 1u) {
+            for (var c = 0u; c < 3u; c = c + 1u) {
+                for (var di = 0; di < 4; di = di + 1) {
+                    let delta = select(di - 2, di - 1, di >= 2);
+                    let moved = i32(best.ends[e][c]) + delta;
+                    if (moved < 0 || moved > max_q) {
+                        continue;
+                    }
+                    var ends = best.ends;
+                    ends[e][c] = u32(moved);
+                    let f = enc_two_fit(mode, p, ends);
+                    if (f.x == 1u && enc_less(f.yz, best.err)) {
+                        best = EncFit(enc_ends2, enc_fit2, f.yz);
+                        improved = true;
+                    }
+                }
+            }
+        }
+        if (!improved) {
+            break;
+        }
+    }
+    return best;
+}
+
 // `bc6h_two_region`, then the choice: `better` when the best two-region block has less error
 // than mode 11's `mode11`, with that block in `words`.
 fn enc_two_region(mode11: vec2<u32>) -> EncBlock {
@@ -3455,12 +3504,10 @@ fn enc_two_region(mode11: vec2<u32>) -> EncBlock {
     if (est[0] >= enc_u64_f32(mode11)) {
         return none;
     }
-    var has = false;
-    var b_mode = 0u;
-    var b_part = 0u;
-    var b_ends: array<vec3<u32>, 4>;
-    var b_idx: array<u32, 16>;
-    var b_err = vec2<u32>(0u);
+    // The best fit in each mode over the two partitions; equal errors keep the first partition.
+    var has = array<bool, 10>();
+    var parts = array<u32, 10>();
+    var fits: array<EncFit, 10>;
     for (var t = 0u; t < 2u; t = t + 1u) {
         let p = part[t];
         let r0 = enc_line_ends(lines[2u * t], enc_p[0]);
@@ -3486,48 +3533,52 @@ fn enc_two_region(mode11: vec2<u32>) -> EncBlock {
                     break;
                 }
             }
-            if (f.x == 1u && (!has || enc_less(f.yz, b_err))) {
-                has = true;
-                b_mode = mode;
-                b_part = p;
-                b_ends = f_ends;
-                b_idx = f_idx;
-                b_err = f.yz;
+            if (f.x == 1u && (!has[mode] || enc_less(f.yz, fits[mode].err))) {
+                has[mode] = true;
+                parts[mode] = p;
+                fits[mode] = EncFit(f_ends, f_idx, f.yz);
             }
         }
     }
-    if (!has) {
+    var any = false;
+    var least = vec2<u32>(0u);
+    for (var mode = 0u; mode < 10u; mode = mode + 1u) {
+        if (has[mode] && (!any || enc_less(fits[mode].err, least))) {
+            any = true;
+            least = fits[mode].err;
+        }
+    }
+    if (!any) {
         return none;
     }
-    // Nudge each endpoint channel a step or two, at the mode's precision, while it helps.
-    let m = ENC_MODES[b_mode];
-    let max_q = i32((1u << m.y) - 1u);
-    for (var pass_ = 0; pass_ < 2; pass_ = pass_ + 1) {
-        var improved = false;
-        for (var e = 0u; e < 4u; e = e + 1u) {
-            for (var c = 0u; c < 3u; c = c + 1u) {
-                for (var di = 0; di < 4; di = di + 1) {
-                    let delta = select(di - 2, di - 1, di >= 2);
-                    let moved = i32(b_ends[e][c]) + delta;
-                    if (moved < 0 || moved > max_q) {
-                        continue;
-                    }
-                    var ends = b_ends;
-                    ends[e][c] = u32(moved);
-                    let f = enc_two_fit(b_mode, b_part, ends);
-                    if (f.x == 1u && enc_less(f.yz, b_err)) {
-                        b_ends = enc_ends2;
-                        b_idx = enc_fit2;
-                        b_err = f.yz;
-                        improved = true;
-                    }
-                }
-            }
+    // Every mode within a quarter of the best mode's error (rounded down) is nudged (APIPE-40);
+    // the least error after the nudges wins, then the least before them, then the lower mode:
+    // the CPU's stable sort and its first of equal errors.
+    let limit = enc_five_quarters(least);
+    var b_has = false;
+    var b_mode = 0u;
+    var b_part = 0u;
+    var b_pre = vec2<u32>(0u);
+    var b_ends: array<vec3<u32>, 4>;
+    var b_idx: array<u32, 16>;
+    var b_err = vec2<u32>(0u);
+    for (var mode = 0u; mode < 10u; mode = mode + 1u) {
+        if (!has[mode] || enc_less(limit, fits[mode].err)) {
+            continue;
         }
-        if (!improved) {
-            break;
+        let n = enc_nudge(mode, parts[mode], fits[mode]);
+        let tie = all(n.err == b_err) && enc_less(fits[mode].err, b_pre);
+        if (!b_has || enc_less(n.err, b_err) || tie) {
+            b_has = true;
+            b_mode = mode;
+            b_part = parts[mode];
+            b_pre = fits[mode].err;
+            b_ends = n.ends;
+            b_idx = n.idx;
+            b_err = n.err;
         }
     }
+    let m = ENC_MODES[b_mode];
     if (!enc_less(b_err, mode11)) {
         return none;
     }

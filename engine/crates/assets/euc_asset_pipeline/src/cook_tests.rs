@@ -3070,9 +3070,10 @@ fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
     let target = CookTarget::editor();
     let png = cooker.source_key_hex(&db, &target, "chars/hero.png");
     let sheet = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
+    // Re-pinned with TEXTURE_PROCESSOR_VERSION 6 (APIPE-40): every source keys on it.
     assert_eq!(
         png,
-        "951b459bd2925ed6c470a80f6e87b2bf347bf262a0d3309da018a46416208dd3"
+        "d5e45397269444aec30be098e76d4d496b06077b195632f03b25566e7ec785a8"
     );
     assert_ne!(
         sheet,
@@ -3570,16 +3571,17 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
     assert_eq!(
         keys,
         [
-            "81b72cba6e341bd78ac95ab49c05ebb5a3224db36025074252a4c15e3cedf9a4",
-            "6fccb01aaae7e788c0e55f5588b246879bdae03ab3e6be3e62a2191d8aa87a6c",
+            "648d766c81751f9e3731b04cd58083686ccda9b550a85ad66aa3937daa9232ac",
+            "ecf61be94ae7a346eab339de7186f230a1e3854bf5c07ddf50629e3950f9174f",
             // The sound's key moved once with the codec fingerprint's PCM16 scale (APIPE-34).
             // All three moved with TEXTURE_PROCESSOR_VERSION 4 (LGT-33): every source keys on
-            // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7).
+            // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7)
+            // and version 6 (APIPE-40, BC6H nudges more modes).
             // A build without `opus` keys sounds on no Opus maths fingerprint (APIPE-41).
             if cfg!(feature = "opus") {
-                "c70fc9a0541ca57a20f45ea52d4e7873e728fe4d1f30f6e9cb86663e742dc1e7"
+                "f982db619526ad6f6e2e43001636b1390d7ec63c87555109893737054bac1a39"
             } else {
-                "7467365cf27b3a4ee28b7080a6f8827e2533e605af72351a01fbb45c7d702b34"
+                "69d70290e9f617cd242e304a4e2719bf12c85231babb456af5a186d246cc2910"
             },
         ]
     );

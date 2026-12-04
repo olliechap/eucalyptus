@@ -25,7 +25,8 @@ use crate::AssetError;
 /// The texture processor's version. Bump it on any change to cooked texture bytes.
 ///
 /// 5: BC7 in every mode, chosen per block (APIPE-14).
-pub const TEXTURE_PROCESSOR_VERSION: u32 = 5;
+/// 6: BC6H nudges every two-region mode near the best, not only the best (APIPE-40).
+pub const TEXTURE_PROCESSOR_VERSION: u32 = 6;
 
 /// Whether a cook target wants block compression.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -696,13 +697,19 @@ fn bc6h_mode11(halves: &[[u16; 3]; 16]) -> ([u8; 16], u64) {
 // 6 bits per channel, or (mode 10) all four at 6 bits. The search: every partition is scored by
 // a line through each region without quantisation; the best few, when they promise less error
 // than mode 11's block, are fitted in every mode (quantised, refitted by least squares, the
-// first endpoint pairs oriented for the anchors), and the best block has its endpoints nudged.
+// first endpoint pairs oriented for the anchors), and every mode whose best block comes within
+// a quarter of the best mode's error has its endpoints nudged (APIPE-40): a mode a step coarser
+// can win on the sum of squares before nudging and lose after, as at a half-float exponent step.
 
 /// How many partitions, best first by the estimate, are fitted in every mode.
 const BC6H_PARTITIONS_FITTED: usize = 2;
 
-/// How many rounds of endpoint nudges the chosen two-region block gets.
+/// How many rounds of endpoint nudges each nudged two-region block gets.
 const BC6H_NUDGE_ROUNDS: usize = 2;
+
+/// Which modes have their endpoints nudged: those whose error after the refits is within this
+/// ratio (numerator, denominator) of the best mode's.
+const BC6H_NUDGE_WITHIN: (u64, u64) = (5, 4);
 
 /// A two-region block: the mode (index into `BC6H_MODES`), the partition, the four endpoints
 /// at the mode's base precision (absolute, not deltas), the indices and the error.
@@ -842,12 +849,15 @@ impl RegionLine {
             .map(|p| {
                 let s = along(p);
                 (0..3)
-                    .map(|c| (p[c] - mean[c] - axis[c] * s).powi(2))
+                    .map(|c| {
+                        let d = p[c] - mean[c] - axis[c] * s;
+                        d * d
+                    })
                     .sum::<f32>()
             })
             .sum();
         let step = (hi - lo) / 7.0;
-        let scale = (31.0f32 / 64.0).powi(2);
+        let scale = (31.0f32 / 64.0) * (31.0 / 64.0);
         RegionLine {
             mean,
             axis,
@@ -863,7 +873,11 @@ impl RegionLine {
             std::array::from_fn(|c| (self.mean[c] + self.axis[c] * s).clamp(0.0, 65535.0))
         };
         let ends = [at(self.lo), at(self.hi)];
-        let distance = |e: &[f32; 3]| (0..3).map(|c| (anchor[c] - e[c]).powi(2)).sum::<f32>();
+        let distance = |e: &[f32; 3]| {
+            (0..3)
+                .map(|c| (anchor[c] - e[c]) * (anchor[c] - e[c]))
+                .sum::<f32>()
+        };
         if distance(&ends[1]) < distance(&ends[0]) {
             [ends[1], ends[0]]
         } else {
@@ -972,14 +986,8 @@ fn bc6h_two_region(halves: &[[u16; 3]; 16], mode11: u64) -> Option<TwoRegion> {
     if lines[0].2 >= mode11 as f32 {
         return None;
     }
-    let mut best: Option<TwoRegion> = None;
-    let keep = |fit: Option<TwoRegion>, best: &mut Option<TwoRegion>| {
-        if let Some(fit) = fit
-            && best.is_none_or(|b| fit.error < b.error)
-        {
-            *best = Some(fit);
-        }
-    };
+    // The best fit in each mode, over the partitions fitted.
+    let mut per_mode: [Option<TwoRegion>; 10] = [None; 10];
     for (partition, regions, _) in lines.iter().take(BC6H_PARTITIONS_FITTED) {
         let anchor = usize::from(BC6H_ANCHORS[*partition as usize]);
         let [a, b] = regions[0].ends(&points[0]);
@@ -1000,11 +1008,27 @@ fn bc6h_two_region(halves: &[[u16; 3]; 16], mode11: u64) -> Option<TwoRegion> {
                     _ => break,
                 }
             }
-            keep(fit, &mut best);
+            if let Some(fit) = fit
+                && per_mode[mode].is_none_or(|b| fit.error < b.error)
+            {
+                per_mode[mode] = Some(fit);
+            }
         }
     }
-    let mut best = best?;
-    // Nudge each endpoint channel a step or two, at the mode's precision, while it helps.
+    let mut fits: Vec<TwoRegion> = per_mode.into_iter().flatten().collect();
+    // Best first; equal errors keep the lower mode (a stable sort).
+    fits.sort_by_key(|f| f.error);
+    let limit = fits.first()?.error.saturating_mul(BC6H_NUDGE_WITHIN.0) / BC6H_NUDGE_WITHIN.1;
+    fits.into_iter()
+        .take_while(|f| f.error <= limit)
+        .map(|f| bc6h_two_region_nudge(halves, f))
+        // Equal errors keep the block that was better before its nudges.
+        .reduce(|best, f| if f.error < best.error { f } else { best })
+}
+
+/// Nudges each endpoint channel of `best` a step or two, at its mode's precision, while that
+/// lowers the error.
+fn bc6h_two_region_nudge(halves: &[[u16; 3]; 16], mut best: TwoRegion) -> TwoRegion {
     let m = &BC6H_MODES[best.mode];
     let max = (1i32 << m.base_bits) - 1;
     for _ in 0..BC6H_NUDGE_ROUNDS {
@@ -1031,7 +1055,7 @@ fn bc6h_two_region(halves: &[[u16; 3]; 16], mode11: u64) -> Option<TwoRegion> {
             break;
         }
     }
-    Some(best)
+    best
 }
 
 // --- BC4 (and BC5 = two BC4 blocks) ---
@@ -1462,15 +1486,17 @@ mod tests {
         let crossed_mean = errors.iter().sum::<f32>() / errors.len() as f32;
         let crossed_worst = errors.iter().copied().fold(0.0, f32::max);
         eprintln!("crossed: mean {crossed_mean:.4}, worst {crossed_worst:.4} stops");
-        // Measured here: a mean of 0.0278 and a worst of 0.217 stops (LGT-33); mode 11 alone
-        // gave 0.042 and 0.51. APIPE-14's target from `intel_tex_2`'s basic profile is a mean of
-        // 0.029 and a worst of 0.18.
+        // Measured here: a mean of 0.0278 and a worst of 0.1787 stops (APIPE-40; LGT-33's
+        // encoder, which nudged only the best mode, gave a worst of 0.217); mode 11 alone gave
+        // 0.042 and 0.51. APIPE-14's target from `intel_tex_2`'s basic profile is a mean of
+        // 0.029 and a worst of 0.18. The worst texels are blue across a half-float exponent
+        // step (32 to 40 in one region), where a 9-bit endpoint lands just inside 0.18.
         assert!(
-            crossed_mean < 0.036,
+            crossed_mean <= 0.029,
             "mean log2 error {crossed_mean} on crossed channels"
         );
         assert!(
-            crossed_worst < 0.28,
+            crossed_worst <= 0.18,
             "worst log2 error {crossed_worst} on crossed channels"
         );
         // BC6H has no alpha; it decodes as 1.
@@ -1645,7 +1671,7 @@ mod tests {
             (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
         });
         assert_eq!(
-            hash, 0xcbdfc4687ed65286,
+            hash, 0xc0ab347228d967a2,
             "BC6H encoder bytes changed; bump TEXTURE_PROCESSOR_VERSION"
         );
     }
