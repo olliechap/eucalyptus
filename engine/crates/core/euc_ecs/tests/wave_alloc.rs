@@ -8,7 +8,7 @@
 //! the plan is cached, the run's lists are reused, the calls are spawned as they are prepared
 //! and iteration borrows the claim, so all that remains is the wave's pool (`F`: its table and
 //! column lists) and, per system, its prepared call's box and its claim's two lists (`P`).
-//! ECS-34 brings both to 0; when it lands these constants become 0.
+//! ECS-35 brings both to 0; when it lands these constants become 0.
 //!
 //! The waves run on job workers, so the test reads the process-wide count, and it runs alone in
 //! its binary (`harness = false`).

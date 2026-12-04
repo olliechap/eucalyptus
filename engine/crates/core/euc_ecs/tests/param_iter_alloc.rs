@@ -2,8 +2,9 @@
 //! `iter_mut`, `get` and `get_mut`, over table and sparse components and a join of both, in a
 //! parallel wave on a job pool, in a wave with no pool, and one system at a time (the
 //! Deterministic executor). Each system counts only its own iteration, on its own thread, so the
-//! run's claim (ECS-34's share, pinned in `wave_alloc.rs`) is not in the count.
+//! run's claim (ECS-35's share, pinned in `wave_alloc.rs`) is not in the count.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -17,6 +18,13 @@ static GLOBAL: CountingAllocator = CountingAllocator::new();
 /// Allocations made inside the systems' iterations, and the rows they saw.
 static MADE: AtomicU64 = AtomicU64::new(0);
 static ROWS: AtomicU64 = AtomicU64::new(0);
+/// Iterations that allocated on a thread where an earlier iteration had already allocated.
+static AGAIN: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// How many of this thread's iterations allocated.
+    static ALLOCATED: Cell<u64> = const { Cell::new(0) };
+}
 
 #[derive(Clone, Copy)]
 struct Hp(i32);
@@ -39,6 +47,12 @@ fn count(iterate: impl FnOnce() -> u64) {
     let (rows, made) = GLOBAL.measure(iterate);
     MADE.fetch_add(made, Ordering::Relaxed);
     ROWS.fetch_add(rows, Ordering::Relaxed);
+    if made > 0 {
+        let before = ALLOCATED.with(|n| n.replace(n.get() + 1));
+        if before > 0 {
+            AGAIN.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 /// Writes table and sparse components: `iter_mut` over each and the join, and `get_mut`.
@@ -156,12 +170,13 @@ fn a_systems_query_iterates_with_no_allocation() {
             }
             // A sparse `&mut T` iteration takes its slot list from a per-thread pool (ECS-25),
             // which fills once per thread. On a job pool a system lands on whichever thread is
-            // free, so a thread may run it for the first time after the warm-up: each window of
-            // runs starts clean, and the first window in which every thread was warm counts.
-            // With no pool everything runs on this thread, so the first window must be clean.
-            let windows = if pool.is_some() { 10 } else { 1 };
+            // free, so a worker may run it for the first time in any window and fill its pool
+            // then. What is pinned is that no thread's iteration allocates twice: a fill is
+            // once per thread, and an allocation every few dozen runs fails. With no pool
+            // everything runs on this thread, which the warm-up filled, so every window must be
+            // clean.
             let mut made = Vec::new();
-            for _ in 0..windows {
+            for _ in 0..10 {
                 MADE.store(0, Ordering::Relaxed);
                 ROWS.store(0, Ordering::Relaxed);
                 for _ in 0..20 {
@@ -172,15 +187,19 @@ fn a_systems_query_iterates_with_no_allocation() {
                     "{name}: the queries saw rows"
                 );
                 made.push(MADE.load(Ordering::Relaxed));
-                if made.last() == Some(&0) {
-                    break;
-                }
             }
             assert_eq!(
-                made.last(),
-                Some(&0),
-                "{name}, joined {joined}: a query's iteration allocated, by window: {made:?}"
+                AGAIN.load(Ordering::Relaxed),
+                0,
+                "{name}, joined {joined}: a thread's iteration allocated after its first fill, \
+                 by window: {made:?}"
             );
+            if pool.is_none() {
+                assert!(
+                    made.iter().all(|n| *n == 0),
+                    "{name}, joined {joined}: a query's iteration allocated, by window: {made:?}"
+                );
+            }
         }
     }
 }

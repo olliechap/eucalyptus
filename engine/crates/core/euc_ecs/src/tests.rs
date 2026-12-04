@@ -1489,6 +1489,7 @@ fn plan_frame(mut q: Query<&mut Mark>) {
 /// inside its body.
 #[test]
 fn a_cached_plan_equals_a_fresh_replan() {
+    use std::sync::atomic::{AtomicBool, AtomicU32};
     let mut world = World::new(WorldDesc::default());
     for _ in 0..4 {
         let e = world.spawn();
@@ -1502,6 +1503,11 @@ fn a_cached_plan_equals_a_fresh_replan() {
             world.run_schedule();
             world.run_label(ScheduleLabel::Frame);
             for label in [ScheduleLabel::Tick, ScheduleLabel::Frame] {
+                assert_eq!(
+                    world.plans_held(label, mode),
+                    1,
+                    "{label:?} {mode:?}: one plan"
+                );
                 let [cached, fresh] = world.plan_against_fresh(label, mode);
                 assert_eq!(cached, fresh, "{label:?} {mode:?}");
             }
@@ -1544,15 +1550,55 @@ fn a_cached_plan_equals_a_fresh_replan() {
         .unwrap();
     check(&mut world);
     check(&mut world);
-    // A nested run of the schedule the outer run holds plans its own copy and keeps one.
-    world.add_scheduled_system(
-        ScheduleLabel::Frame,
-        SystemDesc {
-            name: "nested_frame",
-            reads: &[],
-            writes: &[],
-        },
-        |_| {},
-    );
+    // A nested run of the schedule the outer run holds: the Tick run's exclusive system runs
+    // Tick once more from inside its body. The nested run plans its own copy and puts it back
+    // first; the outer run's copy is then dropped, so the cache holds one plan.
+    static NEST: AtomicBool = AtomicBool::new(false);
+    static NESTED: AtomicU32 = AtomicU32::new(0);
+    world
+        .add_fn_system(|world: &mut World| {
+            if NEST.swap(false, Ordering::Relaxed) {
+                NESTED.fetch_add(1, Ordering::Relaxed);
+                world.run_schedule();
+            }
+        })
+        .unwrap();
+    for mode in [ExecutorMode::Parallel, ExecutorMode::Deterministic] {
+        world.set_executor(mode);
+        NEST.store(true, Ordering::Relaxed);
+        world.run_schedule();
+        assert_eq!(world.plans_held(ScheduleLabel::Tick, mode), 1, "{mode:?}");
+        let [cached, fresh] = world.plan_against_fresh(ScheduleLabel::Tick, mode);
+        assert_eq!(cached, fresh, "{mode:?}: the nested run's kept plan");
+    }
+    assert_eq!(NESTED.load(Ordering::Relaxed), 2, "each mode nested once");
     check(&mut world);
+    // A run that panics keeps its plan: the next run's plan equals a fresh one, and so does
+    // what `last_plan` shows.
+    static PANIC: AtomicBool = AtomicBool::new(false);
+    world.add_fn_system(plan_panics).unwrap();
+    check(&mut world);
+    for mode in [ExecutorMode::Parallel, ExecutorMode::Deterministic] {
+        world.set_executor(mode);
+        PANIC.store(true, Ordering::Relaxed);
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.run_schedule()));
+        assert!(ran.is_err(), "{mode:?}: the run panicked");
+        assert_eq!(world.plans_held(ScheduleLabel::Tick, mode), 1, "{mode:?}");
+        let [cached, fresh] = world.plan_against_fresh(ScheduleLabel::Tick, mode);
+        assert_eq!(cached, fresh, "{mode:?}: the plan a panicking run kept");
+        let shown: Vec<Vec<&str>> = world.last_plan().to_vec();
+        assert_eq!(
+            shown,
+            world.plan(ScheduleLabel::Tick, mode).names,
+            "{mode:?}"
+        );
+    }
+    check(&mut world);
+
+    fn plan_panics(q: Query<&Mark>) {
+        if PANIC.swap(false, Ordering::Relaxed) {
+            panic!("plan_panics: once");
+        }
+        assert!(q.iter().count() > 0);
+    }
 }

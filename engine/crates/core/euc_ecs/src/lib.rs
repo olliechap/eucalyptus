@@ -934,6 +934,9 @@ impl World {
         self.jobs = Some(jobs);
     }
 
+    /// The waves of the last schedule run, by system name, read from that run's cached plan.
+    /// After a system is added the plan no longer stands, so this is empty until the next run.
+    /// After an exclusive system runs a schedule from inside another, it shows the outer run's.
     pub fn last_plan(&self) -> &[Vec<&'static str>] {
         self.last_run
             .and_then(|(label, mode)| self.cached_plan(label, mode))
@@ -2212,6 +2215,15 @@ impl World {
         {
             self.plans.push(plan);
         }
+    }
+
+    /// How many plans the cache holds for `label` in `mode`, current or not.
+    #[cfg(test)]
+    fn plans_held(&self, label: ScheduleLabel, mode: ExecutorMode) -> usize {
+        self.plans
+            .iter()
+            .filter(|plan| plan.label == label && plan.mode == mode)
+            .count()
     }
 
     /// The order and waves the next run of `label` in `mode` uses, then a fresh plan's, for the
