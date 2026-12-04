@@ -17,7 +17,8 @@
 //! Mounting and dismounting are a gameplay montage with a [`crate::MotionWarp`] to the seat
 //! ([`seat_placement`]) or beside the mount, then inserting or removing the seat. The rider's
 //! capsule and movement while seated are gameplay's (ANIM-25): `anim.mounts` only writes the
-//! transform. Neither component is replicated (ANIM-26).
+//! transform. `euc_gameplay_net` replicates the seat (`NetRiderSeat`, ANIM-26); the lean is
+//! cosmetic and stays local.
 //!
 //! A rider whose mount has no pose or graph, or no such socket or joint, keeps its last
 //! transform and counts one error in [`AnimStats::mount_errors`]; the tick never panics.

@@ -117,10 +117,18 @@ fn set_sprint_meter_refills_a_pawn_before_its_next_step() {
     let full = Stamina::full(&params());
     h.world.insert(h.pawn, SetSprintMeter(full)).unwrap();
     let sample = h.step(sprint());
-    assert_eq!(sample.mode, MovementMode::Sprinting, "the refill granted it");
+    assert_eq!(
+        sample.mode,
+        MovementMode::Sprinting,
+        "the refill granted it"
+    );
     let mut shadow = full;
     shadow.step(&params(), true, 1.0 / 60.0);
-    assert_eq!(meter(&h).meter, shadow, "the step drained the refilled meter");
+    assert_eq!(
+        meter(&h).meter,
+        shadow,
+        "the step drained the refilled meter"
+    );
     assert!(
         h.world.get::<SetSprintMeter>(h.pawn).is_none(),
         "the request was read once"

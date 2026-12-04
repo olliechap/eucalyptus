@@ -919,13 +919,26 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | ANIM-09, ANIM-20b, ANIM-25 | todo |
+| P4m | M | ANIM-09, ANIM-20b, ANIM-25 | review |
 
 **Goal.** Filed by ANIM-09. `RiderSeat` and `MotionWarp` are local components: no side replicates them, and `gameplay_net.anim_predict` steps a predicted pawn's graph with `advance_logic`, which applies no warp. Replicate a rider's seat (mount entity, seat, blend) as a snapshot component so remote clients seat riders the server seated; apply a predicted pawn's `MotionWarp` inside the prediction step after `advance_logic` and before the root delta is quantised, with the warp target part of the predicted input so a correction re-simulates the same warp; and keep the lean's eased tilt out of the predicted state (it is cosmetic) or store it, by a decision recorded here.
 
 **Tests.** A networked vault with a warp predicts bit for bit on a clean link and corrects without a pop under loss; a remote client sees a rider seated on the right mount and seat within one snapshot.
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (prediction and replication; ANIM-09), [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md).
+
+**Built (review).** See the module spec's Implementation status ("replicated mounts and predicted warps"). `euc_animation`: `WarpStep`, `WarpTarget::in_frame`, `AnimGraphInstance::advance_logic_warped` and `montage_time_of` (`advance_logic` is the unwarped case, bit for bit). `euc_gameplay_net`: `NetRiderSeat` with `gameplay_net.publish_seats` and `gameplay_net.follow_seats` (new `src/riders.rs`), and `NetMotionWarp` applied in `gameplay_net.anim_predict` (`src/anim.rs`), both registered by `NetAnimPlugin`. No new crate, crate edge, dependency or setting; `euc_gameplay` is unchanged. The animation registry's `schema_hash` moves from `0x504d5543e78ff7a5` to `0x87a2ad8e8f81151e`, so builds before and after refuse each other's `Hello`; the gameplay registry without animation and the class table hash do not move. Tests: `a_remote_client_seats_a_rider_within_one_snapshot` (seated on the client's copy of the mount and the same joint, offset and blend on the frame the first snapshot with the seat arrives, 3 frames after the server seated it on a 30 ms link, within 0.5 mm of the server's rider after the ease, and unseated after a dismount), `a_networked_vault_with_a_warp_predicts_bit_for_bit` (two vaults: every tick after the hand-over equal, no re-simulation, both land within 1 cm and 0.01 rad of their targets; measured 0.4 mm), `a_networked_vault_corrects_without_a_pop_under_loss` (10% loss, 60 ms, a 4.5 cm push mid-warp: equal after the re-simulation but for the ticks between the push and the correction, both vaults land, the drawn pawn's largest frame step no more than the server's largest tick step plus 1 cm), all in `euc_gameplay_net/tests/anim_ride_warp.rs`; `the_logic_step_warps_onto_a_target` (`euc_animation/tests/warp.rs`); mirror round trips and delta sizes; the schema-hash refusal in `tests/delta_bits.rs`.
+
+Choices:
+- **The seat is the `RiderSeat`, not `Riding`.** The server publishes whatever seated a networked rider (ANIM-25's `start_mount` or a game's own insert); the seat goes as a socket index into the mount's skeleton (both sides bind the same graph by `net_hash`) or a joint, with the offset and blend raw, so a client resolves it without the mount's `Mountable`. The client waits for the mount and its graph before seating, and skips riders it predicts (ANIM-25 refuses predicted riders).
+- **The warp target is predicted state.** `NetMotionWarp` is registered with netcode's history, so a re-simulated tick warps toward the target that tick had and a correction restores the server's. Its target is taken into the frame of the pawn's `NetPawn` at the tick, the frame the next pawn step applies the delta in, on both sides from the same bits. It is kept inactive rather than removed when its window ends: replication removes a tracked component a snapshot does not carry, which deleted the owner's newly predicted warp until the server's caught up (seen in the first run of the clean-link test).
+- **Decision: the lean's eased tilt stays out of the predicted state** (and off the wire). It is cosmetic: `anim.mounts` applies it to the rider's evaluated pose after the step, and nothing gameplay, physics or the root delta reads depends on it; each side measures it from the mount's own transform. Predicted riders are refused (ANIM-25), so no predicted pawn carries one, and a client that wants remote riders to lean gives them a `RiderLean` from its own mount data.
+
+Still open:
+- Seating a predicted pawn (the owner's input to a predicted mount, a predicted rider's capsule) stays refused by `start_mount`.
+- Remote riders get no `RiderLean` from the wire, and their drawn transform between ticks follows ANIM-09's open item.
+- A game's local `MotionWarp` on a predicted pawn is still ignored: a game sets `NetMotionWarp` in the prediction list instead. ANIM-24's warped moves refuse predicted pawns as before.
+- Under loss, the ticks between a server change and the correction keep their first prediction in the owner's history (netcode corrects from the newest server state); only their record differs, the present is corrected.
 
 ## Module rules for implementers
 

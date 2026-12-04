@@ -313,3 +313,55 @@ fn same(a: &[WorldTransform], b: &[WorldTransform]) {
         assert_eq!(x, y, "tick {k}");
     }
 }
+
+/// ANIM-26: the logic half of a tick takes the same warp (`advance_logic_warped`, the step a
+/// predicted pawn's graph takes), with the target put in the frame the tick starts in. Driven
+/// by hand, applying each tick's delta as gameplay does, it lands on the target at the window's
+/// end; with no warp it is `advance_logic` bit for bit.
+#[test]
+fn the_logic_step_warps_onto_a_target() {
+    let warp = target();
+    let start = WorldPos(DVec3::new(2.0, 0.0, -1.0));
+    let step = |warped: bool| {
+        let mut instance = AnimGraphInstance::new(graph());
+        instance.play_montage("vault").unwrap();
+        let montage = instance.graph().montage_index("vault").unwrap();
+        let (mut at, mut yaw) = (start, 0.3f32);
+        let mut notifies = Vec::new();
+        let mut deltas = Vec::new();
+        let mut landed = None;
+        for _ in 0..70 {
+            let placement = Placement::new(at, Quat::from_axis_angle(Vec3::UP, yaw));
+            let (target, target_yaw) = warp.target.in_frame(placement, yaw);
+            let ws = WarpStep {
+                montage,
+                window_s: warp.window_s,
+                target,
+                target_yaw,
+                max_scale: warp.max_scale,
+            };
+            let live = warped && !ws.is_done(&instance);
+            let d = instance.advance_logic_warped(DT, &mut notifies, live.then_some(&ws));
+            at = at.offset(placement.rotation.rotate(d.translation()));
+            yaw += d.yaw_rad;
+            if live && ws.is_done(&instance) && landed.is_none() {
+                landed = Some((at, yaw));
+            }
+            deltas.push(d);
+        }
+        (deltas, landed)
+    };
+    let (warped, landed) = step(true);
+    let (at, yaw) = landed.expect("the window ended");
+    let err = at.relative_to(warp.target.position).length();
+    assert!(err < 1e-3, "{err} m off");
+    assert!(wrap(yaw - 0.8).abs() < 1e-3, "yaw {yaw}");
+    let (plain, _) = step(false);
+    let mut instance = AnimGraphInstance::new(graph());
+    instance.play_montage("vault").unwrap();
+    let mut notifies = Vec::new();
+    for (k, d) in plain.iter().enumerate() {
+        assert_eq!(*d, instance.advance_logic(DT, &mut notifies), "tick {k}");
+    }
+    assert_ne!(warped, plain);
+}

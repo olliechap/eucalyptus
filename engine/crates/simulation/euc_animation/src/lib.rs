@@ -129,7 +129,7 @@ pub use settings::{AnimConfig, SETTING_KEYS};
 pub use skeleton::{Skeleton, MAX_JOINTS};
 pub use socket::{SocketAttach, SocketFollower, SOCKETS};
 pub use tick_pose::{drawn_pose, record_poses, register_previous_pose, PreviousPose};
-pub use warp::{warp_delta, MotionWarp, WarpTarget};
+pub use warp::{warp_delta, MotionWarp, WarpStep, WarpTarget};
 
 /// A scalar keyframe curve with linear sampling (phase 1).
 #[derive(Clone, Debug)]
