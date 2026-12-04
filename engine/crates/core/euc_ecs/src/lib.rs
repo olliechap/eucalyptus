@@ -461,6 +461,9 @@ fn intern_list(names: &'static [&'static str]) -> &'static [&'static str] {
 /// which name the host's functions when the host made the world, so copies are shared across
 /// loads and bounded by the distinct descriptions the process has seen. Only registration reads
 /// them; no tick does.
+///
+/// A world a library makes with its own `World::new` holds that library's functions, like its
+/// systems' closures and vtables, so it must not outlive the library.
 #[derive(Clone, Copy)]
 struct Interners {
     name: fn(&'static str) -> &'static str,

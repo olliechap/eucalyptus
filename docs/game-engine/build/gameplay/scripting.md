@@ -2565,6 +2565,26 @@ Still open:
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting", Performance
 budgets.
 
+### SCRIPT-29 A plugin's build fingerprint covers the engine source
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | SCRIPT-23 | todo |
+
+**Scope.** Filed by the review of PR #926 (`reviews/p4m-pr926-review-a.md` C3). `BUILD_FINGERPRINT`
+hashes the toolchain, target, profile, flags, features and `Cargo.lock`, but not the engine's
+own source. A plugin built against an older path checkout of the `euc_*` crates, with the same
+lock, passes the header check while its `World` (or any engine type it shares with the host)
+has a different layout; since SCRIPT-23 the library calls the host's interners through
+pointers it reads from that `World`, so a layout change reaches an indirect call. Fold a hash of
+the engine source the host was built from (the `euc_*` crates a plugin links) into the
+fingerprint, computed at build time without reading the network, or, if that cannot be made
+stable across checkouts of the same commit, state the limit where `PLUGIN_ABI` and the
+fingerprint are documented. Test: a library built from a changed `euc_ecs` source is refused
+with the same error as a toolchain mismatch.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins), SCRIPT-14, SCRIPT-23.
+
 ## Module rules for implementers
 
 1. A failed reload or compile keeps the last good program running.

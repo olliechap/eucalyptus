@@ -618,7 +618,6 @@ impl NetAnimPlugin {
             writes: &[euc_animation::ANIM_ACCESS],
         };
         world.insert_resource(NetAnimStats::default());
-        world.insert_resource(crate::riders::SeatScratch::default());
         // Every world evaluates after `physics.sync_out` (ANIM-21): on the server that is after
         // netcode's pawn step, and on a client its prediction steps the pawn before the world
         // schedule runs, so tick T's animation reads tick T's movement on both sides.
@@ -637,11 +636,10 @@ impl NetAnimPlugin {
                     |w: &mut World| release(w, true),
                 );
                 world.add_system_after(euc_animation::EVALUATE, desc(PUBLISH_ANIM), publish);
-                world.add_system_after(
-                    euc_animation::MOUNTS,
-                    desc(crate::PUBLISH_SEATS),
-                    crate::riders::publish_seats,
-                );
+                world.add_system_after(euc_animation::MOUNTS, desc(crate::PUBLISH_SEATS), {
+                    let mut seats = crate::riders::PublishSeats::default();
+                    move |w: &mut World| seats.run(w)
+                });
             }
             NetAnimSide::Client => {
                 world.add_system_between(
@@ -660,7 +658,10 @@ impl NetAnimPlugin {
                     FOLLOW_ANIM,
                     euc_animation::EVALUATE,
                     desc(crate::FOLLOW_SEATS),
-                    crate::riders::follow_seats,
+                    {
+                        let mut seats = crate::riders::FollowSeats::default();
+                        move |w: &mut World| seats.run(w)
+                    },
                 );
             }
         }

@@ -728,11 +728,6 @@ fn publish_params(world: &mut World, e: Entity) {
     let _ = world.insert(e, net);
 }
 
-/// A client's `gameplay_net.follow_pawns`: a replicated pawn gets its gameplay components (a
-/// kinematic body and capsule, movement state, `ExternalStep`) the first time; its `PawnEye` and
-/// `AimRig` follow `NetPawnRig`; and a pawn the client does not predict is moved to its newest
-/// server state, with the params of its newest `NetMovementParams`. Its params are
-/// `NetPawnParams` until the first `NetMovementParams` arrives.
 /// [`DROP_SPRINT_REQUESTS`]: a client drops every [`SetSprintMeter`] unread, before
 /// `gameplay.movement` would put it in a pawn's meter: the server's meter is the owner's source.
 fn drop_sprint_requests(world: &mut World) {
@@ -748,6 +743,11 @@ fn drop_sprint_requests(world: &mut World) {
     }
 }
 
+/// A client's `gameplay_net.follow_pawns`: a replicated pawn gets its gameplay components (a
+/// kinematic body and capsule, movement state, `ExternalStep`) the first time; its `PawnEye` and
+/// `AimRig` follow `NetPawnRig`; and a pawn the client does not predict is moved to its newest
+/// server state, with the params of its newest `NetMovementParams`. Its params are
+/// `NetPawnParams` until the first `NetMovementParams` arrives.
 fn follow_pawns(world: &mut World) {
     let params = world
         .resource::<NetPawnParams>()
