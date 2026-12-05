@@ -3407,7 +3407,7 @@ S3-compatible regions some stores use, so it is left for a person to decide.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-41 | todo |
+| P4m | S | APIPE-41 | review |
 
 **Goal.** Filed by the #926 review of APIPE-40 (`reviews/p4m-pr926-review-b.md` C3). The
 pinned-keys test `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` is
@@ -3437,6 +3437,13 @@ it off before merge.
 **Done when.** `cargo test -p euc_asset_pipeline --no-default-features --features mesh,remote
 --lib cook_tests`; `cargo test -p euc_build the_pre_merge_pipeline_reads`; `cargo run -p xtask --
 ci`, whose run shows the new step; the qa-lead sign-off for `engine/ci/pre-merge.ron`.
+
+**Built.** `engine/ci/pre-merge.ron` has the step `test mesh cook without opus`: `cargo test -p euc_asset_pipeline --no-default-features --features mesh,remote --tests`, after `test no mesh cook with opus`. Measured in the container with the build already done: the whole `--tests` suite of that build takes 39 s (178 library tests and the integration targets), the cook tests alone 36 s, so the step runs the whole suite. `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` runs in it and passes with the key pinned without Opus. `euc_build`'s `the_pre_merge_pipeline_reads` lists the step and passes. The module spec's Implementation status and `progress.md` say so.
+
+Provisional on: APIPE-41 (review).
+
+Still open (person checks): the new step in `engine/ci/pre-merge.ron` (a protected area) for the qa-lead's sign-off; carried from APIPE-41, its own `engine/ci/pre-merge.ron` changes (`test no mesh cook` and `test no import` running every test target with no filter, `test no opus cook` folded into `test no import`, and the new `test no mesh cook with opus` and `test harness without fixtures`).
+
 
 ## Module rules for implementers
 

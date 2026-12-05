@@ -711,6 +711,7 @@ mod tests {
                 "test client gameplay-vfx",
                 "test no mesh cook",
                 "test no mesh cook with opus",
+                "test mesh cook without opus",
                 "test without default features",
                 "test online dev auth",
                 "test telemetry net",
