@@ -18,6 +18,7 @@ pub const REQUIRED: &[&str] = &[
     "tests::a_browser_pool_has_no_workers",
     "tests::a_build_without_threads_starts_no_workers",
     "latency::tests::a_browser_never_paces",
+    "cells::tests::a_web_cell_takes_a_capped_block_at_its_first_allocation_and_is_charged_for_it",
     "profile::tests::auto_picks_web_in_a_browser",
     "profile::tests::builtin_hard_budgets_fit_the_limit_less_headroom",
     "profile::tests::every_builtin_profile_validates",
