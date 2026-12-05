@@ -370,3 +370,64 @@ fn a_server_world_with_a_camera_gets_no_viewer() {
     let c = scene.clients[0].world.lock().unwrap();
     assert!(c.resource::<euc_gameplay::CameraLodViewer>().is_some());
 }
+
+/// GAME-56: a server world with `GameplayNetPlugin` installed before `GameplayPlugin` never
+/// gets a viewer either: `GameplayPlugin` gives a world already marked networked no
+/// `CameraLodViewer`, so nothing writes an `AnimLodViewer` from its camera, and the offline pins
+/// stand down.
+#[test]
+fn a_server_world_that_installs_gameplay_net_first_gets_no_viewer() {
+    let mut world = World::new(euc_ecs::WorldDesc::default());
+    euc_physics::PhysicsPlugin::new(physics_desc())
+        .install(&mut world)
+        .unwrap();
+    plugin(euc_gameplay_net::NetSide::Server).install(&mut world);
+    let params = euc_gameplay::MovementParams::default();
+    let (builder, course) = euc_gameplay::harness::standard_course(&params);
+    euc_gameplay::GameplayPlugin {
+        respawn: euc_gameplay::RespawnRules {
+            kill_height: course.kill_height,
+        },
+    }
+    .install(&mut world)
+    .unwrap();
+    AnimationPlugin::default().install(&mut world);
+    builder.spawn(&mut world);
+    assert!(world.resource::<euc_gameplay::NetworkedAnimLod>().is_some());
+    assert!(
+        world.resource::<euc_gameplay::CameraLodViewer>().is_none(),
+        "GameplayPlugin gave a networked server a viewer"
+    );
+    let (_, pawn) = euc_gameplay::spawn_player(
+        &mut world,
+        euc_gameplay::PlayerId(1),
+        euc_gameplay::ControllerKind::Bot,
+        params,
+        course.ladder,
+        0.0,
+    )
+    .unwrap();
+    world
+        .insert(pawn, AnimGraphInstance::new(rooted()))
+        .unwrap();
+    let rig = world.spawn();
+    world.insert(rig, CameraRig::default()).unwrap();
+    world
+        .insert(
+            rig,
+            view_at(course.ladder.offset(Vec3::new(0.0, 20.0, 0.0))),
+        )
+        .unwrap();
+    for _ in 0..6 {
+        world.run_schedule();
+    }
+    assert!(world.resource::<euc_gameplay::CameraLodViewer>().is_none());
+    assert!(
+        world.resource::<AnimLodViewer>().is_none(),
+        "the server wrote a viewer from its camera"
+    );
+    assert!(
+        world.get::<AnimLodPin>(pawn).is_none(),
+        "the offline pins did not stand down"
+    );
+}

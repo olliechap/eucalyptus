@@ -2025,7 +2025,7 @@ The counter is server-wide, as `view_failures` is, so it is a health signal. A s
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-41 | todo |
+| P4m | S | VER-41 | review |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` counts two platform transcendentals in
 `euc_netcode` as pending in `engine/ci/det-math/allow.ron`: `powi(2)` in the server's
@@ -2039,6 +2039,12 @@ never feeds simulation state. Remove both entries.
 
 **Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md);
 VER-41 in [verification](../ai-tooling/verification.md).
+
+**Built.** The shot-origin tolerance in `lagcomp.rs` squares each axis as `d * d` (the bits `powi(2)` gave), and the error decay in `smooth.rs` is `det::pow(0.5, dt / half_life)`, the platform `powf` with strict mode off and the soft `pow` with it on. `engine/ci/det-math/allow.ron` has no `euc_netcode` entry; `xtask check-det-math` and `cargo test -p euc_netcode` pass.
+
+Provisional on: VER-41 (review).
+
+Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
 
 ### NETC-54 Server ticks dropped past the catch-up shift the steady lag
 

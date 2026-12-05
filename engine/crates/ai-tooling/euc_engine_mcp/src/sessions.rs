@@ -333,6 +333,11 @@ pub struct Sessions {
     /// Networked sessions (MCP-10), beside the plain ones and under their own ids.
     pub(crate) net: crate::net_session::NetSessions,
     pub(crate) next_net_id: u32,
+    /// The wall budget of a live networked stepping call, in seconds: [`NET_CALL_BUDGET_S`],
+    /// or less in a test. A replayed call has none (MCP-37).
+    ///
+    /// [`NET_CALL_BUDGET_S`]: crate::net_session::NET_CALL_BUDGET_S
+    pub(crate) net_call_budget_s: f64,
     /// A game plugin library every new session's world registers (process sessions).
     plugin: Option<PathBuf>,
     /// Deterministic workers each new session's world runs its jobs on; 0 is the calling thread.
@@ -440,6 +445,7 @@ impl Sessions {
             next_id: 1,
             net: BTreeMap::new(),
             next_net_id: 1,
+            net_call_budget_s: crate::net_session::NET_CALL_BUDGET_S,
             plugin: None,
             workers: 0,
             catalogue: None,
@@ -888,10 +894,10 @@ impl AgentSurface for SessionSurface {
         &mut self,
         tool: &str,
         args: Args<'_>,
-        _: &CallContext,
+        ctx: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
         let mut sessions = lock(&self.0);
-        if let Some(result) = crate::net_session::session_tool(&mut sessions, tool, &args) {
+        if let Some(result) = crate::net_session::session_tool(&mut sessions, tool, &args, ctx) {
             return result.map(Into::into);
         }
         let value = match tool {

@@ -332,7 +332,10 @@ impl LinkSim {
             JitterModel::Pareto { scale_ms, shape } => {
                 let u = self.rng.f64().max(1e-9);
                 let shape = f64::from(shape).max(0.1);
-                ms_to_us(f64::from(scale_ms) * (u.powf(-1.0 / shape) - 1.0))
+                // det::pow_f64: a seeded soak's link is the same on every platform in strict mode,
+                // and the platform's powf (unchanged delays) with it off (TRAN-36).
+                let tail = euc_math::det::pow_f64(u, -1.0 / shape);
+                ms_to_us(f64::from(scale_ms) * (tail - 1.0))
             }
         }
     }

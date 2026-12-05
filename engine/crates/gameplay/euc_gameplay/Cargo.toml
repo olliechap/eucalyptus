@@ -66,6 +66,11 @@ euc_asset_db = { workspace = true }
 name = "present_record_alloc"
 harness = false
 
+# GAME-56: `gameplay.anim_lod_pin` allocates nothing on steady offline ticks.
+[[test]]
+name = "anim_lod_pin_alloc"
+harness = false
+
 [[test]]
 name = "save_cells"
 required-features = ["world"]

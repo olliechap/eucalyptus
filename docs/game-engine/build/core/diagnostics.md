@@ -510,13 +510,79 @@ The module spec now says that message text is not redacted (`retro-DIAG-07.md` N
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | DIAG-12 | todo |
+| P4m | S | DIAG-12 | review |
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, D2). DIAG-12 redacts a field by its name and by private member names inside its value. A value that is itself an IP address or an email address passes when nothing names it: `%from` under an ordinary name, or an address formatted into a value's text. Detect those values by their shape, in a capture's log tail: IPv4 and IPv6 addresses (with or without a port) and email addresses, replaced in place as `<redacted>`, without redacting version strings (`1.2.3`), times (`12:30:05`) or `a::b` paths. Also audit the engine's own `tracing` fields for addresses and ids logged under ordinary names, as D2 did for `euc_transport`'s `peer_addr`.
 
 **Tests.** Addresses and emails in values are redacted in a capture's log tail; versions, times, paths and hashes are not.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture sessions), DIAG-12.
+
+**Built (review).** `euc_diagnostics/src/session.rs`: `log_line` writes a field that is not
+private by name or by a member's name through `redact_shapes`, which replaces each address found
+in the value with `<redacted>` and keeps the rest. Three passes run in order, IPv6, IPv4, email.
+- IPv6: a run of hex digits, `:` and `.` with no letter, digit or `_` touching it, trailing `.`
+  and `:` trimmed (not a closing `::`), that `std::net::Ipv6Addr` parses, holds a digit and is
+  not followed by a letter, digit or `_`; a `%zone` after it goes too, and in brackets a
+  `:port`. When a word byte touches the run's start (`src:2001:db8::1`,
+  `Peer{addr:2001:db8::1}`), the pass retries from just after each `:` in the run whose next
+  byte is a hex digit, with the same parse, digit and word-after checks (review M1). A
+  candidate longer than 45 bytes, the longest IPv6 text, is refused before it is parsed, so
+  the retries stay linear. So `::1`, `fe80::1%eth0`, `[2001:db8::1]:443`, `::ffff:10.0.0.1`
+  and `peer:fe80::1%eth0` go; `12:30:05` (too few groups), `a::b` and `::` (no digit),
+  `euc_net::Peer`, `f32::EPSILON` and `std::fmt::Debug` (nothing after a `:` parses) and
+  hashes (no `:`) stay.
+- IPv4: four dotted numbers of one to three digits, each 255 or less, not touching a letter,
+  digit, `_` or `.` before, nor a letter, digit, `_` or `.digit` after, with an optional
+  `:port` of up to five digits. `1.2.3`, `1.2.3.4.5`, `v1.2.3.4` and `256.1.1.1` stay.
+- Email (review M2): a local part of RFC 5322 atext (letters, digits and
+  ``!#$%&'*+/=?^_`{|}~.-``) and any byte of 0x80 or above, an `@`, and a domain of letters,
+  digits, `.`, `-` and bytes of 0x80 or above that holds a dot, starts with neither, has no
+  `..` and ends in a label of two letters or more, an `xn--` label, or a label holding
+  non-ASCII. `local@[address literal]` (an address the IP passes already redacted, or hex,
+  digits, `.` and `:`, after an optional `IPv6:` tag) is redacted whole, local part included.
+  Every scan stops at an ASCII byte or an end, so no span cuts a character. `user@localhost`,
+  `a@b.c`, `a@[derive]` and `@handle` stay.
+
+Provisional on: DIAG-12 (review).
+
+Tests: `addresses_and_emails_are_redacted_by_their_shape` (27 values redacted in place, 27
+kept: versions, times, an ISO timestamp, paths, a SHA-256 hash with and without a `sha256:`
+prefix, a MAC address, a hex pair and email-like text that is not an address; then non-ASCII
+next to each delimiter, which must not panic). The review's inputs are among them:
+`src:2001:db8::1`, `peer:fe80::1%eth0` and `Peer{addr:2001:db8::1}` (M1); `jöe@example.com`,
+`o'brien@example.com`, `a&b@example.com`, `jo@[192.0.2.1]`, `jo@exämple.test` and
+`jo@example.xn--zckzah`, each to a bare `<redacted>` (M2). Test emails use reserved names only
+(`example.com`, `b.example`, `b.test`, `exämple.test`, and IANA's reserved IDN test TLDs
+`xn--zckzah` and `испытание`; M3, M3b).
+`a_capture_log_redacts_addresses_and_emails_in_values` (a real capture's `log.txt`: `from`,
+`to`, `reply` and a Debug `link` lose their addresses in place; `version`, `at`, `system` and a
+hash are written as they are).
+
+Audit of the engine's own `tracing` fields (every `trace!`, `debug!`, `info!`, `warn!` and
+`error!` call in `engine/` outside `tests/` folders, 147 sites). No address, email or player id is logged under an
+ordinary name. `euc_transport`'s layout-mismatch line already names its client address
+`peer_addr` (DIAG-12, D2), which the name rule catches and this rule would now catch under any
+name. The online services' audit lines log an account as `account`, caught by name. The other
+ids are engine-internal and not personal: `connection`, `client` and `owner` (connection
+indices), `entity`, `net`, `field`, `weapon`, `mission`, `class`, a fleet server's `name`, and
+the TLS certificate's public `sha256` fingerprint. The `%err` fields print error enums whose
+text quotes no address (`FleetError` and the accept and TLS-file errors). One message text
+formatted an address: `euc_online_svc`'s `dev sign-in is on` warning printed the gRPC
+listener's address in its text. It now logs it as the field `local = %local` (review M4),
+which this rule redacts in a capture; no other message text formats an address.
+
+**Still open.**
+- A four-part version whose parts are all 255 or less (`1.0.0.0`) is redacted as an IPv4
+  address; telling the two apart needs a name, which the shape rule does not have.
+- A bare compressed IPv6 address made only of hex letters and colons (`fe::ab`) is kept, and a
+  path whose segments are short hex with digits (`a1::b2`) is redacted; both are rare.
+- Message text is still not scanned (the spec's rule that secrets go in fields); an address
+  formatted into a message prints. Whether to scan messages too is for a person to decide.
+- The email pass keeps a quoted local part (`"jo doe"@example.com`) and an address written
+  with "at" and "dot" (`jo at example dot com`).
+- URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
+  `pw@host` only when the host has a dot and a letter label.
 
 ## Module rules for implementers
 
