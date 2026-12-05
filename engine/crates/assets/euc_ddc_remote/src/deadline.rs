@@ -5,9 +5,9 @@
 //! runs on a thread of its own that the request stops waiting for.
 
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Condvar, Mutex, MutexGuard, Once};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
 struct Armed {
@@ -153,34 +153,73 @@ pub(crate) fn timed_out() -> std::io::Error {
     )
 }
 
-/// The most name lookups in flight at once, counting the ones a request stopped waiting for. A
-/// resolver that hangs leaves one thread behind per timed-out request; past this many, a
-/// request fails at once instead of starting another (the #920 review, B3).
+/// The most name lookups a request stopped waiting for that may still be running. A resolver
+/// that hangs leaves one thread behind per timed-out request; once this many are left behind, a
+/// request fails at once instead of starting another (the #920 review, B3). A lookup that
+/// answers within its request's deadline never counts, so a healthy resolver never makes a
+/// request fail however many connections open at once (APIPE-46). The threads left behind are
+/// at most this many plus the requests that were already waiting when the cap was reached.
 pub(crate) const MAX_LOOKUPS: usize = 16;
 
-/// Lookups in flight, for [`resolve`].
+/// Lookups a request stopped waiting for that are still running, for [`resolve`].
 pub(crate) struct Lookups(AtomicUsize);
 
 static LOOKUPS: Lookups = Lookups(AtomicUsize::new(0));
 
-/// Holds one of [`MAX_LOOKUPS`] places until the lookup thread ends.
-struct Place(&'static Lookups);
+/// The lookup thread is still running and its request is still waiting.
+const WAITED_FOR: u8 = 0;
+/// The request stopped waiting; the thread is still running and counts against the cap.
+const LEFT_BEHIND: u8 = 1;
+/// The lookup thread has ended.
+const LOOKUP_ENDED: u8 = 2;
+
+/// One lookup's place, shared by its request and its thread. It counts against
+/// [`MAX_LOOKUPS`] only from when the request abandons it until the thread ends.
+struct Place {
+    lookups: &'static Lookups,
+    state: AtomicU8,
+}
 
 impl Place {
-    fn take(lookups: &'static Lookups) -> Option<Self> {
-        lookups
-            .0
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < MAX_LOOKUPS).then_some(n + 1)
+    /// A place for a new lookup, or `None` when [`MAX_LOOKUPS`] abandoned lookups still run.
+    fn take(lookups: &'static Lookups) -> Option<Arc<Self>> {
+        (lookups.0.load(Ordering::Acquire) < MAX_LOOKUPS).then(|| {
+            Arc::new(Place {
+                lookups,
+                state: AtomicU8::new(WAITED_FOR),
             })
-            .ok()
-            .map(|_| Place(lookups))
+        })
+    }
+
+    /// The request stopped waiting. Counted before the state changes, so the thread's
+    /// [`Place::end`] can never take away a count that was not yet added.
+    fn abandon(&self) {
+        self.lookups.0.fetch_add(1, Ordering::AcqRel);
+        if self
+            .state
+            .compare_exchange(WAITED_FOR, LEFT_BEHIND, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            // The thread already ended: nothing is left behind.
+            self.lookups.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// The lookup thread ended; an abandoned place gives its count back.
+    fn end(&self) {
+        if self.state.swap(LOOKUP_ENDED, Ordering::AcqRel) == LEFT_BEHIND {
+            self.lookups.0.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 }
 
-impl Drop for Place {
+/// Ends a [`Place`] when the lookup thread ends, by return or by unwinding, or when a thread
+/// that could not be spawned drops its closure.
+struct Ending(Arc<Place>);
+
+impl Drop for Ending {
     fn drop(&mut self) {
-        self.0 .0.fetch_sub(1, Ordering::AcqRel);
+        self.0.end();
     }
 }
 
@@ -188,7 +227,7 @@ type Found = std::io::Result<Vec<SocketAddr>>;
 
 /// `host`'s addresses, looked up within `within`. An IP address needs no lookup; a name is
 /// looked up on a thread of its own, which is left to finish alone if it takes too long, and at
-/// most [`MAX_LOOKUPS`] of those run at once.
+/// most [`MAX_LOOKUPS`] of those left behind may still run when a new lookup starts.
 pub(crate) fn resolve(host: &str, port: u16, within: Duration) -> Result<Vec<SocketAddr>, String> {
     resolve_with(host, port, within, &LOOKUPS, |name, port| {
         (name.as_str(), port)
@@ -215,19 +254,23 @@ fn resolve_with(
     })?;
     let (send, answer) = mpsc::channel();
     let name = host.to_string();
+    let ending = Ending(place.clone());
     std::thread::Builder::new()
         .name("euc-ddc-lookup".into())
         .spawn(move || {
-            let _place = place;
+            let _ending = ending;
             let _ = send.send(lookup(name, port));
         })
         .map_err(|e| format!("{host}: {e}"))?;
     match answer.recv_timeout(within) {
         Ok(Ok(addrs)) => Ok(addrs),
         Ok(Err(e)) => Err(format!("{host}: {e}")),
-        Err(_) => Err(format!(
-            "{host}: the name lookup ran past ddc.shared_timeout_ms"
-        )),
+        Err(_) => {
+            place.abandon();
+            Err(format!(
+                "{host}: the name lookup ran past ddc.shared_timeout_ms"
+            ))
+        }
     }
 }
 
@@ -320,5 +363,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found, vec!["127.0.0.1:443".parse().unwrap()]);
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)] // A request's deadline is wall time by nature; never on the fixed tick.
+    fn more_lookups_than_the_cap_that_answer_in_time_all_succeed() {
+        static OWN: Lookups = Lookups(AtomicUsize::new(0));
+        let many = MAX_LOOKUPS * 2;
+        // Each lookup answers only once every one of them has started, so all `many` are in
+        // flight at once (or a lookup gives up waiting well inside its request's deadline).
+        let started = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let requests: Vec<_> = (0..many)
+            .map(|_| {
+                let started = started.clone();
+                std::thread::spawn(move || {
+                    resolve_with(
+                        "slow.example",
+                        443,
+                        Duration::from_secs(60),
+                        &OWN,
+                        move |_, port| {
+                            let (count, all) = &*started;
+                            let mut n = count.lock().unwrap_or_else(|e| e.into_inner());
+                            *n += 1;
+                            all.notify_all();
+                            let began = Instant::now();
+                            while *n < many && began.elapsed() < Duration::from_secs(30) {
+                                n = all
+                                    .wait_timeout(n, Duration::from_millis(100))
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .0;
+                            }
+                            Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+                        },
+                    )
+                })
+            })
+            .collect();
+        for request in requests {
+            let found = request.join().unwrap();
+            assert_eq!(found, Ok(vec!["127.0.0.1:443".parse().unwrap()]));
+        }
+        assert_eq!(*started.0.lock().unwrap(), many);
+        // None of them was abandoned, so none counts against the cap.
+        assert_eq!(OWN.0.load(Ordering::Acquire), 0);
     }
 }

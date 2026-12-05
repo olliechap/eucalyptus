@@ -108,6 +108,8 @@ anti-cheat restarts its warm-up when it grows.
 
 **Still to do.** Everything else below: the rest of hit registration, and rollback mode. Clock sync and the input buffer read no settings yet (callers and `NetcodeConfig` pass `ClockSyncConfig`, `InputBufferConfig` and the sender's base redundancy); the input message's interp delay and hit claims come with NETC-05 and NETC-06 as later message versions; each datagram's own receive time is TRAN-15's on the batched backend (listen servers on `UdpIo` keep whole-tick margins), and 128 Hz waits for the tick-rate handshake.
 
+**Deterministic maths (NETC-53, review).** The server's shot-origin tolerance squares by multiplication, and the client's error decay calls `euc_math::det::pow`, so `xtask check-det-math` lists nothing pending in `euc_netcode`.
+
 ## Purpose and scope
 
 Netcode makes a server-authoritative game feel local. The client simulates its own pawn,

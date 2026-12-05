@@ -915,23 +915,29 @@ mod tests {
 
     const LOCAL: ([u8; 4], u16) = ([127, 0, 0, 1], 0);
 
+    /// The most readiness waits one helper makes before it gives up on a datagram (PLAT-28).
+    /// A wait returns as soon as the socket is readable, so this counts wake-ups, never time.
+    const MAX_WAITS: usize = 64;
+    /// How long one readiness wait blocks before it returns `false`. It only stops a datagram
+    /// that never comes hanging the test; a slow machine wakes on readiness well before it.
+    const HANG_GUARD: Duration = Duration::from_secs(10);
+
     fn wait_for(udp: &PlatformUdp, buf: &mut [u8]) -> (usize, SocketAddr) {
-        let start = std::time::Instant::now();
-        loop {
+        for _ in 0..MAX_WAITS {
             if let Some(got) = udp.recv_from(buf).unwrap() {
                 return got;
             }
-            assert!(start.elapsed().as_secs() < 5, "datagram never arrived");
-            std::thread::yield_now();
+            // Readable or not (a timeout or an interrupted wait), the next pass tries again.
+            udp.wait_readable(HANG_GUARD).unwrap();
         }
+        panic!("datagram never arrived after {MAX_WAITS} readiness waits");
     }
 
     /// Polls `udp` until `want` datagrams have arrived, with either batched or portable calls.
     fn poll_all(udp: &PlatformUdp, want: usize, batched: bool) -> Vec<(Vec<u8>, SocketAddr)> {
         let mut bufs: Vec<DatagramBuf> = (0..want).map(|_| DatagramBuf::new(64)).collect();
         let mut got = Vec::new();
-        let start = std::time::Instant::now();
-        while got.len() < want {
+        for _ in 0..MAX_WAITS {
             let rest = &mut bufs[..want - got.len()];
             let n = if batched {
                 udp.poll_datagrams(rest).unwrap()
@@ -939,14 +945,15 @@ mod tests {
                 udp.poll_one_by_one(rest).unwrap()
             };
             got.extend(rest[..n].iter().map(|b| (b.data().to_vec(), b.from())));
-            assert!(
-                start.elapsed().as_secs() < 5,
-                "only {} datagrams arrived",
-                got.len()
-            );
-            std::thread::yield_now();
+            if got.len() == want {
+                return got;
+            }
+            udp.wait_readable(HANG_GUARD).unwrap();
         }
-        got
+        panic!(
+            "only {} of {want} datagrams arrived after {MAX_WAITS} readiness waits",
+            got.len()
+        );
     }
 
     fn numbered(count: usize) -> Vec<Vec<u8>> {
@@ -1087,17 +1094,19 @@ mod tests {
             assert_eq!(a.submit_datagrams(&out).unwrap(), 2);
             let mut bufs = [DatagramBuf::new(10), DatagramBuf::new(10)];
             let mut filled = 0;
-            let start = std::time::Instant::now();
-            while filled < 2 {
+            for _ in 0..MAX_WAITS {
                 let rest = &mut bufs[filled..];
                 filled += if batched {
                     b.poll_datagrams(rest).unwrap()
                 } else {
                     b.poll_one_by_one(rest).unwrap()
                 };
-                assert!(start.elapsed().as_secs() < 5, "datagrams never arrived");
-                std::thread::yield_now();
+                if filled == 2 {
+                    break;
+                }
+                b.wait_readable(HANG_GUARD).unwrap();
             }
+            assert_eq!(filled, 2, "datagrams never arrived, batched {batched}");
             assert_eq!(bufs[0].data(), &[7u8; 10], "batched {batched}");
             assert!(bufs[0].truncated(), "batched {batched}");
             assert_eq!(bufs[1].data(), &[8u8; 10], "batched {batched}");

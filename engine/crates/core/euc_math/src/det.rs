@@ -5,7 +5,7 @@
 //! standard library calls the platform's libm. [`soft`] holds implementations built only from
 //! IEEE basic operations in `f64`, so they return identical bits on every platform.
 //! [`set_strict`] makes [`sin`], [`cos`], [`tan`], [`asin`], [`acos`], [`atan2`], [`exp`], [`ln`]
-//! and [`pow`], and the `f64` forms [`tan_f64`] and [`exp_f64`], use them process-wide; otherwise
+//! and [`pow`], and the `f64` forms [`tan_f64`], [`exp_f64`] and [`pow_f64`], use them process-wide; otherwise
 //! they call the platform's faster functions, so turning strict mode off gives exactly the bits a
 //! direct call would. Shared simulation crates call these, never the `f32`/`f64` methods:
 //! `xtask check-det-math` refuses the methods there (VER-41). Each one's tested error
@@ -117,6 +117,21 @@ pub fn exp_f64(x: f64) -> f64 {
         soft::exp64(x)
     } else {
         x.exp()
+    }
+}
+
+/// `x^y` of `f64`s (TRAN-36). Strict mode follows [`soft::pow64`]: IEEE `pow`'s special cases,
+/// otherwise `e^(y ln |x|)` from [`soft::exp64`] and [`soft::ln64`], so its error grows with
+/// `|y ln x|` (a few ulps of `f64` where that is below about 10). Off, it is `f64::powf`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the non-strict branch is the platform call by design (VER-41)"
+)]
+pub fn pow_f64(x: f64, y: f64) -> f64 {
+    if is_strict() {
+        soft::pow64(x, y)
+    } else {
+        x.powf(y)
     }
 }
 
@@ -484,6 +499,46 @@ pub mod soft {
         }
     }
 
+    /// [`pow`] in `f64`: the same special cases, with every `f64` at or above 2^53 even.
+    pub fn pow64(x: f64, y: f64) -> f64 {
+        if y == 0.0 || x == 1.0 {
+            return 1.0;
+        }
+        if x.is_nan() || y.is_nan() {
+            return f64::NAN;
+        }
+        let integer = y.fract() == 0.0;
+        let odd = integer && y.abs() < 9_007_199_254_740_992.0 && (y as i64) % 2 != 0;
+        if y.is_infinite() {
+            let a = x.abs();
+            return if a == 1.0 {
+                1.0
+            } else if (a > 1.0) == (y > 0.0) {
+                f64::INFINITY
+            } else {
+                0.0
+            };
+        }
+        if x == 0.0 || x.is_infinite() {
+            let big = (x == 0.0) == (y < 0.0);
+            let mag = if big { f64::INFINITY } else { 0.0 };
+            return if odd && x.is_sign_negative() {
+                -mag
+            } else {
+                mag
+            };
+        }
+        if x < 0.0 && !integer {
+            return f64::NAN;
+        }
+        let r = exp64(y * ln64(x.abs()));
+        if x < 0.0 && odd {
+            -r
+        } else {
+            r
+        }
+    }
+
     pub fn cos(x: f32) -> f32 {
         cos64(f64::from(x)) as f32
     }
@@ -512,6 +567,7 @@ mod tests {
     const GOLDEN_EXP: u64 = 0xc66c_88d5_4e03_21f0;
     const GOLDEN_LN: u64 = 0x6e6c_5417_1985_51ad;
     const GOLDEN_POW: u64 = 0x0504_23ea_4412_3600;
+    const GOLDEN_POW64: u64 = 0x0bcf_07c6_58d7_404b;
     use crate::{Rng, StreamId};
 
     #[test]
@@ -556,19 +612,29 @@ mod tests {
             let d = f64::from(x) * 1.25;
             set_strict(false);
             let platform = [tan(x), asin(u), acos(u)].map(f32::to_bits);
-            let platform64 = [tan_f64(d), exp_f64(d / 20.0)].map(f64::to_bits);
+            let p = f64::from(u.abs()).max(1e-9);
+            let platform64 =
+                [tan_f64(d), exp_f64(d / 20.0), pow_f64(p, d / 50.0)].map(f64::to_bits);
             assert_eq!(platform, [x.tan(), u.asin(), u.acos()].map(f32::to_bits));
-            assert_eq!(platform64, [d.tan(), (d / 20.0).exp()].map(f64::to_bits));
+            assert_eq!(
+                platform64,
+                [d.tan(), (d / 20.0).exp(), p.powf(d / 50.0)].map(f64::to_bits)
+            );
             set_strict(true);
             let strict = [tan(x), asin(u), acos(u)].map(f32::to_bits);
-            let strict64 = [tan_f64(d), exp_f64(d / 20.0)].map(f64::to_bits);
+            let strict64 = [tan_f64(d), exp_f64(d / 20.0), pow_f64(p, d / 50.0)].map(f64::to_bits);
             assert_eq!(
                 strict,
                 [soft::tan(x), soft::asin(u), soft::acos(u)].map(f32::to_bits)
             );
             assert_eq!(
                 strict64,
-                [soft::tan64(d), soft::exp64(d / 20.0)].map(f64::to_bits)
+                [
+                    soft::tan64(d),
+                    soft::exp64(d / 20.0),
+                    soft::pow64(p, d / 50.0)
+                ]
+                .map(f64::to_bits)
             );
         }
         set_strict(was);
@@ -646,6 +712,22 @@ mod tests {
                 got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
                 "pow({x}, {y}) = {got}, std {want}"
             );
+            // pow64 takes the same special cases; (10, 50) is finite in f64.
+            let (got, want) = (soft::pow64(x.into(), y.into()), f64::from(x).powf(y.into()));
+            assert!(
+                got.to_bits() == want.to_bits()
+                    || (got.is_nan() && want.is_nan())
+                    || (got - want).abs() <= want.abs() * 1e-14,
+                "pow64({x}, {y}) = {got}, std {want}"
+            );
+        }
+        // The Pareto jitter's range (TRAN-36): u in [1e-9, 1), exponent -1/shape, shape >= 0.1.
+        let mut rng = Rng::stream(13, StreamId::from_name("pow64"));
+        for _ in 0..100_000 {
+            let u = rng.f64().max(1e-9);
+            let e = -1.0 / (0.1 + rng.f64() * 10.0);
+            let (got, want) = (soft::pow64(u, e), u.powf(e));
+            assert!((got - want).abs() <= want * 1e-12, "pow64({u}, {e})");
         }
     }
 
@@ -689,6 +771,85 @@ mod tests {
             [GOLDEN_EXP, GOLDEN_LN, GOLDEN_POW],
             "{exp:#x} {ln:#x} {pow:#x}"
         );
+    }
+
+    /// `soft::pow64`'s edge vectors (#928 review, C1): each with its class and sign, and its value
+    /// against `f64::powf` where the result is normal.
+    const POW64_VECTORS: [(f64, f64); 22] = [
+        (5e-324, 0.5),                    // the smallest subnormal x
+        (2.5e-310, 0.25),                 // a subnormal x
+        (1e-160, 2.0),                    // a subnormal result
+        (1e-200, 1.6),                    // a subnormal result, non-integer y
+        (-1.0, 9_007_199_254_740_991.0),  // 2^53 - 1: odd
+        (-1.0, 9_007_199_254_740_992.0),  // 2^53: even
+        (-1.0, -9_007_199_254_740_991.0), // -(2^53 - 1): odd
+        (-2.0, 3.0),
+        (-2.0, 4.0),
+        (-2.0, -3.0),
+        (-2.0, -4.0),
+        (-7.0, 15.0),
+        (-7.0, -16.0),
+        (10.0, 308.0),    // near overflow
+        (1.797e308, 1.0), // the largest finite, to the first power
+        (10.0, 309.0),    // overflow: inf
+        (2.0, 1023.99),   // just under 2^1024
+        (10.0, -307.0),   // near the smallest normal
+        (10.0, -320.0),   // a subnormal result
+        (10.0, -330.0),   // underflow: 0
+        (0.5, 1074.0),    // the smallest subnormal, 2^-1074
+        (1e-9, -10.0),    // the Pareto range's extreme
+    ];
+
+    #[test]
+    fn pow64_edges_follow_ieee_and_are_pinned() {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |v: f64| {
+            for b in v.to_bits().to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x100_0000_01b3);
+            }
+        };
+        for (x, y) in POW64_VECTORS {
+            let (got, want) = (soft::pow64(x, y), x.powf(y));
+            mix(got);
+            assert_eq!(
+                got.classify(),
+                want.classify(),
+                "pow64({x}, {y}) = {got}, std {want}"
+            );
+            assert_eq!(
+                got.is_sign_negative(),
+                want.is_sign_negative(),
+                "pow64({x}, {y}) sign"
+            );
+            if want.is_normal() {
+                assert!(
+                    (got - want).abs() <= want.abs() * 1e-12,
+                    "pow64({x}, {y}) = {got}, std {want}"
+                );
+            } else if want.is_subnormal() {
+                // A subnormal keeps fewer bits: the absolute error is a few of its ulps.
+                assert!(
+                    (got - want).abs() <= f64::from_bits(1) * 64.0 + want.abs() * 1e-9,
+                    "pow64({x}, {y}) = {got}, std {want}"
+                );
+            }
+        }
+        // The Pareto range (TRAN-36): u in [1e-9, 1), exponent -1/shape for shape in [0.1, 10].
+        for i in 0..1000 {
+            let u = 1e-9 + (1.0 - 1e-9) * (f64::from(i) / 1000.0);
+            for shape in [0.1, 0.5, 1.0, 1.5, 3.0, 10.0] {
+                mix(soft::pow64(u, -1.0 / shape));
+            }
+        }
+        // Generic bases and powers.
+        for i in 0..1000 {
+            let t = f64::from(i) / 999.0;
+            mix(soft::pow64(0.01 + 8.0 * t, 2.75));
+            mix(soft::pow64(1.7, -40.0 + 80.0 * t));
+        }
+        // Golden bits: these must never change without a reviewed golden update.
+        assert_eq!(h, GOLDEN_POW64, "{h:#x}");
     }
 
     #[test]

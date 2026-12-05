@@ -1831,7 +1831,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VER-29 | todo |
+| P4m | XS | VER-29 | review |
 
 **Goal.** Filed by VER-29 (`reviews/p4m-b14-plan-ruling.md`, Q3 and V4) from VER-26's inventory
 ([bench-wall-time-asserts.md](../ai-tooling/bench-wall-time-asserts.md)). Three waits in
@@ -1844,6 +1844,8 @@ with a readiness signal (block on the socket's readiness with a bounded timeout,
 datagram that never comes and never on a machine's speed.
 
 **Tests.** The same tests pass with the waits replaced; none reads `Instant` for a threshold.
+
+**Built (review).** The three waits in `net.rs`'s tests block on the socket's readiness instead of spinning against the wall clock: `wait_for`, `poll_all` and `long_datagrams_are_truncated_to_the_slot` try to receive, and while the datagrams they want have not all come, call `PlatformUdp::wait_readable` (`poll(2)` or `WSAPoll`), at most `MAX_WAITS` (64) times. A wait returns as soon as the socket is readable; its 10 s timeout (`HANG_GUARD`) only stops a datagram that never comes hanging the run, and a helper that runs out of waits fails with the count it got. No test in the file reads `Instant` any more. Provisional on: VER-29 (review). Tests: the same tests, unchanged in what they check (`cargo test -p euc_platform`).
 
 **Spec.** [platform.md](../../modules/core/platform.md) (networking sockets).
 

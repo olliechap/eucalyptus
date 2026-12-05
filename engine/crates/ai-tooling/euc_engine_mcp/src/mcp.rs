@@ -598,8 +598,13 @@ fn client_name(name: &str) -> String {
         .collect();
     if clean.is_empty() {
         "unknown".into()
-    } else if clean.trim().eq_ignore_ascii_case(RESERVED_CLIENT) {
-        // Only the person at the studio is `studio`; a client is always an agent.
+    } else if clean.trim().eq_ignore_ascii_case(RESERVED_CLIENT)
+        || clean
+            .trim()
+            .eq_ignore_ascii_case(crate::net_session::REPLAY_CLIENT)
+    {
+        // Only the person at the studio is `studio`, and only `replay_calls` is `replay`; a
+        // client is always an agent.
         "agent".into()
     } else {
         clean
@@ -1136,10 +1141,11 @@ mod tests {
     }
 
     #[test]
-    fn a_client_cannot_call_itself_the_studio() {
+    fn a_client_cannot_take_a_reserved_name() {
         assert_eq!(client_name("Studio"), "agent");
         assert_eq!(client_name(" studio "), "agent");
         assert_eq!(client_name("studio-helper"), "studio-helper");
+        assert_eq!(client_name(" Replay "), "agent");
         assert_eq!(client_name("!!"), "unknown");
     }
 

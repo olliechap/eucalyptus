@@ -2224,7 +2224,7 @@ the server's game code does not change.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-41 | todo |
+| P4m | S | VER-41 | review |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` counts one `powf` in `euc_transport/src/sim.rs`
 (the conditioner's Pareto jitter, which seeded soaks replay) as pending in
@@ -2237,6 +2237,12 @@ entry. With strict mode off the delays are unchanged.
 
 **Spec.** [transport.md](../../modules/networking/transport.md); VER-41 in
 [verification](../ai-tooling/verification.md).
+
+**Built.** `euc_math::det` gains `pow_f64` (beside `exp_f64`) and `soft::pow64`, the `f64` form of the soft `pow` with the same IEEE special cases. The conditioner's Pareto jitter calls `det::pow_f64`, so a seeded soak's link has the same delays on every platform in strict mode, and with strict mode off it is `f64::powf`, the delays unchanged. `det`'s tests check the switch gives the platform bits off and the soft bits on, the special cases against `powf`, and the Pareto range (u in [1e-9, 1), exponent -1/shape) within 1e-12 relative. `pow64_edges_follow_ieee_and_are_pinned` checks 22 edge vectors (subnormal inputs and results, (-1, 2^53 - 1) and (-1, 2^53), negative bases with odd and even powers, near overflow and underflow, the Pareto extreme) for class, sign and value against `f64::powf`, and pins `soft::pow64`'s bits over them, a Pareto sweep and two generic sweeps with an FNV golden (`GOLDEN_POW64`). `engine/ci/det-math/allow.ron` has no `euc_transport` entry; `xtask check-det-math`, `cargo test -p euc_math` and `cargo test -p euc_transport` pass.
+
+Provisional on: VER-41 (review).
+
+Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
 
 ## Module rules for implementers
 

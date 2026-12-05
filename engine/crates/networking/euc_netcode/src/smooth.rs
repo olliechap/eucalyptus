@@ -144,7 +144,7 @@ impl NetVisualOffset {
     /// Decays the offset over `dt_s` seconds of render time.
     pub fn decay(&mut self, dt_s: f32) {
         let keep = if self.half_life_s > 0.0 {
-            0.5f32.powf(dt_s.max(0.0) / self.half_life_s)
+            euc_math::det::pow(0.5, dt_s.max(0.0) / self.half_life_s)
         } else {
             0.0
         };
