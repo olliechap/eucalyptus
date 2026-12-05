@@ -1718,7 +1718,10 @@ fn a_slot_at_the_last_generation_is_retired_through_reserve() {
     assert!(world.is_alive(last));
     world.despawn(last).unwrap();
     let reserved: Vec<Entity> = (0..3).map(|_| world.reserve_entity()).collect();
-    assert!(reserved.iter().all(|entity| entity.index() != 0), "{reserved:?}");
+    assert!(
+        reserved.iter().all(|entity| entity.index() != 0),
+        "{reserved:?}"
+    );
     world.flush_reserved();
     for entity in reserved {
         assert!(world.is_alive(entity), "the reservation was what spawned");
@@ -1744,7 +1747,11 @@ fn a_retired_slot_stays_retired_through_a_snapshot() {
     for entity in [a, b, c] {
         assert_ne!(entity.index(), 0, "the retired slot was reused: {entity:?}");
     }
-    assert_eq!(a, world.spawn(), "the restored world hands out the live one's ids");
+    assert_eq!(
+        a,
+        world.spawn(),
+        "the restored world hands out the live one's ids"
+    );
 
     // A snapshot that lists the retired slot as free is refused, and changes nothing.
     let bad = text.replacen("columns:", "free:Some([0]),columns:", 1);

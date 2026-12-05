@@ -202,7 +202,9 @@ fn remove_value_by_path_then_restore() {
     let entity = world.spawn();
     let health = Health { current: 4, max: 9 };
     world.insert(entity, health.clone()).unwrap();
-    world.set_value(entity, "Stance", &Stance::Standing.to_value()).unwrap();
+    world
+        .set_value(entity, "Stance", &Stance::Standing.to_value())
+        .unwrap();
 
     // By full path: the removed value comes back, and only that component goes.
     let removed = world.remove_value(entity, "reflect::Health").unwrap();
@@ -248,5 +250,8 @@ fn remove_value_then_snapshot_round_trip() {
     let after = world.snapshot_ron().unwrap();
     assert_ne!(before, after, "the snapshot no longer holds the component");
     world.restore_ron(&before).unwrap();
-    assert_eq!(world.get::<Health>(entity), Some(&Health { current: 1, max: 1 }));
+    assert_eq!(
+        world.get::<Health>(entity),
+        Some(&Health { current: 1, max: 1 })
+    );
 }
