@@ -2965,7 +2965,7 @@ to "missed on a 2.10 GHz host, met on a 2.30 GHz host" with commits.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-09 | todo |
+| P4 | S | REPL-09 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the REPL-09 ruling (`reviews/done-sweep/batch15-ruling-a.md` A5). The replay writer's
 hand-over pool is 8 buffers of 32 KB: at real time about 1.3 s of the spec model's stream (0.8 s for
@@ -2982,6 +2982,23 @@ clock, keeps recording; one stalled past it stops once and says why.
 **Review.** Networking code, a person's review (module rule 4).
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (replays).
+
+**Built (review).** `repl.replay.headroom_s` (1 to 60 s, default 5, restart, `live: true`) sets how
+long a stalled sink may hold the writer; `ReplayDesc::headroom_s` overrides it for one recording.
+In `WhenBehind::Stop` the pool starts at 8 buffers and, once a second of stream has been handed
+over, the writer thread sizes it to `ceil(headroom_s × raw rate / 32 KB) + 1` buffers (at most
+1,024), making the new buffers itself, so the tick thread still allocates nothing. `Wait` mode keeps
+its 8 buffers, since it waits instead. A recording that stops for lack of a buffer says
+"the sink held it past the replay headroom (N s, M buffers)". `ReplayStatus` adds `headroom_s`,
+`headroom_ms` (the seconds the spare buffers hold at the measured rate), `pool_buffers` and
+`pool_high_water`. Tests in `replay/container.rs`:
+`the_pool_is_sized_by_seconds_of_the_measured_stream`, and
+`a_stall_inside_the_headroom_keeps_recording_and_one_past_it_stops_once` (a 3 s headroom at about
+241 KB/s gives 24 buffers; a 2 s stall keeps recording, a 5 s stall stops once, 2 to 4 s in). The
+ticks are paced by tick count against the measured rate, not by a wall clock. Still open:
+- Person check: a networking review (module rule 4).
+- The first second of a recording still has only the 8-buffer pool (about 1 s of the spec model's
+  stream), so a sink that stalls at the very start can stop it sooner than the headroom.
 
 ### REPL-37 Replication tooling follow-ups
 

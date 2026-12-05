@@ -186,8 +186,9 @@ pub use relevancy::{
 pub use replay::{
     reads_as_personal, ReplayDesc, ReplayHeader, ReplayManifest, ReplayOut, ReplayReader,
     ReplayRequest, ReplaySource, WhenBehind, BLOCK_BYTES, KEYFRAME_SECONDS, MAX_BLOCK_BYTES,
-    MAX_BUILD_ID_BYTES, MAX_CHUNK_TICKS, MAX_REPLAY_MESSAGE_BYTES, MAX_TICK_MESSAGES,
-    PERSONAL_WORDS, REPLAY_FORMAT_VERSION,
+    MAX_BUILD_ID_BYTES, MAX_CHUNK_TICKS, MAX_POOL_BUFFERS, MAX_REPLAY_MESSAGE_BYTES,
+    MAX_TICK_MESSAGES, PERSONAL_WORDS, REPLAY_FORMAT_VERSION, REPLAY_HEADROOM_S,
+    REPLAY_HEADROOM_S_RANGE,
 };
 #[doc(hidden)]
 pub use rpc::{ProbeOpaque, ProbeReflected, TypeProbe};
