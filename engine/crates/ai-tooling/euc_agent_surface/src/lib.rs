@@ -583,6 +583,9 @@ pub struct CallContext {
     /// The agent run the call belongs to, when the adapter knows one, such as one harness
     /// connection. The editor stages every change of one run as one group for review.
     pub run: Option<String>,
+    /// The call replays a logged one. Only [`CallContext::replay`] sets it, never a name or any
+    /// other value a client sends, so a client cannot claim what a replay may do.
+    replay: bool,
 }
 
 impl CallContext {
@@ -590,7 +593,21 @@ impl CallContext {
         Self {
             client: client.into(),
             run: None,
+            replay: false,
         }
+    }
+
+    /// The context a host replays a logged call in, as `client`, which is only a label.
+    pub fn replay(client: impl Into<String>) -> Self {
+        Self {
+            replay: true,
+            ..Self::new(client)
+        }
+    }
+
+    /// Whether the call replays a logged one ([`CallContext::replay`]).
+    pub fn is_replay(&self) -> bool {
+        self.replay
     }
 
     pub fn with_run(mut self, run: impl Into<String>) -> Self {

@@ -801,7 +801,7 @@ pub fn replay_grants(log: &Value) -> euc_agent_surface::Grants {
 /// with the same state hash.
 pub fn replay_calls(registry: &mut Registry, log: &Value, open: &Value) -> Result<Value, String> {
     // A replayed call runs without the wall budget (MCP-37).
-    let ctx = CallContext::new(crate::net_session::REPLAY_CLIENT);
+    let ctx = CallContext::replay(crate::net_session::REPLAY_CLIENT);
     if log["transport"] == "udp" || log["open"]["transport"] == "udp" || open["transport"] == "udp"
     {
         return Err(crate::udp_session::NO_REPLAY.to_string());
