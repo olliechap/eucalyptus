@@ -77,7 +77,7 @@ pub use euc_asset_pipeline::AssetSurface;
 pub use euc_audio::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use euc_behavior::AiSurface;
 pub use euc_char_render::CharSurface;
-pub use euc_diagnostics::{MemorySurface, MAX_LEAK_SITES};
+pub use euc_diagnostics::{CaptureSurface, MemorySurface, MAX_LEAK_SITES};
 pub use euc_gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use euc_input::{InputSurface, SessionInput, SANDBOX_ACTIONS};
 pub use euc_io::IoSurface;
@@ -246,6 +246,11 @@ fn with_surfaces_at(
     registry.register(EcsSurface(sessions.clone()))?;
     registry.register(KernelSurface::new(sessions.clone()))?;
     registry.register(MemorySurface)?;
+    // Captures of this process, in `<root>/.eucalyptus/captures` unless `EUC_DIAG_CAPTURE_DIR`
+    // names another folder (DIAG-11).
+    registry.register(CaptureSurface::new(euc_diagnostics::capture_root(
+        &root.join(".eucalyptus"),
+    )))?;
     registry.register(PhysicsSurface::new(sessions.clone()))?;
     registry.register(EnvSurface::new(sessions.clone()))?;
     registry.register(PopSurface::new(sessions.clone()))?;

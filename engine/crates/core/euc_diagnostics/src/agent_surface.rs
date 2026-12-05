@@ -9,7 +9,13 @@
 //! addresses: naming them is still to do. `mem.simulate_pressure`, `mem.frame_arena_stats` and
 //! `mem.alloc_guard_violations` wait for the parts they report on.
 
-use crate::{leak_diff_json, memory_report_json, top_tags_json};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use crate::{
+    leak_diff_json, list_captures, memory_report_json, prune_captures, top_tags_json, CaptureError,
+    CaptureInfo, CaptureSession, CaptureSettings, MetricRegistry, Metrics,
+};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
@@ -179,5 +185,291 @@ impl AgentSurface for MemorySurface {
             _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
         };
         Ok(value.into())
+    }
+}
+
+/// `diag_*`: capture sessions as agent commands (DIAG-11), built with the `tools` feature.
+///
+/// `diag_capture_start` starts a [`CaptureSession`] under the surface's root and returns its id;
+/// `diag_capture_stop` writes it and returns the files; `diag_captures` lists the captures in
+/// the root ([`list_captures`]). Start and stop take the `capture` permission, and the host's
+/// audit log records every call. One capture runs at a time per process, as
+/// [`CaptureSession::start`] holds.
+///
+/// A capture samples metrics only when its host calls [`CaptureSurface::sample`] once a frame,
+/// from a clone of the surface it kept: a host with no frame loop or metric registry (the engine
+/// tools' headless sessions today) gets the log tail and the manifest, with no metric rows.
+#[derive(Clone)]
+pub struct CaptureSurface {
+    root: PathBuf,
+    settings: CaptureSettings,
+    active: Arc<Mutex<Active>>,
+}
+
+#[derive(Default)]
+struct Active {
+    capture: Option<(String, CaptureSession)>,
+    started: u64,
+}
+
+impl CaptureSurface {
+    /// Captures go under `root`, such as [`crate::capture_root`] of the project's own folder.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            settings: CaptureSettings::default(),
+            active: Arc::default(),
+        }
+    }
+
+    /// Bounds and retention from the project's `diag.capture_*` settings, in place of the
+    /// defaults.
+    pub fn with_settings(mut self, settings: CaptureSettings) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Adds a row to the running capture, if there is one: every registered metric's value now.
+    pub fn sample(&self, frame: u64, registry: &MetricRegistry, metrics: &Metrics) {
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, capture)) = active.capture.as_mut() {
+            capture.sample(frame, registry, metrics);
+        }
+    }
+
+    /// The running capture's id, if any.
+    pub fn running(&self) -> Option<String> {
+        let active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        active.capture.as_ref().map(|(id, _)| id.clone())
+    }
+}
+
+fn capture_json(info: &CaptureInfo) -> Value {
+    json!({
+        "id": info.id,
+        "label": info.label,
+        "dir": info.dir.display().to_string(),
+        "started_unix_ms": info.started_unix_ms,
+        "stopped_unix_ms": info.stopped_unix_ms,
+        "frames": info.frames,
+        "files": info.files.iter().map(|f| json!({
+            "name": f.name,
+            "path": info.path(&f.name).display().to_string(),
+            "bytes": f.bytes
+        })).collect::<Vec<_>>()
+    })
+}
+
+impl AgentSurface for CaptureSurface {
+    fn namespace(&self) -> &'static str {
+        "diag"
+    }
+
+    fn summary(&self) -> &'static str {
+        "Diagnostics captures of the server process: start one, stop it to write its trace, metrics, log tail and manifest, and list the captures kept."
+    }
+
+    fn tools(&self) -> Vec<ToolDesc> {
+        vec![
+            ToolDesc::new(
+                "diag_capture_start",
+                "Start a capture",
+                "Starts a diagnostics capture of this process labelled label (cut to a-z, 0-9, - and _) and returns its capture_id. One capture runs at a time; stop it with diag_capture_stop.",
+                Permission::Capture,
+            )
+            .example("Capture a level load", json!({"label": "level-load"}))
+            .input(json!({
+                "type": "object",
+                "properties": { "label": { "type": "string", "minLength": 1, "maxLength": 64 } },
+                "required": ["label"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "diag_capture_stop",
+                "Stop a capture",
+                "Stops the capture capture_id and writes its folder: trace.json, metrics.csv, log.txt, breaches.json and the capture.json manifest. Returns the folder and each file's path and bytes. The oldest captures past diag.capture_keep are removed.",
+                Permission::Capture,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": { "capture_id": { "type": "string", "minLength": 1, "maxLength": 64 } },
+                "required": ["capture_id"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "diag_captures",
+                "List captures",
+                "The captures kept in this process's capture folder, newest first, each with its label, times, frames and files; and the running capture's id, if one is running.",
+                Permission::WorldRead,
+            ),
+        ]
+    }
+
+    fn call(
+        &mut self,
+        tool: &str,
+        args: Args<'_>,
+        _: &CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let value = match tool {
+            "diag_capture_start" => {
+                let label = args.required_str("label")?;
+                if active.capture.is_some() {
+                    return Err(ToolError::failed(
+                        "a capture is already running; stop it with diag_capture_stop first",
+                    ));
+                }
+                let capture = CaptureSession::start(&self.root, label, self.settings).map_err(
+                    |err| match err {
+                        CaptureError::Busy => ToolError::failed(
+                            "another capture is running in this process (the client's or a test's)",
+                        ),
+                        err => ToolError::failed(err.to_string()),
+                    },
+                )?;
+                active.started += 1;
+                let id = format!("capture-{}", active.started);
+                active.capture = Some((id.clone(), capture));
+                json!({ "capture_id": id })
+            }
+            "diag_capture_stop" => {
+                let id = args.required_str("capture_id")?;
+                if active
+                    .capture
+                    .as_ref()
+                    .is_none_or(|(running, _)| running != id)
+                {
+                    return Err(ToolError::invalid(
+                        "/capture_id",
+                        "no capture with this id is running",
+                    ));
+                }
+                let Some((id, capture)) = active.capture.take() else {
+                    unreachable!("checked above");
+                };
+                let info = capture
+                    .stop()
+                    .map_err(|err| ToolError::failed(err.to_string()))?;
+                let removed = prune_captures(&self.root, self.settings.keep)
+                    .map_err(|err| ToolError::failed(err.to_string()))?;
+                let mut out = capture_json(&info);
+                out["capture_id"] = json!(id);
+                out["removed"] = json!(removed);
+                out
+            }
+            "diag_captures" => {
+                let captures =
+                    list_captures(&self.root).map_err(|err| ToolError::failed(err.to_string()))?;
+                json!({
+                    "running": active.capture.as_ref().map(|(id, _)| id.clone()),
+                    "captures": captures.iter().map(capture_json).collect::<Vec<_>>()
+                })
+            }
+            _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
+        };
+        Ok(value.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MetricDesc, CAPTURE_MANIFEST};
+
+    fn call(surface: &mut CaptureSurface, tool: &str, args: Value) -> Result<Value, ToolError> {
+        surface
+            .call(tool, Args(&args), &CallContext::new("test"))
+            .map(|out| out.value)
+    }
+
+    #[test]
+    fn a_capture_starts_samples_stops_and_is_listed() {
+        let _turn = crate::session::tests::turn();
+        let root = std::env::temp_dir().join(format!("euc-diag-surface-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut surface = CaptureSurface::new(&root);
+        let host = surface.clone();
+        let tools: Vec<_> = surface
+            .tools()
+            .into_iter()
+            .map(|t| (t.name, t.permission))
+            .collect();
+        assert_eq!(
+            tools,
+            vec![
+                ("diag_capture_start", Permission::Capture),
+                ("diag_capture_stop", Permission::Capture),
+                ("diag_captures", Permission::WorldRead),
+            ]
+        );
+
+        let started = call(
+            &mut surface,
+            "diag_capture_start",
+            json!({"label": "Level Load"}),
+        )
+        .unwrap();
+        let id = started["capture_id"].as_str().unwrap().to_string();
+        assert_eq!(host.running().as_deref(), Some(id.as_str()));
+        let again = call(&mut surface, "diag_capture_start", json!({"label": "b"})).unwrap_err();
+        assert!(again.to_string().contains("already running"), "{again}");
+
+        // The host samples from its clone, once a frame.
+        let registry = MetricRegistry::new();
+        registry
+            .register_all(&[MetricDesc::gauge("euc.frame.time_us", "us", "")])
+            .unwrap();
+        let metrics = Metrics::new();
+        for frame in 1..=3 {
+            metrics.set_gauge("euc.frame.time_us", 16_000 + frame);
+            host.sample(frame as u64, &registry, &metrics);
+        }
+
+        let wrong = call(
+            &mut surface,
+            "diag_capture_stop",
+            json!({"capture_id": "capture-0"}),
+        )
+        .unwrap_err();
+        assert!(
+            wrong.to_string().contains("no capture with this id"),
+            "{wrong}"
+        );
+        let stopped = call(&mut surface, "diag_capture_stop", json!({"capture_id": id})).unwrap();
+        assert_eq!(stopped["frames"], 3);
+        assert_eq!(stopped["label"], "level-load");
+        let files: Vec<&str> = stopped["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        assert!(
+            files.contains(&"metrics.csv") && files.contains(&"log.txt"),
+            "{files:?}"
+        );
+        for file in stopped["files"].as_array().unwrap() {
+            assert!(
+                Path::new(file["path"].as_str().unwrap()).is_file(),
+                "{file}"
+            );
+        }
+        let dir = PathBuf::from(stopped["dir"].as_str().unwrap());
+        assert!(dir.join(CAPTURE_MANIFEST).is_file());
+        assert!(host.running().is_none());
+        assert!(
+            !crate::capture_active(),
+            "the process's capture flag is free again"
+        );
+
+        let listed = call(&mut surface, "diag_captures", json!({})).unwrap();
+        assert_eq!(listed["running"], Value::Null);
+        assert_eq!(listed["captures"][0]["id"], stopped["id"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
