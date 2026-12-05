@@ -988,6 +988,8 @@ in `engine/ci/det-math/allow.ron`. Write them as `x * x`, the same bits, and rem
 
 Provisional on: VER-41 (review).
 
+Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
+
 ### ACHT-17 A policy for hits judged through a degraded rewind
 
 | Milestone | Size | Depends on | Status |

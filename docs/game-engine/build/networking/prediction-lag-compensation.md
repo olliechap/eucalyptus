@@ -2044,6 +2044,8 @@ VER-41 in [verification](../ai-tooling/verification.md).
 
 Provisional on: VER-41 (review).
 
+Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
+
 ### NETC-54 Server ticks dropped past the catch-up shift the steady lag
 
 | Milestone | Size | Depends on | Status |

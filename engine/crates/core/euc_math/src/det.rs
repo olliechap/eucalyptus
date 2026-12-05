@@ -567,6 +567,7 @@ mod tests {
     const GOLDEN_EXP: u64 = 0xc66c_88d5_4e03_21f0;
     const GOLDEN_LN: u64 = 0x6e6c_5417_1985_51ad;
     const GOLDEN_POW: u64 = 0x0504_23ea_4412_3600;
+    const GOLDEN_POW64: u64 = 0x0bcf_07c6_58d7_404b;
     use crate::{Rng, StreamId};
 
     #[test]
@@ -770,6 +771,85 @@ mod tests {
             [GOLDEN_EXP, GOLDEN_LN, GOLDEN_POW],
             "{exp:#x} {ln:#x} {pow:#x}"
         );
+    }
+
+    /// `soft::pow64`'s edge vectors (#928 review, C1): each with its class and sign, and its value
+    /// against `f64::powf` where the result is normal.
+    const POW64_VECTORS: [(f64, f64); 22] = [
+        (5e-324, 0.5),                    // the smallest subnormal x
+        (2.5e-310, 0.25),                 // a subnormal x
+        (1e-160, 2.0),                    // a subnormal result
+        (1e-200, 1.6),                    // a subnormal result, non-integer y
+        (-1.0, 9_007_199_254_740_991.0),  // 2^53 - 1: odd
+        (-1.0, 9_007_199_254_740_992.0),  // 2^53: even
+        (-1.0, -9_007_199_254_740_991.0), // -(2^53 - 1): odd
+        (-2.0, 3.0),
+        (-2.0, 4.0),
+        (-2.0, -3.0),
+        (-2.0, -4.0),
+        (-7.0, 15.0),
+        (-7.0, -16.0),
+        (10.0, 308.0),    // near overflow
+        (1.797e308, 1.0), // the largest finite, to the first power
+        (10.0, 309.0),    // overflow: inf
+        (2.0, 1023.99),   // just under 2^1024
+        (10.0, -307.0),   // near the smallest normal
+        (10.0, -320.0),   // a subnormal result
+        (10.0, -330.0),   // underflow: 0
+        (0.5, 1074.0),    // the smallest subnormal, 2^-1074
+        (1e-9, -10.0),    // the Pareto range's extreme
+    ];
+
+    #[test]
+    fn pow64_edges_follow_ieee_and_are_pinned() {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |v: f64| {
+            for b in v.to_bits().to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x100_0000_01b3);
+            }
+        };
+        for (x, y) in POW64_VECTORS {
+            let (got, want) = (soft::pow64(x, y), x.powf(y));
+            mix(got);
+            assert_eq!(
+                got.classify(),
+                want.classify(),
+                "pow64({x}, {y}) = {got}, std {want}"
+            );
+            assert_eq!(
+                got.is_sign_negative(),
+                want.is_sign_negative(),
+                "pow64({x}, {y}) sign"
+            );
+            if want.is_normal() {
+                assert!(
+                    (got - want).abs() <= want.abs() * 1e-12,
+                    "pow64({x}, {y}) = {got}, std {want}"
+                );
+            } else if want.is_subnormal() {
+                // A subnormal keeps fewer bits: the absolute error is a few of its ulps.
+                assert!(
+                    (got - want).abs() <= f64::from_bits(1) * 64.0 + want.abs() * 1e-9,
+                    "pow64({x}, {y}) = {got}, std {want}"
+                );
+            }
+        }
+        // The Pareto range (TRAN-36): u in [1e-9, 1), exponent -1/shape for shape in [0.1, 10].
+        for i in 0..1000 {
+            let u = 1e-9 + (1.0 - 1e-9) * (f64::from(i) / 1000.0);
+            for shape in [0.1, 0.5, 1.0, 1.5, 3.0, 10.0] {
+                mix(soft::pow64(u, -1.0 / shape));
+            }
+        }
+        // Generic bases and powers.
+        for i in 0..1000 {
+            let t = f64::from(i) / 999.0;
+            mix(soft::pow64(0.01 + 8.0 * t, 2.75));
+            mix(soft::pow64(1.7, -40.0 + 80.0 * t));
+        }
+        // Golden bits: these must never change without a reviewed golden update.
+        assert_eq!(h, GOLDEN_POW64, "{h:#x}");
     }
 
     #[test]
