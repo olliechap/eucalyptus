@@ -67,6 +67,10 @@ const MAX_FRAMES: usize = 64;
 const SCRATCH_BYTES: usize = 8 * 1024;
 /// Report file names tried in turn, as diagnostics names them.
 const REPORT_NAMES: usize = 8;
+/// Hang reports have names of their own (`hang.json`, `hang-2.json`, …) and at most this many,
+/// so repeated stalls (a debugger break) never take a crash report's slot (PLAT-22). A stall
+/// past the cap is counted by the watchdog and not written.
+pub const HANG_REPORT_NAMES: usize = 4;
 /// How long a second crashing thread waits for the first to finish its report and end the
 /// process, before it ends the process itself. A report takes milliseconds; a slow disk can
 /// take seconds. Not a setting: it is a safety bound, and the handler reads no settings.
@@ -165,6 +169,8 @@ struct State {
     head: AtomicPtr<Vec<u8>>,
     /// `<dir>/report.json`, `<dir>/report-2.json`, …
     files: Vec<PathBuf>,
+    /// `<dir>/hang.json`, `<dir>/hang-2.json`, … up to [`HANG_REPORT_NAMES`].
+    hang_files: Vec<PathBuf>,
     /// The same paths as bytes ending in a NUL, for `open` in the signal handler.
     #[cfg_attr(not(unix), allow(dead_code))]
     paths: Vec<Vec<u8>>,
@@ -184,15 +190,19 @@ impl State {
         json_str(&mut prefix, session.as_bytes());
         prefix.extend_from_slice(b",\"modules\":[");
         let head = Box::leak(Box::new(head_with_modules(&prefix)));
-        let files: Vec<PathBuf> = (1..=REPORT_NAMES)
-            .map(|n| {
-                dir.join(if n == 1 {
-                    "report.json".to_string()
-                } else {
-                    format!("report-{n}.json")
+        let names = |stem: &str, count: usize| -> Vec<PathBuf> {
+            (1..=count)
+                .map(|n| {
+                    dir.join(if n == 1 {
+                        format!("{stem}.json")
+                    } else {
+                        format!("{stem}-{n}.json")
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
+        let files = names("report", REPORT_NAMES);
+        let hang_files = names("hang", HANG_REPORT_NAMES);
         let paths = files
             .iter()
             .map(|file| {
@@ -213,6 +223,7 @@ impl State {
             prefix,
             head: AtomicPtr::new(head),
             files,
+            hang_files,
             paths,
             #[cfg(windows)]
             wide_paths,
@@ -594,10 +605,10 @@ fn install_panic_hook() {
             if holds_report(EXPECTING.with(|n| n.get()), cfg!(panic = "abort")) {
                 // A panic caught inside the call, before this one, was not the expected one.
                 if let Some(earlier) = HELD.with(|held| held.borrow_mut().replace(report)) {
-                    write_new(state, &earlier);
+                    write_new(&state.files, &earlier);
                 }
             } else {
-                write_new(state, &report);
+                write_new(&state.files, &report);
             }
         }
         previous(info);
@@ -636,7 +647,7 @@ impl ExpectedPanic {
 
     fn write(&mut self) {
         if let (Some(report), Some(state)) = (self.report.take(), STATE.get()) {
-            write_new(state, &report);
+            write_new(&state.files, &report);
         }
     }
 }
@@ -677,7 +688,7 @@ pub fn catch_expected<T>(call: impl FnOnce() -> T) -> Result<T, ExpectedPanic> {
         Ok(value) => {
             // A panic the call caught itself is reported as any caught panic is.
             if let (Some(report), Some(state)) = (held, STATE.get()) {
-                write_new(state, &report);
+                write_new(&state.files, &report);
             }
             Ok(value)
         }
@@ -748,12 +759,12 @@ pub(crate) fn write_hang_report(message: &str, frames: &[String]) -> Option<Path
     json.extend_from_slice(b"],\"tail\":[],\"time_unix_ms\":");
     json.extend_from_slice(time.to_string().as_bytes());
     json.extend_from_slice(b"}\n");
-    write_new(state, &json)
+    write_new(&state.hang_files, &json)
 }
 
-/// Writes `bytes` to the first report name not taken yet.
-fn write_new(state: &State, bytes: &[u8]) -> Option<PathBuf> {
-    for path in &state.files {
+/// Writes `bytes` to the first of `files` not taken yet.
+fn write_new(files: &[PathBuf], bytes: &[u8]) -> Option<PathBuf> {
+    for path in files {
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

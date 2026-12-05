@@ -1,0 +1,13 @@
+// Code ported into first-party crates, whose upstream notice must ship with any game that links
+// the crate (PKG-25). `euc_package` embeds this list and each notice file at build time and
+// writes the notice into the package's NOTICES.txt whenever the game links `krate`; a pack that
+// links such a crate without its notice is refused. Every file in this folder is either a
+// third-party crate's licence override (`<crate>.txt` or `<crate>-<version>.txt`) or a notice
+// named here; `euc_package`'s tests fail on any other.
+[
+    (
+        krate: "euc_post",
+        notice: "fidelityfx-fsr.txt",
+        why: "src/fsr.rs ports AMD FidelityFX Super Resolution 1 (EASU, RCAS, SRTM) to Rust and WGSL under MIT; FSR_WGSL is compiled into every binary that links euc_post",
+    ),
+]

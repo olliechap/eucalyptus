@@ -920,3 +920,68 @@ fn a_stop_signal_sets_the_flag() {
         Some(euc_platform::StopSignal::Interrupt)
     );
 }
+
+/// PLAT-22: two marked threads, then six stalls on a watchdog whose clock the child moves, each
+/// re-armed by a check-in, then a panic.
+#[test]
+fn child_hangs_six_times_then_panics() {
+    as_child("child_hangs_six_times_then_panics", || {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+        let worker = std::thread::Builder::new()
+            .name("hang-worker".into())
+            .spawn(|| euc_platform::mark_zone("test.worker_zone"))
+            .unwrap();
+        worker.join().unwrap();
+        euc_platform::mark_zone("test.crashing_zone");
+        let time = Arc::new(AtomicU64::new(0));
+        let read = Arc::clone(&time);
+        let watchdog = euc_platform::Watchdog::with_clock(
+            100,
+            Arc::new(move || read.load(Ordering::Relaxed)),
+        );
+        for stall in 1..=6u64 {
+            time.store(stall * 1_000, Ordering::Relaxed);
+            assert!(watchdog.poll(), "stall {stall} is reported");
+            watchdog.check_in();
+        }
+        assert_eq!(watchdog.fired(), 6);
+        panic!("after the stalls");
+    });
+}
+
+#[test]
+fn hang_reports_name_each_zone_and_never_take_a_crash_reports_slot() {
+    let dir = temp("hangs");
+    run_child("child_hangs_six_times_then_panics", &dir);
+    let reports = euc_diagnostics::find_crash_reports(&dir).unwrap();
+    let hangs: Vec<_> = reports
+        .iter()
+        .filter(|(_, report)| report.kind == CrashKind::Hang)
+        .collect();
+    assert_eq!(
+        hangs.len(),
+        euc_platform::HANG_REPORT_NAMES,
+        "stalls past the cap are not written: {reports:?}"
+    );
+    for (path, report) in &hangs {
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("hang"), "{name}");
+        assert_eq!(report.thread, "euc-watchdog");
+        for zone in ["hang-worker: test.worker_zone", "crashing: test.crashing_zone"] {
+            assert!(
+                report.frames.iter().any(|frame| frame == zone),
+                "{zone} in {:?}",
+                report.frames
+            );
+        }
+    }
+    let crashes: Vec<_> = reports
+        .iter()
+        .filter(|(_, report)| report.kind != CrashKind::Hang)
+        .collect();
+    assert_eq!(crashes.len(), 1, "{reports:?}");
+    assert_eq!(crashes[0].0, dir.join("report.json"));
+    assert_eq!(crashes[0].1.kind, CrashKind::Panic);
+    let _ = std::fs::remove_dir_all(&dir);
+}
