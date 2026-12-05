@@ -786,14 +786,19 @@ fn value_names_private(value: &str, extra: &[String]) -> bool {
 ///
 /// - IPv6: a run of hex digits, `:` and `.` that std parses as an address, holds a digit and
 ///   stands alone (no letter, digit or `_` touching it), with a `%zone` after it and, in
-///   brackets, a `:port`. So `::1`, `fe80::1%eth0`, `[2001:db8::1]:443` and `::ffff:10.0.0.1`
-///   go; a time (`12:30:05`, too few groups), a path (`a::b`, no digit; `euc_net::Peer`, not
-///   hex) and a hash (no `:`) do not.
+///   brackets, a `:port`. When a word touches the run (`src:2001:db8::1`), the address may
+///   start after any of the run's `:`. So `::1`, `fe80::1%eth0`, `[2001:db8::1]:443`,
+///   `::ffff:10.0.0.1` and `peer:fe80::1` go; a time (`12:30:05`, too few groups), a path
+///   (`a::b`, no digit; `euc_net::Peer`, not hex; `f32::EPSILON`, nothing after `::` parses)
+///   and a hash (no `:`) do not.
 /// - IPv4: four dotted numbers of 0 to 255, standing alone, with an optional `:port`. A version
 ///   (`1.2.3`, or `1.2.3.4.5`) does not match; a four-part version whose parts are all 255 or
 ///   less does.
-/// - Email: `local@domain`, a local part of letters, digits and `._%+-`, and a domain with a
-///   dot whose last label is two letters or more.
+/// - Email: `local@domain`, a local part of RFC 5322 atext (letters, digits and
+///   ``!#$%&'*+/=?^_`{|}~.-``) and non-ASCII, and a domain of letters, digits, `.`, `-` and
+///   non-ASCII with a dot, whose last label is two letters or more, `xn--…`, or holds
+///   non-ASCII; or `local@[address literal]`, redacted whole. A quoted local part
+///   (`"jo doe"@example.com`) is not caught.
 fn redact_shapes(value: &str) -> String {
     redact_emails(&redact_ipv4(&redact_ipv6(value)))
 }
@@ -825,6 +830,10 @@ fn port_end(b: &[u8], i: usize) -> usize {
     i
 }
 
+/// The longest text an IPv6 address can have: six groups and a dotted IPv4 tail,
+/// `ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255`.
+const MAX_IPV6_TEXT: usize = 45;
+
 fn redact_ipv6(value: &str) -> String {
     let b = value.as_bytes();
     let in_run = |c: u8| c.is_ascii_hexdigit() || c == b':' || c == b'.';
@@ -832,8 +841,7 @@ fn redact_ipv6(value: &str) -> String {
     let mut copied = 0;
     let mut i = 0;
     while i < b.len() {
-        let starts = in_run(b[i]) && (i == 0 || !(word_byte(b[i - 1]) || in_run(b[i - 1])));
-        if !starts {
+        if !in_run(b[i]) || (i > 0 && in_run(b[i - 1])) {
             i += 1;
             continue;
         }
@@ -850,37 +858,61 @@ fn redact_ipv6(value: &str) -> String {
         {
             addr_end -= 1;
         }
-        let text = &value[i..addr_end];
-        let is_addr = text.contains(':')
-            && text.bytes().any(|c| c.is_ascii_digit())
-            && text.parse::<std::net::Ipv6Addr>().is_ok();
-        if !is_addr {
-            i = end;
-            continue;
-        }
-        let mut to = addr_end;
-        if b.get(to) == Some(&b'%') {
-            to += 1;
-            while to < b.len() && (word_byte(b[to]) || b[to] == b'-' || b[to] == b'.') {
-                to += 1;
+        let found = if i > 0 && word_byte(b[i - 1]) {
+            // A word touches the run, as in `src:2001:db8::1` or `Peer{addr:fe80::1}`: the
+            // address may start after one of the run's `:`. A path (`f32::EPSILON`,
+            // `std::fmt::Debug`) has nothing there that parses.
+            (i..addr_end)
+                .filter(|&j| b[j] == b':' && b.get(j + 1).is_some_and(u8::is_ascii_hexdigit))
+                .find_map(|j| ipv6_at(value, j + 1, addr_end))
+        } else {
+            ipv6_at(value, i, addr_end)
+        };
+        match found {
+            Some((from, to)) => {
+                out.push_str(&value[copied..from]);
+                out.push_str(REDACTED);
+                copied = to;
+                i = to;
             }
+            None => i = end,
         }
-        if b.get(to).is_some_and(|&c| word_byte(c)) {
-            i = end;
-            continue;
-        }
-        let mut from = i;
-        if i > 0 && b[i - 1] == b'[' && b.get(to) == Some(&b']') {
-            from = i - 1;
-            to = port_end(b, to + 1);
-        }
-        out.push_str(&value[copied..from]);
-        out.push_str(REDACTED);
-        copied = to;
-        i = to;
     }
     out.push_str(&value[copied..]);
     out
+}
+
+/// The span to redact when `value[start..addr_end]` is an IPv6 address: it parses, holds a
+/// digit and no letter, digit or `_` follows it (after a `%zone`), widened to `[…]:port` when
+/// bracketed.
+fn ipv6_at(value: &str, start: usize, addr_end: usize) -> Option<(usize, usize)> {
+    let b = value.as_bytes();
+    if start >= addr_end || addr_end - start > MAX_IPV6_TEXT {
+        return None;
+    }
+    let text = &value[start..addr_end];
+    let is_addr = text.contains(':')
+        && text.bytes().any(|c| c.is_ascii_digit())
+        && text.parse::<std::net::Ipv6Addr>().is_ok();
+    if !is_addr {
+        return None;
+    }
+    let mut to = addr_end;
+    if b.get(to) == Some(&b'%') {
+        to += 1;
+        while to < b.len() && (word_byte(b[to]) || b[to] == b'-' || b[to] == b'.') {
+            to += 1;
+        }
+    }
+    if b.get(to).is_some_and(|&c| word_byte(c)) {
+        return None;
+    }
+    let mut from = start;
+    if start > 0 && b[start - 1] == b'[' && b.get(to) == Some(&b']') {
+        from = start - 1;
+        to = port_end(b, to + 1);
+    }
+    Some((from, to))
 }
 
 fn redact_ipv4(value: &str) -> String {
@@ -933,8 +965,11 @@ fn ipv4_end(b: &[u8], i: usize) -> Option<usize> {
 
 fn redact_emails(value: &str) -> String {
     let b = value.as_bytes();
-    let local = |c: u8| c.is_ascii_alphanumeric() || b"._%+-".contains(&c);
-    let domain = |c: u8| c.is_ascii_alphanumeric() || c == b'.' || c == b'-';
+    // RFC 5322 atext and any byte of a non-ASCII character. Every scan stops at an ASCII
+    // byte or an end, so each span starts and ends on a character boundary.
+    let local =
+        |c: u8| c.is_ascii_alphanumeric() || c >= 0x80 || b"!#$%&'*+/=?^_`{|}~.-".contains(&c);
+    let domain = |c: u8| c.is_ascii_alphanumeric() || c >= 0x80 || c == b'.' || c == b'-';
     let mut out = String::with_capacity(value.len());
     let mut copied = 0;
     let mut i = 0;
@@ -947,32 +982,66 @@ fn redact_emails(value: &str) -> String {
         while from > copied && local(b[from - 1]) {
             from -= 1;
         }
-        let mut to = i + 1;
-        while to < b.len() && domain(b[to]) {
-            to += 1;
-        }
-        while to > i + 1 && matches!(b[to - 1], b'.' | b'-') {
-            to -= 1;
-        }
-        let host = &value[i + 1..to];
-        let tld = host.rsplit('.').next().unwrap_or("");
-        let is_email = from < i
-            && host.contains('.')
-            && !host.starts_with(['.', '-'])
-            && !host.contains("..")
-            && tld.len() >= 2
-            && tld.bytes().all(|c| c.is_ascii_alphabetic());
-        if is_email {
-            out.push_str(&value[copied..from]);
-            out.push_str(REDACTED);
-            copied = to;
-            i = to;
+        let found = if from == i {
+            None
+        } else if b.get(i + 1) == Some(&b'[') {
+            address_literal_end(b, i + 2)
         } else {
-            i += 1;
+            let mut to = i + 1;
+            while to < b.len() && domain(b[to]) {
+                to += 1;
+            }
+            while to > i + 1 && matches!(b[to - 1], b'.' | b'-') {
+                to -= 1;
+            }
+            let host = &value[i + 1..to];
+            let tld = host.rsplit('.').next().unwrap_or("");
+            let tld_ok = (tld.len() >= 2 && tld.bytes().all(|c| c.is_ascii_alphabetic()))
+                || (tld.len() > 4
+                    && tld.as_bytes()[..4].eq_ignore_ascii_case(b"xn--")
+                    && tld.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+                || (tld.bytes().any(|c| c >= 0x80)
+                    && tld
+                        .bytes()
+                        .all(|c| c >= 0x80 || c.is_ascii_alphanumeric() || c == b'-'));
+            (host.contains('.') && !host.starts_with(['.', '-']) && !host.contains("..") && tld_ok)
+                .then_some(to)
+        };
+        match found {
+            Some(to) => {
+                out.push_str(&value[copied..from]);
+                out.push_str(REDACTED);
+                copied = to;
+                i = to;
+            }
+            None => i += 1,
         }
     }
     out.push_str(&value[copied..]);
     out
+}
+
+/// The end, past its `]`, of an address literal whose text starts at `i` after `@[`: an
+/// address the IP passes already redacted, or digits, hex, `.` and `:`, either one after an
+/// optional `IPv6:` tag.
+fn address_literal_end(b: &[u8], i: usize) -> Option<usize> {
+    let mut at = i;
+    if b.len() >= at + 5 && b[at..at + 5].eq_ignore_ascii_case(b"IPv6:") {
+        at += 5;
+    }
+    let close = if b[at.min(b.len())..].starts_with(REDACTED.as_bytes()) {
+        at + REDACTED.len()
+    } else {
+        let mut end = at;
+        while end < b.len() && (b[end].is_ascii_hexdigit() || b[end] == b'.' || b[end] == b':') {
+            end += 1;
+        }
+        if !b[at..end].iter().any(u8::is_ascii_digit) {
+            return None;
+        }
+        end
+    };
+    (b.get(close) == Some(&b']')).then_some(close + 1)
 }
 
 /// One record in the spec's log export form, on one line:
@@ -1405,10 +1474,21 @@ mod tests {
             ("remote=[::1]", "remote=<redacted>"),
             ("::ffff:10.0.0.1", "<redacted>"),
             ("fe80::", "<redacted>"),
+            ("src:2001:db8::1", "src:<redacted>"),
+            ("peer:fe80::1%eth0", "peer:<redacted>"),
+            ("Peer{addr:2001:db8::1}", "Peer{addr:<redacted>}"),
             ("mail jo.doe+x@mail.example.org now", "mail <redacted> now"),
-            ("<a@b.co>", "<<redacted>>"),
+            ("jöe@example.com", "<redacted>"),
+            ("o'brien@example.com", "<redacted>"),
+            ("a&b@example.com", "<redacted>"),
+            ("jo@[192.0.2.1]", "<redacted>"),
+            ("jo@[IPv6:2001:db8::1]", "<redacted>"),
+            ("jo@exämple.com", "<redacted>"),
+            ("jo@example.xn--p1ai", "<redacted>"),
+            ("to jo@пример.рф.", "to <redacted>."),
+            ("<a@b.example>", "<<redacted>>"),
             (
-                "10.0.0.1 and ::1 and a@b.io",
+                "10.0.0.1 and ::1 and a@b.test",
                 "<redacted> and <redacted> and <redacted>",
             ),
         ];
@@ -1438,11 +1518,27 @@ mod tests {
             "user@localhost",
             "a@b.c",
             "x@1.2",
+            "a@[derive]",
+            "time:12:30:05",
+            "sha256:e3b0c44298fc1c149afbf4c8996fb924:1",
             "Frame { index: 4 }",
             "",
         ];
         for value in kept {
             assert_eq!(redact_shapes(value), value, "{value} should be kept");
+        }
+        // Non-ASCII next to every delimiter: no span may end inside a character.
+        for value in [
+            "ö@xn--ö",
+            "@ö",
+            "ö@",
+            "ö@[ö]",
+            "ö@[IPv6:ö",
+            "ö:ö::1",
+            "ö@ö.",
+            "€@€.€",
+        ] {
+            let _ = redact_shapes(value);
         }
     }
 

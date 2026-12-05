@@ -524,21 +524,36 @@ in the value with `<redacted>` and keeps the rest. Three passes run in order, IP
 - IPv6: a run of hex digits, `:` and `.` with no letter, digit or `_` touching it, trailing `.`
   and `:` trimmed (not a closing `::`), that `std::net::Ipv6Addr` parses, holds a digit and is
   not followed by a letter, digit or `_`; a `%zone` after it goes too, and in brackets a
-  `:port`. So `::1`, `fe80::1%eth0`, `[2001:db8::1]:443` and `::ffff:10.0.0.1` go; `12:30:05`
-  (too few groups), `a::b` and `::` (no digit), `euc_net::Peer` and `f32::EPSILON` (a letter
-  touches the run) and hashes (no `:`) stay.
+  `:port`. When a word byte touches the run's start (`src:2001:db8::1`,
+  `Peer{addr:2001:db8::1}`), the pass retries from just after each `:` in the run whose next
+  byte is a hex digit, with the same parse, digit and word-after checks (review M1). A
+  candidate longer than 45 bytes, the longest IPv6 text, is refused before it is parsed, so
+  the retries stay linear. So `::1`, `fe80::1%eth0`, `[2001:db8::1]:443`, `::ffff:10.0.0.1`
+  and `peer:fe80::1%eth0` go; `12:30:05` (too few groups), `a::b` and `::` (no digit),
+  `euc_net::Peer`, `f32::EPSILON` and `std::fmt::Debug` (nothing after a `:` parses) and
+  hashes (no `:`) stay.
 - IPv4: four dotted numbers of one to three digits, each 255 or less, not touching a letter,
   digit, `_` or `.` before, nor a letter, digit, `_` or `.digit` after, with an optional
   `:port` of up to five digits. `1.2.3`, `1.2.3.4.5`, `v1.2.3.4` and `256.1.1.1` stay.
-- Email: a local part of letters, digits and `._%+-`, an `@`, and a domain of letters, digits,
-  `.` and `-` that holds a dot, starts with neither, has no `..` and ends in a label of two
-  letters or more. `user@localhost`, `a@b.c` and `@handle` stay.
+- Email (review M2): a local part of RFC 5322 atext (letters, digits and
+  ``!#$%&'*+/=?^_`{|}~.-``) and any byte of 0x80 or above, an `@`, and a domain of letters,
+  digits, `.`, `-` and bytes of 0x80 or above that holds a dot, starts with neither, has no
+  `..` and ends in a label of two letters or more, an `xn--` label, or a label holding
+  non-ASCII. `local@[address literal]` (an address the IP passes already redacted, or hex,
+  digits, `.` and `:`, after an optional `IPv6:` tag) is redacted whole, local part included.
+  Every scan stops at an ASCII byte or an end, so no span cuts a character. `user@localhost`,
+  `a@b.c`, `a@[derive]` and `@handle` stay.
 
 Provisional on: DIAG-12 (review).
 
-Tests: `addresses_and_emails_are_redacted_by_their_shape` (16 values redacted in place, 24
+Tests: `addresses_and_emails_are_redacted_by_their_shape` (27 values redacted in place, 27
 kept: versions, times, an ISO timestamp, paths, a SHA-256 hash with and without a `sha256:`
-prefix, a MAC address, a hex pair and email-like text that is not an address);
+prefix, a MAC address, a hex pair and email-like text that is not an address; then non-ASCII
+next to each delimiter, which must not panic). The review's inputs are among them:
+`src:2001:db8::1`, `peer:fe80::1%eth0` and `Peer{addr:2001:db8::1}` (M1); `jöe@example.com`,
+`o'brien@example.com`, `a&b@example.com`, `jo@[192.0.2.1]`, `jo@exämple.com` and
+`jo@example.xn--p1ai`, each to a bare `<redacted>` (M2). Test emails use reserved names only
+(`example.com`, `b.example`, `b.test`; M3).
 `a_capture_log_redacts_addresses_and_emails_in_values` (a real capture's `log.txt`: `from`,
 `to`, `reply` and a Debug `link` lose their addresses in place; `version`, `at`, `system` and a
 hash are written as they are).
@@ -551,8 +566,10 @@ name. The online services' audit lines log an account as `account`, caught by na
 ids are engine-internal and not personal: `connection`, `client` and `owner` (connection
 indices), `entity`, `net`, `field`, `weapon`, `mission`, `class`, a fleet server's `name`, and
 the TLS certificate's public `sha256` fingerprint. The `%err` fields print error enums whose
-text quotes no address (`FleetError` and the accept and TLS-file errors), and no message text
-formats an address.
+text quotes no address (`FleetError` and the accept and TLS-file errors). One message text
+formatted an address: `euc_online_svc`'s `dev sign-in is on` warning printed the gRPC
+listener's address in its text. It now logs it as the field `local = %local` (review M4),
+which this rule redacts in a capture; no other message text formats an address.
 
 **Still open.**
 - A four-part version whose parts are all 255 or less (`1.0.0.0`) is redacted as an IPv4
@@ -561,6 +578,8 @@ formats an address.
   path whose segments are short hex with digits (`a1::b2`) is redacted; both are rare.
 - Message text is still not scanned (the spec's rule that secrets go in fields); an address
   formatted into a message prints. Whether to scan messages too is for a person to decide.
+- The email pass keeps a quoted local part (`"jo doe"@example.com`) and an address written
+  with "at" and "dot" (`jo at example dot com`).
 - URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
   `pw@host` only when the host has a dot and a letter label.
 

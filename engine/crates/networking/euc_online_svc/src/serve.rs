@@ -833,7 +833,7 @@ async fn serve(
     }
     limits.check()?;
     if platforms.dev_on() {
-        tracing::warn!("dev sign-in is on: a tools build listening on {local}");
+        tracing::warn!(local = %local, "dev sign-in is on: a tools build is listening");
     }
     let (ready, incoming) = tokio::sync::mpsc::channel(READY_QUEUE);
     let acceptor = Acceptor {
