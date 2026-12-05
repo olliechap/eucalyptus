@@ -14,8 +14,10 @@
 //! only; the log tail writes `<redacted>` for fields whose name says they hold a secret or
 //! personal data ([`PRIVATE_FIELD_PARTS`], [`PRIVATE_FIELD_WORDS`] and
 //! [`PRIVATE_FIELD_PREFIXES`], which a game extends with
-//! [`CaptureSession::with_private_fields`]), and `~` for the user's home folder. Only fields are
-//! redacted, never message text: secrets and personal data go in fields.
+//! [`CaptureSession::with_private_fields`]), replaces each IP address and email address found
+//! by its shape inside any other field's value with `<redacted>` (DIAG-13), and writes `~` for
+//! the user's home folder. Only fields are redacted, never message text: secrets and personal
+//! data go in fields.
 //!
 //! With no session nothing is sampled, kept or written. One capture runs at a time per
 //! process; [`capture_active`] is the flag.
@@ -777,6 +779,202 @@ fn value_names_private(value: &str, extra: &[String]) -> bool {
     false
 }
 
+/// `value` with every IP address and email address in it replaced by `<redacted>`, found by
+/// shape rather than by a name (DIAG-13): a value logged under an ordinary name (`%from`), or
+/// an address formatted into a value's text, is caught in place and the rest of the value
+/// kept.
+///
+/// - IPv6: a run of hex digits, `:` and `.` that std parses as an address, holds a digit and
+///   stands alone (no letter, digit or `_` touching it), with a `%zone` after it and, in
+///   brackets, a `:port`. So `::1`, `fe80::1%eth0`, `[2001:db8::1]:443` and `::ffff:10.0.0.1`
+///   go; a time (`12:30:05`, too few groups), a path (`a::b`, no digit; `euc_net::Peer`, not
+///   hex) and a hash (no `:`) do not.
+/// - IPv4: four dotted numbers of 0 to 255, standing alone, with an optional `:port`. A version
+///   (`1.2.3`, or `1.2.3.4.5`) does not match; a four-part version whose parts are all 255 or
+///   less does.
+/// - Email: `local@domain`, a local part of letters, digits and `._%+-`, and a domain with a
+///   dot whose last label is two letters or more.
+fn redact_shapes(value: &str) -> String {
+    redact_emails(&redact_ipv4(&redact_ipv6(value)))
+}
+
+const REDACTED: &str = "<redacted>";
+
+/// A letter, digit or `_`: a character that makes a match part of a longer word.
+fn word_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// The end of the digits from `i`, when there are 1 to `max` of them.
+fn digits(b: &[u8], i: usize, max: usize) -> Option<usize> {
+    let n = b[i.min(b.len())..]
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    (1..=max).contains(&n).then_some(i + n)
+}
+
+/// The end of an optional `:port` at `i` (1 to 5 digits, not followed by another).
+fn port_end(b: &[u8], i: usize) -> usize {
+    if b.get(i) == Some(&b':')
+        && let Some(end) = digits(b, i + 1, 5)
+        && !b.get(end).is_some_and(|&c| word_byte(c))
+    {
+        return end;
+    }
+    i
+}
+
+fn redact_ipv6(value: &str) -> String {
+    let b = value.as_bytes();
+    let in_run = |c: u8| c.is_ascii_hexdigit() || c == b':' || c == b'.';
+    let mut out = String::with_capacity(value.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let starts = in_run(b[i]) && (i == 0 || !(word_byte(b[i - 1]) || in_run(b[i - 1])));
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        while end < b.len() && in_run(b[end]) {
+            end += 1;
+        }
+        // Punctuation after an address (`::1.`, `fe80::1:`) is not part of it, unless the
+        // address ends in `::`.
+        let mut addr_end = end;
+        while addr_end > i
+            && (b[addr_end - 1] == b'.'
+                || (b[addr_end - 1] == b':' && !value[i..addr_end].ends_with("::")))
+        {
+            addr_end -= 1;
+        }
+        let text = &value[i..addr_end];
+        let is_addr = text.contains(':')
+            && text.bytes().any(|c| c.is_ascii_digit())
+            && text.parse::<std::net::Ipv6Addr>().is_ok();
+        if !is_addr {
+            i = end;
+            continue;
+        }
+        let mut to = addr_end;
+        if b.get(to) == Some(&b'%') {
+            to += 1;
+            while to < b.len() && (word_byte(b[to]) || b[to] == b'-' || b[to] == b'.') {
+                to += 1;
+            }
+        }
+        if b.get(to).is_some_and(|&c| word_byte(c)) {
+            i = end;
+            continue;
+        }
+        let mut from = i;
+        if i > 0 && b[i - 1] == b'[' && b.get(to) == Some(&b']') {
+            from = i - 1;
+            to = port_end(b, to + 1);
+        }
+        out.push_str(&value[copied..from]);
+        out.push_str(REDACTED);
+        copied = to;
+        i = to;
+    }
+    out.push_str(&value[copied..]);
+    out
+}
+
+fn redact_ipv4(value: &str) -> String {
+    let b = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let starts =
+            b[i].is_ascii_digit() && (i == 0 || !(word_byte(b[i - 1]) || b[i - 1] == b'.'));
+        let found = starts.then(|| ipv4_end(b, i)).flatten();
+        match found {
+            Some(end) => {
+                out.push_str(&value[copied..i]);
+                out.push_str(REDACTED);
+                copied = end;
+                i = end;
+            }
+            None => i += 1,
+        }
+    }
+    out.push_str(&value[copied..]);
+    out
+}
+
+/// The end of an IPv4 address (and its port) that starts at `i`.
+fn ipv4_end(b: &[u8], i: usize) -> Option<usize> {
+    let mut at = i;
+    for part in 0..4 {
+        if part > 0 {
+            if b.get(at) != Some(&b'.') {
+                return None;
+            }
+            at += 1;
+        }
+        let end = digits(b, at, 3)?;
+        if std::str::from_utf8(&b[at..end]).ok()?.parse::<u16>().ok()? > 255 {
+            return None;
+        }
+        at = end;
+    }
+    // A fifth dotted number makes it a version, and a letter or `_` a longer word.
+    if b.get(at).is_some_and(|&c| word_byte(c))
+        || (b.get(at) == Some(&b'.') && b.get(at + 1).is_some_and(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some(port_end(b, at))
+}
+
+fn redact_emails(value: &str) -> String {
+    let b = value.as_bytes();
+    let local = |c: u8| c.is_ascii_alphanumeric() || b"._%+-".contains(&c);
+    let domain = |c: u8| c.is_ascii_alphanumeric() || c == b'.' || c == b'-';
+    let mut out = String::with_capacity(value.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'@' {
+            i += 1;
+            continue;
+        }
+        let mut from = i;
+        while from > copied && local(b[from - 1]) {
+            from -= 1;
+        }
+        let mut to = i + 1;
+        while to < b.len() && domain(b[to]) {
+            to += 1;
+        }
+        while to > i + 1 && matches!(b[to - 1], b'.' | b'-') {
+            to -= 1;
+        }
+        let host = &value[i + 1..to];
+        let tld = host.rsplit('.').next().unwrap_or("");
+        let is_email = from < i
+            && host.contains('.')
+            && !host.starts_with(['.', '-'])
+            && !host.contains("..")
+            && tld.len() >= 2
+            && tld.bytes().all(|c| c.is_ascii_alphabetic());
+        if is_email {
+            out.push_str(&value[copied..from]);
+            out.push_str(REDACTED);
+            copied = to;
+            i = to;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&value[copied..]);
+    out
+}
+
 /// One record in the spec's log export form, on one line:
 /// `time_ms level target message {name=value …}`.
 fn log_line(record: &CapturedRecord, home: Option<&str>, extra: &[String]) -> String {
@@ -807,7 +1005,7 @@ fn log_line(record: &CapturedRecord, home: Option<&str>, extra: &[String]) -> St
                 if is_private_field(name, extra) || value_names_private(value, extra) {
                     format!("{}=<redacted>", clean(name))
                 } else {
-                    format!("{}={}", clean(name), clean(value))
+                    format!("{}={}", clean(name), clean(&redact_shapes(value)))
                 }
             })
             .collect();
@@ -1185,6 +1383,124 @@ mod tests {
         );
         assert_eq!(text.matches("=SEEN").count(), 1, "{text}");
         assert!(text.contains("frames=SEEN"), "{text}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn addresses_and_emails_are_redacted_by_their_shape() {
+        let redacted = [
+            ("10.0.0.1", "<redacted>"),
+            ("10.0.0.1:7777", "<redacted>"),
+            (
+                "Peer { remote: 10.0.0.1:7777 }",
+                "Peer { remote: <redacted> }",
+            ),
+            ("from 192.168.1.20.", "from <redacted>."),
+            ("peer:255.255.255.255,x", "peer:<redacted>,x"),
+            ("::1", "<redacted>"),
+            ("fe80::1%eth0 up", "<redacted> up"),
+            ("2001:db8:85a3::8a2e:370:7334", "<redacted>"),
+            ("2001:0db8:0000:0000:0000:ff00:0042:8329", "<redacted>"),
+            ("[2001:db8::1]:443", "<redacted>"),
+            ("remote=[::1]", "remote=<redacted>"),
+            ("::ffff:10.0.0.1", "<redacted>"),
+            ("fe80::", "<redacted>"),
+            ("mail jo.doe+x@mail.example.org now", "mail <redacted> now"),
+            ("<a@b.co>", "<<redacted>>"),
+            (
+                "10.0.0.1 and ::1 and a@b.io",
+                "<redacted> and <redacted> and <redacted>",
+            ),
+        ];
+        for (value, shown) in redacted {
+            assert_eq!(redact_shapes(value), shown, "{value}");
+        }
+        let kept = [
+            "1.2.3",
+            "v1.2.3.4",
+            "1.2.3.4.5",
+            "0.25",
+            "256.1.1.1",
+            "12:30:05",
+            "12:30:05.250",
+            "2026-12-05T12:30:05Z",
+            "a::b",
+            "euc_net::Peer",
+            "f32::EPSILON",
+            "std::fmt::Debug",
+            "<a as b>::c",
+            "::",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "sha256:e3b0c44298fc1c149afbf4c8996fb924",
+            "00:1a:2b:3c:4d:5e",
+            "deadbeef:cafe",
+            "@handle",
+            "user@localhost",
+            "a@b.c",
+            "x@1.2",
+            "Frame { index: 4 }",
+            "",
+        ];
+        for value in kept {
+            assert_eq!(redact_shapes(value), value, "{value} should be kept");
+        }
+    }
+
+    #[test]
+    fn a_capture_log_redacts_addresses_and_emails_in_values() {
+        let _turn = turn();
+        let root = temp("shapes");
+        let log: &'static LogCapture = Box::leak(Box::new(LogCapture::new(100)));
+        let session = CaptureSession::start(&root, "shapes", CaptureSettings::default())
+            .unwrap()
+            .with_log(log);
+        let fields = [
+            ("from", "10.0.0.1:7777"),
+            ("to", "[2001:db8::7]:443"),
+            ("reply", "sent to jo@example.com"),
+            ("link", "Link { local: 192.168.0.2, remote: fe80::1%eth0 }"),
+            ("version", "1.2.3"),
+            ("at", "12:30:05"),
+            ("system", "euc_net::Peer"),
+            (
+                "hash",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+        ];
+        log.push(
+            LogLevel::Info,
+            "game.net",
+            "joined",
+            fields
+                .iter()
+                .map(|(n, v)| ((*n).to_string(), (*v).to_string()))
+                .collect(),
+        );
+        let info = session.stop().unwrap();
+        let text = std::fs::read_to_string(info.path(CAPTURE_LOG)).unwrap();
+        for shown in [
+            "from=<redacted> ",
+            "to=<redacted> ",
+            "reply=sent to <redacted> ",
+            "link=Link { local: <redacted>, remote: <redacted> } ",
+            "version=1.2.3 ",
+            "at=12:30:05 ",
+            "system=euc_net::Peer ",
+            "hash=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855}",
+        ] {
+            assert!(text.contains(shown), "{shown} in {text}");
+        }
+        for private in [
+            "10.0.0",
+            "2001",
+            "jo@",
+            "example.com",
+            "192.168",
+            "fe80",
+            "eth0",
+        ] {
+            assert!(!text.contains(private), "{private} in {text}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
