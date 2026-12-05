@@ -969,6 +969,70 @@ fn settings_cannot_enable_insecure_tokens() {
     ));
 }
 
+/// A session's values checked against the transport's own settings file, as `session_open` and
+/// Play check them.
+fn session(
+    values: &[(&str, euc_reflect::settings::SettingValue)],
+) -> euc_reflect::settings::SessionValues {
+    use euc_reflect::settings::{Catalogue, ModuleSettings, SessionValues, Values};
+    let catalogue = Catalogue::new(vec![ModuleSettings::from_ron(TRANSPORT_SETTINGS).unwrap()]);
+    let mut v = Values::new();
+    for (key, value) in values {
+        v.set((*key).to_string(), value.clone());
+    }
+    let mut session = SessionValues::from_values(&catalogue, &v).unwrap();
+    session.open();
+    session
+}
+
+#[test]
+fn a_tools_session_with_allow_insecure_accepts_a_dev_token() {
+    use euc_reflect::settings::SettingValue;
+    let on = session(&[("net.allow_insecure", SettingValue::Bool(true))]);
+    let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    sdesc.apply_session(&on);
+    // Only a `tools` build maps it; any other build ignores the value.
+    assert_eq!(
+        dev_token_connects(sdesc, &TokenMinter::new(PROTOCOL, dev_key())),
+        cfg!(feature = "tools")
+    );
+    // Off, or absent, keeps dev tokens refused in every build.
+    for values in [
+        vec![("net.allow_insecure", SettingValue::Bool(false))],
+        vec![],
+    ] {
+        let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+        sdesc.apply_session(&session(&values));
+        assert!(!dev_token_connects(
+            sdesc,
+            &TokenMinter::new(PROTOCOL, dev_key())
+        ));
+    }
+    // A client endpoint has nothing to accept: the value leaves it as it was.
+    let mut cdesc = EndpointDesc::client(PROTOCOL, layout());
+    cdesc.apply_session(&on);
+    #[cfg(feature = "tools")]
+    assert!(!cdesc.crypto.insecure_dev);
+}
+
+#[test]
+fn resolved_values_never_reach_allow_insecure() {
+    use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
+    // A saved file, a project or remote config holding it: resolved, it is a value like any
+    // other, and the session builder reads only the session's own values.
+    let catalogue = Catalogue::new(vec![ModuleSettings::from_ron(TRANSPORT_SETTINGS).unwrap()]);
+    let mut saved = Values::new();
+    saved.set("net.allow_insecure".to_string(), SettingValue::Bool(true));
+    let resolved = catalogue.resolve(&saved, None);
+    let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    sdesc.config = TransportConfig::from_settings(|key| resolved.get(key).cloned());
+    sdesc.apply_session(&session(&[]));
+    assert!(!dev_token_connects(
+        sdesc,
+        &TokenMinter::new(PROTOCOL, dev_key())
+    ));
+}
+
 #[test]
 fn the_kernel_plugin_polls_before_ticks_and_flushes_after() {
     use std::sync::{Arc, Mutex};
