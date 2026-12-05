@@ -972,7 +972,7 @@ is unchanged, and `cargo run -p xtask -- ci`. Detection changes get a person's r
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-41 | todo |
+| P4m | S | VER-41 | review |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` counts two `powi(2)` in
 `euc_anticheat/src/visibility.rs` (the server's hearing and sight ranges, on the tick) as pending
@@ -983,6 +983,8 @@ in `engine/ci/det-math/allow.ron`. Write them as `x * x`, the same bits, and rem
 
 **Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md); VER-41 in
 [verification](../ai-tooling/verification.md).
+
+**Built.** `visibility.rs` squares the hearing range and each source's distance as `x * x` (the bits `powi(2)` gave), and `engine/ci/det-math/allow.ron` has no `euc_anticheat` entry. `xtask check-det-math` and `cargo test -p euc_anticheat` pass.
 
 ### ACHT-17 A policy for hits judged through a degraded rewind
 

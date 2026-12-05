@@ -50,6 +50,8 @@ Build integrity, both sides (ACHT-06, done). `euc_anticheat::integrity` (shared,
 
 **Still to do.** A pawn touching a box or hull wall within a few millimetres can be pushed straight up by about 4 cm, which the movement check reads as its own: PHYS-24, on the P3b → P4 gate. The potentially visible set for large maps (P6), the visibility policy's blocking mask from physics' `ai_sight` query preset once `collision_layers.ron` exists, the line-of-sight check for the first weapon with penetration (it must trace through what the bullet passes, not stop at the first solid) and for swing claims once swings make them, installing the visibility policy from the server plugin with its settings live, feature rows and the model (with the lag-compensation signals ACHT-04 left to ACHT-07, and real mouse and gamepad sessions in its labelled set: a human's mouse view speed is unmeasured), the agent surface, and the case log on disk. The Definition of done line "A competitive client with a mismatched manifest is disconnected. PIE is not." has its tests (ACHT-10, `wire.rs`); a person ticks it.
 
+**Deterministic maths (ACHT-16, review).** The visibility policy squares its ranges by multiplication, not `powi`, so `xtask check-det-math` lists nothing pending in `euc_anticheat`.
+
 ## Purpose and scope
 
 `euc_anticheat` is the competitive-integrity layer. The server already decides hits, movement

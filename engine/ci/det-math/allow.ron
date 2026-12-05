@@ -38,29 +38,5 @@
             wp: "PHYS-45",
             reason: "powi(2) in the cooked format's edge-length checks, read by the cook and the runtime",
         ),
-        (
-            file: "crates/networking/euc_netcode/src/lagcomp.rs",
-            calls: 1,
-            wp: "NETC-53",
-            reason: "powi(2) in the server's shot-origin tolerance check",
-        ),
-        (
-            file: "crates/networking/euc_netcode/src/smooth.rs",
-            calls: 1,
-            wp: "NETC-53",
-            reason: "powf in the client's render-time error decay (presentation, but in a shared crate)",
-        ),
-        (
-            file: "crates/networking/euc_anticheat/src/visibility.rs",
-            calls: 2,
-            wp: "ACHT-16",
-            reason: "powi(2) in the server's hearing and sight ranges",
-        ),
-        (
-            file: "crates/networking/euc_transport/src/sim.rs",
-            calls: 1,
-            wp: "TRAN-36",
-            reason: "powf in the link conditioner's Pareto jitter, which seeded soaks replay",
-        ),
     ],
 )

@@ -373,7 +373,10 @@ impl HitVerdict {
             .origin_cm
             .iter()
             .zip(server_origin_cm)
-            .map(|(&c, s)| (f32::from(c) - f32::from(s)).powi(2))
+            .map(|(&c, s)| {
+                let d = f32::from(c) - f32::from(s);
+                d * d
+            })
             .sum();
         if d2.sqrt() > tolerance_cm.max(0.0) {
             return HitVerdict::Rejected(HitRejectReason::OriginMismatch);
