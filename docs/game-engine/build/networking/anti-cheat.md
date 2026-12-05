@@ -1004,7 +1004,9 @@ Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected,
 
 Provisional on: NETC-52 (review).
 
-Still open (person checks): the policy itself is a detection change for a person's review (module rule 3); NETC-52 carries no person check of its own.
+Person check (ACHT-17, module rule 3): the live re-trace policy for hits through a degraded rewind is accepted. The residual, that mass static removal denies lag compensation for one rewind window, is recorded under Still open. (Decision Maker, delegated under Ollie's standing instruction, 2026-12-05: `reviews/p4m-pr929-review-sec.md` C2.)
+
+Still open: mass static destruction denies lag compensation to lagging clients for one rewind window (`reviews/p4m-pr929-review-sec.md` S2). A player who removes more statics at once than `physics.rewind_max_colliders` leaves room for makes every connection's views degraded until the window passes, so every lagging client's shots trace live, without lag compensation; repeated destruction keeps that going and favours low-ping players. It is not a hit or wall exploit. The levers are `physics.rewind_max_colliders` and the game's destruction rate: a game with destructible props may bound destruction per tick or raise the cap. NETC-52 carries no person check of its own.
 
 ## Module rules for implementers
 

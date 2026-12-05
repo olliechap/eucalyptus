@@ -604,20 +604,7 @@ impl HitregRunner for HitregScenarios {
         let shooters = verdicts(&scene);
         let mut total = VerdictCounts::default();
         for v in &shooters {
-            total.confirmed += v.confirmed;
-            total.adjusted += v.adjusted;
-            total.misses += v.misses;
-            total.server_only += v.server_only;
-            total.no_hit += v.no_hit;
-            total.origin_mismatch += v.origin_mismatch;
-            total.too_old += v.too_old;
-            total.in_cover += v.in_cover;
-            total.fire_rate += v.fire_rate;
-            total.warmup += v.warmup;
-            total.unclaimed += v.unclaimed;
-            total.unmatched += v.unmatched;
-            total.projectile_hits += v.projectile_hits;
-            total.projectile_in_cover += v.projectile_in_cover;
+            total += *v;
         }
         let p99_rewind_us = scene
             .server_world

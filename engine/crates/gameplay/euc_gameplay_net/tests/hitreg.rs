@@ -153,6 +153,12 @@ fn a_shot_through_a_window_that_dropped_a_static_traces_the_live_world() {
     assert!(degraded > 0, "{all:?}");
     assert!(lag.degraded >= degraded, "{lag:?}");
     assert_eq!(lag.verdicts.degraded, degraded);
+    // The runner's total over shooters keeps them (ACHT-17's review, S1).
+    let mut total = VerdictCounts::default();
+    for v in &all {
+        total += *v;
+    }
+    assert_eq!(total.degraded, degraded);
     // A degraded claim is judged live: no rewind, and no trace for a re-trace in its view.
     let live = resolved.iter().filter(|r| r.rewind_ms == 0.0).count() as u64;
     assert!(live >= degraded, "{live} live of {degraded} degraded");

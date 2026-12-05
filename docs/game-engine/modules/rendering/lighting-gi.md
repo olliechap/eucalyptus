@@ -129,6 +129,8 @@ SVGF variance guide. Probe relighting at runtime, probe placement tools; spot li
 lights. Budgets are unmeasured on real GPUs: lavapipe timings are a software rasteriser's and
 say nothing about the frame budget.
 
+**Gone views (REND-46, review).** The lighting feature's `forget_view` frees a gone view's stage captures and its volume-grid entry once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames. Its other per-view state is still freed two frames after the view's last build; moving it onto the 8-frame grace is REND-50, and a GPU test of this `forget_view` is REND-51.
+
 ## Purpose and scope
 
 `euc_lighting` turns the GPU scene, material G-buffer/visibility data and light entities into lit

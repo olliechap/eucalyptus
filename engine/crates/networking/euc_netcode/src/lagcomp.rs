@@ -288,6 +288,45 @@ pub struct VerdictCounts {
     pub projectile_in_cover: u64,
 }
 
+/// Sums every count, so a total over connections misses none (ACHT-17's review): the
+/// destructuring fails to compile when a field is added and not summed.
+impl std::ops::AddAssign for VerdictCounts {
+    fn add_assign(&mut self, o: Self) {
+        let VerdictCounts {
+            confirmed,
+            adjusted,
+            misses,
+            server_only,
+            no_hit,
+            origin_mismatch,
+            too_old,
+            in_cover,
+            fire_rate,
+            warmup,
+            degraded,
+            unclaimed,
+            unmatched,
+            projectile_hits,
+            projectile_in_cover,
+        } = o;
+        self.confirmed += confirmed;
+        self.adjusted += adjusted;
+        self.misses += misses;
+        self.server_only += server_only;
+        self.no_hit += no_hit;
+        self.origin_mismatch += origin_mismatch;
+        self.too_old += too_old;
+        self.in_cover += in_cover;
+        self.fire_rate += fire_rate;
+        self.warmup += warmup;
+        self.degraded += degraded;
+        self.unclaimed += unclaimed;
+        self.unmatched += unmatched;
+        self.projectile_hits += projectile_hits;
+        self.projectile_in_cover += projectile_in_cover;
+    }
+}
+
 impl VerdictCounts {
     /// Claims matched to a shot and judged.
     pub fn claims(&self) -> u64 {
@@ -1299,5 +1338,9 @@ mod tests {
         assert_eq!(v.claims(), 7);
         assert!((v.agreement().unwrap() - 2.0 / 4.0).abs() < 1e-9);
         assert_eq!(lc.stats().verdicts, v);
+        // A sum over connections keeps every count, `degraded` among them.
+        let mut twice = v;
+        twice += v;
+        assert_eq!((twice.degraded, twice.warmup, twice.claims()), (4, 2, 14));
     }
 }

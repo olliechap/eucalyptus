@@ -4444,10 +4444,10 @@ Still open:
 - Provisional on: ENV-29 (review). `plan --ready --allow-review` lists no person check open on ENV-29; the VOX-08d and VOX-08e checks it prints belong to REPL-41, not to this WP.
 
 **Still open:**
-- Person check: `RenderFeature::forget_view` and `Upscaler::forget_view` are new public trait methods with defaults; `graph::POOL_KEEP_FRAMES` is now public and `VIEW_KEEP_FRAMES` is exported. No feature outside this repository breaks, but a game's feature that keys GPU state by view should answer `forget_view` (its `docs/engine-improvements.md`).
-- Person check: ENV-29 still frees an absent view's fog in the same frame, so a view drawn round-robin rebuilds its fog volumes and loses fog history; moving the fog onto this grace would change ENV-29's test, so it is left for a ruling. Lighting's view state, translucency's lists and VFX's smoke and media buffers keep their own two-frame grace, so a view drawn less often than every other frame still rebuilds those.
-- Person check: a pair two frames old is still not `previous_valid` in the graph, so a view drawn every other frame keeps its history textures and previous camera but its temporal effects restart each time; whether that should change is outside this WP.
-- Person check: the impostor and lighting `forget_view` paths have no test of their own; the environment, post, VFX and geometry module specs' Implementation status were not given their own line (the renderer spec's paragraph names what each frees).
+- Person check, approved (Decision Maker, delegated, `reviews/p4m-pr929-review.md`): `RenderFeature::forget_view` and `Upscaler::forget_view` are new public trait methods with defaults; `graph::POOL_KEEP_FRAMES` is now public and `VIEW_KEEP_FRAMES` is exported. No feature outside this repository breaks, but a game's feature that keys GPU state by view should answer `forget_view` (its `docs/engine-improvements.md`).
+- Ruled not blocking (`reviews/p4m-pr929-review.md` check 2), filed as REND-50: ENV-29 still frees an absent view's fog in the same frame, so a view drawn round-robin rebuilds its fog volumes and loses fog history; moving the fog onto this grace would change ENV-29's test, so it is left for a ruling. Lighting's view state, translucency's lists and VFX's smoke and media buffers keep their own two-frame grace, so a view drawn less often than every other frame still rebuilds those.
+- Ruled out of scope (`reviews/p4m-pr929-review.md` check 3; a WP only when a game needs it): a pair two frames old is still not `previous_valid` in the graph, so a view drawn every other frame keeps its history textures and previous camera but its temporal effects restart each time; whether that should change is outside this WP.
+- The impostor and lighting `forget_view` paths have no test of their own: filed as REND-51 (`reviews/p4m-pr929-review.md` F2). The environment, post, VFX, geometry and lighting module specs' Implementation status each name what their `forget_view` frees (C1).
 - Not a person check: the agent board was not updated; the `eucalyptus` MCP server does not connect here.
 
 ### REND-47 3D pipelines settle on a page
@@ -4592,6 +4592,46 @@ hundreds of MB near `r.max_instances`.
 growth's uploaded bytes drop to the palettes plus the header.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+### REND-50 Every per-view grace on the renderer's eight frames
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | REND-46, ENV-29 | todo |
+
+**Goal.** Filed by the #929 review (`reviews/p4m-pr929-review.md` F1, REND-46). REND-46 frees a
+view's state once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames, but some
+features still free per-view state on their own, shorter clock:
+- ENV-29 frees an absent view's fog in the same frame;
+- lighting's view state, VFX's smoke and media buffers, translucency's lists and the denoiser
+  keep a two-frame grace.
+
+A view drawn round-robin (a cube capture one face a frame, split-screen views alternating) then
+rebuilds its fog, lights or particles every few frames while it keeps its history. Move each of
+them onto `VIEW_KEEP_FRAMES` and `RenderFeature::forget_view`, so one grace governs all per-view
+state. ENV-29's `fog_off_and_an_undrawn_view_free_their_fog` changes with it.
+
+**Tests.** A view drawn every 8th frame keeps its fog, light and particle state (no new
+allocations, the same handles); two views then one still return the device to the one-view
+counts after the grace.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), ENV-29, REND-46.
+
+### REND-51 GPU tests for the impostor and lighting `forget_view`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | REND-46 | todo |
+
+**Goal.** Filed by the #929 review (`reviews/p4m-pr929-review.md` F2, REND-46). REND-46's
+`forget_view` for the impostors (`euc_geometry` `impostor.rs`) and for lighting
+(`euc_lighting` `feature.rs`) has no test of its own.
+
+**Tests.** On lavapipe, with impostors and with lighting on, two views then one, three times:
+the device's live textures and buffers return to the one-view counts after the grace, and
+emptying either `forget_view` fails its test.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), REND-46.
 
 ## Module rules for implementers
 
