@@ -961,6 +961,20 @@ impl MeshletPath {
         Ok(())
     }
 
+    /// Frees a gone view's parameters and stats (REND-46). Its records are the culling
+    /// feature's [`VisReader`], which frees them.
+    pub(crate) fn forget_view(&mut self, device: &Device, view: ViewId) {
+        self.reader
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&view);
+        if let Some(buffers) = self.views.remove(&view) {
+            device.destroy_buffer(buffers.params);
+            device.destroy_buffer(buffers.stats);
+        }
+    }
+
     fn view_buffers(&mut self, device: &Device, view: ViewId) -> Option<ViewBuffers> {
         if let Some(buffers) = self.views.get(&view) {
             return Some(*buffers);

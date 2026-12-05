@@ -1094,6 +1094,33 @@ impl RenderFeature for CullingFeature {
         Self::NAME
     }
 
+    /// Frees a gone view's cull parameters and stats, batcher parameters, frozen lists, record
+    /// space and meshlet buffers (REND-46).
+    fn forget_view(&mut self, device: &Device, view: ViewId) {
+        if let Some((params, _)) = self.views.remove(&view) {
+            device.destroy_buffer(params);
+        }
+        if let Some(stats) = self
+            .stats
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&view)
+        {
+            device.destroy_buffer(stats);
+        }
+        if let Some(params) = self.batch_params.remove(&view) {
+            device.destroy_buffer(params);
+        }
+        if let Some(snapshot) = self.frozen.remove(&view) {
+            snapshot.destroy(device);
+        }
+        self.vis_reader.forget(device, view);
+        if let Some(meshlets) = &mut self.meshlets {
+            meshlets.forget_view(device, view);
+        }
+    }
+
     fn replaces(&self) -> &'static [&'static str] {
         &["renderer.direct_draws"]
     }

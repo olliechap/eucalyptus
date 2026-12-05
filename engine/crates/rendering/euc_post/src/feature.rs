@@ -523,6 +523,23 @@ struct ViewState {
     material_frames: Option<Buffer>,
 }
 
+impl ViewState {
+    /// Destroys the view's buffers and textures (REND-46); the exposure buffer is the one
+    /// [`PostHandle`] lists, so the caller drops that entry too.
+    fn destroy(self, device: &Device) {
+        for buffer in [self.exposure, self.flags, self.params, self.grade_params] {
+            device.destroy_buffer(buffer);
+        }
+        if let Some((lut, _)) = self.lut {
+            device.destroy_texture(lut);
+        }
+        device.destroy_texture(self.look);
+        if let Some(frames) = self.material_frames {
+            device.destroy_buffer(frames);
+        }
+    }
+}
+
 /// Makes a view's LUT texture, authored LUT and bake parameters ready for `stack`'s grade.
 /// True when the grade or the size changed, so the LUT must be baked this frame.
 fn ready_lut(
@@ -1118,6 +1135,29 @@ fn texture(ctx: &PassContext<'_>, t: Option<GraphTexture>) -> Option<BindingReso
 impl RenderFeature for PostFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Frees a gone view's exposure, uniforms, grading LUTs and stage captures, and each
+    /// upscaler's state for it (REND-46). A camera's own overrides
+    /// ([`PostHandle::set_view_overrides`]) are the game's and stay.
+    fn forget_view(&mut self, device: &Device, view: ViewId) {
+        if let Some(state) = self.views.remove(&view) {
+            state.destroy(device);
+        }
+        for upscaler in &mut self.upscalers {
+            upscaler.forget_view(device, view);
+        }
+        let mut s = self.shared.lock();
+        s.exposure.remove(&view);
+        s.view_stacks.remove(&view);
+        s.captured.retain(|(id, _), _| *id != view);
+        s.capture_copies.retain(|(id, _, _), texture| {
+            let keep = *id != view;
+            if !keep {
+                device.destroy_texture(*texture);
+            }
+            keep
+        });
     }
 
     /// Reads the lit HDR and writes the output in place of the deferred path's tonemap.

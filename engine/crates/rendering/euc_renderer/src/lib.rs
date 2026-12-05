@@ -70,7 +70,7 @@ pub use deferred::{
 };
 pub use feature::{
     order_features, BuildContext, GpuFrameTime, PrepareContext, QualityTier, RenderFeature,
-    ResourceUse, UseKind,
+    ResourceUse, UseKind, VIEW_KEEP_FRAMES,
 };
 pub use forward_light::{
     forward_fog_layout_entries, forward_light_layout_entries, forward_volume_layout_entries,

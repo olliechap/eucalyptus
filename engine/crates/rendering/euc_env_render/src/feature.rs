@@ -3238,6 +3238,31 @@ impl RenderFeature for EnvironmentFeature {
         Self::NAME
     }
 
+    /// Frees a gone view's sky uniform, atmosphere tables, cloud targets and fog (REND-46),
+    /// and drops its outputs. Fog is usually gone already: a view absent from a frame frees
+    /// its fog that frame (ENV-29).
+    fn forget_view(&mut self, device: &Device, view: ViewId) {
+        if let Some(buffer) = self.views.remove(&view) {
+            device.destroy_buffer(buffer);
+        }
+        if let Some(luts) = self.view_luts.remove(&view) {
+            device.destroy_texture(luts.sky_view);
+            device.destroy_texture(luts.aerial);
+        }
+        if let Some(old) = self.cloud_views.remove(&view) {
+            device.destroy_texture(old.color);
+            device.destroy_texture(old.distance);
+            device.destroy_buffer(old.temporal);
+        }
+        if let Some(old) = self.fog_views.remove(&view) {
+            old.destroy(device);
+        }
+        let mut s = self.shared.lock();
+        s.outputs.remove(&view);
+        s.fog_outputs.remove(&view);
+        s.cloud_outputs.remove(&view);
+    }
+
     /// Copies the world's wind and game time while the handle follows the world's wind.
     fn extract(&mut self, world: &euc_ecs::World, _out: &mut RenderWorld) {
         self.extract_clouds(world);

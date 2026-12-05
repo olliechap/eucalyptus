@@ -24,7 +24,7 @@ use euc_renderer::shaders::{FORWARD_FOG_WGSL, MEDIA_WGSL, VIEW_WGSL};
 use euc_renderer::{
     forward_fog_layout_entries, media_fixed, media_layout_entries, ForwardFogReads, MediaGrid,
     MediaWrites, ResourceUse, TranslucentItem, TranslucentLayer, UseKind, ViewKind,
-    TRANSLUCENT_QUEUE,
+    TRANSLUCENT_QUEUE, VIEW_KEEP_FRAMES,
 };
 use euc_renderer::{
     BuildContext, ForwardDirectional, ForwardLight, FrameInput, GeometryId, InsertionPoint,
@@ -1817,6 +1817,45 @@ fn fog_off_and_an_undrawn_view_free_their_fog() {
         assert_eq!(live(&rig), (both.0 - fog.0, both.1 - fog.1));
     }
     assert!(rig.env.fog_outputs(ViewId(7)).is_none());
+    assert!(rig.env.fog_outputs(ViewId(0)).is_some());
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn an_undrawn_view_frees_the_renderers_and_the_environments_state() {
+    // REND-46: past ENV-29's fog, the view uniform the renderer and the environment keep for a
+    // view go once no frame has drawn it for `VIEW_KEEP_FRAMES` frames, with the graph's
+    // targets and histories, so two views then one returns the device to its one-view counts.
+    let Some(mut rig) = Rig::new(false, false) else {
+        return;
+    };
+    let view = camera(at(0.0, 2.0, 0.0), at(0.0, 2.0, -10.0));
+    let second = View::perspective(ViewId(7), at(0.0, 2.0, 0.0), 1.0, SIZE, SIZE)
+        .looking_at(at(10.0, 2.0, 0.0));
+    let one = std::slice::from_ref(&view);
+    rig.env.set_fog_media(Some(test_media()));
+    // One view until the graph pool has settled.
+    for _ in 0..=VIEW_KEEP_FRAMES + 1 {
+        rig.frame(one);
+    }
+    let alone = live(&rig);
+    for _ in 0..3 {
+        rig.frame(&[view.clone(), second.clone()]);
+        let both = live(&rig);
+        assert!(
+            both.0 > alone.0 && both.1 > alone.1,
+            "{both:?} against {alone:?}"
+        );
+        // The grace, the frame past it that frees the view's state, and the frame after, when
+        // the pool's exported outputs go.
+        for _ in 0..VIEW_KEEP_FRAMES + 2 {
+            rig.frame(one);
+        }
+        assert_eq!(live(&rig), alone, "back to the one-view counts");
+        assert!(rig.env.fog_outputs(ViewId(7)).is_none());
+    }
+    assert_eq!(rig.r.device().labelled_bytes("env.view7"), 0);
+    assert_eq!(rig.r.device().labelled_bytes("renderer.view7"), 0);
     assert!(rig.env.fog_outputs(ViewId(0)).is_some());
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }

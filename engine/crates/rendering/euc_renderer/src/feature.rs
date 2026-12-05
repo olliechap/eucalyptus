@@ -54,7 +54,7 @@ use crate::graph::{InsertionPoint, RenderGraph};
 use crate::render_world::RenderWorld;
 use crate::scene::GpuScene;
 use crate::translucency::TranslucentQueue;
-use crate::view::View;
+use crate::view::{View, ViewId};
 use crate::RenderError;
 
 /// Quality tiers features scale with (`r.quality`).
@@ -263,6 +263,14 @@ pub fn order_features(features: &[(&str, &[ResourceUse])]) -> Result<Vec<usize>,
     Ok(order)
 }
 
+/// Frames a view may go undrawn before the renderer and every feature free what they keep for
+/// it ([`RenderFeature::forget_view`], REND-46). The same as the graph pool keeps an unused
+/// transient or history ([`crate::graph::POOL_KEEP_FRAMES`]), so a gone view's own state and
+/// its graph histories go together. A view drawn round-robin at least once every this many
+/// frames (a cube capture's six faces one a frame, two split-screen views alternating) keeps
+/// its state and history.
+pub const VIEW_KEEP_FRAMES: u64 = crate::graph::POOL_KEEP_FRAMES;
+
 /// A renderer plug-in. Only [`RenderFeature::name`] and [`RenderFeature::build`] are required.
 pub trait RenderFeature: Send {
     /// Unique, dotted: `renderer.deferred`, `geometry.culling`.
@@ -331,6 +339,14 @@ pub trait RenderFeature: Send {
     /// `views` are the caller's; what is pushed to `out` renders before them in the same frame
     /// and every feature sees it as any other view, in [`PrepareContext::views`] too.
     fn extra_views(&mut self, _views: &[View], _frame: u64, _out: &mut Vec<View>) {}
+
+    /// A view the renderer drew is gone: no frame has drawn it for [`VIEW_KEEP_FRAMES`]
+    /// frames (REND-46). Destroy what the feature keeps for `view` (its uniforms, targets and
+    /// histories) and forget it; if the view is drawn again later it is new. Called once per
+    /// gone view, before this frame's [`Self::prepare`], on every feature, enabled or not, so
+    /// a feature may get a view it never saw. A feature that keys nothing by view need not
+    /// answer.
+    fn forget_view(&mut self, _device: &Device, _view: ViewId) {}
 
     /// Once per frame, after the GPU scene upload and before any view is built.
     fn prepare(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
