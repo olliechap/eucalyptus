@@ -395,6 +395,7 @@ impl<'scope> Scope<'scope, '_> {
             work: Work::Boxed(job),
             name: desc.name,
             priority: desc.priority,
+            tag: desc.tag,
             completion: None,
         });
     }
@@ -424,6 +425,7 @@ impl<'scope> Scope<'scope, '_> {
             work: Work::Inline(job),
             name: desc.name,
             priority: desc.priority,
+            tag: desc.tag,
             completion: None,
         });
     }
@@ -456,6 +458,7 @@ impl<'scope> Scope<'scope, '_> {
             }),
             name: PARALLEL_DESC.name,
             priority: PARALLEL_DESC.priority,
+            tag: PARALLEL_DESC.tag,
             completion: None,
         });
     }

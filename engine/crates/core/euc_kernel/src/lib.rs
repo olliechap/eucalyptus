@@ -326,6 +326,9 @@ struct Job {
     work: Work,
     name: &'static str,
     priority: TaskPriority,
+    /// What the job's allocations are charged to: it runs under `euc_memory::with_tag` of its
+    /// [`JobDesc::tag`] (KERN-37).
+    tag: MemTag,
     /// The handle's completion, for a job [`JobSystem::spawn`] made. Scoped jobs have none:
     /// their scope counts them.
     completion: Option<Arc<Completion>>,
@@ -342,7 +345,9 @@ impl Job {
         if let Some(hooks) = &hooks {
             hook(|| hooks.job_begin(name, priority));
         }
-        let status = match self.work {
+        let work = self.work;
+        // The tag is restored on the way out, and nothing in here unwinds.
+        let status = euc_memory::with_tag(self.tag, || match work {
             Work::Boxed(run) => match catch_unwind(AssertUnwindSafe(run)) {
                 Ok(()) => Status::Done,
                 Err(payload) => {
@@ -361,7 +366,7 @@ impl Job {
                 job.run(shared, name);
                 Status::Done
             }
-        };
+        });
         // Before `finish`, so a waiter that returns has seen the job end. The hooks move into
         // the call, so dropping the last reference to them is guarded too.
         if let Some(hooks) = hooks {
@@ -570,6 +575,7 @@ impl JobSystem {
             work: Work::Boxed(run),
             name: desc.name,
             priority: desc.priority,
+            tag: desc.tag,
             completion: Some(Arc::clone(&completion)),
         });
         JobHandle {
@@ -1852,6 +1858,11 @@ impl App {
         let max_catchup = u64::from(self.clock.max_catchup);
         let budget_ns = self.server_tick_budget_ns;
         let mut summary = ServerRunSummary::new();
+        // The process's memory frame is the server's tick (KERN-37): claimed for the run and
+        // ended once a tick, so refusals age by ticks. When another owner holds it (a second
+        // app in the process), the run goes without, as a second client does. Released when
+        // the run returns.
+        let memory_frame = euc_memory::MemorySystem::claim_frame();
         let mut last = clock.now_ns();
         let origin = last;
         let mut latch = |reading: u64| {
@@ -1898,9 +1909,13 @@ impl App {
                 overran: server::longer_than_period(wall_ns, hz),
                 over_budget: busy_ns > budget_ns,
             };
+            if let Some(owner) = &memory_frame {
+                owner.end_frame();
+            }
             summary.record(&report);
             on_tick(&report);
         }
+        drop(memory_frame);
         Ok(summary.finish())
     }
 
@@ -2164,6 +2179,7 @@ mod tests {
                 work: Work::Boxed(Box::new(move || lock(&order).push(label))),
                 name: label,
                 priority,
+                tag: MemTag::Kernel,
                 completion: None,
             });
         }
