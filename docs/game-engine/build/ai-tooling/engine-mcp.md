@@ -1615,11 +1615,16 @@ resumes it to connected; one within the budget behaves as now.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MCP-36 | todo |
+| P4m | XS | MCP-36 | review |
 
 **Goal.** Filed from the PR #915 review (`reviews/p4m-pr915-review.md`, N5). `replay_calls` runs each logged call through the same handlers as a live call, so a logged `session_step`, `netsim_run_until`'s logged step or a `netsim_reconnect` still checks the 30 s wall budget. A slow host could cut a replayed call short where the original ran on, and the replay would then end at another tick. The logged `ticks` and `max_ticks` already bound every replayed call, so in a replay context (`CallContext` "replay") run them with no wall budget.
 
 **Tests.** A replay whose logged step would cross the budget on the host (a budget of 0 in the test) still runs every logged tick and reaches the same hash; a live call keeps its budget.
+
+**Built (review).** A networked stepping call takes its wall budget from its `CallContext`: `replay_calls` runs every logged call as the client `replay` (`net_session::REPLAY_CLIENT`), and in that context `session_step`, `netsim_run_until` and `netsim_reconnect` run with no wall budget, bounded by their logged `ticks` and `max_ticks` alone; any other client keeps the 30 s budget (`NET_CALL_BUDGET_S`). The live budget is held on the session store (`Sessions::net_call_budget_s`, crate-private), so a test can set it to 0. No tool schema changed. Provisional on: MCP-36 (review). Test: `net_session::tests::a_replayed_call_runs_without_the_wall_budget` (a log made under the normal budget, with a 120-tick step, a 2,400-tick step and a reconnect over a 200 ms link, replays under a budget of 0 to the same ticks and hashes, while a live `session_step` on that budget stops at 16 ticks with `truncated`).
+
+Still open:
+- A replay through `eucalyptus-mcp replay --plugin` runs its networked session in a child, which serves every call under its own context, so a call there still checks the budget. Carrying the replay context to a child needs a field on the child's call line (`euc_verify_scenes::process`); not done here.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10, MCP-36.
 
