@@ -52,9 +52,10 @@ pub enum DdcError {
 ///   space the password has. An address nested in `?endpoint=` is covered by the same cut.
 /// - A query keeps only the s3 settings that are never secret, when they are well formed (a
 ///   `region` of lowercase letters, digits and dashes, a `style` of `path` or `virtual`, and an
-///   `endpoint` with no query of its own); any other value is `<redacted>`, so a
-///   `?access_token=…`, or a secret pasted into the wrong setting, never prints. A fragment is
-///   `#<redacted>`.
+///   `endpoint` that starts with `http://` or `https://` and has no query of its own); a
+///   malformed value of one of those is `<redacted>`, and any other pair is `<redacted>` whole,
+///   its name included, so a `?access_token=…`, a secret pasted as a name, or a secret pasted
+///   into the wrong setting never prints (APIPE-46). A fragment is `#<redacted>`.
 ///
 /// Text with no `scheme://`, a folder path, is returned as it is.
 pub fn redact_address(url: &str) -> String {
@@ -83,10 +84,14 @@ pub fn redact_address(url: &str) -> String {
                     {
                         format!("region={value}")
                     }
-                    Some(("endpoint", value)) if !value.contains('?') => {
+                    Some(("endpoint", value)) if is_endpoint(value) => {
                         format!("endpoint={value}")
                     }
-                    Some((name, _)) => format!("{name}=<redacted>"),
+                    Some((name @ ("style" | "region" | "endpoint"), _)) => {
+                        format!("{name}=<redacted>")
+                    }
+                    // Any other name may itself be a pasted secret: the pair goes whole.
+                    Some(_) => "<redacted>".to_string(),
                     None if pair.is_empty() => String::new(),
                     None => "<redacted>".to_string(),
                 })
@@ -96,6 +101,17 @@ pub fn redact_address(url: &str) -> String {
         None => rest.to_string(),
     };
     format!("{head}{rest}{fragment}")
+}
+
+/// Whether a `?endpoint=` value is shown: an `http://` or `https://` address with no query of
+/// its own. Any other value, a secret pasted into the wrong setting, is not.
+fn is_endpoint(value: &str) -> bool {
+    let scheme = |s: &str| {
+        value
+            .get(..s.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(s))
+    };
+    (scheme("http://") || scheme("https://")) && !value.contains('?')
 }
 
 impl DdcError {
@@ -861,7 +877,31 @@ mod tests {
             ),
             (
                 "https://host/ddc?access_token=pw&x",
-                "https://host/ddc?access_token=<redacted>&<redacted>",
+                "https://host/ddc?<redacted>&<redacted>",
+            ),
+            // A name that is not one of the three settings goes whole (APIPE-46, N6).
+            (
+                "https://host/ddc?SECRETNAME=x",
+                "https://host/ddc?<redacted>",
+            ),
+            (
+                "s3://b?SECRETNAME=x&region=us-east-1",
+                "s3://b?<redacted>&region=us-east-1",
+            ),
+            ("s3://b?X-Amz-Signature=pw", "s3://b?<redacted>"),
+            // An endpoint is kept only when it is an http or https address.
+            ("s3://b?endpoint=SECRETVALUE", "s3://b?endpoint=<redacted>"),
+            (
+                "s3://b?endpoint=ftp://SECRETVALUE",
+                "s3://b?endpoint=<redacted>",
+            ),
+            (
+                "s3://b?endpoint=https:SECRETVALUE",
+                "s3://b?endpoint=<redacted>",
+            ),
+            (
+                "s3://b?style=virtual&region=ap-south-2&endpoint=http://minio.local:9000",
+                "s3://b?style=virtual&region=ap-south-2&endpoint=http://minio.local:9000",
             ),
             (
                 "s3://b?endpoint=https://h?token=pw",
@@ -878,6 +918,7 @@ mod tests {
         ];
         for (url, shown) in cases {
             assert_eq!(redact_address(url), shown);
+            assert!(!redact_address(url).contains("SECRET"), "{url}");
         }
         let by_hand = DdcError::SharedUrl {
             url: "https://user:pw@host".into(),

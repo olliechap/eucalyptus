@@ -3338,7 +3338,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-22 | todo |
+| P4m | S | APIPE-22 | review |
 
 **Goal.** Two follow-ups from the #920 review of APIPE-44 (the remote shared-cache hardening,
 `reviews/p4m-pr920-review.md`). First (S1): a healthy resolver never makes a request fail. The
@@ -3371,6 +3371,35 @@ once, the places come back). `euc_ddc` unit: `?SECRETNAME=x` and `endpoint=SECRE
 
 **Done when.** `cargo test -p euc_ddc -p euc_ddc_remote`; `cargo run -p xtask -- ci`; the module
 spec's Implementation status and `progress.md` say so.
+
+**Built (review).** As the Change list says. `euc_ddc_remote/src/deadline.rs`: a `Place` is
+shared by the request and its lookup thread and moves from waited-for to left behind (when
+`recv_timeout` gives up, `Place::abandon`) to ended (when the thread ends, by return, unwinding
+or a failed spawn); `Lookups` counts only places left behind whose thread still runs, and
+`Place::take` refuses a new lookup when that count has reached `MAX_LOOKUPS` (16). A lookup that
+answers in time never counts, so a healthy resolver never fails a request however many
+connections open at once. The count is raised before the state changes and given back only by
+the thread that sees "left behind", so it never goes below zero. The bound on threads left behind
+is now `MAX_LOOKUPS` plus the requests already waiting when the cap was reached (each of those
+can still be abandoned), where before it was `MAX_LOOKUPS` in all; the waiting requests are
+bounded by the cook's concurrency, so threads stay bounded. Waiting for a place instead of
+failing (the review's alternative) was not taken: it would hold a request at a hung resolver
+for its whole deadline. `euc_ddc/src/cache.rs`: `redact_address` prints a query pair whose name
+is not `style`, `region` or `endpoint` as `<redacted>` whole, and keeps `endpoint` only when it
+starts with `http://` or `https://` (any letter case) and has no `?`; a malformed value of one
+of the three settings stays `name=<redacted>`. Tests: `deadline::tests::
+more_lookups_than_the_cap_that_answer_in_time_all_succeed` (32 lookups held until all have
+started, so all are in flight at once; all succeed and none counts), the existing
+`hung_lookups_are_capped_and_a_request_past_the_cap_fails_at_once` unchanged and passing;
+`an_address_never_prints_its_password` gains `?SECRETNAME=x`, a secret name before a kept
+region, `?X-Amz-Signature=`, `endpoint=SECRETVALUE`, `endpoint=ftp://…`, `endpoint=https:…`
+(no `//`), and a well-formed `style`, `region` and `http://` endpoint kept, and checks that no
+output holds `SECRET`.
+
+**Still open.** A lowercase `region` value is still kept as long as it is `[a-z0-9-]`, so a
+lowercase hex or base32 token pasted into `region=` would print. Narrowing it (for example to
+the shape of an AWS region, letters, a dash, letters, a dash, a digit) would refuse valid
+S3-compatible regions some stores use, so it is left for a person to decide.
 
 ### APIPE-47 Pre-merge runs the cook tests with meshes and without Opus
 
