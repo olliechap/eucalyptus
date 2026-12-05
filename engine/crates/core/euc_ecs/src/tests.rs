@@ -1461,6 +1461,86 @@ fn registered_names_are_the_worlds_own_copies() {
     );
 }
 
+#[test]
+fn registration_copies_through_the_worlds_interners() {
+    // SCRIPT-23: a plugin library's registration code is its own copy of this crate, whose
+    // sets start empty on every load. It must make its copies through the interners of the
+    // world it registers into, which `World::new` filled with the host's functions. Counting
+    // interners stand in for the host's: every copy registration makes goes through them.
+    use std::cell::Cell;
+    thread_local! {
+        static NAMES: Cell<usize> = const { Cell::new(0) };
+        static LISTS: Cell<usize> = const { Cell::new(0) };
+        static TYPES: Cell<usize> = const { Cell::new(0) };
+    }
+    fn name(text: &'static str) -> &'static str {
+        NAMES.with(|n| n.set(n.get() + 1));
+        intern(text)
+    }
+    fn list(names: &'static [&'static str]) -> &'static [&'static str] {
+        LISTS.with(|n| n.set(n.get() + 1));
+        intern_list(names)
+    }
+    fn type_info(info: &'static euc_reflect::TypeInfo) -> &'static euc_reflect::TypeInfo {
+        TYPES.with(|n| n.set(n.get() + 1));
+        euc_reflect::detached(info)
+    }
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    struct Copied {
+        count: i64,
+    }
+    impl Component for Copied {}
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    struct Shared {
+        level: i32,
+    }
+    impl Resource for Shared {}
+
+    let mut world = World::new(WorldDesc::default());
+    world.interners = Interners {
+        name,
+        list,
+        type_info,
+    };
+    world.register_reflect::<Copied>();
+    world.register_reflected::<Hit>("Hit");
+    world.register_reflect_resource::<Shared>();
+    world.add_system_with(
+        SystemDesc {
+            name: "copied.read",
+            reads: &["Hit"],
+            writes: &[],
+        },
+        |_: &mut World| {},
+    );
+    world.add_system_between("copied.read", "copied.last", plain_desc(), |_| {});
+    world.add_fn_system(plan_pos).unwrap();
+    let names = NAMES.with(Cell::get);
+    let lists = LISTS.with(Cell::get);
+    let types = TYPES.with(Cell::get);
+    // Copied's path, Hit twice (register_reflected and register_component), Shared's path,
+    // three system names, two anchors and plan_pos's one written type, at least.
+    assert!(names >= 9, "names copied through the world: {names}");
+    // Two lists per system desc.
+    assert_eq!(lists, 6, "access lists copied through the world");
+    // Copied and Shared.
+    assert_eq!(types, 2, "type descriptions copied through the world");
+    // A world from `World::new` uses this copy of the crate's own interners.
+    let fresh = World::new(WorldDesc::default());
+    assert!(std::ptr::fn_addr_eq(
+        fresh.interners.name,
+        intern as fn(&'static str) -> &'static str
+    ));
+}
+
+fn plain_desc() -> SystemDesc {
+    SystemDesc {
+        name: "copied.between",
+        reads: &[],
+        writes: &[],
+    }
+}
+
 // ---------- ECS-33: the cached schedule plan ----------
 
 fn plan_pos(mut q: Query<&mut Position>) {

@@ -369,6 +369,43 @@ fn a_pawn_without_sprint_stamina_carries_no_meter() {
     assert!(w.get::<SprintStamina>(own).is_none());
 }
 
+/// A client does nothing with a refill request: one inserted on the owner's pawn is removed
+/// unread on the next frame, and the owner's meter stays the server's.
+#[test]
+fn a_client_refill_request_is_dropped_unread() {
+    let mut scene = Scene::with(
+        1,
+        CLEAN,
+        false,
+        Setup {
+            script: sprint_then_rest,
+            server: no_regen,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    scene.frames(150);
+    let own = scene.own_pawn(0).unwrap();
+    let low = meter(&scene.clients[0].world.lock().unwrap(), own);
+    assert!(low.value() < 0.5, "the sprint drained the meter: {low:?}");
+    scene.clients[0]
+        .world
+        .lock()
+        .unwrap()
+        .insert(own, SetSprintMeter(Stamina::full(&NO_REGEN)))
+        .unwrap();
+    scene.frame();
+    let w = scene.clients[0].world.lock().unwrap();
+    assert!(w.get::<SetSprintMeter>(own).is_none(), "the request stayed");
+    assert_eq!(
+        meter(&w, own).value(),
+        low.value(),
+        "the client set its own meter"
+    );
+    drop(w);
+    assert_eq!(scene.rollbacks(0), 0);
+}
+
 #[test]
 fn a_server_refill_reaches_the_owner_as_one_correction() {
     // The script sprints for 90 ticks and rests; the meter never refills on its own.

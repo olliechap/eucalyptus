@@ -2622,7 +2622,7 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 **Tests.** A server-side refill of an owned pawn's meter reaches the owner's prediction within one round trip on a clean link, with one correction at most, and the meters agree afterwards; an unowned pawn's refill keeps working as today.
 
-**Built (review).** `SetSprintMeter(Stamina)` in `euc_gameplay`: the server (or `gameplay.movement` offline) reads it once before the step gates, puts it in `SprintStamina` and, on a predicted pawn, in `NetSprint`, so the owner gets it as a correction. Tests in both crates' `tests/sprint_stamina.rs`.
+**Built (review).** `SetSprintMeter(Stamina)` in `euc_gameplay`: the server (or `gameplay.movement` offline) reads it once before the step gates, puts it in `SprintStamina` and, on a predicted pawn, in `NetSprint`, so the owner gets it as a correction. Tests in both crates' `tests/sprint_stamina.rs`. After the #925 review (S3): a request inserted on a client was put in the owner's meter by `gameplay.movement` (a misprediction the next correction fixed); `gameplay_net.drop_sprint_requests` now removes it unread before movement, tested by `a_client_refill_request_is_dropped_unread`.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
 

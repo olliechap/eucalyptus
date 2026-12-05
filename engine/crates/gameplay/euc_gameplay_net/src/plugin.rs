@@ -41,6 +41,8 @@ pub const PUBLISH_RIGS: &str = "gameplay_net.publish_rigs";
 /// The client's world system that gives replicated pawns their gameplay components and moves the
 /// ones it does not predict to their newest server state.
 pub const FOLLOW_PAWNS: &str = "gameplay_net.follow_pawns";
+/// Removes every `SetSprintMeter` on a client, unread, before `gameplay.movement` (GAME-55).
+pub const DROP_SPRINT_REQUESTS: &str = "gameplay_net.drop_sprint_requests";
 /// The prediction system that steps networked weapons, after the pawns (GAME-38).
 pub const WEAPON_STEP: &str = "gameplay_net.weapons";
 
@@ -293,6 +295,7 @@ impl GameplayNetPlugin {
                 );
             }
             NetSide::Client => {
+                world.add_system_before(MOVEMENT, desc(DROP_SPRINT_REQUESTS), drop_sprint_requests);
                 // It moves the pawns a client does not predict, so it runs before colliders are
                 // posed from them (NETC-20); the sight blockers keep the same side of the marker.
                 world.add_system_before(POSE_COLLIDERS, desc(FOLLOW_PAWNS), follow_pawns);
@@ -723,6 +726,21 @@ fn publish_params(world: &mut World, e: Entity) {
     }
     let net = NetMovementParams::capture(params);
     let _ = world.insert(e, net);
+}
+
+/// [`DROP_SPRINT_REQUESTS`]: a client drops every [`SetSprintMeter`] unread, before
+/// `gameplay.movement` would put it in a pawn's meter: the server's meter is the owner's source.
+fn drop_sprint_requests(world: &mut World) {
+    loop {
+        let next = world
+            .query_filtered::<Entity, With<SetSprintMeter>>()
+            .iter(world)
+            .next();
+        let Some(e) = next else {
+            return;
+        };
+        let _ = world.remove::<SetSprintMeter>(e);
+    }
 }
 
 /// A client's `gameplay_net.follow_pawns`: a replicated pawn gets its gameplay components (a

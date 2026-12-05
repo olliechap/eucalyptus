@@ -636,11 +636,10 @@ impl NetAnimPlugin {
                     |w: &mut World| release(w, true),
                 );
                 world.add_system_after(euc_animation::EVALUATE, desc(PUBLISH_ANIM), publish);
-                world.add_system_after(
-                    euc_animation::MOUNTS,
-                    desc(crate::PUBLISH_SEATS),
-                    crate::riders::publish_seats,
-                );
+                world.add_system_after(euc_animation::MOUNTS, desc(crate::PUBLISH_SEATS), {
+                    let mut seats = crate::riders::PublishSeats::default();
+                    move |w: &mut World| seats.run(w)
+                });
             }
             NetAnimSide::Client => {
                 world.add_system_between(
@@ -659,7 +658,10 @@ impl NetAnimPlugin {
                     FOLLOW_ANIM,
                     euc_animation::EVALUATE,
                     desc(crate::FOLLOW_SEATS),
-                    crate::riders::follow_seats,
+                    {
+                        let mut seats = crate::riders::FollowSeats::default();
+                        move |w: &mut World| seats.run(w)
+                    },
                 );
             }
         }

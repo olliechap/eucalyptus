@@ -412,9 +412,10 @@ pub enum EcsError {
 /// hands them back as `&'static str`. Names a plugin library passes point into that library,
 /// which is unmapped when it unloads, so the world stores this copy instead: it is on the heap,
 /// which a library's unload does not touch. Names are registered once per type or system, so
-/// the copies are bounded by the distinct names the process has seen (and, in development,
-/// once more per library load, since a library carries its own copy of this function's set).
-pub(crate) fn intern(name: &'static str) -> &'static str {
+/// the copies are bounded by the distinct names the process has seen. A world reaches this
+/// function through [`Interners`], which [`World::new`] fills, so a plugin library that
+/// registers into the host's world uses the host's set, not its own copy of it (SCRIPT-23).
+fn intern(name: &'static str) -> &'static str {
     static NAMES: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
     let mut names = NAMES
@@ -449,12 +450,42 @@ fn intern_list(names: &'static [&'static str]) -> &'static [&'static str] {
     copy
 }
 
-/// A copy of `desc` that holds only interned names (SCRIPT-15, SCRIPT-17).
-fn interned_desc(desc: SystemDesc) -> SystemDesc {
-    SystemDesc {
-        name: intern(desc.name),
-        reads: intern_list(desc.reads),
-        writes: intern_list(desc.writes),
+/// Where a world makes its copies of the names, access lists and type descriptions it is given
+/// (SCRIPT-15, SCRIPT-17): [`intern`], [`intern_list`] and [`euc_reflect::detached`], as the
+/// copy of this crate that ran [`World::new`] compiled them (SCRIPT-23).
+///
+/// Each of those keeps its copies in a set that is a static of the crate that holds it. A plugin
+/// library links its own copy of `euc_ecs` and `euc_reflect`, so had its registration called
+/// them directly, every load of the library would start from an empty set and leak one more
+/// copy of everything it registers. Registration calls through the world's pointers instead,
+/// which name the host's functions when the host made the world, so copies are shared across
+/// loads and bounded by the distinct descriptions the process has seen. Only registration reads
+/// them; no tick does.
+///
+/// A world a library makes with its own `World::new` holds that library's functions, like its
+/// systems' closures and vtables, so it must not outlive the library.
+#[derive(Clone, Copy)]
+struct Interners {
+    name: fn(&'static str) -> &'static str,
+    list: fn(&'static [&'static str]) -> &'static [&'static str],
+    type_info: fn(&'static euc_reflect::TypeInfo) -> &'static euc_reflect::TypeInfo,
+}
+
+impl Interners {
+    /// This copy of the crate's own functions.
+    const OWN: Self = Self {
+        name: intern,
+        list: intern_list,
+        type_info: euc_reflect::detached,
+    };
+
+    /// A copy of `desc` that holds only interned names (SCRIPT-15, SCRIPT-17).
+    fn desc(self, desc: SystemDesc) -> SystemDesc {
+        SystemDesc {
+            name: (self.name)(desc.name),
+            reads: (self.list)(desc.reads),
+            writes: (self.list)(desc.writes),
+        }
     }
 }
 
@@ -833,6 +864,8 @@ pub struct World {
     /// Reused by [`World::restore_columns`], so a steady-state restore allocates nothing.
     rollback_scratch: rollback::Scratch,
     removal_capacity: usize,
+    /// The copies' interners, the host's when the host made this world (SCRIPT-23).
+    interners: Interners,
 }
 
 impl World {
@@ -873,6 +906,7 @@ impl World {
             removals: None,
             rollback_scratch: rollback::Scratch::default(),
             removal_capacity: removals::clamp_capacity(desc.removal_log_capacity),
+            interners: Interners::OWN,
         };
         // By `TypeId`, so no `ComponentId` is allocated and no world's ids shift.
         world.hook::<EntityGuid>(guid::GUID_HOOKS);
@@ -974,7 +1008,7 @@ impl World {
         }
         self.registry.push(CompReg {
             id,
-            name: intern(name),
+            name: (self.interners.name)(name),
             type_id: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
             sparse,
@@ -1500,10 +1534,10 @@ impl World {
     ) {
         self.schedule_version += 1;
         self.systems.push(SystemEntry {
-            desc: interned_desc(desc),
+            desc: self.interners.desc(desc),
             label: ScheduleLabel::Tick,
-            before: Some(intern(before)),
-            after: Some(intern(after)),
+            before: Some((self.interners.name)(before)),
+            after: Some((self.interners.name)(after)),
             run_if: None,
             body: Body::Legacy(Box::new(system)),
             access: None,
@@ -1675,7 +1709,7 @@ impl World {
             debug_assert!(false, "the component name `{name}` is reserved");
             return;
         }
-        let name = intern(name);
+        let name = (self.interners.name)(name);
         self.register_component::<T>(name, self.is_sparse::<T>());
         if self.codecs.iter().any(|codec| codec.name == name) {
             return;
@@ -1697,7 +1731,7 @@ impl World {
     /// snapshot codec and the reflected entry.
     pub fn register_reflect<T: Component + euc_reflect::FromReflect>(&mut self) {
         let info = T::type_info();
-        let name = intern(info.path);
+        let name = (self.interners.name)(info.path);
         // `EntityGuid` is built in: every world reads it by name and snapshots it as a fixed
         // column, so registering it changes nothing. Its short name is reserved for it, and
         // `ChildOf`'s for the hierarchy.
@@ -1718,7 +1752,7 @@ impl World {
         }
         self.reflected.push(ReflectReg {
             name,
-            info: euc_reflect::TypeRef::to(euc_reflect::detached(T::type_info())),
+            info: euc_reflect::TypeRef::to((self.interners.type_info)(T::type_info())),
             get: |world, entity| world.get::<T>(entity).map(euc_reflect::Reflect::to_value),
             set: |world, entity, value| {
                 let component = T::from_value(value).map_err(|err| EcsError::Reflect {
@@ -1857,10 +1891,10 @@ impl World {
         if self.reflected_resources.iter().any(|reg| reg.name == name) {
             return;
         }
-        let name = intern(name);
+        let name = (self.interners.name)(name);
         self.reflected_resources.push(ResourceReg {
             name,
-            info: euc_reflect::TypeRef::to(euc_reflect::detached(R::type_info())),
+            info: euc_reflect::TypeRef::to((self.interners.type_info)(R::type_info())),
             get: |world| world.resource::<R>().map(euc_reflect::Reflect::to_value),
         });
     }
@@ -2143,21 +2177,22 @@ impl World {
     ) {
         // The anchors and the access's type names are the world's own copies too: a library
         // plugin's system names them from the library (SCRIPT-17).
+        let interners = self.interners;
         let (before, after) = match anchor {
-            Some(Anchor::Before(name)) => (Some(intern(name)), None),
-            Some(Anchor::After(name)) => (None, Some(intern(name))),
+            Some(Anchor::Before(name)) => (Some((interners.name)(name)), None),
+            Some(Anchor::After(name)) => (None, Some((interners.name)(name))),
             None => (None, None),
         };
         self.schedule_version += 1;
         self.systems.push(SystemEntry {
-            desc: interned_desc(desc),
+            desc: interners.desc(desc),
             label,
             before,
             after,
             run_if,
             boxed: matches!(body, Body::Boxed(_)),
             body,
-            access: access.map(query::Access::interned),
+            access: access.map(|access| access.interned(interners.name)),
             nanos: 0,
         });
     }

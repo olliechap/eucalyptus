@@ -234,8 +234,8 @@ impl TypeRef {
 ///
 /// Copies are kept until the process exits, one per distinct description (two descriptions
 /// that read the same, nested types included, share one), so they are bounded by the types the
-/// process has seen and, in development, once more per library load, since a library carries
-/// its own copy of this function's set.
+/// process has seen. A library carries its own copy of this function and its set, so a world
+/// calls the copy the host's `euc_ecs` names in `World::new`, never the library's (SCRIPT-23).
 pub fn detached(info: &'static TypeInfo) -> &'static TypeInfo {
     static COPIES: std::sync::Mutex<BTreeMap<String, &'static TypeInfo>> =
         std::sync::Mutex::new(BTreeMap::new());

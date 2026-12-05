@@ -18,7 +18,7 @@
 //! is predicted.
 
 use euc_animation::{AnimGraphInstance, RiderSeat, SocketAttach};
-use euc_ecs::{Component, Entity, With, World};
+use euc_ecs::{Component, Entity, QueryState, With, World};
 use euc_math::{Quat, Transform, Vec3};
 use euc_netcode::Predicted;
 use euc_reflect::Reflect;
@@ -133,39 +133,53 @@ impl NetRiderSeat {
     }
 }
 
-fn sorted(mut ids: Vec<Entity>) -> Vec<Entity> {
+/// Networked riders with a seat.
+type SeatedRiders = QueryState<Entity, (With<RiderSeat>, With<NetReplicate>)>;
+/// Replicated entities with a seat.
+type SeatedReplicas = QueryState<Entity, (With<RiderSeat>, With<NetId>)>;
+/// Replicated entities that play a graph, with their ids.
+type PlayingReplicas = QueryState<(Entity, &'static NetId), With<AnimGraphInstance>>;
+
+fn sort_dedup(ids: &mut Vec<Entity>) {
     ids.sort_unstable_by_key(|e| e.to_bits());
     ids.dedup();
-    ids
 }
 
-/// [`PUBLISH_SEATS`]: each networked rider's seat, written only when it changed, and removed
-/// from a networked entity that is no longer seated.
-pub(crate) fn publish_seats(world: &mut World) {
-    let mut riders: Vec<Entity> = world
-        .query_filtered::<Entity, (With<RiderSeat>, With<NetReplicate>)>()
-        .iter(world)
-        .collect();
-    riders.extend(
-        world
-            .query_filtered::<Entity, With<NetRiderSeat>>()
-            .iter(world),
-    );
-    for e in sorted(riders) {
-        let net = world.get::<RiderSeat>(e).and_then(|seat| {
-            let mount = world.get::<NetId>(seat.mount)?.0;
-            let instance = world.get::<AnimGraphInstance>(seat.mount)?;
-            NetRiderSeat::capture(seat, mount, instance)
-        });
-        match net {
-            Some(net) => {
-                if world.get::<NetRiderSeat>(e) != Some(&net) {
-                    let _ = world.insert(e, net);
+/// [`PUBLISH_SEATS`]'s queries and list, kept across ticks so a steady tick allocates nothing.
+#[derive(Default)]
+pub(crate) struct PublishSeats {
+    seated: Option<SeatedRiders>,
+    mirrored: Option<QueryState<Entity, With<NetRiderSeat>>>,
+    riders: Vec<Entity>,
+}
+
+impl PublishSeats {
+    /// Each networked rider's seat, written only when it changed, and removed from a networked
+    /// entity that is no longer seated.
+    pub(crate) fn run(&mut self, world: &mut World) {
+        let riders = &mut self.riders;
+        riders.clear();
+        let seated = self.seated.get_or_insert_with(|| QueryState::new(world));
+        riders.extend(seated.iter(world));
+        let mirrored = self.mirrored.get_or_insert_with(|| QueryState::new(world));
+        riders.extend(mirrored.iter(world));
+        sort_dedup(riders);
+        for &e in riders.iter() {
+            let net = world.get::<RiderSeat>(e).and_then(|seat| {
+                let mount = world.get::<NetId>(seat.mount)?.0;
+                let instance = world.get::<AnimGraphInstance>(seat.mount)?;
+                NetRiderSeat::capture(seat, mount, instance)
+            });
+            match net {
+                Some(net) => {
+                    if world.get::<NetRiderSeat>(e) != Some(&net) {
+                        let _ = world.insert(e, net);
+                    }
                 }
-            }
-            None => {
-                if world.get::<NetRiderSeat>(e).is_some() {
-                    let _ = world.remove::<NetRiderSeat>(e);
+                None => {
+                    if world.get::<NetRiderSeat>(e).is_some() {
+                        let _ = world.remove::<NetRiderSeat>(e);
+                    }
                 }
             }
         }
@@ -181,60 +195,79 @@ fn same_seat(current: &RiderSeat, wanted: &RiderSeat) -> bool {
         && current.blend_s.to_bits() == wanted.blend_s.to_bits()
 }
 
-/// [`FOLLOW_SEATS`]: each replicated rider the client does not predict sits where its mirror
-/// says; a replicated entity whose mirror went stands up.
-pub(crate) fn follow_seats(world: &mut World) {
-    let riders = sorted(
-        world
-            .query_filtered::<Entity, With<NetRiderSeat>>()
-            .iter(world)
-            .collect(),
-    );
-    let mut mounts: Vec<(NetEntity, Entity)> = Vec::new();
-    if !riders.is_empty() {
-        mounts = world
-            .query::<(Entity, &NetId)>()
-            .iter(world)
-            .map(|(e, id)| (id.0, e))
-            .collect();
-        mounts.sort_unstable_by_key(|(id, e)| (id.to_bits(), e.to_bits()));
-    }
-    for e in riders {
-        if world.get::<Predicted>(e).is_some() {
-            continue;
+/// [`FOLLOW_SEATS`]'s queries and lists, kept across ticks so a steady tick allocates nothing.
+#[derive(Default)]
+pub(crate) struct FollowSeats {
+    mirrored: Option<QueryState<Entity, With<NetRiderSeat>>>,
+    playing: Option<PlayingReplicas>,
+    seated: Option<SeatedReplicas>,
+    riders: Vec<Entity>,
+    /// Replicated entities that play a graph by `NetEntity` bits, sorted, for a binary search
+    /// per rider.
+    mounts: Vec<(u32, Entity)>,
+}
+
+impl FollowSeats {
+    /// Each replicated rider the client does not predict sits where its mirror says; a
+    /// replicated entity whose mirror went stands up.
+    pub(crate) fn run(&mut self, world: &mut World) {
+        let Self {
+            mirrored,
+            playing,
+            seated,
+            riders,
+            mounts,
+        } = self;
+        riders.clear();
+        let mirrored = mirrored.get_or_insert_with(|| QueryState::new(world));
+        riders.extend(mirrored.iter(world));
+        sort_dedup(riders);
+        mounts.clear();
+        if !riders.is_empty() {
+            // A mount plays a graph, so only replicated entities with one are candidates.
+            let playing = playing.get_or_insert_with(|| QueryState::new(world));
+            mounts.extend(playing.iter(world).map(|(e, id)| (id.0.to_bits(), e)));
+            mounts.sort_unstable_by_key(|(id, e)| (*id, e.to_bits()));
         }
-        let Some(net) = world.get::<NetRiderSeat>(e).copied() else {
-            continue;
-        };
-        // The mount, once it is here and plays its graph; until then the rider waits.
-        let Some(mount) = mounts
-            .iter()
-            .find(|(id, _)| *id == net.mount)
-            .map(|(_, m)| *m)
-        else {
-            continue;
-        };
-        let Some(wanted) = world
-            .get::<AnimGraphInstance>(mount)
-            .and_then(|i| net.rider_seat(mount, i))
-        else {
-            continue;
-        };
-        if world
-            .get::<RiderSeat>(e)
-            .is_some_and(|s| same_seat(s, &wanted))
-        {
-            continue;
+        for &e in riders.iter() {
+            if world.get::<Predicted>(e).is_some() {
+                continue;
+            }
+            let Some(net) = world.get::<NetRiderSeat>(e).copied() else {
+                continue;
+            };
+            // The mount, once it is here and plays its graph; until then the rider waits.
+            let id = net.mount.to_bits();
+            let Some(&(_, mount)) = mounts
+                .get(mounts.partition_point(|(m, _)| *m < id))
+                .filter(|(m, _)| *m == id)
+            else {
+                continue;
+            };
+            let Some(wanted) = world
+                .get::<AnimGraphInstance>(mount)
+                .and_then(|i| net.rider_seat(mount, i))
+            else {
+                continue;
+            };
+            if world
+                .get::<RiderSeat>(e)
+                .is_some_and(|s| same_seat(s, &wanted))
+            {
+                continue;
+            }
+            let _ = world.insert(e, wanted);
         }
-        let _ = world.insert(e, wanted);
-    }
-    let unseated: Vec<Entity> = world
-        .query_filtered::<Entity, (With<RiderSeat>, With<NetId>)>()
-        .iter(world)
-        .filter(|e| world.get::<NetRiderSeat>(*e).is_none() && world.get::<Predicted>(*e).is_none())
-        .collect();
-    for e in sorted(unseated) {
-        let _ = world.remove::<RiderSeat>(e);
+        // A replicated rider whose mirror went stands up.
+        riders.clear();
+        let seated = seated.get_or_insert_with(|| QueryState::new(world));
+        riders.extend(seated.iter(world).filter(|e| {
+            world.get::<NetRiderSeat>(*e).is_none() && world.get::<Predicted>(*e).is_none()
+        }));
+        sort_dedup(riders);
+        for &e in riders.iter() {
+            let _ = world.remove::<RiderSeat>(e);
+        }
     }
 }
 

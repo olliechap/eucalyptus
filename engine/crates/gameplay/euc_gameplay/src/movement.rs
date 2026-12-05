@@ -217,8 +217,8 @@ impl SprintStamina {
 /// reads it for a pawn it steps, and `euc_gameplay_net`'s pawn step reads it for a predicted
 /// pawn, writing the meter into the pawn's `NetSprint` so the owner gets it as a correction like
 /// any other server state. A pawn without [`SprintStamina`] drops it. On a client it does
-/// nothing: the server's meter is the owner's source. The params are set on [`SprintStamina`]
-/// itself.
+/// nothing: the server's meter is the owner's source, and `euc_gameplay_net` removes it unread
+/// on the client's next tick. The params are set on [`SprintStamina`] itself.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SetSprintMeter(pub Stamina);
 

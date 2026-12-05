@@ -96,8 +96,8 @@ pub use mirror::{
 };
 pub use outcome::{PendingOutcomes, MAX_PENDING_PER_CLIENT};
 pub use plugin::{
-    make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, FOLLOW_PAWNS, HAND_OVER,
-    NO_ROOT_MOTION, PAWN_STEP, PROJECTILE_STEP, PUBLISH_RIGS, WEAPON_STEP,
+    make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, DROP_SPRINT_REQUESTS,
+    FOLLOW_PAWNS, HAND_OVER, NO_ROOT_MOTION, PAWN_STEP, PROJECTILE_STEP, PUBLISH_RIGS, WEAPON_STEP,
 };
 pub use projectile::{
     NetProjectile, NetProjectileClass, NetProjectileSpec, PROJECTILE_POSITION_RANGE,

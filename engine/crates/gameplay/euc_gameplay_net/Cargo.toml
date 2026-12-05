@@ -67,6 +67,10 @@ harness = false
 name = "anim_predict_alloc"
 harness = false
 
+[[test]]
+name = "seat_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

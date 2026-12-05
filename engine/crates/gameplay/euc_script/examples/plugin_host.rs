@@ -26,7 +26,9 @@
 //!
 //! With `--leak N V1` (SCRIPT-17, review S1) the host loads and unloads V1 N times and prints
 //! what each reload leaks: the bytes of the world's copies of V1's reflected types, names and
-//! access lists, and the process's resident growth per reload (Linux), after a warm-up.
+//! access lists, how many of those bytes are copies no earlier load made (0 since SCRIPT-23:
+//! a library registers through the host's interners), and the process's resident growth per
+//! reload (Linux), after a warm-up.
 
 use std::path::{Path, PathBuf};
 
@@ -225,8 +227,10 @@ fn type_info(v1: &Path) {
     };
     print("unloaded");
     let (mut again, info_again, _) = take(&mut host);
-    // A library carries its own copy of the copies' set, so a new load makes a new copy.
+    // The library registers through the host's interners (SCRIPT-23), so the new load is
+    // handed the copy the first one made.
     println!("reloaded {}", describe(info_again));
+    println!("reloaded same copy {}", std::ptr::eq(info, info_again));
     host.unload_plugin(&mut again).expect("unload again");
     drop(again);
     println!("v1 mapped {}", mapped(v1));
@@ -284,56 +288,80 @@ fn resident() -> Option<u64> {
     Some(pages * 4096)
 }
 
-/// What one reload of `v1` leaks (SCRIPT-17, review S1): the copies' bytes, counted from the
-/// world's descriptions, and the resident growth per reload over `n` reloads after a warm-up.
+/// What one reload of `v1` leaks (SCRIPT-17, review S1; SCRIPT-23): the copies' bytes,
+/// counted from the world's descriptions, the bytes of those copies that no earlier load made
+/// (each name, list and description counted once, by address), and the resident growth per
+/// reload over `n` reloads after a warm-up.
 fn leak(n: usize, v1: &Path) {
     let mut host = ScriptHost::new();
     host.set_world_setup(|| World::new(WorldDesc::default()));
-    let mut cycle = || -> usize {
+    // Every copy any load has handed out, by address.
+    let mut known: Vec<usize> = Vec::new();
+    let mut cycle = || -> (usize, usize) {
         let mut world = World::new(WorldDesc::default());
         host.load_plugin(v1, &mut world).expect("load v1");
         world.run_schedule();
         let mut seen = Vec::new();
         let mut bytes = 0;
+        let mut fresh = 0;
+        let mut count = |at: usize, size: usize, known: &mut Vec<usize>| {
+            bytes += size;
+            if !known.contains(&at) {
+                known.push(at);
+                fresh += size;
+            }
+        };
         let reflected: Vec<&'static str> = world.reflected_names().collect();
         for name in &reflected {
-            bytes += name.len();
+            count(name.as_ptr() as usize, name.len(), &mut known);
             if let Ok(info) = world.reflected_info(name) {
-                bytes += copy_bytes(info, &mut seen);
+                let size = copy_bytes(info, &mut seen);
+                count(std::ptr::from_ref(info) as usize, size, &mut known);
             }
         }
         let systems: Vec<&'static str> = world.system_names().collect();
         for system in systems {
-            bytes += system.len();
+            count(system.as_ptr() as usize, system.len(), &mut known);
             if let Some(desc) = world.system_desc(system) {
-                let list = |names: &[&str]| -> usize {
-                    std::mem::size_of_val(names) + names.iter().map(|n| n.len()).sum::<usize>()
-                };
-                bytes += list(desc.reads) + list(desc.writes);
+                for names in [desc.reads, desc.writes] {
+                    let size =
+                        std::mem::size_of_val(names) + names.iter().map(|n| n.len()).sum::<usize>();
+                    count(names.as_ptr() as usize, size, &mut known);
+                }
             }
         }
-        bytes += (0..u16::MAX)
+        let components: Vec<&'static str> = (0..u16::MAX)
             .map_while(|id| world.component_name(ComponentId(id)))
-            .map(str::len)
-            .sum::<usize>();
+            .collect();
+        for name in components {
+            count(name.as_ptr() as usize, name.len(), &mut known);
+        }
         host.unload_plugin(&mut world).expect("unload");
         drop(world);
-        bytes
+        (bytes, fresh)
     };
-    let copies = cycle();
+    let (copies, _) = cycle();
+    let mut grown = 0;
     for _ in 0..10 {
-        assert_eq!(cycle(), copies, "every load makes the same copies");
+        let (bytes, fresh) = cycle();
+        assert_eq!(bytes, copies, "every load hands out the same copies");
+        grown += fresh;
     }
     let before = resident();
     for _ in 0..n {
-        cycle();
+        grown += cycle().1;
     }
+    let reloads = n + 10;
     match (before, resident()) {
         (Some(before), Some(after)) => println!(
-            "copies {copies} bytes per reload; resident {} bytes per reload over {n}",
+            "copies {copies} bytes per load; new copies {grown} bytes over {reloads} reloads; \
+             resident {} bytes per reload over {n}",
             after.saturating_sub(before) / n as u64
         ),
-        _ => println!("copies {copies} bytes per reload; resident unknown"),
+        _ => println!(
+            "copies {copies} bytes per load; new copies {grown} bytes over {reloads} reloads; \
+             resident unknown"
+        ),
     }
 }
 
