@@ -38,8 +38,9 @@ fn check(scene: &Scene, resolved: &[HitResolved], min_agreement: f64, in_window:
         if in_window {
             assert_eq!(v.too_old, 0, "shooter {}: {v:?}", 2 * k);
         }
-        // Every claim matched a shot the server fired.
+        // Every claim matched a shot the server fired, and no view was degraded (ACHT-17).
         assert_eq!(v.unmatched, 0, "shooter {}: {v:?}", 2 * k);
+        assert_eq!(v.degraded, 0, "shooter {}: {v:?}", 2 * k);
         if let Some(agreement) = v.agreement() {
             assert!(
                 agreement >= min_agreement,
@@ -72,6 +73,99 @@ fn claims_agree_with_the_servers_rewound_trace() {
     let mut scene = hitreg(4, CLEAN);
     let resolved = run(&mut scene);
     check(&scene, &resolved, 0.99, true);
+}
+
+/// ACHT-17: a shot whose rewound view would miss a static dropped from physics' rewind window
+/// is not judged through it. Partway through the CI cut, more statics than
+/// `physics.rewind_max_colliders` are removed in one tick, so the window drops some: for the
+/// window's length every shot's view is refused, the shot traces the live world, and its claim
+/// counts as `degraded`, out of agreement, with no rewind and no trace for anti-cheat's
+/// re-trace. The claims before and after agree as in the honest run.
+#[test]
+fn a_shot_through_a_window_that_dropped_a_static_traces_the_live_world() {
+    use euc_math::{DVec3, Vec3, WorldPos};
+    use euc_physics::{BodyDesc, BodyKind, ColliderDesc, PhysicsWorld, ShapeRef};
+    let mut scene = hitreg(4, CLEAN);
+    // Statics far below the course, made before the run so their creation is outside every
+    // view, one more than the rewind window keeps.
+    let walls = {
+        let mut w = scene.server_world.lock().unwrap();
+        let physics = w.resource_mut::<PhysicsWorld>().unwrap();
+        let room = physics.desc().rewind_max_colliders as usize;
+        (0..=room)
+            .map(|k| {
+                let at = WorldPos(DVec3::new(
+                    (k % 100) as f64 * 3.0,
+                    -500.0,
+                    (k / 100) as f64 * 3.0,
+                ));
+                let body = physics
+                    .create_body(&BodyDesc::new(BodyKind::Static, at))
+                    .unwrap();
+                physics
+                    .attach_collider(
+                        body,
+                        &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.5, 0.5, 0.5))),
+                    )
+                    .unwrap();
+                body
+            })
+            .collect::<Vec<_>>()
+    };
+    scene.connect_and_own();
+    let mut resolved = Vec::new();
+    for t in 0..SCRIPT + 60 {
+        if t == SCRIPT / 2 {
+            let mut w = scene.server_world.lock().unwrap();
+            let physics = w.resource_mut::<PhysicsWorld>().unwrap();
+            for &wall in &walls {
+                physics.destroy_body(wall).unwrap();
+            }
+        }
+        scene.frame();
+        resolved.extend(
+            scene
+                .server_world
+                .lock()
+                .unwrap()
+                .read_events::<HitResolved>(),
+        );
+    }
+    let (lag, dropped) = {
+        let w = scene.server_world.lock().unwrap();
+        let lag = w.resource::<LagCompensator>().unwrap().stats();
+        let dropped = w
+            .resource::<PhysicsWorld>()
+            .unwrap()
+            .rewind()
+            .unwrap()
+            .stats()
+            .dropped_statics;
+        (lag, dropped)
+    };
+    assert!(dropped > 0, "the window dropped a static");
+    let all = verdicts(&scene);
+    let degraded: u64 = all.iter().map(|v| v.degraded).sum();
+    eprintln!(
+        "degraded views {}, degraded claims {degraded}: {all:?}",
+        lag.degraded
+    );
+    assert!(degraded > 0, "{all:?}");
+    assert!(lag.degraded >= degraded, "{lag:?}");
+    assert_eq!(lag.verdicts.degraded, degraded);
+    // A degraded claim is judged live: no rewind, and no trace for a re-trace in its view.
+    let live = resolved.iter().filter(|r| r.rewind_ms == 0.0).count() as u64;
+    assert!(live >= degraded, "{live} live of {degraded} degraded");
+    assert!(resolved
+        .iter()
+        .filter(|r| r.rewind_ms == 0.0)
+        .all(|r| r.trace.is_none()));
+    // The rest are judged as in the honest run, and the shots were not lost.
+    for v in &all {
+        assert!(v.claims() >= 40, "{v:?}");
+        assert_eq!((v.origin_mismatch, v.unmatched), (0, 0), "{v:?}");
+        assert!(v.agreement().unwrap() >= 0.99, "{v:?}");
+    }
 }
 
 /// Aimed at the head of a strafing, turning target, drawn 80 ms or more behind its newest state:

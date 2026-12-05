@@ -994,11 +994,17 @@ Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-52, ACHT-01 | todo |
+| P4m | S | NETC-52, ACHT-01 | review |
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, NETC-52). A removed static, such as a destroyed wall or door, that was dropped from physics' rewind window is missing from a view taken before its removal. A shot the victim saw as blocked can then be accepted through it. A player who removes many statics quickly can push older ones past `physics.rewind_max_colliders`. NETC-52 counts such views server-wide in `LagCompensationStats::degraded`, but a server-wide count cannot discount one verdict. Decide the policy per hit through `RewindBuffer::misses_dropped_static(view_time)`: reject the hit, re-check it against the present-time statics, or only discount it in the verdict signals. Have the ACHT soak report `degraded` beside its hit counts.
 
 **Done when.** A hit judged through a degraded view follows the chosen policy, an honest hit with no dropped static is unchanged, the soak reports `degraded`, and `cargo run -p xtask -- ci`. Detection changes get a person's review.
+
+**Built.** The policy is a live re-trace. `LagCompensator::view_at` and `view_back` refuse a view at a time `RewindBuffer::misses_dropped_static` answers true for, with the new `NetcodeError::DegradedView`, and count it in `LagCompensationStats::degraded` (in neither `views` nor `view_failures` now). The server's hitscan view (`euc_gameplay_net` `server_hitscan_view`) then traces the shot in the live world, a live fallback, and returns the shot with the new `ViewCheck::Degraded` (`ShotView::degraded`; `rewinds()` is false for it). Its claim is counted in the new `VerdictCounts::degraded`, outside agreement as `warmup` is, with no rewind and no `HitTrace`, so ACHT-05's re-trace does not run in a view it cannot trust; a late claim carries the same check. A projectile's degraded `view_back` falls back to the live world through the existing path. Cover views are still built and counted, since they only refuse hits. Why this policy: refusing the hit would cost every honest hit for a window after mass destruction; only discounting it would still apply damage through the missing wall; tracing live gives damage from where things are now, which is never through a wall that still stands. Tests: `euc_netcode` `views_taken_while_the_window_has_dropped_a_static_are_degraded` (the shot's view refused, the cover views still built), `a_lag_past_the_window_rewinds_to_its_oldest_tick` (`degraded()` stops a rewind) and the verdict-count test (degraded claims out of agreement); `euc_gameplay_net` `a_shot_through_a_window_that_dropped_a_static_traces_the_live_world` (6,001 statics removed in one tick mid-run: the window drops statics, the shots in it are degraded, judged live with no trace, and the rest agree at 0.99 or better); `hitreg.rs`'s `check` asserts no degraded claim on an honest run; the two- and ten-minute bot soaks print views built, `degraded`, live fallbacks and degraded claims beside their hit counts and assert none (the two-minute soak: 8,889 claims, 8,894 views, 0 degraded).
+
+Provisional on: NETC-52 (review).
+
+Still open (person checks): the policy itself is a detection change for a person's review (module rule 3); NETC-52 carries no person check of its own.
 
 ## Module rules for implementers
 

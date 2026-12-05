@@ -393,6 +393,11 @@ pub enum NetcodeError {
         now: u64,
         max_ticks: u32,
     },
+    /// A view time a static dropped from physics' rewind window would have changed
+    /// (`RewindBuffer::misses_dropped_static`): the view could miss a removed wall, so it is
+    /// refused and the shot traces the live world (ACHT-17).
+    #[error("view time at tick {view_tick} misses a static dropped from the rewind window")]
+    DegradedView { view_tick: u64 },
 }
 
 /// The furthest ahead of the server a client's input may be, in whole ticks:
