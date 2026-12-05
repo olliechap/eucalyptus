@@ -551,9 +551,10 @@ kept: versions, times, an ISO timestamp, paths, a SHA-256 hash with and without 
 prefix, a MAC address, a hex pair and email-like text that is not an address; then non-ASCII
 next to each delimiter, which must not panic). The review's inputs are among them:
 `src:2001:db8::1`, `peer:fe80::1%eth0` and `Peer{addr:2001:db8::1}` (M1); `jöe@example.com`,
-`o'brien@example.com`, `a&b@example.com`, `jo@[192.0.2.1]`, `jo@exämple.com` and
-`jo@example.xn--p1ai`, each to a bare `<redacted>` (M2). Test emails use reserved names only
-(`example.com`, `b.example`, `b.test`; M3).
+`o'brien@example.com`, `a&b@example.com`, `jo@[192.0.2.1]`, `jo@exämple.test` and
+`jo@example.xn--zckzah`, each to a bare `<redacted>` (M2). Test emails use reserved names only
+(`example.com`, `b.example`, `b.test`, `exämple.test`, and IANA's reserved IDN test TLDs
+`xn--zckzah` and `испытание`; M3, M3b).
 `a_capture_log_redacts_addresses_and_emails_in_values` (a real capture's `log.txt`: `from`,
 `to`, `reply` and a Debug `link` lose their addresses in place; `version`, `at`, `system` and a
 hash are written as they are).

@@ -1483,9 +1483,10 @@ mod tests {
             ("a&b@example.com", "<redacted>"),
             ("jo@[192.0.2.1]", "<redacted>"),
             ("jo@[IPv6:2001:db8::1]", "<redacted>"),
-            ("jo@exämple.com", "<redacted>"),
-            ("jo@example.xn--p1ai", "<redacted>"),
-            ("to jo@пример.рф.", "to <redacted>."),
+            ("jo@exämple.test", "<redacted>"),
+            // xn--zckzah and испытание (xn--80akhbyknj4f) are IANA's reserved IDN test TLDs.
+            ("jo@example.xn--zckzah", "<redacted>"),
+            ("to jo@пример.испытание.", "to <redacted>."),
             ("<a@b.example>", "<<redacted>>"),
             (
                 "10.0.0.1 and ::1 and a@b.test",
