@@ -986,6 +986,8 @@ in `engine/ci/det-math/allow.ron`. Write them as `x * x`, the same bits, and rem
 
 **Built.** `visibility.rs` squares the hearing range and each source's distance as `x * x` (the bits `powi(2)` gave), and `engine/ci/det-math/allow.ron` has no `euc_anticheat` entry. `xtask check-det-math` and `cargo test -p euc_anticheat` pass.
 
+Provisional on: VER-41 (review).
+
 ### ACHT-17 A policy for hits judged through a degraded rewind
 
 | Milestone | Size | Depends on | Status |

@@ -2240,6 +2240,8 @@ entry. With strict mode off the delays are unchanged.
 
 **Built.** `euc_math::det` gains `pow_f64` (beside `exp_f64`) and `soft::pow64`, the `f64` form of the soft `pow` with the same IEEE special cases. The conditioner's Pareto jitter calls `det::pow_f64`, so a seeded soak's link has the same delays on every platform in strict mode, and with strict mode off it is `f64::powf`, the delays unchanged. `det`'s tests check the switch gives the platform bits off and the soft bits on, the special cases against `powf`, and the Pareto range (u in [1e-9, 1), exponent -1/shape) within 1e-12 relative. `engine/ci/det-math/allow.ron` has no `euc_transport` entry; `xtask check-det-math`, `cargo test -p euc_math` and `cargo test -p euc_transport` pass.
 
+Provisional on: VER-41 (review).
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

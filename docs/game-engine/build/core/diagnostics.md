@@ -534,6 +534,8 @@ in the value with `<redacted>` and keeps the rest. Three passes run in order, IP
   `.` and `-` that holds a dot, starts with neither, has no `..` and ends in a label of two
   letters or more. `user@localhost`, `a@b.c` and `@handle` stay.
 
+Provisional on: DIAG-12 (review).
+
 Tests: `addresses_and_emails_are_redacted_by_their_shape` (16 values redacted in place, 24
 kept: versions, times, an ISO timestamp, paths, a SHA-256 hash with and without a `sha256:`
 prefix, a MAC address, a hex pair and email-like text that is not an address);

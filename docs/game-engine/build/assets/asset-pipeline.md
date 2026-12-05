@@ -3396,6 +3396,8 @@ region, `?X-Amz-Signature=`, `endpoint=SECRETVALUE`, `endpoint=ftp://…`, `endp
 (no `//`), and a well-formed `style`, `region` and `http://` endpoint kept, and checks that no
 output holds `SECRET`.
 
+Provisional on: APIPE-22 (review).
+
 **Still open.** A lowercase `region` value is still kept as long as it is `[a-z0-9-]`, so a
 lowercase hex or base32 token pasted into `region=` would print. Narrowing it (for example to
 the shape of an AWS region, letters, a dash, letters, a dash, a digit) would refuse valid
