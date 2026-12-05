@@ -21,24 +21,6 @@
     },
     pending: [
         (
-            file: "crates/simulation/euc_physics/src/character.rs",
-            calls: 1,
-            wp: "PHYS-45",
-            reason: "the character controller's max-slope cosine is on the tick (every pawn's ground check)",
-        ),
-        (
-            file: "crates/simulation/euc_physics/src/query.rs",
-            calls: 1,
-            wp: "PHYS-45",
-            reason: "a mover's yaw (atan2) is read on the tick by riders",
-        ),
-        (
-            file: "crates/simulation/euc_physics_format/src/lib.rs",
-            calls: 4,
-            wp: "PHYS-45",
-            reason: "powi(2) in the cooked format's edge-length checks, read by the cook and the runtime",
-        ),
-        (
             file: "crates/networking/euc_netcode/src/lagcomp.rs",
             calls: 1,
             wp: "NETC-53",

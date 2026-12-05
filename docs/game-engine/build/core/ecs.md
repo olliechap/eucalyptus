@@ -1787,7 +1787,7 @@ the amendment above chooses; the resource-writing case stays as filed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ECS-21 | todo |
+| P4 | S | ECS-21 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-21 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A4). A slot whose
 generation reaches `u32::MAX` is retired, not reused at generation 1 (module rule 3). Slot reuse
@@ -1802,11 +1802,23 @@ reuses a second it wraps in about fifty days of server uptime.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (entity lifecycle).
 
+**Built (review).** A slot is retired when an entity at generation `u32::MAX` is despawned:
+`remove_from_storage` leaves it off the free list, so `spawn`, `reserve_entity` and
+`EntityReserver` never see it and it stays dead for good (`is_retired` in `euc_ecs/src/lib.rs`).
+The free list is now a permutation of the dead, unretired indices. A snapshot still leaves the
+free list out when it is ascending, a restore derives it skipping retired slots (a retired slot is
+recognised by its stored generation, so the snapshot form and MSNP's version are unchanged), and
+`check_free_list` refuses a free list that names a retired slot or misses an unretired dead one.
+`reserve` needed no change of its own: it reads the free list. Tests (`euc_ecs` `src/tests.rs`):
+`a_slot_at_the_last_generation_is_retired_through_spawn`, `..._through_reserve` and
+`a_retired_slot_stays_retired_through_a_snapshot` (which also checks the restored world hands out
+the live one's ids and that a snapshot listing the retired slot as free is refused).
+
 ### ECS-28 `World::remove_value` by component path
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-13 and WPART-10 done rulings (`reviews/done-sweep/batch13-ruling-b.md` B4, B5).
 Remove a component by its reflected path, as `get_value` and `set_value` read and write by path,
@@ -1817,6 +1829,16 @@ override can add a component and take it away again (WPART-10).
 overrides may add components, and WPART-13 may record removals.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (reflection bridge).
+
+**Built (review).** `World::remove_value(entity, component)` removes a reflected component by its
+path or a unique short name, as `get_value` and `set_value` take it, and returns the value it held
+(`Ok(None)` when the entity had none, which changes nothing). `ReflectReg` gains a `remove` entry
+that calls the typed `World::remove`, so hooks (the guid index), removal records and the
+`Children` guard apply as for a typed removal. Names resolve as for `get_value`: unknown or
+ambiguous names are errors, and a dead entity is `EcsError::Dead`. Tests: `tests/reflect.rs`
+`remove_value_by_path_then_restore` and `remove_value_then_snapshot_round_trip`, and
+`tests/guid.rs` `remove_value_by_name_unindexes_the_guid`. WPART-10 and WPART-13 can now use it;
+neither was changed here.
 
 ### ECS-29 Run `euc_ecs`'s chunk tests under Miri
 

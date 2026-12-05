@@ -896,7 +896,7 @@ impl BodyMove {
     /// How far the body turned about +Y, in radians, in (-pi, pi]: the twist part of
     /// [`Self::turn`], which a standing rider's facing follows.
     pub fn yaw(&self) -> f32 {
-        let angle = 2.0 * self.turn.y.atan2(self.turn.w);
+        let angle = 2.0 * euc_math::det::atan2(self.turn.y, self.turn.w);
         if angle > std::f32::consts::PI {
             angle - std::f32::consts::TAU
         } else if angle <= -std::f32::consts::PI {

@@ -675,3 +675,18 @@ fn minted_guids_never_collide_with_authored() {
         }
     }
 }
+
+#[test]
+fn remove_value_by_name_unindexes_the_guid() {
+    // ECS-28: removing by name runs the guid's hook like a typed removal.
+    let mut world = World::new(WorldDesc::default());
+    let e = world.spawn();
+    world.assign_guid(e, EntityGuid(5)).unwrap();
+    assert_eq!(world.guid_entity(EntityGuid(5)), Some(e));
+    assert_eq!(
+        world.remove_value(e, "EntityGuid").unwrap(),
+        Some(EntityGuid(5).to_value())
+    );
+    assert_eq!(world.guid_entity(EntityGuid(5)), None);
+    assert!(world.get::<EntityGuid>(e).is_none());
+}

@@ -195,3 +195,58 @@ fn value_changed_and_resources_by_name() {
         Err(EcsError::UnknownResource("Health".into()))
     );
 }
+
+#[test]
+fn remove_value_by_path_then_restore() {
+    let mut world = world();
+    let entity = world.spawn();
+    let health = Health { current: 4, max: 9 };
+    world.insert(entity, health.clone()).unwrap();
+    world.set_value(entity, "Stance", &Stance::Standing.to_value()).unwrap();
+
+    // By full path: the removed value comes back, and only that component goes.
+    let removed = world.remove_value(entity, "reflect::Health").unwrap();
+    assert_eq!(removed, Some(health.to_value()));
+    assert!(world.get::<Health>(entity).is_none());
+    assert_eq!(world.get::<Stance>(entity), Some(&Stance::Standing));
+    assert_eq!(world.get_value(entity, "Health").unwrap(), None);
+
+    // Removing again changes nothing.
+    assert_eq!(world.remove_value(entity, "Health").unwrap(), None);
+
+    // Restored from the value it returned.
+    world
+        .set_value(entity, "Health", removed.as_ref().unwrap())
+        .unwrap();
+    assert_eq!(world.get::<Health>(entity), Some(&health));
+
+    // By short name too.
+    assert_eq!(
+        world.remove_value(entity, "Stance").unwrap(),
+        Some(Stance::Standing.to_value())
+    );
+    assert!(world.get::<Stance>(entity).is_none());
+
+    assert!(matches!(
+        world.remove_value(entity, "Mana"),
+        Err(EcsError::UnknownComponent(name)) if name == "Mana"
+    ));
+    world.despawn(entity).unwrap();
+    assert!(matches!(
+        world.remove_value(entity, "Health"),
+        Err(EcsError::Dead(_))
+    ));
+}
+
+#[test]
+fn remove_value_then_snapshot_round_trip() {
+    let mut world = world();
+    let entity = world.spawn();
+    world.insert(entity, Health { current: 1, max: 1 }).unwrap();
+    let before = world.snapshot_ron().unwrap();
+    world.remove_value(entity, "Health").unwrap();
+    let after = world.snapshot_ron().unwrap();
+    assert_ne!(before, after, "the snapshot no longer holds the component");
+    world.restore_ron(&before).unwrap();
+    assert_eq!(world.get::<Health>(entity), Some(&Health { current: 1, max: 1 }));
+}

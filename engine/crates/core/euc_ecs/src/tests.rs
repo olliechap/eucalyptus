@@ -1682,3 +1682,73 @@ fn a_cached_plan_equals_a_fresh_replan() {
         assert!(q.iter().count() > 0);
     }
 }
+
+/// A world whose slot 0 is dead one generation before the last, so its next spawn takes the
+/// last generation (ECS-27).
+fn world_one_before_last_generation() -> World {
+    let mut world = World::new(WorldDesc::default());
+    let first = world.spawn();
+    let _second = world.spawn();
+    world.despawn(first).unwrap();
+    world.generations[first.index() as usize] = u32::MAX - 1;
+    world
+}
+
+#[test]
+fn a_slot_at_the_last_generation_is_retired_through_spawn() {
+    let mut world = world_one_before_last_generation();
+    let last = world.spawn();
+    assert_eq!((last.index(), last.generation()), (0, u32::MAX));
+    world.despawn(last).unwrap();
+    assert!(!world.is_alive(last));
+    // Never handed out again: not at generation 1, not at any generation.
+    for _ in 0..4 {
+        let next = world.spawn();
+        assert_ne!(next.index(), 0, "the retired slot was reused: {next:?}");
+    }
+    assert!(!world.is_alive(last));
+}
+
+#[test]
+fn a_slot_at_the_last_generation_is_retired_through_reserve() {
+    let mut world = world_one_before_last_generation();
+    let last = world.reserve_entity();
+    assert_eq!((last.index(), last.generation()), (0, u32::MAX));
+    world.flush_reserved();
+    assert!(world.is_alive(last));
+    world.despawn(last).unwrap();
+    let reserved: Vec<Entity> = (0..3).map(|_| world.reserve_entity()).collect();
+    assert!(reserved.iter().all(|entity| entity.index() != 0), "{reserved:?}");
+    world.flush_reserved();
+    for entity in reserved {
+        assert!(world.is_alive(entity), "the reservation was what spawned");
+    }
+}
+
+#[test]
+fn a_retired_slot_stays_retired_through_a_snapshot() {
+    let mut world = world_one_before_last_generation();
+    let last = world.spawn();
+    let other = world.spawn();
+    world.despawn(last).unwrap();
+    world.despawn(other).unwrap();
+    // The free list (just `other`) is ascending, so the snapshot leaves it out and the restore
+    // derives it, skipping the retired slot.
+    let text = world.snapshot_ron().unwrap();
+    assert!(!text.contains("free:"), "{text}");
+    let mut restored = World::new(WorldDesc::default());
+    restored.restore_ron(&text).unwrap();
+    let a = restored.spawn();
+    let b = restored.spawn();
+    let c = restored.spawn();
+    for entity in [a, b, c] {
+        assert_ne!(entity.index(), 0, "the retired slot was reused: {entity:?}");
+    }
+    assert_eq!(a, world.spawn(), "the restored world hands out the live one's ids");
+
+    // A snapshot that lists the retired slot as free is refused, and changes nothing.
+    let bad = text.replacen("columns:", "free:Some([0]),columns:", 1);
+    let mut fresh = World::new(WorldDesc::default());
+    let err = fresh.restore_ron(&bad).unwrap_err();
+    assert!(err.to_string().contains("index 0 is retired"), "{err}");
+}

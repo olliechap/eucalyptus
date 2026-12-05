@@ -715,10 +715,11 @@ pub fn move_and_slide(
         query,
         capsule: Capsule::new_y(shape.half_height, shape.radius),
         skin: shape.skin.max(1e-4),
-        cos_max_slope: settings
-            .max_slope_rad
-            .clamp(0.0, std::f32::consts::FRAC_PI_2)
-            .cos(),
+        cos_max_slope: euc_math::det::cos(
+            settings
+                .max_slope_rad
+                .clamp(0.0, std::f32::consts::FRAC_PI_2),
+        ),
         filter,
     };
     let lift = UP * shape.center_height();

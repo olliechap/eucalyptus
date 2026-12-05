@@ -1951,7 +1951,7 @@ identical at any worker count (`city_batches_match_on_jobs`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VER-41 | todo |
+| P4 | S | VER-41 | review |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` refuses platform `f32`/`f64` transcendentals in
 shared crates, and physics' are counted as pending in `engine/ci/det-math/allow.ron` because
@@ -1969,6 +1969,13 @@ with a note. Remove the three files' entries from the allow file.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md); VER-41 in
 [verification](../ai-tooling/verification.md).
+
+**Built (review).** The character controller's `cos_max_slope` calls `euc_math::det::cos`, a
+mover's `yaw` calls `euc_math::det::atan2`, and `euc_physics_format`'s two edge checks write each
+`powi(2)` as `d * d` (the same bits). The three files' `pending` entries are gone from
+`engine/ci/det-math/allow.ron`. With strict mode off the results are bit-identical, so no golden
+moved, GAME-48's strict movement hash included. Tests: `check-det-math` passes with no physics
+entry; `cargo test -p euc_physics -p euc_physics_format -p euc_gameplay` pass.
 
 ## Module rules for implementers
 

@@ -21,17 +21,6 @@
             live: true,
         ),
         (
-            key: "procgen.cache_remote",
-            name: "Shared generation cache",
-            help: "Reads and writes node results in the shared derived-data cache as well as on local disk.",
-            section: "Offline generation",
-            kind: Toggle,
-            default: true,
-            scope: Project,
-            phase: 4,
-            spec: "Data formats and schemas",
-        ),
-        (
             key: "procgen.gpu_nodes",
             name: "GPU nodes",
             help: "Runs erosion and noise nodes on the GPU in tools builds. Off uses their bit-exact CPU reference, which is slower.",
