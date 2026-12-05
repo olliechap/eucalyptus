@@ -158,13 +158,18 @@ impl GameplayPlugin {
             hook(anim::ANIM_PARAMS),
             anim::anim_params,
         );
-        // Every world gets a LOD viewer from its camera (ANIM-22); a game removes the
-        // `CameraLodViewer` to have none, and `euc_gameplay_net` removes it on a server. The
+        // Every offline world gets a LOD viewer from its camera (ANIM-22); a game removes the
+        // `CameraLodViewer` to have none, and `euc_gameplay_net` removes it on a server. A
+        // world `euc_gameplay_net` already marked networked gets none from here (GAME-56), so
+        // a server that installed it first never has one; a client's is that crate's. The
         // characters the simulation reads from their animation are pinned at Full immediately
         // before `anim.evaluate`, after every engine system that can start root motion or a
         // montage (the warped moves and riders run before the step), so no tick evaluates one
-        // of them below Full.
-        if world.resource::<crate::CameraLodViewer>().is_none() {
+        // of them below Full. On a networked world that system stands down, whichever plugin
+        // was installed first: it checks `NetworkedAnimLod` every tick.
+        if world.resource::<crate::NetworkedAnimLod>().is_none()
+            && world.resource::<crate::CameraLodViewer>().is_none()
+        {
             world.insert_resource(crate::CameraLodViewer::new());
         }
         let mut pins = crate::anim_lod::OfflinePins::default();
