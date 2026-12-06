@@ -337,6 +337,12 @@
             reason: "fixture `narrative_run_mission` refused (invalid_input): invalid input at `/mission_asset`: give mission_asset (a .mquest path) or mission (its RON text), no...",
         ),
         (
+            tool: "narrative_run_challenge",
+            example: "Two racers on a course",
+            code: "not_found",
+            reason: "refused (not_found): `content/races/sprint.mchal` not found. Call narrative_validate_challenges to list the challenges.",
+        ),
+        (
             tool: "narrative_run_mission",
             example: "No arguments",
             code: "invalid_input",

@@ -312,13 +312,49 @@ fn a_ball_overlap_is_exact_everywhere() {
 }
 
 #[test]
-fn canary_a_capsule_overlapping_a_height_field_is_not_reported() {
-    // PHYS-28: parry's intersection test has no capsule or box against a height field and says
-    // so (`Unsupported`), which `overlap` reads as no overlap, so the step-up probe never sees
-    // terrain. When this fails, PHYS-28 is fixed or parry changed.
-    let floor = faces(0.0).swap_remove(3);
-    let (shape, reach) = probe();
-    assert!(overlap_wrong(&floor, &shape, reach, -0.2));
+fn a_probe_overlapping_a_height_field_is_reported() {
+    // PHYS-28: parry's intersection test has no capsule, box, hull or cylinder against a height
+    // field (`Unsupported`), so `overlap` tests the field's triangles under the probe. An overlap
+    // is never missed, and a probe 1 cm clear is not reported; nothing is refused along the way.
+    let half = Vec3::new(0.3, 0.4, 0.25);
+    let probes: [(&str, ShapeRef, f64); 4] = [
+        ("capsule", ShapeRef::capsule(0.55, 0.33), 0.88),
+        ("box", ShapeRef::cuboid(half), 0.4),
+        (
+            "hull",
+            ShapeRef::ConvexHull {
+                points: box_points(half),
+            },
+            0.4,
+        ),
+        (
+            "cylinder",
+            ShapeRef::Cylinder {
+                half_height: 0.5,
+                radius: 0.3,
+            },
+            0.5,
+        ),
+    ];
+    let errors = euc_physics::query_errors();
+    for yaw in YAWS {
+        let floor = faces(yaw).swap_remove(3);
+        for (label, shape, down) in &probes {
+            for gap in OVERLAP_GAPS.into_iter().chain([-0.2]) {
+                if gap < 0.0 || gap >= 1e-2 {
+                    assert!(
+                        !overlap_wrong(&floor, shape, (0.0, *down), gap),
+                        "{label} at {yaw}°, gap {gap}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(
+        euc_physics::query_errors(),
+        errors,
+        "a pair query was refused"
+    );
 }
 
 /// The table for `ci-logs/phys24-entry-points.md`:

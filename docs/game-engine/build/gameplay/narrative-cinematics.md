@@ -1043,7 +1043,7 @@ Choices:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NARR-16 | todo |
+| P4 | S | NARR-16 | review |
 
 **Scope.** Split from NARR-16. `euc_engine_mcp` registers the narrative surface built
 `NarrativeSurface::with_challenge_tools`, so the engine server serves
@@ -1053,7 +1053,29 @@ regenerated with the client's `REFRESH` command, and the two tools named in the 
 Agent surface table so the DocFreshness gap does not grow. Whether the opt-in stays (a
 project without races might not want the tools listed) or the default flips is that WP's call.
 
+**Tests.** `the_engine_server_serves_narrative` counts seven narrative tools in a debug build
+(six without the flag tool); the SurfaceContract gate runs both new examples in a fresh
+session; the DocFreshness gate finds both tools in the spec's table.
+
+**Done when.** `cargo test -p euc_engine_mcp -p euc_narrative`, the `euc_verify` surface
+contract and doc freshness tests, and `cargo run -p xtask -- ci`.
+
 **Spec.** Agent surface; NARR-16's Built paragraph.
+
+**Built (review).** Provisional on: nothing.
+
+- The opt-in stays and the engine server takes it: `engine_registry` registers
+  `NarrativeSurface::new(root).with_challenge_tools()`. A project without races sees the two
+  tools check no files and refuse a run for want of a `.mchal`, which costs it two catalogue
+  entries; a game's own server built on the surface can still leave them out.
+- `euc_engine_mcp`: the `narrative` namespace row names the challenge tools, the narrative
+  test counts 7 tools (6 without debug assertions), and `catalogue.json` is regenerated.
+- The module spec's Agent surface table names `narrative.validate_challenges` and
+  `narrative.run_challenge`; the DocFreshness baseline drops them from its undocumented list.
+  `narrative_run_challenge`'s example names a course a fresh project does not have, so the
+  SurfaceContract baseline accepts its `not_found` refusal, like the mission tools' examples.
+  A missing `.mchal` now points at `narrative_validate_challenges` rather than the missions tool.
+
 
 ### NARR-19 Cylinder gates catch a pass within one tick, and points standings rank pending finishers
 

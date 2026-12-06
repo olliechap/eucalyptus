@@ -4265,6 +4265,85 @@
         {
           "examples": [
             {
+              "args": {
+                "challenge_asset": "content/races/sprint.mchal",
+                "racers": [
+                  {
+                    "speed_mps": 25
+                  },
+                  {
+                    "branch": 1,
+                    "speed_mps": 20
+                  }
+                ]
+              },
+              "title": "Two racers on a course"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "challenge": {
+                "description": "A challenge's RON text, instead of a file.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "challenge_asset": {
+                "description": "A .mchal file relative to the project root.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "max_ticks": {
+                "description": "The run is ended here; default 36000.",
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "racers": {
+                "description": "One scripted racer a slot. Default: one at 20 m/s.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "branch": {
+                      "description": "Which next gate at a fork, by its place in the gate's `next`; default 0.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "speed_mps": {
+                      "description": "Metres a second; default 20.",
+                      "minimum": 0,
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              "subject": {
+                "description": "The slot the outcome is for; default 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tick_hz": {
+                "description": "Default 60.",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "narrative_run_challenge",
+          "permission": "session.manage",
+          "summary": "Runs a race or challenge headless with scripted racers that steer straight at their next gate at a set speed (taking branch `branch` at a fork) and returns the result: whether the subject won and its tier, every racer's status, place, time, laps, splits, route and score in milliseconds and points, the ticks run, the result bytes' size and blake3, and the size of the subject's ghost. The same challenge and racers give the same blake3. Keeps nothing.",
+          "title": "Run a challenge",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
               "args": {},
               "title": "No arguments"
             }
@@ -4396,6 +4475,24 @@
           "permission": "world.write",
           "summary": "Moves a run to a checkpoint. One it already reached is restored: the journal rewinds there and what follows it plays again. Otherwise the bot plays on until that checkpoint, or the next one when none is given.",
           "title": "Skip to a checkpoint",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "narrative_validate_challenges",
+          "permission": "asset.read",
+          "summary": "Cooks every race and challenge (.mchal) under content/ and returns a finding for each that fails: a parse error, a newer version, a gate, route, pickup, tier or reward that cannot work.",
+          "title": "Validate challenges",
           "version": 1
         },
         {
