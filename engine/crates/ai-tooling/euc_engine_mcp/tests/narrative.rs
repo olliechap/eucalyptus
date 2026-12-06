@@ -207,10 +207,11 @@ fn the_engine_server_serves_narrative() {
         .iter()
         .find(|n| n["name"] == "narrative")
         .expect("narrative is listed");
-    // Tests build with debug assertions, so the flag tool is there.
+    // Tests build with debug assertions, so the flag tool is there; the two challenge tools are
+    // served too (NARR-18).
     assert_eq!(
         narrative["tools"],
-        if cfg!(debug_assertions) { 5 } else { 4 }
+        if cfg!(debug_assertions) { 7 } else { 6 }
     );
     let _ = fs::remove_dir_all(&root);
 }

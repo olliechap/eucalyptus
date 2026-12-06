@@ -8,8 +8,8 @@
 //! kept nowhere. Neither touches an open session or the project's saves.
 //!
 //! The challenge tools are offered only by a surface built
-//! [`NarrativeSurface::with_challenge_tools`]: the engine server does not serve them yet
-//! (NARR-18 turns them on there).
+//! [`NarrativeSurface::with_challenge_tools`], as the engine server builds it (NARR-18); a game's
+//! own server may leave them out.
 
 use std::collections::BTreeMap;
 use std::fs;
