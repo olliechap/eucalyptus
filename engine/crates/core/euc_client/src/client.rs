@@ -556,9 +556,24 @@ pub struct DeviceLost {
 }
 
 impl Client {
-    /// The client's job pool, from `kernel.workers`.
+    /// The client's job pool, from `kernel.workers`. A game's simulation shares it: its `App`
+    /// through [`Client::app`], and its world's `euc_physics::SimJobs` as
+    /// `SimJobs(Arc::clone(client.jobs()))`, so the process runs one pool (KERN-15).
     pub fn jobs(&self) -> &Arc<JobSystem> {
         &self.jobs
+    }
+
+    /// The game's `App` on this client's job pool (KERN-15), so the window's content decode,
+    /// the simulation's systems and the client's own jobs share `kernel.workers` threads.
+    /// The pool's mode is the client's (its `kernel.job_mode`, Normal or
+    /// Deterministic). `JobMode::Shuffle` keeps a pool of its own: a shuffled pool has no
+    /// workers and runs only the jobs someone waits for, so the window's streaming decode,
+    /// which nothing waits for, would never run on it.
+    pub fn app(&self, desc: AppDesc) -> Result<euc_kernel::App, euc_kernel::KernelError> {
+        match desc.job_mode {
+            JobMode::Shuffle { .. } => euc_kernel::App::new(desc),
+            _ => euc_kernel::App::with_jobs(desc, Arc::clone(&self.jobs)),
+        }
     }
 
     /// Opens the window and everything that draws to it, in this order: the player's settings,

@@ -586,3 +586,40 @@ fn a_page_ranks_its_gpu_over_its_first_frames() {
     assert!(client.settings.quality() <= euc_reflect::settings::Tier::Medium);
     assert_eq!(device.validation_error_count(), 0);
 }
+
+/// KERN-15: a windowed game's `App` runs on the client's pool, so the process has
+/// `kernel.workers` worker threads, not one set for the client and another for the game.
+#[test]
+fn the_games_app_shares_the_clients_job_pool() {
+    let mut desc = desc();
+    desc.kernel.workers = Some(3);
+    let kernel = desc.kernel;
+    let client = Client::headless(desc).unwrap();
+    assert_eq!(client.jobs().worker_count(), 3);
+    let app = client.app(kernel).unwrap();
+    assert!(std::sync::Arc::ptr_eq(app.shared_jobs(), client.jobs()));
+    assert_eq!(app.jobs().worker_count(), 3);
+    // The pool drains with its last owner: the app going first leaves the client's jobs running.
+    drop(app);
+    let handle = client.jobs().spawn(
+        euc_kernel::JobDesc {
+            name: "test.after_app",
+            priority: euc_kernel::TaskPriority::Normal,
+            tag: euc_memory::MemTag::Kernel,
+        },
+        || {},
+    );
+    handle.wait();
+    assert!(handle.is_done());
+    // A shuffled app keeps a pool of its own, which runs only the jobs someone waits for.
+    let shuffled = client
+        .app(euc_kernel::AppDesc {
+            job_mode: euc_kernel::JobMode::Shuffle { seed: 3 },
+            ..kernel
+        })
+        .unwrap();
+    assert!(!std::sync::Arc::ptr_eq(
+        shuffled.shared_jobs(),
+        client.jobs()
+    ));
+}
