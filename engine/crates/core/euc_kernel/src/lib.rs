@@ -1377,7 +1377,7 @@ pub struct AppDesc {
     /// A server tick's busy-time budget, in milliseconds (`kernel.server_tick_budget_ms`).
     /// [`App::run_server`] reports ticks over it; it never cuts a tick short.
     pub server_tick_budget_ms: f64,
-    /// `plat.crash_handler`: whether [`App::start_crash_handling`] installs the crash hook and
+    /// `plat.crash_handler`: whether the client's `start_crash_handling` (`euc_client`) installs the crash hook and
     /// the hang watchdog.
     pub crash_handler: CrashHandler,
     /// `plat.hang_timeout_s`: how long the frame or tick loop may miss its heartbeat before
