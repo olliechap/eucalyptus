@@ -806,7 +806,7 @@ fn redact_shapes(value: &str) -> String {
 
 /// Free text reduced to its shape before it leaves the device (PLAT-30): every `home` folder
 /// in it written `~` (whole names only: `/home/jo` is not taken out of `/home/joan`), then every
-/// IP and email address replaced as [`redact_shapes`] does. A crash upload's message goes
+/// IP and email address replaced as the session upload does. A crash upload's message goes
 /// through it before it is cut to length, so a cut never leaves part of an address.
 pub fn redact_text(value: &str, home: Option<&str>) -> String {
     redact_shapes(&home_to_tilde(value, home))
