@@ -657,8 +657,44 @@ Still open:
   preset is applied (a few frames: the pass is one submit).
 - Person check: on a WebGPU browser with `timestamp-query` and a hardware GPU, the first launch
   logs "the GPU on this page recommends …" and the first-launch card shows that preset.
+- Chrome rounds GPU timestamps to 100 µs, about 1% of the reference GPU's 720p pass; a pass
+  read as 0 is dropped, which biases a fast GPU's median upward (SET-15 times the batch span).
+- SET-15 carries the #933 post-merge review's findings (`reviews/p4-pr933-postmerge-review.md`).
   Chrome rounds timestamps to 100 µs unless its developer flag is on, about 1% of the
   reference GPU's 720p pass.
+
+### SET-15 A page's GPU probe spreads its passes and keeps the player's choice
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | SET-14 | todo |
+
+**Goal.** Filed by the #933 post-merge review (`reviews/p4-pr933-postmerge-review.md`, M1, M2,
+L1 to L3). Player settings, with the client.
+- *Spread the probe (M1).* On a page's first launch the probe submits 2 warm-up and 8 timed
+  passes of the canned 1280x720 shader in one submit, about 100 ms of GPU work on the reference
+  GPU and several times that on a weak integrated one: a one-time stall of 0.1 to 0.5 s in the
+  first frames. Submit one or two passes a poll, at most one submit a frame, with the warm-up a
+  frame before the timed passes.
+- *Keep the player's choice (M2).* On a page `rank_gpu` calls `PlayerSettings::first_launch`,
+  which applies the tier's preset unconditionally a few frames after the window opened, so a
+  quality row or preset set in between (a startup option, the first-launch card, a URL
+  parameter) is overwritten. Apply the preset only if no quality row or preset changed since the
+  window opened; otherwise record `recommended` only.
+- *Say when the tests skip (L1).* The SET-14 tests return early when the adapter has no
+  timestamp queries. Under `EUC_REQUIRE_GPU=1` that fails instead.
+- *Give up on a lost device (L2).* A probe whose readback never lands is polled every frame and
+  `ranking_gpu()` stays true for the session. Give up after a bounded number of frames, report
+  the GPU as unranked, and stop polling.
+- *Time the batch span (L3).* Chrome quantises timestamps to 100 µs and zero-length passes are
+  dropped. Time first begin to last end over the batch, divided by the pass count.
+
+**Tests.** Under `simulate_page`, no submit carries more than 2 probe passes; a preset set before
+the ranking lands survives it, and `recommended()` is still recorded; a timestamp-less adapter
+fails the SET-14 tests under `EUC_REQUIRE_GPU=1`; a probe that never lands gives up and reports
+unranked; the batch-span timing ranks a GPU whose passes each read under 100 µs.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md), [rhi.md](../../modules/rendering/rhi.md).
 
 ## Module rules for implementers
 
