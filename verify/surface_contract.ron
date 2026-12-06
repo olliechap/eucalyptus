@@ -649,28 +649,16 @@
             reason: "the tool refuses its own example (invalid_input): invalid input at `/key`: `net.lag_ms` no module declares this setting",
         ),
         (
-            tool: "settings_get",
-            example: "No arguments",
-            code: "not_found",
-            reason: "refused (not_found): settings files in docs/game-engine/modules not found. The server\'s project root is /tmp/euc-surface-contract-23499/193. (No such file or...",
-        ),
-        (
-            tool: "settings_list",
-            example: "No arguments",
-            code: "not_found",
-            reason: "refused (not_found): settings files in docs/game-engine/modules not found. The server\'s project root is /tmp/euc-surface-contract-23499/194. (No such file or...",
-        ),
-        (
             tool: "settings_set",
             example: "Back to the default",
-            code: "not_found",
-            reason: "refused (not_found): settings files in docs/game-engine/modules not found. The server\'s project root is /tmp/euc-surface-contract-23499/198. (No such file or...",
+            code: "invalid_input",
+            reason: "the tool refuses its own example (invalid_input): invalid input at `/game`: kernel.pacing_hz is saved per game; name one of: none yet",
         ),
         (
             tool: "settings_set",
             example: "Cap frames at 120",
-            code: "not_found",
-            reason: "refused (not_found): settings files in docs/game-engine/modules not found. The server\'s project root is /tmp/euc-surface-contract-23499/197. (No such file or...",
+            code: "invalid_input",
+            reason: "the tool refuses its own example (invalid_input): invalid input at `/game`: kernel.pacing_hz is saved per game; name one of: none yet",
         ),
         (
             tool: "tasks_get",
