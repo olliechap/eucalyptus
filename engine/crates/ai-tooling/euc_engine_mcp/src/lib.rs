@@ -300,7 +300,7 @@ fn with_surfaces_at(
     // The challenge tools too (NARR-18): a project with no `.mchal` files sees them check none.
     registry.register(NarrativeSurface::new(root).with_challenge_tools())?;
     registry.register(AudioSurface::new(root))?;
-    registry.register(ScriptSurface::new(root))?;
+    registry.register(ScriptSurface::new(root).with_emit_tool())?;
     registry.register(UiSurface::new())?;
     registry.register(PostSurface)?;
     registry.register(NetSurface::new())?;

@@ -1899,7 +1899,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | SCRIPT-24 | todo |
+| P4 | S | SCRIPT-24 | review |
 
 **Scope.** Filed by SCRIPT-24, which built `script_emit_rust` behind
 `ScriptSurface::with_emit_tool`. `euc_engine_mcp` builds its script surface with the tool on;
@@ -1910,6 +1910,9 @@ the tool `script.emit_rust` with `{program_id}`; the built tool also takes `grap
 `context`.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) Agent surface.
+
+**Built (review).** `euc_engine_mcp` registers `ScriptSurface::new(root).with_emit_tool()`, so the engine server lists `script_emit_rust`. `catalogue.json` is regenerated, `docs/agents.md`'s `script` rows gain the tool, VER-27's DocFreshness baseline drops `script_emit_rust` from the scripting spec's unbuilt names (blessed; the baseline change is a person check), and the spec's tool table names `{graph}`, `name` and `context` beside `{program_id}`.
+
 
 ### SCRIPT-25 Compiled-only graphs in shipping
 

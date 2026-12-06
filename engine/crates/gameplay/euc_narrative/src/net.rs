@@ -50,6 +50,10 @@ pub const MAX_NET_OBJECTIVES: usize = 64;
 /// stand.
 pub const JOURNAL_CLASS: &str = "mission_journal";
 
+/// [`JOURNAL_CLASS`]'s base priority: above the default 1, so a late joiner in a large join gets
+/// the journal early in its catch-up queue (NARR-14).
+pub const JOURNAL_PRIORITY: f32 = 4.0;
+
 /// The server's system that keeps the journal entity.
 pub const REPLICATE_JOURNAL_SYSTEM: &str = "narrative.replicate_journal";
 /// A client's system that keeps [`ReplicatedJournal`].
@@ -87,10 +91,11 @@ impl NetObjectives {
         self.len == 0
     }
 
-    /// Adds an objective; `false` when the list is full.
+    /// Adds an objective; `false` when the list is full, or when its length is already past
+    /// [`MAX_NET_OBJECTIVES`] (a reflected value can carry one).
     pub fn push(&mut self, state: ObjectiveState, count: u16) -> bool {
         let i = self.len();
-        if i == MAX_NET_OBJECTIVES {
+        if i >= MAX_NET_OBJECTIVES {
             return false;
         }
         self.states[i] = objective_bits(state);
@@ -99,9 +104,11 @@ impl NetObjectives {
         true
     }
 
-    /// The `i`th objective's state and count.
+    /// The `i`th objective's state and count. `None` for every `i` when the length is past
+    /// [`MAX_NET_OBJECTIVES`]: such a list is invalid, and [`NetCodec::encode`] refuses it too.
     pub fn get(&self, i: usize) -> Option<(ObjectiveState, u16)> {
-        (i < self.len()).then(|| (objective_from_bits(self.states[i]), self.counts[i]))
+        (i < self.len() && self.len() <= MAX_NET_OBJECTIVES)
+            .then(|| (objective_from_bits(self.states[i]), self.counts[i]))
     }
 }
 
@@ -269,7 +276,11 @@ impl FromParts for MissionId {
 pub fn register_replication(builder: &mut ReplicationRegistryBuilder) -> Result<(), RegistryError> {
     builder.register::<NetJournal>()?;
     // A global class is relevant everywhere; its radius is unused but must be above 0.
-    builder.register_class(NetClassDesc::new(JOURNAL_CLASS, 1.0).with_global(true))?;
+    builder.register_class(
+        NetClassDesc::new(JOURNAL_CLASS, 1.0)
+            .with_global(true)
+            .with_base_priority(JOURNAL_PRIORITY),
+    )?;
     Ok(())
 }
 
@@ -615,6 +626,33 @@ mod tests {
             (NetObjectives::MAX_BITS as usize).div_ceil(8),
             "a full list is exactly MAX_BITS"
         );
+    }
+
+    /// A reflected value can carry any `u8` length (NARR-14, C8): past the cap, nothing reads,
+    /// nothing is added, and encoding refuses it, rather than indexing past the arrays.
+    #[test]
+    fn a_reflected_length_past_the_cap_is_invalid() {
+        for len in [MAX_NET_OBJECTIVES as u8 + 1, 127, 200, u8::MAX] {
+            let mut v = NetObjectives {
+                len,
+                ..NetObjectives::default()
+            };
+            for i in [
+                0,
+                MAX_NET_OBJECTIVES - 1,
+                MAX_NET_OBJECTIVES,
+                usize::from(len) - 1,
+            ] {
+                assert_eq!(v.get(i), None, "len {len}, index {i}");
+            }
+            assert!(!v.push(ObjectiveState::Active, 1));
+            assert_eq!(v.len(), usize::from(len));
+            let mut buf = [0u8; 256];
+            assert_eq!(
+                v.encode(&mut BitWriter::new(&mut buf)),
+                Err(BitError::OutOfRange)
+            );
+        }
     }
 
     #[test]

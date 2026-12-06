@@ -4509,7 +4509,7 @@
           },
           "name": "narrative_validate_missions",
           "permission": "asset.read",
-          "summary": "Cooks every mission (.mquest) under content/ and returns a finding for each that fails: a parse error, a cycle with the node on it, an unreachable node, a gate or branch that cannot work.",
+          "summary": "Cooks every mission (.mquest) under content/ and returns a finding for each that fails: a parse error, a cycle with the node on it, an unreachable node, a gate or branch that cannot work. Warns about a mission with more objectives than a replicated journal carries.",
           "title": "Validate missions",
           "version": 1
         }
@@ -7008,6 +7008,48 @@
           "permission": "asset.read",
           "summary": "Type-checks a graph and lowers it. Returns every error and warning with the node, pin or variable it is about (graph-level problems name none), and the entry and block counts when it compiles. Host items a game binds are not known here.",
           "title": "Compile a graph",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "graph": "content/scripts/door.mgraph"
+              },
+              "title": "Emit a compiled graph"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "context": {
+                "default": "euc_ecs::World",
+                "description": "The host context type, as a Rust path.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "graph": {
+                "description": "A .mgraph file relative to the project root, compiled now.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "description": "The module name; the graph file's stem by default.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "program_id": {
+                "description": "The program_id script_compile returned.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "script_emit_rust",
+          "permission": "asset.read",
+          "summary": "Writes a compiled graph as the Rust module the graph back end emits for shipping: a function per block, each op naming its node, and the program fingerprint the host checks before it runs the code. Pass the program_id script_compile returned, or a graph to compile now. Host items a game binds are not known here, so none is called directly.",
+          "title": "Emit a graph as Rust",
           "version": 1
         },
         {
