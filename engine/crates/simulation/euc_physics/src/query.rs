@@ -6,6 +6,7 @@
 //! is rebuilt only when statics change.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use euc_ecs::Entity;
@@ -455,7 +456,7 @@ fn core_contact_within(
         return best;
     }
     let r = capsule.radius;
-    let mut c = pq::contact(at, &capsule.segment, pose2, shape2, prediction + r).ok()??;
+    let mut c = counted(pq::contact(at, &capsule.segment, pose2, shape2, prediction + r))??;
     // The capsule overlapping a cylinder whose axis is parallel to it (a level pawn and an
     // upright pillar): neither the segment's query nor the whole capsule's finds the shorter
     // way out once the segment is deep, and the exact answer is closed-form at any overlap
@@ -481,7 +482,7 @@ fn core_contact_within(
         // where parry's general path on the whole capsule, overlapping by nearly its radius, is
         // exact (`ci-logs/phys24-deep-rows.md`, `phys24-handover-scan.txt`). A fixed
         // comparison on the core's own signed distance, with no band to flicker in.
-        return pq::contact(at, capsule, pose2, shape2, prediction).ok()?;
+        return counted(pq::contact(at, capsule, pose2, shape2, prediction))?;
     }
     c.dist -= r;
     c.point1 += c.normal1 * r;
@@ -607,10 +608,50 @@ fn contact_pair(
             .map(|c| (c.dist, c.normal2.normalize_or_zero()));
     }
     // In world space; normal2 points out of the obstacle, towards the shape.
-    match pq::contact(at, shape, &e.pose, &*e.shape, prediction) {
-        Ok(Some(c)) => Some((c.dist, c.normal2.normalize_or_zero())),
-        _ => None,
+    counted(pq::contact(at, shape, &e.pose, &*e.shape, prediction))
+        .flatten()
+        .map(|c| (c.dist, c.normal2.normalize_or_zero()))
+}
+
+/// Pair queries parry refused (`Unsupported`) since the process started: see [`query_errors`].
+static QUERY_ERRORS: AtomicU64 = AtomicU64::new(0);
+
+/// How many pair queries parry has refused in this process (PHYS-28). A refused overlap test is
+/// reported as an overlap; a refused contact or cast as no contact or no hit, as before, since
+/// none is known to happen. Each is logged, the first and then at every power of two. A
+/// diagnostic only: it is in no state hash and changes nothing a tick computes.
+pub fn query_errors() -> u64 {
+    QUERY_ERRORS.load(Ordering::Relaxed)
+}
+
+/// `result`'s value, or `None` after counting and logging its error.
+fn counted<T>(result: Result<T, pq::Unsupported>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(_) => {
+            let n = QUERY_ERRORS.fetch_add(1, Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                tracing::warn!("physics: parry refused a pair query as unsupported ({n} so far)");
+            }
+            None
+        }
     }
+}
+
+/// Whether `shape` at `at` overlaps `shape2` at `pose2` (PHYS-28). A height field is tested
+/// triangle by triangle under the shape's bounds, since parry has no test of a capsule, box,
+/// hull or cylinder against one. A test parry refuses counts as an overlap, never a miss: the
+/// step-up probe then reads the spot as blocked, the safe side.
+fn overlaps(at: &Pose, shape: &dyn Shape, pose2: &Pose, shape2: &dyn Shape) -> bool {
+    if let Some(field) = shape2.as_heightfield() {
+        let local = shape.compute_aabb(&(pose2.inverse() * *at));
+        let mut hit = false;
+        field.map_elements_in_local_aabb(&local, &mut |_, triangle| {
+            hit = hit || overlaps(at, shape, pose2, triangle);
+        });
+        return hit;
+    }
+    counted(pq::intersection_test(at, shape, pose2, shape2)).is_none_or(|i| i)
 }
 
 /// A sweep's hit on one collider, in the query's frame.
@@ -646,8 +687,15 @@ fn cast_pair(
             });
         }
     }
-    let hit =
-        pq::cast_shapes(start, dir, shape, &e.pose, Vector::ZERO, &*e.shape, *opts).ok()??;
+    let hit = counted(pq::cast_shapes(
+        start,
+        dir,
+        shape,
+        &e.pose,
+        Vector::ZERO,
+        &*e.shape,
+        *opts,
+    ))??;
     Some(PairHit {
         toi: hit.time_of_impact,
         normal: (e.pose.rotation * hit.normal2).normalize_or_zero(),
@@ -1693,8 +1741,7 @@ impl SceneQuery {
                 if !filter.passes(e) {
                     continue;
                 }
-                let hit = pq::intersection_test(at, shape, &e.pose, &*e.shape);
-                if hit.is_ok_and(|h| h.intersecting) {
+                if overlaps(at, shape, &e.pose, &*e.shape) {
                     out.push(OverlapHit {
                         body: e.body,
                         collider: e.collider,

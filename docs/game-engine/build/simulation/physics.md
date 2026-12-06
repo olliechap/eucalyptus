@@ -1245,7 +1245,7 @@ than about 1 cm. The reviewer judges at the WP's review whether that touches ant
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** `SceneQuery::overlap` reports a capsule, box, hull or cylinder overlapping a height
 field. parry's `intersection_test` has no such pair: it returns `Err(Unsupported)` for every
@@ -1277,6 +1277,31 @@ count an error as well.
 `tests/entry_points.rs`. A capsule within 1e-5 to 1e-2 m clear of a box or hull wall can be
 reported as touching (in 1 or 2 of 3 yaws). That is accepted as conservative and is not in
 scope.
+
+**Tests.** `a_probe_overlapping_a_height_field_is_reported` (`tests/entry_points.rs`, in place of
+the canary): a capsule, box, hull and cylinder over the 800 m height-field floor at three yaws,
+from 1e-5 to 0.2 m into it, are reported, a probe 1 cm clear is not, and `query_errors` does not
+move. The other overlap and contact tests unchanged.
+
+**Done when.** `cargo test -p euc_physics -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
+**Built (review).** Provisional on: nothing.
+
+- `query.rs` `overlaps`: a height field is tested triangle by triangle under the probe's bounds
+  in the field's frame (`HeightField::map_elements_in_local_aabb`), each through parry's
+  convex-convex `intersection_test`; every other pair goes to parry as before.
+- `counted` and `query_errors()`: an error from parry is counted process-wide and logged at the
+  first and every power of two. A refused overlap test now counts as an overlap, so
+  `euc_gameplay`'s `clear_at` reads it as blocked with no change of its own. The three other
+  sites (`core_contact` and its whole-capsule hand-over, `contact_pair`'s general path and
+  `cast_pair`) count and log an error too, and keep reading it as no contact or no hit: no
+  measured pair errs there, and calling an unknown contact a hit would push a pawn along a
+  normal nobody computed. The counter is a diagnostic only, in no state hash.
+
+Still open:
+- Contacts, casts and sweeps against a height field were already supported by parry and are
+  unchanged; their accuracy on a large field is PHYS-27's and PHYS-29's.
+
 
 ### PHYS-29 Contacts against meshes, height fields and compounds far from their origin
 
