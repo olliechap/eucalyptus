@@ -1074,6 +1074,7 @@ contract and doc freshness tests, and `cargo run -p xtask -- ci`.
   `narrative.run_challenge`; the DocFreshness baseline drops them from its undocumented list.
   `narrative_run_challenge`'s example names a course a fresh project does not have, so the
   SurfaceContract baseline accepts its `not_found` refusal, like the mission tools' examples.
+  A missing `.mchal` now points at `narrative_validate_challenges` rather than the missions tool.
 
 
 ### NARR-19 Cylinder gates catch a pass within one tick, and points standings rank pending finishers

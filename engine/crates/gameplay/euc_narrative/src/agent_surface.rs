@@ -133,7 +133,11 @@ impl NarrativeSurface {
         let (Ok(real), Ok(root)) = (full.canonicalize(), self.root.canonicalize()) else {
             return Err(ToolError::not_found(
                 format!("`{relative}`"),
-                "Call narrative_validate_missions to list the missions.",
+                if relative.ends_with(CHALLENGE_EXTENSION) {
+                    "Call narrative_validate_challenges to list the challenges."
+                } else {
+                    "Call narrative_validate_missions to list the missions."
+                },
             ));
         };
         if !real.starts_with(&root) {

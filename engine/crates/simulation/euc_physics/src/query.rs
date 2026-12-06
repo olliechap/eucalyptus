@@ -456,7 +456,13 @@ fn core_contact_within(
         return best;
     }
     let r = capsule.radius;
-    let mut c = counted(pq::contact(at, &capsule.segment, pose2, shape2, prediction + r))??;
+    let mut c = counted(pq::contact(
+        at,
+        &capsule.segment,
+        pose2,
+        shape2,
+        prediction + r,
+    ))??;
     // The capsule overlapping a cylinder whose axis is parallel to it (a level pawn and an
     // upright pillar): neither the segment's query nor the whole capsule's finds the shorter
     // way out once the segment is deep, and the exact answer is closed-form at any overlap
@@ -651,7 +657,7 @@ fn overlaps(at: &Pose, shape: &dyn Shape, pose2: &Pose, shape2: &dyn Shape) -> b
         });
         return hit;
     }
-    counted(pq::intersection_test(at, shape, pose2, shape2)).is_none_or(|i| i)
+    counted(pq::intersection_test(at, shape, pose2, shape2)).is_none_or(|i| i.intersecting)
 }
 
 /// A sweep's hit on one collider, in the query's frame.

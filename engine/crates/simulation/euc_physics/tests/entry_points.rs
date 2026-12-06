@@ -350,7 +350,11 @@ fn a_probe_overlapping_a_height_field_is_reported() {
             }
         }
     }
-    assert_eq!(euc_physics::query_errors(), errors, "a pair query was refused");
+    assert_eq!(
+        euc_physics::query_errors(),
+        errors,
+        "a pair query was refused"
+    );
 }
 
 /// The table for `ci-logs/phys24-entry-points.md`:
