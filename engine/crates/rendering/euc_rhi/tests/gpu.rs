@@ -1438,3 +1438,47 @@ fn a_page_has_no_timed_pass_and_logs_no_error() {
     ));
     assert_eq!(device.validation_error_count(), 0);
 }
+
+/// SET-14: a page times the canned pass without waiting. The probe answers on a later poll, with
+/// GPU timestamps, and logs no validation error; a pipeline still pending on the page holds the
+/// submit until it settles.
+#[test]
+fn a_page_times_the_canned_pass_without_waiting() {
+    let Some(device) = device() else {
+        return;
+    };
+    device.simulate_page(true);
+    let desc = TimedPassDesc {
+        width: 64,
+        height: 64,
+        warmup_passes: 1,
+        passes: 4,
+        budget: Duration::ZERO,
+    };
+    let mut probe = match start_timed_pass(&device, &desc) {
+        Ok(probe) => probe,
+        // The software driver has no timestamps: nothing to time without waiting.
+        Err(RhiError::Unsupported(_)) if !device.caps().timestamps => return,
+        Err(err) => panic!("{err}"),
+    };
+    let mut answer = None;
+    for _ in 0..1_000 {
+        if let Some(done) = probe.poll() {
+            answer = Some(done);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let pass = answer
+        .expect("the probe answered")
+        .expect("the probe timed the pass");
+    assert_eq!(pass.clock, PassClock::GpuTimestamps);
+    assert_eq!((pass.width, pass.height), (64, 64));
+    assert!(pass.passes >= 1 && pass.passes <= 4, "{pass:?}");
+    assert!(
+        pass.median_ms > 0.0 && pass.fastest_ms <= pass.median_ms,
+        "{pass:?}"
+    );
+    assert!(probe.poll().is_none(), "the probe answers once");
+    assert_eq!(device.validation_error_count(), 0);
+}

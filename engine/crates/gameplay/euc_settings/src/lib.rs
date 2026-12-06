@@ -98,7 +98,10 @@ pub use first_launch::{
     apply_brightness, BrightnessPattern, FirstLaunchCard, PATTERN_HIDDEN, PATTERN_VISIBLE,
 };
 pub use game_values::GameValues;
-pub use gpu::{adapter_facts, adapter_facts_with, facts_from_info};
+pub use gpu::{
+    adapter_facts, adapter_facts_with, facts_from_info, start_device_facts,
+    start_device_facts_with, PendingFacts,
+};
 pub use locks::{LockRule, SessionLock, SessionLocks};
 pub use look::{
     cm_from_degrees_per_count, counts_per_turn, degrees_per_count, LookUnits, AIM_RATIO_KEY,
