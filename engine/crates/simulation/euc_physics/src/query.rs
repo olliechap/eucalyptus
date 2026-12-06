@@ -456,6 +456,17 @@ fn core_contact_within(
     }
     let r = capsule.radius;
     let mut c = pq::contact(at, &capsule.segment, pose2, shape2, prediction + r).ok()??;
+    // The capsule overlapping a cylinder whose axis is parallel to it (a level pawn and an
+    // upright pillar): neither the segment's query nor the whole capsule's finds the shorter
+    // way out once the segment is deep, and the exact answer is closed-form at any overlap
+    // (PHYS-26).
+    if c.dist < r
+        && parallel_cylinders()
+        && let Some(cyl) = shape2.as_cylinder()
+        && let Some(exact) = parallel_cylinder_contact(at, capsule, pose2, cyl)
+    {
+        return Some(exact);
+    }
     #[cfg(feature = "test-faults")]
     if c.dist < r {
         // The whole capsule overlaps: the general path reached EPA here.
@@ -475,6 +486,90 @@ fn core_contact_within(
     c.dist -= r;
     c.point1 += c.normal1 * r;
     Some(c)
+}
+
+/// Whether a capsule overlapping a parallel cylinder takes the closed form (PHYS-26). Off only
+/// under the `test-faults` switch that restores the core's segment query for pin proofs.
+fn parallel_cylinders() -> bool {
+    #[cfg(feature = "test-faults")]
+    {
+        !crate::faults::parallel_cylinder_off()
+    }
+    #[cfg(not(feature = "test-faults"))]
+    {
+        true
+    }
+}
+
+/// A capsule at `at` against a cylinder at `pose2` whose axis is parallel to the capsule's
+/// segment (within 1e-6 of the cosine), exactly; `None` when the axes are not parallel
+/// (PHYS-26).
+///
+/// With parallel axes the two shapes' Minkowski difference is a cylinder of the cylinder's radius
+/// and half-height plus the segment's half-length, grown by the capsule's radius, so the capsule
+/// overlaps exactly when the offset between their centres lies inside it. Inside that inner
+/// cylinder the shorter way out is sideways (along the line between the two axes) or along the
+/// axis, whichever is shallower; in its rounded rim it is from the nearest point of the inner
+/// cylinder. In world space, as [`core_contact`]: `normal2` points out of the cylinder.
+fn parallel_cylinder_contact(
+    at: &Pose,
+    capsule: &Capsule,
+    pose2: &Pose,
+    cyl: &rapier3d::parry::shape::Cylinder,
+) -> Option<pq::Contact> {
+    let (a, b) = (*at * capsule.segment.a, *at * capsule.segment.b);
+    let along = b - a;
+    let len = along.length();
+    let up = pose2.rotation * Vector::Y;
+    if len > 0.0 && along.dot(up).abs() < len * (1.0 - 1e-6) {
+        return None;
+    }
+    let centre = (a + b) * 0.5;
+    let offset = centre - pose2.translation;
+    let h = offset.dot(up);
+    let side = offset - up * h;
+    let d = side.length();
+    // On the axis any side is as short: the cylinder's own +X, so the answer is deterministic.
+    let n_side = if d > 1e-6 {
+        side / d
+    } else {
+        pose2.rotation * Vector::X
+    };
+    let (radius, half) = (cyl.radius, cyl.half_height + len * 0.5);
+    let n_up = if h >= 0.0 { up } else { -up };
+    let (excess_side, excess_up) = (d - radius, h.abs() - half);
+    let (normal, depth) = if excess_side <= 0.0 && excess_up <= 0.0 {
+        if -excess_side <= -excess_up {
+            (n_side, capsule.radius - excess_side)
+        } else {
+            (n_up, capsule.radius - excess_up)
+        }
+    } else {
+        let (s, u) = (excess_side.max(0.0), excess_up.max(0.0));
+        let gap = (s * s + u * u).sqrt();
+        ((n_side * s + n_up * u) / gap, capsule.radius - gap)
+    };
+    // The cylinder's surface point nearest the capsule's axis, and the capsule's deepest point
+    // a depth behind it along the normal.
+    let point2 = pose2.translation
+        + n_side * d.min(cyl.radius)
+        + up * h.clamp(-cyl.half_height, cyl.half_height);
+    let point2 = if normal == n_up {
+        pose2.translation + n_side * d.min(cyl.radius) + n_up * cyl.half_height
+    } else if normal == n_side {
+        pose2.translation + n_side * cyl.radius + up * h.clamp(-cyl.half_height, cyl.half_height)
+    } else {
+        point2
+    };
+    Some(pq::Contact {
+        point1: point2 - normal * depth,
+        point2,
+        normal1: -normal,
+        normal2: normal,
+        dist: -depth,
+        subshape1: 0,
+        subshape2: 0,
+    })
 }
 
 /// Orders a query against a collider for two capsules whose segments meet: the query is first
@@ -896,7 +991,7 @@ impl BodyMove {
     /// How far the body turned about +Y, in radians, in (-pi, pi]: the twist part of
     /// [`Self::turn`], which a standing rider's facing follows.
     pub fn yaw(&self) -> f32 {
-        let angle = 2.0 * self.turn.y.atan2(self.turn.w);
+        let angle = 2.0 * euc_math::det::atan2(self.turn.y, self.turn.w);
         if angle > std::f32::consts::PI {
             angle - std::f32::consts::TAU
         } else if angle <= -std::f32::consts::PI {
@@ -2348,11 +2443,11 @@ mod core_tests {
     }
 
     #[test]
-    fn a_level_cylinder_with_the_segment_inside_is_pinned_as_it_is() {
-        // Neither path can do a level upright cylinder once the capsule's core segment is inside
-        // it (deeper than the radius): a finite push that can point the wrong way, on both.
-        // Pinned as measured (`ci-logs/phys24-round-inside.txt`), so the WP filed for it has to
-        // move this. A ball is exact on both; a cylinder never hands over (`hands_over`).
+    fn a_level_cylinder_with_the_segment_inside_pushes_the_shorter_way() {
+        // Past the capsule's radius, with its core segment inside a level upright cylinder, the
+        // push is the shorter way out at every yaw on the core (PHYS-26). Parry's general path is
+        // still wrong there, pinned as PHYS-24 measured it (`ci-logs/phys24-round-inside.txt`),
+        // which is why the core takes the closed form. A ball is exact on both.
         let r = R - SKIN;
         let cyl = Cylinder::new(HH, R);
         let ball = Ball::new(0.5);
@@ -2372,16 +2467,64 @@ mod core_tests {
                 "ball at {depth}"
             );
         }
-        // (depth, (wrong, none) on PHYS-24's path, the same on parry's general path), of 72;
-        // wrong is more than 5° off the shorter way out.
+        // (depth, (wrong, none) on the core, the same on parry's general path), of 72; wrong is
+        // more than 5° off the shorter way out. PHYS-24's core rows were 45, 15 and 17.
         assert_eq!(
             cyl_rows,
             vec![
-                (0.35, (45, 0), (14, 0)),
-                (0.5, (15, 0), (9, 0)),
-                (0.8, (17, 0), (11, 0)),
+                (0.35, (0, 0), (14, 0)),
+                (0.5, (0, 0), (9, 0)),
+                (0.8, (0, 0), (11, 0)),
             ]
         );
+    }
+
+    #[test]
+    fn a_parallel_cylinder_is_exact_through_its_side_top_and_rim() {
+        // The capsule (segment half-length HH, radius r) against an upright cylinder (half-height
+        // 0.4, radius 0.6), axes parallel, at offsets through every region of their Minkowski
+        // difference: the side, the top and bottom, the rounded rim, and on the axis. The
+        // expected push is worked out by hand from that difference (PHYS-26), and the core
+        // matches it within 1e-5 m and 0.01°, under a yaw and a tilt of both.
+        let r = R - SKIN;
+        let cyl = Cylinder::new(0.4, 0.6);
+        let half = 0.4 + HH;
+        // (offset across, offset along the axis) to (depth, normal across, normal along).
+        type Case = ((f32, f32), (f32, f32, f32));
+        let cases: [Case; 7] = [
+            ((0.5, 0.0), (r + 0.1, 1.0, 0.0)),
+            ((0.0, half - 0.1), (r + 0.1, 0.0, 1.0)),
+            ((0.2, -(half - 0.05)), (r + 0.05, 0.0, -1.0)),
+            ((0.0, 0.0), (r + 0.6, 1.0, 0.0)),
+            (
+                (0.6 + 0.1, half + 0.1),
+                (r - 0.1 * 2f32.sqrt(), 0.5f32.sqrt(), 0.5f32.sqrt()),
+            ),
+            ((0.6 + 0.2, 0.3), (r - 0.2, 1.0, 0.0)),
+            ((0.1, half + 0.2), (r - 0.2, 0.0, 1.0)),
+        ];
+        let tilt = Rotation::from_rotation_z(0.3);
+        for deg in (0..360).step_by(30) {
+            let turn = tilt * yaw((deg as f32).to_radians());
+            let (across, up) = (turn * Vector::X, turn * Vector::Y);
+            for ((x, y), (depth, nx, ny)) in cases {
+                let at = Pose::from_parts(Vector::new(3.0, -2.0, 1.0), turn);
+                let pose2 = Pose::from_parts(at.translation - across * x - up * y, turn);
+                let c = core(&at, &cyl, &pose2).expect("they overlap");
+                let want = across * nx + up * ny;
+                // atan2 of the cross and dot products: acos near 1 is coarse in `f32`.
+                let off = c
+                    .normal2
+                    .cross(want)
+                    .length()
+                    .atan2(c.normal2.dot(want))
+                    .to_degrees();
+                assert!(
+                    (c.dist + depth).abs() <= 1e-5 && off <= 0.01,
+                    "({x}, {y}) at {deg}°: {c:?}, want depth {depth} along {want:?}"
+                );
+            }
+        }
     }
 
     /// The full character capsule (radius 0.35) a gap `g` from a flat surface tilted `tilt`
@@ -2853,18 +2996,26 @@ mod core_tests {
         ];
         // PHYS-29's moved hull support map (D6) moved it; with `hullshift` off it is PHYS-24's.
         // PHYS-30's handover at `CORE_EXACT_GAP` moved it again; with `phys30` off it is PHYS-29's.
+        // PHYS-26's closed form for the upright cylinder moved it again (below).
         assert_eq!(
             seeded_core_hash(&shapes),
-            "c68535c624733bddb10f78615f901aca53cbfe62eef9e7e6f754c64cb56ebe56"
+            "56e02747073b5775f1cdb4983601d039e322c58a9323018dfd5dfe9bbc0faa02"
         );
         #[cfg(feature = "test-faults")]
         {
+            // PHYS-26's closed form for the cylinder moved it; with `phys26` off it is PHYS-30's.
+            let was26 = crate::faults::set_parallel_cylinder_off(true);
+            assert_eq!(
+                seeded_core_hash(&shapes),
+                "c68535c624733bddb10f78615f901aca53cbfe62eef9e7e6f754c64cb56ebe56"
+            );
             let was30 = crate::faults::set_exact_handover_off(true);
             let phys29 = seeded_core_hash(&shapes);
             let was = crate::faults::set_hullshift_off(true);
             let before = seeded_core_hash(&shapes);
             crate::faults::set_hullshift_off(was);
             crate::faults::set_exact_handover_off(was30);
+            crate::faults::set_parallel_cylinder_off(was26);
             assert_eq!(
                 phys29,
                 "dc93207221ff4341445270a0610f62af971b2386db2702d81c2b0a7d962d7468"

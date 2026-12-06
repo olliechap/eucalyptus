@@ -546,6 +546,8 @@ pub struct ReplicationServer {
     /// Per component, by net id.
     meta: Vec<(StreamKind, ReplicationCondition)>,
     tick_rate: u16,
+    /// `repl.replay.headroom_s`: a recording's default headroom (REPL-36).
+    replay_headroom_s: u16,
     table: Table<Record>,
     by_entity: ByEntity,
     /// Per index, the generation of the latest NetEntity there.
@@ -720,6 +722,7 @@ impl ReplicationServer {
             ring_ticks,
             meta,
             tick_rate: DEFAULT_TICK_RATE,
+            replay_headroom_s: config.replay_headroom_s,
             table: Table::default(),
             by_entity: ByEntity::default(),
             generations: Vec::new(),

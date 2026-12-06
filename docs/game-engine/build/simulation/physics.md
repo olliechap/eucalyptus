@@ -1159,7 +1159,7 @@ mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-24 | todo |
+| P4 | S | PHYS-24 | review |
 
 **Goal.** A capsule overlapping a level upright cylinder past the capsule's radius, with the
 cylinder's axis inside the capsule's core, is pushed out the shorter way. PHYS-24 measured both
@@ -1188,6 +1188,25 @@ most fail to cancel credit for a push into the cylinder, and can never add credi
 contact it can zero credit, which is conservative. The wrong-way pop is judged as the pawn's
 own motion, so the risk is a false Review, never credit. The reviewer reads this note at
 PHYS-24's PR review.
+
+**Built (review).** `core_contact` takes a closed form when the capsule overlaps a cylinder
+whose axis is parallel to its segment (within 1e-6 of the cosine): their Minkowski difference
+is the cylinder, lengthened by the segment's half-length and grown by the capsule's radius, so
+inside the lengthened cylinder the push is sideways (along the line between the two axes) or
+along the axis, whichever is shallower, and in the rounded rim it is from the nearest point of
+the lengthened cylinder. It is exact at any overlap, so it runs whenever the segment is within
+the radius (`c.dist < r`), not only past it: measured, the segment query was also off in some
+yaws between 0 and the radius. On the axis itself it pushes along the cylinder's own +X. A tilted
+cylinder and every other shape are unchanged. `a_level_cylinder_with_the_segment_inside_pushes_the_shorter_way`
+(the pin renamed and moved) now counts 0 wrong of 72 on the core at 0.35, 0.5 and 0.8 m, with
+parry's general path still 14, 9 and 11; `a_parallel_cylinder_is_exact_through_its_side_top_and_rim`
+checks seven offsets through the side, top, bottom, rim and axis by hand within 1e-5 m and
+0.01°, under 12 yaws and a 0.3 rad tilt of both. The core hash moved (the seeded set has a
+cylinder); the `test-faults` switch `set_parallel_cylinder_off` (`EUC_PHYSICS_BEFORE=phys26`,
+also implied by `phys24`) gives the PHYS-30 hash back. The security note above is unchanged in
+direction: the push now points the shorter way, so a wrong-way pop no longer happens. Still open:
+- Person check: a physics review of the closed form.
+
 
 ### PHYS-27 A projectile's hit on a large surface is exact
 
@@ -1951,7 +1970,7 @@ identical at any worker count (`city_batches_match_on_jobs`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VER-41 | todo |
+| P4 | S | VER-41 | review |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` refuses platform `f32`/`f64` transcendentals in
 shared crates, and physics' are counted as pending in `engine/ci/det-math/allow.ron` because
@@ -1969,6 +1988,13 @@ with a note. Remove the three files' entries from the allow file.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md); VER-41 in
 [verification](../ai-tooling/verification.md).
+
+**Built (review).** The character controller's `cos_max_slope` calls `euc_math::det::cos`, a
+mover's `yaw` calls `euc_math::det::atan2`, and `euc_physics_format`'s two edge checks write each
+`powi(2)` as `d * d` (the same bits). The three files' `pending` entries are gone from
+`engine/ci/det-math/allow.ron`. With strict mode off the results are bit-identical, so no golden
+moved, GAME-48's strict movement hash included. Tests: `check-det-math` passes with no physics
+entry; `cargo test -p euc_physics -p euc_physics_format -p euc_gameplay` pass.
 
 ## Module rules for implementers
 

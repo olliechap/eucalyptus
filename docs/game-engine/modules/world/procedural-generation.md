@@ -58,7 +58,8 @@ looks pieces up from the requested outputs upstream, so a node whose readers fou
 in a cache is not run or loaded: a warm run reads only the requested outputs. Runtime runs never
 touch the DDC, and a damaged entry is a miss. An entry whose stated length its blocks cannot head
 is refused before anything is reserved, and its raw bytes grow a block at a time (TERR-30,
-review).
+review). Procgen has no shared-cache switch of its own: the shared tier follows
+`ddc.shared_url` and `ddc.shared_write` (PROC-25, review).
 
 The node library's first batch (PROC-05, done) is in `euc_procgen::nodes`: `terrain.noise@1` and
 `mask.noise@1` (fBm, ridged and billow over perlin, simplex or value noise, with domain warp),
@@ -581,8 +582,11 @@ CVars owned:
 | `procgen.tile_size_m` | 512 | Offline tile size |
 | `procgen.runtime_budget_us_per_tick` | 1,500 | Worker time for runtime generation per tick |
 | `procgen.runtime_pool_mb` | 256 | Runtime arena |
-| `procgen.cache_remote` | true | Use shared DDC |
 | `procgen.gpu_nodes` | true (tools) | Fall back to CPU reference when false |
+
+Procgen has no shared-cache switch of its own: its DDC entries follow `ddc.shared_url` and
+`ddc.shared_write` like every other step's (PROC-25). If proc pieces later flood the shared cache,
+the remedy is a per-step policy in `euc_ddc`, not a second switch.
 
 ## Integration points
 

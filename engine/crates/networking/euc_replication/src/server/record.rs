@@ -63,7 +63,7 @@ struct RecEnt {
 
 pub(super) struct Recorder {
     /// Until the first recorded tick, which the header names.
-    pending: Option<(ReplayHeader, ReplayOut, bool)>,
+    pending: Option<(ReplayHeader, ReplayOut, bool, u16)>,
     writer: Option<ChunkWriter>,
     /// Why the recording could not start writing.
     failed: Option<String>,
@@ -316,14 +316,14 @@ impl Recorder {
 
     /// Records `tick` from the server's state after its gather.
     fn tick(&mut self, s: &ReplicationServer, tick: u64) {
-        if let Some((mut header, sink, wait)) = self.pending.take() {
+        if let Some((mut header, sink, wait, headroom_s)) = self.pending.take() {
             header.start_tick = tick;
             header.tick_rate = s.tick_rate;
             if self.chunk_ticks == 0 {
                 self.chunk_ticks = u32::from(s.tick_rate) * crate::replay::KEYFRAME_SECONDS;
             }
             header.chunk_ticks = self.chunk_ticks;
-            match ChunkWriter::start(&header, sink, wait) {
+            match ChunkWriter::start(&header, sink, wait, headroom_s) {
                 Ok(w) => self.writer = Some(w),
                 Err(e) => {
                     tracing::error!(error = %e, "replication could not start recording the replay");
@@ -721,6 +721,16 @@ pub struct ReplayStatus {
     /// dangling reference re-recorded on many sends counts many times. Not a count of distinct
     /// references.
     pub unmapped_refs: u64,
+    /// The headroom asked for, in seconds (`repl.replay.headroom_s`, REPL-36).
+    pub headroom_s: u16,
+    /// How long a stalled sink can hold the writer before the recording stops, at the raw rate
+    /// measured so far, in milliseconds; `None` before a second of stream, or before the first
+    /// tick. Stop mode only grows the pool to the headroom; Wait mode waits instead.
+    pub headroom_ms: Option<u64>,
+    /// Buffers in the writer's pool now.
+    pub pool_buffers: u64,
+    /// The most buffers the writer held at once: how close the recording came to stopping.
+    pub pool_high_water: u64,
 }
 
 /// How long a server dropped with a recording running waits for the replay writer to write
@@ -810,6 +820,12 @@ impl ReplicationServer {
         if desc.build_id.len() > crate::MAX_BUILD_ID_BYTES {
             return Err(ReplicationError::ReplayStart("a build id over 64 bytes"));
         }
+        let headroom_s = desc.headroom_s.unwrap_or(self.replay_headroom_s);
+        if !crate::REPLAY_HEADROOM_S_RANGE.contains(&headroom_s) {
+            return Err(ReplicationError::ReplayStart(
+                "a replay headroom outside 1 to 60 seconds",
+            ));
+        }
         let (mut skip, skip_rpc) = crate::replay::filter(&self.registry, &desc)?;
         for (i, (_, condition)) in self.meta.iter().enumerate() {
             // The recorder owns nothing and has no team.
@@ -830,7 +846,12 @@ impl ReplicationServer {
             build_id: desc.build_id,
         };
         self.recorder = Some(Box::new(Recorder {
-            pending: Some((header, sink, desc.when_behind == WhenBehind::Wait)),
+            pending: Some((
+                header,
+                sink,
+                desc.when_behind == WhenBehind::Wait,
+                headroom_s,
+            )),
             writer: None,
             failed: None,
             chunk_ticks: desc.chunk_ticks.unwrap_or(0),
@@ -870,6 +891,15 @@ impl ReplicationServer {
             pending: r.writer.as_ref().map_or(0, ChunkWriter::pending),
             waits: r.writer.as_ref().map_or(0, ChunkWriter::waits),
             unmapped_refs: r.unmapped,
+            headroom_s: r
+                .writer
+                .as_ref()
+                .map(ChunkWriter::headroom_s)
+                .or(r.pending.as_ref().map(|p| p.3))
+                .unwrap_or(0),
+            headroom_ms: r.writer.as_ref().and_then(ChunkWriter::headroom_ms),
+            pool_buffers: r.writer.as_ref().map_or(0, ChunkWriter::pool_buffers),
+            pool_high_water: r.writer.as_ref().map_or(0, ChunkWriter::pool_high_water),
         })
     }
 
@@ -896,13 +926,14 @@ impl ReplicationServer {
             Some(w) => w.finish_within(limit),
             // No tick was sent: the header alone.
             None => match r.pending.take() {
-                Some((mut header, sink, wait)) => {
+                Some((mut header, sink, wait, headroom_s)) => {
                     header.tick_rate = self.tick_rate;
                     if header.chunk_ticks == 0 {
                         header.chunk_ticks =
                             u32::from(self.tick_rate) * crate::replay::KEYFRAME_SECONDS;
                     }
-                    ChunkWriter::start(&header, sink, wait).and_then(|w| w.finish_within(limit))
+                    ChunkWriter::start(&header, sink, wait, headroom_s)
+                        .and_then(|w| w.finish_within(limit))
                 }
                 None => Err(ReplicationError::ReplayIo("nothing was recorded".into())),
             },

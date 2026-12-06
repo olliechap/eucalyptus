@@ -5,14 +5,19 @@ use euc_reflect::CVarRegistry;
 
 use crate::{EndpointRole, PacketLogMode, TransportError};
 
+/// The transport's settings file, the catalogue a session's `net.*` values are checked against.
+pub const TRANSPORT_SETTINGS: &str =
+    include_str!("../../../../../docs/game-engine/modules/networking/transport.settings.ron");
+
 pub const MTU_FLOOR_KEY: &str = "net.mtu_floor";
 pub const MTU_MAX_KEY: &str = "net.mtu_max";
 pub const TIMEOUT_KEY: &str = "net.timeout_s";
 pub const KEEPALIVE_KEY: &str = "net.keepalive_ms";
 pub const TOKEN_EXPIRY_KEY: &str = "net.token_expiry_s";
-/// The `Session` setting that will turn on [`crate::CryptoConfig::insecure_dev`] once session
-/// values exist (REFL-10, MCP-22). Transport never reads it from resolved settings, so no saved
-/// value, remote config, player or agent can accept dev tokens.
+/// The `Session` setting that turns on [`crate::CryptoConfig::insecure_dev`] in a `tools` build,
+/// read from a session's own values by [`crate::EndpointDesc::apply_session`] (TRAN-29).
+/// Transport never reads it from resolved settings, so no saved value, remote config or player
+/// can accept dev tokens.
 #[cfg(feature = "tools")]
 pub const ALLOW_INSECURE_KEY: &str = "net.allow_insecure";
 pub const UNACKED_CAP_KEY: &str = "net.reliable_unacked_cap_kb";

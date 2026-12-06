@@ -1431,7 +1431,7 @@ events").
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MEM-13 | todo |
+| P4 | S | MEM-13 | review |
 
 **Goal.** Filed by the MEM-13 done ruling (`reviews/done-sweep/batch31-ruling.md` F1). MEM-13's open kernel half and
 `reviews/done-sweep/conformance-ruling-2.md` C2, which MEM-13's entry says "a kernel WP should
@@ -1446,6 +1446,20 @@ KERN-34 order goldens unchanged.
 
 **Spec.** [memory.md](../../modules/core/memory.md) ("Budgets and pressure"),
 [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop, jobs).
+
+**Built (review).** `App::run_server` claims `MemorySystem::claim_frame` when it starts, calls
+`FrameOwner::end_frame` once a tick (after the tick's phases, before `on_tick`) and releases the
+frame when it returns; when another owner holds it, the run goes without and ends no frame. Every
+job runs under `euc_memory::with_tag` of its `JobDesc::tag`: the pool's `Job` carries the tag and
+`Job::run` wraps the work in it, so handle jobs, boxed and inline scoped jobs and batch parts
+(`PARALLEL_DESC`'s `Kernel`) are all charged to their tag, on a worker or run inline, and the
+caller's own tag is restored after an inline run. Neither path allocates: `server_loop_allocates_nothing_per_tick`
+and the KERN-31 and KERN-34 allocation and order tests pass unchanged. Tests: `tests/server_memory.rs`
+(alone in its binary, since the frame is one per process): five ticks end five memory frames, a
+refusal with a hold of 3 reads Hard for three ticks and then Ok, the run lets the frame go, and a
+run while another owner holds it ends none; `tests/job_tags.rs` (with `EucAllocator` installed):
+a spawned job and a scoped job tagged `MemTag::Audio` that allocate show in
+`tag_stats(MemTag::Audio)`, with 0 and 2 workers, and the caller keeps its tag after an inline run.
 
 ## Module rules for implementers
 

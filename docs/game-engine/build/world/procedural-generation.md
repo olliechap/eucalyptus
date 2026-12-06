@@ -2872,7 +2872,7 @@ networks, step 1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PROC-04 | todo |
+| P4 | XS | PROC-04 | review |
 
 **Goal.** Filed by the PROC-04 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-PROC-04c; `reviews/done-sweep/retro-PROC-04.md` S1). Remove
 `procgen.cache_remote` from `procedural-generation.settings.ron` and the module spec's settings
@@ -2883,6 +2883,12 @@ cache, the remedy is a per-step policy in `euc_ddc`.
 **Tests.** `check-settings` passes with the key gone; the proc DDC tests pass unchanged.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (DDC), PROC-04.
+
+**Built (review).** `procgen.cache_remote` is gone from `procedural-generation.settings.ron` and
+from the module spec's CVar table; nothing in the engine read it. The spec now says that procgen's
+DDC entries follow `ddc.shared_url` and `ddc.shared_write` like every other step's, and that a
+per-step policy in `euc_ddc` is the remedy if proc pieces ever flood the shared cache. Tests:
+`check-settings` passes; the proc DDC tests (`euc_procgen` `tests/ddc.rs`) pass unchanged.
 
 ### PROC-26 Highway end stretches are checked against avoid
 

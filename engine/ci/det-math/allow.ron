@@ -19,24 +19,5 @@
         "euc_physics_cook": "collider cooking; host_math_fingerprint reads the platform's acos and cos on purpose (PHYS-04 decision), and run-time cooks are keyed per host",
         "euc_vfx_graph": "the VFX graph compiler: curves and emitters for particles, which are presentation",
     },
-    pending: [
-        (
-            file: "crates/simulation/euc_physics/src/character.rs",
-            calls: 1,
-            wp: "PHYS-45",
-            reason: "the character controller's max-slope cosine is on the tick (every pawn's ground check)",
-        ),
-        (
-            file: "crates/simulation/euc_physics/src/query.rs",
-            calls: 1,
-            wp: "PHYS-45",
-            reason: "a mover's yaw (atan2) is read on the tick by riders",
-        ),
-        (
-            file: "crates/simulation/euc_physics_format/src/lib.rs",
-            calls: 4,
-            wp: "PHYS-45",
-            reason: "powi(2) in the cooked format's edge-length checks, read by the cook and the runtime",
-        ),
-    ],
+    pending: [],
 )

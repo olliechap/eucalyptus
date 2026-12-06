@@ -433,6 +433,11 @@ pub struct Client {
     canvas: bool,
     /// Where a lost device's crash report goes: `euc_diagnostics::crash_dir` of it.
     crash_base: Option<PathBuf>,
+    /// The hang watchdog this client started with the crash hook (PLAT-22): each frame checks
+    /// in. `None` offscreen, in a browser, with `plat.crash_handler` off, or when another client
+    /// in the process installed the hook first.
+    #[cfg(not(target_arch = "wasm32"))]
+    watchdog: Option<euc_platform::Watchdog>,
     device_lost: Option<DeviceLost>,
     /// A page's recovery while its new device is on its way (RHI-34).
     #[cfg(target_arch = "wasm32")]
@@ -493,6 +498,34 @@ fn configure_memory(
 /// from 0, is the core count minus 2) in the job mode `kernel.deterministic` picks. A shuffle
 /// seed runs the window deterministically instead: the shuffle mode runs a job only when
 /// something waits for it, and nothing waits for the window's streaming jobs.
+/// Installs the platform's crash hook, its reports in `euc_diagnostics::crash_dir(base)`, and
+/// starts the hang watchdog at `plat.hang_timeout_s`, unless `plat.crash_handler` is off
+/// (PLAT-22). The hook is per process: when another client installed it first, this one starts
+/// no watchdog of its own. The build id is `EUC_BUILD_ID` at build time, as diagnostics' own.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_crash_handling(
+    kernel: &AppDesc,
+    base: &std::path::Path,
+    program: &str,
+) -> Option<euc_platform::Watchdog> {
+    if kernel.crash_handler == euc_kernel::CrashHandler::Off {
+        return None;
+    }
+    let build_id = option_env!("EUC_BUILD_ID").unwrap_or("dev");
+    match euc_platform::CrashHook::install(euc_diagnostics::crash_dir(base), build_id) {
+        Ok(_hook) => {
+            euc_platform::mark_zone("client.start");
+            Some(euc_platform::Watchdog::start(
+                kernel.hang_timeout_s.saturating_mul(1_000),
+            ))
+        }
+        Err(e) => {
+            report!("{program}: crash handler: {e}");
+            None
+        }
+    }
+}
+
 pub(crate) fn job_pool(kernel: &AppDesc) -> Arc<JobSystem> {
     let workers = kernel.workers.unwrap_or_else(|| {
         std::thread::available_parallelism()
@@ -625,6 +658,10 @@ impl Client {
         } else {
             known_dir(&program, KnownDir::Logs).ok()
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let watchdog = crash_base
+            .as_deref()
+            .and_then(|base| start_crash_handling(&desc.kernel, base, &program));
         // `math.strict` needs a restart, so it is applied once, here, before any simulation.
         euc_math::apply_settings(desc.strict_math);
         configure_memory(&program, &desc.budget_profiles, &|k| settings.value(k));
@@ -733,6 +770,8 @@ impl Client {
             pipeline: desc.pipeline,
             canvas: desc.canvas,
             crash_base,
+            #[cfg(not(target_arch = "wasm32"))]
+            watchdog,
             device_lost: None,
             #[cfg(target_arch = "wasm32")]
             page_recovery: None,
@@ -1111,6 +1150,11 @@ impl Client {
     /// the frame left and publishes its gauges (trimming it when memory pressure rose), then
     /// ends the memory frame. The runner calls it.
     pub(crate) fn end_frame(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(watchdog) = &self.watchdog {
+            euc_platform::mark_zone("client.end_frame");
+            watchdog.check_in();
+        }
         if let (Some(dt), Some(audio)) = (self.frame_dt.take(), &mut self.audio) {
             audio.idle(dt);
         }

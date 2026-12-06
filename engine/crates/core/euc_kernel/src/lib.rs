@@ -326,6 +326,9 @@ struct Job {
     work: Work,
     name: &'static str,
     priority: TaskPriority,
+    /// What the job's allocations are charged to: it runs under `euc_memory::with_tag` of its
+    /// [`JobDesc::tag`] (KERN-37).
+    tag: MemTag,
     /// The handle's completion, for a job [`JobSystem::spawn`] made. Scoped jobs have none:
     /// their scope counts them.
     completion: Option<Arc<Completion>>,
@@ -342,7 +345,9 @@ impl Job {
         if let Some(hooks) = &hooks {
             hook(|| hooks.job_begin(name, priority));
         }
-        let status = match self.work {
+        let work = self.work;
+        // The tag is restored on the way out, and nothing in here unwinds.
+        let status = euc_memory::with_tag(self.tag, || match work {
             Work::Boxed(run) => match catch_unwind(AssertUnwindSafe(run)) {
                 Ok(()) => Status::Done,
                 Err(payload) => {
@@ -361,7 +366,7 @@ impl Job {
                 job.run(shared, name);
                 Status::Done
             }
-        };
+        });
         // Before `finish`, so a waiter that returns has seen the job end. The hooks move into
         // the call, so dropping the last reference to them is guarded too.
         if let Some(hooks) = hooks {
@@ -570,6 +575,7 @@ impl JobSystem {
             work: Work::Boxed(run),
             name: desc.name,
             priority: desc.priority,
+            tag: desc.tag,
             completion: Some(Arc::clone(&completion)),
         });
         JobHandle {
@@ -1145,6 +1151,22 @@ impl FramePhase {
         }
     }
 
+    /// The phase's zone name for hang reports (`euc_platform::mark_zone`, PLAT-22).
+    pub const fn zone(self) -> &'static str {
+        match self {
+            FramePhase::PumpOs => "kernel.pump_os",
+            FramePhase::InputSample => "kernel.input_sample",
+            FramePhase::NetReceive => "kernel.net_receive",
+            FramePhase::Tick => "kernel.tick",
+            FramePhase::PostTick => "kernel.post_tick",
+            FramePhase::NetSend => "kernel.net_send",
+            FramePhase::AgentSync => "kernel.agent_sync",
+            FramePhase::LateLatch => "kernel.late_latch",
+            FramePhase::Extract => "kernel.extract",
+            FramePhase::Present => "kernel.present",
+        }
+    }
+
     /// True for the phases whose delay adds directly to input or network latency.
     pub const fn is_latency_critical(self) -> bool {
         matches!(self.priority(), TaskPriority::Critical)
@@ -1355,7 +1377,37 @@ pub struct AppDesc {
     /// A server tick's busy-time budget, in milliseconds (`kernel.server_tick_budget_ms`).
     /// [`App::run_server`] reports ticks over it; it never cuts a tick short.
     pub server_tick_budget_ms: f64,
+    /// `plat.crash_handler`: whether the client's `start_crash_handling` (`euc_client`) installs the crash hook and
+    /// the hang watchdog.
+    pub crash_handler: CrashHandler,
+    /// `plat.hang_timeout_s`: how long the frame or tick loop may miss its heartbeat before
+    /// the watchdog writes a hang report. The game keeps running.
+    pub hang_timeout_s: u32,
 }
+
+/// `plat.crash_handler`'s choices. The platform's handler runs in the process today; until a
+/// separate crash process exists (the platform spec's phase 2), `OutOfProcess` installs the
+/// same in-process handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrashHandler {
+    OutOfProcess,
+    InProcess,
+    Off,
+}
+
+/// A hang watchdog's two calls, as the frame and tick loops make them (PLAT-22): `check_in`
+/// once per frame or networked tick, `mark_zone` with each phase's [`FramePhase::zone`] before it
+/// runs. A game's binary builds it over `euc_platform::Watchdog::check_in` and
+/// `euc_platform::mark_zone`; neither may allocate once warm, since the loops do not.
+#[derive(Clone)]
+pub struct Heartbeat {
+    pub check_in: Arc<dyn Fn() + Send + Sync>,
+    pub mark_zone: fn(&'static str),
+}
+
+/// `plat.hang_timeout_s`' default and range.
+pub const DEFAULT_HANG_TIMEOUT_S: u32 = 10;
+pub const HANG_TIMEOUT_S_RANGE: std::ops::RangeInclusive<i64> = 1..=300;
 
 impl Default for AppDesc {
     fn default() -> Self {
@@ -1368,6 +1420,8 @@ impl Default for AppDesc {
             max_time_scale_nudge: DEFAULT_MAX_TIME_SCALE_NUDGE,
             job_mode: JobMode::Normal,
             server_tick_budget_ms: DEFAULT_SERVER_TICK_BUDGET_MS,
+            crash_handler: CrashHandler::OutOfProcess,
+            hang_timeout_s: DEFAULT_HANG_TIMEOUT_S,
         }
     }
 }
@@ -1380,9 +1434,9 @@ pub const SERVER_TICK_BUDGET_MS_RANGE: std::ops::RangeInclusive<f64> = 0.5..=100
 impl AppDesc {
     /// A headless app's description from resolved settings: `kernel.workers`,
     /// `kernel.tick_rate`, `kernel.max_catchup_ticks`, `kernel.max_frame_dt`,
-    /// `kernel.max_time_scale_nudge`, `kernel.server_tick_budget_ms`, `kernel.deterministic` and
-    /// `kernel.shuffle_seed`. A key that is missing keeps its default; one of the wrong type or
-    /// out of range is an error.
+    /// `kernel.max_time_scale_nudge`, `kernel.server_tick_budget_ms`, `kernel.deterministic`,
+    /// `kernel.shuffle_seed`, `plat.crash_handler` and `plat.hang_timeout_s`. A key that is
+    /// missing keeps its default; one of the wrong type or out of range is an error.
     /// A shuffle seed above 0 picks the shuffle mode, which is a kind of deterministic mode.
     pub fn from_settings(values: &euc_reflect::settings::Resolved) -> Result<Self, KernelError> {
         use euc_reflect::settings::SettingValue;
@@ -1456,6 +1510,7 @@ impl AppDesc {
                 })
             }
         };
+        desc.read_crash_settings(values)?;
         let seed = int(values, "kernel.shuffle_seed", 0..=i64::from(u32::MAX))?.unwrap_or(0);
         desc.job_mode = if seed > 0 {
             JobMode::Shuffle { seed: seed as u64 }
@@ -1467,6 +1522,48 @@ impl AppDesc {
             JobMode::Normal
         };
         Ok(desc)
+    }
+
+    /// Reads `plat.crash_handler` and `plat.hang_timeout_s` from `values` into this
+    /// description (PLAT-22): a missing key keeps the current value, one of the wrong type or
+    /// out of range is an error. [`Self::from_settings`] calls it, and
+    /// [`Self::from_game_config`] with the game's `config/platform.ron`.
+    pub fn read_crash_settings(
+        &mut self,
+        values: &euc_reflect::settings::Resolved,
+    ) -> Result<(), KernelError> {
+        use euc_reflect::settings::SettingValue;
+        match values.get("plat.hang_timeout_s") {
+            None => {}
+            Some(SettingValue::Int(v)) if HANG_TIMEOUT_S_RANGE.contains(v) => {
+                self.hang_timeout_s = *v as u32;
+            }
+            Some(value) => {
+                return Err(KernelError::BadSetting {
+                    key: "plat.hang_timeout_s",
+                    value: value.to_json().to_string(),
+                });
+            }
+        }
+        match values.get("plat.crash_handler") {
+            None => {}
+            Some(SettingValue::Text(choice)) if choice == "out_of_process" => {
+                self.crash_handler = CrashHandler::OutOfProcess;
+            }
+            Some(SettingValue::Text(choice)) if choice == "in_process" => {
+                self.crash_handler = CrashHandler::InProcess;
+            }
+            Some(SettingValue::Text(choice)) if choice == "off" => {
+                self.crash_handler = CrashHandler::Off;
+            }
+            Some(value) => {
+                return Err(KernelError::BadSetting {
+                    key: "plat.crash_handler",
+                    value: value.to_json().to_string(),
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1480,6 +1577,11 @@ pub struct App {
     server_tick_budget_ns: u64,
     /// Plugins' shutdown hooks, in plugin order; [`App::shutdown`] empties it.
     shutdown_hooks: Vec<(&'static str, ShutdownHook)>,
+    crash_handler: CrashHandler,
+    hang_timeout_s: u32,
+    /// The hang watchdog's heartbeat, once [`App::set_heartbeat`] gave one: every frame and
+    /// server tick checks in, and every phase marks its zone (PLAT-22).
+    heartbeat: Option<Heartbeat>,
 }
 
 impl Drop for App {
@@ -1513,7 +1615,36 @@ impl App {
             latency_clock: None,
             server_tick_budget_ns: (desc.server_tick_budget_ms.max(0.0) * 1e6) as u64,
             shutdown_hooks: Vec::new(),
+            crash_handler: desc.crash_handler,
+            hang_timeout_s: desc.hang_timeout_s,
+            heartbeat: None,
         })
+    }
+
+    /// `plat.crash_handler` and `plat.hang_timeout_s` as the app was made with: what a game's
+    /// binary reads to install the platform's crash hook and start its watchdog, which it then
+    /// hands over with [`Self::set_heartbeat`] (PLAT-22). The kernel takes no platform types.
+    pub fn crash_settings(&self) -> (CrashHandler, u32) {
+        (self.crash_handler, self.hang_timeout_s)
+    }
+
+    /// Gives the frame and tick loops a hang watchdog's heartbeat, or takes it away.
+    pub fn set_heartbeat(&mut self, heartbeat: Option<Heartbeat>) {
+        self.heartbeat = heartbeat;
+    }
+
+    /// The heartbeat, once per frame or server tick.
+    fn check_in(&self) {
+        if let Some(heartbeat) = &self.heartbeat {
+            (heartbeat.check_in)();
+        }
+    }
+
+    /// Marks the phase about to run as this thread's zone, when a watchdog watches.
+    fn mark_phase(&self, phase: FramePhase) {
+        if let Some(heartbeat) = &self.heartbeat {
+            (heartbeat.mark_zone)(phase.zone());
+        }
     }
 
     /// Add a plugin after its dependencies. Each plugin name may be added once, and a plugin
@@ -1600,6 +1731,7 @@ impl App {
         for _ in 0..n {
             // Input is sampled in the frame's phases, so the pacing hook holds the frame here.
             self.frames.latency.pace();
+            self.check_in();
             let first = self.clock.tick().0;
             let ticks = self.clock.advance(frame_dt);
             self.frames.frame += 1;
@@ -1609,6 +1741,7 @@ impl App {
                 dt: frame_dt,
             };
             for phase in FramePhase::ALL {
+                self.mark_phase(phase);
                 if phase == FramePhase::Tick {
                     if let Some(clock) = &self.latency_clock {
                         self.frames.mark(LatencyPoint::SimStart, clock());
@@ -1673,6 +1806,7 @@ impl App {
     /// One networked tick: the clock's `step`, `frame += 1`, and the five phases with the
     /// fixed `dt`. Shared by [`App::step_net_ticks`] and [`App::run_server`].
     fn net_tick(&mut self) -> Tick {
+        self.check_in();
         let tick = self.clock.step();
         self.frames.frame += 1;
         let frame = FrameTime {
@@ -1686,6 +1820,7 @@ impl App {
             FramePhase::NetSend,
             FramePhase::AgentSync,
         ] {
+            self.mark_phase(phase);
             self.frames.run_phase(phase, tick, &frame, &self.clock, 1);
             self.apply_clock_requests();
         }
@@ -1723,6 +1858,11 @@ impl App {
         let max_catchup = u64::from(self.clock.max_catchup);
         let budget_ns = self.server_tick_budget_ns;
         let mut summary = ServerRunSummary::new();
+        // The process's memory frame is the server's tick (KERN-37): claimed for the run and
+        // ended once a tick, so refusals age by ticks. When another owner holds it (a second
+        // app in the process), the run goes without, as a second client does. Released when
+        // the run returns.
+        let memory_frame = euc_memory::MemorySystem::claim_frame();
         let mut last = clock.now_ns();
         let origin = last;
         let mut latch = |reading: u64| {
@@ -1769,9 +1909,13 @@ impl App {
                 overran: server::longer_than_period(wall_ns, hz),
                 over_budget: busy_ns > budget_ns,
             };
+            if let Some(owner) = &memory_frame {
+                owner.end_frame();
+            }
             summary.record(&report);
             on_tick(&report);
         }
+        drop(memory_frame);
         Ok(summary.finish())
     }
 
@@ -2035,6 +2179,7 @@ mod tests {
                 work: Work::Boxed(Box::new(move || lock(&order).push(label))),
                 name: label,
                 priority,
+                tag: MemTag::Kernel,
                 completion: None,
             });
         }
@@ -2320,6 +2465,82 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Resolved kernel and platform settings, for the PLAT-22 keys.
+    fn kernel_and_platform_settings(
+        saved: &[(&str, euc_reflect::settings::SettingValue)],
+    ) -> euc_reflect::settings::Resolved {
+        use euc_reflect::settings::{Catalogue, ModuleSettings, Values};
+        let kernel = ModuleSettings::from_ron(include_str!(
+            "../../../../../docs/game-engine/modules/core/runtime-kernel.settings.ron"
+        ))
+        .unwrap();
+        let platform = ModuleSettings::from_ron(include_str!(
+            "../../../../../docs/game-engine/modules/core/platform.settings.ron"
+        ))
+        .unwrap();
+        let mut values = Values::new();
+        for (key, value) in saved {
+            values.set(*key, value.clone());
+        }
+        Catalogue::new(vec![kernel, platform]).resolve(&values, None)
+    }
+
+    #[test]
+    fn app_desc_reads_the_crash_settings() {
+        use euc_reflect::settings::SettingValue::{Int, Text};
+        let defaults = AppDesc::from_settings(&kernel_and_platform_settings(&[])).unwrap();
+        assert_eq!(defaults.crash_handler, CrashHandler::OutOfProcess);
+        assert_eq!(defaults.hang_timeout_s, 10);
+        assert_eq!(AppDesc::default().hang_timeout_s, DEFAULT_HANG_TIMEOUT_S);
+        let desc = AppDesc::from_settings(&kernel_and_platform_settings(&[
+            ("plat.crash_handler", Text("off".into())),
+            ("plat.hang_timeout_s", Int(30)),
+        ]))
+        .unwrap();
+        assert_eq!(desc.crash_handler, CrashHandler::Off);
+        assert_eq!(desc.hang_timeout_s, 30);
+        let in_process = AppDesc::from_settings(&kernel_and_platform_settings(&[(
+            "plat.crash_handler",
+            Text("in_process".into()),
+        )]))
+        .unwrap();
+        assert_eq!(in_process.crash_handler, CrashHandler::InProcess);
+
+        let app = App::new(desc).unwrap();
+        assert_eq!(app.crash_settings(), (CrashHandler::Off, 30));
+    }
+
+    #[test]
+    fn frames_and_net_ticks_check_in_with_the_watchdog() {
+        static ZONES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+        let beats = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&beats);
+        let mut app = App::new(AppDesc::default()).unwrap();
+        app.set_heartbeat(Some(Heartbeat {
+            check_in: Arc::new(move || {
+                counted.fetch_add(1, Ordering::Relaxed);
+            }),
+            mark_zone: |zone| ZONES.lock().unwrap().push(zone),
+        }));
+        app.step_frames(2, 1.0 / 120.0);
+        assert_eq!(beats.load(Ordering::Relaxed), 2, "one beat a frame");
+        let zones = std::mem::take(&mut *ZONES.lock().unwrap());
+        let one_frame: Vec<&str> = FramePhase::ALL.iter().map(|phase| phase.zone()).collect();
+        assert_eq!(zones, [one_frame.clone(), one_frame].concat());
+        app.step_net_ticks(3);
+        assert_eq!(
+            beats.load(Ordering::Relaxed),
+            5,
+            "one beat a networked tick"
+        );
+        let zones = std::mem::take(&mut *ZONES.lock().unwrap());
+        assert_eq!(zones.len(), 15, "five phases a networked tick");
+        assert_eq!(zones[0], "kernel.net_receive");
+        app.set_heartbeat(None);
+        app.step_frames(1, 1.0 / 120.0);
+        assert_eq!(beats.load(Ordering::Relaxed), 5);
     }
 
     #[test]
