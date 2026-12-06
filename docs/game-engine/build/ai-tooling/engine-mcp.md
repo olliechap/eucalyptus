@@ -700,7 +700,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-17 | todo |
+| P4 | S | MCP-17 | review |
 
 **Scope.** `settings_list`, `settings_get` and `settings_set` (and `euc_knowledge::settings`,
 which they and the studio's Settings page use) find a game only under `engine/games/<slug>/`, so
@@ -711,6 +711,31 @@ module catalogue comes from the engine at the game's `engine` rev, not from the 
 repository, which has no module specs. Tests cover both layouts.
 
 **Spec.** The engine-mcp spec's `settings_*` tools; `docs/game-engine/settings.md`; MCP-17.
+
+**Tests.** `euc_settings` (`tools`): `a_games_own_repository_is_its_game` (a root holding only a
+`game.ron` with an `engine`: the game is found, `settings_list` lists the built-in catalogue,
+`settings_set` saves a game value in `config/` and `settings_get` reads it back; a manifest
+without `engine` is no game) and `agents_read_values_and_change_live_settings` unchanged for
+`engine/games/`; `the_built_in_catalogue_is_every_settings_file`.
+
+**Done when.** `cargo test -p euc_settings --features tools -p euc_knowledge -p euc_engine_mcp`;
+`cargo run -p xtask -- ci`.
+
+**Built (review).** Provisional on: nothing.
+
+- `euc_reflect::settings::files`: `GAME_MANIFEST`, `own_game(root)` (the `slug` of `root/game.ron`
+  when it names an `engine` that is not `None`), `games` now includes it, and
+  `game_config_dir(root, game)` is `config/` for that game and `engine/games/<game>/config/` for
+  any other. `euc_knowledge::settings` re-exports them, and its project check reads a game's
+  values from there.
+- `euc_settings::engine_catalogue`: every engine module's `.settings.ron` built in with its
+  group (`ENGINE_CATALOGUE`, `engine_catalogue()`), checked against the files on disk by a test.
+  The `settings_*` tools use it when the root has no `docs/game-engine/modules/`. Since a game's
+  server is built from the engine commit the game pins (MCP-20), these are that commit's
+  declarations; nothing is fetched.
+- In a game's own repository the project's values and the game's share `config/`; `settings_get`
+  reads the folder once.
+
 
 ### MCP-20 The engine's tools in a game's repository
 

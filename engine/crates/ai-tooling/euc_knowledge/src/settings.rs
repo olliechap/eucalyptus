@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use euc_reflect::settings::{Problem, Scope, Tier, Values};
 
 pub use euc_reflect::settings::files::{
-    config_dir, games, load_catalogue, load_values, save_value, LoadedCatalogue, GAMES_DIR,
-    PROJECT_CONFIG_DIR, SETTINGS_SUFFIX,
+    config_dir, game_config_dir, games, load_catalogue, load_values, own_game, save_value,
+    LoadedCatalogue, GAMES_DIR, GAME_MANIFEST, PROJECT_CONFIG_DIR, SETTINGS_SUFFIX,
 };
 
 use crate::modules::{load_modules, ModuleSpec};
@@ -159,8 +159,12 @@ pub fn check(root: &Path) -> io::Result<Report> {
             .map(|game| (Scope::Game, Some(game))),
     );
     for (scope, game) in saved {
-        let Some(dir) = config_dir(scope, game.as_deref()) else {
-            continue;
+        let dir = match (scope, game.as_deref()) {
+            (Scope::Game, Some(game)) => game_config_dir(root, game),
+            _ => match config_dir(scope, None) {
+                Some(dir) => dir,
+                None => continue,
+            },
         };
         let (values, file_problems) = load_values(&root.join(&dir), catalogue);
         problems.extend(file_problems);
