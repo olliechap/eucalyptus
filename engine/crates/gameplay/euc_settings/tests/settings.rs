@@ -551,3 +551,60 @@ fn the_gpu_probe_times_a_pass_once_per_gpu_or_skips_with_no_adapter() {
     assert_eq!(again, tier);
     assert!(!ran);
 }
+
+/// SET-14: on a page a hardware GPU is ranked without a blocking call. The browser reports no
+/// memory and no device type, so the canned pass decides; it runs without waiting and its
+/// timestamps land a few polls later. lavapipe is a software adapter, which the probe never
+/// times, so the test gives it a page's hardware facts.
+#[test]
+fn a_page_ranks_a_hardware_gpu_without_waiting() {
+    let Some(device) = euc_rhi::Device::headless_for_test() else {
+        return;
+    };
+    device.simulate_page(true);
+    let quick = euc_settings::TimedPassDesc {
+        width: 160,
+        height: 90,
+        warmup_passes: 1,
+        passes: 3,
+        budget: std::time::Duration::ZERO,
+    };
+    // As the adapter info gives them, a software adapter answers on the first poll, untimed.
+    let mut own = euc_settings::start_device_facts_with(&device, &quick);
+    if euc_settings::facts_from_info(device.info()).kind == AdapterKind::Software {
+        let facts = own.poll().expect("a software adapter answers at once");
+        assert_eq!(facts.and_then(|f| f.pass_us), None);
+    }
+    let page_gpu = AdapterFacts {
+        kind: AdapterKind::Unknown,
+        vram_mb: 0,
+        pass_us: None,
+        ..euc_settings::facts_from_info(device.info())
+    };
+    assert_eq!(euc_settings::known_facts(page_gpu.clone()), None);
+    let mut pending = euc_settings::PendingFacts::start(&device, page_gpu, &quick);
+    let mut answer = None;
+    for _ in 0..1_000 {
+        if let Some(facts) = pending.poll() {
+            answer = Some(facts);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let answer = answer.expect("the facts landed");
+    if !device.caps().timestamps {
+        // Nothing can time the pass without waiting: the page stays unranked, and says so.
+        assert_eq!(answer, None);
+        return;
+    }
+    let facts = answer.expect("the probe can rank a timed page GPU");
+    assert!(facts.pass_us.is_some_and(|us| us > 0), "{facts:?}");
+    assert!(pending.poll().is_none(), "the facts land once");
+    // The first launch records a preset: the timed pass decides, at most Medium for a GPU of
+    // unknown kind and memory.
+    let mut store = SettingsStore::new(catalogue());
+    let tier = store.first_launch(&facts).unwrap();
+    assert_eq!(store.recommended(), Some(tier));
+    assert!(tier <= Tier::Medium, "{tier:?}");
+    assert_eq!(device.validation_error_count(), 0);
+}

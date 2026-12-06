@@ -5,7 +5,10 @@
 //! probe, and the store keeps whatever it had.
 
 use euc_reflect::settings::Tier;
-use euc_rhi::{run_timed_pass, AdapterInfo, Device, DeviceType, GpuVendor, TimedPassDesc};
+use euc_rhi::{
+    run_timed_pass, start_timed_pass, AdapterInfo, Device, DeviceType, GpuVendor, TimedPassDesc,
+    TimedPassProbe,
+};
 
 use crate::probe::{AdapterCaps, AdapterFacts, AdapterKind};
 use crate::store::SettingsStore;
@@ -50,6 +53,58 @@ pub fn adapter_facts_with(device: &Device, desc: &TimedPassDesc) -> AdapterFacts
 /// [`adapter_facts_with`] with the default pass: 1280×720, up to eight passes in 300 ms.
 pub fn adapter_facts(device: &Device) -> AdapterFacts {
     adapter_facts_with(device, &TimedPassDesc::default())
+}
+
+/// [`crate::device_facts`] without waiting, for a page (SET-14), where [`adapter_facts`] cannot
+/// run its timed pass. The canned pass starts at once ([`start_timed_pass`]) and
+/// [`PendingFacts::poll`] answers once its timestamps are back, a few frames later. A software
+/// adapter, or a device that cannot time the pass without waiting (no GPU timestamps), answers
+/// on the first poll with the adapter info's facts alone.
+pub struct PendingFacts {
+    facts: AdapterFacts,
+    pass: Option<TimedPassProbe>,
+    answered: bool,
+}
+
+/// Starts [`PendingFacts`] for `device` with the default pass. Never blocks.
+pub fn start_device_facts(device: &Device) -> PendingFacts {
+    start_device_facts_with(device, &TimedPassDesc::default())
+}
+
+/// [`start_device_facts`] with the pass `desc`; its `budget` does not apply, since nothing waits.
+pub fn start_device_facts_with(device: &Device, desc: &TimedPassDesc) -> PendingFacts {
+    PendingFacts::start(device, facts_from_info(device.info()), desc)
+}
+
+impl PendingFacts {
+    /// Times the pass on `device` for `facts` the caller already has (usually
+    /// [`facts_from_info`]); a software adapter is never timed.
+    pub fn start(device: &Device, facts: AdapterFacts, desc: &TimedPassDesc) -> Self {
+        let pass = (facts.kind != AdapterKind::Software)
+            .then(|| start_timed_pass(device, desc).ok())
+            .flatten();
+        Self {
+            facts,
+            pass,
+            answered: false,
+        }
+    }
+
+    /// `Some` once the facts are known: `Some(None)` when the probe still cannot rank the GPU
+    /// (see [`crate::known_facts`]). `None` while the pass is on the GPU, and after the answer.
+    /// Never blocks; call it once a frame.
+    pub fn poll(&mut self) -> Option<Option<AdapterFacts>> {
+        if self.answered {
+            return None;
+        }
+        if let Some(pass) = &mut self.pass {
+            let timed = pass.poll()?;
+            self.facts.pass_us = timed.ok().map(|pass| pass.frame_us());
+            self.pass = None;
+        }
+        self.answered = true;
+        Some(crate::known_facts(self.facts.clone()))
+    }
 }
 
 impl SettingsStore {

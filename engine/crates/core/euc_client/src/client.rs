@@ -34,8 +34,8 @@ use euc_rhi::{
     LatencyReport, RhiSettings, StagingTelemetry, Swapchain, SwapchainDesc,
 };
 use euc_settings::{
-    device_facts, renderer_tier, FrameCap, Page, PlayerSettings, PlayerSettingsDesc,
-    RebindProgress, ScreenCommand, ScreenEffect, ScreenState,
+    device_facts, renderer_tier, start_device_facts, FrameCap, Page, PendingFacts, PlayerSettings,
+    PlayerSettingsDesc, RebindProgress, ScreenCommand, ScreenEffect, ScreenState,
 };
 use euc_telemetry::TelemetryClient;
 use euc_ui::{ReactiveCx, UiFrameOutput, UiTree};
@@ -322,14 +322,15 @@ impl OpenWindow {
             first_launch,
             window,
         } = self;
+        let mut gpu_facts = None;
         if first_launch {
             let facts = device_facts(&device);
             // Without facts there is no recommended preset; say why, never silently (#907 C2).
+            // A page cannot wait for the timed pass, so it times it over the next frames and
+            // records the preset when the timestamps land (SET-14, `Client::begin_frame`).
             if facts.is_none() {
-                if cfg!(target_arch = "wasm32") {
-                    report!(
-                        "{program}: settings: the GPU could not be ranked: a page has no timed pass and the browser reports no memory"
-                    );
+                if !device.waits_block() {
+                    gpu_facts = Some(start_device_facts(&device));
                 } else {
                     report!(
                         "{program}: settings: the GPU could not be ranked: memory unknown and the timed pass did not run"
@@ -356,6 +357,7 @@ impl OpenWindow {
         let focused = window.has_focus();
         let parts = WindowParts { window, swapchain };
         let mut client = Client::finish(desc, settings, &device, output_format, Some(parts))?;
+        client.gpu_facts = gpu_facts;
         #[cfg(feature = "world")]
         {
             client.warmup = warmup;
@@ -403,6 +405,9 @@ pub struct Client {
     pub time: f32,
     monitors: Vec<MonitorInfo>,
     quality: Option<Tier>,
+    /// A page's GPU ranking on its way (SET-14): the canned pass without waiting, started on the
+    /// first launch when the adapter info alone cannot rank the GPU, and polled each frame.
+    gpu_facts: Option<PendingFacts>,
     offscreen: bool,
     captured: bool,
     /// In a browser, the fullscreen and pointer lock the game wants, which the page grants only
@@ -756,6 +761,7 @@ impl Client {
             time: 0.0,
             monitors: Vec::new(),
             quality: None,
+            gpu_facts: None,
             offscreen: desc.offscreen,
             captured: false,
             #[cfg(target_arch = "wasm32")]
@@ -916,6 +922,10 @@ impl Client {
         }
         if let Some(display) = self.settings.tick(dt) {
             self.apply_display(&display);
+        }
+        if let Some(facts) = self.gpu_facts.as_mut().and_then(PendingFacts::poll) {
+            self.gpu_facts = None;
+            self.rank_gpu(facts.as_ref());
         }
         let family = self.input.family();
         forward_settings(
@@ -1234,6 +1244,40 @@ impl Client {
         for listener in &mut self.settings_listeners {
             listener(&|k| settings.value(k));
         }
+    }
+
+    /// A page's first launch once its GPU's facts have landed (SET-14): the recommended preset,
+    /// recorded and applied, or why there is none.
+    fn rank_gpu(&mut self, facts: Option<&euc_settings::AdapterFacts>) {
+        let program = &self.program;
+        if facts.is_none() {
+            report!(
+                "{program}: settings: the GPU could not be ranked: the browser reports no memory and the timed pass could not be read without waiting"
+            );
+            return;
+        }
+        match self.settings.first_launch(facts) {
+            Ok(tier) => {
+                if let Some(tier) = tier {
+                    report!("{program}: settings: the GPU on this page recommends {tier:?}");
+                }
+                self.apply_settings();
+            }
+            Err(e) => report!("{program}: settings: {e}"),
+        }
+    }
+
+    /// Whether a page's GPU ranking is still on its way (SET-14): the first launch's preset is
+    /// recorded when it lands, a few frames after the window opened.
+    pub fn ranking_gpu(&self) -> bool {
+        self.gpu_facts.is_some()
+    }
+
+    /// Ranks the GPU from `facts` as they land, polled in each [`Client::begin_frame`], then
+    /// records and applies the first launch's preset: what a page's first launch starts by itself
+    /// (SET-14). A tool or test may start one on a client it opened another way.
+    pub fn rank_gpu_later(&mut self, facts: PendingFacts) {
+        self.gpu_facts = Some(facts);
     }
 
     /// Calls `listener` with the player's settings now and at the end of every

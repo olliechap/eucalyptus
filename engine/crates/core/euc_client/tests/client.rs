@@ -545,3 +545,44 @@ fn a_capture_samples_each_frame() {
     assert_eq!(euc_diagnostics::list_captures(&root).unwrap().len(), 1);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// SET-14: a page's GPU is ranked over its first frames, without a blocking call, and its first
+/// launch records and applies the preset when the canned pass's timestamps land. lavapipe is a
+/// software adapter, which the probe never times, so the test gives it a page GPU's facts: no
+/// memory and no device type, as a browser reports them.
+#[test]
+fn a_page_ranks_its_gpu_over_its_first_frames() {
+    let mut client = Client::headless(desc()).unwrap();
+    let device = client.renderer.device().clone();
+    if !device.caps().timestamps {
+        return;
+    }
+    device.simulate_page(true);
+    let page_gpu = euc_settings::AdapterFacts {
+        kind: euc_settings::AdapterKind::Unknown,
+        vram_mb: 0,
+        pass_us: None,
+        ..euc_settings::facts_from_info(device.info())
+    };
+    let quick = euc_settings::TimedPassDesc {
+        width: 160,
+        height: 90,
+        warmup_passes: 1,
+        passes: 3,
+        budget: std::time::Duration::ZERO,
+    };
+    client.rank_gpu_later(euc_settings::PendingFacts::start(&device, page_gpu, &quick));
+    assert!(client.ranking_gpu());
+    for _ in 0..1_000 {
+        client.begin_frame();
+        if !client.ranking_gpu() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(!client.ranking_gpu(), "the ranking landed");
+    // The timed pass decides for a GPU of unknown kind and memory, at most Medium; lavapipe's
+    // pass is slow enough for Low.
+    assert!(client.settings.quality() <= euc_reflect::settings::Tier::Medium);
+    assert_eq!(device.validation_error_count(), 0);
+}
