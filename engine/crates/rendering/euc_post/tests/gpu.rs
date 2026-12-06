@@ -639,6 +639,95 @@ fn taa_drops_history_where_a_surface_is_uncovered() {
     rig.render(1, 1.0 / 60.0);
 }
 
+/// POST-24: a still camera on a seam between a dark and a light grey wall at pixel x = 32.3, with
+/// a nearer, thin grey card in front of the light wall whose edge falls in pixel 33, half covered.
+/// The masked card's edges in one rig: the seam pixels are aliased, the card's edge comes and goes
+/// from pixel 32's 3x3 with the jitter, and every colour is grey, so the clip box is thin in
+/// chroma. Returns the largest variance of any seam pixel's output over frames 8 to 11, in sRGB
+/// codes squared and in the channel that varies most, and pixel 32's history length at frame 11.
+fn seam_variance(full_history: bool) -> Option<(f32, f32)> {
+    let build = |rig: &mut Rig| {
+        let p = view().projection_matrix();
+        let x_at = |pixel: f32, d: f32| (pixel / SIZE as f32 * 2.0 - 1.0) * d / p.at(0, 0);
+        let seam = x_at(32.3, 10.0);
+        rig.add_box(
+            Vec3::new(seam - 20.0, 0.0, -10.5),
+            Vec3::new(40.0, 40.0, 1.0),
+            0.1,
+        );
+        rig.add_box(
+            Vec3::new(seam + 20.0, 0.0, -10.5),
+            Vec3::new(40.0, 40.0, 1.0),
+            0.8,
+        );
+        // Thin, so no side face shows; as light as the wall, so pixel 32 is no ridge to lock.
+        let card = x_at(33.5, 5.0);
+        rig.add_box(
+            Vec3::new(card + 10.0, 0.0, -5.01),
+            Vec3::new(20.0, 40.0, 0.02),
+            0.8,
+        );
+    };
+    let mut rig = Rig::new(false, quiet())?;
+    build(&mut rig);
+    rig.render(1, 1.0 / 60.0);
+    let brightest = rig
+        .read(Stage::PreUpscale)
+        .iter()
+        .map(|p| p[1])
+        .fold(0.0f32, f32::max);
+    let mut stack = manual(ev100_from_luminance(brightest * 2.0));
+    stack.taa.enabled = true;
+    let aux = AuxCopy::default();
+    let readback: Vec<Box<dyn RenderFeature>> = vec![Box::new(AuxReadback {
+        texture: aux.clone(),
+    })];
+    let mut rig = Rig::with_features(false, stack, Vec::new(), readback)?;
+    rig.aux = Some(aux);
+    rig.post.force_full_taa_history(full_history);
+    build(&mut rig);
+    let mut frames = Vec::new();
+    for frame in 0..12 {
+        rig.render(1, 1.0 / 60.0);
+        if frame >= 8 {
+            frames.push(rig.read(Stage::Final));
+        }
+    }
+    let mut most = 0.0f32;
+    for y in 8..SIZE - 8 {
+        for x in 28..38 {
+            for c in 0..3 {
+                let codes: Vec<f32> = frames.iter().map(|f| px(f, x, y)[c] * 255.0).collect();
+                let mean = codes.iter().sum::<f32>() / codes.len() as f32;
+                let variance =
+                    codes.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / codes.len() as f32;
+                most = most.max(variance);
+            }
+        }
+    }
+    Some((most, rig.history_len(32, 32)))
+}
+
+#[test]
+fn taa_settles_a_seam_beside_a_jittered_edge() {
+    for full in [false, true] {
+        let Some((variance, n)) = seam_variance(full) else {
+            return;
+        };
+        eprintln!("seam: variance over frames 8 to 11 {variance}, history {n}, full {full}");
+        // The card's edge leaving the 3x3 is not a disocclusion: the history is kept.
+        assert_eq!(n, 12.0, "full history {full}");
+        assert!(variance <= SEAM_VARIANCE, "full history {full}: {variance}");
+    }
+}
+
+// Measured on lavapipe (POST-24), as the largest variance of a seam pixel over frames 8 to 11 in
+// sRGB codes squared, compact and Rgba16Float history: before, 1042 and 1015 (the history dropped
+// every few frames, history length 2 at frame 11); with only the history kept, 74 and 2.2 (the
+// steep clip onto a box thin in chroma, compact only); with both changes 2.2 and 2.2. The bound
+// is the measurement plus about 30%, for a person to approve.
+const SEAM_VARIANCE: f32 = 3.0;
+
 #[test]
 fn pass_timings_are_reported_where_supported() {
     let mut stack = PostStack::default();
