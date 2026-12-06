@@ -974,3 +974,10 @@ mod adapters {
 
 #[cfg(feature = "net")]
 pub use adapters::{server_bots, server_links, ClientNetTelemetry, ServerNetTelemetry};
+
+/// Seconds on the endpoint's clock since `origin`: the time the telemetry drivers are stepped
+/// with, so a handshake and a report window are measured on the clock the poll ran on.
+#[cfg(feature = "net")]
+pub fn seconds_since(origin: euc_transport::NetInstant, now: euc_transport::NetInstant) -> f64 {
+    now.as_micros().saturating_sub(origin.as_micros()) as f64 / 1e6
+}

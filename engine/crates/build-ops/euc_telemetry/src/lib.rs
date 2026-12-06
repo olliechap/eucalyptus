@@ -44,6 +44,8 @@ mod event;
 mod ingest;
 mod net;
 mod policy;
+#[cfg(feature = "server_host")]
+mod server_host;
 mod sink;
 mod upload;
 
@@ -76,13 +78,18 @@ pub use ingest::{
     LOCAL_REGION,
 };
 #[cfg(feature = "net")]
-pub use net::{server_bots, server_links, ClientNetTelemetry, ServerNetTelemetry};
+pub use net::{seconds_since, server_bots, server_links, ClientNetTelemetry, ServerNetTelemetry};
 pub use net::{
     DisconnectCode, LinkSample, NetReporter, OnlineCall, OnlineFailure, OnlineService,
     OnlineStatus, PredictionSample, ServerNetReporter, SessionAction, SessionEvent,
     MIN_PERCENTILE_CONNECTIONS, SERVER_REPORT_S,
 };
 pub use policy::{valid_region, RegionPolicies, RegionPolicy, MAX_REGION_LEN};
+#[cfg(feature = "server_host")]
+pub use server_host::{
+    DedicatedServerDesc, DedicatedServerHost, ServerHostError, ServerTelemetryDesc,
+    SERVER_SCHEDULE, SERVER_TELEMETRY, SERVER_TELEMETRY_ORDER,
+};
 pub use sink::{BatchingSink, MemorySink, NullSink, SinkStats, TelemetrySink, RING_EVENTS};
 #[cfg(feature = "https")]
 pub use upload::HttpsTransport;
