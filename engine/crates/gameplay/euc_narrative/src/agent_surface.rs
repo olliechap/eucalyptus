@@ -8,8 +8,8 @@
 //! kept nowhere. Neither touches an open session or the project's saves.
 //!
 //! The challenge tools are offered only by a surface built
-//! [`NarrativeSurface::with_challenge_tools`]: the engine server does not serve them yet
-//! (NARR-18 turns them on there).
+//! [`NarrativeSurface::with_challenge_tools`], as the engine server builds it (NARR-18); a game's
+//! own server may leave them out.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -133,7 +133,11 @@ impl NarrativeSurface {
         let (Ok(real), Ok(root)) = (full.canonicalize(), self.root.canonicalize()) else {
             return Err(ToolError::not_found(
                 format!("`{relative}`"),
-                "Call narrative_validate_missions to list the missions.",
+                if relative.ends_with(CHALLENGE_EXTENSION) {
+                    "Call narrative_validate_challenges to list the challenges."
+                } else {
+                    "Call narrative_validate_missions to list the missions."
+                },
             ));
         };
         if !real.starts_with(&root) {
