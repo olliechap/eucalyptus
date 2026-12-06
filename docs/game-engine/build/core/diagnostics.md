@@ -485,6 +485,7 @@ session's metrics waits for a session registry. `catalogue.json` is regenerated.
 sampled from the host's clone, a wrong id refused, stop writes the folder and frees the process's
 capture flag, the list names it). Still open:
 - Sampling a headless session's metrics, once sessions have a metric registry.
+- DIAG-14 carries the post-merge security read's L1 and L2 (`reviews/p4-pr930-postmerge-sec.md`).
 
 
 ### DIAG-12 The capture log redacts more private field names
@@ -601,6 +602,30 @@ which this rule redacts in a capture; no other message text formats an address.
   with "at" and "dot" (`jo at example dot com`).
 - URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
   `pw@host` only when the host has a dot and a letter label.
+
+### DIAG-14 Capture tools need write permission and honour the project's capture settings
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | DIAG-11 | todo |
+
+**Goal.** Filed by the #930 post-merge security read (`reviews/p4-pr930-postmerge-sec.md`, L1
+and L2). `diag_capture_start` and `diag_capture_stop` sit under `Permission::Capture`, which
+`Permission::is_read` counts as read, so a `--read-only` agent (`Grants::read_only()`) can write a
+capture of up to `diag.capture_max_mb` into `.eucalyptus/captures`, and its stop prunes capture
+folders past `keep`, a person's included; MCP sends `readOnlyHint: true` for both. And
+`euc_engine_mcp` registers `CaptureSurface` with the default `CaptureSettings`, so a project's
+`diag.capture_keep` and `diag.capture_max_mb` are ignored. Give start and stop a write-class
+permission (a new `DiagWrite`, or one `changes_project` counts), so `--read-only` refuses them and
+their hint is not read-only; register the surface with the project's resolved `diag.capture_*`
+settings (`CaptureSettings::from_lookup`); and charge a stopped capture's bytes on disk to the
+token's capture quota (`mcp.quota_capture_mb`).
+
+**Tests.** `Grants::read_only()` refuses `diag_capture_start` and `diag_capture_stop`; a stop
+prunes to the project's `diag.capture_keep`, not 20; a capture's bytes count toward the quota and
+a capture past it is refused; a hostile label (`../x`) stays inside the capture root.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (Agent surface).
 
 ## Module rules for implementers
 

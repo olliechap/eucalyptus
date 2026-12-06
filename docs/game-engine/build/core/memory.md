@@ -1173,6 +1173,59 @@ reserve and a partial commit): opening commits nothing and takes no linear memor
 allocation takes and charges exactly 16 MB, and releasing the cell returns the charge. Still open:
 - Person check: whether 16 MB a cell suits the P4w 3D slice's cells, or wants a web setting of
   its own.
+- MEM-20 carries the post-merge review's findings (`reviews/p4-pr930-postmerge-memory.md`): the
+  first allocation's alignment past a page, the web backend under Miri, and the cap as a setting.
+
+### MEM-20 A web range's first allocation is aligned to its real block
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MEM-19 | review |
+
+**Goal.** Filed by the #930 post-merge review (`reviews/p4-pr930-postmerge-memory.md`, findings 1,
+3 and 4). On wasm32 `VirtualRange::alloc` placed an allocation against the placeholder base and
+then took the block, which is aligned only to a page: a range's first allocation aligned past
+4096 came back misaligned whenever the block started an odd page into the stride (4 of 8 in the
+review's run), which safe code reaches through `CellArena::alloc_layout`, an over-aligned
+`alloc::<T>` and a virtual `FrameArena`. Take the block before placing; run the web backend's
+paths under Miri; and make the 16 MB cap a setting.
+
+**Tests.** First allocations at align 8192, 16384 and 65536 in `xtask wasm-test` and under Miri
+through the web backend; a refused take (budget, and the system twice) refunded and retried; a
+range dropped before its first commit frees nothing.
+
+**Spec.** [memory.md](../../modules/core/memory.md) (cell arenas), [platform.md](../../modules/core/platform.md) (web).
+
+**Built (review).**
+- *The fix.* With whole blocks (wasm32), `alloc` on a range with nothing committed takes the
+  block first (`grow_to(size, reserved)`), then places the allocation against the real base
+  (`place`), so the offset and the pointer use the same base. A zero-sized first allocation takes
+  the block too, so its pointer is aligned as well.
+- *A refused take.* The block take goes through a test hook (`take`, counted with
+  `REFUSE_COMMITS`); a refused take leaves the placeholder, commits nothing, returns the charge,
+  and `Drop` frees nothing.
+- *The web backend under Miri.* `--cfg euc_web_memory` (declared in the crate's `check-cfg`)
+  selects the web `sys` module on any host, its placeholder made with
+  `ptr::without_provenance_mut`. `WHOLE_BLOCKS` says which backend is built, and
+  `cell_arena_reserve` caps on it, so the web cell test runs there too. `xtask miri` runs
+  `euc_memory`'s `whole_block` and `a_web_cell` tests under it, after the crate's normal Miri run.
+- *Frame arenas.* A virtual `FrameArena` on wasm32 also takes its block at the first allocation
+  (MEM-19), and is charged its whole reserve then, not at creation.
+- *Setting.* `mem.web_cell_arena_reserve_mb` (default 16, 1 to 1024 MB, not `live`): the cap's
+  setting, with `WEB_CELL_ARENA_RESERVE_SETTING` naming it and `WEB_CELL_ARENA_RESERVE` as its
+  default. Nothing reads it yet, so the constant applies.
+
+Tests: `whole_block_first_allocations_past_a_page_are_aligned` (8 ranges at each alignment, two
+allocations each), `whole_block_a_refused_block_is_refunded_and_retried`,
+`whole_block_a_range_never_committed_frees_nothing`, all three `#[wasm_bindgen_test]` and in
+`xtask wasm-test`'s required list. With the fix taken out, all three fail natively under
+`--cfg euc_web_memory`. Checks: `cargo test -p euc_memory`, natively and with `--cfg
+euc_web_memory`; `xtask miri`'s two `euc_memory` runs; `xtask wasm-test` (12 tests passed);
+`check-settings`. Still open:
+- Person check: architect review of `euc_memory` (`src/virtual.rs`, `src/cells.rs`, `src/lib.rs`,
+  `Cargo.toml`) by the delegated reviewer.
+- A caller that reads `mem.web_cell_arena_reserve_mb` (world partition's cell arenas, with
+  `mem.cell_arena_reserve_mb`), which then makes it `live`.
 
 
 ## Module rules for implementers

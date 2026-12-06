@@ -37,17 +37,23 @@ pub const CELL_ARENA_RESERVE_SETTING: &str = "mem.cell_arena_reserve_mb";
 /// ([`CellArenaConfig::commit_step_bytes`]).
 pub const CELL_ARENA_COMMIT_SETTING: &str = "mem.cell_arena_commit_kb";
 
+/// The setting the browser build's cap on a cell arena's reserve is read from, in MB
+/// ([`WEB_CELL_ARENA_RESERVE`] is its default). Nothing reads it yet, so the default applies
+/// (MEM-20).
+pub const WEB_CELL_ARENA_RESERVE_SETTING: &str = "mem.web_cell_arena_reserve_mb";
+
 /// The most a cell arena reserves in a browser build, whatever [`CellArenaConfig::reserve_bytes`]
-/// asks (MEM-19). A browser has no virtual memory, so a range takes its whole reserve from linear
+/// asks (MEM-19): the default of [`WEB_CELL_ARENA_RESERVE_SETTING`]. A browser has no virtual memory, so a range takes its whole reserve from linear
 /// memory at its first allocation, and the page's linear memory has a 4 GiB ceiling (often less):
 /// 64 MB a cell, the native default, would hold that much for every open cell. A cell that needs
 /// more fails its allocation with [`MemoryError::OutOfMemory`], as a native cell past its reserve
 /// does.
 pub const WEB_CELL_ARENA_RESERVE: usize = 16 << 20;
 
-/// The reserve a cell arena takes on this build: [`WEB_CELL_ARENA_RESERVE`] at most on wasm32.
+/// The reserve a cell arena takes on this build: [`WEB_CELL_ARENA_RESERVE`] at most on wasm32
+/// (and with `--cfg euc_web_memory`, which runs the browser build's ranges on any host).
 pub fn cell_arena_reserve(reserve_bytes: usize) -> usize {
-    if cfg!(target_arch = "wasm32") {
+    if crate::r#virtual::WHOLE_BLOCKS {
         reserve_bytes.min(WEB_CELL_ARENA_RESERVE)
     } else {
         reserve_bytes
@@ -533,7 +539,7 @@ mod tests {
         }
         assert_eq!(*arena.alloc(7u64).unwrap(), 7);
         let held = cells.get(1).unwrap().memory();
-        if cfg!(target_arch = "wasm32") {
+        if crate::r#virtual::WHOLE_BLOCKS {
             assert_eq!(held.reserved_bytes, WEB_CELL_ARENA_RESERVE as u64);
             assert!(held.reserved_bytes < config.reserve_bytes as u64);
             assert_eq!(

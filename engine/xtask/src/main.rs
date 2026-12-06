@@ -631,6 +631,25 @@ fn miri(args: Vec<String>) {
         eprintln!("ci: euc_ecs's chunk storage failed under Miri");
         std::process::exit(1);
     }
+    // The browser build's whole-block ranges (placeholder base, block taken at the first
+    // commit, refused takes, drops before any commit), on the Miri heap (MEM-20).
+    let ok = miri_cargo(&[
+        "miri",
+        "test",
+        "-p",
+        "euc_memory",
+        "--lib",
+        "--",
+        "whole_block",
+        "a_web_cell",
+    ])
+    .env("RUSTFLAGS", "--cfg euc_web_memory")
+    .status()
+    .is_ok_and(|status| status.success());
+    if !ok {
+        eprintln!("ci: euc_memory's browser ranges failed under Miri");
+        std::process::exit(1);
+    }
 }
 
 /// Runs the pre-merge pipeline, `ci/pre-merge.ron`, in its order and stops at the first step
