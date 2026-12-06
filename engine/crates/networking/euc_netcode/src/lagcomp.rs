@@ -119,6 +119,11 @@ pub enum ViewCheck {
     Estimated,
     /// No view time before the warm-up: shots trace the live world.
     Missing,
+    /// A rewound view was refused because a static dropped from physics' rewind window would
+    /// have changed it (ACHT-17, [`NetcodeError::DegradedView`]): the shot traced the live
+    /// world, and its claim is left out of agreement. Set by the caller that asked for the view,
+    /// never by [`LagCompensator::observe`].
+    Degraded,
 }
 
 /// One connection's view time for the tick being simulated.
@@ -134,7 +139,16 @@ pub struct ShotView {
 impl ShotView {
     /// Whether a shot from this frame is checked in a rewound view.
     pub fn rewinds(&self) -> bool {
-        !matches!(self.check, ViewCheck::Missing)
+        !matches!(self.check, ViewCheck::Missing | ViewCheck::Degraded)
+    }
+
+    /// This frame after its rewound view was refused as degraded (ACHT-17): its shots trace
+    /// the live world and their claims are counted as `degraded`.
+    pub fn degraded(self) -> Self {
+        Self {
+            check: ViewCheck::Degraded,
+            ..self
+        }
     }
 }
 
@@ -155,10 +169,12 @@ pub struct LagCompensationStats {
     pub views: u64,
     /// Rewound views refused (no rewind history, or a time outside physics' window).
     pub view_failures: u64,
-    /// Rewound views built, cover views among them, at a time a static dropped from physics'
-    /// window would have changed (`RewindBuffer::misses_dropped_static`): the view misses a
-    /// removed static or sees a changed one at its live pose, so a verdict taken through it
-    /// may be wrong and anti-cheat (ACHT-01) can discount it (NETC-52).
+    /// Views asked for at a time a static dropped from physics' window would have changed
+    /// (`RewindBuffer::misses_dropped_static`), where the view would miss a removed static or
+    /// see a changed one at its live pose (NETC-52). A shot's or projectile's view is refused
+    /// ([`NetcodeError::DegradedView`]) and its shot traces the live world (ACHT-17); a cover
+    /// view is still built, used and counted in `views`, since it only ever refuses a hit. A
+    /// refused view counts in neither `views` nor `view_failures`.
     pub degraded: u64,
     /// Firing steps from a client traced in the live world because no rewound view was
     /// available or the connection had not warmed up.
@@ -256,6 +272,11 @@ pub struct VerdictCounts {
     /// Claims judged before the connection's view times warmed up, traced in the live world:
     /// counted here only, apart from the kinds above and from agreement.
     pub warmup: u64,
+    /// Claims on a shot whose rewound view was refused as degraded (ACHT-17), traced in the
+    /// live world: counted here only, apart from the kinds above and from agreement, as
+    /// `warmup` is. A server trace there is not the one the client saw, so a disagreement is no
+    /// signal.
+    pub degraded: u64,
     /// Shots the server traced with no claim.
     pub unclaimed: u64,
     /// Claims that matched no shot the server fired that tick (a different shot number, a shot
@@ -265,6 +286,45 @@ pub struct VerdictCounts {
     /// and refused by the cover rule. Apart from the claims above.
     pub projectile_hits: u64,
     pub projectile_in_cover: u64,
+}
+
+/// Sums every count, so a total over connections misses none (ACHT-17's review): the
+/// destructuring fails to compile when a field is added and not summed.
+impl std::ops::AddAssign for VerdictCounts {
+    fn add_assign(&mut self, o: Self) {
+        let VerdictCounts {
+            confirmed,
+            adjusted,
+            misses,
+            server_only,
+            no_hit,
+            origin_mismatch,
+            too_old,
+            in_cover,
+            fire_rate,
+            warmup,
+            degraded,
+            unclaimed,
+            unmatched,
+            projectile_hits,
+            projectile_in_cover,
+        } = o;
+        self.confirmed += confirmed;
+        self.adjusted += adjusted;
+        self.misses += misses;
+        self.server_only += server_only;
+        self.no_hit += no_hit;
+        self.origin_mismatch += origin_mismatch;
+        self.too_old += too_old;
+        self.in_cover += in_cover;
+        self.fire_rate += fire_rate;
+        self.warmup += warmup;
+        self.degraded += degraded;
+        self.unclaimed += unclaimed;
+        self.unmatched += unmatched;
+        self.projectile_hits += projectile_hits;
+        self.projectile_in_cover += projectile_in_cover;
+    }
 }
 
 impl VerdictCounts {
@@ -280,13 +340,19 @@ impl VerdictCounts {
             + self.in_cover
             + self.fire_rate
             + self.warmup
+            + self.degraded
     }
 
     /// Claims on which the client's trace and the server's agreed on what was hit (the same
     /// target, in any zone, or both nothing), of those judged inside the rewind window after the
     /// warm-up, and the unmatched claims, which count as disagreements.
     pub fn agreement(&self) -> Option<f64> {
-        let judged = self.claims() - self.too_old - self.in_cover - self.fire_rate - self.warmup
+        let judged = self.claims()
+            - self.too_old
+            - self.in_cover
+            - self.fire_rate
+            - self.warmup
+            - self.degraded
             + self.unmatched;
         (judged > 0).then(|| (self.confirmed + self.adjusted + self.misses) as f64 / judged as f64)
     }
@@ -296,6 +362,10 @@ impl VerdictCounts {
             && !matches!(verdict, HitVerdict::Rejected(HitRejectReason::TooOld))
         {
             self.warmup += 1;
+            return;
+        }
+        if check == ViewCheck::Degraded {
+            self.degraded += 1;
             return;
         }
         match verdict {
@@ -743,8 +813,9 @@ impl LagCompensator {
 
     /// The hit-relevant colliders where they were at `view` (a server tick), and the rest of
     /// the world as it is, while the systems for `tick` run (before its physics step). Refuses a
-    /// world without rewind history (`physics.rewind_ticks` 0) and a time outside its window or
-    /// after `tick − 1`.
+    /// world without rewind history (`physics.rewind_ticks` 0), a time outside its window or
+    /// after `tick − 1`, and a time a static dropped from the window would have changed
+    /// ([`NetcodeError::DegradedView`], ACHT-17).
     pub fn view_at(
         &mut self,
         physics: &PhysicsWorld,
@@ -799,10 +870,15 @@ impl LagCompensator {
             return Err(out());
         }
         let at = TickTime::from_ticks_f64(at);
+        // ACHT-17: a view that would miss a dropped static is refused, not judged through, so a
+        // wall removed with enough others to push it out of the window cannot be shot through.
+        if rewind.misses_dropped_static(at) {
+            self.stats.degraded += 1;
+            return Err(NetcodeError::DegradedView { view_tick });
+        }
         match rewind.view_at(&physics.query(), at) {
             Ok(v) => {
                 self.stats.views += 1;
-                self.stats.degraded += u64::from(rewind.misses_dropped_static(at));
                 Ok(v)
             }
             Err(_) => {
@@ -873,7 +949,7 @@ impl LagCompensator {
     /// Counts a verdict on one of `conn`'s claims.
     ///
     /// A claim judged under `ViewCheck::Missing` (before the warm-up, traced live) is counted
-    /// as `warmup` only.
+    /// as `warmup` only, and one under `ViewCheck::Degraded` (ACHT-17) as `degraded` only.
     pub fn note_verdict(&mut self, conn: ConnectionId, verdict: &HitVerdict, check: ViewCheck) {
         self.stats.verdicts.add(verdict, check);
         if let Some(e) = self.estimates.get_mut(&conn) {
@@ -1114,6 +1190,10 @@ mod tests {
         assert_eq!(v.check, ViewCheck::TooOld);
         assert!(v.rewinds());
         assert_eq!(v.view, TickTime::new(79, 0.0));
+        // ACHT-17: once its view is refused as degraded, the shot no longer rewinds.
+        let d = v.degraded();
+        assert_eq!((d.check, d.view), (ViewCheck::Degraded, v.view));
+        assert!(!d.rewinds());
         let s = lc.stats();
         assert_eq!((s.too_old, s.observed), (1, 1));
         assert_eq!(lc.connection_stats(conn()).unwrap().too_old, 1);
@@ -1245,15 +1325,22 @@ mod tests {
         lc.note_unclaimed(conn());
         // A claim before the warm-up is counted apart; one matching no shot is a disagreement.
         lc.note_verdict(conn(), &no_hit, ViewCheck::Missing);
+        // ACHT-17: so is a claim whose rewound view was refused as degraded, whatever its verdict.
+        lc.note_verdict(conn(), &no_hit, ViewCheck::Degraded);
+        lc.note_verdict(conn(), &HitVerdict::Miss, ViewCheck::Degraded);
         lc.note_unmatched(conn(), 1);
         let v = lc.connection_stats(conn()).unwrap().verdicts;
         assert_eq!(
             (v.confirmed, v.misses, v.no_hit, v.too_old, v.unclaimed),
             (1, 1, 1, 1, 1)
         );
-        assert_eq!((v.warmup, v.unmatched), (1, 1));
-        assert_eq!(v.claims(), 5);
+        assert_eq!((v.warmup, v.degraded, v.unmatched), (1, 2, 1));
+        assert_eq!(v.claims(), 7);
         assert!((v.agreement().unwrap() - 2.0 / 4.0).abs() < 1e-9);
         assert_eq!(lc.stats().verdicts, v);
+        // A sum over connections keeps every count, `degraded` among them.
+        let mut twice = v;
+        twice += v;
+        assert_eq!((twice.degraded, twice.warmup, twice.claims()), (4, 2, 14));
     }
 }

@@ -2426,6 +2426,22 @@ impl RenderFeature for ImpostorFeature {
         Self::NAME
     }
 
+    /// Frees a gone view's GPU cull parameters and stats (REND-46).
+    fn forget_view(&mut self, device: &Device, view: ViewId) {
+        if let Some(params) = self.cull_params.remove(&view) {
+            device.destroy_buffer(params);
+        }
+        let stats = self
+            .stats
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&view);
+        if let Some(stats) = stats {
+            device.destroy_buffer(stats);
+        }
+    }
+
     fn uses(&self) -> Vec<ResourceUse> {
         let mut uses = gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify);
         uses.push(ResourceUse::new(

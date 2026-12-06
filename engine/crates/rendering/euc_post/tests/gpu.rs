@@ -3669,3 +3669,63 @@ fn the_compact_history_rounding_matches_its_cpu_twin() {
     // The wall lavapipe stored a step low before the shader rounded (POST-23).
     assert_eq!(round([0.288_085_94; 3])[1], 0.25 + 10.0 / 256.0);
 }
+
+/// REND-46: a view no longer drawn frees post's state for it (its exposure, uniforms, grading
+/// LUTs and stage captures, and the upscaler's parameters) once the renderer says it is gone,
+/// so two views then one returns the device to its one-view counts.
+#[test]
+fn an_undrawn_view_frees_posts_state() {
+    let mut stack = fsr_stack(0.3);
+    stack.upscale.scale = 0.5;
+    let Some(mut rig) = Rig::new(false, stack) else {
+        return;
+    };
+    rig.add_box(Vec3::new(0.0, 0.0, -3.0), Vec3::ONE, 0.5);
+    let first = view();
+    let second = View::perspective(ViewId(7), at(0.0, 0.0, 0.0), 1.0, SIZE, SIZE)
+        .looking_at(at(1.0, 0.0, 0.0));
+    let frame = |rig: &mut Rig, views: &[View]| {
+        rig.r
+            .render(&FrameInput { views, time: 0.0 })
+            .expect("frame");
+    };
+    let live = |rig: &Rig| {
+        let device = rig.r.device();
+        device.wait_idle().expect("idle");
+        device.collect_garbage();
+        let m = device.memory_report();
+        (m.textures, m.buffers)
+    };
+    let one = std::slice::from_ref(&first);
+    for _ in 0..=euc_renderer::VIEW_KEEP_FRAMES + 1 {
+        frame(&mut rig, one);
+    }
+    assert_eq!(rig.post.active_upscaler(), "fsr");
+    let alone = live(&rig);
+    for _ in 0..3 {
+        frame(&mut rig, &[first.clone(), second.clone()]);
+        let both = live(&rig);
+        assert!(
+            both.0 > alone.0 && both.1 > alone.1,
+            "{both:?} against {alone:?}"
+        );
+        assert!(rig.post.view_stack(ViewId(7)).is_some());
+        assert!(rig.r.device().labelled_bytes("post.fsr.params7") > 0);
+        for _ in 0..euc_renderer::VIEW_KEEP_FRAMES + 2 {
+            frame(&mut rig, one);
+        }
+        assert_eq!(live(&rig), alone, "back to the one-view counts");
+        assert!(rig.post.view_stack(ViewId(7)).is_none());
+        assert!(rig.post.exposure(rig.r.device(), ViewId(7)).is_err());
+    }
+    for label in [
+        "post.fsr.params7",
+        "post.exposure7",
+        "post.params7",
+        "post.flags7",
+    ] {
+        assert_eq!(rig.r.device().labelled_bytes(label), 0, "{label}");
+    }
+    assert!(rig.post.view_stack(ViewId(0)).is_some());
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}

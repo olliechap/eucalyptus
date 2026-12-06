@@ -68,6 +68,8 @@
 
 **Still to do.** Two-pass occlusion for meshlets, meshlets for skinned meshes and for LODs past the finest, mesh shading and software raster, streamed pages, per-cell instance ranges (GEOM-09), per-cell ranges of the impostor pool and a late pass for disoccluded placements, skipping the skinning of instances no view sees and cluster bounds refit, geometry's raster drawing skinned instances from `geo.skinned`, the `clusters`, `density`, `overdraw`, `raster` and `residency` debug views, and the rest of the `geo.*` surface.
 
+**Gone views (REND-46, review).** Culling's, the meshlets' and the impostors' `forget_view` free a view the renderer has not drawn for `VIEW_KEEP_FRAMES` (8) frames: culling's cull and batcher parameters, statistics, frozen lists and record space, the view's meshlet buffers, and the impostors' GPU cull parameters and statistics. The visibility buffer frees its cluster records and classification parameters. Test: `tests/meshlets.rs`, two views then one, three times, back to the one-view counts; the impostors' path has no test of its own yet (REND-51).
+
 ## Purpose and scope
 
 Geometry makes the cost of drawing the world proportional to the pixels on screen rather than to

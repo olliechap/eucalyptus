@@ -487,6 +487,16 @@ impl RenderFeature for VisBufferFeature {
         Self::NAME
     }
 
+    /// Frees the gone view's cluster records and classification parameters (REND-46).
+    fn forget_view(&mut self, device: &Device, view: ViewId) {
+        if let Some(old) = self.clusters.remove(&view) {
+            device.destroy_buffer(old.buffer);
+        }
+        if let Some(old) = self.params.remove(&view) {
+            device.destroy_buffer(old);
+        }
+    }
+
     /// Creates the visibility resources; draws ids and depth after the G-buffer passes; resolves
     /// the default material first at `MaterialResolve`, before features that add to the
     /// G-buffer there, so a surface they draw in front is never overwritten.

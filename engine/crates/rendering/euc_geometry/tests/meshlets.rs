@@ -460,3 +460,55 @@ fn last_frames_hzb_culls_hidden_meshlets() {
     );
     assert!(second.stats.visible > 0, "the side sphere still draws");
 }
+
+/// REND-46: a view no longer drawn frees the culling feature's state for it (its cull and
+/// batcher parameters, stats and meshlet buffers) once the renderer says it is gone, so two
+/// views then one returns the device to its one-view counts.
+#[test]
+fn an_undrawn_view_frees_the_culls_state() {
+    let Some(mut rig) = rig(true) else {
+        return;
+    };
+    let (sphere, _) = rig.meshlet_geometry(uv_sphere(0.5, 8, 16));
+    let plain = rig.plain_geometry(&MeshData::cube(0.4));
+    for (i, geometry) in [sphere, plain].into_iter().enumerate() {
+        let x = i as f64 * 1.5 - 0.75;
+        rig.r
+            .scene_mut()
+            .spawn(InstanceDesc::new(geometry, at(x, 0.0, -4.0)))
+            .unwrap();
+    }
+    let first =
+        View::perspective(ViewId(0), at(0.0, 0.0, 0.0), 1.0, 64, 64).looking_at(at(0.0, 0.0, -4.0));
+    let mut second = first.clone();
+    second.id = ViewId(7);
+    let live = |rig: &Rig| {
+        let device = rig.r.device();
+        device.wait_idle().expect("idle");
+        device.collect_garbage();
+        let m = device.memory_report();
+        (m.textures, m.buffers)
+    };
+    let frame = |rig: &mut Rig, views: &[View]| {
+        rig.r
+            .render(&FrameInput { views, time: 0.0 })
+            .expect("frame");
+    };
+    for _ in 0..=euc_renderer::VIEW_KEEP_FRAMES + 1 {
+        rig.frame(&first);
+    }
+    let alone = live(&rig);
+    for _ in 0..3 {
+        frame(&mut rig, &[first.clone(), second.clone()]);
+        let both = live(&rig);
+        assert!(both.1 > alone.1, "{both:?} against {alone:?}");
+        assert!(rig.reader.read(rig.r.device(), ViewId(7)).is_some());
+        for _ in 0..euc_renderer::VIEW_KEEP_FRAMES + 2 {
+            rig.frame(&first);
+        }
+        assert_eq!(live(&rig), alone, "back to the one-view counts");
+        assert!(rig.reader.read(rig.r.device(), ViewId(7)).is_none());
+    }
+    assert!(rig.reader.read(rig.r.device(), ViewId(0)).is_some());
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}

@@ -227,6 +227,15 @@ impl VisReader {
         Some(frame)
     }
 
+    /// Frees `view`'s record space: the view is gone (REND-46).
+    pub(crate) fn forget(&self, device: &Device, view: ViewId) {
+        let mut views = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(old) = views.remove(&view) {
+            device.destroy_buffer(old.clusters);
+            device.destroy_buffer(old.draws);
+        }
+    }
+
     /// `view`'s record space with room for `capacity` records per group, growing it when it is
     /// smaller. A larger one from an earlier frame keeps its own size.
     pub(crate) fn ensure(

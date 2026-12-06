@@ -60,6 +60,10 @@
         // each build runs all the rest (AUD-12, APIPE-17, APIPE-37, APIPE-41).
         (name: "test no mesh cook", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--features", "import", "--tests"])),
         (name: "test no mesh cook with opus", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--features", "import,opus", "--tests"])),
+        // The cook with mesh and without Opus, so the pinned keys' sound key without Opus is
+        // checked (APIPE-47): the whole suite runs in 39 s here, the cook tests alone in 36 s.
+        // Approved: reviews/p4m-pr929-review-qa.md, qa-lead (delegated, 2026-12-05)
+        (name: "test mesh cook without opus", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--features", "mesh,remote", "--tests"])),
         // Every workspace crate with default features, found from `cargo metadata`, has its tests
         // built and run without them, one crate at a time: among them the cook with no importer
         // or Opus (a browser build) and the test harness without its ECS fixtures (as the crates
