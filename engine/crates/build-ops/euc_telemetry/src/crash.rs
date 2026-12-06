@@ -147,7 +147,10 @@ impl CrashUpload {
     /// no session (it joins to the session's events). A frame or span name that looks personal
     /// ([`looks_personal_value`]) is dropped. There is never an account id.
     pub fn minimal(report: &CrashReport, gpu: &str, recent_spans: &[&str]) -> CrashUpload {
-        let mut upload = CrashUpload::from_report(report, gpu, recent_spans);
+        // Built from the report's own frames, not the redacted ones: a frame that looks
+        // personal is dropped whole here, never sent as `<redacted>` (PLAT-30 keeps this as it
+        // was).
+        let mut upload = CrashUpload::build(report, gpu, recent_spans, String::new());
         upload.message.clear();
         upload.session = None;
         upload.frames.retain(|f| !looks_personal_value(f));
