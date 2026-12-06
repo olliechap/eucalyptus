@@ -1564,6 +1564,88 @@
       ]
     },
     {
+      "name": "diag",
+      "summary": "Diagnostics captures of the server process: start one, stop it to write its trace, metrics, log tail and manifest, and list the captures kept.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "label": "level-load"
+              },
+              "title": "Capture a level load"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "type": "object"
+          },
+          "name": "diag_capture_start",
+          "permission": "capture",
+          "summary": "Starts a diagnostics capture of this process labelled label (cut to a-z, 0-9, - and _) and returns its capture_id. One capture runs at a time; stop it with diag_capture_stop.",
+          "title": "Start a capture",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "capture_id": "capture-1"
+              },
+              "title": "Stop the first capture"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "capture_id": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "capture_id"
+            ],
+            "type": "object"
+          },
+          "name": "diag_capture_stop",
+          "permission": "capture",
+          "summary": "Stops the capture capture_id and writes its folder: trace.json, metrics.csv, log.txt, breaches.json and the capture.json manifest. Returns the folder and each file's path and bytes. The oldest captures past diag.capture_keep are removed.",
+          "title": "Stop a capture",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "diag_captures",
+          "permission": "world.read",
+          "summary": "The captures kept in this process's capture folder, newest first, each with its label, times, frames and files; and the running capture's id, if one is running.",
+          "title": "List captures",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "ecs",
       "summary": "Entities and components inside a session's world, and its system schedule.",
       "tools": [

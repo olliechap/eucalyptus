@@ -458,7 +458,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | DIAG-07 | todo |
+| P4 | S | DIAG-07 | review |
 
 **Goal.** Filed by DIAG-07. The spec's agent surface has `diag.capture_start` (`{label}` to
 `{capture_id}`) and `diag.capture_stop` (`{capture_id}` to the file paths), behind the `capture`
@@ -468,6 +468,24 @@ metrics and profiler; `euc_engine_mcp` registers them as it does `MemorySurface`
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (Agent surface; What to build
 item 18).
+
+**Built (review).** `CaptureSurface` (the `tools` feature, namespace `diag`) over
+`CaptureSession`, `list_captures` and `prune_captures`: `diag_capture_start` (`{label}` to
+`{capture_id}`, `capture-<n>`; refused while one runs), `diag_capture_stop` (`{capture_id}` to the
+folder, each file's name, path and bytes, the frames, and the captures pruned past
+`diag.capture_keep`; an id that is not running is refused at `/capture_id`), both under
+`Permission::Capture`, and the read-only `diag_captures` (`WorldRead`: the kept captures newest
+first and the running id). The registry's audit log records every call. The surface is `Clone`
+over shared state, so a host keeps a clone and calls `CaptureSurface::sample` once a frame;
+`euc_engine_mcp` registers it over `capture_root(<root>/.eucalyptus)` with the default bounds.
+The engine tools' headless sessions have no metric registry or frame loop that samples, so a
+capture there holds the log tail and the manifest with no metric rows: sampling a headless
+session's metrics waits for a session registry. `catalogue.json` is regenerated. Test:
+`a_capture_starts_samples_stops_and_is_listed` (start, a second start refused, three frames
+sampled from the host's clone, a wrong id refused, stop writes the folder and frees the process's
+capture flag, the list names it). Still open:
+- Sampling a headless session's metrics, once sessions have a metric registry.
+
 
 ### DIAG-12 The capture log redacts more private field names
 

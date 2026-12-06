@@ -31,7 +31,7 @@ pub use adapters::{
     MATH_METRICS, MEM_METRICS,
 };
 #[cfg(feature = "tools")]
-pub use agent_surface::{MemorySurface, MAX_LEAK_SITES};
+pub use agent_surface::{CaptureSurface, MemorySurface, MAX_LEAK_SITES};
 pub use capture::{log_capture, CapturedRecord, LogCapture};
 pub use crash::{
     by_session, crash_dir, find_crash_reports, set_crash_identity, CrashAttachment, CrashKind,

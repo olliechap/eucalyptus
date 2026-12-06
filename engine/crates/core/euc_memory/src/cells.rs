@@ -37,6 +37,23 @@ pub const CELL_ARENA_RESERVE_SETTING: &str = "mem.cell_arena_reserve_mb";
 /// ([`CellArenaConfig::commit_step_bytes`]).
 pub const CELL_ARENA_COMMIT_SETTING: &str = "mem.cell_arena_commit_kb";
 
+/// The most a cell arena reserves in a browser build, whatever [`CellArenaConfig::reserve_bytes`]
+/// asks (MEM-19). A browser has no virtual memory, so a range takes its whole reserve from linear
+/// memory at its first allocation, and the page's linear memory has a 4 GiB ceiling (often less):
+/// 64 MB a cell, the native default, would hold that much for every open cell. A cell that needs
+/// more fails its allocation with [`MemoryError::OutOfMemory`], as a native cell past its reserve
+/// does.
+pub const WEB_CELL_ARENA_RESERVE: usize = 16 << 20;
+
+/// The reserve a cell arena takes on this build: [`WEB_CELL_ARENA_RESERVE`] at most on wasm32.
+pub fn cell_arena_reserve(reserve_bytes: usize) -> usize {
+    if cfg!(target_arch = "wasm32") {
+        reserve_bytes.min(WEB_CELL_ARENA_RESERVE)
+    } else {
+        reserve_bytes
+    }
+}
+
 /// How a subsystem's cell arenas are made. The defaults are those of
 /// `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb`, under [`MemTag::World`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,14 +222,15 @@ impl<T: std::fmt::Debug> std::fmt::Debug for ArenaView<T> {
 }
 
 impl CellArena {
-    /// Reserves `config.reserve_bytes` of address space for `cell` and commits none of it.
+    /// Reserves `config.reserve_bytes` of address space for `cell` ([`cell_arena_reserve`] of
+    /// it on wasm32) and commits none of it.
     pub fn new(cell: u64, config: &CellArenaConfig) -> Result<Self, MemoryError> {
         Ok(Self {
             cell,
             tag: config.tag,
             serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
             range: Arc::new(SharedRange(
-                VirtualRange::reserve_tagged(config.reserve_bytes, config.tag)?
+                VirtualRange::reserve_tagged(cell_arena_reserve(config.reserve_bytes), config.tag)?
                     .with_commit_step(config.commit_step_bytes),
             )),
             _not_sync: PhantomData,
@@ -487,6 +505,52 @@ mod tests {
             reserve_bytes: 256 << 10,
             commit_step_bytes: 16 << 10,
         }
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
+    fn a_web_cell_takes_a_capped_block_at_its_first_allocation_and_is_charged_for_it() {
+        // MEM-19. On wasm32 (`xtask wasm-test`): opening takes nothing, the first allocation
+        // takes the whole capped block from linear memory, and the tag is charged exactly that.
+        // Natively, the same calls commit a step of the 64 MB reserve.
+        let _budgets = budgets();
+        let tag = MemTag(231);
+        let config = CellArenaConfig {
+            tag,
+            ..CellArenaConfig::default()
+        };
+        let before = MemorySystem::reserved_bytes(tag);
+        let mut cells = CellArenas::new(config);
+        let linear_before = crate::linear_memory_bytes();
+        let arena = cells.open(1).unwrap();
+        assert_eq!(arena.committed_bytes(), 0, "opening commits nothing");
+        assert_eq!(MemorySystem::reserved_bytes(tag), before);
+        if let (Some(was), Some(now)) = (linear_before, crate::linear_memory_bytes()) {
+            assert!(
+                now - was < WEB_CELL_ARENA_RESERVE as u64 / 2,
+                "opening took linear memory: {was} to {now}"
+            );
+        }
+        assert_eq!(*arena.alloc(7u64).unwrap(), 7);
+        let held = cells.get(1).unwrap().memory();
+        if cfg!(target_arch = "wasm32") {
+            assert_eq!(held.reserved_bytes, WEB_CELL_ARENA_RESERVE as u64);
+            assert!(held.reserved_bytes < config.reserve_bytes as u64);
+            assert_eq!(
+                held.committed_bytes, held.reserved_bytes,
+                "the block taken is the whole capped reserve"
+            );
+        } else {
+            assert_eq!(held.reserved_bytes, config.reserve_bytes as u64);
+            assert!(held.committed_bytes < held.reserved_bytes);
+        }
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            before + held.committed_bytes,
+            "the tag is charged what the cell holds"
+        );
+        cells.release(1);
+        assert_eq!(MemorySystem::reserved_bytes(tag), before);
     }
 
     #[test]
