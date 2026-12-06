@@ -1,10 +1,12 @@
 //! A function system's `Query` iterates with no allocation (ECS-33, invariant 5): `iter`,
 //! `iter_mut`, `get` and `get_mut`, over table and sparse components and a join of both, in a
 //! parallel wave on a job pool, in a wave with no pool, and one system at a time (the
-//! Deterministic executor). Each system counts only its own iteration, on its own thread, so the
-//! run's claim (ECS-35's share, pinned in `wave_alloc.rs`) is not in the count.
+//! Deterministic executor). Each system counts only its own iteration, on its own thread.
+//!
+//! A system's query owns the slot buffer a sparse `&mut T` iteration fills (ECS-35), so once the
+//! system has run it allocates nothing on any thread: there is no per-thread fill, and every
+//! window on every thread must be clean. (The whole run's count is in `wave_alloc.rs`.)
 
-use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -18,13 +20,6 @@ static GLOBAL: CountingAllocator = CountingAllocator::new();
 /// Allocations made inside the systems' iterations, and the rows they saw.
 static MADE: AtomicU64 = AtomicU64::new(0);
 static ROWS: AtomicU64 = AtomicU64::new(0);
-/// Iterations that allocated on a thread where an earlier iteration had already allocated.
-static AGAIN: AtomicU64 = AtomicU64::new(0);
-
-thread_local! {
-    /// How many of this thread's iterations allocated.
-    static ALLOCATED: Cell<u64> = const { Cell::new(0) };
-}
 
 #[derive(Clone, Copy)]
 struct Hp(i32);
@@ -47,12 +42,6 @@ fn count(iterate: impl FnOnce() -> u64) {
     let (rows, made) = GLOBAL.measure(iterate);
     MADE.fetch_add(made, Ordering::Relaxed);
     ROWS.fetch_add(rows, Ordering::Relaxed);
-    if made > 0 {
-        let before = ALLOCATED.with(|n| n.replace(n.get() + 1));
-        if before > 0 {
-            AGAIN.fetch_add(1, Ordering::Relaxed);
-        }
-    }
 }
 
 /// Writes table and sparse components: `iter_mut` over each and the join, and `get_mut`.
@@ -134,14 +123,18 @@ fn world(mode: ExecutorMode, pool: Option<(usize, JobMode)>, joined: bool) -> Wo
     }
     world.set_executor(mode);
     if let Some((workers, job_mode)) = pool {
-        let jobs = Arc::new(JobSystem::with_mode(workers, job_mode));
-        jobs.reserve(Reservation {
-            queue_depth: 16,
-            scope_states: 2,
-        });
-        world.set_job_system(jobs);
+        world.set_job_system(reserved_jobs(workers, job_mode));
     }
     world
+}
+
+fn reserved_jobs(workers: usize, job_mode: JobMode) -> Arc<JobSystem> {
+    let jobs = Arc::new(JobSystem::with_mode(workers, job_mode));
+    jobs.reserve(Reservation {
+        queue_depth: 16,
+        scope_states: 2,
+    });
+    jobs
 }
 
 #[test]
@@ -153,13 +146,24 @@ fn a_systems_query_iterates_with_no_allocation() {
             Some((3, JobMode::Normal)),
         ),
         ("parallel, no pool", ExecutorMode::Parallel, None),
+        // Warmed with no pool, counted on a fresh one: every worker's first run of the systems
+        // is counted, which a per-thread slot fill would fail.
+        (
+            "parallel, 3 workers from cold",
+            ExecutorMode::Parallel,
+            Some((3, JobMode::Normal)),
+        ),
         ("deterministic executor", ExecutorMode::Deterministic, None),
     ];
     for (name, mode, pool) in cases {
         for joined in [false, true] {
-            let mut world = world(mode, pool, joined);
+            let cold = name.ends_with("from cold");
+            let mut world = world(mode, if cold { None } else { pool }, joined);
             for _ in 0..5 {
                 world.run_schedule();
+            }
+            if let (true, Some((workers, job_mode))) = (cold, pool) {
+                world.set_job_system(reserved_jobs(workers, job_mode));
             }
             if mode == ExecutorMode::Parallel && !joined {
                 assert_eq!(
@@ -168,13 +172,9 @@ fn a_systems_query_iterates_with_no_allocation() {
                     "{name}: both systems in one wave"
                 );
             }
-            // A sparse `&mut T` iteration takes its slot list from a per-thread pool (ECS-25),
-            // which fills once per thread. On a job pool a system lands on whichever thread is
-            // free, so a worker may run it for the first time in any window and fill its pool
-            // then. What is pinned is that no thread's iteration allocates twice: a fill is
-            // once per thread, and an allocation every few dozen runs fails. With no pool
-            // everything runs on this thread, which the warm-up filled, so every window must be
-            // clean.
+            // A sparse `&mut T` iteration's slot list is the query's own (ECS-35), not the
+            // thread's, so the warm-up filled it whichever thread the system ran on: a worker
+            // that runs the system for the first time in a counted window allocates nothing.
             let mut made = Vec::new();
             for _ in 0..10 {
                 MADE.store(0, Ordering::Relaxed);
@@ -188,18 +188,11 @@ fn a_systems_query_iterates_with_no_allocation() {
                 );
                 made.push(MADE.load(Ordering::Relaxed));
             }
-            assert_eq!(
-                AGAIN.load(Ordering::Relaxed),
-                0,
-                "{name}, joined {joined}: a thread's iteration allocated after its first fill, \
-                 by window: {made:?}"
+            assert!(
+                made.iter().all(|n| *n == 0),
+                "{name}, joined {joined}: a query's iteration allocated on some thread, by \
+                 window: {made:?}"
             );
-            if pool.is_none() {
-                assert!(
-                    made.iter().all(|n| *n == 0),
-                    "{name}, joined {joined}: a query's iteration allocated, by window: {made:?}"
-                );
-            }
         }
     }
 }
