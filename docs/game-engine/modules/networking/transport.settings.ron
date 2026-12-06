@@ -84,7 +84,6 @@
             scope: Session,
             restart: true,
             phase: 3,
-            live: true,
             spec: "Data formats and schemas",
         ),
         (

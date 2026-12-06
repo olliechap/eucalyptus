@@ -558,7 +558,7 @@ world.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NARR-07 | todo |
+| P4 | S | NARR-07 | review |
 
 **Scope.** The non-blocking notes from the delegated review of NARR-07 (PR #436):
 - A test that a client which writes its proxy `NetJournal`, or sends a raw `EventState` for the
@@ -573,6 +573,8 @@ world.
   indexing past the arrays (a reflected value can carry one; `reviews/done-sweep/batch15-ruling-c.md` C8).
 
 **Spec.** Data formats and schemas, the NARR-07 Resolution.
+
+**Built (review).** `register_replication` gives `mission_journal` base priority `JOURNAL_PRIORITY` (4.0, above the default 1), which `join_queue` folds into each entity's catch-up weight (N2). `NetObjectives::get` returns `None` and `push` returns `false` when the length is past `MAX_NET_OBJECTIVES`; `encode` already refused one (C8; unit test `a_reflected_length_past_the_cap_is_invalid`). `narrative_validate_missions` adds a `warnings` list, one entry for each mission that cooks but has more than 64 objectives; such a mission still counts as `ok` (N3; `euc_engine_mcp/tests/narrative.rs` `validate_missions_warns_about_too_many_objectives`). `tests/journal_net.rs` `a_client_cannot_write_the_servers_journal` writes a client's proxy `NetJournal` and checks the server's journal and its `NetJournal` are unchanged and the other client still follows the server, then sends a raw `EventState` (kind 4 on `events`) and checks the server drops that client (N1). N5 does not apply: `euc_replication` does not re-export `NetCodec`, `BitReader` or `BitWriter`, so `euc_narrative` keeps its direct `euc_transport` edge.
 
 ### NARR-15 Neutral text in the token-fill test
 

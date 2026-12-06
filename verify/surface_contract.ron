@@ -607,6 +607,12 @@
             reason: "refused (not_found): `content/scripts/door.mgraph` not found. Call script_errors to list the project\'s graphs.",
         ),
         (
+            tool: "script_emit_rust",
+            example: "Emit a compiled graph",
+            code: "not_found",
+            reason: "refused (not_found): `content/scripts/door.mgraph` not found. Call script_errors to list the project\'s graphs.",
+        ),
+        (
             tool: "script_reload",
             example: "Reload a graph",
             code: "not_found",
