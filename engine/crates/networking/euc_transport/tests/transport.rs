@@ -970,12 +970,24 @@ fn settings_cannot_enable_insecure_tokens() {
 }
 
 /// A session's values checked against the transport's own settings file, as `session_open` and
-/// Play check them.
+/// Play check them, with `net.allow_insecure` marked live as it will be once a tools session's
+/// server calls `apply_session` (TRAN-37: until then the file leaves it not live).
 fn session(
     values: &[(&str, euc_reflect::settings::SettingValue)],
 ) -> euc_reflect::settings::SessionValues {
     use euc_reflect::settings::{Catalogue, ModuleSettings, SessionValues, Values};
-    let catalogue = Catalogue::new(vec![ModuleSettings::from_ron(TRANSPORT_SETTINGS).unwrap()]);
+    let mut transport = ModuleSettings::from_ron(TRANSPORT_SETTINGS).unwrap();
+    let allow = transport
+        .settings
+        .iter_mut()
+        .find(|s| s.key == "net.allow_insecure")
+        .unwrap();
+    assert!(
+        !allow.live,
+        "net.allow_insecure is live: drop this override"
+    );
+    allow.live = true;
+    let catalogue = Catalogue::new(vec![transport]);
     let mut v = Values::new();
     for (key, value) in values {
         v.set((*key).to_string(), value.clone());
