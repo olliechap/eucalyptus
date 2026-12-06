@@ -350,7 +350,13 @@ fn temp_project(name: &str) -> PathBuf {
         out.push('\n');
     }
     fs::write(root.join("engine/Cargo.toml"), out).unwrap();
-    for file in ["Cargo.lock", "rust-toolchain.toml", ".gitignore"] {
+    for file in [
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".gitignore",
+        "clippy.toml",
+        "rustfmt.toml",
+    ] {
         fs::copy(
             real.join("engine").join(file),
             root.join("engine").join(file),
@@ -590,6 +596,36 @@ fn a_game_in_its_own_repository_pins_the_engine_by_git() {
     assert_eq!(
         fs::read_to_string(repository.join("rust-toolchain.toml")).unwrap(),
         fs::read_to_string(root.join("engine/rust-toolchain.toml")).unwrap()
+    );
+    // MCP-20: the engine's server from the same commit Cargo.toml pins, serving the repository,
+    // with no credential; the engine's lint and format settings from that commit; and the
+    // README says how to install the server.
+    let mcp = fs::read_to_string(repository.join(".mcp.json")).unwrap();
+    assert!(
+        mcp.contains(&format!(
+            "\"command\": \".eucalyptus/mcp/{rev}/bin/eucalyptus-mcp\""
+        )),
+        "{mcp}"
+    );
+    assert!(
+        mcp.contains("\"args\": [\"serve\", \"--root\", \".\"]"),
+        "{mcp}"
+    );
+    assert!(!mcp.contains('@'), "{mcp}");
+    assert!(cargo.contains(&format!("rev = \"{rev}\"")), "{cargo}");
+    for (from, to) in euc_knowledge_lint_files() {
+        assert_eq!(
+            fs::read_to_string(repository.join(to)).unwrap(),
+            fs::read_to_string(root.join(from)).unwrap(),
+            "{to}"
+        );
+    }
+    let readme = fs::read_to_string(repository.join("README.md")).unwrap();
+    assert!(
+        readme.contains(&format!(
+            "cargo install --locked --git {ENGINE_GIT} --rev {rev} euc_engine_mcp --bin eucalyptus-mcp --root .eucalyptus/mcp/{rev}"
+        )),
+        "{readme}"
     );
     let config = fs::read_to_string(repository.join(".cargo/config.toml")).unwrap();
     assert!(
@@ -1775,4 +1811,8 @@ fn a_game_saving_a_tick_rate_plays_at_it() {
     assert_eq!(app.clock().tick_rate(), 60);
     assert!(matches!(app.jobs().mode(), JobMode::Deterministic { .. }));
     let _ = fs::remove_dir_all(root);
+}
+
+fn euc_knowledge_lint_files() -> &'static [(&'static str, &'static str)] {
+    super::scaffold::LINT_FILES
 }

@@ -69,18 +69,52 @@ pub fn load_catalogue(root: &Path) -> io::Result<LoadedCatalogue> {
     })
 }
 
-/// Game plugin crates under `engine/games/`, sorted.
-pub fn games(root: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(root.join(GAMES_DIR)) else {
-        return Vec::new();
+/// A game's manifest, at the root of the game's folder or its own repository.
+pub const GAME_MANIFEST: &str = "game.ron";
+
+/// The game whose own repository `root` is (MCP-19): the `slug` of `root/game.ron` when the
+/// manifest names the engine commit it builds against (`engine`), which only a game in a
+/// repository of its own does. Its values live in `root/config/`.
+pub fn own_game(root: &Path) -> Option<String> {
+    let text = fs::read_to_string(root.join(GAME_MANIFEST)).ok()?;
+    let ron::Value::Map(map) = ron::from_str::<ron::Value>(&text).ok()? else {
+        return None;
     };
-    let mut games: Vec<String> = entries
+    let field = |name: &str| map.get(&ron::Value::String(name.to_string()));
+    match field("engine")? {
+        ron::Value::Option(None) | ron::Value::Unit => return None,
+        _ => {}
+    }
+    match field("slug")? {
+        ron::Value::String(slug) if !slug.is_empty() => Some(slug.clone()),
+        _ => None,
+    }
+}
+
+/// The games of the project at `root`, sorted: game plugin crates under `engine/games/`, and the
+/// game whose own repository `root` is ([`own_game`]).
+pub fn games(root: &Path) -> Vec<String> {
+    let mut games: Vec<String> = fs::read_dir(root.join(GAMES_DIR))
+        .into_iter()
+        .flatten()
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.path().join("Cargo.toml").is_file())
         .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
         .collect();
+    games.extend(own_game(root));
     games.sort();
+    games.dedup();
     games
+}
+
+/// Where `game`'s values are saved, relative to `root`: `config/` when `root` is the game's own
+/// repository ([`own_game`]), `engine/games/<game>/config/` otherwise.
+pub fn game_config_dir(root: &Path, game: &str) -> PathBuf {
+    if own_game(root).as_deref() == Some(game) {
+        PathBuf::from(PROJECT_CONFIG_DIR)
+    } else {
+        Path::new(GAMES_DIR).join(game).join("config")
+    }
 }
 
 /// Where values of `scope` are saved, relative to the project root. Game settings need a game.

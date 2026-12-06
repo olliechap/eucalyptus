@@ -1569,7 +1569,9 @@ impl AppDesc {
 
 pub struct App {
     mode: AppMode,
-    jobs: JobSystem,
+    /// The job pool: the app's own, or one it shares with the rest of the process
+    /// ([`App::with_jobs`], KERN-15).
+    jobs: Arc<JobSystem>,
     clock: TickClock,
     frames: FrameLoop,
     plugins: Vec<&'static str>,
@@ -1596,19 +1598,29 @@ impl Drop for App {
 pub type LatencyClock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 impl App {
+    /// An app with its own job pool: `kernel.workers` workers (by default the CPU's threads
+    /// less two) in `desc.job_mode`.
     pub fn new(desc: AppDesc) -> Result<Self, KernelError> {
         let workers = desc.workers.unwrap_or_else(|| {
             std::thread::available_parallelism()
                 .map_or(1, usize::from)
                 .saturating_sub(2)
         });
+        Self::with_jobs(desc, Arc::new(JobSystem::with_mode(workers, desc.job_mode)))
+    }
+
+    /// An app over a job pool the process already runs (KERN-15), so a windowed game's
+    /// simulation, its content's decode and its client share one set of workers. The pool is
+    /// taken as it is: `desc.workers` and `desc.job_mode` were the pool maker's to apply, and
+    /// the pool drains when its last owner drops, not with the app.
+    pub fn with_jobs(desc: AppDesc, jobs: Arc<JobSystem>) -> Result<Self, KernelError> {
         let mut clock = TickClock::new(desc.tick_rate)?;
         clock.set_max_catchup_ticks(desc.max_catchup_ticks);
         clock.set_max_frame_dt(desc.max_frame_dt);
         clock.set_max_time_scale_nudge(desc.max_time_scale_nudge);
         Ok(Self {
             mode: desc.mode,
-            jobs: JobSystem::with_mode(workers, desc.job_mode),
+            jobs,
             clock,
             frames: FrameLoop::new(),
             plugins: Vec::new(),
@@ -1695,6 +1707,12 @@ impl App {
     }
 
     pub fn jobs(&self) -> &JobSystem {
+        &self.jobs
+    }
+
+    /// The job pool as a shared handle, for a simulation resource (`euc_physics::SimJobs`) or
+    /// content that runs on the same workers (KERN-15).
+    pub fn shared_jobs(&self) -> &Arc<JobSystem> {
         &self.jobs
     }
 

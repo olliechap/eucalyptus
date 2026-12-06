@@ -700,7 +700,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-17 | todo |
+| P4 | S | MCP-17 | review |
 
 **Scope.** `settings_list`, `settings_get` and `settings_set` (and `euc_knowledge::settings`,
 which they and the studio's Settings page use) find a game only under `engine/games/<slug>/`, so
@@ -712,11 +712,36 @@ repository, which has no module specs. Tests cover both layouts.
 
 **Spec.** The engine-mcp spec's `settings_*` tools; `docs/game-engine/settings.md`; MCP-17.
 
+**Tests.** `euc_settings` (`tools`): `a_games_own_repository_is_its_game` (a root holding only a
+`game.ron` with an `engine`: the game is found, `settings_list` lists the built-in catalogue,
+`settings_set` saves a game value in `config/` and `settings_get` reads it back; a manifest
+without `engine` is no game) and `agents_read_values_and_change_live_settings` unchanged for
+`engine/games/`; `the_built_in_catalogue_is_every_settings_file`.
+
+**Done when.** `cargo test -p euc_settings --features tools -p euc_knowledge -p euc_engine_mcp`;
+`cargo run -p xtask -- ci`.
+
+**Built (review).** Provisional on: nothing.
+
+- `euc_reflect::settings::files`: `GAME_MANIFEST`, `own_game(root)` (the `slug` of `root/game.ron`
+  when it names an `engine` that is not `None`), `games` now includes it, and
+  `game_config_dir(root, game)` is `config/` for that game and `engine/games/<game>/config/` for
+  any other. `euc_knowledge::settings` re-exports them, and its project check reads a game's
+  values from there.
+- `euc_settings::engine_catalogue`: every engine module's `.settings.ron` built in with its
+  group (`ENGINE_CATALOGUE`, `engine_catalogue()`), checked against the files on disk by a test.
+  The `settings_*` tools use it when the root has no `docs/game-engine/modules/`. Since a game's
+  server is built from the engine commit the game pins (MCP-20), these are that commit's
+  declarations; nothing is fetched.
+- In a game's own repository the project's values and the game's share `config/`; `settings_get`
+  reads the folder once.
+
+
 ### MCP-20 The engine's tools in a game's repository
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-17 | todo |
+| P4 | S | MCP-17 | review |
 
 **Scope.** A repository made by `games_create` has no `.mcp.json` and no documented way for an
 agent working in it to run the engine's MCP server. The scaffold writes a `.mcp.json` that runs
@@ -731,6 +756,37 @@ pinned commit, beside `rust-toolchain.toml`, so the determinism lists a starter'
 `disallowed_methods = "deny"` relies on hold in the game. Sessions: when `--root` has no `docs/game-engine/modules/`, session settings are checked against the engine's own settings embedded at build time plus the project's modules, and the catalogue's load problems are printed to stderr once (from the MCP-22 review).
 
 **Spec.** The engine-mcp spec's server setup; `docs/agents.md`; `docs/games.md`; MCP-17.
+
+**Tests.** `euc_knowledge` `a_game_in_its_own_repository_pins_the_engine_by_git` also checks
+the written `.mcp.json` (the server under `.eucalyptus/mcp/<rev>/`, the same `rev` as every
+engine line of `Cargo.toml`, `serve --root .`, no credential), `clippy.toml` and `rustfmt.toml`
+equal to the pinned commit's, and the README's install command at that `rev`.
+
+**Done when.** `cargo test -p euc_knowledge -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Built (review).** Provisional on: MCP-19 (review), whose settings tools this repository's
+server uses.
+
+- `create_repository` writes `.mcp.json` (`mcp_json`): `eucalyptus-mcp` at
+  `.eucalyptus/mcp/<rev>/bin/`, run as `serve --root .`. The commit is in the path, so a server
+  built from another commit is never run by mistake; `.eucalyptus/` is already ignored. It
+  also writes `clippy.toml` and `rustfmt.toml` from the pinned commit's `engine/` when that
+  commit has them (`LINT_FILES`). `REPOSITORY_FILES` and the plan's file list name the new files.
+- The README gains an Agents section: the `cargo install --locked --git <engine> --rev <rev>
+  euc_engine_mcp --bin eucalyptus-mcp --root .eucalyptus/mcp/<rev>` command, installing again
+  when the `rev` moves, Windows' `.exe`, the same git credential as the build and never a token,
+  and which tools work here (settings, the task board, headless sessions; spec readers use the
+  server's own commit).
+- Sessions: a root with no `docs/game-engine/modules/` checks session settings against the
+  engine's built-in catalogue (`euc_settings::engine_catalogue`), and the problems of a project
+  catalogue that does not fully read are printed to stderr once, as the catalogue is set.
+
+Still open:
+- A game's own settings modules are not added to the sessions' catalogue: a game repository has
+  no agreed folder for them yet (`PlayerSettingsDesc::with_module` takes them in code).
+- On Windows the `.mcp.json` command names `eucalyptus-mcp` without `.exe`; whether the harness
+  finds it there is unchecked (Person check on a Windows machine).
+
 
 ### MCP-21 Starter compatibility check and bump
 
