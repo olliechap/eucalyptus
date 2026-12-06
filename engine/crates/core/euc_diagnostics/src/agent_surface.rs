@@ -345,9 +345,9 @@ impl AgentSurface for CaptureSurface {
                     .as_ref()
                     .is_none_or(|(running, _)| running != id)
                 {
-                    return Err(ToolError::invalid(
-                        "/capture_id",
-                        "no capture with this id is running",
+                    return Err(ToolError::not_found(
+                        format!("capture `{id}`"),
+                        "No capture with this id is running. Call diag_capture_start first; its answer names the capture.",
                     ));
                 }
                 let Some((id, capture)) = active.capture.take() else {
@@ -438,7 +438,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            wrong.to_string().contains("no capture with this id"),
+            wrong.to_string().contains("No capture with this id"),
             "{wrong}"
         );
         let stopped = call(&mut surface, "diag_capture_stop", json!({"capture_id": id})).unwrap();

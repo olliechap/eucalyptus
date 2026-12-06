@@ -169,6 +169,12 @@
             reason: "refused (not_found): instance 1 not found. It has ended or never played. Call audio_list to see the voices playing.",
         ),
         (
+            tool: "diag_capture_stop",
+            example: "Stop the first capture",
+            code: "not_found",
+            reason: "refused (not_found): capture `capture-1` not found. No capture with this id is running. Call diag_capture_start first; its answer names the capture.",
+        ),
+        (
             tool: "ecs_despawn",
             example: "Remove an entity",
             code: "not_found",
