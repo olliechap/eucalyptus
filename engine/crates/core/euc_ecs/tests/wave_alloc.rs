@@ -215,6 +215,15 @@ fn main() {
                 single_thread: false,
             },
         ),
+        // The #932 review (C1): the two modes that run every job on the calling thread.
+        (
+            "deterministic, single thread",
+            0,
+            JobMode::Deterministic {
+                single_thread: true,
+            },
+        ),
+        ("shuffle", 0, JobMode::Shuffle { seed: 7 }),
     ];
     let mut report = Vec::new();
     for n in [2, 4, 8] {

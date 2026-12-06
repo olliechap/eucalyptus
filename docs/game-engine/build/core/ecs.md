@@ -1954,9 +1954,31 @@ Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trac
 - **Bench.** `bench_schedule_500_systems` (release, cloud container): about 220 ns a system before, 213 ns after.
 
 Still open:
-- Person check: `SystemParam`/`RunSystem` signature change is public API (`SystemParam` and the new `Prepared` are public; `RunSystem` is crate-private).
+- Person check (accepted, `reviews/p4m-pr932-review-ecs.md`): "euc_ecs public API (SystemParam claim/fetch split, Prepared export, RunInfo: Copy), ECS-35 65c14b39f: approved, architect sign-off given (delegated reviewer, per standing delegation)." The review's C1 is done here: `wave_alloc.rs` also counts the single-thread deterministic and the shuffle pools, at 0.
 - Person check: ECS-33 is at review; this WP builds on it, so it is marked done only after ECS-33 is.
-- `cargo test -p euc_ecs --all-features` fails `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run` on main 3476242e as well: `--all-features` turns on the test-only `determinism-fixture`, whose divergence the test then reports first. Not changed here; the suite passes with `--features tools`.
+- `cargo test -p euc_ecs --all-features` fails `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run` on main 3476242e as well: `--all-features` turns on the test-only `determinism-fixture`, whose divergence the test then reports first. Not changed here; the suite passes with `--features tools` (ECS-36).
+
+### ECS-36 `cargo test -p euc_ecs --all-features` is green
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | — | todo |
+
+**Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-ecs.md`, C2). With
+`--all-features`, the test-only `determinism-fixture` feature is on. Its nondeterministic system
+diverges before the order mutation that `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run`
+expects to catch, so the test fails, on main as well. The gate is unaffected: xtask turns the
+feature on only for its own fixture run.
+
+**Scope.** Gate that test with `#[cfg(not(feature = "determinism-fixture"))]`, or make it match
+the fixture's divergence, so that `cargo test -p euc_ecs --all-features`, and any workspace
+`--all-features` run, passes. The fixture's own run in `xtask determinism` still fails as it
+should.
+
+**Done when.** `cargo test -p euc_ecs --all-features` passes, and `cargo run -p xtask -- ci`
+passes.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (determinism).
 
 ## Module rules for implementers
 

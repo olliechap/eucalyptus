@@ -1995,14 +1995,58 @@ bound with either history format. Existing TAA FLIP, flicker and ghost bounds ho
 Provisional on: POST-23 (review).
 
 Still open:
-- Person check: the resolve change and any re-blessed golden (a renderer review): the kept
-  history beside a jittered nearer edge, the chroma floor of 1/16, the new golden
-  `masked_card_rgba16f.png` beside the unchanged `masked_card.png`, and the two bounds
+- Person check (accepted, #932 review, `reviews/p4m-pr932-review.md`, delegated renderer
+  review): the resolve change and any re-blessed golden: the kept history beside a jittered
+  nearer edge, the chroma floor of 1/16, the new golden `masked_card_rgba16f.png` (under the
+  crate's `tests/goldens`) beside the unchanged `masked_card.png`, and the two bounds
   `MASKED_EDGE_VARIANCE` and `SEAM_VARIANCE`.
+- Follow-ups filed by that review: POST-25 (a ghost test for a slowly moving solid edge, F1) and
+  POST-26 (one masked-card golden again, F2).
 - Carried from POST-23 (review), which this WP builds on: a look at thin features on hardware
   at 4K, since lavapipe's numbers stand in for the goldens; with VER-23.
 - Not in this WP: the compact history's one-code lag on flat ground while exposure adapts,
-  which keeps the two formats from sharing one golden. No WP is filed.
+  which keeps the two formats from sharing one golden (POST-26).
+
+### POST-25 A ghost test for a slowly moving solid edge
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | POST-24 | todo |
+
+**Goal.** Filed by the #932 review (`reviews/p4m-pr932-review.md`, F1). POST-24's
+`nearer_beside` keeps the history (with a forced clip) beside a nearer edge it finds in the ring
+two render pixels out. That is right for a jittered alpha cut, but it is also the case of an
+opaque edge moving slowly over a contrasting wall, where the band the edge reveals could trail.
+No test pins it.
+
+**Tests.** On lavapipe, a nearer box moving 1 and then 2 render pixels a frame over a
+contrasting wall, at TAA 1 and TAAU 0.67. Bound the error of the revealed band against this
+frame's value, with the bound measured and set here. The existing TAA ghost and flicker bounds
+hold.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
+
+### POST-26 One masked-card golden for both history formats
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | POST-24 | todo |
+
+**Goal.** Filed by the #932 review (`reviews/p4m-pr932-review.md`, F2). While auto-exposure
+adapts, the compact history (Rg11b10Ufloat) lags the Rgba16Float one by one code on flat ground.
+On the masked-card scene at frame 11, that is 7,490 pixels, and FLIP 0.0142 between the two
+images, so POST-24 added `masked_card_rgba16f.png` beside `masked_card.png`. A golden for each
+format is a maintenance cost.
+
+**Scope.** Find and remove the compact history's lag, in its rounding or in how exposure scales
+it. Then `euc_client`'s `look.rs` compares both formats with one golden, and
+`masked_card_rgba16f.png` is deleted. Re-bless `masked_card.png` with the reason in the PR, and
+restore its headroom.
+
+**Done when.** One golden, within its bound with either history format; the TAA FLIP, flicker
+and ghost bounds hold; `cargo run -p xtask -- ci` passes.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
 
 ## Module rules for implementers
 

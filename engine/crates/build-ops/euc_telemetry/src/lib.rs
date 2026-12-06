@@ -44,7 +44,7 @@ mod event;
 mod ingest;
 mod net;
 mod policy;
-#[cfg(feature = "net")]
+#[cfg(feature = "server_host")]
 mod server_host;
 mod sink;
 mod upload;
@@ -85,7 +85,7 @@ pub use net::{
     MIN_PERCENTILE_CONNECTIONS, SERVER_REPORT_S,
 };
 pub use policy::{valid_region, RegionPolicies, RegionPolicy, MAX_REGION_LEN};
-#[cfg(feature = "net")]
+#[cfg(feature = "server_host")]
 pub use server_host::{
     seconds_since, DedicatedServerDesc, DedicatedServerHost, ServerHostError, ServerTelemetryDesc,
     SERVER_SCHEDULE, SERVER_TELEMETRY, SERVER_TELEMETRY_ORDER,
