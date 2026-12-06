@@ -565,7 +565,8 @@ command lists stay in the [memory](memory.md) and [math](math.md) docs.
 | `diag.log_tail` | `{lines, min_level?}` | `{lines: [string]}` | None |
 | `diag.overlay` | `{page}` | `PageView` JSON | None |
 | `diag.capture_start` | `{label}` | `{capture_id}` | Starts a capture session |
-| `diag.capture_stop` | `{capture_id}` | `{trace, metrics_csv, breaches}` paths | Stops and flushes |
+| `diag.capture_stop` | `{capture_id}` | `{dir, files: [{name, path, bytes}], frames, removed}` | Stops and writes the capture; prunes past `diag.capture_keep` |
+| `diag.captures` | — | `{running, captures: [{id, label, dir, frames, files}]}` | None |
 | `diag.crash_get` | `{session_id?}` | `CrashReport` JSON or empty | None |
 | `diag.set_cvar` | `{name, value}` | `{ok}` | Sets a `diag.*` cvar |
 
