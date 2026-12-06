@@ -25,7 +25,8 @@ const COMMIT_STEP: usize = 64 * 1024;
 /// It also hands out bump allocations from its committed start ([`VirtualRange::alloc`]), which
 /// [`reset`](VirtualRange::reset) rewinds without giving any pages back.
 pub struct VirtualRange {
-    base: NonNull<u8>,
+    /// On wasm32, a placeholder until the first commit takes the block (MEM-19).
+    base: Cell<NonNull<u8>>,
     reserved: usize,
     page: usize,
     committed: Cell<usize>,
@@ -66,7 +67,7 @@ impl VirtualRange {
             available: 0,
         })?;
         Ok(Self {
-            base,
+            base: Cell::new(base),
             reserved,
             page,
             committed: Cell::new(0),
@@ -87,7 +88,7 @@ impl VirtualRange {
     /// The first byte of the range. Bytes below [`committed`](Self::committed) are readable and
     /// writable; the rest fault.
     pub fn base(&self) -> NonNull<u8> {
-        self.base
+        self.base.get()
     }
 
     pub fn reserved(&self) -> usize {
@@ -121,7 +122,7 @@ impl VirtualRange {
 
     /// Bump-allocates `layout` from the range, committing more when it runs past the commit.
     pub fn alloc(&self, layout: Layout) -> Result<NonNull<u8>, MemoryError> {
-        let base = self.base.as_ptr() as usize;
+        let base = self.base.get().as_ptr() as usize;
         let offset = (base + self.used.get())
             .checked_next_multiple_of(layout.align())
             .map(|start| start - base);
@@ -139,7 +140,7 @@ impl VirtualRange {
         self.used.set(end);
         // SAFETY: `offset <= end <= committed <= reserved`, so the pointer is inside the
         // mapping, and the mapping does not start at null.
-        Ok(unsafe { NonNull::new_unchecked(self.base.as_ptr().add(offset)) })
+        Ok(unsafe { NonNull::new_unchecked(self.base.get().as_ptr().add(offset)) })
     }
 
     /// Commits up to `wanted` bytes, rounded to whole pages; `needed <= wanted` is what the
@@ -178,6 +179,11 @@ impl VirtualRange {
         needed: usize,
         latch: bool,
     ) -> Result<(), MemoryError> {
+        // A browser has no virtual memory: the first commit takes the whole block from linear
+        // memory, and the tag is charged for all of it, since that is what the page holds
+        // (MEM-19). Opening a range takes nothing.
+        #[cfg(all(target_arch = "wasm32", not(miri)))]
+        let target = if have == 0 { self.reserved } else { target };
         let grow = target - have;
         if let Some(tag) = self.tag {
             if latch {
@@ -186,9 +192,21 @@ impl VirtualRange {
                 MemorySystem::try_reserve_quiet(tag, grow as u64)?;
             }
         }
+        #[cfg(all(target_arch = "wasm32", not(miri)))]
+        if have == 0 {
+            match sys::take(self.reserved) {
+                Some(block) => self.base.set(block),
+                None => {
+                    if let Some(tag) = self.tag {
+                        MemorySystem::release(tag, grow as u64);
+                    }
+                    return Err(self.full(needed));
+                }
+            }
+        }
         // SAFETY: `have..target` lies inside the reservation and both ends are page multiples
         // (the reservation itself is a page multiple).
-        let ok = unsafe { commit(self.base.as_ptr().add(have), grow) };
+        let ok = unsafe { commit(self.base.get().as_ptr().add(have), grow) };
         if !ok {
             if let Some(tag) = self.tag {
                 MemorySystem::release(tag, grow as u64);
@@ -210,8 +228,18 @@ impl VirtualRange {
 
 impl Drop for VirtualRange {
     fn drop(&mut self) {
-        // SAFETY: `base..base + reserved` is the mapping `sys::reserve` made, released only here.
-        unsafe { sys::release(self.base.as_ptr(), self.reserved) };
+        // SAFETY: `base..base + reserved` is the mapping `sys::reserve` made (on wasm32, the block
+        // the first commit took, if it took one), released only here.
+        #[cfg(all(target_arch = "wasm32", not(miri)))]
+        if self.committed.get() > 0 {
+            // SAFETY: as above; a range with nothing committed took no block.
+            unsafe { sys::release(self.base.get().as_ptr(), self.reserved) };
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(miri))))]
+        // SAFETY: as above.
+        unsafe {
+            sys::release(self.base.get().as_ptr(), self.reserved)
+        };
         if let Some(tag) = self.tag {
             MemorySystem::release(tag, self.committed.get() as u64);
         }
@@ -251,10 +279,8 @@ thread_local! {
 
 /// Under Miri, which has no `mmap` with `PROT_NONE`, a range is one zeroed heap block and a
 /// commit does nothing: the bytes past the commit are readable there, so Miri checks the
-/// pointer arithmetic above a range and not the faults (MEM-06). WebAssembly has no virtual
-/// memory either, so a browser build reserves the same way: the block is the whole range, taken
-/// from linear memory up front.
-#[cfg(any(miri, target_arch = "wasm32"))]
+/// pointer arithmetic above a range and not the faults (MEM-06).
+#[cfg(miri)]
 mod sys {
     use std::alloc::Layout;
     use std::ptr::NonNull;
@@ -283,6 +309,49 @@ mod sys {
     /// `ptr` and `bytes` are exactly a block from [`reserve`], not used again.
     pub unsafe fn release(ptr: *mut u8, bytes: usize) {
         // SAFETY: `reserve` made this block with this size and alignment.
+        unsafe { std::alloc::dealloc(ptr, Layout::from_size_align_unchecked(bytes, PAGE)) };
+    }
+}
+
+/// WebAssembly has no virtual memory either (MEM-19). Reserving takes nothing; the first
+/// commit takes the whole range as one zeroed block of linear memory ([`take`]), and later
+/// commits find it all committed. A range's base is a placeholder until then.
+#[cfg(all(target_arch = "wasm32", not(miri)))]
+mod sys {
+    use std::alloc::Layout;
+    use std::ptr::NonNull;
+
+    const PAGE: usize = 4096;
+
+    pub fn page_size() -> usize {
+        PAGE
+    }
+
+    /// Takes no memory: the base is a placeholder, aligned to a page, that no byte is read
+    /// through until [`take`] replaces it.
+    pub fn reserve(_bytes: usize) -> Option<NonNull<u8>> {
+        NonNull::new(PAGE as *mut u8)
+    }
+
+    /// The whole range, zeroed, from linear memory.
+    pub fn take(bytes: usize) -> Option<NonNull<u8>> {
+        let layout = Layout::from_size_align(bytes, PAGE).ok()?;
+        // SAFETY: the caller takes a non-zero number of whole pages, so the size is not 0.
+        NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
+    }
+
+    /// # Safety
+    ///
+    /// None here; the signature is the other backends'.
+    pub unsafe fn commit(_ptr: *mut u8, _bytes: usize) -> bool {
+        true
+    }
+
+    /// # Safety
+    ///
+    /// `ptr` and `bytes` are exactly a block from [`take`], not used again.
+    pub unsafe fn release(ptr: *mut u8, bytes: usize) {
+        // SAFETY: `take` made this block with this size and alignment.
         unsafe { std::alloc::dealloc(ptr, Layout::from_size_align_unchecked(bytes, PAGE)) };
     }
 }

@@ -1141,7 +1141,7 @@ Architect approval of `euc_memory` (`src/profile.rs`, `src/lib.rs`) for `532ba05
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MEM-06, PLAT-24 | todo |
+| P4 | S | MEM-06, PLAT-24 | review |
 
 **Goal.** Filed by the PLAT-24 done ruling (`reviews/done-sweep/batch27-ruling-B.md` A6; `reviews/done-sweep/retro-PLAT-24.md` S1). Memory, with platform. A
 browser has no virtual memory, so on wasm32 `sys::reserve` allocates a `VirtualRange`'s whole
@@ -1157,6 +1157,23 @@ build streams world cells.
 charge equals the linear memory taken.
 
 **Spec.** [memory.md](../../modules/core/memory.md) (cell arenas), [platform.md](../../modules/core/platform.md) (web).
+
+**Built (review).** Both of the Goal's options, in part. On wasm32 a `VirtualRange` takes no
+memory when it is reserved; its first commit takes the whole range as one zeroed block (the base
+is a placeholder until then) and charges the tag for the whole block, so the tag's charge equals
+the linear memory taken; later commits find it committed. A range never moves once anything is
+handed out, so a block that grows by reallocation was not taken: cell data is addressed by its
+offset from the base. Instead a cell arena on wasm32 reserves at most `WEB_CELL_ARENA_RESERVE`
+(16 MB, a constant, not a setting), whatever `mem.cell_arena_reserve_mb` asks
+(`cell_arena_reserve`): an open cell holds nothing and a cell with data 16 MB. A cell that needs
+more fails its allocation with `OutOfMemory`. Native builds and Miri are unchanged.
+`a_web_cell_takes_a_capped_block_at_its_first_allocation_and_is_charged_for_it`
+(`#[wasm_bindgen_test]`, in `xtask wasm-test`'s required list; natively it checks the 64 MB
+reserve and a partial commit): opening commits nothing and takes no linear memory, the first
+allocation takes and charges exactly 16 MB, and releasing the cell returns the charge. Still open:
+- Person check: whether 16 MB a cell suits the P4w 3D slice's cells, or wants a web setting of
+  its own.
+
 
 ## Module rules for implementers
 

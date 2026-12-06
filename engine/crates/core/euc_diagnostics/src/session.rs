@@ -1084,17 +1084,17 @@ fn log_line(record: &CapturedRecord, home: Option<&str>, extra: &[String]) -> St
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::MetricDesc;
     use euc_kernel::ProfilerHooks;
     use euc_memory::MemTag;
     use std::sync::{Mutex, MutexGuard};
 
-    /// One capture per process: the tests take turns.
-    static TURN: Mutex<()> = Mutex::new(());
+    /// One capture per process: the tests take turns, the capture surface's too.
+    pub(crate) static TURN: Mutex<()> = Mutex::new(());
 
-    fn turn() -> MutexGuard<'static, ()> {
+    pub(crate) fn turn() -> MutexGuard<'static, ()> {
         TURN.lock().unwrap_or_else(|p| p.into_inner())
     }
 
