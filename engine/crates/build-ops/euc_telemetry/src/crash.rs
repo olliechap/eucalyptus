@@ -61,7 +61,7 @@ pub struct CrashUpload {
 impl CrashUpload {
     /// The upload for a report, with the GPU name and the recent span names the game kept.
     /// Frames are rebased here ([`symbols::rebase`]). The message is reduced to its shape
-    /// before it is cut to [`MAX_MESSAGE`] (PLAT-30): the device's home folder becomes `~` and
+    /// before it is cut to 1,024 bytes (PLAT-30): the device's home folder becomes `~` and
     /// IP and email addresses `<redacted>` ([`euc_diagnostics::redact_text`]), and so are any
     /// frames that are not module offsets. A hang report goes the same way. The message as
     /// written is opt-in: [`CrashUpload::from_report_full_message`].
@@ -96,7 +96,7 @@ impl CrashUpload {
         upload
     }
 
-    /// The upload with the report's message as written, only cut to [`MAX_MESSAGE`]: for a
+    /// The upload with the report's message as written, only cut to 1,024 bytes: for a
     /// player who chose to send the full message (PLAT-30). Frames are redacted as
     /// [`CrashUpload::from_report`] redacts them.
     pub fn from_report_full_message(
