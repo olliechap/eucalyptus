@@ -35,8 +35,8 @@ pub use query::{
 pub use removals::Removal;
 pub use rollback::{ColumnRestore, ColumnSnapshot, RollbackSet, RollbackSetBuilder};
 pub use system::{
-    Commands, EventReader, EventWriter, IntoSystem, Local, Pool, Query, Res, ResMut, RunInfo,
-    SpawnCommands, System, SystemParam,
+    Commands, EventReader, EventWriter, IntoSystem, Local, Pool, Prepared, Query, Res, ResMut,
+    RunInfo, SpawnCommands, System, SystemParam,
 };
 
 use std::any::{Any, TypeId};
@@ -650,60 +650,61 @@ struct WaveSlot {
     done: bool,
 }
 
-/// Claims each slot's parameters from one pool split off `world` and runs its call at once on
-/// `jobs` (or in order without a pool), then waits for them all. Each call is a kernel job
-/// named after its system, so the kernel's profiler hooks time every system.
+/// Claims each slot's parameters from one pool split off `world` and runs the system at once on
+/// `jobs` (or in order without a pool), then waits for them all. Each run is a kernel job named
+/// after its system, so the kernel's profiler hooks time every system.
 fn run_prepared<'a>(
     world: &'a mut World,
     slots: &'a mut [WaveSlot],
     jobs: Option<&euc_kernel::JobSystem>,
 ) {
     let mut pool = system::Pool::new(world);
-    // Each call is prepared just before it is spawned, so no list holds them (ECS-33). The
-    // claims are disjoint (the planner put only non-conflicting systems in the wave), so a call
-    // that already runs never sees a later system's claim.
-    let mut calls = slots.iter_mut().map(|slot| {
-        let WaveSlot {
-            name,
-            tick,
-            body,
-            nanos,
-            done,
-            ..
-        } = slot;
-        let call = body
-            .prepare(&mut pool, *tick)
-            .expect("a parallel wave holds only function systems");
-        (*name, nanos, done, call)
-    });
-    let timed = |name: &'static str,
-                 nanos: &mut u128,
-                 done: &mut bool,
-                 call: Box<dyn FnOnce() + Send + 'a>| {
-        let start = euc_kernel::Stopwatch::start();
-        named_panic(name, call);
-        *nanos = start.elapsed().as_nanos();
-        *done = true;
-    };
+    // One slot per system for its prepared run, from a list the world keeps (ECS-35).
+    let mut prepared = pool.prepared_slots(slots.len());
+    // Each system is prepared just before its job is spawned (ECS-33). The claims are disjoint
+    // (the planner put only non-conflicting systems in the wave), so a system that already runs
+    // never sees a later system's claim.
+    let mut runs = slots
+        .iter_mut()
+        .zip(prepared.iter_mut())
+        .map(|(slot, place)| {
+            *place = Some(
+                slot.body
+                    .prepare(&mut pool, slot.tick)
+                    .expect("a parallel wave holds only function systems"),
+            );
+            (slot, place)
+        });
     match jobs {
         Some(jobs) => jobs.scope(|scope| {
-            for (name, nanos, done, call) in calls.by_ref() {
+            for (slot, place) in runs.by_ref() {
                 let desc = euc_kernel::JobDesc {
-                    name,
+                    name: slot.name,
                     priority: euc_kernel::TaskPriority::Normal,
                     tag: MemTag::Ecs,
                 };
-                // Never boxed: the capture (the name, two `&mut`, the system's box and
-                // `&timed`) fits the kernel's inline job slot, checked at compile time (KERN-34).
-                scope.spawn_inline(desc, move || timed(name, nanos, done, call));
+                // Never boxed, and nothing in it is: the capture (the slot, which holds the
+                // system, and its prepared run's place) fits the kernel's inline job slot,
+                // checked at compile time (KERN-34, ECS-35).
+                scope.spawn_inline(desc, move || run_timed(slot, place));
             }
         }),
         None => {
-            for (name, nanos, done, call) in calls {
-                timed(name, nanos, done, call);
+            for (slot, place) in runs {
+                run_timed(slot, place);
             }
         }
     }
+    pool.keep_prepared_slots(prepared);
+}
+
+/// Runs a wave slot's system with its prepared parameters, timing it.
+fn run_timed(slot: &mut WaveSlot, place: &mut Option<system::Prepared<'_>>) {
+    let prepared = place.take().expect("prepared before its job was spawned");
+    let start = euc_kernel::Stopwatch::start();
+    named_panic(slot.name, || slot.body.run_prepared(prepared));
+    slot.nanos = start.elapsed().as_nanos();
+    slot.done = true;
 }
 
 /// Runs `f`; a panic inside it panics again with the system's name in front.
@@ -852,6 +853,9 @@ pub struct World {
     schedule_version: u64,
     /// Lists a schedule run fills and empties, kept so a warm run reuses them (ECS-33).
     run_lists: RunLists,
+    /// The lists a function system's run splits the world into, kept so a warm run reuses
+    /// them (ECS-35).
+    pool_buffers: system::PoolBuffers,
     tag: MemTag,
     /// Bumped when the table list is rebuilt, so cached query matches start again.
     archetype_epoch: u64,
@@ -902,6 +906,7 @@ impl World {
             last_run: None,
             schedule_version: 0,
             run_lists: RunLists::default(),
+            pool_buffers: system::PoolBuffers::default(),
             tag: MemTag::Ecs,
             archetype_epoch: 0,
             guids: BTreeMap::new(),

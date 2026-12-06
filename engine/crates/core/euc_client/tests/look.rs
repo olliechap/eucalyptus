@@ -192,18 +192,74 @@ fn masked_scene(double_sided: bool) -> Client {
     client
 }
 
+/// The largest variance of any pixel's channel over `frames` (RGBA8 images), in codes squared.
+fn most_variance(frames: &[Vec<u8>]) -> f32 {
+    let n = frames.len() as f32;
+    (0..frames[0].len())
+        .filter(|i| i % 4 != 3)
+        .map(|i| {
+            let mean = frames.iter().map(|f| f32::from(f[i])).sum::<f32>() / n;
+            frames
+                .iter()
+                .map(|f| (f32::from(f[i]) - mean).powi(2))
+                .sum::<f32>()
+                / n
+        })
+        .fold(0.0, f32::max)
+}
+
+// POST-24: the most any pixel of the masked card's image varies over frames 8 to 11, in sRGB
+// codes squared, all on the edges of the card and its shadow. Measured on lavapipe with the
+// compact and the Rgba16Float history: before, 1745 and 1866 (p99 44 and 20; a dropped history
+// and the steep clip onto a box thin in chroma); after, 153 and 153 (p99 8.3 and 8.2), what is
+// left being the jitter's own sawtooth on a history of at most 16 frames. The bound is the
+// measurement plus about 30%, for a person to approve.
+const MASKED_EDGE_VARIANCE: f32 = 200.0;
+
 /// A masked card shows the ground through its cut-out cells, and its shadow has the same
-/// holes: the ground seen through a hole is as bright as the open ground beside the card.
+/// holes: the ground seen through a hole is as bright as the open ground beside the card. Its
+/// edges settle, and the image matches the golden, with either TAA colour history (POST-24).
 #[test]
 fn masked_cards_cut_holes_in_themselves_and_their_shadows() {
+    for full_history in [false, true] {
+        masked_card_with_history(full_history);
+    }
+}
+
+fn masked_card_with_history(full_history: bool) {
     let mut client = masked_scene(false);
+    client
+        .features
+        .world()
+        .unwrap()
+        .post
+        .force_full_taa_history(full_history);
     // Straight down from 3.5 m: the card fills the middle of the image.
     let camera = Camera::looking_at(
         WorldPos(DVec3::new(0.0, 3.5, 0.001)),
         WorldPos(DVec3::new(0.0, 0.0, 0.0)),
         50f32.to_radians(),
     );
-    let rgba = settle(&mut client, &camera, 12);
+    client.features.wait_for_materials();
+    let mut last = Vec::new();
+    for _ in 0..8 {
+        client.time += 1.0 / 60.0;
+        client.render(&camera, None).unwrap();
+    }
+    for _ in 8..12 {
+        client.time += 1.0 / 60.0;
+        client.render(&camera, None).unwrap();
+        last.push(client.capture().unwrap().2);
+    }
+    let variance = most_variance(&last);
+    eprintln!(
+        "masked_card: full history {full_history}, edge variance over frames 8 to 11 {variance}"
+    );
+    assert!(
+        variance <= MASKED_EDGE_VARIANCE,
+        "full history {full_history}: a pixel varies by {variance} codes squared over frames 8 to 11"
+    );
+    let rgba = last.pop().unwrap();
     // The card spans about the middle 60% of the image; sample its inner 40% on a grid.
     let (mut card, mut hole, mut hole_luma) = (0, 0, 0.0);
     for y in (W * 3 / 10..W * 7 / 10).step_by(2) {
@@ -222,7 +278,14 @@ fn masked_cards_cut_holes_in_themselves_and_their_shadows() {
         card > total / 4 && hole > total / 4,
         "card {card}, hole {hole} of {total}: a checkerboard is about half and half"
     );
-    against_golden(&client, "masked_card", &rgba);
+    // A golden for each history format: the two round the flat ground a code apart on about
+    // half its pixels, FLIP 0.0142 between them, more than one golden's bound leaves (POST-24).
+    let golden = if full_history {
+        "masked_card_rgba16f"
+    } else {
+        "masked_card"
+    };
+    against_golden(&client, golden, &rgba);
     let hole_luma = hole_luma / hole as f32;
     // Open ground in the corners, well outside the card and its shadow.
     let open = [(4, 4), (W - 5, 4), (4, H - 5), (W - 5, H - 5)]

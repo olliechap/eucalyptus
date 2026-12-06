@@ -53,9 +53,10 @@ pub const WEB_BUILDS: &[(&str, &[&str])] =
 /// the 3D world stack (KERN-16), no post stack (the settings' post-rule locks are behind its
 /// `post` feature, which `world` turns on) and no TLS (telemetry's HTTPS upload is the client's
 /// `https` feature; KERN-19), and no online SDK (profile roaming is its `online` feature; SET-05).
-/// Telemetry's network reporters take plain numbers: neither telemetry nor the client links a
-/// networking crate through it, and only telemetry's `net` feature, which no workspace crate
-/// turns on, adds the adapters from transport and netcode (TELE-04). Neither links
+/// Telemetry's network reporters take plain numbers: neither telemetry nor the client without
+/// default features links a networking crate through it. Only telemetry's `net` feature adds the
+/// adapters from transport and netcode, the host drivers and the dedicated-server host (TELE-04,
+/// KERN-35); the client's default `net` feature (its networked loop) turns it on. Neither links
 /// `rustc-demangle`, which only the packer's `tools` build uses to name symbols (TELE-06; std
 /// carries its own demangler, which is not a Cargo package), nor `gimli`, which only
 /// diagnostics' and telemetry's `debuginfo` features use to read file and line at ingest
@@ -236,6 +237,67 @@ pub const WEB_LEAN: &[(&str, &[&str], &[&str])] = &[
     ("euc_client", &["world"], IMPORTERS),
 ];
 
+/// Server builds of a shared crate with features a dedicated server turns on, which
+/// [`check_metadata`] does not see: it checks a shared crate with no features of its own. Each is
+/// built with no default features and the listed ones, for every target, and must link nothing in
+/// [`FORBIDDEN`] or [`NO_ASYNC_RUNTIME`]. Telemetry's `net` closure (transport, netcode, kernel,
+/// ECS, input, replication) and its dedicated-server host (`server_host`, KERN-35) are linked by
+/// a dedicated server (reviews/p4m-pr932-review-sec.md L1).
+pub const SERVER_BUILDS: &[(&str, &[&str])] = &[
+    ("euc_telemetry", &["net"]),
+    ("euc_telemetry", &["net", "https"]),
+    ("euc_telemetry", &["server_host"]),
+    ("euc_telemetry", &["server_host", "https"]),
+];
+
+/// Checks each build in `rules` ([`SERVER_BUILDS`]): the crate with no default features and the
+/// listed ones links nothing in `forbidden`. A listed feature the crate does not have is an
+/// error. `Ok` carries the number of builds checked; `Err` lists one line per problem, with its
+/// path.
+pub fn check_server_builds(
+    json: &Value,
+    rules: &[(&str, &[&str])],
+    forbidden: &[&str],
+) -> Result<usize, String> {
+    let meta = Metadata::parse(json)?;
+    let mut errors = Vec::new();
+    for (crate_name, features) in rules {
+        let root = meta
+            .members
+            .iter()
+            .find(|id| meta.packages[*id].name == *crate_name)
+            .ok_or_else(|| format!("{crate_name} is not a workspace crate"))?;
+        let missing: Vec<&&str> = features
+            .iter()
+            .filter(|f| !meta.packages[root].features.contains_key(**f))
+            .collect();
+        if !missing.is_empty() {
+            for feature in missing {
+                errors.push(format!("{crate_name} has no feature \"{feature}\""));
+            }
+            continue;
+        }
+        let on = features.iter().map(|f| f.to_string()).collect();
+        let parents = meta.walk(root, on, false, Platforms::All).0;
+        for found in parents.keys() {
+            let target = &meta.packages[found];
+            if found != root && forbidden.contains(&target.name.as_str()) {
+                errors.push(format!(
+                    "{crate_name} as a server builds it (no default features but {}) links {}: {}",
+                    features.join(", "),
+                    target.name,
+                    meta.path(&parents, found).join(" -> ")
+                ));
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(rules.len())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
 /// Runs `cargo metadata` in the workspace and checks every shared and server crate, then the
 /// lean and browser builds, then the async-runtime rule. `Ok` carries the number of shared and
 /// server crates, of lean and browser builds, and of shared, server and client crates checked
@@ -243,17 +305,21 @@ pub const WEB_LEAN: &[(&str, &[&str], &[&str])] = &[
 pub fn check_server(root: &Path) -> Result<(usize, usize, usize), String> {
     let json = metadata(root)?;
     let servers = check_metadata(&json);
+    let server_forbidden: Vec<&str> = FORBIDDEN.iter().chain(NO_ASYNC_RUNTIME).copied().collect();
     let lean = match (
         check_lean(&json, LEAN),
         check_web_lean(&json, WEB_LEAN),
         check_unfinished(&json, UNFINISHED),
+        check_server_builds(&json, SERVER_BUILDS, &server_forbidden),
     ) {
-        (Ok(lean), Ok(web), Ok(unfinished)) => Ok(lean + web + unfinished),
-        (lean, web, unfinished) => Err([lean.err(), web.err(), unfinished.err()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n")),
+        (Ok(lean), Ok(web), Ok(unfinished), Ok(builds)) => Ok(lean + web + unfinished + builds),
+        (lean, web, unfinished, builds) => {
+            Err([lean.err(), web.err(), unfinished.err(), builds.err()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
     };
     let runtime = check_async_runtime(&json, NO_ASYNC_RUNTIME);
     match (servers, lean, runtime) {
@@ -2211,7 +2277,10 @@ mod tests {
             "only {runtime} crates checked for a runtime"
         );
         assert!(checked > 20, "only {checked} shared crates");
-        assert_eq!(lean, LEAN.len() + WEB_LEAN.len() + UNFINISHED.len());
+        assert_eq!(
+            lean,
+            LEAN.len() + WEB_LEAN.len() + UNFINISHED.len() + SERVER_BUILDS.len()
+        );
     }
 
     /// PLAT-11: gilrs is a macOS-only dependency of `euc_platform` and of nothing else, so a
@@ -2269,6 +2338,54 @@ mod tests {
             .add("euc_renderer", Some("client"), json!({}), &[], &[])
             .add("rapier3d", None, json!({}), &[], &[]);
         fixture.json()
+    }
+
+    /// A shared crate whose `net` feature reaches a runtime, and whose `host` feature turns
+    /// `net` on: the server-build rows must see it although no edge asks for either feature.
+    fn net_feature_workspace(net_links_runtime: bool) -> Value {
+        let mut fixture = Fixture::new();
+        let net_dep: &[Dep] = if net_links_runtime {
+            &[("tokio", true, true, &[])]
+        } else {
+            &[("euc_netcode", true, true, &[])]
+        };
+        fixture
+            .add(
+                "euc_telemetry",
+                Some("shared"),
+                json!({"default": [], "net": [if net_links_runtime { "dep:tokio" } else { "dep:euc_netcode" }],
+                       "host": ["net"]}),
+                net_dep,
+                &[],
+            )
+            .add("euc_netcode", Some("shared"), json!({}), &[], &[])
+            .add("tokio", None, json!({}), &[], &[]);
+        fixture.json()
+    }
+
+    #[test]
+    fn a_server_build_with_features_links_no_runtime() {
+        let rules: &[(&str, &[&str])] =
+            &[("euc_telemetry", &["net"]), ("euc_telemetry", &["host"])];
+        let forbidden: Vec<&str> = FORBIDDEN.iter().chain(NO_ASYNC_RUNTIME).copied().collect();
+        assert_eq!(
+            check_server_builds(&net_feature_workspace(false), rules, &forbidden),
+            Ok(2)
+        );
+        // The shared-crate check alone, with no features of its own, does not see it.
+        assert!(check_metadata(&net_feature_workspace(true)).is_ok());
+        assert_eq!(
+            check_server_builds(&net_feature_workspace(true), rules, &forbidden).unwrap_err(),
+            "euc_telemetry as a server builds it (no default features but net) links tokio: \
+             euc_telemetry -> tokio\n\
+             euc_telemetry as a server builds it (no default features but host) links tokio: \
+             euc_telemetry -> tokio"
+        );
+        let unknown: &[(&str, &[&str])] = &[("euc_telemetry", &["server_host"])];
+        assert_eq!(
+            check_server_builds(&net_feature_workspace(false), unknown, &forbidden).unwrap_err(),
+            "euc_telemetry has no feature \"server_host\""
+        );
     }
 
     #[test]

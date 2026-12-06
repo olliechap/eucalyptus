@@ -33,6 +33,29 @@ fn holds(list: &[Named], ty: TypeId) -> bool {
     list.iter().any(|(id, _)| *id == ty)
 }
 
+/// Empties `buffer` and hands its allocation back as a list of another element type of the
+/// same size and alignment, in practice the same type with a different lifetime. This is how a
+/// list of `'w` borrows outlives the run that filled it (ECS-25, ECS-35), with no `unsafe`.
+///
+/// It relies on a std implementation detail, not a guarantee: `collect` of a `vec::IntoIter`
+/// through `map` reuses the source allocation when the layouts agree ("in-place iteration").
+/// Should that stop holding, the lists still work and only allocate again, which the pinned
+/// counts in `tests/wave_alloc.rs` and `tests/param_iter_alloc.rs` catch.
+pub(crate) fn recycle<T, U>(mut buffer: Vec<T>) -> Vec<U> {
+    const {
+        assert!(
+            std::mem::size_of::<T>() == std::mem::size_of::<U>()
+                && std::mem::align_of::<T>() == std::mem::align_of::<U>(),
+            "a recycled list keeps its element layout"
+        );
+    }
+    buffer.clear();
+    buffer
+        .into_iter()
+        .map(|_| unreachable!("the buffer was emptied"))
+        .collect()
+}
+
 /// What a query or system reads and writes: components and resources, by type.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Access {
@@ -217,6 +240,9 @@ pub struct Offer<'w> {
     column: Option<ColRef<'w>>,
     changed: &'w [AtomicU32],
     added: &'w [u32],
+    /// For a sparse set a system's query writes: the slot buffer the query owns, which the
+    /// `&mut T` fetch fills instead of taking one from the thread's pool (ECS-35).
+    slots: Option<&'w mut Vec<usize>>,
 }
 
 impl<'w> Offer<'w> {
@@ -232,6 +258,7 @@ impl<'w> Offer<'w> {
             column: Some(ColRef::Unique(column)),
             changed,
             added,
+            slots: None,
         }
     }
 
@@ -261,6 +288,7 @@ impl<'w> Offer<'w> {
             }),
             changed: self.changed,
             added: self.added,
+            slots: None,
         }
     }
 
@@ -275,6 +303,7 @@ impl<'w> Offer<'w> {
             }),
             changed: self.changed,
             added: self.added,
+            slots: self.slots.as_deref_mut(),
         }
     }
 
@@ -314,6 +343,7 @@ impl<'w> Offer<'w> {
             column,
             changed: self.changed,
             added: self.added,
+            slots: None,
         })
     }
 
@@ -566,12 +596,15 @@ struct SparseMut<'w, T> {
     index: &'w [u32],
     items: SparseItems<'w, T>,
     changed: &'w [AtomicU32],
+    /// The slot buffer a system's query owns (ECS-35); `None` takes one from the thread's pool.
+    home: Option<&'w mut Vec<usize>>,
 }
 
 /// A sparse dense column handed out row by row, in whatever slot order the entities come in
 /// (ECS-25). The first row is split off the column directly, so `get_mut` is O(1) and allocates
-/// nothing; a second row turns the rest into one slot list, whose buffer comes from a per-thread
-/// pool, so iterating allocates nothing once each thread has iterated a column that long.
+/// nothing; a second row turns the rest into one slot list. A system's query owns that list's
+/// buffer (ECS-35), so its iteration allocates nothing once it has iterated a column that long
+/// on any thread; anywhere else the buffer comes from a per-thread pool.
 enum SparseItems<'w, T> {
     /// Nothing taken yet.
     Whole { column: &'w mut TypedCol<T> },
@@ -589,7 +622,7 @@ enum SparseItems<'w, T> {
 }
 
 impl<'w, T> SparseItems<'w, T> {
-    fn take(&mut self, slot: usize) -> &'w mut T {
+    fn take(&mut self, slot: usize, home: &mut Option<&'w mut Vec<usize>>) -> &'w mut T {
         match std::mem::replace(self, Self::Moving) {
             Self::Whole { column } => {
                 let cap = column.cap();
@@ -611,7 +644,7 @@ impl<'w, T> SparseItems<'w, T> {
                 right,
                 after,
             } => {
-                let mut slots = Pooled::take();
+                let mut slots = Pooled::take(home.take());
                 let rows = |chunks: &'w mut [Chunk<T>]| {
                     chunks
                         .iter_mut()
@@ -647,30 +680,37 @@ thread_local! {
 /// The most emptied buffers a thread keeps.
 const SLOT_POOL_MAX: usize = 8;
 
-/// A slot buffer from [`SLOT_POOL`], returned to it, emptied, when dropped. Moving a buffer
-/// between element types goes through an in-place `collect` of an empty `Vec`, which keeps the
-/// allocation, since every element is one pointer wide; no `unsafe` is involved.
-struct Pooled<'w, T>(Vec<Option<&'w mut T>>);
+/// A slot buffer from `home` (a system query's own, ECS-35) or else from [`SLOT_POOL`], returned
+/// there, emptied, when dropped. Moving a buffer between element types goes through
+/// [`recycle`], an in-place `collect` of an empty `Vec`, which keeps the allocation, since every
+/// element is one pointer wide; no `unsafe` is involved.
+struct Pooled<'w, T>(Vec<Option<&'w mut T>>, Option<&'w mut Vec<usize>>);
 
 impl<'w, T> Pooled<'w, T> {
-    fn take() -> Self {
-        let buffer = SLOT_POOL
-            .try_with(|pool| pool.borrow_mut().pop())
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        Self(buffer.into_iter().map(|_| None).collect())
+    fn take(mut home: Option<&'w mut Vec<usize>>) -> Self {
+        let buffer = match &mut home {
+            Some(home) => std::mem::take(*home),
+            None => SLOT_POOL
+                .try_with(|pool| pool.borrow_mut().pop())
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        };
+        Self(recycle(buffer), home)
     }
 }
 
 impl<T> Drop for Pooled<'_, T> {
     fn drop(&mut self) {
-        let mut slots = std::mem::take(&mut self.0);
-        slots.clear();
+        let slots = std::mem::take(&mut self.0);
+        if let Some(home) = self.1.take() {
+            *home = recycle(slots);
+            return;
+        }
         if slots.capacity() == 0 {
             return;
         }
-        let buffer: Vec<usize> = slots.into_iter().map(|_| 0).collect();
+        let buffer: Vec<usize> = recycle(slots);
         let _ = SLOT_POOL.try_with(|pool| {
             let mut pool = pool.borrow_mut();
             if pool.len() < SLOT_POOL_MAX {
@@ -724,6 +764,7 @@ impl<T: Component> QueryData for &mut T {
                     index,
                     items: SparseItems::Whole { column },
                     changed,
+                    home: offer.slots.take(),
                 });
             }
             None => fetch.table = Some((RowsMut::new(column), changed)),
@@ -754,7 +795,7 @@ impl<T: Component> QueryData for &mut T {
         if let Some(set) = &mut fetch.set {
             let slot = sparse_slot(set.index, entity).expect("checked by has");
             set.changed[slot].store(tick, Ordering::Relaxed);
-            return set.items.take(slot);
+            return set.items.take(slot, &mut set.home);
         }
         let (rows, changed) = fetch.table.as_mut().expect("checked by has");
         changed[row].store(tick, Ordering::Relaxed);
@@ -1130,6 +1171,14 @@ pub struct QueryState<D: QueryData, F: QueryFilter = ()> {
     sparse_seen: usize,
     /// Matching archetype indices, ascending.
     matched: Vec<usize>,
+    /// Per matched archetype, how many of `claim_slots` are its (ECS-35).
+    claim_counts: Vec<usize>,
+    /// The positions, within each matched archetype, of the columns a system's claim takes:
+    /// those the access reads, writes or filters on. Plain indices, kept between runs and
+    /// extended as archetypes are matched, so a claim never scans a table (ECS-35).
+    claim_slots: Vec<usize>,
+    /// A system's claim lists between its runs (ECS-35).
+    spare: ClaimBuffers,
     last_run: u32,
     access: Access,
     _marker: PhantomData<fn() -> (D, F)>,
@@ -1151,6 +1200,9 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             seen: 0,
             sparse_seen: 0,
             matched: Vec::new(),
+            claim_counts: Vec::new(),
+            claim_slots: Vec::new(),
+            spare: ClaimBuffers::default(),
             last_run: 0,
             access,
             _marker: PhantomData,
@@ -1163,9 +1215,15 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         &self.access
     }
 
-    /// The matched archetype indices, ascending.
-    pub(crate) fn matched(&self) -> &[usize] {
-        &self.matched
+    /// What a system's claim takes: the matched archetype indices (ascending), how many columns
+    /// each gives, and those columns' positions in their archetypes, in order (ECS-35).
+    pub(crate) fn claim_plan(&self) -> (&[usize], &[usize], &[usize]) {
+        (&self.matched, &self.claim_counts, &self.claim_slots)
+    }
+
+    /// The claim lists a system's query keeps between runs.
+    pub(crate) fn spare(&mut self) -> &mut ClaimBuffers {
+        &mut self.spare
     }
 
     pub(crate) fn refresh(&mut self, world: &World) {
@@ -1195,6 +1253,8 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             self.sparse_seen = sparse.len();
             self.seen = 0;
             self.matched.clear();
+            self.claim_counts.clear();
+            self.claim_slots.clear();
         }
         let archetypes = world.archetype_tables();
         for (index, archetype) in archetypes.iter().enumerate().skip(self.seen) {
@@ -1204,6 +1264,16 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             };
             if D::matches(&info) && F::matches(&info) {
                 self.matched.push(index);
+                let start = self.claim_slots.len();
+                let access = &self.access;
+                let needed = archetype.parts().1.iter().enumerate().filter(|(_, slot)| {
+                    access.writes_type(slot.ty)
+                        || access.reads_data(slot.ty)
+                        || access.reads_ticks(slot.ty)
+                });
+                self.claim_slots
+                    .extend(needed.map(|(position, _)| position));
+                self.claim_counts.push(self.claim_slots.len() - start);
             }
         }
         self.seen = archetypes.len();
@@ -1343,10 +1413,14 @@ enum Sparse<'w, 'c> {
     Claimed(Offers<'w, 'c>),
 }
 
-/// A claim's offers, borrowed for one iteration: shared for a read-only one.
+/// A claim's offers, borrowed for one iteration: shared for a read-only one. A writing
+/// iteration of the sparse sets hands each its slot buffer too (ECS-35).
 enum Offers<'w, 'c> {
     Shared(std::slice::Iter<'w, Offer<'c>>),
-    Unique(std::slice::IterMut<'w, Offer<'c>>),
+    Unique(
+        std::slice::IterMut<'w, Offer<'c>>,
+        Option<std::slice::IterMut<'w, Vec<usize>>>,
+    ),
 }
 
 impl<'w> Iterator for Offers<'w, '_> {
@@ -1355,21 +1429,63 @@ impl<'w> Iterator for Offers<'w, '_> {
     fn next(&mut self) -> Option<Offer<'w>> {
         match self {
             Offers::Shared(offers) => offers.next().map(Offer::share),
-            Offers::Unique(offers) => offers.next().map(Offer::reborrow),
+            Offers::Unique(offers, slots) => {
+                let mut offer = offers.next()?.reborrow();
+                if let Some(slots) = slots {
+                    offer.slots = slots.next();
+                }
+                Some(offer)
+            }
         }
     }
 }
 
-/// The columns a system's query claimed for one run (ECS-03), in matched-archetype order.
+/// The columns a system's query claimed for one run (ECS-03), in matched-archetype order. Its
+/// lists are the query's own, kept in [`ClaimBuffers`] between runs (ECS-35).
 pub(crate) struct Claimed<'w> {
     /// Per archetype: its index in the world, its entities and how many columns follow.
     pub archetypes: Vec<(usize, &'w [Entity], usize)>,
     pub columns: Vec<Offer<'w>>,
     pub sparse: Vec<Offer<'w>>,
+    /// One slot buffer per entry of `sparse`, for a sparse `&mut T` fetch.
+    pub slots: Vec<Vec<usize>>,
     pub sparse_types: &'w [TypeId],
 }
 
+/// A query's claim lists between runs, empty and holding their allocations (ECS-35). The
+/// `'static` is only the element type's: the lists never hold anything between runs.
+#[derive(Default)]
+pub(crate) struct ClaimBuffers {
+    archetypes: Vec<(usize, &'static [Entity], usize)>,
+    columns: Vec<Offer<'static>>,
+    sparse: Vec<Offer<'static>>,
+    slots: Vec<Vec<usize>>,
+}
+
+impl ClaimBuffers {
+    /// The lists, empty, for a claim borrowing the world for `'w`.
+    pub(crate) fn open<'w>(self, sparse_types: &'w [TypeId]) -> Claimed<'w> {
+        Claimed {
+            archetypes: recycle(self.archetypes),
+            columns: recycle(self.columns),
+            sparse: recycle(self.sparse),
+            slots: self.slots,
+            sparse_types,
+        }
+    }
+}
+
 impl<'w> Claimed<'w> {
+    /// Empties the lists and gives them back for the next run.
+    pub(crate) fn close(self) -> ClaimBuffers {
+        ClaimBuffers {
+            archetypes: recycle(self.archetypes),
+            columns: recycle(self.columns),
+            sparse: recycle(self.sparse),
+            slots: self.slots,
+        }
+    }
+
     /// A read-only iteration of the claim, or of the archetype at world index `only`. It
     /// borrows the claim's lists and allocates nothing (ECS-33).
     pub(crate) fn iter_shared<D: QueryData, F: QueryFilter>(
@@ -1407,10 +1523,13 @@ impl<'w> Claimed<'w> {
             &[],
             Archs::Claimed {
                 archetypes: self.archetypes[archetypes].iter(),
-                columns: Offers::Unique(self.columns[columns].iter_mut()),
+                columns: Offers::Unique(self.columns[columns].iter_mut(), None),
             },
             (
-                Sparse::Claimed(Offers::Unique(self.sparse.iter_mut())),
+                Sparse::Claimed(Offers::Unique(
+                    self.sparse.iter_mut(),
+                    Some(self.slots.iter_mut()),
+                )),
                 self.sparse_types,
             ),
             tick,
@@ -1477,6 +1596,7 @@ impl<'w, 'c, D: QueryData, F: QueryFilter> QueryIter<'w, 'c, D, F> {
                         column: Some(ColRef::Shared(column)),
                         changed,
                         added,
+                        slots: None,
                     });
                 }
             }
@@ -1489,6 +1609,7 @@ impl<'w, 'c, D: QueryData, F: QueryFilter> QueryIter<'w, 'c, D, F> {
                         column: Some(ColRef::Unique(column)),
                         changed,
                         added,
+                        slots: None,
                     });
                 }
             }
@@ -1551,6 +1672,7 @@ impl<'w, 'c, D: QueryData, F: QueryFilter> QueryIter<'w, 'c, D, F> {
                         column: Some(ColRef::Shared(&*slot.column)),
                         changed: &slot.changed,
                         added: &slot.added,
+                        slots: None,
                     });
                 }
             }
@@ -1570,6 +1692,7 @@ impl<'w, 'c, D: QueryData, F: QueryFilter> QueryIter<'w, 'c, D, F> {
                         column: Some(ColRef::Unique(&mut *slot.column)),
                         changed: &slot.changed,
                         added: &slot.added,
+                        slots: None,
                     });
                 }
             }
