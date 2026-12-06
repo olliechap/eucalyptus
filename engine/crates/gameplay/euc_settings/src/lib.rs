@@ -71,6 +71,8 @@
 mod agent_surface;
 mod controls;
 mod document;
+#[cfg(feature = "tools")]
+pub mod engine_catalogue;
 mod first_launch;
 mod game_values;
 mod gpu;

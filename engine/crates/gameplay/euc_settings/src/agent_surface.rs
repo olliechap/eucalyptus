@@ -2,8 +2,10 @@
 //!
 //! It lives here behind the `tools` feature (SET-10); `euc_engine_mcp` registers it.
 //!
-//! The declarations are the `.settings.ron` files beside the module specs; values are saved in
-//! `config/` (project) and `engine/games/<game>/config/` (one game). See
+//! The declarations are the `.settings.ron` files beside the module specs, or the engine's own
+//! built into the server when the project has none (a game's own repository, MCP-19); values are
+//! saved in `config/` (project) and `engine/games/<game>/config/` (one game), or in `config/`
+//! for the game whose own repository the project is (its `game.ron` names an `engine`). See
 //! `docs/game-engine/settings.md`. The studio's Settings page reads the same files and saves
 //! through `settings_set`, so people and agents share one set of checks.
 //!
@@ -21,7 +23,7 @@ use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use euc_reflect::settings::files::{
-    config_dir, games, load_catalogue, load_values, save_value, MODULES_DIR,
+    config_dir, game_config_dir, games, load_catalogue, load_values, save_value, MODULES_DIR,
 };
 use euc_reflect::settings::{
     Catalogue, Kind, Resolved, Scope, Setting, SettingValue, Tier, Values, Violation,
@@ -196,7 +198,13 @@ impl SettingsSurface {
         Ok(json!({ "applied": list.len() }))
     }
 
+    /// The project's module settings files; in a project without them (a game's own
+    /// repository, MCP-19) the engine's own, built into this server from the commit it was
+    /// built at.
     fn catalogue(&self) -> Result<Catalogue, ToolError> {
+        if !self.root.join(MODULES_DIR).is_dir() {
+            return Ok(crate::engine_catalogue::engine_catalogue());
+        }
         load_catalogue(&self.root)
             .map(|loaded| loaded.catalogue)
             .map_err(|err| {
@@ -227,10 +235,16 @@ impl SettingsSurface {
     /// The project's saved values, then the game's.
     fn saved(&self, catalogue: &Catalogue, game: Option<&str>) -> Values {
         let mut values = Values::new();
-        for (scope, game) in [(Scope::Project, None), (Scope::Game, game)] {
-            if let Some(dir) = config_dir(scope, game) {
-                values.extend(load_values(&self.root.join(dir), catalogue).0);
+        let mut dirs: Vec<PathBuf> = config_dir(Scope::Project, None).into_iter().collect();
+        if let Some(game) = game {
+            let dir = game_config_dir(&self.root, game);
+            // In a game's own repository its values and the project's share `config/`.
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
             }
+        }
+        for dir in dirs {
+            values.extend(load_values(&self.root.join(dir), catalogue).0);
         }
         values
     }
@@ -418,8 +432,11 @@ impl SettingsSurface {
                 Some(value)
             }
         };
-        let dir = config_dir(setting.scope, game.as_deref())
-            .ok_or_else(|| ToolError::failed(format!("{key} has nowhere to be saved")))?;
+        let dir = match (setting.scope, game.as_deref()) {
+            (Scope::Game, Some(game)) => game_config_dir(&self.root, game),
+            (scope, _) => config_dir(scope, None)
+                .ok_or_else(|| ToolError::failed(format!("{key} has nowhere to be saved")))?,
+        };
         // A value equal to the default is removed, so the file holds only what differs. A
         // setting that follows the quality preset keeps it: at another preset it differs.
         let stored = value.filter(|value| setting.tiers.is_some() || value != &setting.default);
@@ -546,7 +563,7 @@ impl AgentSurface for SettingsSurface {
         let scopes: Vec<&str> = Scope::ALL.iter().map(|scope| scope.as_str()).collect();
         let game = json!({
             "type": "string",
-            "description": "A game under engine/games/. Optional when the project has one game."
+            "description": "A game under engine/games/, or the game whose own repository the project is. Optional when the project has one game."
         });
         vec![
             ToolDesc::new(
@@ -885,6 +902,65 @@ mod tests {
         assert!(
             matches!(wrong, ToolError::InvalidInput { ref pointer, .. } if pointer == "/value")
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// MCP-19: a game's own repository has `game.ron` naming its engine commit at its root and no
+    /// module specs. The tools take the engine's built-in settings and save the game's values in
+    /// the repository's `config/`.
+    #[test]
+    fn a_games_own_repository_is_its_game() {
+        let root =
+            std::env::temp_dir().join(format!("euc_settings_own_repo_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("game.ron"),
+            r#"(name: "Lift Shaft", slug: "lift-shaft", crate_name: "lift_shaft", engine: Some((git: "https://example.com/engine", rev: "0123456789012345678901234567890123456789")))"#,
+        )
+        .unwrap();
+        assert_eq!(games(&root), ["lift-shaft"]);
+        let mut registry = Registry::new(Grants::all());
+        registry.register(SettingsSurface::new(&root)).unwrap();
+        let ctx = CallContext::new("claude-code");
+        let mut call =
+            |tool: &str, args: Value| registry.call(tool, &args, &ctx).map(|out| out.value);
+        // The engine's whole catalogue, from the files built into the server.
+        let all = call("settings_list", json!({})).unwrap();
+        assert_eq!(
+            all["count"],
+            crate::engine_catalogue::engine_catalogue()
+                .settings()
+                .count()
+        );
+        let catalogue = crate::engine_catalogue::engine_catalogue();
+        let (owner, setting) = catalogue
+            .settings()
+            .find(|(_, s)| {
+                s.scope == Scope::Game
+                    && s.live
+                    && s.tiers.is_none()
+                    && matches!(s.kind, Kind::Toggle)
+            })
+            .expect("a live game toggle");
+        let flipped = !setting.default.as_bool().unwrap();
+        let saved = call(
+            "settings_set",
+            json!({ "key": setting.key, "value": flipped }),
+        )
+        .unwrap();
+        assert_eq!(saved["game"], "lift-shaft");
+        assert_eq!(saved["file"], format!("config/{}.ron", owner.module));
+        let read = call("settings_get", json!({ "game": "lift-shaft" })).unwrap();
+        assert_eq!(read["values"][0]["key"], setting.key);
+        assert_eq!(read["values"][0]["value"], flipped);
+        // A manifest without an engine is a game in the engine's workspace, not this project.
+        std::fs::write(
+            root.join("game.ron"),
+            r#"(name: "Lift Shaft", slug: "lift-shaft")"#,
+        )
+        .unwrap();
+        assert!(games(&root).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

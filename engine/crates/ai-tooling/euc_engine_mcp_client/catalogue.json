@@ -7600,7 +7600,7 @@
             "additionalProperties": false,
             "properties": {
               "game": {
-                "description": "A game under engine/games/. Optional when the project has one game.",
+                "description": "A game under engine/games/, or the game whose own repository the project is. Optional when the project has one game.",
                 "type": "string"
               },
               "keys": {
@@ -7787,7 +7787,7 @@
             "additionalProperties": false,
             "properties": {
               "game": {
-                "description": "A game under engine/games/. Optional when the project has one game.",
+                "description": "A game under engine/games/, or the game whose own repository the project is. Optional when the project has one game.",
                 "type": "string"
               },
               "key": {

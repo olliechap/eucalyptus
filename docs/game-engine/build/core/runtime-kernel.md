@@ -610,7 +610,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | IO-12 | todo |
+| P4 | S | IO-12 | review |
 
 **Scope.** After IO-12 a windowed game has the client's pool (content decode) and its `App`'s
 pool, each `kernel.workers` threads. `App` can be built over an existing `Arc<JobSystem>`, and the
@@ -621,6 +621,36 @@ those modes). Test: a windowed client with an `App` runs `kernel.workers` worker
 
 **Spec.** Module spec items 4, 8 and 16; [io-streaming](../../modules/assets/io-streaming.md),
 Threading.
+
+**Tests.** `euc_client` `the_games_app_shares_the_clients_job_pool`: a client with
+`kernel.workers` 3 and the game's `App` from `Client::app` share one pool of three workers; the
+app dropping first leaves the client's jobs running; a shuffled app has a pool of its own. The
+kernel's own tests unchanged.
+
+**Done when.** `cargo test -p euc_kernel -p euc_client`; `cargo run -p xtask -- ci`.
+
+**Built (review).** Provisional on: nothing.
+
+- `euc_kernel::App` holds its pool as `Arc<JobSystem>`. `App::with_jobs(desc, jobs)` builds an
+  app over a pool the process already runs, taken as it is (its workers and mode were its
+  maker's), and `App::shared_jobs` hands the pool out for a simulation resource. `App::new` is
+  `with_jobs` over a new pool, as before. The pool now drains when its last owner drops.
+- `euc_client::Client::app(desc)` builds the game's `App` on the client's pool, so content
+  decode, the simulation and the client's jobs share `kernel.workers` threads; a world shares it
+  too with `SimJobs(Arc::clone(client.jobs()))`, which `PhysicsPlugin` then keeps instead of
+  making its own.
+- The modes, decided: the client's pool already runs in the game's mode, with Shuffle made
+  Deterministic (IO-12), so Normal and Deterministic share it. In Deterministic mode the decode
+  jobs take their place in the one spawn order beside the simulation's, which keeps the
+  simulation's own jobs in their order. `JobMode::Shuffle` keeps a second pool for the app: a
+  shuffled pool has no workers and runs only the jobs someone waits for, and nothing waits for
+  streaming decode.
+
+Still open:
+- The new-game scaffold's program does not build an `App` beside its window yet (the window
+  and Play's Simulate are separate paths), so nothing a starter writes calls `Client::app`;
+  a game that runs both uses it.
+
 
 ### KERN-16 2D clients without the world stack
 

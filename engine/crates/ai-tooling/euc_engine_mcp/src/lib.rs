@@ -226,11 +226,32 @@ fn with_surfaces_at(
     now: fn() -> std::time::Instant,
 ) -> Result<Registry, RegistryError> {
     if !sessions.has_catalogue() {
-        // Session settings are checked against the project's catalogue (MCP-22); a project
-        // without one has no settings to set.
-        let catalogue = euc_knowledge::settings::load_catalogue(root)
-            .map(|loaded| loaded.catalogue)
-            .unwrap_or_else(|_| euc_reflect::settings::Catalogue::new(Vec::new()));
+        // Session settings are checked against the project's catalogue (MCP-22). A root with no
+        // module specs (a game's own repository) takes the engine's settings built into this
+        // server, from the commit it was built at (MCP-20). Files that do not read are said
+        // once, here, as the catalogue is set.
+        let catalogue = if root
+            .join(euc_reflect::settings::files::MODULES_DIR)
+            .is_dir()
+        {
+            match euc_knowledge::settings::load_catalogue(root) {
+                Ok(loaded) => {
+                    for problem in &loaded.problems {
+                        eprintln!(
+                            "eucalyptus-mcp: settings: {}: {}",
+                            problem.module, problem.message
+                        );
+                    }
+                    loaded.catalogue
+                }
+                Err(err) => {
+                    eprintln!("eucalyptus-mcp: settings: the module settings files: {err}");
+                    euc_reflect::settings::Catalogue::new(Vec::new())
+                }
+            }
+        } else {
+            euc_settings::engine_catalogue::engine_catalogue()
+        };
         sessions.set_catalogue(catalogue);
     }
     let mut registry = registry.with_router(process::SessionRouter::new(

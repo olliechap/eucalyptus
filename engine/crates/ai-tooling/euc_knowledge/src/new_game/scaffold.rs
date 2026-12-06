@@ -91,7 +91,32 @@ pub const REPOSITORY_FILES: &[&str] = &[
     "rust-toolchain.toml",
     ".cargo/config.toml",
     ".gitignore",
+    ".mcp.json",
 ];
+
+/// The engine's lint settings a repository takes from the pinned commit when it has them
+/// (MCP-20), so the determinism lists a starter's `disallowed_methods = "deny"` relies on hold in
+/// the game.
+pub const LINT_FILES: &[(&str, &str)] = &[
+    ("engine/clippy.toml", "clippy.toml"),
+    ("engine/rustfmt.toml", "rustfmt.toml"),
+];
+
+/// Where a game's repository installs the engine's MCP server built from its pinned commit,
+/// relative to the repository: one folder a commit, under the ignored `.eucalyptus/`.
+pub fn mcp_install_dir(rev: &str) -> String {
+    format!(".eucalyptus/mcp/{rev}")
+}
+
+/// The repository's `.mcp.json` (MCP-20): the engine's server, built from the commit the game
+/// pins and installed by the README's command, serving the repository. No credential.
+pub fn mcp_json(engine: &EngineRef) -> String {
+    // The commit is 40 hex digits (`EngineRef::new`), so nothing needs escaping.
+    format!(
+        "{{\n  \"mcpServers\": {{\n    \"eucalyptus\": {{\n      \"command\": \"{}/bin/eucalyptus-mcp\",\n      \"args\": [\"serve\", \"--root\", \".\"]\n    }}\n  }}\n}}\n",
+        mcp_install_dir(&engine.rev)
+    )
+}
 
 impl Plan {
     /// The plan's files as [`NewGame::create_repository`] writes them: relative to the
@@ -124,6 +149,18 @@ impl Plan {
                 "Fetches the engine with the git command line",
             ),
             (".gitignore", "Leaves out target/"),
+            (
+                ".mcp.json",
+                "Runs the engine's MCP server built from the pinned commit",
+            ),
+            (
+                "clippy.toml",
+                "The engine's lint lists, when its commit has them",
+            ),
+            (
+                "rustfmt.toml",
+                "The engine's format settings, when its commit has them",
+            ),
         ];
         for (path, what) in extra {
             self.files.push(super::PlannedFile {
@@ -253,6 +290,12 @@ impl NewGame {
         let toolchain = required(TOOLCHAIN_FILE)?;
         let engine_manifest = required(WORKSPACE_MANIFEST)?;
         let mut lock = git_file(&self.root, &engine.rev, LOCK_FILE)?;
+        let mut lints = Vec::new();
+        for (from, to) in LINT_FILES {
+            if let Some(text) = git_file(&self.root, &engine.rev, from)? {
+                lints.push((*to, text));
+            }
+        }
         // A template with a repository: the starter is fetched (or read from the cache) before
         // anything is written, and the engine commit is checked against the one it pins. At
         // that commit, from the engine's own repository, the game gets the starter's lock,
@@ -324,9 +367,11 @@ impl NewGame {
                     ("rust-toolchain.toml", toolchain),
                     (".cargo/config.toml", CARGO_CONFIG.to_string()),
                     (".gitignore", GITIGNORE.to_string()),
+                    (".mcp.json", mcp_json(engine)),
                 ];
                 let extra = extra
                     .into_iter()
+                    .chain(lints)
                     .chain(lock.map(|lock| ("Cargo.lock", lock)));
                 for (relative, text) in extra {
                     let path = repository.join(relative);
@@ -626,6 +671,17 @@ fn building_text(engine: &EngineRef) -> String {
         git = engine.git,
         rev = engine.rev,
         guide = "docs/games.md",
+    ) + &agents_text(engine)
+}
+
+/// The README's Agents section for a game in its own repository (MCP-20): installing the
+/// engine's MCP server from the pinned commit, which tools work here, and moving to a new commit.
+fn agents_text(engine: &EngineRef) -> String {
+    format!(
+        "\n## Agents\n\n`.mcp.json` runs the engine's MCP server, `eucalyptus-mcp`, built from the engine commit the game pins, serving this repository. Install it once, and again whenever the `rev` moves:\n\n```sh\ncargo install --locked --git {git} --rev {rev} euc_engine_mcp --bin eucalyptus-mcp --root {dir}\n```\n\nIt goes in `{dir}/`, inside the ignored `.eucalyptus/` folder; on Windows the program is `eucalyptus-mcp.exe` in the same place. When you move to a new engine commit, change the `rev` here and in `.mcp.json` with the others, and install again. The same git credential as the build is used; never write a token into `.mcp.json`.\n\nWhat works against this repository: the settings tools (`settings_list`, `settings_get`, `settings_set`, which save the game's values in `config/` and read the engine's settings as built into the server at that commit), the task board (`tasks_*`, kept in `.eucalyptus/`), and headless sessions. Tools that read the engine's module specs take them from the server's own commit.\n",
+        git = engine.git,
+        rev = engine.rev,
+        dir = mcp_install_dir(&engine.rev),
     )
 }
 
