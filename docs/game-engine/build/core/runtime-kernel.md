@@ -1385,7 +1385,7 @@ the new paths; the deterministic and shuffle orders unchanged from main (a golde
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | KERN-10, TELE-23 | todo |
+| P4m | M | KERN-10, TELE-23 | review |
 
 **Goal.** Filed by TELE-23 (`reviews/p4m-b14-plan-ruling.md`, Q1 and T1). No engine crate runs a
 networked client loop or a dedicated server: a game's host owns the endpoint, the transport,
@@ -1412,6 +1412,21 @@ off, they send none.
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client, server tick
 loop); [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) ("Network and session
 events").
+
+**Built (review).** Provisional on: TELE-23 (review). Both hosts own their driver and step it once a tick, after the endpoint's poll, with what that poll produced.
+- **Client, `euc_client::NetClientLoop`** (new `net` feature, on by default: the default client already links transport through `online` and physics through `world`, so it adds netcode and replication; without default features the client links no networking crate, as `xtask check-server`'s lean row requires). `NetClientLoop::connect(NetClientDesc, source)` takes a bound client endpoint and the connect token from online services, connects on transport's clock, and runs transport's plugin, replication's client, netcode's client and the client world's schedule (`CLIENT_SCHEDULE`) on a headless `App` of its own. `frame(dt, &TelemetryClient)` runs one frame, then steps its `ClientNetTelemetry` with that frame's poll, netcode's `PredictionStats` (through `NetcodeClient::inspect`) and the world's `InterpolationClock`. `quit` disconnects with `Closed`, flushes, polls once more so the driver reports `net.disconnect`, and shuts the app down; `Drop` closes an unquit connection without reporting.
+- **Dedicated server, `euc_telemetry::DedicatedServerHost`** (telemetry's `net` feature, which now also names its kernel, ECS, input and replication edges; netcode already linked them, so a server's build gains no package). `DedicatedServerHost::new(DedicatedServerDesc)` builds an `AppMode::Server` app with the game's bound server endpoint, replication's `DedicatedServer` plugin, netcode's server plugin, `local_seats` opened in its `LocalSeats`, and the world schedule (`SERVER_SCHEDULE`); `run` is `App::run_server`, `step_ticks` is `App::step_net_ticks`. Its `TelemetryClient` is opened from `ServerTelemetryDesc` (operator settings, registry, build) with `SessionId::for_this_run()`, which the desc cannot set, and a `ServerNetTelemetry` is stepped in `NetReceive` at order 5 (`SERVER_TELEMETRY`), after `transport.poll` (0) and before replication (10) and netcode (20).
+- **Where the server host lives.** In `euc_telemetry`: a host that owns a `TelemetryClient` sits at or above telemetry's layer (5); `euc_client` is a client crate that links winit and the renderer, which a dedicated server must not; and a crate of its own (for example `euc_server` at layer 6) is a new `layers.ron` row, a protected change. Telemetry with `net` is the one existing crate the layers and `check-server` allow.
+- **Security.** Neither host makes a key or reads a token's contents: the game binds the endpoint with its own key and the client passes the token it was given to `Endpoint::connect`. Only the existing transport token and crypto paths are used. The tests mint their token with `TokenMinter` from keys derived from fixed strings, as the netcode and TELE-23 tests do, on loopback only.
+- **Tests.** `euc_client/tests/net_hosts.rs` (`required-features = ["net"]`, so the workspace's tests run it): a server host with two local seats and a client loop over transport's in-memory loopback, 300 ticks at 60 Hz with telemetry on. The client sends `net.connect` (handshake measured, MTU), `net.stats` and `net.prediction` at 1 Hz with the expected props, and on quit at 4 s `net.disconnect` with reason `closed`; the server sends `net.server` five times with the expected props, `bots` 2, connections 0, 1, 1, 1, 0, one connect, one disconnect and no timeout; no address, port, client id or token is in any event. With consent off, or `telemetry.upload` off, neither keeps any. The server host also runs ten ticks on `App::run_server` with a `ManualLoopClock`, keeping one `net.server` whose session is `SessionId::for_this_run()`.
+- **Docs.** `docs/games.md` "Network telemetry" says the engine's hosts step the drivers; the runtime kernel's and telemetry's Implementation status and `progress.md` are updated. `xtask/src/server.rs`'s lean-row comment now says the client's default `net` feature turns telemetry's `net` on.
+
+Still open:
+- Person check: the networking review the module rules ask for (network-lead): the connect and quit paths, the token handed to `Endpoint::connect` unread, and the telemetry step's place between `transport.poll` and replication's receive.
+- Person check: the architect confirms where the dedicated-server host lives (telemetry's `net` feature), or files the protected `layers.ron` change for a crate of its own (for example `euc_server` at layer 6) to move it to.
+- Person check: `net` on by default in `euc_client` (it adds netcode and replication to the default client); if it should be opt-in instead, `engine/ci/pre-merge.ron` needs "clippy client net" and "test client net" steps (qa-lead, a protected path), since a dev-dependency of the client on itself with `net` is refused by `xtask check-server`'s lean rule.
+- `engine/ci/pre-merge.ron`'s comment on "clippy telemetry net" still says no workspace crate turns `net` on; it is a protected path, left as it is.
+- Neither host ticks the `TelemetryClient`'s uploader: the operator sets and ticks the server's (`telemetry()`), and the client's is the game client's as before.
 
 ### KERN-36 A small scope's wake and wait floor
 

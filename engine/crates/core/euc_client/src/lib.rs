@@ -37,6 +37,10 @@
 //! [`Client::play_ticks`] so the window takes the studio's pause, step and stop. Frames are
 //! paced by [`ClientDesc::pacing`].
 //!
+//! With the `net` feature, [`NetClientLoop`] is the client's networked loop: it connects with a
+//! token from online services, runs transport, replication and netcode on a headless kernel app,
+//! reports the connection through telemetry and closes it on quit (KERN-35).
+//!
 //! [`EmptyScene`] is the scene a new 3D game's window shows until it draws its own, and
 //! [`EmptyCanvas`] a new 2D game's.
 //!
@@ -69,6 +73,8 @@ mod frame_check;
 mod input;
 #[cfg(feature = "online")]
 mod lobby;
+#[cfg(feature = "net")]
+mod net;
 #[cfg(feature = "online")]
 mod online_events;
 mod overlay;
@@ -105,6 +111,8 @@ pub use features::{Features, FEATURES_2D, NO_WORLD};
 pub use input::{Input, InputDesc, PLAYER};
 #[cfg(feature = "online")]
 pub use lobby::{lobby_members, session_id, session_key, session_row};
+#[cfg(feature = "net")]
+pub use net::{NetClientDesc, NetClientError, NetClientLoop, CLIENT_SCHEDULE};
 #[cfg(feature = "online")]
 pub use online_events::{online_call, online_failure, report_online_error};
 pub use overlay::OVERLAY_NODE_ID;

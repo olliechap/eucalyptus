@@ -12,7 +12,7 @@ side = "client"
 ships = true
 
 [features]
-default = ["world", "opus", "https", "online"]
+default = ["world", "opus", "https", "online", "net"]
 # The 3D world features: skinned characters, materials, lighting and shadows, the sky and fog,
 # particles and post (`WorldFeatures`, `EmptyScene`), and the mesh and scene importers. A 2D game
 # turns default features off and links only the pixel canvas, the UI, input, sound and settings
@@ -44,6 +44,18 @@ online = ["dep:euc_online"]
 # blocker's `Occluding` emitter from `euc_gameplay::smoke_volumes_at` every frame. Gameplay is
 # shared and VFX client only, so this client crate joins them.
 gameplay-vfx = ["dep:euc_vfx", "dep:euc_gameplay", "dep:euc_ecs"]
+# The networked loop (`NetClientLoop`, KERN-35): a connection from a connect token, transport,
+# replication and netcode on a headless kernel app, and its telemetry (`ClientNetTelemetry`). On
+# by default, beside `online` (which already links transport) and `world` (which already links
+# physics), so the workspace's clippy and tests build it; it adds netcode and replication. A
+# client without default features links no networking crate (`xtask check-server`'s lean rows).
+net = [
+    "dep:euc_transport",
+    "dep:euc_replication",
+    "dep:euc_netcode",
+    "dep:euc_ecs",
+    "euc_telemetry/net",
+]
 
 [dependencies]
 # Animated poses in the character draw (`install_character_poses`, CHAR-18): animation is
@@ -70,6 +82,8 @@ euc_kernel = { workspace = true }
 euc_lighting = { workspace = true, optional = true }
 euc_materials = { workspace = true, optional = true }
 euc_math = { workspace = true }
+# Prediction and its counters for the networked loop (`net`, KERN-35).
+euc_netcode = { workspace = true, optional = true }
 # The profile's roaming bytes through the account (SET-05), a peer at L5.
 euc_online = { workspace = true, optional = true }
 # The installed game's first-launch PSO warm-up (`euc_package::prewarm`, with `world`: it warms
@@ -80,9 +94,13 @@ euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-g
 euc_post = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
+# The networked loop's replication client (`net`, KERN-35).
+euc_replication = { workspace = true, optional = true }
 euc_rhi = { workspace = true }
 euc_settings = { workspace = true }
 euc_telemetry = { workspace = true, default-features = false }
+# The networked loop's endpoint and connect token (`net`, KERN-35).
+euc_transport = { workspace = true, optional = true }
 euc_ui = { workspace = true }
 euc_vfx = { workspace = true, optional = true }
 thiserror = { workspace = true }
@@ -108,10 +126,17 @@ euc_gameplay_net = { workspace = true, features = ["tools"] }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
 euc_replication = { workspace = true }
+# net_hosts.rs reads the hosts' kept events as JSON (KERN-35).
+serde_json = { workspace = true }
 # look.rs compares a masked card with a PNG golden by FLIP (KERN-28).
 euc_verify = { workspace = true }
 # page_ready.rs runs the client's features under a page's rules (`Device::simulate_page`, REND-47).
 euc_rhi = { workspace = true, features = ["test-support"] }
+
+# The networked loop and telemetry's dedicated-server host over loopback (KERN-35).
+[[test]]
+name = "net_hosts"
+required-features = ["net"]
 
 [[test]]
 name = "smoke"

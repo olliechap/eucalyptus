@@ -53,9 +53,10 @@ pub const WEB_BUILDS: &[(&str, &[&str])] =
 /// the 3D world stack (KERN-16), no post stack (the settings' post-rule locks are behind its
 /// `post` feature, which `world` turns on) and no TLS (telemetry's HTTPS upload is the client's
 /// `https` feature; KERN-19), and no online SDK (profile roaming is its `online` feature; SET-05).
-/// Telemetry's network reporters take plain numbers: neither telemetry nor the client links a
-/// networking crate through it, and only telemetry's `net` feature, which no workspace crate
-/// turns on, adds the adapters from transport and netcode (TELE-04). Neither links
+/// Telemetry's network reporters take plain numbers: neither telemetry nor the client without
+/// default features links a networking crate through it. Only telemetry's `net` feature adds the
+/// adapters from transport and netcode, the host drivers and the dedicated-server host (TELE-04,
+/// KERN-35); the client's default `net` feature (its networked loop) turns it on. Neither links
 /// `rustc-demangle`, which only the packer's `tools` build uses to name symbols (TELE-06; std
 /// carries its own demangler, which is not a Cargo package), nor `gimli`, which only
 /// diagnostics' and telemetry's `debuginfo` features use to read file and line at ingest
