@@ -4,8 +4,8 @@
 //! It lives here behind the `tools` feature (SCRIPT-12); `euc_engine_mcp` registers it.
 //!
 //! `script_emit_rust` (SCRIPT-24) writes a compiled graph as the Rust module the graph back end
-//! emits. It is offered only by a surface built [`ScriptSurface::with_emit_tool`]; serving it
-//! from the engine server is an MCP-crate change of its own (SCRIPT-26).
+//! emits. It is offered only by a surface built [`ScriptSurface::with_emit_tool`], as the engine
+//! server builds it (SCRIPT-26); a game's own server may leave it out.
 //!
 //! Graphs are `.mgraph` files (`euc_script`). They compile against the engine's nodes and an
 //! API of the version the graph names with no host items, since the items a game binds are only

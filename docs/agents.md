@@ -116,6 +116,7 @@ anyone who can reach the port can also stall it.
 | | `audio_golden_compare`: compare two WAVs in the project, such as a capture and its golden (bit-compare and dB error) | `asset.read` |
 | `script` | `script_compile`, `script_errors`: type-check `.mgraph` graphs, with each error's node, pin or variable | `asset.read` |
 | | `script_reload`: load or hot-swap a graph in the server's script host; what carried over | `world.write` |
+| | `script_emit_rust`: a compiled graph (a `program_id` from `script_compile`, or a graph) as the Rust module the graph back end emits for shipping | `asset.read` |
 | `ui` | `ui_dump`, `ui_text`: the open sample screen's widget tree (types, `#id`s, labels, values, focus) and the text of nodes a selector matches | `world.read` |
 | | `ui_open`, `ui_focus`, `ui_press`: open the sample menu or HUD, focus a node, press up, down, left, right, accept or back through the menu input bridge; the commands the UI sent | `world.write` |
 | `session` | `session_open`, `session_step`, `session_run_until`, `session_snapshot`, `session_restore`, `session_close`: throwaway headless worlds, in the server or in a child process; `session_call_log`: the calls that changed a session, to replay; `session_set`, `session_get`: a session's `Session` settings, also given to `session_open` as `settings` | `session.manage`, `world.read` |

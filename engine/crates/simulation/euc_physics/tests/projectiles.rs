@@ -298,6 +298,54 @@ fn the_plugin_keeps_an_explicit_worker_count() {
     assert_eq!(workers_of(&world), 2);
 }
 
+/// PHYS-44: worlds share their workers. Two worlds installed without an app run on one pool,
+/// a different count is a pool of its own, a world given the app's pool runs on it, and a
+/// pool nothing holds any more is let go.
+#[test]
+fn physics_worlds_share_the_process_pool() {
+    use euc_ecs::{World, WorldDesc};
+    use euc_kernel::{App, AppDesc};
+    use std::sync::Arc;
+    let jobs_of = |world: &World| Arc::clone(&world.resource::<SimJobs>().unwrap().0);
+    let desc = |sim_workers| PhysicsWorldDesc {
+        deterministic: true,
+        sim_workers,
+        ..PhysicsWorldDesc::default()
+    };
+    // A count no other test in this binary uses, so their worlds do not hold this pool.
+    let world_with = |workers| {
+        let mut world = World::new(WorldDesc::default());
+        PhysicsPlugin::new(desc(workers))
+            .install(&mut world)
+            .unwrap();
+        world
+    };
+    let a = world_with(11);
+    let b = world_with(11);
+    assert!(Arc::ptr_eq(&jobs_of(&a), &jobs_of(&b)), "one pool for both");
+    assert_eq!(jobs_of(&a).worker_count(), 11);
+    let c = world_with(10);
+    assert!(!Arc::ptr_eq(&jobs_of(&a), &jobs_of(&c)));
+    assert_eq!(jobs_of(&c).worker_count(), 10);
+
+    // The pool lives while a world holds it.
+    let weak = Arc::downgrade(&jobs_of(&a));
+    drop((a, b));
+    assert_eq!(weak.strong_count(), 0, "the last world let it go");
+    let again = world_with(11);
+    assert_eq!(jobs_of(&again).worker_count(), 11);
+
+    // A world given the app's pool runs on it, whatever its own count says.
+    let app = App::new(AppDesc::default()).unwrap();
+    let mut world = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc(11))
+        .with_jobs(Arc::clone(app.shared_jobs()))
+        .install(&mut world)
+        .unwrap();
+    assert!(Arc::ptr_eq(&jobs_of(&world), app.shared_jobs()));
+    assert!(Arc::ptr_eq(&SimJobs::of_app(&app).0, app.shared_jobs()));
+}
+
 /// A batch swept from inside a job of the same pool, several at once: a scope's wait helps run
 /// any queued job on its thread, so one thread may start a batch while its own is waiting. Each
 /// result still equals the serial batch's, and nothing panics on the per-thread buffers (PHYS-43

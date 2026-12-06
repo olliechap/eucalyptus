@@ -234,7 +234,6 @@
             "script_capabilities",
             "script_compile_graph",
             "script_debug",
-            "script_emit_rust",
             "script_hot_reload",
             "script_list_modules",
             "script_load_wasm",

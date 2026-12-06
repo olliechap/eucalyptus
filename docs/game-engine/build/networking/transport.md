@@ -2264,7 +2264,7 @@ Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TRAN-29 | todo |
+| P4 | S | TRAN-29 | review |
 
 **Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, L1).
 TRAN-29's `EndpointDesc::apply_session` maps `net.allow_insecure` to `crypto.insecure_dev`, and
@@ -2289,6 +2289,8 @@ Still open:
 (module rule 4).
 
 **Spec.** [transport.md](../../modules/networking/transport.md), TRAN-04, TRAN-29.
+
+**Built (review).** The first option: `transport.settings.ron` no longer marks `net.allow_insecure` `live`, so `session_open` refuses the key, as it refuses every `Session` setting nothing reads. `EndpointDesc::apply_session` and its tests stay; wiring a caller (a tools session's server endpoint) is the step that makes the setting live again, with the two tests this WP names.
 
 ## Module rules for implementers
 

@@ -1975,7 +1975,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-43, KERN-15 | todo |
+| P4m | S | PHYS-43, KERN-15 | review |
 
 **Goal.** Filed by the PHYS-43 review (`reviews/p4m-b9-pr731-review.md`, S5).
 `PhysicsPlugin::install` now spawns up to 8 OS threads per world (`SimJobs::new`) when the world
@@ -1990,6 +1990,9 @@ identical at any worker count (`city_batches_match_on_jobs`).
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, budgets);
 [runtime-kernel.md](../../modules/core/runtime-kernel.md).
+
+**Built (review).** `PhysicsPlugin` gains `jobs` and `with_jobs(Arc<JobSystem>)`; `install` gives a world without `SimJobs` that pool, or else `SimJobs::shared(sim_job_workers())`, one pool for each worker count in the process, kept in a static list of weak handles so the pool goes with the last world that holds it. `SimJobs::of_app(&App)` takes the app's pool (KERN-15), and `Client::jobs`'s doc points a game's physics at `with_jobs`. Test: `tests/projectiles.rs` `physics_worlds_share_the_process_pool` (two worlds on one pool, another count on its own, the pool let go with its last world, a world on the app's pool); `city_batches_match_on_jobs` still holds. Not built: a windowed-client test that counts OS threads, since a client test has no window here; the pool identity with `App::shared_jobs` stands in for it, and KERN-15's `the_games_app_shares_the_clients_job_pool` shows the app's pool is the client's.
+
 
 ### PHYS-45 Physics calls `euc_math::det` for its transcendentals
 
