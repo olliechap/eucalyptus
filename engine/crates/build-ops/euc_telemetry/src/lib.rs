@@ -78,7 +78,7 @@ pub use ingest::{
     LOCAL_REGION,
 };
 #[cfg(feature = "net")]
-pub use net::{server_bots, server_links, ClientNetTelemetry, ServerNetTelemetry};
+pub use net::{seconds_since, server_bots, server_links, ClientNetTelemetry, ServerNetTelemetry};
 pub use net::{
     DisconnectCode, LinkSample, NetReporter, OnlineCall, OnlineFailure, OnlineService,
     OnlineStatus, PredictionSample, ServerNetReporter, SessionAction, SessionEvent,
@@ -87,7 +87,7 @@ pub use net::{
 pub use policy::{valid_region, RegionPolicies, RegionPolicy, MAX_REGION_LEN};
 #[cfg(feature = "server_host")]
 pub use server_host::{
-    seconds_since, DedicatedServerDesc, DedicatedServerHost, ServerHostError, ServerTelemetryDesc,
+    DedicatedServerDesc, DedicatedServerHost, ServerHostError, ServerTelemetryDesc,
     SERVER_SCHEDULE, SERVER_TELEMETRY, SERVER_TELEMETRY_ORDER,
 };
 pub use sink::{BatchingSink, MemorySink, NullSink, SinkStats, TelemetrySink, RING_EVENTS};

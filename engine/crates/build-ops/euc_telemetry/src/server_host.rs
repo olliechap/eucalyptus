@@ -34,10 +34,11 @@ use euc_replication::{
     NetRole, ReplicationConfig, ReplicationError, ReplicationHost, ReplicationPlugin,
     ReplicationRegistry, ReplicationServer,
 };
-use euc_transport::{Endpoint, NetClock, NetInstant, TransportEvents, TransportPlugin};
+use euc_transport::{Endpoint, NetClock, TransportEvents, TransportPlugin};
 
 use crate::{
-    BuildId, EventRegistry, ServerNetTelemetry, SessionId, TelemetryClient, TelemetrySettings,
+    seconds_since, BuildId, EventRegistry, ServerNetTelemetry, SessionId, TelemetryClient,
+    TelemetrySettings,
 };
 
 /// The host's telemetry callback: `NetReceive`, after `transport.poll` (order 0) and before
@@ -306,10 +307,4 @@ impl DedicatedServerHost {
     pub fn net_telemetry(&self) -> &Arc<Mutex<ServerNetTelemetry>> {
         &self.net_telemetry
     }
-}
-
-/// Seconds on the endpoint's clock since `origin`: the time the telemetry drivers are stepped
-/// with, so a handshake and a report window are measured on the clock the poll ran on.
-pub fn seconds_since(origin: NetInstant, now: NetInstant) -> f64 {
-    now.as_micros().saturating_sub(origin.as_micros()) as f64 / 1e6
 }
