@@ -1602,7 +1602,8 @@ and the module spec say the pool drains when its last owner drops. Tests:
 
 Physics (PHYS-44, #936) takes a pool and builds no app: `SimJobs::of_app` hands a world the pool
 of an app that has already passed this check, and `PhysicsPlugin::with_jobs` takes the pool it is
-given, so a world's physics runs in whatever mode its app was refused or granted.
+given. A world given no pool still gets a Normal shared pool in a Deterministic app; PHYS-46
+is filed for that.
 
 Still open: the review's Info notes (a game that reserves the client's pool sizes `queue_depth`
 for decode bursts as well as a wave; the client-dropped-first case) are left for IO-12 and the
