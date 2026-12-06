@@ -258,7 +258,7 @@ impl Drop for VirtualRange {
         #[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
         if self.committed.get() > 0 {
             // SAFETY: as above; a range with nothing committed took no block.
-            unsafe { sys::release(self.base.get().as_ptr(), self.reserved) };
+            unsafe { release_block(self.base.get().as_ptr(), self.reserved) };
         }
         #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
         // SAFETY: as above.
@@ -298,14 +298,44 @@ unsafe fn commit(ptr: *mut u8, bytes: usize) -> bool {
 
 /// Takes a whole-block range's block ([`sys::take`]). Tests can make it refuse, through the
 /// same count as [`commit`].
+///
+/// In tests every block is aligned to [`TEST_STRIDE`], while the placeholder base is one page
+/// past such a boundary, so an offset placed against the placeholder is misaligned for every
+/// alignment from 8 KiB to the stride, on every run (MEM-21). Outside tests a block is aligned
+/// only to a page.
 #[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
 fn take(bytes: usize) -> Option<NonNull<u8>> {
     #[cfg(test)]
     if REFUSE_COMMITS.with(|n| n.replace(n.get().saturating_sub(1)) > 0) {
         return None;
     }
-    sys::take(bytes)
+    sys::take(bytes, block_align())
 }
+
+/// Releases a block from [`take`].
+///
+/// # Safety
+///
+/// `ptr` and `bytes` are exactly a block from [`take`], not used again.
+#[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+unsafe fn release_block(ptr: *mut u8, bytes: usize) {
+    // SAFETY: `take` made this block with this size and `block_align()`.
+    unsafe { sys::release(ptr, bytes, block_align()) };
+}
+
+/// A block's alignment: a page, or [`TEST_STRIDE`] in tests (MEM-21).
+#[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+fn block_align() -> usize {
+    if cfg!(test) {
+        TEST_STRIDE
+    } else {
+        sys::page_size()
+    }
+}
+
+/// What a test block is aligned to: past the largest alignment the tests ask for (MEM-21).
+#[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+const TEST_STRIDE: usize = 128 << 10;
 
 #[cfg(test)]
 thread_local! {
@@ -370,9 +400,9 @@ mod sys {
         NonNull::new(std::ptr::without_provenance_mut(PAGE))
     }
 
-    /// The whole range, zeroed, from linear memory.
-    pub fn take(bytes: usize) -> Option<NonNull<u8>> {
-        let layout = Layout::from_size_align(bytes, PAGE).ok()?;
+    /// The whole range, zeroed, from linear memory, aligned to `align` (a page outside tests).
+    pub fn take(bytes: usize, align: usize) -> Option<NonNull<u8>> {
+        let layout = Layout::from_size_align(bytes, align).ok()?;
         // SAFETY: the caller takes a non-zero number of whole pages, so the size is not 0.
         NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
     }
@@ -386,10 +416,10 @@ mod sys {
 
     /// # Safety
     ///
-    /// `ptr` and `bytes` are exactly a block from [`take`], not used again.
-    pub unsafe fn release(ptr: *mut u8, bytes: usize) {
+    /// `ptr`, `bytes` and `align` are exactly a block from [`take`], not used again.
+    pub unsafe fn release(ptr: *mut u8, bytes: usize, align: usize) {
         // SAFETY: `take` made this block with this size and alignment.
-        unsafe { std::alloc::dealloc(ptr, Layout::from_size_align_unchecked(bytes, PAGE)) };
+        unsafe { std::alloc::dealloc(ptr, Layout::from_size_align_unchecked(bytes, align)) };
     }
 }
 
@@ -700,10 +730,11 @@ mod tests {
     #[test]
     #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
     fn whole_block_first_allocations_past_a_page_are_aligned() {
-        // A block is aligned only to a page, so half the blocks start an odd page into an 8 KiB
-        // stride: eight ranges each meet one with good odds.
+        // A block is aligned only to a page. In tests each one is aligned to 128 KiB (`take`)
+        // and the placeholder is a page past such a boundary, so an offset placed against the
+        // placeholder misaligns every one of these, on every run (MEM-21).
         for align in [8192, 16384, 65536] {
-            for _ in 0..8 {
+            for _ in 0..2 {
                 let range = VirtualRange::reserve(256 << 10).unwrap();
                 let layout = Layout::from_size_align(8, align).unwrap();
                 let first = range.alloc(layout).unwrap();
@@ -717,8 +748,14 @@ mod tests {
                     second.as_ptr().cast::<u64>().write(2);
                     assert_eq!(first.as_ptr().cast::<u64>().read(), 1);
                 }
-                if WHOLE_BLOCKS {
+                #[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+                {
                     assert_eq!(range.committed(), range.reserved());
+                    assert_eq!(
+                        range.base().as_ptr() as usize % TEST_STRIDE,
+                        0,
+                        "the block is not the placeholder's offset, so the test bites"
+                    );
                 }
             }
         }

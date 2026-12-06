@@ -2030,7 +2030,7 @@ entry; `cargo test -p euc_physics -p euc_physics_format -p euc_gameplay` pass.
 |---|---|---|---|
 | P4m | S | PHYS-44, KERN-41 | todo |
 
-**Goal.** Filed by the KERN-41 review of PHYS-44 (#936, 1dfb1325). `PhysicsPlugin::new()`
+**Goal.** Filed by KERN-41 (#938), from PHYS-44 (#936, 1dfb1325). `PhysicsPlugin::new()`
 in an app that supplies no `SimJobs` gives the world `SimJobs::shared(physics.sim_workers)`, a
 process pool in Normal mode, whatever the app's `job_mode`. A Deterministic app's physics then
 runs on a Normal pool with no error, which is a determinism hazard. And when

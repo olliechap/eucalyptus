@@ -1216,7 +1216,7 @@ range dropped before its first commit frees nothing.
   default. Nothing reads it yet, so the constant applies.
 
 Tests: `whole_block_first_allocations_past_a_page_are_aligned` (8 ranges at each alignment, two
-allocations each), `whole_block_a_refused_block_is_refunded_and_retried`,
+allocations each; 2 since MEM-21), `whole_block_a_refused_block_is_refunded_and_retried`,
 `whole_block_a_range_never_committed_frees_nothing`, all three `#[wasm_bindgen_test]` and in
 `xtask wasm-test`'s required list. With the fix taken out, all three fail natively under
 `--cfg euc_web_memory`. Checks: `cargo test -p euc_memory`, natively and with `--cfg
@@ -1226,6 +1226,41 @@ euc_web_memory`; `xtask miri`'s two `euc_memory` runs; `xtask wasm-test` (12 tes
   `Cargo.toml`) by the delegated reviewer.
 - A caller that reads `mem.web_cell_arena_reserve_mb` (world partition's cell arenas, with
   `mem.cell_arena_reserve_mb`), which then makes it `live`.
+- The align test passed 1 run in 3 natively with the fix taken out (`reviews/p4m-pr938-review.md`,
+  C4): MEM-21.
+
+### MEM-21 The web block alignment test fails every run without its fix
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | MEM-20 | review |
+
+**Goal.** Filed by the #938 review (`reviews/p4m-pr938-review.md`, C4). With MEM-20's fix taken
+out, `whole_block_first_allocations_past_a_page_are_aligned` still passed 1 native run in 3
+under `--cfg euc_web_memory`: a block is aligned only to a page, and where it fell in an 8 KiB or
+64 KiB stride followed the allocator's layout, so a run could see only blocks at the
+placeholder's offset. Make the test fail on every run without the fix.
+
+**Tests.** With the take-before-place taken out, the three `whole_block_` tests fail on every
+run; with it, they pass.
+
+**Spec.** [memory.md](../../modules/core/memory.md) (cell arenas).
+
+**Built (review).**
+- In test builds of the whole-block backend, `take` asks `sys::take` for a block aligned to
+  `TEST_STRIDE` (128 KiB) and `release_block` frees it with the same alignment; outside tests a
+  block is aligned to a page, as before. The placeholder is a page past such a boundary, so an
+  offset placed against it misaligns every alignment from 8 KiB to 64 KiB, every run.
+- The align test asserts that each block it took is on the stride, so a change to `take` cannot
+  quietly make it vacuous; it uses 2 ranges at each alignment, not 8.
+- The crate's `Cargo.toml` comment on `euc_web_memory` names the tests `xtask miri` runs under
+  it.
+
+Tests: with the fix taken out (`if false && WHOLE_BLOCKS`), all three `whole_block_` tests
+failed on 3 of 3 runs under `--cfg euc_web_memory` (left 4096, 4096 and 61440); with it, they
+pass with `a_web_cell`. Checks: `cargo test -p euc_memory`, natively and with `--cfg
+euc_web_memory`; `xtask miri`; `xtask wasm-test`. Still open:
+- Optional (C2): a ship or server check that refuses `--cfg euc_web_memory`.
 
 
 ## Module rules for implementers
