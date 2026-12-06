@@ -1597,7 +1597,14 @@
           "version": 1
         },
         {
-          "examples": [],
+          "examples": [
+            {
+              "args": {
+                "capture_id": "capture-1"
+              },
+              "title": "Stop the first capture"
+            }
+          ],
           "input": {
             "additionalProperties": false,
             "properties": {

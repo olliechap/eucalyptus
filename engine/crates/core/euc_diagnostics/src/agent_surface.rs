@@ -294,6 +294,7 @@ impl AgentSurface for CaptureSurface {
                 "Stops the capture capture_id and writes its folder: trace.json, metrics.csv, log.txt, breaches.json and the capture.json manifest. Returns the folder and each file's path and bytes. The oldest captures past diag.capture_keep are removed.",
                 Permission::Capture,
             )
+            .example("Stop the first capture", json!({"capture_id": "capture-1"}))
             .input(json!({
                 "type": "object",
                 "properties": { "capture_id": { "type": "string", "minLength": 1, "maxLength": 64 } },
