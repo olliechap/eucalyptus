@@ -5,10 +5,10 @@
 //! [`RigidBody`], or static when it has none. Joints are entities with a [`Joint`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use euc_ecs::{ChildOf, Component, Entity, Resource, SystemDesc, World};
-use euc_kernel::JobSystem;
+use euc_kernel::{App, JobSystem};
 use euc_math::{Quat, Transform, Vec3, WorldPos};
 use serde::{Deserialize, Serialize};
 
@@ -306,14 +306,40 @@ pub struct Joint {
 
 impl Component for Joint {}
 
-/// The job system simulation systems share. [`PhysicsPlugin::install`] inserts one with
-/// `physics.sim_workers` workers when a game supplies none (PHYS-43).
+/// The job system simulation systems share. [`PhysicsPlugin::install`] inserts one when a game
+/// supplies none (PHYS-43): the pool [`PhysicsPlugin::with_jobs`] names, such as the app's
+/// (KERN-15), or else the process's shared pool with `physics.sim_workers` workers (PHYS-44).
 #[derive(Clone)]
 pub struct SimJobs(pub Arc<JobSystem>);
 
 impl SimJobs {
+    /// A pool of its own, with `workers` threads.
     pub fn new(workers: usize) -> Self {
         Self(Arc::new(JobSystem::new(workers)))
+    }
+
+    /// The app's pool (KERN-15), so the simulation runs on the process's workers.
+    pub fn of_app(app: &App) -> Self {
+        Self(Arc::clone(app.shared_jobs()))
+    }
+
+    /// The process's pool with `workers` threads, shared by every world that asks for one with
+    /// that count (PHYS-44): two worlds in one process run on one pool, not one each. The pool
+    /// lives while a world holds it; the next world after the last one drops starts a new one.
+    pub fn shared(workers: usize) -> Self {
+        static POOLS: Mutex<Vec<(usize, Weak<JobSystem>)>> = Mutex::new(Vec::new());
+        let mut pools = POOLS.lock().unwrap_or_else(PoisonError::into_inner);
+        pools.retain(|(_, pool)| pool.strong_count() > 0);
+        if let Some(pool) = pools
+            .iter()
+            .filter(|(n, _)| *n == workers)
+            .find_map(|(_, pool)| pool.upgrade())
+        {
+            return Self(pool);
+        }
+        let pool = Arc::new(JobSystem::new(workers));
+        pools.push((workers, Arc::downgrade(&pool)));
+        Self(pool)
     }
 }
 
@@ -361,6 +387,9 @@ pub struct PhysicsPlugin {
     pub desc: PhysicsWorldDesc,
     /// [`StepMode::Full`] from [`PhysicsPlugin::new`].
     pub step_mode: StepMode,
+    /// The pool a world without [`SimJobs`] gets: `None` from [`PhysicsPlugin::new`], which
+    /// means the process's shared pool ([`SimJobs::shared`]).
+    pub jobs: Option<Arc<JobSystem>>,
 }
 
 impl PhysicsPlugin {
@@ -368,7 +397,15 @@ impl PhysicsPlugin {
         Self {
             desc,
             step_mode: StepMode::Full,
+            jobs: None,
         }
+    }
+
+    /// Runs the simulation on `jobs` when the world has no [`SimJobs`] yet: the app's pool
+    /// (`App::shared_jobs`, or a client's `Client::jobs`), so a client runs one pool (PHYS-44).
+    pub fn with_jobs(mut self, jobs: Arc<JobSystem>) -> Self {
+        self.jobs = Some(jobs);
+        self
     }
 
     /// Sets who steps the world (NETC-13): a networked client's world is `External`.
@@ -377,9 +414,10 @@ impl PhysicsPlugin {
         self
     }
 
-    /// Inserts the [`PhysicsWorld`] resource (and, if none is present, a [`SimJobs`] with
+    /// Inserts the [`PhysicsWorld`] resource (and, if none is present, a [`SimJobs`]: the pool
+    /// [`PhysicsPlugin::with_jobs`] names, or else the process's shared pool with
     /// [`PhysicsWorldDesc::sim_job_workers`] workers, so the simulation's batches run in
-    /// parallel by default; PHYS-43),
+    /// parallel by default and worlds share their workers; PHYS-43, PHYS-44),
     /// registers the reflected components and adds the three systems, with the
     /// [`POSE_COLLIDERS`] marker before them.
     pub fn install(&self, world: &mut World) -> Result<(), PhysicsError> {
@@ -387,7 +425,11 @@ impl PhysicsPlugin {
         physics.set_step_mode(self.step_mode);
         world.insert_resource(physics);
         if world.resource::<SimJobs>().is_none() {
-            world.insert_resource(SimJobs::new(self.desc.sim_job_workers()));
+            let jobs = match &self.jobs {
+                Some(jobs) => SimJobs(Arc::clone(jobs)),
+                None => SimJobs::shared(self.desc.sim_job_workers()),
+            };
+            world.insert_resource(jobs);
         }
         world.register_reflected::<WorldTransform>("euc_physics::WorldTransform");
         world.register_reflected::<Velocity>("euc_physics::Velocity");
