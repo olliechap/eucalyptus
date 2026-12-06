@@ -1913,6 +1913,44 @@ Still open:
 
 **Spec.** [platform.md](../../modules/core/platform.md) (crash handling).
 
+### PLAT-30 Crash and hang reports redact local paths and panic text
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PLAT-22 | todo |
+
+**Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, L2).
+Since PLAT-22, the client writes crash reports and hang reports (`hang.json` to `hang-4.json`) on
+every crash and stall. They hold:
+- the loaded-module list, with full paths that can contain the OS user name;
+- the panic message verbatim, which can hold whatever the game formatted into it.
+
+The review found no upload path in #927. Telemetry's `CrashUpload::from_report`, though, already
+uploads under full consent. It carries the report's `message` truncated to `MAX_MESSAGE` but not
+otherwise redacted. Only `CrashUpload::minimal` (TELE-14) clears the message. Modules travel as
+build ids, not paths.
+
+**Scope.**
+- In the reports platform writes, redact home-directory prefixes to `~` in module paths and frames.
+- Reduce panic text to its shape before it leaves the device:
+  - it goes through diagnostics' DIAG-13 redaction, which replaces IP and email values by their shape;
+  - DIAG-13 keeps paths, so home prefixes get the `~` pass too;
+  - the full message is opt-in.
+- `CrashUpload::from_report` redacts the uploaded `message` before it truncates it to `MAX_MESSAGE`, never after, so a cut cannot leave part of an address showing.
+- Do the same for hang reports, under the consent telemetry already checks.
+
+**Done when.**
+- Tests show that:
+  - a report written under a home directory holds `~` and not the user name;
+  - a panic whose message holds a home path, an IPv4 address and an email at `example.test`, pushed through `from_report`, leaves none of the three in the upload;
+  - an address that straddles `MAX_MESSAGE` is redacted whole, not cut;
+  - `minimal` is unchanged.
+- `cargo test -p euc_platform`, `-p euc_diagnostics` and `-p euc_telemetry`, and `cargo run -p xtask -- ci`, pass.
+
+**Review.** Owned by security and privacy: it decides what leaves a player's machine.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (crash handling), DIAG-13, TELE-14.
+
 ## Module rules for implementers
 
 1. `pump_events` returns within its budget and never blocks on the OS queue.
