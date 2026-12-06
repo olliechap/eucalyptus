@@ -2260,6 +2260,36 @@ Provisional on: VER-41 (review).
 
 Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
 
+### TRAN-37 `net.allow_insecure` is live only once a caller reads it
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TRAN-29 | todo |
+
+**Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, L1).
+TRAN-29's `EndpointDesc::apply_session` maps `net.allow_insecure` to `crypto.insecure_dev`, and
+only in a tools build, for a server, from the session's own values. Nothing calls it outside its
+tests. Yet `transport.settings.ron` marks the setting `live: true`, which AGENTS.md reserves for
+a setting the engine reads. `session_open` accepts the value, and it does nothing.
+
+**Scope.** Do one of these:
+- Drop `live: true` from `net.allow_insecure` until a caller exists.
+- Wire the caller, where a tools session's server builds its endpoint, in the same change as:
+  - an end-to-end test: `session_open` with `net.allow_insecure = true`, then the server endpoint accepts a dev token;
+  - a negative test: a non-tools server binary ignores the value.
+
+**Done when.**
+- The setting is not `live` while nothing reads it. If it is live, both tests pass.
+- `cargo test -p euc_transport` and `cargo run -p xtask -- ci` pass.
+
+Still open:
+- Person check: since TRAN-29, `ALLOW_INSECURE_KEY`'s doc no longer lists an agent among those who cannot enable it. An MCP agent running a tools session can now ask for dev tokens. TRAN-04's ruling allowed only a person's explicit opt-in for tools sessions, so a person confirms that agents may opt in before the caller is wired.
+
+**Review.** Owned by security (the dev-token path). Networking code gets a person's review
+(module rule 4).
+
+**Spec.** [transport.md](../../modules/networking/transport.md), TRAN-04, TRAN-29.
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

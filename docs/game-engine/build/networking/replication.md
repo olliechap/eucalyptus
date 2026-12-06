@@ -3392,3 +3392,36 @@ bad-link test reports no `RateLimited` at the supported links, or the spec says 
 
 **Review.** Owned by security: it is the RPC rate limiter's flood resistance. Networking code
 gets a person's review (module rule 4).
+
+### REPL-43 The replay pool's bytes stay within its headroom
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REPL-36 | todo |
+
+**Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, H1/M1).
+The replay writer sizes its pool in buffers (`pool_for(headroom_s, rate)` in units of
+`BLOCK_BYTES`, at most `MAX_POOL_BUFFERS` = 1024). Every buffer, though, is given the capacity of
+the largest tick buffer it has seen (`high`, which never shrinks). In Stop mode, new buffers are
+made with `Vec::with_capacity(high)`. So one large keyframe multiplies the pool. A 4 MiB
+keyframe on a 1 MiB/s stream at the default 5 s headroom holds about 161 × 4 MiB = 644 MiB,
+not the "32 MiB of raw stream" the constant's comment states. The ceiling is 1024 × `high`,
+with `repl.replay.headroom_s` up to 60. On Windows that is commit charge.
+- A game whose clients can drive entity or component volume can grow keyframes, so a dedicated
+  server can be pushed toward this bound.
+- No packet sets `high` directly.
+
+**Scope.**
+- Bound the bytes the pool holds, either way:
+  - give the buffers the writer makes and returns a capacity of `min(high, 2 × BLOCK_BYTES)`, so a large tick regrows one buffer on the tick thread once; or
+  - cap the pool by a byte budget (the sum of capacities ≤ headroom × rate + one block) instead of a buffer count.
+- Fix the `MAX_POOL_BUFFERS` comment.
+
+**Done when.**
+- A test writes one 4 MiB keyframe, then a steady 64 KiB/s stream. It asserts that the pool's total capacity stays under the budget, and it fails without the fix.
+- `the_pool_is_sized_by_seconds_of_the_measured_stream` and the stall tests still pass.
+- The replication spec states the pool's byte bound.
+- `cargo test -p euc_replication` and `cargo run -p xtask -- ci` pass.
+
+**Review.** Owned by networking and security: it is a server memory bound that clients can
+push. Networking code gets a person's review (module rule 4).
