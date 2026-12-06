@@ -97,6 +97,7 @@ anyone who can reach the port can also stall it.
 |---|---|---|
 | `surface` | `surface_namespaces`, `surface_describe`, `surface_search`: find tools | `catalogue.read` |
 | `engine` | `engine_status`, `engine_modules`, `engine_module`: what each module has built and still needs, from its spec | `catalogue.read` |
+| `schema` | `schema_read`: the engine's script API functions, script types and reflected type schemas (reflection's schema export), a section at a time by path prefix and page, or one type by its `$id` | `catalogue.read` |
 | `asset` | `asset_list`, `asset_inspect`: PNG, WAV, glTF and RON facts | `asset.read` |
 | | `asset_preview`: a PNG of a mesh (CPU preview renderer) or an image, which the model can see | `capture` |
 | | `asset_cook`: cook a content folder for a target and mode; report lines, errors, cache counters and memory use | `asset.write` |
@@ -147,7 +148,7 @@ anyone who can reach the port can also stall it.
 | | `ai_validate_asset`: parse and cook `.brain.ron` text against the built-in tasks | `asset.read` |
 | `package` | `package_verify`: check a sideload image folder or archive this server packed, against the dev key it made | `asset.read` |
 | | `package_pack`: pack a built game binary, with optional runtime files and cooked content, into a sideload image and zip for this machine, signed with a dev key the server makes in memory; nothing uploads | `asset.write` |
-| `input` | `input_list_actions`, `input_list_contexts`, `input_schema`, `input_action_state`, `input_overlay`, `input_diff_recordings`: a session's actions, a player's context stack with bindings, the frame schema and hash, action values at the current tick, the debug overlay page, and where two recordings first differ | `world.read` |
+| `input` | `input_list_actions`, `input_list_contexts`, `input_schema`, `input_action_state`, `input_overlay`, `input_diff_recordings`, `input_aim_assist_trace`: a session's actions, a player's context stack with bindings, the frame schema and hash, action values at the current tick, the debug overlay page, where two recordings first differ, and a player's last ticks of aim assist (target, slowdown, rotation, delta) | `world.read` |
 | | `input_inject`, `input_record_start`, `input_record_stop`: queue frames of action values for a player for some ticks (always flagged `SYNTHESIZED`), and record a player's frames | `world.write` |
 | `anim` | `anim_list`, `anim_get_state`, `anim_dump_pose`, `anim_debug_lines`: a session's animated entities, one graph's parameters and state machines as reflected data, the evaluated pose with its hash and palette hash, and the skeleton and foot IK goal debug lines | `world.read` |
 | | `anim_spawn_demo`, `anim_set_param`: add the animation systems and a neutral fixture biped to a session, and set a graph parameter | `world.write` |

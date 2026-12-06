@@ -240,6 +240,37 @@ fn panic_writes_report() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// PLAT-30: a panic whose message names a path under the player's home folder is written
+/// with `~` in its place, so the account name never reaches the report.
+#[test]
+fn child_panics_with_a_home_path() {
+    as_child("child_panics_with_a_home_path", || {
+        let home = std::env::var("HOME").unwrap();
+        panic!("could not open {home}/saves/slot1.sav");
+    });
+}
+
+#[test]
+fn a_panic_report_writes_the_home_folder_as_a_tilde() {
+    let dir = temp("home");
+    let home = temp("home_of_jo_doe_account");
+    run_child_with(
+        "child_panics_with_a_home_path",
+        &dir,
+        &[("HOME", home.as_os_str())],
+    );
+    let report = only_report(&dir);
+    assert!(
+        report
+            .message
+            .starts_with("could not open ~/saves/slot1.sav at "),
+        "{}",
+        report.message
+    );
+    assert!(!report.message.contains("jo_doe"), "{}", report.message);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn child_expects_panics() {
     as_child("child_expects_panics", || {

@@ -3012,6 +3012,46 @@
           "examples": [
             {
               "args": {
+                "session": "s1",
+                "ticks": 60
+              },
+              "title": "The last second of assist"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "player": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "ticks": {
+                "description": "How many of the last ticks, up to 600 (default 60).",
+                "maximum": 600,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "input_aim_assist_trace",
+          "permission": "world.read",
+          "summary": "A player's last ticks of aim assist, oldest first: the look source, whether they moved, the held target's net id, the slowdown on their own look, the rotation that follows the target and the delta the frame carried (radians). `active` is false when the session's game set no aim assist, and the rows are empty.",
+          "title": "Trace aim assist",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
                 "a": "r1",
                 "b": "r2"
               },
@@ -6973,6 +7013,63 @@
           "permission": "catalogue.read",
           "summary": "Reads a page of a stored result by its euc:// URI: text for JSON and text, base64 otherwise. Call again from `next_offset` until it is null.",
           "title": "Read a stored result",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "schema",
+      "summary": "The engine's script API and reflected type schemas: reflection's schema export, read a section at a time.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "The script API's functions"
+            },
+            {
+              "args": {
+                "prefix": "euc_weather",
+                "section": "types"
+              },
+              "title": "Weather's types"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "A type's $id, euc://schema/<path>/<version>.",
+                "type": "string"
+              },
+              "limit": {
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "prefix": {
+                "description": "Only entries whose path starts with it.",
+                "type": "string"
+              },
+              "section": {
+                "enum": [
+                  "functions",
+                  "script_types",
+                  "types"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "schema_read",
+          "permission": "catalogue.read",
+          "summary": "Reflection's schema export (format euc.reflect.schema_export, version 1) of the engine's script API registry. `section` picks `functions` (each script API function's path, id, signature, parameters, stability, since, docs and deprecation), `script_types` or `types` (every reflected type's JSON Schema at its `$id`, euc://schema/<path>/<version>), in path order, filtered by a path `prefix` and paged with `offset` and `limit` (next_offset is null on the last page). `id` returns one type by its `$id` instead. A game's own items are not in it.",
+          "title": "Read the script API and type schemas",
           "version": 1
         }
       ]

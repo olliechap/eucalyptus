@@ -48,6 +48,9 @@ pub struct SessionInput {
     pub injected: InjectedFrames,
     recorder: InputFrameRecorder,
     recording_players: Vec<PlayerSlot>,
+    /// The session's aim assist, when the game's plugin set one: `input_aim_assist_trace`
+    /// reads its trace (INPUT-17).
+    pub assist: Option<crate::AimAssistRunner>,
 }
 
 impl Resource for SessionInput {}
@@ -62,6 +65,7 @@ impl SessionInput {
             injected: InjectedFrames::new(),
             recorder: InputFrameRecorder::new(),
             recording_players: Vec::new(),
+            assist: None,
         })
     }
 
@@ -403,6 +407,43 @@ fn call_input(
             recordings.kept.push((id.clone(), recording));
             json!({ "recording_id": id, "frames": frames, "bytes": bytes.len(), "hash": bytes_hash(&bytes), "capped": capped })
         }
+        "input_aim_assist_trace" => {
+            let player = player(args)?;
+            let ticks = args.u64("ticks").unwrap_or(60);
+            if !(1..=crate::AIM_ASSIST_TRACE_TICKS as u64).contains(&ticks) {
+                return Err(ToolError::invalid(
+                    "/ticks",
+                    format!("expected 1 to {}", crate::AIM_ASSIST_TRACE_TICKS),
+                ));
+            }
+            let rows: Vec<Value> = input
+                .assist
+                .as_ref()
+                .map(|assist| assist.trace(player, ticks as usize))
+                .unwrap_or_default()
+                .iter()
+                .map(|row| {
+                    json!({
+                        "tick": row.tick,
+                        "source": match row.source {
+                            crate::LookSource::Mouse => "mouse",
+                            crate::LookSource::Stick => "stick",
+                            crate::LookSource::Gyro => "gyro",
+                        },
+                        "moving": row.moving,
+                        "target": row.step.target,
+                        "slowdown": row.step.slowdown,
+                        "rotation": { "yaw": row.step.rotation.yaw, "pitch": row.step.rotation.pitch },
+                        "delta": { "yaw": row.step.delta.yaw, "pitch": row.step.delta.pitch },
+                    })
+                })
+                .collect();
+            json!({
+                "player": player.0,
+                "active": input.assist.is_some(),
+                "rows": rows,
+            })
+        }
         "input_overlay" => {
             let player = player(args)?;
             let frame = input.frame(player, tick);
@@ -553,6 +594,23 @@ impl AgentSurface for InputSurface {
                 "additionalProperties": false
             })),
             ToolDesc::new(
+                "input_aim_assist_trace",
+                "Trace aim assist",
+                "A player's last ticks of aim assist, oldest first: the look source, whether they moved, the held target's net id, the slowdown on their own look, the rotation that follows the target and the delta the frame carried (radians). `active` is false when the session's game set no aim assist, and the rows are empty.",
+                Permission::WorldRead,
+            )
+            .example("The last second of assist", serde_json::json!({"session": "s1", "ticks": 60}))
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "session": session_arg(),
+                    "player": { "type": "integer", "minimum": 0, "maximum": 255 },
+                    "ticks": { "type": "integer", "minimum": 1, "maximum": 600, "description": "How many of the last ticks, up to 600 (default 60)." }
+                },
+                "required": ["session"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
                 "input_overlay",
                 "Input debug overlay",
                 "The input debug overlay's page for a player as text lines: tick, synthesized flag, context stack and every action's live value.",
@@ -598,6 +656,61 @@ impl AgentSurface for InputSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Ahead;
+    impl crate::AimAssist for Ahead {
+        fn targets(&self, _: PlayerSlot, _: crate::ViewAngles, out: &mut Vec<crate::AimTarget>) {
+            // Straight ahead, 10 m off, strafing right.
+            out.push(crate::AimTarget {
+                offset: euc_math::Vec3::new(0.2, 0.0, -10.0),
+                velocity: euc_math::Vec3::new(3.0, 0.0, 0.0),
+                net_id: 42,
+                visible: true,
+                priority: 1.0,
+            });
+        }
+    }
+
+    /// INPUT-17 through the surface: the trace is empty until the game sets aim assist, then
+    /// holds a row a tick, the held target named by net id.
+    #[test]
+    fn the_aim_assist_trace_reads_each_tick() {
+        let mut input = SessionInput::sandbox();
+        let mut recordings = Recordings::default();
+        let mut call = |input: &mut SessionInput, args: Value| {
+            call_input(
+                input,
+                &mut recordings,
+                0,
+                "input_aim_assist_trace",
+                Args(&args),
+            )
+        };
+        let off = call(&mut input, json!({})).unwrap();
+        assert_eq!(off["active"], false);
+        assert_eq!(off["rows"], json!([]));
+        let settings = crate::AimAssistSettings::from_settings(|_| None);
+        input.assist = Some(crate::AimAssistRunner::new(settings, Arc::new(Ahead)));
+        for tick in 0..5 {
+            let mut frame = InputFrame::new(tick, 2);
+            frame.device_kind = euc_platform::DeviceKind::Gamepad;
+            frame.axes[0] = 0.5;
+            input
+                .assist
+                .as_mut()
+                .unwrap()
+                .apply(PlayerSlot(0), &mut frame, 1.0 / 60.0);
+        }
+        let on = call(&mut input, json!({ "ticks": 3 })).unwrap();
+        assert_eq!(on["active"], true);
+        let rows = on["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 3, "{on}");
+        assert_eq!(rows[0]["tick"], 2);
+        assert_eq!(rows[2]["source"], "stick");
+        assert_eq!(rows[2]["target"], 42);
+        assert!(rows[2]["delta"]["yaw"].as_f64().unwrap() != 0.0, "{on}");
+        assert!(call(&mut input, json!({ "ticks": 601 })).is_err());
+    }
 
     /// INPUT-18 through the surface: inject reports the cap once it is reached, and stop says
     /// the recording was capped and kept exactly the limit.

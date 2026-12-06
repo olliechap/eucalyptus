@@ -97,6 +97,8 @@ This server has no TLS. On an address other than loopback, the client's token an
 
 **Done (batch 4a review follow-ups, MCP-33, review).** A caller waits for a sync-lane call a frame has started only up to `mcp.sync_claimed_timeout_ms` (default 5 minutes); past it the call is reported as "claimed, outcome unknown" with a word not to retry it, under its own error code, `outcome_unknown` (audit outcome `unknown`), not the retryable `failed`, so a world hung in a call no longer hangs its caller. The lane never runs a call twice; a caller that retries anyway may apply it twice. An integer argument's range bounds are whole numbers in the schema and the catalogue (`resource_read`'s `offset` minimum is `0`, not `0.0`).
 
+**Built (script API and type schemas, MCP-35, review).** `schema_read` (`catalogue.read`) serves reflection's schema export (REFL-18) of the server's registry, `euc_script_engine_api::engine_registry()`: the engine's script API, which is the same for every session, while a session's world types stay with `ecs_*`. The surface lives in `euc_engine_mcp` (`SchemaSurface`), since the export is reflection's and the registry spans many crates. One section (`functions`, `script_types` or `types`) is read at a time in path order, filtered by a path prefix and paged (at most 200 entries), or one type is returned by its `$id`. The `euc://schema/*` resource URIs are still to do.
+
 **Still to do.** The typed client sending capability tokens. Token renewal and binding to a workspace and sessions; exporting dropped audit segments to the provenance index, the segment index file, and result hashes in entries. Paused sessions run on the server's thread; no live-world surface uses the sync lane yet. `ProcessGpu` and `Networked` sessions, and a session's config file. Session-scoped resource URIs (`euc://session/<id>/<kind>/<id>`) with a TTL per session, WebP thumbnails sent only to clients that declare image support, `euc://schema/*` and `euc://catalogue/*`, tool profiles, porting the remaining surfaces to `#[agent_tool]`, versioned schemas sent to clients, and server-sent events over HTTP. The studio runs agents' calls on its own frame within `mcp.sync_budget_us` and has yet to move to the sync lane at `AgentSync`, and PIE worlds are not served as sessions. Spec, symbol and decision search tools. Module surfaces outside these namespaces. No tool or studio page calls `new_game::refresh_readme` yet.
 
 ## Purpose and scope
@@ -799,6 +801,7 @@ are `tasks.*` ([agent-orchestration](agent-orchestration.md)). `resource_list` a
 | `surface.search` | `{query, limit}` | `[{name, summary, score}]` (lexical) | None |
 | `surface.invariants` | `{namespace}` | `[InvariantDesc]` | None |
 | `surface.profiles` | — | `[{id, summary, tool_count}]` | None |
+| `schema.read` | `{section?: functions | script_types | types, prefix?, offset?, limit?}` or `{id}` | A page of reflection's schema export of the engine's script API registry, or one type by its `$id` | None |
 | `session.create` | `SessionConfig` | `{session_id, tick: 0, worlds}` | Starts a session (quota) |
 | `session.list` | — | `[{session_id, mode, tick, age_s, cpu_s}]` | None |
 | `session.step` | `{session_id, ticks}` | `StepReport {tick, sim_ms, events_summary}` | Advances session |

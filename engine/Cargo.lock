@@ -1354,6 +1354,7 @@ dependencies = [
  "euc_replication",
  "euc_rhi",
  "euc_script",
+ "euc_script_engine_api",
  "euc_settings",
  "euc_terrain",
  "euc_terrain_cook",

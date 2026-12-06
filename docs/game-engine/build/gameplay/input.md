@@ -421,7 +421,7 @@ hash for valid names does not move. Off the P3b → P4 gate. Filed by the INPUT-
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | INPUT-05 | todo |
+| P4 | S | INPUT-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the INPUT-05 done ruling (`reviews/done-sweep/batch7-ruling-a.md` A10): the pipeline and audit
 hooks are built and tested, but nothing calls `aim_assist` or `audit_check` outside `assist.rs`.
@@ -433,6 +433,8 @@ Still open:
 - Person check: INPUT-05: the tier strengths (Off 0, Low 0.5, Standard 1, High 1.25) are fairness defaults for a person to review.
 
 **Spec.** [input.md](../../modules/gameplay/input.md) (aim assist).
+
+**Built (review).** `AimAssistRunner` (the game's `AimAssist`, the settings, each player's held target and last view, and a 600-tick trace per player) runs on every frame `InputRuntime::assemble_frames` builds, when `InputRuntime::assist` is set: that is the tick's frame step, so assist runs once a tick with the frame's own look rather than in a phase of its own. `aim_assist_step` gives the pipeline's parts for the trace; `aim_assist` is unchanged. `input_aim_assist_trace {session, player?, ticks?}` reads `SessionInput::assist`'s trace (`active: false` and no rows when the game set none). `tests/bench.rs` `bench_aim_assist` (16 candidates, a held target, stick look while moving; one tick a sample) measured a 0.5 µs median in a release build on a cloud host, against the 8 µs target. Tests: `assembled_frames_run_aim_assist_each_tick` (mouse frames get none, a trace row a tick), `the_aim_assist_trace_reads_each_tick`. The tier strengths stay a person check.
 
 ### INPUT-18 Bound an input recording
 

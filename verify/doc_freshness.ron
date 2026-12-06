@@ -212,7 +212,6 @@
             "gameplay_spawn_pawn",
         ],
         "gameplay/input.md": [
-            "input_aim_assist_trace",
             "input_latency_stats",
             "input_push_context",
             "input_rebind",

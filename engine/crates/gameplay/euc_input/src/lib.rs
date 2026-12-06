@@ -65,11 +65,12 @@ pub use action::{ActionId, ActionPhase, ActionState, ActionValue, ActionValueKin
 pub use agent_surface::{InputSurface, SessionInput, SANDBOX_ACTIONS};
 pub use assemble::{InputFrameAssembler, InputFrameComponent};
 pub use assist::{
-    aim_assist, audit_check, audit_step, AimAssist, AimAssistAudit, AimAssistSettings,
-    AimAssistState, AimTarget, AssistInput, AssistTier, AuditVerdict, LookSource,
-    AIM_ASSIST_GYRO_KEY, AIM_ASSIST_INNER_KEY, AIM_ASSIST_MAX_DEG_PER_S_KEY,
-    AIM_ASSIST_MAX_TIER_KEY, AIM_ASSIST_OUTER_KEY, AIM_ASSIST_ROTATION_KEY,
-    AIM_ASSIST_SLOWDOWN_KEY, AIM_ASSIST_SWITCH_MARGIN_KEY, AIM_ASSIST_TIER_KEY, MAX_AIM_TARGETS,
+    aim_assist, aim_assist_step, audit_check, audit_step, AimAssist, AimAssistAudit,
+    AimAssistRunner, AimAssistSettings, AimAssistState, AimAssistStep, AimAssistTraceRow,
+    AimTarget, AssistInput, AssistTier, AuditVerdict, LookSource, AIM_ASSIST_GYRO_KEY,
+    AIM_ASSIST_INNER_KEY, AIM_ASSIST_MAX_DEG_PER_S_KEY, AIM_ASSIST_MAX_TIER_KEY,
+    AIM_ASSIST_OUTER_KEY, AIM_ASSIST_ROTATION_KEY, AIM_ASSIST_SLOWDOWN_KEY,
+    AIM_ASSIST_SWITCH_MARGIN_KEY, AIM_ASSIST_TIER_KEY, AIM_ASSIST_TRACE_TICKS, MAX_AIM_TARGETS,
     MAX_ROTATION_SHARE,
 };
 pub use context::{Binding, BindingDef, ConsumePolicy, ContextDef, ContextStack, InputContext};

@@ -186,3 +186,43 @@ fn gyro_and_flick_stick_turn_the_tick_and_the_camera() {
     assert!(close(frames[0].1.view.yaw, want), "{:?}", frames[0].1.view);
     assert_eq!(frames[0].1.view.pitch, 0.0);
 }
+
+/// A target dead ahead that strafes: any assist the pipeline gives on a stick would follow it.
+struct Ahead;
+impl AimAssist for Ahead {
+    fn targets(&self, _: PlayerSlot, _: ViewAngles, out: &mut Vec<AimTarget>) {
+        out.push(AimTarget {
+            offset: euc_math::Vec3::new(0.2, 0.0, -10.0),
+            velocity: euc_math::Vec3::new(3.0, 0.0, 0.0),
+            net_id: 7,
+            visible: true,
+            priority: 1.0,
+        });
+    }
+}
+
+/// INPUT-17: aim assist runs on every frame `assemble_frames` builds, with the frame's own
+/// look, and mouse look never gets any.
+#[test]
+fn assembled_frames_run_aim_assist_each_tick() {
+    let mut input = runtime();
+    let settings = AimAssistSettings::from_settings(|_| None);
+    input.assist = Some(AimAssistRunner::new(settings, Arc::new(Ahead)));
+    let mut raw = RawInput::headless();
+    for tick in 1..=3u64 {
+        raw.push(mouse(tick * 8 * MS - MS, 100.0, 0.0));
+        input.sample(&mut raw, tick * 8 * MS);
+        let frames = input.assemble_frames(tick, (tick - 1) * 8 * MS, 8 * MS);
+        assert_eq!(
+            frames[0].1.aim_assist,
+            AimAssistDelta::default(),
+            "mouse look: no assist"
+        );
+    }
+    let trace = input.assist.as_ref().unwrap().trace(P0, 10);
+    assert_eq!(trace.iter().map(|r| r.tick).collect::<Vec<_>>(), [1, 2, 3]);
+    assert!(trace.iter().all(|r| r.source == LookSource::Mouse));
+    // The second tick's look is the turn since the first frame's view.
+    assert!(trace[1].moving);
+    assert_eq!(trace[1].step.target, None);
+}
