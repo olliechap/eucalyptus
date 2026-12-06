@@ -138,6 +138,7 @@
             restart: true,
             phase: 1,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "plat.hang_timeout_s",
@@ -150,6 +151,7 @@
             scope: Game,
             phase: 2,
             spec: "Crash handling",
+            live: true,
         ),
         (
             key: "plat.game_mode",

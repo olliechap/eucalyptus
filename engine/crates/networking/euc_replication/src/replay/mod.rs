@@ -38,7 +38,8 @@ use container::{ChunkAt, Cursor, Layout};
 
 pub use container::{
     ReplayHeader, ReplayManifest, BLOCK_BYTES, MAX_BLOCK_BYTES, MAX_BUILD_ID_BYTES,
-    MAX_CHUNK_TICKS, MAX_REPLAY_MESSAGE_BYTES, MAX_TICK_MESSAGES, REPLAY_FORMAT_VERSION,
+    MAX_CHUNK_TICKS, MAX_POOL_BUFFERS, MAX_REPLAY_MESSAGE_BYTES, MAX_TICK_MESSAGES,
+    REPLAY_FORMAT_VERSION, REPLAY_HEADROOM_S, REPLAY_HEADROOM_S_RANGE,
 };
 
 /// Seconds between keyframes unless [`ReplayDesc::chunk_ticks`] says otherwise.
@@ -150,6 +151,9 @@ pub struct ReplayDesc {
     /// Names whose words read as personal data and which the game records on purpose.
     pub public: Vec<String>,
     pub when_behind: WhenBehind,
+    /// How long a stalled sink may hold the writer before a Stop-mode recording stops, in
+    /// seconds; `None` is the server's `repl.replay.headroom_s` (REPL-36).
+    pub headroom_s: Option<u16>,
 }
 
 impl ReplayDesc {

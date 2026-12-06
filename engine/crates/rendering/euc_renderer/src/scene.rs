@@ -413,7 +413,11 @@ pub struct SceneStats {
     pub uploaded_transforms: u32,
     /// Separate ranges the last upload wrote.
     pub upload_ranges: u32,
+    /// Bytes written from the CPU by the last upload, the header of a new layout included.
     pub uploaded_bytes: u64,
+    /// Bytes the last upload copied on the GPU, from the old instance data to a new layout's
+    /// offsets, in place of writing them again from the CPU (REND-49).
+    pub copied_bytes: u64,
     /// Instances kept in the compact static layout.
     pub compact_instances: u32,
     pub static_cells: u32,
@@ -1599,7 +1603,7 @@ impl GpuScene {
         // checked that this fits ([`Self::room_for`]).
         let counts = self.plan(self.in_use())?;
         if counts != self.tables.counts {
-            self.lay_out(device, DataTables::new(counts))?;
+            self.lay_out(device, DataTables::new(counts), &mut stats)?;
             self.capacity = counts.records;
         }
         if self.materials_dirty {
@@ -1937,23 +1941,42 @@ impl GpuScene {
         self.tables.table_bytes()
     }
 
-    /// Lays the instance data out as `tables` says, in a new buffer, and writes everything in it
-    /// again at this upload: the header, every record, every full instance, the cells and the
-    /// palettes.
-    /// The old buffer goes only once the new one exists, so a failed layout leaves the scene
-    /// drawing as it was.
-    fn lay_out(&mut self, device: &Device, tables: DataTables) -> Result<(), RenderError> {
+    /// Lays the instance data out as `tables` says, in a new buffer (REND-49): every table of the
+    /// old buffer is copied on the GPU to its new offset, and only the header is written from the
+    /// CPU. What changed since the last upload is still dirty and is written after the copy, at
+    /// this upload: a grown table's new entries, a grown palette.
+    ///
+    /// Tables only grow ([`plan_tables`]), so each old table fits its new room. The copy is
+    /// submitted before anything is written to the new buffer, and a submit runs the uploads
+    /// pending before it first, so the writes that follow land after the copy. The old buffer
+    /// goes once the copy is submitted (`destroy_buffer` waits for submitted work), and only once
+    /// the new one exists, so a failed layout leaves the scene drawing as it was.
+    fn lay_out(
+        &mut self,
+        device: &Device,
+        tables: DataTables,
+        stats: &mut SceneStats,
+    ) -> Result<(), RenderError> {
         let data = storage(device, "renderer.scene.data", tables.bytes())?;
+        let old = self.tables;
+        let spans = old.spans().into_iter().zip(tables.spans());
+        let copies: Vec<(u64, u64, u64)> = spans
+            .filter(|((_, len), _)| *len > 0)
+            .map(|((from, len), (to, _))| (entry_bytes(from), entry_bytes(to), entry_bytes(len)))
+            .collect();
+        let source = self.data;
+        device.submit_with("renderer.scene.lay_out", |encoder| {
+            for &(from, to, len) in &copies {
+                encoder.copy_buffer(source, from, data, to, len);
+            }
+        });
+        stats.copied_bytes += copies.iter().map(|&(_, _, len)| len).sum::<u64>();
         device.destroy_buffer(std::mem::replace(&mut self.data, data));
         self.tables = tables;
-        device.write_buffer(self.data, 0, &tables.header())?;
+        let header = tables.header();
+        device.write_buffer(self.data, 0, &header)?;
+        stats.uploaded_bytes += header.len() as u64;
         self.epoch += 1;
-        for slot in 0..self.slots.len() as u32 {
-            self.mark(slot);
-        }
-        self.full_moved = true;
-        self.cells_dirty = true;
-        self.palette_dirty = true;
         Ok(())
     }
 
@@ -2177,6 +2200,18 @@ impl DataTables {
 
     fn bytes(&self) -> u64 {
         entry_bytes(self.entries)
+    }
+
+    /// Each table's first entry and its room in entries, in the buffer's order: records, full
+    /// instances, cells, palette, previous palette.
+    fn spans(&self) -> [(u32, u32); 5] {
+        [
+            (1, self.full - 1),
+            (self.full, self.cells - self.full),
+            (self.cells, self.palette - self.cells),
+            (self.palette, self.prev_palette - self.palette),
+            (self.prev_palette, self.entries - self.prev_palette),
+        ]
     }
 
     /// The header the shaders read: where the full instances, the cells and the two palettes
@@ -3174,16 +3209,13 @@ mod tests {
         assert_eq!(scene.table_bytes().cells, 32 * STATIC_CELL_STRIDE);
         follows_the_cpu(&device, &mut scene, &ids);
 
-        // Palettes: a skeleton that does not fit what is free. Laying the data out again
-        // uploads every table whole, the cost REND-49 takes down to the palettes and header.
+        // Palettes: a skeleton that does not fit what is free. The data is laid out again: the
+        // old tables are copied on the GPU, and the CPU writes only the header, the palettes and
+        // the record and transforms of the instance whose skin changed (REND-49).
+        let before = scene.table_bytes();
         scene.set_skin(ids[3], &joints(1100, 2.0)).unwrap();
         let stats = scene.upload(&device).unwrap();
         assert_eq!(scene.table_bytes().palettes, 4096 * 2 * 48);
-        let whole = u64::from(scene.len()) * STATIC_INSTANCE_BYTES
-            + scene.full.len() as u64 * FULL_INSTANCE_BYTES
-            + scene.cells.len() as u64 * STATIC_CELL_STRIDE
-            + scene.palette.len() as u64 * 96;
-        assert_eq!(stats.uploaded_bytes, whole);
         assert_eq!(
             (
                 scene.len(),
@@ -3194,8 +3226,17 @@ mod tests {
             (1290, 257, 17, 4096)
         );
         assert_eq!(
+            (stats.uploaded_slots, stats.uploaded_transforms),
+            (1, 1),
+            "only the reskinned instance"
+        );
+        assert_eq!(
             stats.uploaded_bytes,
-            1290 * 32 + 257 * 144 + 17 * 32 + 4096 * 96
+            DATA_ENTRY + 4096 * 96 + STATIC_INSTANCE_BYTES + FULL_INSTANCE_BYTES
+        );
+        assert_eq!(
+            stats.copied_bytes,
+            before.records + before.full + before.cells + before.palettes
         );
         follows_the_cpu(&device, &mut scene, &ids);
     }

@@ -100,7 +100,9 @@ pub use codec_plan::{
 };
 #[cfg(feature = "tools")]
 pub use config::ALLOW_INSECURE_KEY;
-pub use config::{resolve_io_threads, IoBackend, TransportConfig, DSCP_EF, MAX_IO_THREADS};
+pub use config::{
+    resolve_io_threads, IoBackend, TransportConfig, DSCP_EF, MAX_IO_THREADS, TRANSPORT_SETTINGS,
+};
 pub use connection::{
     AckState, Connection, ConnectionId, ConnectionState, DisconnectReason, MessageId, Packet,
     ReceivedMessage, MAX_ACK_DELAY_ALLOWANCE_US, MAX_PACKETS_PER_FLUSH, RECV_WINDOW,

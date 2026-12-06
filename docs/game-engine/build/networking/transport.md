@@ -1961,7 +1961,7 @@ review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-22, TRAN-04 | todo |
+| P4 | S | MCP-22, TRAN-04 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-22 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C1). No crate reads a
 session value yet, and none of the `Session` settings is `live`, so `session_open` refuses every
@@ -1976,6 +1976,22 @@ token; any other build, a saved value or a remote config cannot turn it on.
 builder can turn it on, and no saved value, remote config or player can.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (insecure dev tokens).
+
+**Built (review).** `EndpointDesc::apply_session(&SessionValues)` is the session builder's step:
+on a server in a build with the `tools` feature, `net.allow_insecure = true` sets
+`CryptoConfig::insecure_dev`. Any other build compiles the read out and ignores the value, and a
+client endpoint is left as it was. It takes only a `SessionValues`, which Play, `session_open`, a
+test or a server's launch arguments make, each checked against the catalogue;
+`TransportConfig::from_settings` still never reads the key, so a saved value, a project, remote
+config or a player cannot reach it. `net.allow_insecure` is now `live: true`, so `session_open`
+accepts it. `TRANSPORT_SETTINGS` holds the transport's settings file for catalogue checks. Tests in
+`tests/transport.rs`: `a_tools_session_with_allow_insecure_accepts_a_dev_token` (connects with
+`tools`, refused without it, refused when off or absent, a client untouched) and
+`resolved_values_never_reach_allow_insecure`; `settings_cannot_enable_insecure_tokens` still
+passes. Still open:
+- Person check: the security read this WP names (only a `tools` build's session builder can turn
+  it on; no saved value, remote config or player can).
+
 
 ### TRAN-30 Allocation-counting tests count only the measuring thread
 

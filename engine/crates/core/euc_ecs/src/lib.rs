@@ -558,6 +558,9 @@ pub(crate) struct ReflectReg {
     info: euc_reflect::TypeRef,
     get: fn(&World, Entity) -> Option<euc_reflect::Value>,
     set: fn(&mut World, Entity, &euc_reflect::Value) -> Result<(), EcsError>,
+    /// Removes the component through [`World::remove`], so hooks, removal records and the
+    /// `Children` guard apply as for a typed removal (ECS-28).
+    remove: fn(&mut World, Entity) -> Result<(), EcsError>,
     stamp: fn(&World, Entity) -> Option<u32>,
 }
 
@@ -1662,6 +1665,26 @@ impl World {
         }
     }
 
+    /// Removes `entity`'s `component` by name, as [`Self::set_value`] writes it, and returns
+    /// the value it held: `Ok(None)` when the entity had none, which changes nothing. An error
+    /// when the name is unknown or ambiguous, as for [`Self::reflected_info`], or when the
+    /// entity is dead. The removal goes through [`Self::remove`], so hooks and removal records
+    /// see it as a typed removal (ECS-28).
+    pub fn remove_value(
+        &mut self,
+        entity: Entity,
+        component: &str,
+    ) -> Result<Option<euc_reflect::Value>, EcsError> {
+        let reg = self.reflected_reg(component)?;
+        let (get, remove) = (reg.get, reg.remove);
+        self.ensure_alive(entity)?;
+        let Some(value) = get(self, entity) else {
+            return Ok(None);
+        };
+        remove(self, entity)?;
+        Ok(Some(value))
+    }
+
     /// A snapshot is the world as of the last flush: reservations not yet flushed, deferred
     /// operations and queued events are not in it, so take it at a sync point. It keeps entity
     /// ids exactly (an `Entity` inside a component is stored as its id and never remapped) and
@@ -1761,6 +1784,7 @@ impl World {
                 })?;
                 world.insert(entity, component)
             },
+            remove: |world, entity| world.remove::<T>(entity),
             stamp: |world, entity| world.component_stamp::<T>(entity),
         });
         if self.codecs.iter().any(|codec| codec.name == name) {
@@ -2825,7 +2849,11 @@ impl World {
                 self.location[swapped.index as usize] = Some(loc);
             }
         }
-        self.free.push(entity.index);
+        // A slot at the last generation is retired, never reused, so no id is ever handed out
+        // twice (module rule 3, ECS-27). It stays dead and off the free list for good.
+        if !is_retired(self.generations[entity.index as usize]) {
+            self.free.push(entity.index);
+        }
     }
 
     fn has_table<T: Component>(&self, entity: Entity) -> bool {
@@ -2965,9 +2993,10 @@ impl World {
         rows
     }
 
-    /// The free list a snapshot writes: `None` when it is the dead indices in ascending order,
-    /// which is what a restore derives, so worlds that never needed it keep their bytes (ECS-21).
-    /// The free list is always a permutation of the dead indices, so ascending is the test.
+    /// The free list a snapshot writes: `None` when it is the dead, unretired indices in
+    /// ascending order, which is what a restore derives, so worlds that never needed it keep
+    /// their bytes (ECS-21). The free list is always a permutation of the dead indices whose
+    /// slots are not retired (ECS-27), so ascending is the test.
     fn free_for_snapshot(&self) -> Option<Vec<u32>> {
         (!self.free.windows(2).all(|pair| pair[0] < pair[1])).then(|| self.free.clone())
     }
@@ -2975,7 +3004,7 @@ impl World {
     /// Every restore's first change. It checks first, so a refusal leaves the world as it was:
     /// no reservations may be pending here, because the commands holding them would write into
     /// whichever entity the restored world later gives those ids; and a snapshot's free list
-    /// must be a permutation of its dead indices.
+    /// must be a permutation of its dead indices whose slots are not retired (ECS-27).
     fn restore_entity_state(
         &mut self,
         generations: Vec<u32>,
@@ -2991,7 +3020,7 @@ impl World {
             return Err(EcsError::Snapshot("entity header mismatch".into()));
         }
         if let Some(free) = &free {
-            check_free_list(free, &alive)?;
+            check_free_list(free, &alive, &generations)?;
         }
         // The checks passed: removal records from before the restore describe another world.
         self.reset_removals();
@@ -3008,8 +3037,11 @@ impl World {
         self.free = free.unwrap_or_else(|| {
             self.alive
                 .iter()
+                .zip(&self.generations)
                 .enumerate()
-                .filter_map(|(index, alive)| if *alive { None } else { Some(index as u32) })
+                .filter_map(|(index, (alive, generation))| {
+                    (!*alive && !is_retired(*generation)).then_some(index as u32)
+                })
                 .collect()
         });
         self.archetypes.clear();
@@ -3098,13 +3130,24 @@ struct EntitySnap {
     free: Option<Vec<u32>>,
 }
 
-/// A snapshot's free list must hold each of its dead indices exactly once (ECS-21).
-fn check_free_list(free: &[u32], alive: &[bool]) -> Result<(), EcsError> {
+/// Whether a slot at `generation` is retired: it reached the last generation, so it is never
+/// reused (ECS-27).
+fn is_retired(generation: u32) -> bool {
+    generation == u32::MAX
+}
+
+/// A snapshot's free list must hold each of its dead, unretired indices exactly once (ECS-21,
+/// ECS-27). `generations` has `alive`'s length, checked before.
+fn check_free_list(free: &[u32], alive: &[bool], generations: &[u32]) -> Result<(), EcsError> {
     let bad = |what: String| EcsError::Snapshot(format!("free list: {what}"));
-    let dead = alive.iter().filter(|alive| !**alive).count();
+    let dead = alive
+        .iter()
+        .zip(generations)
+        .filter(|(alive, generation)| !**alive && !is_retired(**generation))
+        .count();
     if free.len() != dead {
         return Err(bad(format!(
-            "{} entries for {dead} dead entities",
+            "{} entries for {dead} dead, unretired entities",
             free.len()
         )));
     }
@@ -3113,6 +3156,9 @@ fn check_free_list(free: &[u32], alive: &[bool]) -> Result<(), EcsError> {
         match alive.get(index as usize) {
             None => return Err(bad(format!("index {index} past the entities"))),
             Some(true) => return Err(bad(format!("index {index} is alive"))),
+            Some(false) if is_retired(generations[index as usize]) => {
+                return Err(bad(format!("index {index} is retired")));
+            }
             Some(false) if seen[index as usize] => return Err(bad(format!("index {index} twice"))),
             Some(false) => seen[index as usize] = true,
         }

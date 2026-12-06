@@ -847,7 +847,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POST-06 | todo |
+| P4 | S | POST-06 | review |
 
 **Goal.** Filed by the POST-06 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-POST-06b and C1; `reviews/done-sweep/retro-POST-06.md` S1). AMD's MIT
 notice for FSR 1 is in `fsr.rs` and `engine/licence_texts/fidelityfx-fsr.txt`, but
@@ -866,6 +866,23 @@ refuses one that does not. A `check-licences` (or deny-step) line fails when a f
 `engine/licence_texts/` is neither a crate's override nor on the ported list.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (notices), POST-06.
+
+**Built (review).** `engine/licence_texts/ported.ron` lists code ported into first-party crates
+(`krate`, `notice`, `why`); its one entry is `euc_post` with `fidelityfx-fsr.txt`. `euc_package`
+embeds the list and each notice at build time (`PORTED_RON`, `PORTED_TEXTS`,
+`notices::ported_notices`), so a pack never depends on `--licence-texts` or on whether the engine
+crates reach a game as path or git dependencies. `Notices::new` keeps the entries whose crate the
+build links, writes each into `NOTICES.txt` under "Code ported into first-party crates" (with its
+`why` and the full text) and lists it in `notices.json` (`ported`: crate, notice, text hash), and
+refuses a build that links such a crate without its notice text. Every pack goes through
+`Notices::new`, the desktop archive, the store builds and the web release, so the client-ship pack
+is refused too. A build that does not link `euc_post` carries nothing new. Tests (`euc_package`
+`src/notices.rs`): `a_package_linking_euc_post_carries_the_fsr_notice`,
+`a_package_linking_ported_code_without_its_notice_is_refused` (`Notices::with_ported` with the
+text taken away), and `every_licence_text_is_an_override_or_a_ported_notice`, which fails when a
+file under `engine/licence_texts/` is neither a locked crate's override (`<crate>.txt` or
+`<crate>-<version>.txt`) nor on `ported.ron`, or when the list and the embedded texts disagree.
+It runs with the crate's tests in `xtask ci`, in place of a separate `check-licences` step.
 
 ### PKG-26 Publish and strip the shared libraries a pack ships
 

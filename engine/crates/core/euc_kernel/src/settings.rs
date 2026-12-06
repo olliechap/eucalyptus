@@ -17,6 +17,28 @@ pub const KERNEL_SETTINGS: &str =
 /// The file a game saves its kernel settings in, inside its `config/` folder.
 pub const KERNEL_CONFIG_FILE: &str = "runtime-kernel.ron";
 
+/// The platform's settings file, built in for the two the kernel reads at boot,
+/// `plat.crash_handler` and `plat.hang_timeout_s` (PLAT-22).
+pub const PLATFORM_SETTINGS: &str =
+    include_str!("../../../../../docs/game-engine/modules/core/platform.settings.ron");
+
+/// The file a game saves its platform settings in, inside its `config/` folder.
+pub const PLATFORM_CONFIG_FILE: &str = "platform.ron";
+
+/// The platform's settings for a game, from `config/platform.ron` over the platform's rows (a
+/// missing folder or file keeps every default). The kernel reads only the crash rows from it.
+pub fn platform_settings(config: &Path) -> Result<Resolved, String> {
+    let path = config.join(PLATFORM_CONFIG_FILE);
+    let saved = match std::fs::read_to_string(&path) {
+        Ok(text) => Values::from_ron(&text).map_err(|err| format!("{}: {err}", path.display()))?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Values::new(),
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    };
+    let module = ModuleSettings::from_ron(PLATFORM_SETTINGS)
+        .expect("the platform's settings file reads (a test checks it)");
+    Ok(Catalogue::new(vec![module]).resolve(&saved, None))
+}
+
 /// The kernel's settings catalogue: [`KERNEL_SETTINGS`] alone.
 pub fn kernel_catalogue() -> Catalogue {
     let module = ModuleSettings::from_ron(KERNEL_SETTINGS)
@@ -75,7 +97,10 @@ impl AppDesc {
     /// `config/` folder and the session's values (Play's `--pie-setting` flags).
     pub fn from_game_config(config: &Path, session: &Values) -> Result<Self, String> {
         let resolved = kernel_settings(config, session)?;
-        Self::from_settings(&resolved).map_err(|err| err.to_string())
+        let mut desc = Self::from_settings(&resolved).map_err(|err| err.to_string())?;
+        desc.read_crash_settings(&platform_settings(config)?)
+            .map_err(|err| err.to_string())?;
+        Ok(desc)
     }
 }
 
@@ -106,6 +131,24 @@ mod tests {
         assert!(catalogue
             .setting("kernel.shuffle_seed")
             .is_some_and(|s| s.live));
+    }
+
+    #[test]
+    fn a_games_platform_config_sets_the_crash_rows() {
+        // PLAT-22: `config/platform.ron` beside the kernel's file.
+        let dir = temp_config("crash", None);
+        let desc = AppDesc::from_game_config(&dir, &Values::new()).unwrap();
+        assert_eq!(desc.crash_handler, crate::CrashHandler::OutOfProcess);
+        assert_eq!(desc.hang_timeout_s, 10);
+        std::fs::write(
+            dir.join(PLATFORM_CONFIG_FILE),
+            "{\n    \"plat.crash_handler\": \"off\",\n    \"plat.hang_timeout_s\": 45,\n}\n",
+        )
+        .unwrap();
+        let desc = AppDesc::from_game_config(&dir, &Values::new()).unwrap();
+        assert_eq!(desc.crash_handler, crate::CrashHandler::Off);
+        assert_eq!(desc.hang_timeout_s, 45);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

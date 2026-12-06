@@ -1249,7 +1249,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-03 | todo |
+| P4 | S | PLAT-03 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PLAT-03 done ruling (`reviews/done-sweep/batch16-ruling-b.md` B5). Nothing calls
 `Watchdog::start`, `check_in`, `mark_zone` or `CrashHook::install`. The kernel calls `check_in` each
@@ -1261,6 +1261,34 @@ crash report's `report*.json` slot.
 zone; stalls past the cap leave a crash report's slot free.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (crash and hang reports).
+
+**Built (review).** The client starts crash handling and the kernel's loops carry a heartbeat.
+`AppDesc` reads `plat.crash_handler` (`CrashHandler::OutOfProcess`, `InProcess` or `Off`) and
+`plat.hang_timeout_s` (1 to 300 s, default 10) through `read_crash_settings`, from
+`from_settings` and, for a game, from its `config/platform.ron` in `from_game_config`; both
+settings are now `live`. `euc_client`, when it has a crash folder (not offscreen, not in a
+browser) and the handler is not `off`, installs `CrashHook` into `euc_diagnostics::crash_dir` of
+its logs folder with `EUC_BUILD_ID` (or `dev`), starts a `Watchdog` at the timeout, and checks in
+at every `end_frame`, marking `client.end_frame`; a second client in the process finds the hook
+installed and starts no watchdog. Until a separate crash process exists, `out_of_process` installs
+the same in-process handler. The kernel takes no platform types (it does not link
+`euc_platform`): `App::set_heartbeat` takes a `Heartbeat` (`check_in`, `mark_zone`), and every
+frame of `step_frames` and every networked tick (`step_net_ticks`, `run_server`) checks in, with
+each phase marking its zone first (`FramePhase::zone`: `kernel.tick` and so on);
+`App::crash_settings` hands a server binary the two values. `mark_zone` now allocates only on a
+thread's first call, so the loops stay allocation-free. Hang reports have names of their own,
+`hang.json` to `hang-4.json` (`HANG_REPORT_NAMES`); a stall past the cap is counted, not written,
+so repeated stalls never take a crash report's `report*.json` slot. Tests: `euc_platform`
+`tests/crash/unix.rs` `hang_reports_name_each_zone_and_never_take_a_crash_reports_slot` (a child
+marks two threads, stalls six times and then panics; diagnostics' reader finds four hang reports
+naming both zones and the panic at `report.json`); `euc_kernel`
+`app_desc_reads_the_crash_settings`, `frames_and_net_ticks_check_in_with_the_watchdog` and
+`a_games_platform_config_sets_the_crash_rows`.
+
+Still open:
+- Person check: the client's start-up path has no automated test, since it needs a window. Run
+  a windowed game, break in a debugger past `plat.hang_timeout_s`, and find `hang.json` in the
+  logs folder's `crashes/<session>/`.
 
 ### PLAT-23 load_or_quarantine caps the save it reads
 

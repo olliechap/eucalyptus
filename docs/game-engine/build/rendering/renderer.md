@@ -4577,7 +4577,7 @@ after each, and pins a palette growth's uploaded bytes at every table whole (REN
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | REND-48 | todo |
+| P4w | S | REND-48 | review |
 
 **Goal.** Filed by the REND-48 review (`reviews/p4w-pr912-review.md` C2). Since REND-48 packs the
 scene's per-instance tables into one buffer, any table that outgrows its room lays the whole buffer
@@ -4592,6 +4592,19 @@ hundreds of MB near `r.max_instances`.
 growth's uploaded bytes drop to the palettes plus the header.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+**Built (review).** `GpuScene::lay_out` creates the new buffer, submits one copy of each of the
+five tables from the old buffer to its new offset (tables only grow, so each fits), then destroys
+the old buffer and writes the 16-byte header. It no longer marks every slot, the cells or the
+palettes dirty: what changed since the last upload is still dirty and is written after the copy,
+since a submit runs the uploads pending before it first. `SceneStats::copied_bytes` counts the
+copy, and `uploaded_bytes` now counts a new layout's header. In
+`every_table_grows_in_turn_and_the_gpu_follows_the_cpu`, the palette growth's upload falls from
+every table (1290 records, 257 full instances, 17 cells and the palettes, 472,048 bytes) to the
+header, the palettes and the reskinned instance's record and transforms (16 + 393,216 + 32 + 144
+bytes), the copy is every old table, and the GPU still reads back what the CPU holds after each
+growth. Still open:
+- Person check: a renderer review.
 
 ### REND-50 Every per-view grace on the renderer's eight frames
 
