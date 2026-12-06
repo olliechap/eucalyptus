@@ -604,7 +604,7 @@ cross-module readers printed, rather than also requiring the owning module to li
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-34 | todo |
+| P4w | M | RHI-34 | review |
 
 **Goal.** Filed by the #907 review (`reviews/p4w-pr907-review.md` C3). On a page every hardware
 GPU gets no recommended preset. The browser reports no video memory (`vram_mb` is 0), and
@@ -621,6 +621,44 @@ rank, without a blocking call and without a validation error; the first launch r
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (the probe);
 [rhi.md](../../modules/rendering/rhi.md) (RHI-34).
+
+**Built (review).** Provisional on: nothing. Of the two ways, the WP chose the canned pass
+read back without waiting: it keeps the probe on the bands SET-02 calibrated, while a ranking
+from `GPUAdapterInfo` would need a vendor and architecture table nobody has measured, and
+`wgpu` 30 drops those fields on the web (`map_adapter_info` keeps only the description).
+
+- `euc_rhi::start_timed_pass` / `TimedPassProbe` (`src/timed_pass.rs`): the pipeline is made at
+  once (`PipelineCache::get_or_create`); the first `poll` that finds it ready submits the
+  warm-up passes and `desc.passes` timed ones in one submit, each between its own pair of
+  timestamps, resolved and read in the same encoder; a later `poll` takes the readback
+  (`TimestampReadback::try_take`) and answers once with a `TimedPass` on `GpuTimestamps`. A
+  pending pipeline holds the submit, a failed one is the answer's error, and the budget does
+  not apply. A device without GPU timestamps gets `RhiError::Unsupported`, since nothing else
+  times the pass without waiting. Dropping the probe frees its target and pool.
+- `euc_settings::PendingFacts` (`src/gpu.rs`), from `start_device_facts(_with)` or
+  `PendingFacts::start(device, facts, desc)`: the adapter info's facts, with the pass's 1080p
+  time filled in when it lands; `poll` gives `Some(known_facts(..))` once. A software adapter,
+  or a device that cannot start the pass, answers on the first poll untimed.
+- `euc_client`: on a first launch whose `device_facts` are `None` on a device that cannot wait
+  (`Device::waits_block`), `OpenWindow::open_on` starts `PendingFacts`, and `begin_frame`
+  polls it; when it lands, `rank_gpu` runs `PlayerSettings::first_launch`, reports the
+  recommended preset and calls `apply_settings`. Facts that still cannot rank the GPU are
+  reported once, as before. `Client::ranking_gpu` and `Client::rank_gpu_later` expose it.
+  Natively nothing changes: the blocking pass still runs before the first frame.
+- Tests: `euc_rhi` `a_page_times_the_canned_pass_without_waiting`; `euc_settings`
+  `a_page_ranks_a_hardware_gpu_without_waiting` (a page GPU's facts on lavapipe under
+  `simulate_page(true)`: timed, rankable, the first launch records a preset at most Medium,
+  no validation error); `euc_client` `a_page_ranks_its_gpu_over_its_first_frames`.
+
+Still open:
+- A page without the `timestamp-query` feature (Safari today, and Firefox without the flag)
+  still gets no recommended preset, and the client says so.
+- The first frames on a page draw at the store's defaults until the ranking lands and the
+  preset is applied (a few frames: the pass is one submit).
+- Person check: on a WebGPU browser with `timestamp-query` and a hardware GPU, the first launch
+  logs "the GPU on this page recommends …" and the first-launch card shows that preset.
+  Chrome rounds timestamps to 100 µs unless its developer flag is on, about 1% of the
+  reference GPU's 720p pass.
 
 ## Module rules for implementers
 

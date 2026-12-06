@@ -198,6 +198,181 @@ pub fn run_timed_pass(device: &Device, desc: &TimedPassDesc) -> Result<TimedPass
     })
 }
 
+/// The canned pass started without waiting (SET-14): what a page runs, where
+/// [`run_timed_pass`] cannot wait. [`TimedPassProbe::poll`] it once a frame until it answers.
+///
+/// Its pipeline is made at once and the passes are submitted on the first poll that finds it
+/// ready, all in one submit: the warm-up passes, then `desc.passes` timed ones, each between its
+/// own pair of timestamps, resolved and read in the same encoder. `desc.budget` does not apply,
+/// since nothing waits. It needs GPU timestamps: a device without them gets
+/// [`RhiError::Unsupported`] from [`start_timed_pass`], since a page cannot time the pass by
+/// the wall clock without waiting for it.
+pub struct TimedPassProbe {
+    device: Device,
+    width: u32,
+    height: u32,
+    warmup_passes: u32,
+    passes: u32,
+    pipeline: crate::PipelineHandle,
+    target: Option<crate::Texture>,
+    pool: Option<crate::TimestampPool>,
+    readback: Option<crate::TimestampReadback>,
+    started: Instant,
+    answered: bool,
+}
+
+/// Starts the canned pass on `device` without waiting for anything (see [`TimedPassProbe`]).
+/// Works natively too; a native caller that can wait gets a steadier answer from
+/// [`run_timed_pass`], whose wall-clock budget runs more passes.
+pub fn start_timed_pass(device: &Device, desc: &TimedPassDesc) -> Result<TimedPassProbe, RhiError> {
+    device.alive()?;
+    if !device.caps().timestamps {
+        return Err(RhiError::Unsupported(
+            "GPU timestamps: the timed pass cannot be read without waiting otherwise",
+        ));
+    }
+    let library = ShaderLibrary::new();
+    let mut pipeline_desc =
+        GraphicsPipelineDesc::new("euc_rhi.timed_pass", library.stage(SHADER, "vs"));
+    pipeline_desc.fragment = Some(library.stage(SHADER, "fs"));
+    pipeline_desc.color_targets = vec![ColorTarget::new(Format::Rgba8Unorm)];
+    let pipeline = device
+        .pipeline_cache()
+        .get_or_create(&PipelineDesc::Graphics(pipeline_desc), &library);
+    Ok(TimedPassProbe {
+        device: device.clone(),
+        width: desc.width.max(1),
+        height: desc.height.max(1),
+        warmup_passes: desc.warmup_passes,
+        passes: desc.passes.max(1),
+        pipeline,
+        target: None,
+        pool: None,
+        readback: None,
+        started: Instant::now(),
+        answered: false,
+    })
+}
+
+impl TimedPassProbe {
+    /// The timing once the GPU has run the passes, `None` before. Never blocks: it polls the
+    /// device without waiting, and submits the passes once their pipeline is ready (on a page a
+    /// pipeline settles on a later poll). Answers once; later calls return `None`.
+    pub fn poll(&mut self) -> Option<Result<TimedPass, RhiError>> {
+        if self.answered {
+            return None;
+        }
+        self.device.poll();
+        let answer = match self.readback.as_mut() {
+            None => self.submit().err().map(Err),
+            Some(readback) => readback
+                .try_take()
+                .map(|read| read.and_then(|ns| self.timing(&ns))),
+        };
+        if answer.is_some() {
+            self.answered = true;
+            self.free();
+        }
+        answer
+    }
+
+    /// Submits the passes once the pipeline is ready; `Ok` while it is still pending.
+    fn submit(&mut self) -> Result<(), RhiError> {
+        let cache = self.device.pipeline_cache();
+        match cache.status(self.pipeline) {
+            PipelineStatus::Pending => return Ok(()),
+            PipelineStatus::Failed => {
+                return Err(RhiError::Pipeline(
+                    cache
+                        .error(self.pipeline)
+                        .unwrap_or_else(|| "the timed pass pipeline failed".into()),
+                ))
+            }
+            PipelineStatus::Ready => {}
+        }
+        let device = &self.device;
+        let target = device.create_texture(&TextureDesc::d2(
+            "euc_rhi.timed_pass.target",
+            self.width,
+            self.height,
+            Format::Rgba8Unorm,
+            TextureUsage::COLOR_TARGET,
+        ))?;
+        self.target = Some(target);
+        let slots = self.passes * 2;
+        let pool = device.create_timestamp_pool(slots)?;
+        self.pool = Some(pool);
+        let (pipeline, warmup, passes) = (self.pipeline, self.warmup_passes, self.passes);
+        let mut readback = None;
+        device.submit_with("euc_rhi.timed_pass", |encoder| {
+            for pass in 0..warmup + passes {
+                let timestamps = pass.checked_sub(warmup).map(|timed| PassTimestamps {
+                    begin: Some(pool.at(timed * 2)),
+                    end: Some(pool.at(timed * 2 + 1)),
+                });
+                encoder.begin_render_pass(&RenderPassDesc {
+                    label: "euc_rhi.timed_pass".into(),
+                    color: vec![ColorAttachment::clear(target, [0.0; 4])],
+                    depth: None,
+                    timestamps,
+                });
+                encoder.set_pipeline(pipeline);
+                encoder.draw(3, 1, 0, 0);
+                encoder.end_render_pass();
+            }
+            encoder.resolve_timestamps(pool, 0, slots);
+            readback = Some(encoder.read_timestamps(pool, 0, slots));
+        });
+        self.readback = Some(readback.expect("recorded above")?);
+        Ok(())
+    }
+
+    /// The timing from the timed passes' timestamps, in nanoseconds.
+    fn timing(&self, ns: &[f64]) -> Result<TimedPass, RhiError> {
+        let mut times: Vec<f64> = ns
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[begin, end]| (end - begin) / 1.0e6)
+            .filter(|ms| *ms > 0.0 && ms.is_finite())
+            .collect();
+        if times.is_empty() {
+            return Err(RhiError::Readback(
+                "the timed pass read no time: its timestamps were empty".into(),
+            ));
+        }
+        times.sort_by(f64::total_cmp);
+        Ok(TimedPass {
+            adapter: self.device.info().name.clone(),
+            width: self.width,
+            height: self.height,
+            passes: times.len() as u32,
+            median_ms: times[times.len() / 2],
+            fastest_ms: times[0],
+            clock: PassClock::GpuTimestamps,
+            elapsed: self.started.elapsed(),
+        })
+    }
+
+    fn free(&mut self) {
+        if let Some(target) = self.target.take() {
+            self.device.destroy_texture(target);
+        }
+        if let Some(pool) = self.pool.take() {
+            self.device.destroy_timestamp_pool(pool);
+        }
+        self.readback = None;
+    }
+}
+
+impl Drop for TimedPassProbe {
+    /// A probe dropped before it answered frees its target and pool; the GPU keeps them until
+    /// the passes it submitted have finished.
+    fn drop(&mut self) {
+        self.free();
+    }
+}
+
 /// Runs the canned pass on the best adapter, or `None` when the machine has none.
 pub fn run_timed_pass_headless(desc: &TimedPassDesc) -> Result<Option<TimedPass>, RhiError> {
     match Device::headless() {

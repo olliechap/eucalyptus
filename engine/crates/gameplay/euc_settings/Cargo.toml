@@ -36,6 +36,8 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# tests/settings.rs keeps a page's rules on a native device (`Device::simulate_page`, SET-14).
+euc_rhi = { workspace = true, features = ["test-support"] }
 # tests/phase3.rs builds post profile rules; its lock tests need the `post` feature.
 euc_post = { workspace = true }
 # The surface's tests call it through a registry, as a host does.
