@@ -1174,7 +1174,8 @@ panic's unwind); `euc_replication` `tests/handshake.rs`
 `a_recording_is_finished_by_the_shutdown_hook_not_the_drop` (the file is whole while the server
 is still alive) and `a_recording_left_by_a_panic_is_finished_by_the_drop`, and
 `the_shutdown_hook_waits_at_least_the_floor_and_at_most_the_limit`. Not built: draining
-jobs against the limit and logging jobs still running (the pool drains when the app drops).
+jobs against the limit and logging jobs still running (the pool drains when its last owner drops,
+which since KERN-15 may be the client and not the app).
 
 ### KERN-28 Every standard material domain in the game client
 
@@ -1572,6 +1573,38 @@ consent is covered only at the driver level (TELE-23): Session allowed, Perf not
 
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) ("Network and
 session events"), KERN-35.
+
+### KERN-41 An app on a shared pool gets the pool it asked for
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | KERN-15 | review |
+
+**Goal.** Filed by the #935 post-merge review (`reviews/p4-pr935-postmerge-review.md`, F1 to F3).
+`Client::app` built the game's app on the client's pool whatever `desc.job_mode` and
+`desc.workers` asked for (Shuffle aside), so an app asked to be deterministic on a Normal client
+ran Normal with no error. Nothing showed that a deterministic app's jobs keep their order now
+that decode jobs share its pool, and the KERN-27 text still said the pool drains when the app
+drops.
+
+**Built (review).** `App::with_jobs`, and so `Client::app`, refuses with
+`KernelError::JobPoolMismatch` (the mode and workers asked for, and the pool's) when
+`desc.job_mode` is not the pool's mode, or `desc.workers` is set to a count the pool does not
+run in that mode. `Client::app` still gives a Shuffle app a pool of its own. The KERN-27 entry
+and the module spec say the pool drains when its last owner drops. Tests:
+- `euc_kernel` `a_deterministic_app_on_a_shared_pool_keeps_its_order_under_decode_traffic`: a
+  Deterministic or wrong-count app is refused on a Normal pool of 3; on a shared Deterministic
+  pool of 3, the app's 96 nested jobs end in the order a pool of its own gives, run after run,
+  while another thread spawns and waits on decode jobs on the same pool, until at least 20 of
+  them have run among the app's (0 failures in 300 runs).
+- `euc_client` `the_games_app_shares_the_clients_job_pool` adds the two refusals through
+  `Client::app`.
+
+Still open: the review's Info notes (a game that reserves the client's pool sizes `queue_depth`
+for decode bursts as well as a wave; the client-dropped-first case) are left for IO-12 and the
+game's wiring of `Client::app`.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (KERN-15).
 
 ## Module rules for implementers
 

@@ -622,4 +622,25 @@ fn the_games_app_shares_the_clients_job_pool() {
         shuffled.shared_jobs(),
         client.jobs()
     ));
+    // KERN-41: a mode or worker count the pool does not run is refused, not quietly dropped.
+    for asked in [
+        euc_kernel::AppDesc {
+            job_mode: euc_kernel::JobMode::Deterministic {
+                single_thread: false,
+            },
+            ..kernel
+        },
+        euc_kernel::AppDesc {
+            workers: Some(2),
+            ..kernel
+        },
+    ] {
+        assert!(matches!(
+            client.app(asked),
+            Err(euc_kernel::KernelError::JobPoolMismatch {
+                pool_workers: 3,
+                ..
+            })
+        ));
+    }
 }

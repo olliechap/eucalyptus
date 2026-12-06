@@ -569,7 +569,9 @@ impl Client {
     /// The pool's mode is the client's (its `kernel.job_mode`, Normal or
     /// Deterministic). `JobMode::Shuffle` keeps a pool of its own: a shuffled pool has no
     /// workers and runs only the jobs someone waits for, so the window's streaming decode,
-    /// which nothing waits for, would never run on it.
+    /// which nothing waits for, would never run on it. Any other `desc.job_mode`, or a
+    /// `desc.workers` the pool does not run, is refused with `KernelError::JobPoolMismatch`
+    /// rather than run on the client's pool as it is (KERN-41).
     pub fn app(&self, desc: AppDesc) -> Result<euc_kernel::App, euc_kernel::KernelError> {
         match desc.job_mode {
             JobMode::Shuffle { .. } => euc_kernel::App::new(desc),
