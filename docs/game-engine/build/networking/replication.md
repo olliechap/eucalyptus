@@ -2999,6 +2999,7 @@ ticks are paced by tick count against the measured rate, not by a wall clock. St
 - Person check: a networking review (module rule 4).
 - The first second of a recording still has only the 8-buffer pool (about 1 s of the spec model's
   stream), so a sink that stalls at the very start can stop it sooner than the headroom.
+- The stall test was timing-dependent and the pool's size could vary by one buffer; REPL-44 fixes both.
 
 ### REPL-37 Replication tooling follow-ups
 
@@ -3425,3 +3426,34 @@ with `repl.replay.headroom_s` up to 60. On Windows that is commit charge.
 
 **Review.** Owned by networking and security: it is a server memory bound that clients can
 push. Networking code gets a person's review (module rule 4).
+
+### REPL-44 The replay stall test stalls the writer on every run
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | REPL-36 | review |
+
+**Goal.** Filed from the #932 gate, against REPL-36 as #927 brought it in (the post-merge review of
+#927, `reviews/p4-pr927-postmerge-review.md`, read the stall tests as passing).
+`a_stall_inside_the_headroom_keeps_recording_and_one_past_it_stops_once` failed about one run in
+20 on main 1e365ccb and in the full ci at 5293680c ("it stopped about 3 s into the stall: tick 362",
+outside the 240..360 window). Two causes:
+- The test never stalled the writer. `warm` closes its last chunk, so the `end_chunk` after the sink
+  was shut closed nothing, and the writer never wrote while the sink was shut. The recording
+  stopped only because the tick thread filled buffers faster than the writer compressed them, a
+  race whose end point moved with the machine's load.
+- The writer sized the pool from the tick count and raw bytes in two separate atomics, which the
+  tick thread stored after handing each buffer over. A read that paired one hand-over's ticks with
+  a later one's bytes measured a higher rate, so the pool could reach 25 buffers instead of 24.
+
+**Built (review).** Each `Job::Data` carries the tick count at its hand-over, and the writer
+sizes the pool from the raw bytes it has itself been handed over that tick count, so the pool's
+size depends only on the stream and not on when the writer reads. The two atomics are gone. The test
+records one tick after the sink is shut, closes that chunk, and waits (`stuck`) until the writer
+has returned the chunk's buffer and is held writing it, so both stalls start at the same point
+on every run; the 240..360 window and the 2 s and 5 s stalls are unchanged, still paced by tick
+count. The 5 s stall now stops the recording at tick 345 (3.7 s in) on every run. With the fix, 300 runs in a row passed, and so did the whole `euc_replication` suite.
+Before it, 8 of 300 runs of the test-only half failed (all 25-buffer pools), and 1 of 20 runs of
+the original failed on main.
+
+**Review.** Networking code, a person's review (module rule 4).

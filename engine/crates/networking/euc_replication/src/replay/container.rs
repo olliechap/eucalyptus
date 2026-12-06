@@ -224,8 +224,16 @@ pub struct ReplayManifest {
 }
 
 enum Job {
-    Data(Vec<u8>),
-    EndChunk { first_tick: u64, ticks: u32 },
+    /// A full buffer, and the ticks recorded when it was handed over, so the writer sizes the
+    /// pool from the stream it has been given and not from a tick count read apart from it.
+    Data {
+        data: Vec<u8>,
+        ticks: u64,
+    },
+    EndChunk {
+        first_tick: u64,
+        ticks: u32,
+    },
     Finish,
 }
 
@@ -239,10 +247,6 @@ struct Shared {
     /// unparks after returning a buffer and as it ends, so a hand-over wakes at once (REPL-40).
     /// Unset in Stop mode, which never parks.
     waiter: std::sync::OnceLock<std::thread::Thread>,
-    /// The tick thread's ticks and raw bytes handed over, which the writer reads to size the
-    /// pool by seconds (REPL-36).
-    ticks: AtomicU64,
-    raw_bytes: AtomicU64,
     /// Buffers in the pool, the writer's additions included, and buffers the writer returned.
     buffers: AtomicU64,
     returned: AtomicU64,
@@ -384,6 +388,9 @@ impl ChunkWriter {
                 let mut blocks: Vec<u8> = Vec::new();
                 let mut index: Vec<(u64, u64)> = Vec::new();
                 let mut high = 2 * BLOCK_BYTES;
+                // Raw bytes handed over so far, which with each buffer's tick count sizes the
+                // pool by seconds (REPL-36).
+                let mut raw = 0u64;
                 let block = |raw: &[u8], blocks: &mut Vec<u8>| {
                     let at = blocks.len();
                     blocks.extend_from_slice(&(raw.len() as u32).to_le_bytes());
@@ -398,7 +405,8 @@ impl ChunkWriter {
                 while let Ok(job) = rx.recv() {
                     let last = matches!(job, Job::Finish);
                     match job {
-                        Job::Data(mut data) => {
+                        Job::Data { mut data, ticks } => {
+                            raw += data.len() as u64;
                             pending.extend_from_slice(&data);
                             let mut cut = 0;
                             while pending.len() - cut >= BLOCK_BYTES {
@@ -416,11 +424,8 @@ impl ChunkWriter {
                             // Sized by seconds once a second of stream has been seen: more
                             // buffers, made here, never on the tick thread (REPL-36).
                             // Wait mode waits for the writer instead, so its pool stays as it is.
-                            let ticks = theirs.ticks.load(Ordering::Relaxed);
                             if !wait && ticks as f64 >= tick_rate {
-                                let rate = theirs.raw_bytes.load(Ordering::Relaxed) as f64
-                                    / ticks as f64
-                                    * tick_rate;
+                                let rate = raw as f64 / ticks as f64 * tick_rate;
                                 let want = pool_for(headroom_s, rate) as u64;
                                 while theirs.buffers.load(Ordering::Relaxed) < want
                                     && pool_tx.try_send(Vec::with_capacity(high)).is_ok()
@@ -621,17 +626,13 @@ impl ChunkWriter {
         };
         self.raw_bytes += self.buf.len() as u64;
         let full = std::mem::replace(&mut self.buf, next);
-        self.send(Job::Data(full));
+        let ticks = self.ticks;
+        self.send(Job::Data { data: full, ticks });
         self.sent_data += 1;
         let held = self
             .sent_data
             .saturating_sub(self.shared.returned.load(Ordering::Acquire));
         self.high_water = self.high_water.max(held);
-        // Relaxed: the writer only sizes the pool from them.
-        self.shared.ticks.store(self.ticks, Ordering::Relaxed);
-        self.shared
-            .raw_bytes
-            .store(self.raw_bytes, Ordering::Relaxed);
     }
 
     /// Buffers in the pool now: eight, then as many as the headroom needs (REPL-36).
@@ -1149,6 +1150,18 @@ mod tests {
         assert_eq!(pool_for(60, f64::INFINITY), MAX_POOL_BUFFERS);
     }
 
+    /// Waits until the writer has returned the closed chunk's buffer and is held writing the
+    /// chunk, its one job left, so the stall starts at the same point on every run (REPL-44).
+    fn stuck(writer: &ChunkWriter) {
+        for _ in 0..5_000 {
+            if writer.pending() == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(writer.pending(), 1, "the writer is held on the chunk");
+    }
+
     /// REPL-36: in Stop mode, with ticks paced at 60 Hz by the tick count (the test's clock),
     /// a sink stalled for less than the 3 s headroom keeps the recording; one stalled past it
     /// stops the recording once and says why.
@@ -1163,7 +1176,11 @@ mod tests {
         let headroom = writer.headroom_ms().unwrap();
         assert!((3_000..3_600).contains(&headroom), "{headroom} ms");
         sink.shut(true);
+        // `warm` closed its last chunk, so a tick opens one for the writer to stall on.
+        tick_of_4k(&mut writer, tick);
+        tick += 1;
         writer.end_chunk(); // The writer stalls writing this chunk.
+        stuck(&writer);
         for _ in 0..120 {
             tick_of_4k(&mut writer, tick);
             tick += 1;
@@ -1183,9 +1200,12 @@ mod tests {
         let sink = Gated::default();
         let mut writer =
             ChunkWriter::start(&header_at_60(), Box::new(sink.clone()), false, 3).unwrap();
-        let first = warm(&mut writer);
+        let mut first = warm(&mut writer);
         sink.shut(true);
+        tick_of_4k(&mut writer, first);
+        first += 1;
         writer.end_chunk();
+        stuck(&writer);
         let mut stopped_at = None;
         for tick in first..first + 300 {
             tick_of_4k(&mut writer, tick);
