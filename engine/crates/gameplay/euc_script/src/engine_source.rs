@@ -10,9 +10,12 @@
 //! included whether or not a feature turns them on, so a plugin and a host built with different
 //! features of a crate are not told apart by this list; the features themselves are in the
 //! fingerprint already. For each crate the walk covers its `Cargo.toml`, its `build.rs` and every
-//! file under `src/`, by its path relative to the workspace and its bytes with `\r\n` read as
-//! `\n`, so two checkouts of one commit give the same bytes whatever their line endings. Files
-//! outside `src/` that a crate includes are not covered.
+//! file under `src/` but hidden files and editor leftovers ([`is_source`]: `.DS_Store`, `.swp`,
+//! `~`, `.orig`, `.rej`, `.bak`), by its path relative to the workspace and its bytes with
+//! `\r\n` read as `\n`, so two checkouts of one commit give the same bytes whatever their line
+//! endings or their editors. A data file under `src/` that a crate includes (`include_str!`) is
+//! covered as long as its name is not hidden or a leftover; files outside `src/` that a crate
+//! includes are not covered.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -179,13 +182,16 @@ fn linked_engine_deps(manifest: &str) -> BTreeSet<String> {
     deps
 }
 
-/// Every file under `dir`, recursively; nothing if `dir` is absent.
+/// Every source file under `dir`, recursively; nothing if `dir` is absent.
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(());
     };
     for entry in entries {
         let path = entry?.path();
+        if !is_source(&path) {
+            continue;
+        }
         if path.is_dir() {
             collect(&path, out)?;
         } else if path.is_file() {
@@ -193,6 +199,20 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `path` is part of the source: not hidden (`.DS_Store`, `.foo.swp`, `.git`) and not
+/// an editor or patch leftover (`~`, `.orig`, `.rej`, `.bak`, `.swp`), which a checkout of the
+/// same commit on another machine would not have (SCRIPT-29 review S2).
+pub fn is_source(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    !name.starts_with('.')
+        && !name.ends_with('~')
+        && ![".orig", ".rej", ".bak", ".swp"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
 }
 
 /// `file` relative to `workspace`, with `/` separators.
@@ -316,7 +336,17 @@ mod tests {
             "the same source, the same input"
         );
 
-        // A test-only crate, a test file and a line ending do not change it.
+        // A test-only crate, a test file, a line ending and editor or Finder leftovers do not
+        // change it.
+        for leftover in [
+            ".DS_Store",
+            "lib.rs~",
+            ".lib.rs.swp",
+            "lib.rs.orig",
+            "x.bak",
+        ] {
+            write(&dir.join("crates/core/euc_b/src").join(leftover), "junk");
+        }
         write(&dir.join("crates/euc_c/src/lib.rs"), "pub struct C(u8);\n");
         write(&dir.join("crates/euc_a/tests/t.rs"), "#[test] fn u() {}\n");
         write(
@@ -350,6 +380,24 @@ mod tests {
         );
         let source = engine_source(&dir.join("Cargo.toml"), &dir.join("crates/euc_a")).unwrap();
         assert_eq!(source.missing, ["euc_zz"]);
+    }
+
+    /// Review L3: the digest the build script folded into `BUILD_FINGERPRINT` is this walk's,
+    /// over the tree this crate was built from.
+    #[test]
+    fn the_built_fingerprint_holds_this_walk_s_digest() {
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let source = engine_source(&crate_dir.join("../../../Cargo.toml"), crate_dir).unwrap();
+        let mut hash = blake3::Hasher::new();
+        feed(&source, |bytes| {
+            hash.update(bytes);
+        })
+        .unwrap();
+        assert_eq!(
+            *hash.finalize().as_bytes(),
+            crate::plugin::ENGINE_SOURCE_DIGEST,
+            "the build script hashed another walk than this one"
+        );
     }
 
     #[test]

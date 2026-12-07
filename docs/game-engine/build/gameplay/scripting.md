@@ -2595,21 +2595,30 @@ with the same error as a toolchain mismatch.
   dependency tables other than `[dev-dependencies]` (target tables and `[dependencies.euc_x]`
   included, optional ones too), resolved through `[workspace.dependencies]` `path` entries,
   transitively, and hashes each crate's `Cargo.toml`, `build.rs` and every file under `src/`, by
-  workspace-relative path and length-framed bytes, with `\r\n` read as `\n`. No network, no new
-  dependency, and the same bytes for any checkout of one commit. Each crate's `Cargo.toml`,
-  `build.rs` and `src/` are `rerun-if-changed`, so the fingerprint follows an edit.
+  workspace-relative path and length-framed bytes, with `\r\n` read as `\n`. Hidden files and
+  editor leftovers (names ending `~`, `.orig`, `.rej`, `.bak` or `.swp`) are skipped, so a
+  `.DS_Store` or a backup does not make a host and plugin of one commit refuse each other
+  (review S2; `include_str!` of such a file would need it renamed). No network, no new
+  dependency (blake3 was already the build script's), and the same bytes for any checkout of one
+  commit. Each crate's `Cargo.toml`, `build.rs` and `src/` are `rerun-if-changed`, so the
+  fingerprint follows an edit; a failed walk reruns on the workspace manifest and the crate's
+  own folder, so a repaired checkout is read again (L1). The build script also emits the walk's
+  own digest as `ENGINE_SOURCE_DIGEST`, which a test recomputes (L3).
 - *Refusal.* A library built against another engine checkout with the same lock carries another
   fingerprint, and `DynLib::create_plugin` refuses it with the same `fingerprint mismatch` as a
-  toolchain change (`library_with_wrong_fingerprint_is_refused_and_nothing_changes`).
-- *Limits, documented in `plugin.rs`:* a file outside a crate's `src/` that the crate includes is
+  toolchain change, whose message now names engine source (L2) (`library_with_wrong_fingerprint_is_refused_and_nothing_changes`).
+- *Limits, documented in `plugin.rs`:* the closure is `euc_script`'s, not the plugin's, so an
+  engine crate a plugin links that `euc_script` does not is not covered (SCRIPT-30); a file outside a crate's `src/` that the crate includes is
   not hashed; a `euc_*` dependency the workspace manifest gives no path for is hashed by name,
   with a build warning; a walk that fails is hashed as a failure, so such a build's plugins are
   refused rather than trusted.
 
 Tests: `the_walk_follows_linked_engine_crates_and_skips_test_only_ones`,
 `a_changed_linked_source_changes_the_fingerprint_input_and_nothing_else_does` (a linked crate's
-layout change and an added file change it; a test-only crate, a test file and `\r\n` do not),
-`a_dependency_the_workspace_cannot_place_is_named`, and
+layout change and an added file change it; a test-only crate, a test file, `\r\n`, hidden files
+and editor leftovers do not),
+`a_dependency_the_workspace_cannot_place_is_named`,
+`the_built_fingerprint_holds_this_walk_s_digest`, and
 `this_crate_s_fingerprint_covers_the_engine_crates_it_links` (`euc_ecs`, `euc_kernel`,
 `euc_memory` and `euc_platform` in, `euc_verify_harness` out). By hand: a comment appended to
 `euc_ecs/src/lib.rs` changed the built `BUILD_FINGERPRINT`, and reverting it restored it. The
@@ -2617,6 +2626,26 @@ plugin reload tests still pass, since the fixture and host are built from one so
 `cargo test -p euc_script`; clippy with and without default features; `cargo run -p xtask --
 ci`. Not done: an end-to-end test that builds a plugin library from a modified copy of the
 engine, which would build the engine twice.
+
+### SCRIPT-30 A plugin's fingerprint covers every engine crate it links
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | SCRIPT-29 | todo |
+
+**Scope.** Filed by the review of PR #942 (`reviews/p4m-pr942-review.md` S1). SCRIPT-29 hashes
+the source of `euc_script`'s own `euc_*` closure (12 crates), but a plugin also links engine
+crates `euc_script` does not, such as `euc_gameplay` or `euc_physics`. rustc's `TypeId` depends
+on the crate name and Cargo's metadata, not its source, so a plugin built against another
+checkout of such a crate can register a component under the host's `TypeId` with another
+layout. Cover them: either hash every `euc_*` `path` entry of the workspace manifest (about
+1,500 files and 29 MiB at the time of the review), or have the plugin crate's own build helper
+emit a fingerprint over the crates it links. Measure the build-time cost of the chosen way
+(`euc_script` and what depends on it rerun their build script on any engine edit if the whole
+engine is hashed). Test: a library built against a changed source of an engine crate outside
+`euc_script`'s closure is refused with the fingerprint mismatch.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins), SCRIPT-29.
 
 ## Module rules for implementers
 

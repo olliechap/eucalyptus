@@ -46,7 +46,8 @@ fn main() {
     if let Ok(bytes) = std::fs::read(&lock) {
         hash.update(&bytes);
     }
-    hash_engine_source(&mut hash);
+    let source = hash_engine_source();
+    hash.update(&source);
     let bytes = hash.finalize();
     let list: Vec<String> = bytes.as_bytes().iter().map(|b| b.to_string()).collect();
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default()).join("fingerprint.rs");
@@ -55,8 +56,12 @@ fn main() {
         format!(
             "/// Hash of the toolchain, target, profile, flags, features, dependency lock and engine \
              source.\n\
-             pub const BUILD_FINGERPRINT: [u8; 32] = [{}];\n",
-            list.join(", ")
+             pub const BUILD_FINGERPRINT: [u8; 32] = [{}];\n\
+             /// The engine source's own digest, part of [`BUILD_FINGERPRINT`] (SCRIPT-29).\n\
+             #[allow(dead_code)]\n\
+             pub(crate) const ENGINE_SOURCE_DIGEST: [u8; 32] = {:?};\n",
+            list.join(", "),
+            source
         ),
     )
     .unwrap_or_else(|err| panic!("write fingerprint: {err}"));
@@ -88,13 +93,15 @@ fn building_lock() -> PathBuf {
     fallback
 }
 
-/// Hashes the source of the `euc_*` crates this crate links (SCRIPT-29), found from this crate's
-/// manifest and the workspace manifest three folders up (`engine/Cargo.toml`, in a path or git
-/// checkout alike). A walk that fails is hashed as a failure and warned about, so the build
-/// goes on and a plugin from a broken checkout is refused rather than trusted.
-fn hash_engine_source(hash: &mut blake3::Hasher) {
+/// The digest of the source of the `euc_*` crates this crate links (SCRIPT-29), found from this
+/// crate's manifest and the workspace manifest three folders up (`engine/Cargo.toml`, in a path
+/// or git checkout alike). A walk that fails gives the digest of a failure marker and a warning,
+/// so the build goes on and a plugin from a broken checkout is refused rather than trusted.
+fn hash_engine_source() -> [u8; 32] {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let workspace = manifest_dir.join("../../../Cargo.toml");
+    println!("cargo:rerun-if-changed={}", workspace.display());
+    let mut hash = blake3::Hasher::new();
     let walked = engine_source::engine_source(&workspace, &manifest_dir).and_then(|source| {
         engine_source::feed(&source, |bytes| {
             hash.update(bytes);
@@ -103,7 +110,6 @@ fn hash_engine_source(hash: &mut blake3::Hasher) {
     });
     match walked {
         Ok(source) => {
-            println!("cargo:rerun-if-changed={}", workspace.display());
             for dir in &source.dirs {
                 for name in ["Cargo.toml", "build.rs", "src"] {
                     let path: &Path = &dir.join(name);
@@ -121,6 +127,9 @@ fn hash_engine_source(hash: &mut blake3::Hasher) {
             }
         }
         Err(err) => {
+            // So a checkout repaired after a failed walk is read again (review L1).
+            println!("cargo:rerun-if-changed={}", manifest_dir.display());
+            hash = blake3::Hasher::new();
             hash.update(b"engine source unreadable\n");
             println!(
                 "cargo:warning=euc_script: the plugin fingerprint could not read the engine \
@@ -128,4 +137,5 @@ fn hash_engine_source(hash: &mut blake3::Hasher) {
             );
         }
     }
+    *hash.finalize().as_bytes()
 }

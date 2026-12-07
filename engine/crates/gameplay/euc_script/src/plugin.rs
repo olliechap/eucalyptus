@@ -13,8 +13,10 @@
 //! its own. The fingerprint also hashes the source of the `euc_*` crates this crate links
 //! (SCRIPT-29), so a library built against another checkout of the engine, with the same
 //! `Cargo.lock`, is refused as a toolchain mismatch is: Rust types have one layout on both
-//! sides only when both are built from the same engine source. Files outside a crate's `src/`
-//! that it includes are not hashed.
+//! sides only when both are built from the same engine source. Not covered yet: engine crates
+//! a plugin links that `euc_script` does not (SCRIPT-30), files outside a crate's `src/` that
+//! it includes, and hidden files and editor leftovers under `src/` (skipped, so a Finder or
+//! editor dropping does not split a host from its plugins).
 //!
 //! A swap runs between ticks with no system running. It loads and checks the new library
 //! first, so a library that fails to load leaves the old plugin running untouched. Then it
