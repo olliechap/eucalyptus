@@ -48,8 +48,10 @@ pub struct SessionInput {
     pub injected: InjectedFrames,
     recorder: InputFrameRecorder,
     recording_players: Vec<PlayerSlot>,
-    /// The session's aim assist, when the game's plugin set one: `input_aim_assist_trace`
-    /// reads its trace (INPUT-17).
+    /// The session's aim assist, when the game's plugin set one (INPUT-17). The headless
+    /// session runs it each tick on every player's frame ([`Self::run_assist`]) and
+    /// `input_aim_assist_trace` reads its trace. It is not the client's
+    /// [`crate::InputRuntime::assist`], which runs on the frames a client assembles from devices.
     pub assist: Option<crate::AimAssistRunner>,
 }
 
@@ -118,6 +120,23 @@ impl SessionInput {
                 )),
         );
         Self::new(map, SANDBOX_AXIS_BITS).expect("the sandbox schema fits the wire")
+    }
+
+    /// Runs [`Self::assist`], when set, on each player's frame for `tick` (the one injected
+    /// for it, else the held one), a tick `dt` seconds long. The session calls it once a tick
+    /// before its systems run. The delta goes into the trace only: the session's frames are left
+    /// as injected, since nothing in a headless session turns a view.
+    pub fn run_assist(&mut self, tick: u64, dt: f32) {
+        if self.assist.is_none() {
+            return;
+        }
+        let players: Vec<PlayerSlot> = self.injected.players().collect();
+        for player in players {
+            let mut frame = self.frame(player, tick);
+            if let Some(assist) = self.assist.as_mut() {
+                assist.apply(player, &mut frame, dt);
+            }
+        }
     }
 
     /// `player`'s frame for `tick`: the one injected for it, else the latest injected before
@@ -596,7 +615,7 @@ impl AgentSurface for InputSurface {
             ToolDesc::new(
                 "input_aim_assist_trace",
                 "Trace aim assist",
-                "A player's last ticks of aim assist, oldest first: the look source, whether they moved, the held target's net id, the slowdown on their own look, the rotation that follows the target and the delta the frame carried (radians). `active` is false when the session's game set no aim assist, and the rows are empty.",
+                "A player's last ticks of aim assist in this headless session, oldest first: the look source, whether they moved (their look, or the move and look axes the game named), the held target's net id, the slowdown on their own look, the rotation that follows the target and the delta (radians). The session runs the aim assist its game's plugin set each tick on every player's injected frame. `active` is false and the rows are empty when the game set none: the engine sets none itself.",
                 Permission::WorldRead,
             )
             .example("The last second of assist", serde_json::json!({"session": "s1", "ticks": 60}))
@@ -672,7 +691,7 @@ mod tests {
     }
 
     /// INPUT-17 through the surface: the trace is empty until the game sets aim assist, then
-    /// holds a row a tick, the held target named by net id.
+    /// holds a row a tick that the session ran it, the held target named by net id.
     #[test]
     fn the_aim_assist_trace_reads_each_tick() {
         let mut input = SessionInput::sandbox();
@@ -690,16 +709,19 @@ mod tests {
         assert_eq!(off["active"], false);
         assert_eq!(off["rows"], json!([]));
         let settings = crate::AimAssistSettings::from_settings(|_| None);
-        input.assist = Some(crate::AimAssistRunner::new(settings, Arc::new(Ahead)));
+        let [mv, look, ..] = SANDBOX_ACTIONS;
+        input.assist = Some(
+            crate::AimAssistRunner::new(settings, Arc::new(Ahead))
+                .with_motion_actions(&input.assembler, &[mv.id, look.id]),
+        );
+        let (x, _) = input.assembler.axes_of(mv.id).unwrap();
+        let mut frame = InputFrame::new(0, input.assembler.schema().axes().len());
+        frame.device_kind = euc_platform::DeviceKind::Gamepad;
+        frame.axes[x] = 0.5;
+        input.injected.push(PlayerSlot(0), frame);
+        // The session runs it each tick on the held frame.
         for tick in 0..5 {
-            let mut frame = InputFrame::new(tick, 2);
-            frame.device_kind = euc_platform::DeviceKind::Gamepad;
-            frame.axes[0] = 0.5;
-            input
-                .assist
-                .as_mut()
-                .unwrap()
-                .apply(PlayerSlot(0), &mut frame, 1.0 / 60.0);
+            input.run_assist(tick, 1.0 / 60.0);
         }
         let on = call(&mut input, json!({ "ticks": 3 })).unwrap();
         assert_eq!(on["active"], true);

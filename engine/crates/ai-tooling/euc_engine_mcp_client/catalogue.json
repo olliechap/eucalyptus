@@ -3044,7 +3044,7 @@
           },
           "name": "input_aim_assist_trace",
           "permission": "world.read",
-          "summary": "A player's last ticks of aim assist, oldest first: the look source, whether they moved, the held target's net id, the slowdown on their own look, the rotation that follows the target and the delta the frame carried (radians). `active` is false when the session's game set no aim assist, and the rows are empty.",
+          "summary": "A player's last ticks of aim assist in this headless session, oldest first: the look source, whether they moved (their look, or the move and look axes the game named), the held target's net id, the slowdown on their own look, the rotation that follows the target and the delta (radians). The session runs the aim assist its game's plugin set each tick on every player's injected frame. `active` is false and the rows are empty when the game set none: the engine sets none itself.",
           "title": "Trace aim assist",
           "version": 1
         },

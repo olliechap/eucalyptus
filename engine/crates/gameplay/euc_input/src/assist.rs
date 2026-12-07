@@ -229,7 +229,9 @@ pub struct AssistInput {
     pub view: ViewAngles,
     /// The player's own look change this tick, radians.
     pub look: ViewAngles,
-    /// The look or move input is outside its dead zone.
+    /// The look or move input is outside its dead zone: the player's own look turned the view,
+    /// or a move or look action's axis is non-zero ([`assist_moving`]). Any other axis, such as
+    /// a trigger or aim-down-sights, does not count.
     pub moving: bool,
     pub source: LookSource,
     /// The tick's length, seconds.
@@ -439,6 +441,21 @@ pub struct AimAssistRunner {
     source: std::sync::Arc<dyn AimAssist>,
     players: std::collections::BTreeMap<PlayerSlot, Held>,
     targets: Vec<AimTarget>,
+    /// The frame axes that count as the player moving: the move and look actions' axes.
+    motion_axes: Vec<usize>,
+}
+
+/// Whether a tick counts as the player moving for aim assist's rotation (INPUT-17): their own
+/// look turned the view, or one of `motion_axes` (the frame axes of the move and look actions)
+/// is non-zero. Other axes, such as a trigger or an aim-down-sights axis, never count. Frame axes
+/// are past their dead zones already. A server that recomputes a client's assist for the audit
+/// uses this same rule, so an honest client's delta matches.
+pub fn assist_moving(look: ViewAngles, axes: &[f32], motion_axes: &[usize]) -> bool {
+    look.yaw != 0.0
+        || look.pitch != 0.0
+        || motion_axes
+            .iter()
+            .any(|&i| axes.get(i).is_some_and(|a| *a != 0.0))
 }
 
 #[derive(Default)]
@@ -456,13 +473,43 @@ impl AimAssistRunner {
             source,
             players: std::collections::BTreeMap::new(),
             targets: Vec::with_capacity(MAX_AIM_TARGETS),
+            motion_axes: Vec::new(),
         }
+    }
+
+    /// Counts `axes` (frame axis indices) as the player moving ([`assist_moving`]). With none
+    /// set, only the player's own look counts.
+    pub fn set_motion_axes(&mut self, axes: &[usize]) {
+        self.motion_axes.clear();
+        self.motion_axes.extend_from_slice(axes);
+    }
+
+    /// Counts the frame axes of `actions` (the game's move and look actions) in `assembler`'s
+    /// layout as the player moving. An action with no frame axis adds none.
+    pub fn with_motion_actions(
+        mut self,
+        assembler: &crate::InputFrameAssembler,
+        actions: &[crate::ActionId],
+    ) -> Self {
+        self.motion_axes.clear();
+        for &action in actions {
+            if let Some((x, y)) = assembler.axes_of(action) {
+                self.motion_axes.push(x);
+                self.motion_axes.extend(y);
+            }
+        }
+        self
+    }
+
+    /// The frame axes that count as the player moving.
+    pub fn motion_axes(&self) -> &[usize] {
+        &self.motion_axes
     }
 
     /// Fills `frame.aim_assist` for `player`'s frame of a tick `dt` seconds long. The tick's
     /// look is the frame's view less the view the player's previous frame ended at (none on a
-    /// first frame); the player moves when that look or any axis is non-zero (axes are past
-    /// their dead zones already); the source is the frame's ([`LookSource::of_frame`]).
+    /// first frame); the player moves when that look or a motion axis is non-zero
+    /// ([`assist_moving`]); the source is the frame's ([`LookSource::of_frame`]).
     pub fn apply(&mut self, player: PlayerSlot, frame: &mut crate::InputFrame, dt: f32) {
         let held = self.players.entry(player).or_default();
         let end = frame.view;
@@ -472,7 +519,7 @@ impl AimAssistRunner {
             pitch: end.pitch - start.pitch,
         };
         let source = LookSource::of_frame(frame);
-        let moving = look.yaw != 0.0 || look.pitch != 0.0 || frame.axes.iter().any(|a| *a != 0.0);
+        let moving = assist_moving(look, &frame.axes, &self.motion_axes);
         let input = AssistInput {
             view: start,
             look,

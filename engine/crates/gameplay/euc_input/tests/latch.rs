@@ -226,3 +226,93 @@ fn assembled_frames_run_aim_assist_each_tick() {
     assert!(trace[1].moving);
     assert_eq!(trace[1].step.target, None);
 }
+
+/// INPUT-17 review C2 and C4: a gamepad player through `assemble_frames`. The frame carries the
+/// pad's device kind, so assist holds the target; holding only a non-move axis (an aim trigger)
+/// gives no rotation; the move stick does; and tier Off gives none.
+#[test]
+fn a_gamepad_frame_gets_assist_only_while_moving_or_looking() {
+    const MOVE: InputAction = InputAction::axis2d("move");
+    const AIM: InputAction = InputAction::axis1d("aim");
+    let mut map = ActionMap::new(&[MOVE, LOOK, AIM]);
+    map.push_context(
+        InputContext::new("play", 0)
+            .bind(Binding::new(
+                MOVE.id,
+                Control::PadStick(euc_platform::Side::Left),
+                Trigger::Down,
+            ))
+            .bind(Binding::new(LOOK.id, Control::MouseDelta, Trigger::Down))
+            .bind(Binding::new(
+                AIM.id,
+                Control::PadTrigger(euc_platform::Side::Left),
+                Trigger::Down,
+            )),
+    );
+    let mut input = InputRuntime::new(map);
+    let assembler = InputFrameAssembler::from_map(&input.map, 8).unwrap();
+    let aim_axis = assembler.axes_of(AIM.id).unwrap().0;
+    let settings = AimAssistSettings::from_settings(|_| None);
+    let runner = AimAssistRunner::new(settings, Arc::new(Ahead))
+        .with_motion_actions(&assembler, &[MOVE.id, LOOK.id]);
+    assert_eq!(runner.motion_axes().len(), 4, "move and look, x and y");
+    assert!(!runner.motion_axes().contains(&aim_axis));
+    input.frames = Some(assembler);
+    input.look = Some(LookLatch::new(P0, SCALE));
+    input.assist = Some(runner);
+    let pad = DeviceId(2);
+    input.devices.handle(&euc_platform::DeviceEvent::Added(
+        euc_platform::DeviceInfo {
+            id: pad,
+            name: "pad".into(),
+            kind: euc_platform::DeviceKind::Gamepad,
+            virtual_device: true,
+            rumble: false,
+            motion: false,
+            handheld: false,
+        },
+    ));
+    let axis = |t_ns, axis, value| RawInputEvent {
+        device: pad,
+        t_ns,
+        kind: RawInputKind::PadAxis { axis, value },
+    };
+    let mut raw = RawInput::headless();
+    let tick = |input: &mut InputRuntime, raw: &mut RawInput, tick: u64| {
+        input.sample(raw, tick * 8 * MS);
+        let frames = input.assemble_frames(tick, (tick - 1) * 8 * MS, 8 * MS);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].1.device_kind, euc_platform::DeviceKind::Gamepad);
+        frames[0].1.clone()
+    };
+
+    // Tick 1: only the aim trigger is held. The target is held, but a still player gets no
+    // rotation and no slowdown of a look they did not make.
+    raw.push(axis(MS, euc_platform::PadAxis::LeftTrigger, 1.0));
+    let frame = tick(&mut input, &mut raw, 1);
+    assert!(frame.axes[aim_axis] > 0.5, "{:?}", frame.axes);
+    assert_eq!(frame.aim_assist.yaw, 0.0);
+    assert_eq!(frame.aim_assist.pitch, 0.0);
+    let row = input.assist.as_ref().unwrap().trace(P0, 1)[0];
+    assert_eq!(row.source, LookSource::Stick);
+    assert!(!row.moving, "an aim trigger is not moving");
+    assert_eq!(row.step.target, Some(7));
+    assert_eq!(row.step.rotation, ViewAngles::default());
+
+    // Tick 2: the move stick as well. Rotation follows the target, which stays held.
+    raw.push(axis(9 * MS, euc_platform::PadAxis::LeftX, 1.0));
+    let frame = tick(&mut input, &mut raw, 2);
+    assert!(frame.aim_assist.yaw != 0.0, "{:?}", frame.aim_assist);
+    assert!(frame.aim_assist.yaw.abs() <= AIM_ASSIST_MAX_RAD);
+    let row = input.assist.as_ref().unwrap().trace(P0, 1)[0];
+    assert!(row.moving);
+    assert_eq!(row.step.target, Some(7));
+
+    // Tick 3: tier Off, still moving: no assist at all.
+    input.assist.as_mut().unwrap().settings.tier = AssistTier::Off;
+    let frame = tick(&mut input, &mut raw, 3);
+    assert_eq!(frame.aim_assist, AimAssistDelta::default());
+    let row = input.assist.as_ref().unwrap().trace(P0, 1)[0];
+    assert!(row.moving);
+    assert_eq!(row.step.target, None);
+}

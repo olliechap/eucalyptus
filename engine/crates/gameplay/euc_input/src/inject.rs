@@ -156,6 +156,11 @@ impl InjectedFrames {
             .map(|(_, f)| f)
     }
 
+    /// The players with frames queued or held, in slot order.
+    pub fn players(&self) -> impl Iterator<Item = PlayerSlot> + '_ {
+        self.frames.keys().copied()
+    }
+
     /// Frames still queued for `player`.
     pub fn queued(&self, player: PlayerSlot) -> usize {
         self.frames.get(&player).map_or(0, BTreeMap::len)

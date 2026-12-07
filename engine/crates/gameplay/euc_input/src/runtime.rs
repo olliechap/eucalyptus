@@ -178,8 +178,8 @@ impl InputRuntime {
     }
 
     /// Every player's frame for `tick`, which starts at `tick_start_ns` and lasts
-    /// `tick_dt_ns`, in player order, with aim assist filled in when [`Self::assist`] is set.
-    /// Empty without an assembler.
+    /// `tick_dt_ns`, in player order, each with the device kind the player last used and with
+    /// aim assist filled in when [`Self::assist`] is set. Empty without an assembler.
     pub fn assemble_frames(
         &mut self,
         tick: u64,
@@ -194,12 +194,17 @@ impl InputRuntime {
         players.sort();
         players.dedup();
         let look = &mut self.look;
+        let devices = &self.devices;
         let assist = &mut self.assist;
         let dt = tick_dt_ns as f32 * 1e-9;
         players
             .into_iter()
             .map(|p| {
                 let mut frame = frames.assemble(p, tick, tick_start_ns, tick_dt_ns);
+                // The device the player last used, which aim assist's look source reads.
+                if let Some(kind) = devices.last_kind(p) {
+                    frame.device_kind = kind;
+                }
                 if let Some(look) = look.as_mut().filter(|look| look.player == p) {
                     frame.view = look.cut();
                 }
