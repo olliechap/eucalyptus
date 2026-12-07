@@ -42,6 +42,8 @@
 
 **Built (aligned web blocks, MEM-20, review).** A web range's first allocation takes the block before it is placed, so an allocation aligned past a page is aligned to the real block, not the placeholder; a virtual frame arena on wasm32 likewise takes and is charged its whole reserve at its first allocation. `--cfg euc_web_memory` builds the web backend on any host, and `xtask miri` runs the whole-block tests under it. The 16 MB cap has a setting, `mem.web_cell_arena_reserve_mb`, which nothing reads yet.
 
+**Built (deterministic block alignment test, MEM-21, review).** In tests a whole-block range's block is aligned to 128 KiB, a page away from the placeholder, so the alignment tests fail on every run if an allocation is ever placed against the placeholder.
+
 **Done (arena overrun canaries, MEM-14, review).** Debug builds catch a write past an arena allocation's end: each allocation has a canary, checked at every reset and on demand, and counted in `guard_violations`.
 
 **Done (virtual memory under Miri, MEM-15, review).** The `VirtualRange` and virtual frame-arena tests run under Miri, except the two that need real address space.
