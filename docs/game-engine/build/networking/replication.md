@@ -3343,7 +3343,7 @@ live send path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-08d, VOX-08e | todo |
+| P4m | M | VOX-08d, VOX-08e, REPL-43 | todo |
 
 **Goal.** Filed by VOX-08d (`reviews/p4m-b16-vox08-plan-ruling.md` V18). A replay keyframe holds
 every entity's components but not a voxel field's edits, which travel as multicast batches. After
@@ -3360,6 +3360,14 @@ format's version moves only if the container changes.
 **Done when.** A plan ruling first. Then a seek forward and back shows every region as the server
 held it at that tick; `cargo test -p euc_replication` and `-p euc_voxel_net`; `cargo run -p
 xtask -- ci`; `tests/golden/replay.txt` unchanged for replays without the hook.
+
+**Plan ruling** (`reviews/p4m-repl41-plan-ruling.md`, on `plans/p4m/repl41-plan.md`): approved
+with conditions R1 to R9, which bind the implementation. Among them: a recording with a keyframe
+source writes format version 2, with a header table of source ids and names, and one without
+stays version 1, byte for byte (R1); a per-source byte cap through a new setting, and REPL-43
+first (R3); hooks close when a session starts (R4); `playback_start` clears the RPC inboxes and
+the follow seeds before its batches (R5). The size is restated as M, and REPL-43 added to Depends
+on, as the ruling allows.
 
 **Review.** Networking code gets a person's review; the replay format is a stable file format.
 
