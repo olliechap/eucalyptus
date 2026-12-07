@@ -45,6 +45,8 @@ fn type_schema(type_name: &str) -> Option<Value> {
     Some(match type_name {
         "bool" => json!({ "type": "boolean" }),
         "String" => json!({ "type": "string" }),
+        "i8" => json!({ "type": "integer", "minimum": i8::MIN, "maximum": i8::MAX }),
+        "i16" => json!({ "type": "integer", "minimum": i16::MIN, "maximum": i16::MAX }),
         "i32" | "i64" => json!({ "type": "integer" }),
         "u8" => json!({ "type": "integer", "minimum": 0, "maximum": u8::MAX }),
         "u16" => json!({ "type": "integer", "minimum": 0, "maximum": u16::MAX }),
@@ -216,6 +218,23 @@ fn field_value(type_name: &str, json: &Value, pointer: &str) -> Result<RValue, T
             let v = json.as_i64().ok_or_else(|| wrong("an integer"))?;
             RValue::I32(i32::try_from(v).map_err(|_| wrong("a 32-bit integer"))?)
         }
+        // i8 and i16 reflect as `I32` (VOX-08b's `EditOp::Raise(i16)`), checked to their range.
+        "i8" => {
+            let v = json.as_i64().ok_or_else(|| wrong("an integer"))?;
+            RValue::I32(
+                i8::try_from(v)
+                    .map_err(|_| wrong("an 8-bit integer"))?
+                    .into(),
+            )
+        }
+        "i16" => {
+            let v = json.as_i64().ok_or_else(|| wrong("an integer"))?;
+            RValue::I32(
+                i16::try_from(v)
+                    .map_err(|_| wrong("a 16-bit integer"))?
+                    .into(),
+            )
+        }
         "i64" | "u8" | "u16" | "u32" => {
             RValue::I64(json.as_i64().ok_or_else(|| wrong("an integer"))?)
         }
@@ -322,5 +341,40 @@ mod tests {
         let err = args_from_json::<Probe>(&json!({ "name": "a", "tags": [1], "at": [0, 0] }))
             .unwrap_err();
         assert!(err.to_string().contains("/tags/0"), "{err}");
+    }
+
+    #[derive(Debug, PartialEq, euc_reflect::Reflect)]
+    struct Small {
+        raise: i16,
+        nudge: Option<i8>,
+    }
+
+    /// VOX-10 (the #859 review's N1): `i8` and `i16` fields have a bounded integer schema and
+    /// read from JSON within their range, instead of falling to the unknown arm.
+    #[test]
+    fn small_signed_integers_have_a_schema_and_read() {
+        let info = Small::type_info();
+        assert!(unsupported_fields(info).is_empty());
+        let schema = input_schema(info);
+        assert_eq!(
+            schema["properties"]["raise"],
+            json!({ "type": "integer", "minimum": -32768, "maximum": 32767 })
+        );
+        assert_eq!(
+            schema["properties"]["nudge"],
+            json!({ "type": "integer", "minimum": -128, "maximum": 127 })
+        );
+        let small: Small = args_from_json(&json!({ "raise": -300, "nudge": -5 })).unwrap();
+        assert_eq!(
+            small,
+            Small {
+                raise: -300,
+                nudge: Some(-5)
+            }
+        );
+        let err = args_from_json::<Small>(&json!({ "raise": 40000 })).unwrap_err();
+        assert!(err.to_string().contains("/raise"), "{err}");
+        let err = args_from_json::<Small>(&json!({ "raise": 0, "nudge": 200 })).unwrap_err();
+        assert!(err.to_string().contains("/nudge"), "{err}");
     }
 }

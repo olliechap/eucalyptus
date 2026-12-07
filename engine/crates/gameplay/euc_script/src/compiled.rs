@@ -513,6 +513,16 @@ pub mod rt {
         rotation::from_axis_degrees(axis, degrees)
     }
 
+    /// An `Int` argument for an `i8` parameter.
+    pub fn arg_i8(n: i64) -> Result<i8, String> {
+        i8::try_from(n).map_err(|_| does_not_fit(n, "i8"))
+    }
+
+    /// An `Int` argument for an `i16` parameter.
+    pub fn arg_i16(n: i64) -> Result<i16, String> {
+        i16::try_from(n).map_err(|_| does_not_fit(n, "i16"))
+    }
+
     /// An `Int` argument for an `i32` parameter.
     pub fn arg_i32(n: i64) -> Result<i32, String> {
         i32::try_from(n).map_err(|_| does_not_fit(n, "i32"))

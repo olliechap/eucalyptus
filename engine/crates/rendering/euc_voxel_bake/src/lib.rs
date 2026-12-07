@@ -18,10 +18,14 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod bake;
 mod generator;
 mod spec;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{VoxelSurface, MAX_JSON_EDITS, MAX_PREVIEW_BYTES, MAX_VOXEL_FILE_BYTES};
 pub use bake::{BakedFile, VoxelBaker, BAKE_STEP, BAKE_STEP_VERSION};
 pub use generator::{VoxelBakeGenerator, BAKED_TYPE, GENERATOR_NAME, NO_LICENCE};
 pub use spec::{Channel, HeightSource, VoxelBakeSpec, BAKED_EXTENSION, BAKE_EXTENSION};

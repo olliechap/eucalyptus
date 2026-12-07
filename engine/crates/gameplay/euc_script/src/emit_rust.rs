@@ -1510,6 +1510,8 @@ impl<'a> Emitter<'a> {
         for (index, conv) in direct.params.iter().enumerate() {
             let param = direct.info.params.get(index).map_or("?", |p| p.name);
             let check = match conv {
+                Conv::I8 => "rt::arg_i8",
+                Conv::I16 => "rt::arg_i16",
                 Conv::I32 => "rt::arg_i32",
                 Conv::U8 => "rt::arg_u8",
                 Conv::U16 => "rt::arg_u16",
@@ -1546,7 +1548,9 @@ impl<'a> Emitter<'a> {
         match (dst, direct.ret) {
             (Some(dst), Some(conv)) => {
                 let expr = match conv {
-                    Conv::I32 | Conv::U8 | Conv::U16 | Conv::U32 => format!("i64::from({call})"),
+                    Conv::I8 | Conv::I16 | Conv::I32 | Conv::U8 | Conv::U16 | Conv::U32 => {
+                        format!("i64::from({call})")
+                    }
                     Conv::F32 => format!("f64::from({call})"),
                     Conv::Entity => format!("Some({call})"),
                     _ => call,
@@ -1736,7 +1740,9 @@ impl<'a> Emitter<'a> {
 fn conv_want(conv: Conv) -> Want {
     match conv {
         Conv::Bool => Want::Bool,
-        Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32 => Want::Int,
+        Conv::I8 | Conv::I16 | Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32 => {
+            Want::Int
+        }
         Conv::F32 | Conv::F64 => Want::Float,
         Conv::Vec2 => Want::Vec2,
         Conv::Vec3 => Want::Vec3,

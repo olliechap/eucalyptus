@@ -431,6 +431,7 @@ hooks are built and tested, but nothing calls `aim_assist` or `audit_check` outs
 
 Still open:
 - Person check: INPUT-05: the tier strengths (Off 0, Low 0.5, Standard 1, High 1.25) are fairness defaults for a person to review.
+- The server still trusts the device kind a client claims on its frames (now the player's real last device, where it was always keyboard before #937) until ACHT-18's server audit lands (#937 re-review N1).
 
 **Spec.** [input.md](../../modules/gameplay/input.md) (aim assist).
 
