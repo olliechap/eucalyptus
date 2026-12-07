@@ -71,7 +71,7 @@ pub(crate) const LEVEL: u8 = 3;
 /// until they hold the recording's headroom in seconds (REPL-36).
 const POOL: usize = 8;
 /// The most buffers a recording's pool grows to. Each waits in the pool at
-/// [`BUFFER_BYTES`] (REPL-43), so the pool holds at most 64 MiB of capacity; a buffer is handed
+/// `BUFFER_BYTES` (REPL-43), so the pool holds at most 64 MiB of capacity; a buffer is handed
 /// over once it holds a block, so that is about 32 MiB of raw stream. A buffer the tick thread
 /// grew for a large tick, and buffers the writer has not yet written, are the stream's own bytes,
 /// at most the headroom's worth before a Stop-mode recording stops.
