@@ -254,6 +254,10 @@ pub struct VoxelNetServer {
     projected: Vec<Projected>,
     requests: Vec<RpcReceived<VoxelEditRequest>>,
     writes: Vec<(Entity, NetVoxelRegion)>,
+    /// The replay keyframe source's encodings, reused while a region's seq is unchanged so a
+    /// keyframe does not encode every edited region again (REPL-41 R8). Only the regions the
+    /// last keyframe wrote, so within the source's cap.
+    keyframe_cache: std::sync::Mutex<crate::keyframe::KeyframeCache>,
 }
 
 impl euc_ecs::Resource for VoxelNetServer {}
@@ -853,6 +857,44 @@ fn charge(charges: &mut Vec<(ConnectionId, u64)>, from: ConnectionId, bytes: u64
         Some((_, b)) => *b += bytes,
         None if bytes > 0 => charges.push((from, bytes)),
         None => {}
+    }
+}
+
+impl VoxelNetServer {
+    /// Writes every edited region's chunk edits at its seq into a replay keyframe (REPL-41):
+    /// fields by id, regions by index; a region whose pages do not fit what is left of the
+    /// source's cap is left out whole. The chunks hold exactly each region's state at its seq,
+    /// since the drain closed every open batch before the send that records.
+    pub(crate) fn keyframe_regions(
+        &self,
+        fields: &VoxelNetFields,
+        out: &mut euc_replication::KeyframeOut,
+    ) {
+        let Ok(mut cache) = self.keyframe_cache.lock() else {
+            return;
+        };
+        // What the last keyframe wrote; a region not written again this time is dropped.
+        let mut last = std::mem::take(&mut *cache);
+        for (&id, f) in &self.fields {
+            let Some(chunks) = fields.chunks(id) else {
+                continue;
+            };
+            for (i, r) in f.regions.iter().enumerate() {
+                if r.seq == 0 {
+                    continue;
+                }
+                let region = crate::keyframe::CachedRegion {
+                    index: (f.offset + i) as u32,
+                    field: id,
+                    coord: r.coord,
+                    seq: r.seq,
+                };
+                crate::keyframe::write_cached_region(&mut last, &mut cache, out, region, || {
+                    let region = chunks.region(r.rect).ok()?;
+                    encode_chunk_edits(&region, &chunks.region_edits(&region)).ok()
+                });
+            }
+        }
     }
 }
 
@@ -1532,6 +1574,14 @@ pub fn add_voxel_server(
         .ok_or_else(|| VoxelNetError::Region("the replication plugin is not a server's".into()))?;
     let world = Arc::clone(plugin.host().world());
     let tick_rate = u16::try_from(app.clock().tick_rate()).unwrap_or(u16::MAX);
+    // Region state in replay keyframes (REPL-41), before anything records.
+    core.lock()
+        .map_err(|_| VoxelNetError::Region("the server lock is poisoned".into()))?
+        .add_keyframe_source(
+            crate::keyframe::VOXEL_KEYFRAME_SOURCE,
+            crate::keyframe::write_regions,
+        )
+        .map_err(|e| VoxelNetError::Region(format!("the voxel replay source: {e}")))?;
     {
         let mut w = world
             .lock()

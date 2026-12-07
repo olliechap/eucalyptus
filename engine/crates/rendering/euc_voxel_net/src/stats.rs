@@ -108,4 +108,11 @@ pub struct VoxelFollowStats {
     pub resyncs_retried: u64,
     /// Fields refused as different from the server's.
     pub mismatched: u64,
+    /// Regions a replay seek's keyframe seeded and the follow loaded (REPL-41); seeded regions
+    /// whose pages were incomplete or did not decode, left `Unsynced` at their base; and seeds
+    /// dropped: for a region with no proxy after the seek, not `Unsynced` after its reset, or
+    /// of a field not followed.
+    pub seeds_loaded: u64,
+    pub seeds_refused: u64,
+    pub seeds_dropped: u64,
 }

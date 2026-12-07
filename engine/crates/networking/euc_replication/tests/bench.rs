@@ -676,7 +676,7 @@ fn replay_fixture(
             euc_verify_harness::bench::count_from_here();
         }
         let started = Instant::now();
-        euc_verify_harness::bench::counted(|| s.server.core.bench_record_tick());
+        euc_verify_harness::bench::counted(|| s.server.core.bench_record_tick(&s.server.world));
         took.push(started.elapsed().as_secs_f64());
         keyframes.push(t.is_multiple_of(600));
     }

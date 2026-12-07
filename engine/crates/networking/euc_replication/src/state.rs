@@ -199,6 +199,11 @@ pub struct ApplyReport {
     pub routed: u32,
     /// `ReplicationSink::remove` calls.
     pub routed_removed: u32,
+    /// Replay keyframe records handed to a keyframe sink on a seek (REPL-41).
+    pub keyframe_records: u32,
+    /// Replay keyframe records skipped for want of a sink, per source id, in the order first
+    /// met (REPL-41 R2): a viewer without the crate that wrote them still plays the entities.
+    pub keyframe_unhandled: Vec<(u64, u32)>,
 }
 
 /// What one [`crate::ReplicationServer::send`] did.

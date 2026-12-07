@@ -40,6 +40,7 @@ mod validate;
 pub mod wire;
 
 mod follow;
+mod keyframe;
 mod server;
 
 use std::sync::Arc;
@@ -66,6 +67,9 @@ pub use follow::{
     add_voxel_follow, follow_arrivals, follow_state, install_voxel_follow, request_edits,
     send_voxel_resyncs, VoxelFollow, VoxelFollowState, VoxelFollowSystem, FOLLOW_SYSTEM,
     RESYNC_CALLBACK, RESYNC_ORDER,
+};
+pub use keyframe::{
+    add_voxel_keyframe_sink, add_voxel_keyframe_source, ReplayRegionSeed, VOXEL_KEYFRAME_SOURCE,
 };
 pub use server::{
     add_voxel_server, apply_requests, flush_voxel_server, server_arrivals, VoxelNetServer,

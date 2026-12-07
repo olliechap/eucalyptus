@@ -1835,13 +1835,19 @@ fn a_header_of_another_format_version_or_registry_is_refused() {
     };
     format(&with(0, b"NOPE"), "not a replay");
     format(b"", "not a replay");
+    // Version 2 is a hooked file (REPL-41): this reader takes it, and refuses the next.
     assert!(matches!(
-        open(&with(4, &2u16.to_le_bytes())),
+        open(&with(4, &3u16.to_le_bytes())),
         Err(ReplicationError::ReplayVersion {
             what: "container",
-            local: 1,
-            found: 2
+            local: 2,
+            found: 3
         })
+    ));
+    // A version 1 header marked 2 has no source table after it.
+    assert!(matches!(
+        open(&with(4, &2u16.to_le_bytes())),
+        Err(ReplicationError::ReplayFormat(_))
     ));
     assert!(matches!(
         open(&with(6, &(WIRE_VERSION + 1).to_le_bytes())),

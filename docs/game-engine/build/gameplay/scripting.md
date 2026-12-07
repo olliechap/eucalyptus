@@ -2671,6 +2671,26 @@ places). `the_built_fingerprint_holds_this_walk_s_digest` still ties the build s
 walk. Not done, as for SCRIPT-29: an end-to-end test that builds a plugin library against a
 modified copy of the engine.
 
+### SCRIPT-31 The plugin host keeps a plugin that holds a replay keyframe hook
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | REPL-41 | todo |
+
+**Scope.** Filed by the review of REPL-41's draft (`reviews/p4m-repl41-draft-review.md` F2).
+A replay keyframe source or sink (`ReplicationServer::add_keyframe_source`,
+`ReplicationClient::add_keyframe_sink`) is a plain `fn`, which a native plugin can register.
+REPL-41's ruling R4 says a plugin that registered one is not unloaded while the replication
+server or client that holds it lives, but that is only documented: nothing in the plugin host
+enforces it, so an unload would leave a hook pointing into an unmapped library. Have
+`ScriptHost::unload_plugin` refuse, with an error naming the hook, while a replication server or
+client holds a keyframe hook whose `fn` lies in the plugin's library, or have the replication
+hooks hold a guard the host checks. Test: a plugin that registered a keyframe source is refused
+an unload until the server is dropped, and unloads after.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins);
+[replication.md](../../modules/networking/replication.md) (keyframe hooks).
+
 ## Module rules for implementers
 
 1. A failed reload or compile keeps the last good program running.

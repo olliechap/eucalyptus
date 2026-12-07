@@ -3343,7 +3343,7 @@ live send path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VOX-08d, VOX-08e, REPL-43 | todo |
+| P4m | M | VOX-08d, VOX-08e, REPL-43 | review |
 
 **Goal.** Filed by VOX-08d (`reviews/p4m-b16-vox08-plan-ruling.md` V18). A replay keyframe holds
 every entity's components but not a voxel field's edits, which travel as multicast batches. After
@@ -3370,6 +3370,60 @@ the follow seeds before its batches (R5). The size is restated as M, and REPL-43
 on, as the ruling allows.
 
 **Review.** Networking code gets a person's review; the replay format is a stable file format.
+
+**Built (review).** The plan ruling's R1 to R9 as written, with two changes. The R6 collision
+check and R2's warning for a source with no sink run at the first seek, not at `open`, since the
+sinks are the client's and `open` does not take the client; and R8's cache is the source's own
+(below). The file's source table is checked
+at `open` (ids, order, names).
+- *Replication* (`replay/keyframe.rs`, `server/record.rs`, `replay/mod.rs`, `container.rs`,
+  `client.rs`). `ReplicationServer::add_keyframe_source` and
+  `ReplicationClient::add_keyframe_sink` (and `ReplayPlayer::add_keyframe_sink`), plain `fn`s,
+  closed when a session starts, refused for a name that is not `module::Name` (the RPC name
+  rule, draft review D3) or a second hook with the same FNV-1a id (R4, R6). Sources run in each keyframe tick after the snapshots, in ascending id order, into a
+  `KeyframeOut` capped by the new setting `repl.replay.keyframe_ext_max_bytes` (default 4 MiB,
+  64 KiB to 16 MiB; R3). Records go on a new channel tag, `keyframe_ext`, keyframe-only, behind
+  the source id. A recording with a source is format version 2 with a header source table; one
+  without stays version 1 byte for byte (R1; `tests/golden/replay.txt` unchanged). On a seek a
+  sink gets its records; a record with no sink is skipped and counted per id in
+  `ReplayReader::seek_report()`; a sink error refuses the file naming the source (R2).
+  `playback_start` clears every RPC inbox (R5). `ReplayStatus::keyframe_sources` gives each
+  source's bytes, refusals and time per keyframe (R8). `exclude` and `public` and the personal
+  name check apply to source names (R9).
+- *Voxel* (`euc_voxel_net` `keyframe.rs`, `server.rs`, `follow.rs`). The source
+  `voxel_net::Regions` writes a `begin` record, then each edited region's chunk edits (`MVCE`,
+  the catch-up's canonical encoding) and seq in pages, fields by id and regions by index (R7). A
+  region that does not fit the cap is left out whole and stays `Unsynced` on a seek. The
+  encoding is cached per region while its seq is unchanged (R8). R8 asked to reuse the
+  catch-up's cache, but the catch-up encodes on demand and keeps none, so the source keeps its
+  own. It holds only the regions the last keyframe wrote, so it stays within the source's cap:
+  a region left out, back at seq 0 or of a field that is gone leaves no entry (draft review
+  D2). The sink fills
+  `ReplayRegionSeed`, which a later `begin` replaces whole; the follow's seed pass runs after the
+  regions pass and before the batches, loads a region only when it is `Unsynced` with a proxy,
+  and counts `seeds_loaded`, `seeds_refused` and `seeds_dropped` (R5). A batch at or below a
+  seeded seq is dropped as old, so the keyframe tick's own batch is a no-op (R7).
+- *R7's double run.* `xtask`'s determinism step runs the `euc_ecs` headless world, which cannot
+  link replication, so the hooked replay's double run is a test:
+  `a_hooked_recording_is_the_same_bytes_twice` records the same session twice and compares the
+  version 2 files byte for byte.
+- *REPL-43 carry.* The windowed pool rate and the tick-thread trim (REPL-43's Built section).
+- *Draft review* (`reviews/p4m-repl41-draft-review.md`): the three changes above accepted; D2
+  and D3 done; follow-ups filed as REPL-45 (a hooked replay in the determinism double run) and
+  SCRIPT-31 (the plugin host enforces R4's no-unload rule).
+
+Provisional on: VOX-08d, VOX-08e, REPL-43 (review). Carried from VOX-08d: its person checks P1
+(`"euc_voxel_net": 4` in `engine/layers.ron`, no peer edge) and P2 (`schema_hash` and
+`class_table_hash` gain the voxel RPCs and classes; the replication goldens do not move) stand.
+
+Tests: `tests/keyframe_hooks.rs` (7) and the `keyframe.rs` and `container.rs` unit tests in
+`euc_replication`; in `euc_voxel_net`, the `keyframe.rs` unit tests and, in
+`tests/edits_net.rs`, `a_seek_shows_the_field_as_it_was_at_the_tick_sought` (forward, back,
+forward, in and either side of a keyframe tick with an edit, after the last keyframe, each
+compared with the server's field at that tick and then three ticks on, and sequential play
+compared tick by tick), `a_hooked_recording_is_the_same_bytes_twice`, and
+`a_seek_with_no_voxel_sink_shows_the_base_not_stale_state` (the degraded path). Checks: `cargo
+test -p euc_replication` and `-p euc_voxel_net`; `cargo run -p xtask -- ci`.
 
 ### REPL-42 RPC burst headroom against loss stalls
 
@@ -3498,6 +3552,14 @@ then about 64 KiB/s for 3 s at the default 5 s headroom, and asserts the pool's 
 most its buffers × `BUFFER_BYTES`. Without the fix it held 2,684,594,176 bytes in 641 buffers
 (bound 42,008,576). `the_pool_is_sized_by_seconds_of_the_measured_stream`, the stall test and
 `tests/replay_alloc.rs` pass. Checks: `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+
+*Carried by REPL-41 from the #943 review.* The pool's rate is the last window's (the headroom,
+at least a chunk of ticks), not the recording's highest, so a large keyframe stops counting once
+it is a window old. The writer then lowers the pool's target (`Shared::want`), and the tick
+thread drops the idle buffers above it at its next hand-over (`ChunkWriter::trim`), freeing and
+never allocating. The test now runs 600 steady ticks after the keyframe and asserts the pool is
+back at `pool_for(5, 65520.0)` buffers (11), holding at most 11 × `BUFFER_BYTES`, after more
+than 100 at the keyframe.
 Still open: the networking and security person review (module rule 4).
 
 ### REPL-44 The replay stall test stalls the writer on every run
@@ -3528,5 +3590,24 @@ on every run; the 240..360 window and the 2 s and 5 s stalls are unchanged, stil
 count. The 5 s stall now stops the recording at tick 345 (3.7 s in) on every run. With the fix, 300 runs in a row passed, and so did the whole `euc_replication` suite.
 Before it, 8 of 300 runs of the test-only half failed (all 25-buffer pools), and 1 of 20 runs of
 the original failed on main.
+
+**Review.** Networking code, a person's review (module rule 4).
+
+### REPL-45 A hooked replay's bytes in the determinism double run
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | REPL-41 | todo |
+
+**Scope.** Filed by the review of REPL-41's draft (`reviews/p4m-repl41-draft-review.md` F1).
+REPL-41 checks that a recording with keyframe hooks is the same bytes twice in one test process
+(`a_hooked_recording_is_the_same_bytes_twice`); `xtask`'s determinism double run covers only
+the `euc_ecs` headless world, so a difference between processes or platforms in the version 2
+file would not show. Add a hooked replay's file digest to the double run: record a short
+session with a keyframe source (the voxel source, or a test source) in each of the two runs and
+compare the digests, so the v2 bytes are compared across processes, and across platforms where
+the double run's results are compared.
+
+**Spec.** [replication.md](../../modules/networking/replication.md) (replay, format version 2).
 
 **Review.** Networking code, a person's review (module rule 4).
