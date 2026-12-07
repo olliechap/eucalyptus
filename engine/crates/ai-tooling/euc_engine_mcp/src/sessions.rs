@@ -312,11 +312,22 @@ pub struct RecordedCall {
 }
 
 impl Session {
+    /// Runs the aim assist the game set on the session's input, if any, on this tick's frames
+    /// (INPUT-17), so `input_aim_assist_trace` reads what the session played.
+    fn run_input_assist(&mut self) {
+        let hz = self.kernel.app.clock().tick_rate().max(1);
+        let tick = self.tick;
+        if let Some(input) = self.world.resource_mut::<SessionInput>() {
+            input.run_assist(tick, 1.0 / hz as f32);
+        }
+    }
+
     /// Runs the world's systems for `ticks` fixed ticks, and the kernel's `Tick` phase with them.
     pub(crate) fn step_ticks(&mut self, ticks: u64) {
         for _ in 0..ticks {
             self.kernel.app.step_ticks(1);
             self.world.insert_resource(SessionTick(self.tick));
+            self.run_input_assist();
             self.world.run_schedule();
             self.tick += 1;
         }
@@ -634,6 +645,7 @@ impl SessionMut for Session {
         let ticks = self.kernel.app.clock().tick().0 - before;
         for _ in 0..ticks {
             self.world.insert_resource(SessionTick(self.tick));
+            self.run_input_assist();
             self.world.run_schedule();
             self.tick += 1;
         }

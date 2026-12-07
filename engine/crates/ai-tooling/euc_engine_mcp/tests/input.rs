@@ -185,3 +185,81 @@ fn recordings_of_the_same_input_match_and_differences_are_found() {
     .unwrap_err();
     assert!(err.to_string().contains("r1, r2, r3"), "{err}");
 }
+
+/// A target dead ahead that strafes right.
+struct Ahead;
+impl euc_input::AimAssist for Ahead {
+    fn targets(
+        &self,
+        _: PlayerSlot,
+        _: euc_input::ViewAngles,
+        out: &mut Vec<euc_input::AimTarget>,
+    ) {
+        out.push(euc_input::AimTarget {
+            offset: euc_math::Vec3::new(0.2, 0.0, -10.0),
+            velocity: euc_math::Vec3::new(3.0, 0.0, 0.0),
+            net_id: 42,
+            visible: true,
+            priority: 1.0,
+        });
+    }
+}
+
+/// INPUT-17 review C3: the session runs the aim assist its game set on every tick it steps,
+/// on each player's injected frame, and `input_aim_assist_trace` reads what it played. Before a
+/// game sets one, the tool answers `active: false`.
+#[test]
+fn a_session_runs_the_games_aim_assist_each_tick() {
+    let (mut registry, sessions) = registry();
+    let off = call(
+        &mut registry,
+        "input_aim_assist_trace",
+        json!({ "session": "s1" }),
+    )
+    .unwrap();
+    assert_eq!(off["active"], false);
+    assert_eq!(off["rows"], json!([]));
+    let access: Arc<dyn SessionAccess> = sessions.clone();
+    access
+        .with_session("s1", |session| {
+            let world = session.get_mut::<World>().unwrap();
+            let input = world.resource_mut::<SessionInput>().unwrap();
+            let mv = euc_input::SANDBOX_ACTIONS[0].id;
+            let look = euc_input::SANDBOX_ACTIONS[1].id;
+            let settings = euc_input::AimAssistSettings::from_settings(|_| None);
+            let runner = euc_input::AimAssistRunner::new(settings, Arc::new(Ahead))
+                .with_motion_actions(&input.assembler, &[mv, look]);
+            let (x, _) = input.assembler.axes_of(mv).unwrap();
+            let mut frame = euc_input::InputFrame::new(0, input.assembler.schema().axes().len());
+            frame.device_kind = euc_platform::DeviceKind::Gamepad;
+            frame.axes[x] = 1.0;
+            input.injected.push(PlayerSlot(0), frame);
+            input.assist = Some(runner);
+            Ok(())
+        })
+        .unwrap();
+    call(
+        &mut registry,
+        "session_step",
+        json!({ "session": "s1", "ticks": 4 }),
+    )
+    .unwrap();
+    let on = call(
+        &mut registry,
+        "input_aim_assist_trace",
+        json!({ "session": "s1", "ticks": 10 }),
+    )
+    .unwrap();
+    assert_eq!(on["active"], true);
+    let rows = on["rows"].as_array().unwrap();
+    // One row a stepped tick, the held frame carried forward.
+    let ticks: Vec<u64> = rows.iter().map(|r| r["tick"].as_u64().unwrap()).collect();
+    assert_eq!(ticks, [0, 1, 2, 3], "{on}");
+    assert!(
+        rows.iter()
+            .all(|r| r["source"] == "stick" && r["moving"] == true),
+        "{on}"
+    );
+    assert_eq!(rows[3]["target"], 42);
+    assert!(rows[3]["delta"]["yaw"].as_f64().unwrap() != 0.0, "{on}");
+}

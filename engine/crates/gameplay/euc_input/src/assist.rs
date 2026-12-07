@@ -229,7 +229,9 @@ pub struct AssistInput {
     pub view: ViewAngles,
     /// The player's own look change this tick, radians.
     pub look: ViewAngles,
-    /// The look or move input is outside its dead zone.
+    /// The look or move input is outside its dead zone: the player's own look turned the view,
+    /// or a move or look action's axis is non-zero ([`assist_moving`]). Any other axis, such as
+    /// a trigger or aim-down-sights, does not count.
     pub moving: bool,
     pub source: LookSource,
     /// The tick's length, seconds.
@@ -345,6 +347,32 @@ pub fn aim_assist(
     input: &AssistInput,
     targets: &[AimTarget],
 ) -> AimAssistDelta {
+    aim_assist_step(settings, state, input, targets).delta
+}
+
+/// One tick of the pipeline, taken apart for a trace (INPUT-17).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AimAssistStep {
+    /// The held target's net id, if any.
+    pub target: Option<u32>,
+    /// The slowdown multiplier on the player's own look: 1 with no target.
+    pub slowdown: f32,
+    /// The rotation that follows the target, radians this tick, before the final clamp.
+    pub rotation: ViewAngles,
+    pub delta: AimAssistDelta,
+}
+
+/// [`aim_assist`] with its parts: the held target, the slowdown and the rotation.
+pub fn aim_assist_step(
+    settings: &AimAssistSettings,
+    state: &mut AimAssistState,
+    input: &AssistInput,
+    targets: &[AimTarget],
+) -> AimAssistStep {
+    let none = AimAssistStep {
+        slowdown: 1.0,
+        ..AimAssistStep::default()
+    };
     let applies = match input.source {
         LookSource::Mouse => false,
         LookSource::Stick => true,
@@ -352,11 +380,11 @@ pub fn aim_assist(
     };
     if !applies || settings.effective_tier() == AssistTier::Off {
         state.target = None;
-        return AimAssistDelta::default();
+        return none;
     }
     let Some((index, d)) = choose(settings, state, input.view, targets) else {
         state.target = None;
-        return AimAssistDelta::default();
+        return none;
     };
     let target = &targets[index];
     state.target = Some(target.net_id);
@@ -369,18 +397,165 @@ pub fn aim_assist(
     );
     let mut yaw = (m - 1.0) * input.look.yaw;
     let mut pitch = (m - 1.0) * input.look.pitch;
+    let mut rotation = ViewAngles::default();
     // Rotation follows the target while the player moves or looks.
     if input.moving && input.dt > 0.0 {
         let (yaw_rate, pitch_rate) = angular_rate(target);
         let share = settings.effective_rotation();
         let cap = settings.max_deg_per_s.to_radians() * input.dt;
-        yaw += (yaw_rate * share * input.dt).clamp(-cap, cap);
-        pitch += (pitch_rate * share * input.dt).clamp(-cap, cap);
+        rotation.yaw = (yaw_rate * share * input.dt).clamp(-cap, cap);
+        rotation.pitch = (pitch_rate * share * input.dt).clamp(-cap, cap);
+        yaw += rotation.yaw;
+        pitch += rotation.pitch;
     }
-    AimAssistDelta {
-        yaw: yaw.clamp(-AIM_ASSIST_MAX_RAD, AIM_ASSIST_MAX_RAD),
-        pitch: pitch.clamp(-AIM_ASSIST_MAX_RAD, AIM_ASSIST_MAX_RAD),
-        target: Some(index as u8),
+    AimAssistStep {
+        target: Some(target.net_id),
+        slowdown: m,
+        rotation,
+        delta: AimAssistDelta {
+            yaw: yaw.clamp(-AIM_ASSIST_MAX_RAD, AIM_ASSIST_MAX_RAD),
+            pitch: pitch.clamp(-AIM_ASSIST_MAX_RAD, AIM_ASSIST_MAX_RAD),
+            target: Some(index as u8),
+        },
+    }
+}
+
+/// The ticks of trace [`AimAssistRunner`] keeps per player: ten seconds at 60 Hz.
+pub const AIM_ASSIST_TRACE_TICKS: usize = 600;
+
+/// One tick of [`AimAssistRunner`]'s trace.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AimAssistTraceRow {
+    pub tick: u64,
+    pub source: LookSource,
+    pub moving: bool,
+    pub step: AimAssistStep,
+}
+
+/// Runs aim assist on each tick's frames (INPUT-17): the game's [`AimAssist`] callback, the
+/// settings in force, each player's held target and view, and a trace of the last
+/// [`AIM_ASSIST_TRACE_TICKS`] ticks per player for `input_aim_assist_trace`.
+/// [`crate::InputRuntime::assemble_frames`] calls [`Self::apply`] on every frame it builds.
+pub struct AimAssistRunner {
+    pub settings: AimAssistSettings,
+    source: std::sync::Arc<dyn AimAssist>,
+    players: std::collections::BTreeMap<PlayerSlot, Held>,
+    targets: Vec<AimTarget>,
+    /// The frame axes that count as the player moving: the move and look actions' axes.
+    motion_axes: Vec<usize>,
+}
+
+/// Whether a tick counts as the player moving for aim assist's rotation (INPUT-17): their own
+/// look turned the view, or one of `motion_axes` (the frame axes of the move and look actions)
+/// is non-zero. Other axes, such as a trigger or an aim-down-sights axis, never count. Frame axes
+/// are past their dead zones already. A server that recomputes a client's assist for the audit
+/// uses this same rule, so an honest client's delta matches.
+pub fn assist_moving(look: ViewAngles, axes: &[f32], motion_axes: &[usize]) -> bool {
+    look.yaw != 0.0
+        || look.pitch != 0.0
+        || motion_axes
+            .iter()
+            .any(|&i| axes.get(i).is_some_and(|a| *a != 0.0))
+}
+
+#[derive(Default)]
+struct Held {
+    state: AimAssistState,
+    /// The view the player's last frame ended at.
+    view: Option<ViewAngles>,
+    trace: std::collections::VecDeque<AimAssistTraceRow>,
+}
+
+impl AimAssistRunner {
+    pub fn new(settings: AimAssistSettings, source: std::sync::Arc<dyn AimAssist>) -> Self {
+        Self {
+            settings,
+            source,
+            players: std::collections::BTreeMap::new(),
+            targets: Vec::with_capacity(MAX_AIM_TARGETS),
+            motion_axes: Vec::new(),
+        }
+    }
+
+    /// Counts `axes` (frame axis indices) as the player moving ([`assist_moving`]). With none
+    /// set, only the player's own look counts.
+    pub fn set_motion_axes(&mut self, axes: &[usize]) {
+        self.motion_axes.clear();
+        self.motion_axes.extend_from_slice(axes);
+    }
+
+    /// Counts the frame axes of `actions` (the game's move and look actions) in `assembler`'s
+    /// layout as the player moving. An action with no frame axis adds none.
+    pub fn with_motion_actions(
+        mut self,
+        assembler: &crate::InputFrameAssembler,
+        actions: &[crate::ActionId],
+    ) -> Self {
+        self.motion_axes.clear();
+        for &action in actions {
+            if let Some((x, y)) = assembler.axes_of(action) {
+                self.motion_axes.push(x);
+                self.motion_axes.extend(y);
+            }
+        }
+        self
+    }
+
+    /// The frame axes that count as the player moving.
+    pub fn motion_axes(&self) -> &[usize] {
+        &self.motion_axes
+    }
+
+    /// Fills `frame.aim_assist` for `player`'s frame of a tick `dt` seconds long. The tick's
+    /// look is the frame's view less the view the player's previous frame ended at (none on a
+    /// first frame); the player moves when that look or a motion axis is non-zero
+    /// ([`assist_moving`]); the source is the frame's ([`LookSource::of_frame`]).
+    pub fn apply(&mut self, player: PlayerSlot, frame: &mut crate::InputFrame, dt: f32) {
+        let held = self.players.entry(player).or_default();
+        let end = frame.view;
+        let start = held.view.unwrap_or(end);
+        let look = ViewAngles {
+            yaw: wrap(end.yaw - start.yaw),
+            pitch: end.pitch - start.pitch,
+        };
+        let source = LookSource::of_frame(frame);
+        let moving = assist_moving(look, &frame.axes, &self.motion_axes);
+        let input = AssistInput {
+            view: start,
+            look,
+            moving,
+            source,
+            dt,
+        };
+        self.targets.clear();
+        if source != LookSource::Mouse && self.settings.effective_tier() != AssistTier::Off {
+            self.source.targets(player, start, &mut self.targets);
+        }
+        let step = aim_assist_step(&self.settings, &mut held.state, &input, &self.targets);
+        frame.aim_assist = step.delta;
+        held.view = Some(end);
+        if held.trace.len() == AIM_ASSIST_TRACE_TICKS {
+            held.trace.pop_front();
+        }
+        held.trace.push_back(AimAssistTraceRow {
+            tick: frame.tick,
+            source,
+            moving,
+            step,
+        });
+    }
+
+    /// `player`'s last `ticks` trace rows, oldest first.
+    pub fn trace(&self, player: PlayerSlot, ticks: usize) -> Vec<AimAssistTraceRow> {
+        self.players.get(&player).map_or_else(Vec::new, |held| {
+            let skip = held.trace.len().saturating_sub(ticks);
+            held.trace.iter().skip(skip).copied().collect()
+        })
+    }
+
+    /// Forgets `player`'s held target, view and trace, as when they leave.
+    pub fn forget(&mut self, player: PlayerSlot) {
+        self.players.remove(&player);
     }
 }
 

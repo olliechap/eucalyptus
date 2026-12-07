@@ -58,6 +58,7 @@ euc_gameplay = { workspace = true, features = ["tools"] }
 euc_narrative = { workspace = true, features = ["tools"] }
 euc_audio = { workspace = true, features = ["tools", "opus"] }
 euc_script = { workspace = true, features = ["tools"] }
+euc_script_engine_api = { workspace = true }
 euc_settings = { workspace = true, features = ["tools"] }
 euc_ui = { workspace = true, features = ["tools"] }
 euc_char_render = { workspace = true, features = ["tools"] }

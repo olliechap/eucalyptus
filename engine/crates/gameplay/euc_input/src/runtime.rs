@@ -35,6 +35,9 @@ pub struct InputRuntime {
     /// The local player's late-latched look when set: samples feed it, each assembled frame
     /// takes its view from it, and the `LateLatch` phase latches the camera's view.
     pub look: Option<LookLatch>,
+    /// Aim assist on each assembled frame when set (INPUT-17): the game registers its
+    /// [`crate::AimAssist`] callback here.
+    pub assist: Option<crate::AimAssistRunner>,
     /// The look player's gyro and flick stick, which turn the [`LookLatch`] when there is one.
     /// The `input.gyro.*` settings apply to it ([`Self::apply_cvars`]); off by default.
     pub gyro: GyroLook,
@@ -57,6 +60,7 @@ impl InputRuntime {
             recorder: InputRecorder::new(),
             frames: None,
             look: None,
+            assist: None,
             gyro: GyroLook::default(),
             mouse: MouseSensitivity::default(),
             aim: None,
@@ -174,7 +178,8 @@ impl InputRuntime {
     }
 
     /// Every player's frame for `tick`, which starts at `tick_start_ns` and lasts
-    /// `tick_dt_ns`, in player order. Empty without an assembler.
+    /// `tick_dt_ns`, in player order, each with the device kind the player last used and with
+    /// aim assist filled in when [`Self::assist`] is set. Empty without an assembler.
     pub fn assemble_frames(
         &mut self,
         tick: u64,
@@ -189,12 +194,23 @@ impl InputRuntime {
         players.sort();
         players.dedup();
         let look = &mut self.look;
+        let devices = &self.devices;
+        let assist = &mut self.assist;
+        let dt = tick_dt_ns as f32 * 1e-9;
         players
             .into_iter()
             .map(|p| {
                 let mut frame = frames.assemble(p, tick, tick_start_ns, tick_dt_ns);
+                // The device the player last used, which aim assist's look source reads.
+                if let Some(kind) = devices.last_kind(p) {
+                    frame.device_kind = kind;
+                }
                 if let Some(look) = look.as_mut().filter(|look| look.player == p) {
                     frame.view = look.cut();
+                }
+                // Aim assist with the frame's own look, each tick (INPUT-17).
+                if let Some(assist) = assist.as_mut() {
+                    assist.apply(p, &mut frame, dt);
                 }
                 (p, frame)
             })
