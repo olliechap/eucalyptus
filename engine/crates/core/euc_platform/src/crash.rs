@@ -710,6 +710,8 @@ fn panic_report(state: &State, info: &std::panic::PanicHookInfo<'_>) -> Vec<u8> 
         Some(at) => format!("{text} at {}:{}:{}", at.file(), at.line(), at.column()),
         None => text,
     };
+    // The player's home folder, which names their account, as `~` (PLAT-30).
+    let message = home_to_tilde(&message, home_dir().as_deref());
     let thread = std::thread::current()
         .name()
         .unwrap_or("unnamed")
@@ -746,20 +748,75 @@ pub(crate) fn write_hang_report(message: &str, frames: &[String]) -> Option<Path
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
+    let home = home_dir();
     let mut json = state.head().to_vec();
     json.extend_from_slice(b"\"Hang\",\"message\":");
-    json_str(&mut json, message.as_bytes());
+    json_str(
+        &mut json,
+        home_to_tilde(message, home.as_deref()).as_bytes(),
+    );
     json.extend_from_slice(b",\"thread\":\"euc-watchdog\",\"frames\":[");
     for (i, frame) in frames.iter().enumerate() {
         if i > 0 {
             json.push(b',');
         }
-        json_str(&mut json, frame.as_bytes());
+        json_str(&mut json, home_to_tilde(frame, home.as_deref()).as_bytes());
     }
     json.extend_from_slice(b"],\"tail\":[],\"time_unix_ms\":");
     json.extend_from_slice(time.to_string().as_bytes());
     json.extend_from_slice(b"}\n");
     write_new(&state.hang_files, &json)
+}
+
+/// The player's home folder, from `HOME` (or `USERPROFILE` on Windows), when it is set and
+/// not the root. Read when a report is written, never in a signal handler.
+pub fn home_dir() -> Option<String> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = std::env::var(var).ok()?;
+    let home = home.trim_end_matches(['/', '\\']);
+    (!home.is_empty()).then(|| home.to_string())
+}
+
+/// `text` with every `home` folder in it written `~` (PLAT-30): `<home>/x` becomes `~/x`, and
+/// `<home>` standing alone becomes `~`. A longer name that starts the same
+/// (`/home/jo` in `/home/joan/x`) is left alone. On Windows the match ignores ASCII case.
+pub fn home_to_tilde<'a>(text: &'a str, home: Option<&str>) -> std::borrow::Cow<'a, str> {
+    let Some(home) = home.filter(|h| !h.is_empty()) else {
+        return std::borrow::Cow::Borrowed(text);
+    };
+    let same = |a: &str, b: &str| {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    let mut out = String::new();
+    let mut last = 0;
+    let mut i = 0;
+    while i + home.len() <= text.len() {
+        let ends = i + home.len();
+        if text.is_char_boundary(i)
+            && text.is_char_boundary(ends)
+            && same(&text[i..ends], home)
+            && text[ends..]
+                .chars()
+                .next()
+                .is_none_or(|c| matches!(c, '/' | '\\' | '"' | '\'' | ' ' | ':' | ')' | ']'))
+        {
+            out.push_str(&text[last..i]);
+            out.push('~');
+            last = ends;
+            i = ends;
+        } else {
+            i += 1;
+        }
+    }
+    if last == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[last..]);
+    std::borrow::Cow::Owned(out)
 }
 
 /// Writes `bytes` to the first of `files` not taken yet.
@@ -1730,6 +1787,20 @@ pub use unix::gate::{set_crash_test_gate, CrashTestGate};
 
 #[cfg(test)]
 mod tests {
+    /// PLAT-30: home folders become `~`, whole names only.
+    #[test]
+    fn home_folders_become_a_tilde() {
+        let home = Some("/home/jo");
+        let tilde = |t| super::home_to_tilde(t, home).into_owned();
+        assert_eq!(tilde("/home/jo/saves/a.sav"), "~/saves/a.sav");
+        assert_eq!(tilde("at /home/jo"), "at ~");
+        assert_eq!(tilde("\"/home/jo/x\" and /home/jo/y"), "\"~/x\" and ~/y");
+        assert_eq!(tilde("/home/joan/x"), "/home/joan/x");
+        assert_eq!(tilde("nothing here"), "nothing here");
+        assert_eq!(super::home_to_tilde("/home/jo/x", None), "/home/jo/x");
+        assert_eq!(super::home_to_tilde("/home/jo/x", Some("")), "/home/jo/x");
+    }
+
     use super::*;
 
     #[test]

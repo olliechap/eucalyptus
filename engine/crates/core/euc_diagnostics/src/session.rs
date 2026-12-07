@@ -639,8 +639,9 @@ fn number(value: f64) -> String {
     }
 }
 
-/// The user's home folder, when the environment names one that is more than a root.
-fn home_dir() -> Option<String> {
+/// The user's home folder, when the environment names one that is more than a root: what a
+/// capture's log and [`redact_text`] write as `~` on this device.
+pub fn home_dir() -> Option<String> {
     ["HOME", "USERPROFILE"]
         .iter()
         .filter_map(|var| std::env::var(var).ok())
@@ -801,6 +802,52 @@ fn value_names_private(value: &str, extra: &[String]) -> bool {
 ///   (`"jo doe"@example.com`) is not caught.
 fn redact_shapes(value: &str) -> String {
     redact_emails(&redact_ipv4(&redact_ipv6(value)))
+}
+
+/// Free text reduced to its shape before it leaves the device (PLAT-30): every `home` folder
+/// in it written `~` (whole names only: `/home/jo` is not taken out of `/home/joan`), then every
+/// IP and email address replaced as the session upload does. A crash upload's message goes
+/// through it before it is cut to length, so a cut never leaves part of an address.
+pub fn redact_text(value: &str, home: Option<&str>) -> String {
+    redact_shapes(&home_to_tilde(value, home))
+}
+
+/// `value` with each `home` that stands as a whole folder name written `~`. On Windows the
+/// match ignores ASCII case. Platform's crash reports do the same pass when they are written.
+fn home_to_tilde(value: &str, home: Option<&str>) -> String {
+    let Some(home) = home.filter(|h| !h.is_empty()) else {
+        return value.to_string();
+    };
+    let same = |a: &str| {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(home)
+        } else {
+            a == home
+        }
+    };
+    let mut out = String::with_capacity(value.len());
+    let mut last = 0;
+    let mut i = 0;
+    while i + home.len() <= value.len() {
+        let end = i + home.len();
+        if value.is_char_boundary(i)
+            && value.is_char_boundary(end)
+            && same(&value[i..end])
+            && value[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| matches!(c, '/' | '\\' | '"' | '\'' | ' ' | ':' | ')' | ']'))
+        {
+            out.push_str(&value[last..i]);
+            out.push('~');
+            last = end;
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&value[last..]);
+    out
 }
 
 const REDACTED: &str = "<redacted>";

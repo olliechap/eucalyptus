@@ -53,6 +53,7 @@ mod net_session;
 mod net_udp;
 mod process;
 mod resources;
+mod schema_catalogue;
 mod sessions;
 pub mod studio;
 mod sync_lane;
@@ -116,6 +117,7 @@ pub use process::{
     EXIT_MEMORY, MAX_CHILDREN, MAX_POOL_KEYS, MAX_UDP_SESSIONS,
 };
 pub use resources::{project_resources, ResourceSettings, ResourceSurface};
+pub use schema_catalogue::SchemaSurface;
 pub use sessions::{
     ComponentType, EcsSurface, Name, Objective, Pawn, RecordedCall, SessionSurface, SessionSystem,
     SessionTick, Sessions, SharedSessions, TickRate, Transform, Velocity, TICK_HZ,
@@ -301,6 +303,8 @@ fn with_surfaces_at(
     registry.register(NarrativeSurface::new(root).with_challenge_tools())?;
     registry.register(AudioSurface::new(root))?;
     registry.register(ScriptSurface::new(root).with_emit_tool())?;
+    // The engine's script API and type schemas (MCP-35).
+    registry.register(SchemaSurface::engine())?;
     registry.register(UiSurface::new())?;
     registry.register(PostSurface)?;
     registry.register(NetSurface::new())?;

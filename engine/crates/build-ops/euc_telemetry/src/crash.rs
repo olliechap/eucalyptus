@@ -60,9 +60,64 @@ pub struct CrashUpload {
 
 impl CrashUpload {
     /// The upload for a report, with the GPU name and the recent span names the game kept.
-    /// Frames are rebased here ([`symbols::rebase`]).
+    /// Frames are rebased here ([`symbols::rebase`]). The message is reduced to its shape
+    /// before it is cut to 1,024 bytes (PLAT-30): the device's home folder becomes `~` and
+    /// IP and email addresses `<redacted>` ([`euc_diagnostics::redact_text`]), and so are any
+    /// frames that are not module offsets. A hang report goes the same way. The message as
+    /// written is opt-in: [`CrashUpload::from_report_full_message`].
     pub fn from_report(report: &CrashReport, gpu: &str, recent_spans: &[&str]) -> CrashUpload {
-        let mut message = report.message.clone();
+        Self::from_report_with_home(
+            report,
+            gpu,
+            recent_spans,
+            euc_diagnostics::home_dir().as_deref(),
+        )
+    }
+
+    /// [`CrashUpload::from_report`] with the home folder given, for a test or a tool that reads
+    /// reports from another account.
+    pub fn from_report_with_home(
+        report: &CrashReport,
+        gpu: &str,
+        recent_spans: &[&str],
+        home: Option<&str>,
+    ) -> CrashUpload {
+        let mut upload = Self::build(
+            report,
+            gpu,
+            recent_spans,
+            euc_diagnostics::redact_text(&report.message, home),
+        );
+        for frame in &mut upload.frames {
+            if symbols::parse_module_frame(frame).is_none() {
+                *frame = euc_diagnostics::redact_text(frame, home);
+            }
+        }
+        upload
+    }
+
+    /// The upload with the report's message as written, only cut to 1,024 bytes: for a
+    /// player who chose to send the full message (PLAT-30). Frames are redacted as
+    /// [`CrashUpload::from_report`] redacts them.
+    pub fn from_report_full_message(
+        report: &CrashReport,
+        gpu: &str,
+        recent_spans: &[&str],
+    ) -> CrashUpload {
+        let home = euc_diagnostics::home_dir();
+        let redacted = Self::from_report_with_home(report, gpu, recent_spans, home.as_deref());
+        CrashUpload {
+            message: Self::build(report, gpu, recent_spans, report.message.clone()).message,
+            ..redacted
+        }
+    }
+
+    fn build(
+        report: &CrashReport,
+        gpu: &str,
+        recent_spans: &[&str],
+        mut message: String,
+    ) -> CrashUpload {
         if message.len() > MAX_MESSAGE {
             let mut cut = MAX_MESSAGE;
             while !message.is_char_boundary(cut) {
@@ -92,7 +147,10 @@ impl CrashUpload {
     /// no session (it joins to the session's events). A frame or span name that looks personal
     /// ([`looks_personal_value`]) is dropped. There is never an account id.
     pub fn minimal(report: &CrashReport, gpu: &str, recent_spans: &[&str]) -> CrashUpload {
-        let mut upload = CrashUpload::from_report(report, gpu, recent_spans);
+        // Built from the report's own frames, not the redacted ones: a frame that looks
+        // personal is dropped whole here, never sent as `<redacted>` (PLAT-30 keeps this as it
+        // was).
+        let mut upload = CrashUpload::build(report, gpu, recent_spans, String::new());
         upload.message.clear();
         upload.session = None;
         upload.frames.retain(|f| !looks_personal_value(f));
@@ -475,6 +533,53 @@ mod tests {
                 "main",
                 "0x7f0000000010"
             ]
+        );
+    }
+
+    /// PLAT-30: the message is reduced to its shape before it is cut, frames that are not
+    /// module offsets are redacted too, the full message is opt-in, and the minimal upload is
+    /// as it was.
+    #[test]
+    fn an_upload_carries_no_home_path_address_or_email() {
+        let home = Some("/home/jo_doe");
+        let mut report = report_with_module();
+        report.message = "could not open /home/jo_doe/saves/a.sav from 203.0.113.9:7777, \
+            tell player@example.test"
+            .into();
+        report.frames.push("/home/jo_doe/src/game.rs:12".into());
+        let upload = CrashUpload::from_report_with_home(&report, "gpu", &[], home);
+        assert_eq!(
+            upload.message,
+            "could not open ~/saves/a.sav from <redacted>, tell <redacted>"
+        );
+        let json = serde_json::to_string(&upload).unwrap();
+        for leak in ["jo_doe", "203.0.113", "example.test"] {
+            assert!(!json.contains(leak), "{leak} in {json}");
+        }
+        assert_eq!(upload.frames.last().unwrap(), "~/src/game.rs:12");
+
+        // An address across the cut is redacted whole: nothing of it is left at the end.
+        let mut long = report_with_module();
+        let pad = "x ".repeat((MAX_MESSAGE - 6) / 2);
+        long.message = format!("{pad}198.51.100.250 and more");
+        assert!(long.message.len() > MAX_MESSAGE);
+        let cut = CrashUpload::from_report_with_home(&long, "gpu", &[], home);
+        assert!(cut.message.len() <= MAX_MESSAGE);
+        assert!(cut.message.starts_with(&pad));
+        assert_eq!(&cut.message[pad.len()..], "<redac");
+        assert!(!cut.message.contains("198"));
+
+        // The full message is opt-in, and still cut to length.
+        let full = CrashUpload::from_report_full_message(&report, "gpu", &[]);
+        assert_eq!(full.message, report.message);
+
+        // The minimal upload still carries no message and no session.
+        let minimal = CrashUpload::minimal(&report, "gpu", &[]);
+        assert!(minimal.message.is_empty() && minimal.session.is_none());
+        assert!(minimal.is_minimal());
+        assert_eq!(
+            CrashUpload::minimal(&report_with_module(), "gpu", &[]).frames,
+            ["m0+0x2010", "m0+0x1004", "main", "0x7f0000000010"]
         );
     }
 

@@ -1631,7 +1631,7 @@ the same steps as before (its folder now has the template's `config/`, as a game
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-18 | todo |
+| P4 | S | REFL-18 | review |
 
 **Scope.** A read-only tool or resource (`catalogue.read`) that serves reflection's schema
 export (REFL-18: `TypeRegistry::schema_export().to_json()`, format `euc.reflect.schema_export`
@@ -1647,6 +1647,8 @@ agent-surface owner, who is changing these crates.
 **Spec.** Engine-mcp spec: "Resource URIs", the catalogue export (MCP-09) and discovery at
 catalogue scale; reflection spec: item 11, item 16, the Agent surface table and REFL-18's Built
 paragraph; scripting spec's agent surface row `script.api`.
+
+**Built (review).** A tool, `schema_read` (namespace `schema`, permission `catalogue.read`), rather than a resource: the `euc://schema/*` URIs wait for the resource work. Decided here: it reads the server's registry, `euc_script_engine_api::engine_registry()`, the engine's script API, the same for every session (a game's items exist only in the game, and a session's world types are served by `ecs_*`); the surface lives in `euc_engine_mcp` as `SchemaSurface`, since the export is reflection's and the registry spans many crates. Arguments: `section` (`functions` by default, `script_types`, `types`), a path `prefix`, `offset` and `limit` (at most 200), or `id`, a type's `$id`. The export is taken once when the server starts. The spec's agent-surface table gains the `schema.read` row; `catalogue.json` and `docs/agents.md` are updated. Test: `schema_read_pages_the_engine_export`.
 
 ### MCP-36 `netsim_reconnect` under the wall budget
 
