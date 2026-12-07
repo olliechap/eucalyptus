@@ -4634,7 +4634,7 @@ counts after the grace.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | REND-46 | todo |
+| P4w | S | REND-46 | review |
 
 **Goal.** Filed by the #929 review (`reviews/p4m-pr929-review.md` F2, REND-46). REND-46's
 `forget_view` for the impostors (`euc_geometry` `impostor.rs`) and for lighting
@@ -4643,6 +4643,19 @@ counts after the grace.
 **Tests.** On lavapipe, with impostors and with lighting on, two views then one, three times:
 the device's live textures and buffers return to the one-view counts after the grace, and
 emptying either `forget_view` fails its test.
+
+**Built (review).** Two GPU tests, each on lavapipe with two views then one, three times, back
+to the one-view counts of live textures and buffers after the grace, with no validation error:
+- `a_view_no_longer_drawn_frees_its_impostor_buffers` (`euc_geometry` `tests/impostor.rs`):
+  impostors on the GPU cull path (`with_gpu_cull_min(0)`), so each view gets cull parameters
+  and statistics.
+- `a_view_no_longer_drawn_frees_its_lighting_state` (`euc_lighting` `tests/gone_views.rs`): a
+  floor and a block in the shared lighting rig, which captures four textures per view; two
+  views raise both counts.
+- Mutation-checked: with either `forget_view` returning at once, its test fails on the first
+  round (impostors 20 textures and 32 buffers; lighting 40 textures and 37 buffers left).
+- Checks: `cargo clippy -p euc_geometry -p euc_lighting --all-targets -- -D warnings` clean;
+  both tests pass.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), REND-46.
 

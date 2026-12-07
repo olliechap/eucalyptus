@@ -3012,6 +3012,46 @@
           "examples": [
             {
               "args": {
+                "session": "s1",
+                "ticks": 60
+              },
+              "title": "The last second of assist"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "player": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "ticks": {
+                "description": "How many of the last ticks, up to 600 (default 60).",
+                "maximum": 600,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "input_aim_assist_trace",
+          "permission": "world.read",
+          "summary": "A player's last ticks of aim assist in this headless session, oldest first: the look source, whether they moved (their look, or the move and look axes the game named), the held target's net id, the slowdown on their own look, the rotation that follows the target and the delta (radians). The session runs the aim assist its game's plugin set each tick on every player's injected frame. `active` is false and the rows are empty when the game set none: the engine sets none itself.",
+          "title": "Trace aim assist",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
                 "a": "r1",
                 "b": "r2"
               },
@@ -6978,6 +7018,63 @@
       ]
     },
     {
+      "name": "schema",
+      "summary": "The engine's script API and reflected type schemas: reflection's schema export, read a section at a time.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "The script API's functions"
+            },
+            {
+              "args": {
+                "prefix": "euc_weather",
+                "section": "types"
+              },
+              "title": "Weather's types"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "A type's $id, euc://schema/<path>/<version>.",
+                "type": "string"
+              },
+              "limit": {
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "prefix": {
+                "description": "Only entries whose path starts with it.",
+                "type": "string"
+              },
+              "section": {
+                "enum": [
+                  "functions",
+                  "script_types",
+                  "types"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "schema_read",
+          "permission": "catalogue.read",
+          "summary": "Reflection's schema export (format euc.reflect.schema_export, version 1) of the engine's script API registry. `section` picks `functions` (each script API function's path, id, signature, parameters, stability, since, docs and deprecation), `script_types` or `types` (every reflected type's JSON Schema at its `$id`, euc://schema/<path>/<version>), in path order, filtered by a path `prefix` and paged with `offset` and `limit` (next_offset is null on the last page). `id` returns one type by its `$id` instead. A game's own items are not in it.",
+          "title": "Read the script API and type schemas",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "script",
       "summary": "Compile the project's visual-script graphs (.mgraph), list their errors by node and pin, and hot-reload a graph into the server's script host.",
       "tools": [
@@ -10180,6 +10277,188 @@
           "permission": "world.write",
           "summary": "Removes a running effect from the session's effect world and frees its pages and budget.",
           "title": "Stop an effect",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "voxel",
+      "summary": "Voxel fields: inspect bake files and baked fields, preview a baked field, bake through the cook, try edits.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "path": "content/maps/island.voxbake.ron"
+              },
+              "title": "Bake one file"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "description": "The content folder the bake's images are under, relative to the project root. Default `content`.",
+                "type": "string"
+              },
+              "path": {
+                "description": "A `.voxbake.ron` file, relative to the project root.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "voxel_bake",
+          "permission": "asset.write",
+          "summary": "Bakes a `.voxbake.ron` on the cook's step runner (the `euc.voxel.bake` step), into the project's derived-data cache, and reports the baked field as voxel_inspect does, the step's key, whether it was a cache hit, and whether the baked file beside the bake file is missing, the same or stale. It writes no project file: the next cook writes the baked file, from the cache, with its provenance.",
+          "title": "Bake a voxel bake file through the cook",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "edits": [
+                  {
+                    "raise": 2,
+                    "rect": [
+                      0,
+                      0,
+                      8,
+                      8
+                    ]
+                  }
+                ],
+                "path": "content/maps/island.voxbaked"
+              },
+              "title": "Raise a rectangle"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "edits": {
+                "items": {
+                  "type": "object"
+                },
+                "maxItems": 1024,
+                "minItems": 1,
+                "type": "array"
+              },
+              "mved": {
+                "description": "An MVED edit list as hex, of at most 1024 edits.",
+                "type": "string"
+              },
+              "path": {
+                "description": "A `.voxbaked` file, relative to the project root.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "voxel_edit",
+          "permission": "asset.read",
+          "summary": "Applies edits to a baked field (`.voxbaked`) in memory and reports the pixels they changed and the chunks they dirtied (the chunks a game would rebuild). Nothing is written. Give `edits`, a JSON list where each edit names one shape (`pixel` [x, y], `rect` [x, y, w, h], or `disc` [x, y] with `radius`) and one op (`set` a height or null for a hole, `raise` by signed steps, `paint` or `blend` [r, g, b, a]), or `mved`, an MVED edit list as hex, as a game's `encode_edits` writes it. Either list holds 1 to 1024 edits.",
+          "title": "Try an edit list on a baked voxel field",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "path": "content/maps/island.voxbake.ron"
+              },
+              "title": "A bake file"
+            },
+            {
+              "args": {
+                "path": "content/maps/island.voxbaked"
+              },
+              "title": "A baked field"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "A `.voxbake.ron` or `.voxbaked` file, relative to the project root.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "voxel_inspect",
+          "permission": "asset.read",
+          "summary": "For a bake file (`.voxbake.ron`): its settings with defaults filled in, the images it reads, and whether its baked field is beside it. For a baked field (`.voxbaked`): its size, columns and holes, voxel size and step, chunk size and count, each LOD level's chunks, quads, vertices and largest error, and its atlas's images. Paths are relative to the project root.",
+          "title": "Inspect a voxel bake file or baked field",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "path": "content/maps/island.voxbaked"
+              },
+              "title": "The whole field"
+            },
+            {
+              "args": {
+                "chunk": [
+                  1,
+                  0
+                ],
+                "path": "content/maps/island.voxbaked",
+                "view": "height"
+              },
+              "title": "One chunk's heights"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "chunk": {
+                "items": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "level": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path": {
+                "description": "A `.voxbaked` file, relative to the project root.",
+                "type": "string"
+              },
+              "view": {
+                "enum": [
+                  "colour",
+                  "height"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "voxel_preview",
+          "permission": "capture",
+          "summary": "A PNG of a baked field (`.voxbaked`), seen from above. `view` `colour` (default) is the field's texels at level 0, or a coarse LOD level's averaged image at `level` 1 or more (whole field only); `height` is each column's height as grey (the tallest white) with holes clear. `chunk` [x, y] crops level 0 to one chunk. A view larger than 4 MiB of texels (1024 by 1024) is refused: preview a chunk or a coarser level.",
+          "title": "Preview a baked voxel field",
           "version": 1
         }
       ]

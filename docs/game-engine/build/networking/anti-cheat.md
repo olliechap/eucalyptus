@@ -1008,6 +1008,38 @@ Person check (ACHT-17, module rule 3): the live re-trace policy for hits through
 
 Still open: mass static destruction denies lag compensation to lagging clients for one rewind window (`reviews/p4m-pr929-review-sec.md` S2). A player who removes more statics at once than `physics.rewind_max_colliders` leaves room for makes every connection's views degraded until the window passes, so every lagging client's shots trace live, without lag compensation; repeated destruction keeps that going and favours low-ping players. It is not a hit or wall exploit. The levers are `physics.rewind_max_colliders` and the game's destruction rate: a game with destructible props may bound destruction per tick or raise the cap. NETC-52 carries no person check of its own.
 
+### ACHT-18 A server audit of clients' aim assist
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | INPUT-17, ACHT-04 | todo |
+
+**Goal.** Filed by the #937 review (`reviews/p4-pr937-review.md`, F1). Since INPUT-17 a client
+computes aim assist and sends it as the frame's `AimAssistDelta`, but nothing on a server calls
+`euc_input::audit_check`. Until something does, a modified client can send any delta up to
+`AIM_ASSIST_MAX_RAD` a tick, or mark mouse frames `DeviceKind::Gamepad` to get assist mouse look
+never gets. Audit a sample of each connection's assist on the server before any competitive mode
+ships with assist.
+
+**Scope.** A sampled server check, in netcode's server receive or as an anti-cheat
+`ServerValidator`, that recomputes a frame's assist with `audit_check` against the server's own
+rewound targets and the mode's `max_tier` from the server, never the client's. It rebuilds the
+tick's `AssistInput` from the frames themselves, with `moving` from `euc_input::assist_moving` over
+the move and look axes the game names, so an honest client is never `Differs`. `MouseAssist`,
+`OutOfBounds` and `Differs` become anti-cheat signals (`Review` at most, never `Restrict`, until a
+person reviews them). The sample rate and the per-tick cap are settings in
+`anti-cheat.settings.ron`, without `live: true` until a validator reads them. The device kind stays
+a client claim: telling a mouse from a pad is ACHT-07's heuristics, not this WP's.
+
+**Tests.** An honest pad client's sampled frames pass; a client sending a delta on mouse frames, a
+delta past the bound, or a delta that differs from the recompute is reported with the matching
+signal; the sampled check fits the server tick's budget.
+
+**Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md); [input.md](../../modules/gameplay/input.md) (aim assist); INPUT-05 and INPUT-17 in [input](../gameplay/input.md).
+
+**Done when.** The tests above, `cargo test -p euc_anticheat`, and `cargo run -p xtask -- ci`.
+Detection changes get a person's review.
+
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.

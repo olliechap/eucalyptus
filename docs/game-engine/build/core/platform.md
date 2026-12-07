@@ -1983,7 +1983,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-22 | todo |
+| P4 | S | PLAT-22 | review |
 
 **Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, L2).
 Since PLAT-22, the client writes crash reports and hang reports (`hang.json` to `hang-4.json`) on
@@ -2016,6 +2016,8 @@ build ids, not paths.
 **Review.** Owned by security and privacy: it decides what leaves a player's machine.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (crash handling), DIAG-13, TELE-14.
+
+**Built (review).** Platform writes a panic report's message and a hang report's message and frames with the home folder as `~` (`home_dir`, `home_to_tilde`: whole folder names, ASCII case ignored on Windows). Module names were already file names, and signal and exception reports carry only addresses and fixed texts, so nothing else held a path. Diagnostics gains `redact_text` (the home pass, then DIAG-13's shape redaction) and makes `home_dir` public. Telemetry's `CrashUpload::from_report` (and `from_report_with_home`) redacts the message before cutting it to `MAX_MESSAGE`, and redacts frames that are not module offsets; `from_report_full_message` is the opt-in full message. Hang reports are `CrashReport`s and upload the same way. `minimal` is unchanged: it still clears the message and session. Tests: `tests/crash.rs` `a_panic_report_writes_the_home_folder_as_a_tilde`, the unit test `home_folders_become_a_tilde`, and telemetry's `an_upload_carries_no_home_path_address_or_email` (a home path, an IPv4 address and an `example.test` email; an address across the cut redacted whole; the full message opt-in; `minimal` as before).
 
 ## Module rules for implementers
 
