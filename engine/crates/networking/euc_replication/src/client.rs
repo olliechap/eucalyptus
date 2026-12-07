@@ -311,7 +311,7 @@ impl ReplicationClient {
     /// with a burst of the same, refilled by the client's tick ([`Self::set_tick`], which the
     /// plugin calls with the kernel's tick), so it runs at the simulation's pace whatever the
     /// frame rate. The server's bucket for
-    /// this connection holds twice the burst (see [`Rpc::MAX_PER_SECOND`]). Over it, nothing is
+    /// this connection holds three times the burst (see [`Rpc::MAX_PER_SECOND`]). Over it, nothing is
     /// queued and the call returns `RpcRateLimited`, so an honest client learns of the limit
     /// instead of having the server drop the RPC. Also refused: an unregistered RPC
     /// (`RpcNotRegistered`), one that is not `ToServer` (`RpcWrongDirection`), one over

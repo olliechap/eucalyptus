@@ -238,10 +238,30 @@ plan the Decision Maker ruled on in `reviews/repl05-plan-review.md`:
 - **The client's limiter.** `send_rpc` takes a token from its own bucket (`MAX_PER_SECOND` a
   second, a burst of the same, refilled by the client's simulation tick, which the plugin sets
   each `NetReceive` from the kernel with `set_tick`, so frames without a tick add nothing) and
-  refuses `RpcRateLimited` locally. The server's bucket holds twice the burst
-  (`SERVER_BURST_SECONDS` 2), so a burst the network delays and delivers at once still fits: an
-  honest client at its limit gets 0 server rate-limit rejections over a 30 ms link with 8 ms of
-  jitter and 0 or 10% loss, on six seeds.
+  refuses `RpcRateLimited` locally. The server's bucket holds three times the burst
+  (`SERVER_BURST_SECONDS` 3, since REPL-42), so a burst the network delays and delivers at once
+  still fits: an honest client at its limit gets 0 server rate-limit rejections over a 30 ms link
+  with 8 ms of jitter and 0 or 10% loss, on six seeds.
+- **Burst headroom against loss stalls (REPL-42).** A loss holds the reliable `events` stream
+  back, and what queued behind it lands at once when it clears: the client's burst plus its
+  rate times the stall `H`, so the server needs a bucket of about `1 + H` seconds of the rate.
+  Measured with an honest client at its full rate (4 and 60 a second), 64 seeds of 40 s on each
+  named conditioner link but `lan` and on VOX-08e's 20%-random-loss link (80 ms, 15 ms jitter):
+  the smallest bucket that refused nothing was at most 1.42 s on `cross_continent`, 1.27 s on
+  `mobile_hotspot`, 2.07 s on `terrible` (longest gap between arrivals 124 ticks, about 2 s) and
+  2.22 s on the 20% link (131 ticks), with p90s of 1.73 s and 1.82 s on the last two. At 2 s,
+  `terrible` and the 20% link refused an honest client on 5 of 256 runs. `SERVER_BURST_SECONDS`
+  is 3: it holds every measured stall with 0.78 s to spare, and a stall longer than about 2 s
+  can still refuse part of what it held. The cost is flood resistance: a client that ignores its
+  limit, or idles and then floods, gets two extra seconds' worth through at once, not one; after
+  that it is held to its rate as before. No refill rule tells a delayed honest burst from a
+  banked one: a client that ignores its limit gets at most two extra seconds' worth through,
+  once per idle. Security approved the trade and kept it a constant, not a setting
+  (`reviews/p4m-repl42-burst-ruling.md`). The guard test
+  `an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links` fails if the
+  worst need on its fixed seeds passes `SERVER_BURST_SECONDS` − 0.5, `rpc_burst_measurement`
+  (ignored) prints the table, and `euc_voxel_net`'s full-rate bad-link test requires no
+  `RateLimited` on its eight seeds.
 - **Receiving on the server.** In `receive`, before the tick's gameplay: an unknown id, a
   `ToClient` or `Multicast` id, an oversize payload, and a malformed one (a decode error, a value
   outside its declared range, trailing bytes, a set padding bit, or the wrong channel for its

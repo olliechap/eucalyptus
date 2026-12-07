@@ -38,6 +38,8 @@ thiserror = { workspace = true }
 blake3 = { workspace = true }
 
 [dev-dependencies]
+# The engine source digest's test recomputes it as the build script does (SCRIPT-29).
+blake3 = { workspace = true }
 # A scratch folder per test (VER-35).
 euc_verify_harness = { workspace = true, default-features = false }
 # The surface's tests call it through a registry, as a host does.

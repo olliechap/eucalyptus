@@ -425,19 +425,21 @@ fn a_flood_of_requests_is_rate_limited() {
             .count() as u64;
     }
     assert!(s.conn(0).is_some(), "a flood never disconnects");
+    // The server's burst: `SERVER_BURST_SECONDS` of the limit of 8 (24 since REPL-42).
+    let burst = 8 * u64::from(euc_replication::SERVER_BURST_SECONDS);
     let first = accepted[59];
     assert!(
-        (16..=24).contains(&first),
-        "8 × 2 at once, then 8 a second: {first} in the first second"
+        (burst..=burst + 8).contains(&first),
+        "the burst of {burst} at once, then 8 a second: {first} in the first second"
     );
     assert_eq!(
-        accepted[0].min(16),
+        accepted[0].min(burst),
         accepted[0],
         "at most the burst at once"
     );
     for (sec, n) in [(1, 119), (2, 179)] {
         assert!(
-            accepted[n] <= 16 + 8 * (sec + 1),
+            accepted[n] <= burst + 8 * (sec + 1),
             "{} by second {}",
             accepted[n],
             sec + 1
