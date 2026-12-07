@@ -1351,6 +1351,9 @@ dependencies = [
  "euc_platform",
  "euc_population",
  "euc_post",
+ "euc_procgen",
+ "euc_procgen_bake",
+ "euc_procgen_nodes_offline",
  "euc_reflect",
  "euc_renderer",
  "euc_replication",
@@ -2039,6 +2042,7 @@ name = "euc_procgen_bake"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "euc_agent_surface",
  "euc_asset_db",
  "euc_asset_pipeline",
  "euc_ddc",
@@ -2057,6 +2061,7 @@ dependencies = [
  "euc_world_cook",
  "ron",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
