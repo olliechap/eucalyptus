@@ -1950,3 +1950,65 @@ fn the_visibility_buffer_cross_fades_over_the_band() {
     }
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }
+
+// A view no longer drawn (REND-51).
+
+/// REND-51: the impostor feature's per-view GPU cull parameters and statistics go with a view
+/// the renderer has stopped drawing. Two views then one, three times: after the grace the
+/// device's live textures and buffers are back at the one-view counts. With `forget_view`
+/// emptied, the second view's buffers stay and the counts climb.
+#[test]
+fn a_view_no_longer_drawn_frees_its_impostor_buffers() {
+    let baked = two_impostors();
+    let Some((mut rig, _stats)) = rig_with(|f| f.with_gpu_cull_min(0), false) else {
+        return;
+    };
+    let kinds: Vec<ImpostorId> = baked
+        .iter()
+        .map(|b| rig.impostors.register(b.clone()).unwrap())
+        .collect();
+    rig.impostors.set_group(1, field(&kinds, 400, 6.0)).unwrap();
+    let first = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.6, SIZE, SIZE);
+    let second = View::perspective(ViewId(7), at(0.5, 0.2, 0.0), 0.6, SIZE, SIZE);
+    let frame = |rig: &mut Rig, both: bool| {
+        let views = if both {
+            vec![first.clone(), second.clone()]
+        } else {
+            vec![first.clone()]
+        };
+        rig.r
+            .render(&FrameInput {
+                views: &views,
+                time: 0.0,
+            })
+            .expect("frame");
+    };
+    let live = |rig: &Rig| {
+        let device = rig.r.device();
+        device.wait_idle().expect("idle");
+        device.collect_garbage();
+        let m = device.memory_report();
+        (m.textures, m.buffers)
+    };
+    for _ in 0..=euc_renderer::VIEW_KEEP_FRAMES + 1 {
+        frame(&mut rig, false);
+    }
+    let one = live(&rig);
+    for round in 0..3 {
+        frame(&mut rig, true);
+        let both = live(&rig);
+        assert!(
+            both.1 > one.1,
+            "round {round}: two views {both:?} against one {one:?}"
+        );
+        for _ in 0..euc_renderer::VIEW_KEEP_FRAMES + 2 {
+            frame(&mut rig, false);
+        }
+        assert_eq!(
+            live(&rig),
+            one,
+            "round {round}: back to the one-view counts"
+        );
+    }
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
