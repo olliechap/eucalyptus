@@ -255,9 +255,13 @@ plan the Decision Maker ruled on in `reviews/repl05-plan-review.md`:
   can still refuse part of what it held. The cost is flood resistance: a client that ignores its
   limit, or idles and then floods, gets two extra seconds' worth through at once, not one; after
   that it is held to its rate as before. No refill rule tells a delayed honest burst from a
-  banked one. `an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links`
-  keeps the measurement as a test and prints the table; `euc_voxel_net`'s full-rate bad-link
-  test now requires no `RateLimited` on its eight seeds.
+  banked one: a client that ignores its limit gets at most two extra seconds' worth through,
+  once per idle. Security approved the trade and kept it a constant, not a setting
+  (`reviews/p4m-repl42-burst-ruling.md`). The guard test
+  `an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links` fails if the
+  worst need on its fixed seeds passes `SERVER_BURST_SECONDS` − 0.5, `rpc_burst_measurement`
+  (ignored) prints the table, and `euc_voxel_net`'s full-rate bad-link test requires no
+  `RateLimited` on its eight seeds.
 - **Receiving on the server.** In `receive`, before the tick's gameplay: an unknown id, a
   `ToClient` or `Multicast` id, an oversize payload, and a malformed one (a decode error, a value
   outside its declared range, trailing bytes, a set padding bit, or the wrong channel for its

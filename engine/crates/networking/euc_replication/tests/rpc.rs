@@ -400,6 +400,50 @@ fn a_server_kind_from_a_client_disconnects_it() {
     }
 }
 
+/// REPL-42 ruling, condition 3 (`reviews/p4m-repl42-burst-ruling.md`): a client that bypasses
+/// its own limiter gets exactly the server's burst through at once, and no more than its rate
+/// over time. `Reload` is 4 a second.
+#[test]
+fn a_flooder_gets_the_burst_once_and_then_the_rate() {
+    let r = 4u64;
+    let w = u64::from(euc_replication::SERVER_BURST_SECONDS);
+    let mut s = session(1);
+    let events = s.channels.events;
+    let id = id_of::<Reload>(&s);
+    let reload = rpc_message(0, id, None, |w| w.write_bits(1, 2).unwrap());
+    // 4r in one tick: 3r delivered, r refused.
+    for _ in 0..4 * r {
+        raw_send(&mut s, 0, events, &reload);
+    }
+    s.step();
+    assert_eq!(server_inbox::<Reload>(&s).len() as u64, w * r);
+    let stats = s.server.core.rpc_stats();
+    assert_eq!((stats.accepted, stats.rate_limited), (w * r, r));
+
+    // Then 2r a second for 10 s, from a fresh session: at most r × 10 + 3r get through.
+    let mut s = session(1);
+    let (mut accepted, n) = (0u64, 10u64);
+    for tick in 0..60 * n {
+        // Two every 15 ticks: 8 a second.
+        if tick % 15 == 0 {
+            raw_send(&mut s, 0, events, &reload);
+            raw_send(&mut s, 0, events, &reload);
+        }
+        s.step();
+        accepted += server_inbox::<Reload>(&s).len() as u64;
+    }
+    for _ in 0..10 {
+        s.step();
+        accepted += server_inbox::<Reload>(&s).len() as u64;
+    }
+    assert!(accepted <= r * n + w * r, "{accepted} accepted");
+    assert!(
+        accepted >= r * n,
+        "{accepted} accepted: the rate itself passes"
+    );
+    assert!(s.server_conn(0).is_some(), "a flood never disconnects");
+}
+
 #[test]
 fn a_flood_and_a_validator_refusal_never_disconnect() {
     let mut s = session(2);
@@ -886,15 +930,14 @@ fn arrivals_at_the_limit<R: euc_replication::Rpc + Clone>(
     (arrivals, s.server.core.rpc_stats().rate_limited)
 }
 
-/// REPL-42's measurement, kept as a test: an honest client at its full rate (4 and 60 a second)
-/// over each named link but `lan`, and over VOX-08e's bad link (80 ms, 15 ms jitter, 20% random
-/// loss), 64 seeds of 40 s each. A loss holds the reliable stream back and what queued behind it
-/// lands at once; the server's bucket must hold it. Prints, per link and rate, the smallest
-/// bucket that would have refused nothing (seconds of the rate) and the longest gap between
-/// arrivals, and fails if any run needs more than [`euc_replication::SERVER_BURST_SECONDS`] or
-/// the server refused anything as `RateLimited`.
-#[test]
-fn an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links() {
+/// REPL-42's measurement: an honest client at its full rate (4 and 60 a second) over each named
+/// link but `lan`, and over VOX-08e's bad link (80 ms, 15 ms jitter, 20% random loss), 40 s per
+/// seed. A loss holds the reliable stream back and what queued behind it lands at once; the
+/// server's bucket must hold it. Each line gives the smallest bucket that would have refused
+/// nothing (seconds of the rate) and the longest gap between arrivals.
+/// Per link and rate: the printed line, the runs that need more than `limit` seconds or were
+/// refused, and the worst need, over `seeds`.
+fn burst_measurement(seeds: u64, limit: f64) -> (Vec<String>, Vec<String>, f64) {
     let bad = |seed| {
         euc_transport::NetConditioner::symmetric(
             euc_transport::LinkModel {
@@ -911,12 +954,11 @@ fn an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_link
         link.seed = seed;
         link
     };
-    let burst = f64::from(euc_replication::SERVER_BURST_SECONDS);
     let measure = |name: &str, rate: u64| {
         let mut over = Vec::new();
         let mut all = Vec::new();
         let mut worst = (0.0f64, 0u64, 0u64);
-        for seed in 1..=64u64 {
+        for seed in 1..=seeds {
             let link = if name == "loss_20" {
                 bad(seed)
             } else {
@@ -929,7 +971,7 @@ fn an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_link
             };
             let need = bucket_needed(&arrivals, rate, 60);
             let gap = arrivals.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
-            if need > burst || refused > 0 {
+            if need > limit || refused > 0 {
                 over.push(format!(
                     "{name} {rate}/s seed {seed}: needs {need:.3} s, {refused} refused"
                 ));
@@ -949,7 +991,7 @@ fn an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_link
             all[all.len() / 2],
             all[all.len() * 9 / 10]
         );
-        (line, over)
+        (line, over, worst.0)
     };
     let measure = &measure;
     let cases = [
@@ -962,16 +1004,47 @@ fn an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_link
     .into_iter()
     .flat_map(|name| [(name, 4u64), (name, 60)]);
     // A thread a case: every run is seeded and alone in its session.
-    let results: Vec<(String, Vec<String>)> = std::thread::scope(|scope| {
+    let results: Vec<(String, Vec<String>, f64)> = std::thread::scope(|scope| {
         let handles: Vec<_> = cases
             .map(|(name, rate)| scope.spawn(move || measure(name, rate)))
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    let mut over = Vec::new();
-    for (line, failed) in results {
-        println!("{line}");
+    let (mut lines, mut over, mut worst) = (Vec::new(), Vec::new(), 0.0f64);
+    for (line, failed, need) in results {
+        lines.push(line);
         over.extend(failed);
+        worst = worst.max(need);
     }
+    (lines, over, worst)
+}
+
+/// REPL-42 ruling, conditions 4 and 5 (`reviews/p4m-repl42-burst-ruling.md`): on the fixed 64
+/// seeds per link and rate (640 runs), an honest client at its full rate is never refused, and
+/// the worst bucket it needed stays at least half a second under `SERVER_BURST_SECONDS`, so a
+/// transport change that lengthens stalls fails here. Measured at 2.22 s (20% loss, 4/s).
+#[test]
+fn an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links() {
+    let limit = f64::from(euc_replication::SERVER_BURST_SECONDS) - 0.5;
+    let (lines, over, worst) = burst_measurement(64, limit);
+    for line in &lines {
+        println!("{line}");
+    }
+    assert!(over.is_empty(), "{over:#?}");
+    assert!(worst <= limit, "worst need {worst:.3} s");
+}
+
+/// The measurement with four times the seeds, for when the transport or the conditioner
+/// changes: `cargo test -p euc_replication --release --test rpc -- --ignored --nocapture
+/// rpc_burst_measurement`. Reports; asserts only that nothing was refused.
+#[test]
+#[ignore = "a measurement harness (REPL-42): run by hand"]
+fn rpc_burst_measurement() {
+    let burst = f64::from(euc_replication::SERVER_BURST_SECONDS);
+    let (lines, over, worst) = burst_measurement(256, burst);
+    for line in &lines {
+        println!("{line}");
+    }
+    println!("worst bucket needed: {worst:.3} s of the rate");
     assert!(over.is_empty(), "{over:#?}");
 }

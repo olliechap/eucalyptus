@@ -3412,15 +3412,28 @@ gets a person's review (module rule 4).
 - *Docs.* `Rpc::MAX_PER_SECOND`, `ReplicationClient::send_rpc` and the spec's RPC section give
   the measurement, the value and its cost.
 
-Tests: `an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links` (the
-measurement, 640 runs on a thread per link and rate, about 24 s in a debug build; it fails if any
-run needs more than `SERVER_BURST_SECONDS` or is refused, and printed the table above); the
-flood test and the bucket unit test count twelve, three seconds of 4 a second, not eight;
-`euc_voxel_net`'s `two_clients_at_the_full_request_rate_converge_over_a_bad_link` now requires
-0 `RateLimited` on all eight seeds (it was 1 on seed 3 at two seconds). Checks: `cargo test -p
-euc_replication` and `-p euc_voxel_net`; `cargo run -p xtask -- ci`. Still open:
-- Person check (security owns the limiter): the trade of one more second of flood burst for
-  honest clients on `terrible` and 20% loss.
+- *Security person check.* Approved, kept a constant rather than a setting, with 2.5 s and a
+  loss-triggered recovery allowance rejected (`reviews/p4m-repl42-burst-ruling.md`). Its five
+  test conditions are the tests below.
+
+Tests, by the ruling's conditions:
+1. `the_server_burst_is_three_seconds` pins the value, citing the ruling.
+2. `the_server_bucket_admits_exactly_its_burst_then_its_rate` (replacing the old hard-coded 8):
+   at r = 4 and r = 60 and 60 Hz, a full bucket admits exactly 3r and refuses the next, after
+   1 s admits exactly r, and after 10 s idle still admits only 3r.
+3. `a_flooder_gets_the_burst_once_and_then_the_rate`: a client past its own limiter sends 4r of
+   `Reload` in one tick, and 3r are accepted and r rate-limited; then at 2r for 10 s, at most
+   r × 10 + 3r are accepted. The flood test counts twelve, not eight.
+4. `euc_voxel_net`'s `two_clients_at_the_full_request_rate_converge_over_a_bad_link` requires
+   0 `RateLimited` on all eight seeds (it was 1 on seed 3 at two seconds), with convergence and
+   0 `Invalid` as before.
+5. `an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links` (64 seeds
+   per link and rate, on a thread each) fails on any refusal or a worst need over
+   `SERVER_BURST_SECONDS` − 0.5; `rpc_burst_measurement` (`#[ignore]`, 256 seeds) prints the
+   table above.
+
+Checks: `cargo test -p euc_replication` and `-p euc_voxel_net`; `cargo run -p xtask -- ci`.
+Still open: the networking person review of the code (module rule 4).
 
 ### REPL-43 The replay pool's bytes stay within its headroom
 

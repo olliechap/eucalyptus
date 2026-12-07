@@ -43,7 +43,8 @@ pub trait Rpc: NetCodec + euc_transport::EntityRefs + Send + Sync + 'static {
     /// keeps to its own limit is not refused on them, at 4 or 60 a second. A longer stall can
     /// still refuse some of what it held, and no refill rule tells a delayed honest burst from a
     /// banked one: a client that ignores its limit, or idles and then floods, gets at most two
-    /// extra seconds' worth through, once.
+    /// extra seconds' worth through, once per idle, and its rate after (security ruling
+    /// `reviews/p4m-repl42-burst-ruling.md`).
     const MAX_PER_SECOND: u16;
     /// The words the replay privacy check reads besides [`Rpc::NAME`] (REPL-29): each field's
     /// name and its type as written, and each variant's name, in source order. `#[rpc]` fills
@@ -607,12 +608,47 @@ mod tests {
             10 + 9,
             "the burst, then one every 6 ticks from tick 6 to 54"
         );
-        // The server's burst of three seconds' worth.
-        let mut b = Bucket::full(0, 4, 60, SERVER_BURST_SECONDS);
-        assert!((0..12).all(|_| b.take(0, 4, 60, SERVER_BURST_SECONDS)));
-        assert!(!b.take(0, 4, 60, SERVER_BURST_SECONDS));
-        assert!((0..12).all(|_| b.take(10_000, 4, 60, SERVER_BURST_SECONDS)));
-        assert!(!b.take(10_000, 4, 60, SERVER_BURST_SECONDS));
+    }
+
+    /// Security's ruling on REPL-42 (`reviews/p4m-repl42-burst-ruling.md`, condition 1): the
+    /// server's burst is three seconds of each RPC's rate, a constant. Changing it changes this
+    /// test, and goes back to security.
+    #[test]
+    fn the_server_burst_is_three_seconds() {
+        assert_eq!(SERVER_BURST_SECONDS, 3);
+    }
+
+    /// REPL-42 ruling, condition 2: the server's bucket admits exactly its burst, then exactly
+    /// its rate a second, and banks no more than its burst however long it idles. At 4 and 60 a
+    /// second, at 60 Hz.
+    #[test]
+    fn the_server_bucket_admits_exactly_its_burst_then_its_rate() {
+        let w = u64::from(SERVER_BURST_SECONDS);
+        for r in [4u16, 60] {
+            let rate = u64::from(r);
+            let take_all = |b: &mut Bucket, now: u64| {
+                let mut n = 0u64;
+                while b.take(now, r, 60, SERVER_BURST_SECONDS) {
+                    n += 1;
+                    assert!(n <= 10 * w * rate, "the bucket never empties");
+                }
+                n
+            };
+            let mut b = Bucket::full(0, r, 60, SERVER_BURST_SECONDS);
+            assert_eq!(take_all(&mut b, 0), w * rate, "{r}/s: the full bucket");
+            assert!(!b.take(0, r, 60, SERVER_BURST_SECONDS), "{r}/s: then none");
+            assert_eq!(
+                take_all(&mut b, 60),
+                rate,
+                "{r}/s: a second later, the rate"
+            );
+            // Ten seconds idle bank only the burst.
+            assert_eq!(
+                take_all(&mut b, 60 + 600),
+                w * rate,
+                "{r}/s: after 10 s idle"
+            );
+        }
     }
 
     #[test]
