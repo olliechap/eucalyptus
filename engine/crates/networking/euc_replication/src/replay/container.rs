@@ -70,8 +70,15 @@ pub(crate) const LEVEL: u8 = 3;
 /// the writer, the writer has fallen behind. The writer adds more as it learns the stream's rate,
 /// until they hold the recording's headroom in seconds (REPL-36).
 const POOL: usize = 8;
-/// The most buffers a recording's pool grows to: 32 MiB of raw stream.
+/// The most buffers a recording's pool grows to. Each waits in the pool at
+/// `BUFFER_BYTES` (REPL-43), so the pool holds at most 64 MiB of capacity; a buffer is handed
+/// over once it holds a block, so that is about 32 MiB of raw stream. A buffer the tick thread
+/// grew for a large tick, and buffers the writer has not yet written, are the stream's own bytes,
+/// at most the headroom's worth before a Stop-mode recording stops.
 pub const MAX_POOL_BUFFERS: usize = 1024;
+/// The capacity of a buffer in the pool: two blocks, so a tick that ends past one block still
+/// fits without growing it.
+const BUFFER_BYTES: usize = 2 * BLOCK_BYTES;
 /// `repl.replay.headroom_s`' default: how long a stalled sink may hold the writer before the
 /// recording stops (REPL-36).
 pub const REPLAY_HEADROOM_S: u16 = 5;
@@ -88,6 +95,18 @@ pub(crate) fn pool_for(headroom_s: u16, rate: f64) -> usize {
         MAX_POOL_BUFFERS
     };
     (held + 1).clamp(POOL, MAX_POOL_BUFFERS)
+}
+
+/// Puts `buffer` in the pool, its capacity counted in before the tick thread can take it out.
+/// `false`, and the buffer dropped, when the pool is full.
+fn put(shared: &Shared, pool: &SyncSender<Vec<u8>>, buffer: Vec<u8>) -> bool {
+    let bytes = buffer.capacity() as u64;
+    shared.pool_bytes.fetch_add(bytes, Ordering::AcqRel);
+    let put = pool.try_send(buffer).is_ok();
+    if !put {
+        shared.pool_bytes.fetch_sub(bytes, Ordering::AcqRel);
+    }
+    put
 }
 
 const CHUNK_HEADER: usize = 20;
@@ -250,6 +269,9 @@ struct Shared {
     /// Buffers in the pool, the writer's additions included, and buffers the writer returned.
     buffers: AtomicU64,
     returned: AtomicU64,
+    /// The capacity of the buffers waiting in the pool, in bytes: the writer adds a buffer's as
+    /// it puts it in, the tick thread takes it off as it takes the buffer out (REPL-43).
+    pool_bytes: AtomicU64,
 }
 
 impl Shared {
@@ -349,10 +371,10 @@ impl ChunkWriter {
         header.encode(&mut head)?;
         let (tx, rx) = sync_channel::<Job>(2 * MAX_POOL_BUFFERS + 2);
         let (pool_tx, pool) = sync_channel::<Vec<u8>>(MAX_POOL_BUFFERS);
-        for _ in 0..POOL {
-            let _ = pool_tx.try_send(Vec::with_capacity(2 * BLOCK_BYTES));
-        }
         let shared = Arc::new(Shared::default());
+        for _ in 0..POOL {
+            put(&shared, &pool_tx, Vec::with_capacity(BUFFER_BYTES));
+        }
         shared.buffers.store(POOL as u64, Ordering::Relaxed);
         let tick_rate = f64::from(header.tick_rate.max(1));
         // `start` runs on the tick thread; the handle is taken here, before the steady state,
@@ -387,7 +409,6 @@ impl ChunkWriter {
                 let mut pending: Vec<u8> = Vec::with_capacity(2 * BLOCK_BYTES);
                 let mut blocks: Vec<u8> = Vec::new();
                 let mut index: Vec<(u64, u64)> = Vec::new();
-                let mut high = 2 * BLOCK_BYTES;
                 // Raw bytes handed over so far, which with each buffer's tick count sizes the
                 // pool by seconds (REPL-36).
                 let mut raw = 0u64;
@@ -414,12 +435,13 @@ impl ChunkWriter {
                                 cut += BLOCK_BYTES;
                             }
                             pending.drain(..cut);
-                            // Returned at least as large as the largest seen, so the tick
-                            // thread stops growing buffers once the pool has turned over.
-                            high = high.max(data.capacity());
+                            // Returned at the size the pool was made at, so one large tick
+                            // (a big keyframe) does not grow every buffer the pool holds: the
+                            // tick thread regrows the one it fills for the next such tick
+                            // (REPL-43). The shrink runs here, on the writer's thread.
                             data.clear();
-                            data.reserve(high);
-                            let _ = pool_tx.try_send(data);
+                            data.shrink_to(BUFFER_BYTES);
+                            put(&theirs, &pool_tx, data);
                             theirs.returned.fetch_add(1, Ordering::Release);
                             // Sized by seconds once a second of stream has been seen: more
                             // buffers, made here, never on the tick thread (REPL-36).
@@ -428,7 +450,7 @@ impl ChunkWriter {
                                 let rate = raw as f64 / ticks as f64 * tick_rate;
                                 let want = pool_for(headroom_s, rate) as u64;
                                 while theirs.buffers.load(Ordering::Relaxed) < want
-                                    && pool_tx.try_send(Vec::with_capacity(high)).is_ok()
+                                    && put(&theirs, &pool_tx, Vec::with_capacity(BUFFER_BYTES))
                                 {
                                     theirs.buffers.fetch_add(1, Ordering::Release);
                                 }
@@ -489,7 +511,7 @@ impl ChunkWriter {
             })
             .map_err(|e| ReplicationError::ReplayIo(format!("no writer thread: {e}")))?;
         Ok(Self {
-            buf: Vec::with_capacity(2 * BLOCK_BYTES),
+            buf: Vec::with_capacity(BUFFER_BYTES),
             count_at: 0,
             count: 0,
             in_tick: false,
@@ -606,7 +628,7 @@ impl ChunkWriter {
             return;
         }
         let next = match self.pool.try_recv() {
-            Ok(v) => Some(v),
+            Ok(v) => Some(self.took(v)),
             Err(TryRecvError::Empty) if self.wait && !self.bounded => self.wait_for_buffer(),
             Err(_) => None,
         };
@@ -638,6 +660,19 @@ impl ChunkWriter {
     /// Buffers in the pool now: eight, then as many as the headroom needs (REPL-36).
     pub fn pool_buffers(&self) -> u64 {
         self.shared.buffers.load(Ordering::Acquire)
+    }
+
+    /// The capacity of the buffers waiting in the pool, in bytes (REPL-43).
+    pub fn pool_capacity(&self) -> u64 {
+        self.shared.pool_bytes.load(Ordering::Acquire)
+    }
+
+    /// A buffer taken out of the pool, its capacity taken off the pool's.
+    fn took(&self, buffer: Vec<u8>) -> Vec<u8> {
+        self.shared
+            .pool_bytes
+            .fetch_sub(buffer.capacity() as u64, Ordering::AcqRel);
+        buffer
     }
 
     /// The most buffers the writer held at once: how close the recording came to stopping.
@@ -676,7 +711,7 @@ impl ChunkWriter {
         self.waits += 1;
         loop {
             match self.pool.try_recv() {
-                Ok(v) => return Some(v),
+                Ok(v) => return Some(self.took(v)),
                 Err(TryRecvError::Empty) => {
                     std::thread::park_timeout(std::time::Duration::from_millis(1));
                 }
@@ -1148,6 +1183,53 @@ mod tests {
         assert_eq!(pool_for(3, 241_020.0), 24);
         assert_eq!(pool_for(60, 1e12), MAX_POOL_BUFFERS);
         assert_eq!(pool_for(60, f64::INFINITY), MAX_POOL_BUFFERS);
+    }
+
+    /// REPL-43: one keyframe tick of 4 MiB, then a steady stream of about 64 KiB/s for 3 s at the
+    /// default headroom. The buffers waiting in the pool hold at most `BUFFER_BYTES` each, so
+    /// the pool's bytes stay within its buffer count; before, every buffer came back, and every
+    /// new one was made, at the keyframe's size.
+    #[test]
+    fn one_large_keyframe_does_not_grow_the_pool_s_buffers() {
+        let sink = Gated::default();
+        let mut writer =
+            ChunkWriter::start(&header_at_60(), Box::new(sink), false, REPLAY_HEADROOM_S).unwrap();
+        let idle = |writer: &ChunkWriter| {
+            for _ in 0..5_000 {
+                if writer.pending() == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(writer.pending(), 0, "the writer caught up");
+        };
+        let message = vec![7u8; MAX_REPLAY_MESSAGE_BYTES];
+        writer.begin_tick(0);
+        for _ in 0..(4 << 20) / MAX_REPLAY_MESSAGE_BYTES {
+            assert!(writer.message(1, &message, true));
+        }
+        writer.end_tick();
+        idle(&writer);
+        // 64 KiB a second at 60 Hz: 1092 bytes a tick, 13 of them the record's framing.
+        for tick in 1..=180 {
+            writer.begin_tick(tick);
+            assert!(writer.message(1, &[tick as u8; 1079], false));
+            writer.end_tick();
+            if tick % 60 == 0 {
+                writer.end_chunk();
+            }
+            idle(&writer);
+        }
+        assert!(writer.check(), "{:?}", writer.stopped());
+        let bound = writer.pool_buffers() * BUFFER_BYTES as u64;
+        let held = writer.pool_capacity();
+        assert!(
+            held <= bound,
+            "the pool holds {held} bytes, over {bound} for {} buffers",
+            writer.pool_buffers()
+        );
+        assert!(held > 0, "the buffers came back");
+        writer.finish_within(None).unwrap();
     }
 
     /// Waits until the writer has returned the closed chunk's buffer and is held writing the

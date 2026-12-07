@@ -10,12 +10,12 @@
 //! `fn() -> Box<dyn GamePlugin>`, and a `fn() -> &'static str` naming the type it returns. The
 //! header carries [`PLUGIN_ABI`] and the [`BUILD_FINGERPRINT`] of the `euc_script` it was built
 //! against; the host calls the entry point only when both equal its own and the type name is
-//! its own. The fingerprint also hashes the source of the `euc_*` crates this crate links
-//! (SCRIPT-29), so a library built against another checkout of the engine, with the same
-//! `Cargo.lock`, is refused as a toolchain mismatch is: Rust types have one layout on both
-//! sides only when both are built from the same engine source. Not covered yet: engine crates
-//! a plugin links that `euc_script` does not (SCRIPT-30), files outside a crate's `src/` that
-//! it includes, and hidden files and editor leftovers under `src/` (skipped, so a Finder or
+//! its own. The fingerprint also hashes the source of every engine crate the workspace places
+//! (SCRIPT-29, SCRIPT-30), those a plugin links beside `euc_script` included, so a library built
+//! against another checkout of the engine, with the same `Cargo.lock`, is refused as a toolchain
+//! mismatch is: Rust types have one layout on both sides only when both are built from the same
+//! engine source. Not covered: files outside a crate's `src/` that it includes, and hidden
+//! files and editor leftovers under `src/` (skipped, so a Finder or
 //! editor dropping does not split a host from its plugins).
 //!
 //! A swap runs between ticks with no system running. It loads and checks the new library

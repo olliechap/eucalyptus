@@ -3343,7 +3343,7 @@ live send path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-08d, VOX-08e | todo |
+| P4m | M | VOX-08d, VOX-08e, REPL-43 | todo |
 
 **Goal.** Filed by VOX-08d (`reviews/p4m-b16-vox08-plan-ruling.md` V18). A replay keyframe holds
 every entity's components but not a voxel field's edits, which travel as multicast batches. After
@@ -3360,6 +3360,14 @@ format's version moves only if the container changes.
 **Done when.** A plan ruling first. Then a seek forward and back shows every region as the server
 held it at that tick; `cargo test -p euc_replication` and `-p euc_voxel_net`; `cargo run -p
 xtask -- ci`; `tests/golden/replay.txt` unchanged for replays without the hook.
+
+**Plan ruling** (`reviews/p4m-repl41-plan-ruling.md`, on `plans/p4m/repl41-plan.md`): approved
+with conditions R1 to R9, which bind the implementation. Among them: a recording with a keyframe
+source writes format version 2, with a header table of source ids and names, and one without
+stays version 1, byte for byte (R1); a per-source byte cap through a new setting, and REPL-43
+first (R3); hooks close when a session starts (R4); `playback_start` clears the RPC inboxes and
+the follow seeds before its batches (R5). The size is restated as M, and REPL-43 added to Depends
+on, as the ruling allows.
 
 **Review.** Networking code gets a person's review; the replay format is a stable file format.
 
@@ -3439,7 +3447,7 @@ Still open: the networking person review of the code (module rule 4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-36 | todo |
+| P4 | S | REPL-36 | review |
 
 **Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, H1/M1).
 The replay writer sizes its pool in buffers (`pool_for(headroom_s, rate)` in units of
@@ -3467,6 +3475,30 @@ with `repl.replay.headroom_s` up to 60. On Windows that is commit charge.
 
 **Review.** Owned by networking and security: it is a server memory bound that clients can
 push. Networking code gets a person's review (module rule 4).
+
+**Built (review).**
+- *The bound.* The first of the scope's two ways: every buffer goes into the pool at
+  `BUFFER_BYTES`, two blocks (64 KiB). The writer clears a returned buffer and shrinks it to that
+  on its own thread (`shrink_to`), and makes the buffers it adds at that size; the `high`
+  watermark is gone. So the buffers waiting in the pool hold at most `MAX_POOL_BUFFERS` × 64 KiB
+  = 64 MiB, whatever the largest tick. A tick larger than a buffer (a big world's keyframe) grows
+  the one buffer the tick thread writes it into, on the tick thread, each time; ticks that fit
+  two blocks still allocate nothing once warm (`tests/replay_alloc.rs` unchanged and passing).
+  The rest of a recording's memory is the stream's own bytes: the buffer being filled and those
+  the writer has not yet written, at most the headroom's worth before a Stop-mode recording
+  stops.
+- *Counting it.* `Shared::pool_bytes` counts the capacity of the buffers waiting in the pool: the
+  writer adds a buffer's as it puts it in (`put`), the tick thread takes it off as it takes the
+  buffer out. `ChunkWriter::pool_capacity` reads it, and `ReplayStatus::pool_bytes` reports it.
+- *Docs.* The `MAX_POOL_BUFFERS` comment states the 64 MiB bound and what lies outside it; the
+  replication spec's replay section states the pool's byte bound and the cost for large ticks.
+
+Tests: `one_large_keyframe_does_not_grow_the_pool_s_buffers` writes one 4 MiB keyframe tick,
+then about 64 KiB/s for 3 s at the default 5 s headroom, and asserts the pool's capacity is at
+most its buffers × `BUFFER_BYTES`. Without the fix it held 2,684,594,176 bytes in 641 buffers
+(bound 42,008,576). `the_pool_is_sized_by_seconds_of_the_measured_stream`, the stall test and
+`tests/replay_alloc.rs` pass. Checks: `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+Still open: the networking and security person review (module rule 4).
 
 ### REPL-44 The replay stall test stalls the writer on every run
 

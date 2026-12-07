@@ -731,6 +731,9 @@ pub struct ReplayStatus {
     pub pool_buffers: u64,
     /// The most buffers the writer held at once: how close the recording came to stopping.
     pub pool_high_water: u64,
+    /// The capacity of the buffers waiting in the writer's pool, in bytes: at most
+    /// `pool_buffers` × 64 KiB, whatever the largest tick (REPL-43).
+    pub pool_bytes: u64,
 }
 
 /// How long a server dropped with a recording running waits for the replay writer to write
@@ -900,6 +903,7 @@ impl ReplicationServer {
             headroom_ms: r.writer.as_ref().and_then(ChunkWriter::headroom_ms),
             pool_buffers: r.writer.as_ref().map_or(0, ChunkWriter::pool_buffers),
             pool_high_water: r.writer.as_ref().map_or(0, ChunkWriter::pool_high_water),
+            pool_bytes: r.writer.as_ref().map_or(0, ChunkWriter::pool_capacity),
         })
     }
 
