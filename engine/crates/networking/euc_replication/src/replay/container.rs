@@ -1,16 +1,21 @@
-//! The `.mreplay` container, version 1 (REPL-09): a header, chunks of zstd blocks, and a trailing
-//! index. It names no server or client type, so it can move to a crate of its own if a tool
+//! The `.mreplay` container, versions 1 and 2 (REPL-09, REPL-41): a header, chunks of zstd
+//! blocks, and a trailing index. It names no server or client type, so it can move to a crate of its own if a tool
 //! ever needs the container without the runtime.
 //!
 //! ```text
 //! file    = header chunk* [index]
 //! header  = "MRPL" version:u16 wire_version:u16 registry_schema_hash:u64 class_table_hash:u64
 //!           tick_rate:u16 ring_ticks:u16 chunk_ticks:u32 map:u128 start_tick:u64 replay_id:u128
-//!           build_len:u8 build_id:[u8; build_len]
+//!           build_len:u8 build_id:[u8; build_len] [sources]
+//! sources = count:u16 (id:u64 name_len:u8 name:[u8; name_len])*   (version 2 only; ids ascending)
 //! chunk   = "MRCK" first_tick:u64 tick_count:u32 byte_len:u32 block*      (byte_len of the blocks)
 //! block   = raw_len:u32 comp_len:u32 frame:[u8; comp_len]                 (one zstd frame)
 //! index   = "MRIX" count:u32 (first_tick:u64 offset:u64)* index_offset:u64 "MRND"
 //! ```
+//!
+//! A recording with a keyframe source (REPL-41) writes version 2, whose header ends with the
+//! sources' ids and names; one without writes version 1, which has no `sources`, byte for byte
+//! as before. A reader accepts both.
 //!
 //! Every integer is little-endian. A chunk's blocks decompress to one stream of tick records,
 //! cut every [`BLOCK_BYTES`] wherever that falls:
@@ -49,8 +54,12 @@ pub(crate) const CHUNK_MAGIC: [u8; 4] = *b"MRCK";
 pub(crate) const INDEX_MAGIC: [u8; 4] = *b"MRIX";
 pub(crate) const END_MAGIC: [u8; 4] = *b"MRND";
 
-/// The container's version. A reader refuses any other.
+/// The container's version for a recording without keyframe sources. A reader accepts it and
+/// `REPLAY_FORMAT_VERSION_HOOKED`, and refuses any other.
 pub const REPLAY_FORMAT_VERSION: u16 = 1;
+/// The container's version for a recording with keyframe sources (REPL-41): the header names
+/// them. The newest this reader accepts.
+pub const REPLAY_FORMAT_VERSION_HOOKED: u16 = 2;
 /// Where the writer cuts a chunk's stream into blocks.
 pub const BLOCK_BYTES: usize = 32 * 1024;
 /// The largest block a reader accepts, decompressed.
@@ -154,16 +163,28 @@ pub struct ReplayHeader {
     /// Given by the host; opaque. Never derived from an account, a session or an address.
     pub replay_id: u128,
     pub build_id: String,
+    /// The keyframe sources the recording wrote, `(id, name)` in ascending id order
+    /// (REPL-41). Empty for a version 1 file.
+    pub keyframe_sources: Vec<(u64, String)>,
 }
 
 impl ReplayHeader {
+    /// The version this header is written as: 2 with keyframe sources, else 1.
+    pub fn format_version(&self) -> u16 {
+        if self.keyframe_sources.is_empty() {
+            REPLAY_FORMAT_VERSION
+        } else {
+            REPLAY_FORMAT_VERSION_HOOKED
+        }
+    }
+
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), ReplicationError> {
         let build = self.build_id.as_bytes();
         if build.len() > MAX_BUILD_ID_BYTES {
             return Err(format("a build id over 64 bytes"));
         }
         out.extend_from_slice(&MAGIC);
-        out.extend_from_slice(&REPLAY_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&self.format_version().to_le_bytes());
         out.extend_from_slice(&self.wire_version.to_le_bytes());
         out.extend_from_slice(&self.registry_schema_hash.to_le_bytes());
         out.extend_from_slice(&self.class_table_hash.to_le_bytes());
@@ -175,21 +196,47 @@ impl ReplayHeader {
         out.extend_from_slice(&self.replay_id.to_le_bytes());
         out.push(build.len() as u8);
         out.extend_from_slice(build);
+        if self.keyframe_sources.is_empty() {
+            return Ok(());
+        }
+        let count = u16::try_from(self.keyframe_sources.len())
+            .map_err(|_| format("over 65535 keyframe sources"))?;
+        out.extend_from_slice(&count.to_le_bytes());
+        let mut last = None;
+        for (id, name) in &self.keyframe_sources {
+            if name.is_empty()
+                || name.len() > super::keyframe::MAX_KEYFRAME_HOOK_NAME_BYTES
+                || last.is_some_and(|l| *id <= l)
+            {
+                return Err(format("a keyframe source table out of order or misnamed"));
+            }
+            last = Some(*id);
+            out.extend_from_slice(&id.to_le_bytes());
+            out.push(name.len() as u8);
+            out.extend_from_slice(name.as_bytes());
+        }
         Ok(())
     }
 
-    /// The header and its length. Refuses a wrong magic, a version other than
-    /// [`REPLAY_FORMAT_VERSION`] (`ReplayVersion`), a cut header, a chunk length of zero or over
-    /// [`MAX_CHUNK_TICKS`], and a build id that is too long or not UTF-8.
+    /// The header and its length. Refuses a wrong magic, a version other than 1 and 2
+    /// (`ReplayVersion`), a cut header, a chunk length of zero or over [`MAX_CHUNK_TICKS`], a
+    /// build id that is too long or not UTF-8, and in version 2 a source table that is empty,
+    /// out of order, cut, not UTF-8 or whose id is not its name's.
     pub(crate) fn decode(b: &[u8]) -> Result<(Self, usize), ReplicationError> {
+        Self::decode_up_to(b, REPLAY_FORMAT_VERSION_HOOKED)
+    }
+
+    /// [`Self::decode`] as a reader that knows versions up to `newest` would: `newest` 1 is a
+    /// reader from before REPL-41, which refuses a hooked file here, at `open`, by its version.
+    pub(crate) fn decode_up_to(b: &[u8], newest: u16) -> Result<(Self, usize), ReplicationError> {
         if b.len() < 6 || b[..4] != MAGIC {
             return Err(format("not a replay file"));
         }
         let version = u16_at(b, 4);
-        if version != REPLAY_FORMAT_VERSION {
+        if version == 0 || version > newest {
             return Err(ReplicationError::ReplayVersion {
                 what: "container",
-                local: u32::from(REPLAY_FORMAT_VERSION),
+                local: u32::from(newest),
                 found: u32::from(version),
             });
         }
@@ -206,6 +253,37 @@ impl ReplayHeader {
         let build_id = std::str::from_utf8(build)
             .map_err(|_| format("a build id that is not UTF-8"))?
             .to_string();
+        let mut at = HEADER_FIXED + build_len;
+        let mut keyframe_sources = Vec::new();
+        if version >= REPLAY_FORMAT_VERSION_HOOKED {
+            let cut = || format("a cut header");
+            let count = b.get(at..at + 2).ok_or_else(cut)?;
+            let count = u16::from_le_bytes([count[0], count[1]]);
+            at += 2;
+            if count == 0 {
+                return Err(format("a version 2 header with no keyframe source"));
+            }
+            for _ in 0..count {
+                let head = b.get(at..at + 9).ok_or_else(cut)?;
+                let id = u64_at(head, 0);
+                let len = usize::from(head[8]);
+                at += 9;
+                let name = b.get(at..at + len).ok_or_else(cut)?;
+                at += len;
+                let name = std::str::from_utf8(name)
+                    .map_err(|_| format("a keyframe source name that is not UTF-8"))?;
+                if name.is_empty() || super::keyframe::keyframe_hook_id(name) != id {
+                    return Err(format("a keyframe source whose id is not its name's"));
+                }
+                if keyframe_sources
+                    .last()
+                    .is_some_and(|(last, _): &(u64, String)| id <= *last)
+                {
+                    return Err(format("keyframe sources out of order"));
+                }
+                keyframe_sources.push((id, name.to_string()));
+            }
+        }
         let header = ReplayHeader {
             wire_version: u16_at(b, 6),
             registry_schema_hash: u64_at(b, 8),
@@ -217,11 +295,12 @@ impl ReplayHeader {
             start_tick: u64_at(b, 48),
             replay_id: u128_at(b, 56),
             build_id,
+            keyframe_sources,
         };
         if header.chunk_ticks == 0 || header.chunk_ticks > MAX_CHUNK_TICKS {
             return Err(format("a chunk length of zero or over 2400 ticks"));
         }
-        Ok((header, HEADER_FIXED + build_len))
+        Ok((header, at))
     }
 }
 
@@ -272,6 +351,9 @@ struct Shared {
     /// The capacity of the buffers waiting in the pool, in bytes: the writer adds a buffer's as
     /// it puts it in, the tick thread takes it off as it takes the buffer out (REPL-43).
     pool_bytes: AtomicU64,
+    /// The buffers the stream's recent rate needs, set by the writer; 0 until it knows. The tick
+    /// thread drops idle buffers past it at a hand-over (REPL-43 review).
+    want: AtomicU64,
 }
 
 impl Shared {
@@ -377,6 +459,7 @@ impl ChunkWriter {
         }
         shared.buffers.store(POOL as u64, Ordering::Relaxed);
         let tick_rate = f64::from(header.tick_rate.max(1));
+        let (header_tick_rate, header_chunk_ticks) = (header.tick_rate.max(1), header.chunk_ticks);
         // `start` runs on the tick thread; the handle is taken here, before the steady state,
         // so a wait never allocates for it. Only Wait mode parks, so only it is unparked.
         if wait {
@@ -412,6 +495,16 @@ impl ChunkWriter {
                 // Raw bytes handed over so far, which with each buffer's tick count sizes the
                 // pool by seconds (REPL-36).
                 let mut raw = 0u64;
+                // `(ticks, raw)` at each hand-over within the last window, oldest first: the
+                // rate the pool is sized by is the window's, so a burst (a large keyframe) stops
+                // counting once it is a window old and the pool trims back (REPL-43 review). The
+                // window holds at least a keyframe interval, so a keyframe's bytes always count.
+                let mut seen: std::collections::VecDeque<(u64, u64)> =
+                    std::collections::VecDeque::new();
+                seen.push_back((0, 0));
+                let window = (u64::from(headroom_s) * u64::from(header_tick_rate))
+                    .max(u64::from(header_chunk_ticks))
+                    .max(1);
                 let block = |raw: &[u8], blocks: &mut Vec<u8>| {
                     let at = blocks.len();
                     blocks.extend_from_slice(&(raw.len() as u32).to_le_bytes());
@@ -441,14 +534,24 @@ impl ChunkWriter {
                             // (REPL-43). The shrink runs here, on the writer's thread.
                             data.clear();
                             data.shrink_to(BUFFER_BYTES);
+                            seen.push_back((ticks, raw));
+                            while seen.len() > 2 && ticks - seen[1].0 >= window {
+                                seen.pop_front();
+                            }
                             put(&theirs, &pool_tx, data);
                             theirs.returned.fetch_add(1, Ordering::Release);
                             // Sized by seconds once a second of stream has been seen: more
-                            // buffers, made here, never on the tick thread (REPL-36).
-                            // Wait mode waits for the writer instead, so its pool stays as it is.
-                            if !wait && ticks as f64 >= tick_rate {
-                                let rate = raw as f64 / ticks as f64 * tick_rate;
-                                let want = pool_for(headroom_s, rate) as u64;
+                            // buffers, made here, never on the tick thread (REPL-36); fewer,
+                            // once the window's rate falls, taken out by the tick thread at its
+                            // next hand-over (`want`). Wait mode waits for the writer instead,
+                            // so its pool stays as it is.
+                            let (since, from) = seen[0];
+                            let want = (!wait && ticks - since >= tick_rate as u64).then(|| {
+                                let rate = (raw - from) as f64 / (ticks - since) as f64 * tick_rate;
+                                pool_for(headroom_s, rate) as u64
+                            });
+                            if let Some(want) = want {
+                                theirs.want.store(want, Ordering::Release);
                                 while theirs.buffers.load(Ordering::Relaxed) < want
                                     && put(&theirs, &pool_tx, Vec::with_capacity(BUFFER_BYTES))
                                 {
@@ -646,6 +749,7 @@ impl ChunkWriter {
             self.stop(why);
             return;
         };
+        self.trim();
         self.raw_bytes += self.buf.len() as u64;
         let full = std::mem::replace(&mut self.buf, next);
         let ticks = self.ticks;
@@ -665,6 +769,22 @@ impl ChunkWriter {
     /// The capacity of the buffers waiting in the pool, in bytes (REPL-43).
     pub fn pool_capacity(&self) -> u64 {
         self.shared.pool_bytes.load(Ordering::Acquire)
+    }
+
+    /// Drops idle buffers past what the stream's recent rate needs: after a burst such as a
+    /// large keyframe sized the pool up, once it is a window old. Frees, never allocates; at most
+    /// [`MAX_POOL_BUFFERS`] at once, and only after a burst.
+    fn trim(&mut self) {
+        let want = self.shared.want.load(Ordering::Acquire);
+        while want > 0 && self.shared.buffers.load(Ordering::Acquire) > want {
+            match self.pool.try_recv() {
+                Ok(buffer) => {
+                    drop(self.took(buffer));
+                    self.shared.buffers.fetch_sub(1, Ordering::AcqRel);
+                }
+                Err(_) => break,
+            }
+        }
     }
 
     /// A buffer taken out of the pool, its capacity taken off the pool's.
@@ -1105,6 +1225,7 @@ mod tests {
             start_tick: 0,
             replay_id: 7,
             build_id: String::new(),
+            keyframe_sources: Vec::new(),
         };
         let sink = Gated::default();
         sink.shut(true);
@@ -1144,7 +1265,71 @@ mod tests {
             start_tick: 0,
             replay_id: 9,
             build_id: String::new(),
+            keyframe_sources: Vec::new(),
         }
+    }
+
+    /// REPL-41 R1: a header without sources is version 1, byte for byte; with them, version 2
+    /// with the table, which reads back, and which a reader of version 1 refuses at the header
+    /// by its version, not later as an unknown message.
+    #[test]
+    fn a_header_with_keyframe_sources_is_version_2_and_a_version_1_reader_refuses_it() {
+        let plain = header_at_60();
+        let mut v1 = Vec::new();
+        plain.encode(&mut v1).unwrap();
+        assert_eq!(u16_at(&v1, 4), 1);
+        assert_eq!(v1.len(), HEADER_FIXED);
+        assert_eq!(
+            ReplayHeader::decode(&v1).unwrap(),
+            (plain.clone(), v1.len())
+        );
+
+        let mut hooked = plain.clone();
+        let names = ["test::Alpha", "test::Beta"];
+        hooked.keyframe_sources = names
+            .iter()
+            .map(|n| (super::super::keyframe::keyframe_hook_id(n), n.to_string()))
+            .collect();
+        hooked.keyframe_sources.sort();
+        let mut v2 = Vec::new();
+        hooked.encode(&mut v2).unwrap();
+        assert_eq!(u16_at(&v2, 4), 2);
+        assert_eq!(v2[..4], v1[..4]);
+        assert_eq!(
+            v2[6..HEADER_FIXED],
+            v1[6..HEADER_FIXED],
+            "the version 1 fields unchanged"
+        );
+        assert_eq!(v2.len(), HEADER_FIXED + 2 + 2 * 9 + 11 + 10);
+        assert_eq!(
+            ReplayHeader::decode(&v2).unwrap(),
+            (hooked.clone(), v2.len())
+        );
+        match ReplayHeader::decode_up_to(&v2, 1) {
+            Err(ReplicationError::ReplayVersion {
+                what: "container",
+                local: 1,
+                found: 2,
+            }) => {}
+            other => panic!("{other:?}"),
+        }
+
+        // A table out of order, misnamed, empty or cut is refused.
+        let refused = |bytes: &[u8], what: &str| match ReplayHeader::decode(bytes) {
+            Err(ReplicationError::ReplayFormat(why)) => assert!(why.contains(what), "{why}"),
+            other => panic!("{what}: {other:?}"),
+        };
+        let mut wrong_id = v2.clone();
+        wrong_id[HEADER_FIXED + 2] ^= 1;
+        refused(&wrong_id, "whose id is not its name's");
+        let mut empty = v1.clone();
+        empty[4] = 2;
+        empty.extend_from_slice(&0u16.to_le_bytes());
+        refused(&empty, "no keyframe source");
+        refused(&v2[..v2.len() - 1], "a cut header");
+        let mut swapped = hooked.clone();
+        swapped.keyframe_sources.reverse();
+        assert!(swapped.encode(&mut Vec::new()).is_err(), "out of order");
     }
 
     /// One tick of about 4 KB of stream: 60 of them are about 241 KB a second.
@@ -1185,10 +1370,12 @@ mod tests {
         assert_eq!(pool_for(60, f64::INFINITY), MAX_POOL_BUFFERS);
     }
 
-    /// REPL-43: one keyframe tick of 4 MiB, then a steady stream of about 64 KiB/s for 3 s at the
-    /// default headroom. The buffers waiting in the pool hold at most `BUFFER_BYTES` each, so
-    /// the pool's bytes stay within its buffer count; before, every buffer came back, and every
-    /// new one was made, at the keyframe's size.
+    /// REPL-43: one keyframe tick of 4 MiB, then a steady stream of about 64 KiB/s for 10 s at
+    /// the default 5 s headroom. Throughout, the buffers waiting in the pool hold at most
+    /// `BUFFER_BYTES` each; before, every buffer came back, and every new one was made, at the
+    /// keyframe's size (2.7 GB in 641 buffers). Once the keyframe is a window (5 s) old the pool
+    /// is trimmed back to what the steady stream needs, 11 buffers, so it holds at most 11 ×
+    /// 64 KiB; before the review's fix it kept the 641 buffers the keyframe's burst sized it to.
     #[test]
     fn one_large_keyframe_does_not_grow_the_pool_s_buffers() {
         let sink = Gated::default();
@@ -1210,25 +1397,45 @@ mod tests {
         }
         writer.end_tick();
         idle(&writer);
-        // 64 KiB a second at 60 Hz: 1092 bytes a tick, 13 of them the record's framing.
-        for tick in 1..=180 {
+        let within = |writer: &ChunkWriter| {
+            let bound = writer.pool_buffers() * BUFFER_BYTES as u64;
+            let held = writer.pool_capacity();
+            assert!(
+                held <= bound,
+                "the pool holds {held} bytes, over {bound} for {} buffers",
+                writer.pool_buffers()
+            );
+            held
+        };
+        // 64 KiB a second at 60 Hz: 1092 bytes a tick, 17 of them the record's framing (the
+        // tick and count, 12 bytes, and the message's tag and length, 5).
+        let mut most = 0;
+        for tick in 1..=600 {
             writer.begin_tick(tick);
-            assert!(writer.message(1, &[tick as u8; 1079], false));
+            assert!(writer.message(1, &[tick as u8; 1075], false));
             writer.end_tick();
             if tick % 60 == 0 {
                 writer.end_chunk();
             }
             idle(&writer);
+            most = most.max(writer.pool_buffers());
+            within(&writer);
         }
         assert!(writer.check(), "{:?}", writer.stopped());
-        let bound = writer.pool_buffers() * BUFFER_BYTES as u64;
-        let held = writer.pool_capacity();
         assert!(
-            held <= bound,
-            "the pool holds {held} bytes, over {bound} for {} buffers",
-            writer.pool_buffers()
+            most > 100,
+            "the keyframe's burst sized the pool up: {most} buffers"
         );
+        let steady = pool_for(REPLAY_HEADROOM_S, 65_520.0) as u64;
+        assert_eq!(steady, 11);
+        assert_eq!(
+            writer.pool_buffers(),
+            steady,
+            "trimmed back to the steady need"
+        );
+        let held = within(&writer);
         assert!(held > 0, "the buffers came back");
+        assert!(held <= steady * BUFFER_BYTES as u64, "{held} bytes");
         writer.finish_within(None).unwrap();
     }
 

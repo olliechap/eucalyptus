@@ -15,6 +15,7 @@ use euc_replication::{
 use euc_voxel_data::{decode_chunk_edits, encode_edits, VoxelEdit};
 
 use crate::desc::FieldEntry;
+use crate::keyframe::{ReplayRegionSeed, SeedRegion};
 use crate::server::PixelBucket;
 use crate::validate::{check_edits, edit_len, request_cost, EditCaps};
 use crate::{
@@ -193,6 +194,14 @@ impl VoxelFollowSystem {
         if let Some(mut fields) = world.resource_mut::<VoxelNetFields>().map(std::mem::take) {
             follow.descriptors_pass(&mut fields);
             follow.regions_pass(&mut fields);
+            // A replay seek's keyframe state, after the reset of the regions it respawned and
+            // before the pages and batches above it (REPL-41 R5).
+            if let Some(seed) = world.resource_mut::<ReplayRegionSeed>()
+                && seed.tick().is_some()
+            {
+                let seed = seed.take();
+                follow.seed_pass(&mut fields, seed.regions);
+            }
             // A tick's pages before its batches: page 0 of a catch-up is queued before any batch
             // above its seq, so its batches are buffered, never dropped (G4).
             if let Some(inbox) = world.resource_mut::<RpcInbox<VoxelRegionPage>>()
@@ -373,6 +382,48 @@ impl VoxelFollow {
                     self.dropped_run = None;
                 }
             }
+        }
+    }
+
+    /// Loads each region a replay seek's keyframe seeded, as a finished catch-up loads
+    /// (absolute, then `Synced { seq }`), into a region the seek respawned `Unsynced`. Pages
+    /// that are incomplete or do not decode leave it `Unsynced` at its base, never half-loaded.
+    fn seed_pass(
+        &mut self,
+        fields: &mut VoxelNetFields,
+        seed: BTreeMap<(u8, [u16; 2]), SeedRegion>,
+    ) {
+        for ((id, coord), region) in seed {
+            let (Some(f), Some(entry)) = (self.fields.get_mut(&id), fields.entry_mut(id)) else {
+                self.stats.seeds_dropped += 1;
+                continue;
+            };
+            let Some(i) = entry.geom.index(coord[0], coord[1]) else {
+                self.stats.seeds_dropped += 1;
+                continue;
+            };
+            let r = &mut f.regions[i];
+            if f.check != Check::Matched
+                || r.proxy.is_none()
+                || r.state != VoxelFollowState::Unsynced
+            {
+                self.stats.seeds_dropped += 1;
+                continue;
+            }
+            let rect = entry.geom.rect(coord[0], coord[1]);
+            let loaded = region.bytes().and_then(|bytes| {
+                let chunk_region = entry.chunks.region(rect).ok()?;
+                let edits = decode_chunk_edits(&bytes, &chunk_region).ok()?;
+                entry.chunks.load_region_edits(&chunk_region, &edits).ok()
+            });
+            if loaded.is_none() {
+                self.stats.seeds_refused += 1;
+                continue;
+            }
+            r.applied = true;
+            r.warned = false;
+            r.state = VoxelFollowState::Synced { seq: region.seq };
+            self.stats.seeds_loaded += 1;
         }
     }
 
@@ -858,6 +909,20 @@ pub fn add_voxel_follow(app: &mut App, plugin: &ReplicationPlugin, desc: VoxelNe
             return tracing::warn!("the voxel follow was not added: the world's lock is poisoned")
         }
     };
+    // A replay player seeds the follow from each seek's keyframe (REPL-41).
+    if let Some(player) = plugin.player() {
+        match player.lock() {
+            Ok(mut player) => {
+                if let Err(e) = player.add_keyframe_sink(
+                    crate::keyframe::VOXEL_KEYFRAME_SOURCE,
+                    crate::keyframe::read_regions,
+                ) {
+                    tracing::warn!("the voxel replay seed was not added: {e}");
+                }
+            }
+            Err(_) => tracing::warn!("the voxel replay seed was not added: the lock is poisoned"),
+        }
+    }
     let Some(client) = plugin.client() else {
         return tracing::warn!("the voxel follow sends no resyncs: the plugin is not a client's");
     };

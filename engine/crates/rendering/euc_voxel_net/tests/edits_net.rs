@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -11,9 +12,9 @@ use common::*;
 use euc_ecs::World;
 use euc_replication::{
     faults::{self, FaultKind, SendFault},
-    NetOrigin, NetReplicate, ReplayDesc, ReplayReader, ReplaySource, ReplicationChannels,
-    ReplicationClient, ReplicationConfig, ReplicationRegistry, RpcInbox, RpcRejectReason,
-    MAX_RPC_BYTES,
+    keyframe_hook_id, NetOrigin, NetReplicate, ReplayDesc, ReplayReader, ReplaySource,
+    ReplicationChannels, ReplicationClient, ReplicationConfig, ReplicationRegistry, RpcInbox,
+    RpcRejectReason, MAX_RPC_BYTES,
 };
 use euc_transport::{BitWriter, ConnectionId, NetCodec};
 use euc_voxel_data::{
@@ -24,12 +25,12 @@ use euc_voxel_net::reasons::{
     UNKNOWN_REGION,
 };
 use euc_voxel_net::{
-    edit_len, field_fold, install_voxel_follow, register_voxel_replication, FieldGeometry,
-    NetEdits, NetVoxelField, NetVoxelRegion, VoxelEditRequest, VoxelFollowState, VoxelNetDesc,
-    VoxelNetError, VoxelNetField, VoxelNetFields, VoxelNetParams, VoxelNetServer, VoxelResync,
-    EDITS_HEADER_BYTES, MAX_EDITS_PER_REQUEST, MAX_EDIT_BYTES, MAX_EDIT_REGIONS,
-    MAX_ONE_EDIT_BYTES, MAX_PENDING_EDIT_BYTES, MAX_PENDING_EDIT_BYTES_PER_CONNECTION,
-    MAX_REGION_PIXELS,
+    add_voxel_keyframe_sink, add_voxel_keyframe_source, edit_len, field_fold, install_voxel_follow,
+    register_voxel_replication, FieldGeometry, NetEdits, NetVoxelField, NetVoxelRegion,
+    VoxelEditRequest, VoxelFollowState, VoxelNetDesc, VoxelNetError, VoxelNetField, VoxelNetFields,
+    VoxelNetParams, VoxelNetServer, VoxelResync, EDITS_HEADER_BYTES, MAX_EDITS_PER_REQUEST,
+    MAX_EDIT_BYTES, MAX_EDIT_REGIONS, MAX_ONE_EDIT_BYTES, MAX_PENDING_EDIT_BYTES,
+    MAX_PENDING_EDIT_BYTES_PER_CONNECTION, MAX_REGION_PIXELS, VOXEL_KEYFRAME_SOURCE,
 };
 
 // Helpers.
@@ -1341,9 +1342,152 @@ fn a_replay_from_the_start_converges() {
     }
 }
 
+/// A session recorded from its first tick with the voxel keyframe source: edits at ticks 200
+/// and 400, and one that lands in the keyframe tick `first + 360` (R7). The file, the session,
+/// the server's field after each tick from the sync on, and that keyframe tick.
+fn recorded_hooked() -> (Vec<u8>, Session, BTreeMap<u64, VoxelChunks>, u64) {
+    let mut s = Session::new(1);
+    add_voxel_keyframe_source(&mut s.server.core).unwrap();
+    let file = File::default();
+    s.server
+        .core
+        .start_replay(replay_desc(), Box::new(file.clone()))
+        .unwrap();
+    let first = s.tick + 1;
+    let edit_at = first + 360;
+    s.sync_all(300);
+    let mut fields = BTreeMap::new();
+    fn step(s: &mut Session, fields: &mut BTreeMap<u64, VoxelChunks>) {
+        s.step();
+        fields.insert(s.tick, s.server.chunks().clone());
+    }
+    while s.tick < 200 {
+        step(&mut s, &mut fields);
+    }
+    s.clients[0]
+        .request(&[set(2, 2, 20), set(40, 2, 21)])
+        .unwrap();
+    while s.tick + 1 < edit_at {
+        step(&mut s, &mut fields);
+    }
+    s.clients[0].request(&[set(4, 4, 50)]).unwrap();
+    step(&mut s, &mut fields);
+    assert_ne!(
+        fields[&edit_at],
+        fields[&(edit_at - 1)],
+        "the edit lands in the keyframe tick"
+    );
+    while s.tick < 400 {
+        step(&mut s, &mut fields);
+    }
+    s.clients[0].request(&[set(3, 3, 30)]).unwrap();
+    while s.tick < 600 {
+        step(&mut s, &mut fields);
+    }
+    s.server.core.finish_replay().unwrap().unwrap();
+    let bytes = file.0.lock().unwrap().clone();
+    (bytes, s, fields, edit_at)
+}
+
 #[test]
-fn a_seek_shows_the_base_not_stale_state() {
-    let (bytes, s) = recorded();
+fn a_seek_shows_the_field_as_it_was_at_the_tick_sought() {
+    let (bytes, s, fields, edit_at) = recorded_hooked();
+    let registry = Arc::clone(&s.server.registry);
+    let (mut client, mut world) = player(&s);
+    add_voxel_keyframe_sink(&mut client).unwrap();
+    let mut reader =
+        ReplayReader::open(ReplaySource::Bytes(bytes.clone().into()), &registry).unwrap();
+    let keyframes: Vec<u64> = reader.keyframes().collect();
+    assert!(keyframes.contains(&edit_at), "{keyframes:?}");
+    let first = reader.first_tick().unwrap();
+    let last_key = *keyframes.last().unwrap();
+    let check = |world: &World, tick: u64, when: &str| {
+        assert_same(&fields[&tick], player_chunks(world), when);
+        for r in [[0, 0], [1, 0], [2, 0]] {
+            assert!(
+                matches!(
+                    euc_voxel_net::follow_state(world, ID, r).unwrap(),
+                    VoxelFollowState::Synced { .. }
+                ),
+                "{when}: region {r:?}"
+            );
+        }
+    };
+    // Forward, back, forward; either side of the edited keyframe and in it; after the last
+    // keyframe; and in a chunk before any edit.
+    let ticks = [
+        first + 500,
+        first + 250,
+        first + 550,
+        edit_at,
+        edit_at - 1,
+        edit_at + 1,
+        last_key + 5,
+        210,
+    ];
+    for tick in ticks {
+        assert_eq!(reader.seek(&mut client, &mut world, tick).unwrap(), tick);
+        let report = reader.seek_report();
+        assert!(report.keyframe_records >= 1, "seek to {tick}: {report:?}");
+        assert!(report.keyframe_unhandled.is_empty(), "seek to {tick}");
+        world.run_schedule();
+        check(&world, tick, &format!("seek to {tick}"));
+        for k in 1..=3 {
+            assert_eq!(reader.step_into(&mut client, &mut world, 1).unwrap(), 1);
+            world.run_schedule();
+            check(&world, tick + k, &format!("{k} after seek to {tick}"));
+        }
+    }
+    let seeded = world
+        .resource::<euc_voxel_net::VoxelFollow>()
+        .unwrap()
+        .stats()
+        .seeds_loaded;
+    assert!(seeded >= 1, "{seeded}");
+
+    // A seek ends where sequential play from the first tick does.
+    let (mut client, mut world) = player(&s);
+    add_voxel_keyframe_sink(&mut client).unwrap();
+    let mut reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), &registry).unwrap();
+    while reader.step_into(&mut client, &mut world, 1).unwrap() == 1 {
+        world.run_schedule();
+        let tick = reader.tick().unwrap();
+        if tick >= 220
+            && let Some(field) = fields.get(&tick)
+        {
+            assert_same(field, player_chunks(&world), &format!("playing {tick}"));
+        }
+    }
+    assert_same(s.server.chunks(), player_chunks(&world), "the end");
+}
+
+/// R7: the same session recorded twice gives the same version 2 file, byte for byte.
+#[test]
+fn a_hooked_recording_is_the_same_bytes_twice() {
+    let (a, s, _, _) = recorded_hooked();
+    let (b, _, _, _) = recorded_hooked();
+    assert!(
+        a == b,
+        "two recordings differ ({} and {} bytes)",
+        a.len(),
+        b.len()
+    );
+    let registry = Arc::clone(&s.server.registry);
+    let reader = ReplayReader::open(ReplaySource::Bytes(a.into()), &registry).unwrap();
+    let h = reader.header();
+    assert_eq!(h.format_version(), 2);
+    assert_eq!(
+        h.keyframe_sources,
+        [(
+            keyframe_hook_id(VOXEL_KEYFRAME_SOURCE),
+            VOXEL_KEYFRAME_SOURCE.to_string()
+        )]
+    );
+}
+
+#[test]
+fn a_seek_with_no_voxel_sink_shows_the_base_not_stale_state() {
+    let (bytes, s, _, _) = recorded_hooked();
     let (mut client, mut world) = player(&s);
     let registry = Arc::clone(&s.server.registry);
     let mut reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), &registry).unwrap();
@@ -1361,8 +1505,14 @@ fn a_seek_shows_the_base_not_stale_state() {
     }
     assert!(!same_field(player_chunks(&world), &base));
     let first = reader.first_tick().unwrap();
+    let id = keyframe_hook_id(VOXEL_KEYFRAME_SOURCE);
     for tick in [first + 500, first + 300, first + 550] {
         reader.seek(&mut client, &mut world, tick).unwrap();
+        let skipped = &reader.seek_report().keyframe_unhandled;
+        assert!(
+            matches!(skipped[..], [(i, n)] if i == id && n >= 1),
+            "{skipped:?}"
+        );
         world.run_schedule();
         check(&world, &format!("seek to {tick}"));
         reader.step_into(&mut client, &mut world, 3).unwrap();

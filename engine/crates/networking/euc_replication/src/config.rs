@@ -20,6 +20,7 @@ const DORMANCY_KEY: &str = "repl.dormancy_s";
 const RING_TICKS_KEY: &str = "repl.ring_ticks";
 const REPLAY_KEY: &str = "repl.replay.enabled";
 const REPLAY_HEADROOM_KEY: &str = "repl.replay.headroom_s";
+const KEYFRAME_EXT_KEY: &str = "repl.replay.keyframe_ext_max_bytes";
 const BORDER_CELLS_KEY: &str = "repl.mesh.border_cells";
 const HANDOFF_HYSTERESIS_KEY: &str = "repl.mesh.handoff_hysteresis_m";
 const DESYNC_KEY: &str = "repl.desync_check";
@@ -42,6 +43,8 @@ pub struct ReplicationConfig {
     pub replay_enabled: bool,
     /// Seconds a stalled replay sink may hold the writer before a recording stops (REPL-36).
     pub replay_headroom_s: u16,
+    /// The most bytes one keyframe source writes into one keyframe (REPL-41).
+    pub replay_keyframe_ext_max_bytes: u32,
     pub mesh_border_cells: u8,
     pub mesh_handoff_hysteresis_m: u8,
     pub desync_check: bool,
@@ -65,6 +68,7 @@ impl Default for ReplicationConfig {
             ring_ticks: 128,
             replay_enabled: true,
             replay_headroom_s: crate::REPLAY_HEADROOM_S,
+            replay_keyframe_ext_max_bytes: crate::KEYFRAME_EXT_MAX_BYTES,
             mesh_border_cells: 2,
             mesh_handoff_hysteresis_m: 16,
             desync_check: false,
@@ -130,6 +134,14 @@ impl ReplicationConfig {
         if let Some(v) = whole(REPLAY_HEADROOM_KEY, 1.0, 60.0) {
             c.replay_headroom_s = v as u16;
         }
+        let ext = crate::KEYFRAME_EXT_MAX_BYTES_RANGE;
+        if let Some(v) = whole(
+            KEYFRAME_EXT_KEY,
+            f64::from(*ext.start()),
+            f64::from(*ext.end()),
+        ) {
+            c.replay_keyframe_ext_max_bytes = v as u32;
+        }
         if let Some(v) = whole(BORDER_CELLS_KEY, 1.0, 8.0) {
             c.mesh_border_cells = v as u8;
         }
@@ -192,7 +204,7 @@ mod tests {
         );
         let text = std::fs::read_to_string(path).unwrap();
         let d = ReplicationConfig::default();
-        let expected: [(&str, String); 15] = [
+        let expected: [(&str, String); 16] = [
             (SEND_HZ_KEY, d.send_hz.to_string()),
             (BUDGET_AVG_KEY, d.budget_kbps_avg.to_string()),
             (BUDGET_PEAK_KEY, d.budget_kbps_peak.to_string()),
@@ -204,6 +216,10 @@ mod tests {
             (RING_TICKS_KEY, d.ring_ticks.to_string()),
             (REPLAY_KEY, d.replay_enabled.to_string()),
             (REPLAY_HEADROOM_KEY, d.replay_headroom_s.to_string()),
+            (
+                KEYFRAME_EXT_KEY,
+                d.replay_keyframe_ext_max_bytes.to_string(),
+            ),
             (BORDER_CELLS_KEY, d.mesh_border_cells.to_string()),
             (
                 HANDOFF_HYSTERESIS_KEY,
@@ -230,12 +246,13 @@ mod tests {
                 "{key}"
             );
         }
-        assert_eq!(text.matches("key: \"repl.").count(), 15);
+        assert_eq!(text.matches("key: \"repl.").count(), 16);
         // The server reads `ring_ticks` (REPL-04), the hysteresis and despawn grace (REPL-06),
         // the budget and change boost (REPL-07), and the plugin reads `replay.enabled` when it
         // is built, so a change needs a restart (REPL-09); the replay writer reads its headroom
-        // when a recording starts (REPL-36); nothing else is read yet.
-        assert_eq!(text.matches("live: true").count(), 8);
+        // when a recording starts (REPL-36), and its keyframe sources' cap (REPL-41); nothing
+        // else is read yet.
+        assert_eq!(text.matches("live: true").count(), 9);
         let at = text.find("key: \"repl.replay.enabled\"").unwrap();
         let end = text[at..].find("\n        ),").unwrap();
         assert!(text[at..at + end].contains("restart: true"));
@@ -247,6 +264,7 @@ mod tests {
             "repl.budget_kbps_peak",
             "repl.change_boost",
             "repl.replay.enabled",
+            "repl.replay.keyframe_ext_max_bytes",
         ] {
             let at = text.find(&format!("key: \"{key}\"")).unwrap();
             let end = text[at..].find("\n        ),").unwrap();
