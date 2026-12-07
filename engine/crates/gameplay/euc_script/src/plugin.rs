@@ -10,9 +10,11 @@
 //! `fn() -> Box<dyn GamePlugin>`, and a `fn() -> &'static str` naming the type it returns. The
 //! header carries [`PLUGIN_ABI`] and the [`BUILD_FINGERPRINT`] of the `euc_script` it was built
 //! against; the host calls the entry point only when both equal its own and the type name is
-//! its own. That gives Rust types one layout on both sides when both are built from the same
-//! engine source; the fingerprint does not hash that source, so a library built against an
-//! older path checkout with the same `Cargo.lock` is not refused (SCRIPT-29).
+//! its own. The fingerprint also hashes the source of the `euc_*` crates this crate links
+//! (SCRIPT-29), so a library built against another checkout of the engine, with the same
+//! `Cargo.lock`, is refused as a toolchain mismatch is: Rust types have one layout on both
+//! sides only when both are built from the same engine source. Files outside a crate's `src/`
+//! that it includes are not hashed.
 //!
 //! A swap runs between ticks with no system running. It loads and checks the new library
 //! first, so a library that fails to load leaves the old plugin running untouched. Then it

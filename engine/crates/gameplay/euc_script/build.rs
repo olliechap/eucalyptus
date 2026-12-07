@@ -1,14 +1,18 @@
 //! Writes the build fingerprint a gameplay plugin must match before the host calls into it:
-//! a hash of the compiler, target, profile, flags, this crate's features and the workspace's
-//! dependency lock. Host and plugin link this crate, so a plugin built in the same way carries
-//! the same value.
+//! a hash of the compiler, target, profile, flags, this crate's features, the workspace's
+//! dependency lock and the source of the engine crates this crate links (SCRIPT-29). Host and
+//! plugin link this crate, so a plugin built in the same way from the same engine source
+//! carries the same value.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[path = "src/engine_source.rs"]
+mod engine_source;
 
 fn main() {
     let mut hash = blake3::Hasher::new();
-    hash.update(b"euc-plugin-fingerprint/1\n");
+    hash.update(b"euc-plugin-fingerprint/2\n");
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     if let Ok(out) = Command::new(rustc).arg("-vV").output() {
         hash.update(&out.stdout);
@@ -42,13 +46,15 @@ fn main() {
     if let Ok(bytes) = std::fs::read(&lock) {
         hash.update(&bytes);
     }
+    hash_engine_source(&mut hash);
     let bytes = hash.finalize();
     let list: Vec<String> = bytes.as_bytes().iter().map(|b| b.to_string()).collect();
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default()).join("fingerprint.rs");
     std::fs::write(
         out,
         format!(
-            "/// Hash of the toolchain, target, profile, flags, features and dependency lock.\n\
+            "/// Hash of the toolchain, target, profile, flags, features, dependency lock and engine \
+             source.\n\
              pub const BUILD_FINGERPRINT: [u8; 32] = [{}];\n",
             list.join(", ")
         ),
@@ -80,4 +86,46 @@ fn building_lock() -> PathBuf {
         fallback.display()
     );
     fallback
+}
+
+/// Hashes the source of the `euc_*` crates this crate links (SCRIPT-29), found from this crate's
+/// manifest and the workspace manifest three folders up (`engine/Cargo.toml`, in a path or git
+/// checkout alike). A walk that fails is hashed as a failure and warned about, so the build
+/// goes on and a plugin from a broken checkout is refused rather than trusted.
+fn hash_engine_source(hash: &mut blake3::Hasher) {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let workspace = manifest_dir.join("../../../Cargo.toml");
+    let walked = engine_source::engine_source(&workspace, &manifest_dir).and_then(|source| {
+        engine_source::feed(&source, |bytes| {
+            hash.update(bytes);
+        })?;
+        Ok(source)
+    });
+    match walked {
+        Ok(source) => {
+            println!("cargo:rerun-if-changed={}", workspace.display());
+            for dir in &source.dirs {
+                for name in ["Cargo.toml", "build.rs", "src"] {
+                    let path: &Path = &dir.join(name);
+                    if path.exists() {
+                        println!("cargo:rerun-if-changed={}", path.display());
+                    }
+                }
+            }
+            if !source.missing.is_empty() {
+                println!(
+                    "cargo:warning=euc_script: the workspace manifest gives no path for {}; the \
+                     plugin fingerprint covers their names, not their source",
+                    source.missing.join(", ")
+                );
+            }
+        }
+        Err(err) => {
+            hash.update(b"engine source unreadable\n");
+            println!(
+                "cargo:warning=euc_script: the plugin fingerprint could not read the engine \
+                 source ({err}); plugins built elsewhere will be refused"
+            );
+        }
+    }
 }

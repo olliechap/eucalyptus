@@ -2572,7 +2572,7 @@ budgets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-23 | todo |
+| P4m | S | SCRIPT-23 | review |
 
 **Scope.** Filed by the review of PR #926 (`reviews/p4m-pr926-review-a.md` C3). `BUILD_FINGERPRINT`
 hashes the toolchain, target, profile, flags, features and `Cargo.lock`, but not the engine's
@@ -2587,6 +2587,36 @@ fingerprint are documented. Test: a library built from a changed `euc_ecs` sourc
 with the same error as a toolchain mismatch.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins), SCRIPT-14, SCRIPT-23.
+
+**Built (review).**
+- *What is hashed.* `euc_script`'s build script (fingerprint scheme 2) adds the engine source to
+  `BUILD_FINGERPRINT`: `src/engine_source.rs`, included by the build script with `#[path]` and
+  compiled into the crate only for its tests, follows every `euc_*` key in `euc_script`'s
+  dependency tables other than `[dev-dependencies]` (target tables and `[dependencies.euc_x]`
+  included, optional ones too), resolved through `[workspace.dependencies]` `path` entries,
+  transitively, and hashes each crate's `Cargo.toml`, `build.rs` and every file under `src/`, by
+  workspace-relative path and length-framed bytes, with `\r\n` read as `\n`. No network, no new
+  dependency, and the same bytes for any checkout of one commit. Each crate's `Cargo.toml`,
+  `build.rs` and `src/` are `rerun-if-changed`, so the fingerprint follows an edit.
+- *Refusal.* A library built against another engine checkout with the same lock carries another
+  fingerprint, and `DynLib::create_plugin` refuses it with the same `fingerprint mismatch` as a
+  toolchain change (`library_with_wrong_fingerprint_is_refused_and_nothing_changes`).
+- *Limits, documented in `plugin.rs`:* a file outside a crate's `src/` that the crate includes is
+  not hashed; a `euc_*` dependency the workspace manifest gives no path for is hashed by name,
+  with a build warning; a walk that fails is hashed as a failure, so such a build's plugins are
+  refused rather than trusted.
+
+Tests: `the_walk_follows_linked_engine_crates_and_skips_test_only_ones`,
+`a_changed_linked_source_changes_the_fingerprint_input_and_nothing_else_does` (a linked crate's
+layout change and an added file change it; a test-only crate, a test file and `\r\n` do not),
+`a_dependency_the_workspace_cannot_place_is_named`, and
+`this_crate_s_fingerprint_covers_the_engine_crates_it_links` (`euc_ecs`, `euc_kernel`,
+`euc_memory` and `euc_platform` in, `euc_verify_harness` out). By hand: a comment appended to
+`euc_ecs/src/lib.rs` changed the built `BUILD_FINGERPRINT`, and reverting it restored it. The
+plugin reload tests still pass, since the fixture and host are built from one source. Checks:
+`cargo test -p euc_script`; clippy with and without default features; `cargo run -p xtask --
+ci`. Not done: an end-to-end test that builds a plugin library from a modified copy of the
+engine, which would build the engine twice.
 
 ## Module rules for implementers
 
