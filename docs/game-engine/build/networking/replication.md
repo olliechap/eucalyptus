@@ -3439,7 +3439,7 @@ Still open: the networking person review of the code (module rule 4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-36 | todo |
+| P4 | S | REPL-36 | review |
 
 **Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, H1/M1).
 The replay writer sizes its pool in buffers (`pool_for(headroom_s, rate)` in units of
@@ -3467,6 +3467,30 @@ with `repl.replay.headroom_s` up to 60. On Windows that is commit charge.
 
 **Review.** Owned by networking and security: it is a server memory bound that clients can
 push. Networking code gets a person's review (module rule 4).
+
+**Built (review).**
+- *The bound.* The first of the scope's two ways: every buffer goes into the pool at
+  `BUFFER_BYTES`, two blocks (64 KiB). The writer clears a returned buffer and shrinks it to that
+  on its own thread (`shrink_to`), and makes the buffers it adds at that size; the `high`
+  watermark is gone. So the buffers waiting in the pool hold at most `MAX_POOL_BUFFERS` × 64 KiB
+  = 64 MiB, whatever the largest tick. A tick larger than a buffer (a big world's keyframe) grows
+  the one buffer the tick thread writes it into, on the tick thread, each time; ticks that fit
+  two blocks still allocate nothing once warm (`tests/replay_alloc.rs` unchanged and passing).
+  The rest of a recording's memory is the stream's own bytes: the buffer being filled and those
+  the writer has not yet written, at most the headroom's worth before a Stop-mode recording
+  stops.
+- *Counting it.* `Shared::pool_bytes` counts the capacity of the buffers waiting in the pool: the
+  writer adds a buffer's as it puts it in (`put`), the tick thread takes it off as it takes the
+  buffer out. `ChunkWriter::pool_capacity` reads it, and `ReplayStatus::pool_bytes` reports it.
+- *Docs.* The `MAX_POOL_BUFFERS` comment states the 64 MiB bound and what lies outside it; the
+  replication spec's replay section states the pool's byte bound and the cost for large ticks.
+
+Tests: `one_large_keyframe_does_not_grow_the_pool_s_buffers` writes one 4 MiB keyframe tick,
+then about 64 KiB/s for 3 s at the default 5 s headroom, and asserts the pool's capacity is at
+most its buffers × `BUFFER_BYTES`. Without the fix it held 2,684,594,176 bytes in 641 buffers
+(bound 42,008,576). `the_pool_is_sized_by_seconds_of_the_measured_stream`, the stall test and
+`tests/replay_alloc.rs` pass. Checks: `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+Still open: the networking and security person review (module rule 4).
 
 ### REPL-44 The replay stall test stalls the writer on every run
 
