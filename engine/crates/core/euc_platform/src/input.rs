@@ -1722,7 +1722,7 @@ pub(crate) mod tests {
     /// PLAT-19: in the game's ring too, a full ring merges motion to make room and keeps every
     /// key press, release and repeat, in order.
     #[test]
-    fn a_full_ring_keeps_key_order() {
+    fn a_full_ring_merges_motion_and_keeps_key_order() {
         let mut input = RawInput::new(RawInputDesc {
             ring: 4,
             gamepads: GamepadBackend::Headless,
@@ -1772,6 +1772,41 @@ pub(crate) mod tests {
             .sum();
         assert_eq!(dx, 6.0, "the motion merged, none lost");
         assert_eq!(input.stats().dropped, 0);
+    }
+
+    /// Today's PLAT-D9 rule, pinned as it is: a ring with only key edges left and no room drops
+    /// its oldest event, an edge, and counts it. A lost release leaves a key held down; PLAT-32
+    /// is to keep every edge.
+    #[test]
+    fn a_full_ring_of_key_edges_drops_the_oldest_and_counts_it() {
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 4,
+            gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
+        });
+        let key = |t, key, pressed| {
+            ev(
+                DeviceId::KEYBOARD,
+                t,
+                RawInputKind::Key {
+                    key,
+                    pressed,
+                    repeat: false,
+                },
+            )
+        };
+        let sent = [
+            key(1, KeyCode::W, true),
+            key(2, KeyCode::W, false),
+            key(3, KeyCode::A, true),
+            key(4, KeyCode::A, false),
+            key(5, KeyCode::S, true),
+        ];
+        input.inject(&sent);
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out, sent[1..], "the oldest edge, W's press, is gone");
+        assert_eq!(input.stats().dropped, 1, "and counted");
     }
 
     #[test]
