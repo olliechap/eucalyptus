@@ -3367,7 +3367,7 @@ xtask -- ci`; `tests/golden/replay.txt` unchanged for replays without the hook.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-08e | todo |
+| P4m | S | VOX-08e | review |
 
 **Goal.** Filed by the #878 review (`reviews/p4m-b17-pr878-review.md`, note 1). `Rpc::MAX_PER_SECOND`'s
 doc said an honest client that keeps to its limit is never rate-limited by the server, even under
@@ -3393,6 +3393,34 @@ bad-link test reports no `RateLimited` at the supported links, or the spec says 
 
 **Review.** Owned by security: it is the RPC rate limiter's flood resistance. Networking code
 gets a person's review (module rule 4).
+
+**Built (review).**
+- *The measurement.* An honest client sends whenever its own limiter allows (`Reload` at 4 a
+  second and `Chat` at 60), 40 s on each of 64 seeds over each named conditioner link but `lan`
+  and over VOX-08e's 20%-random-loss link. Every arrival at the server, passed or refused, is
+  recorded by tick, and the smallest server bucket that would have refused none is found by
+  running the server's own bucket arithmetic. Worst, in seconds of the rate (4/s; 60/s):
+  `good_wifi` 1.00; 1.00, `cross_continent` 1.42; 1.32, `mobile_hotspot` 1.27; 1.23, `terrible`
+  2.07; 2.05 (longest gap between arrivals 124 ticks), 20% loss 2.22; 1.67 (131 ticks). So the
+  longest head-of-line stall measured is about 1.2 s past the client's one-second burst.
+- *The value.* `SERVER_BURST_SECONDS` 2 → 3: at 2, `terrible` and the 20% link refused an
+  honest client on 5 of 256 runs; at 3, none of the 640, with 0.78 s to spare on the worst.
+  Flood resistance falls in step: a client that ignores its limit, or banks an idle bucket, gets
+  two extra seconds' worth through at once instead of one, then its rate. A stall past about 2 s
+  can still refuse part of what it held; no refill rule tells a delayed honest burst from a
+  banked one.
+- *Docs.* `Rpc::MAX_PER_SECOND`, `ReplicationClient::send_rpc` and the spec's RPC section give
+  the measurement, the value and its cost.
+
+Tests: `an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links` (the
+measurement, 640 runs on a thread per link and rate, about 24 s in a debug build; it fails if any
+run needs more than `SERVER_BURST_SECONDS` or is refused, and printed the table above); the
+flood test and the bucket unit test count twelve, three seconds of 4 a second, not eight;
+`euc_voxel_net`'s `two_clients_at_the_full_request_rate_converge_over_a_bad_link` now requires
+0 `RateLimited` on all eight seeds (it was 1 on seed 3 at two seconds). Checks: `cargo test -p
+euc_replication` and `-p euc_voxel_net`; `cargo run -p xtask -- ci`. Still open:
+- Person check (security owns the limiter): the trade of one more second of flood burst for
+  honest clients on `terrible` and 20% loss.
 
 ### REPL-43 The replay pool's bytes stay within its headroom
 

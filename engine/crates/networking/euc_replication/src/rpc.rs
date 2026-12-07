@@ -34,16 +34,16 @@ pub trait Rpc: NetCodec + euc_transport::EntityRefs + Send + Sync + 'static {
     /// which the registry refuses for a `ToServer` RPC.
     ///
     /// The two ends differ on purpose. The client's bucket holds a burst of `MAX_PER_SECOND` and
-    /// refills by the server ticks it has heard; the server's holds twice that
-    /// ([`SERVER_BURST_SECONDS`]) and refills by its own tick. A burst the network delays and
-    /// then delivers at once would otherwise leave the server's bucket short of the client's, so
-    /// an honest client that keeps to its own limit rides out jitter and a delay of up to about
-    /// a second. It is not proof against loss: a loss burst holds a reliable stream back, and
-    /// what lands at once when it clears (the client's burst plus its rate times the stall) can
-    /// pass the server's bucket, so an honest client at its full rate can be refused as
-    /// `RateLimited` (VOX-08e's full-rate bad-link test; REPL-42 measures the stall and sets the
-    /// burst). A client that ignores its limit gets at most one extra second's worth through,
-    /// once.
+    /// refills by the server ticks it has heard; the server's holds three times that
+    /// ([`SERVER_BURST_SECONDS`]) and refills by its own tick. A reliable stream that loss holds
+    /// back delivers what queued behind the loss at once when it clears: the client's burst plus
+    /// its rate times the stall. The server's bucket is sized for the longest stall measured on
+    /// the conditioner's links (REPL-42: about 1.2 s on `terrible` and on 20% random loss, a
+    /// need of at most 2.22 s of the rate over 64 seeds per link), so an honest client that
+    /// keeps to its own limit is not refused on them, at 4 or 60 a second. A longer stall can
+    /// still refuse some of what it held, and no refill rule tells a delayed honest burst from a
+    /// banked one: a client that ignores its limit, or idles and then floods, gets at most two
+    /// extra seconds' worth through, once.
     const MAX_PER_SECOND: u16;
     /// The words the replay privacy check reads besides [`Rpc::NAME`] (REPL-29): each field's
     /// name and its type as written, and each variant's name, in source order. `#[rpc]` fills
@@ -381,7 +381,7 @@ impl RpcStats {
 }
 
 /// The seconds' worth of `MAX_PER_SECOND` the server's bucket holds; the client's holds one.
-pub const SERVER_BURST_SECONDS: u16 = 2;
+pub const SERVER_BURST_SECONDS: u16 = 3;
 
 /// The rejections recorded per connection in [`RpcRejections`] between two emptyings.
 pub const MAX_RECORDED_REJECTIONS: usize = 16;
@@ -607,11 +607,11 @@ mod tests {
             10 + 9,
             "the burst, then one every 6 ticks from tick 6 to 54"
         );
-        // The server's burst of two seconds' worth.
+        // The server's burst of three seconds' worth.
         let mut b = Bucket::full(0, 4, 60, SERVER_BURST_SECONDS);
-        assert!((0..8).all(|_| b.take(0, 4, 60, SERVER_BURST_SECONDS)));
+        assert!((0..12).all(|_| b.take(0, 4, 60, SERVER_BURST_SECONDS)));
         assert!(!b.take(0, 4, 60, SERVER_BURST_SECONDS));
-        assert!((0..8).all(|_| b.take(10_000, 4, 60, SERVER_BURST_SECONDS)));
+        assert!((0..12).all(|_| b.take(10_000, 4, 60, SERVER_BURST_SECONDS)));
         assert!(!b.take(10_000, 4, 60, SERVER_BURST_SECONDS));
     }
 
