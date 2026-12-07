@@ -1645,6 +1645,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_keycopy"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "euc_knowledge"
 version = "0.1.0"
 dependencies = [
