@@ -1719,6 +1719,61 @@ pub(crate) mod tests {
         assert_eq!(input.stats().dropped, 1);
     }
 
+    /// PLAT-19: in the game's ring too, a full ring merges motion to make room and keeps every
+    /// key press, release and repeat, in order.
+    #[test]
+    fn a_full_ring_keeps_key_order() {
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 4,
+            gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
+        });
+        let key = |t, key, pressed, repeat| {
+            ev(
+                DeviceId::KEYBOARD,
+                t,
+                RawInputKind::Key {
+                    key,
+                    pressed,
+                    repeat,
+                },
+            )
+        };
+        let mv = |t| {
+            ev(
+                DeviceId::MOUSE,
+                t,
+                RawInputKind::MouseMove { dx: 1.0, dy: 0.0 },
+            )
+        };
+        // Three keys and a merged motion fill the four slots; a fifth kind of event would
+        // have to drop the oldest, which the ring counts in `dropped` (PLAT-D9).
+        let sent = [
+            key(2, KeyCode::W, true, false),
+            key(5, KeyCode::W, true, true),
+            key(8, KeyCode::W, false, false),
+        ];
+        input.inject(&[mv(1), sent[0], mv(3), mv(4)]);
+        input.inject(&[sent[1], mv(6), mv(7), sent[2], mv(9)]);
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        let keys: Vec<_> = out
+            .iter()
+            .filter(|e| matches!(e.kind, RawInputKind::Key { .. }))
+            .copied()
+            .collect();
+        assert_eq!(keys, sent);
+        let dx: f32 = out
+            .iter()
+            .map(|e| match e.kind {
+                RawInputKind::MouseMove { dx, .. } => dx,
+                _ => 0.0,
+            })
+            .sum();
+        assert_eq!(dx, 6.0, "the motion merged, none lost");
+        assert_eq!(input.stats().dropped, 0);
+    }
+
     #[test]
     fn haptics_go_to_pads_only() {
         let mut input = RawInput::headless();
