@@ -100,14 +100,26 @@ fn child_panics_in_a_function_that_never_returns() {
 /// Runs `child` from the executable at `exe` and returns its one report.
 fn crash(exe: &Path, child: &str, reports: &Path) -> (std::process::ExitStatus, CrashReport) {
     let _ = std::fs::remove_dir_all(reports);
-    let status = Command::new(exe)
-        .args(["--exact", child, "--nocapture", "--test-threads", "1"])
-        .env(CHILD_ENV, child)
-        .env(DIR_ENV, reports)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap();
+    // A copy this test has just written can be briefly "busy" (ETXTBSY): another test thread
+    // that forked while the copy's write descriptor was open holds it until that child execs.
+    // The descriptor closes on its own within moments, so the spawn is tried again.
+    let mut tries = 0;
+    let status = loop {
+        let spawned = Command::new(exe)
+            .args(["--exact", child, "--nocapture", "--test-threads", "1"])
+            .env(CHILD_ENV, child)
+            .env(DIR_ENV, reports)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        match spawned {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 100 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => break other.unwrap(),
+        }
+    };
     let found = euc_diagnostics::find_crash_reports(reports).unwrap();
     assert_eq!(found.len(), 1, "one report in {}", reports.display());
     (status, found.into_iter().next().unwrap().1)
