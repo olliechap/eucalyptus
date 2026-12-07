@@ -525,7 +525,8 @@ impl DynLib {
         }
         if found.fingerprint != expected.fingerprint {
             return Err(PlatformError::Load(
-                "build fingerprint mismatch: built with another toolchain, flags or dependencies"
+                "build fingerprint mismatch: built with another toolchain, flags, dependencies \
+                 or engine source"
                     .into(),
             ));
         }

@@ -34,6 +34,9 @@ pub mod compile;
 pub mod compiled;
 pub mod debug;
 pub mod emit_rust;
+// The build script's engine source walk (SCRIPT-29), compiled here only for its tests.
+#[cfg(test)]
+mod engine_source;
 mod events;
 pub mod graph;
 mod host;
