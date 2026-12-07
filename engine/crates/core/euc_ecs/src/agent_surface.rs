@@ -146,7 +146,7 @@ fn template(info: &TypeInfo) -> Option<RValue> {
 fn primitive(type_name: &str) -> Option<RValue> {
     Some(match type_name {
         "bool" => RValue::Bool(false),
-        "i32" => RValue::I32(0),
+        "i8" | "i16" | "i32" => RValue::I32(0),
         "f32" => RValue::F32(0.0),
         "f64" => RValue::F64(0.0),
         "i64" | "u8" | "u16" | "u32" => RValue::I64(0),

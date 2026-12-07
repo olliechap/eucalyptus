@@ -37,6 +37,8 @@ pub fn lend_self<C: Any>(ctx: &mut C, call: &mut dyn FnMut(&mut [ContextSlot<'_>
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Conv {
     Bool,
+    I8,
+    I16,
     I32,
     I64,
     U8,
@@ -64,6 +66,8 @@ impl Conv {
         match info.kind {
             TypeKind::Primitive => Some(match info.path {
                 "bool" => Conv::Bool,
+                "i8" => Conv::I8,
+                "i16" => Conv::I16,
                 "i32" => Conv::I32,
                 "i64" => Conv::I64,
                 "u8" => Conv::U8,
@@ -92,7 +96,9 @@ impl Conv {
     fn pin_type(self) -> PinType {
         match self {
             Conv::Bool => PinType::Bool,
-            Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32 => PinType::Int,
+            Conv::I8 | Conv::I16 | Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32 => {
+                PinType::Int
+            }
             Conv::F32 | Conv::F64 => PinType::Float,
             Conv::Vec2 => PinType::Vec2,
             Conv::Vec3 => PinType::Vec3,
@@ -145,6 +151,8 @@ impl Conv {
             }
             Conv::Bool => RValue::Bool(value.as_bool().ok_or_else(wrong)?),
             Conv::I64 => RValue::I64(value.as_int().ok_or_else(wrong)?),
+            Conv::I8 => RValue::I32(int("i8", i8::MIN.into(), i8::MAX.into())? as i32),
+            Conv::I16 => RValue::I32(int("i16", i16::MIN.into(), i16::MAX.into())? as i32),
             Conv::I32 => RValue::I32(int("i32", i32::MIN.into(), i32::MAX.into())? as i32),
             Conv::U8 => RValue::I64(int("u8", 0, u8::MAX.into())?),
             Conv::U16 => RValue::I64(int("u16", 0, u16::MAX.into())?),
@@ -180,12 +188,14 @@ impl Conv {
         };
         Ok(match (self, value) {
             (Conv::Bool, RValue::Bool(v)) => Value::Bool(*v),
-            (Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32, RValue::I32(v)) => {
-                Value::Int(i64::from(*v))
-            }
-            (Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32, RValue::I64(v)) => {
-                Value::Int(*v)
-            }
+            (
+                Conv::I8 | Conv::I16 | Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32,
+                RValue::I32(v),
+            ) => Value::Int(i64::from(*v)),
+            (
+                Conv::I8 | Conv::I16 | Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32,
+                RValue::I64(v),
+            ) => Value::Int(*v),
             (Conv::F32 | Conv::F64, RValue::F32(v)) => Value::Float(f64::from(*v)),
             (Conv::F32 | Conv::F64, RValue::F64(v)) => Value::Float(*v),
             (Conv::Vec2, _) => Value::Vec2(math(value, wrong)?),
@@ -382,6 +392,44 @@ impl<C> ReflectedFn<C> {
         match self.ret {
             None => Ok(None),
             Some(conv) => conv.to_pin(ret).map(Some),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// VOX-10 (the #859 review's N1): `i8` and `i16` parameters are `Int` pins, checked to their
+    /// range on the way in and widened on the way out.
+    #[test]
+    fn small_signed_integers_are_int_pins() {
+        for (info, conv, lo, hi) in [
+            (
+                i8::type_info(),
+                Conv::I8,
+                i64::from(i8::MIN),
+                i64::from(i8::MAX),
+            ),
+            (
+                i16::type_info(),
+                Conv::I16,
+                i64::from(i16::MIN),
+                i64::from(i16::MAX),
+            ),
+        ] {
+            assert_eq!(Conv::of(info), Some(conv));
+            assert_eq!(conv.pin_type(), PinType::Int);
+            let mut slot = RValue::Bool(false);
+            conv.write_reflect(Value::Int(lo), &mut slot).unwrap();
+            assert_eq!(slot, RValue::I32(lo as i32));
+            conv.write_reflect(Value::Int(hi), &mut slot).unwrap();
+            assert_eq!(slot, RValue::I32(hi as i32));
+            let err = conv
+                .write_reflect(Value::Int(hi + 1), &mut slot)
+                .unwrap_err();
+            assert!(err.contains("does not fit"), "{err}");
+            assert_eq!(conv.to_pin(&RValue::I32(lo as i32)), Ok(Value::Int(lo)));
         }
     }
 }

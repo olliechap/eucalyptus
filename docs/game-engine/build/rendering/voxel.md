@@ -50,8 +50,9 @@
   budget share, and resyncs on a gap, and the server and the follow are in every build
   (VOX-08e, review). The connection prune is one merge-walk a map, and the server warns once
   when its rates can overflow a client's catch-up buffer (VOX-13 and VOX-14, review).
-- **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, the
-  agent surface (VOX-10).
+  The `voxel_*` agent tools inspect, preview, bake and try edits on bake files and baked fields
+  (VOX-10, review).
+- **Missing:** a T-junction-free mesher whose rectangles share corners, other facades.
 
 v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08e and VOX-12 to VOX-14 under P4m.
 
@@ -1856,7 +1857,7 @@ none; `cargo test -p euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VOX-06 | todo |
+| P4 | S | VOX-06 | review |
 
 **Scope.** The `voxel.*` tools in the engine MCP server: inspect a bake file or baked field (its
 size, chunks, levels, quads per level, atlas), preview a chunk or the whole field at a level as
@@ -1872,6 +1873,73 @@ an unknown type: `euc_agent_surface/src/reflect.rs` (the JSON schema at line 50 
 value at line 219), `euc_ecs/src/agent_surface.rs` (line 152), `euc_script/src/migrate.rs` (line
 60) and `euc_script/src/reflected.rs` (the conversion table at line 70). Add both names to each
 when this package is expanded, or in a small follow-up before it.
+
+**Expanded and built (review).** Expanded against `euc_engine_mcp` as it is now (the engine
+server registers a surface per module crate's `tools` feature):
+- `euc_voxel_bake::VoxelSurface::new(root)` behind a new `tools` feature, registered in
+  `euc_engine_mcp`. Four tools, each documented in the module spec's new "Agent surface" table:
+  `voxel_inspect` (`asset.read`), `voxel_preview` (`capture`), `voxel_bake` (`asset.write`) and
+  `voxel_edit` (`asset.read`).
+- `voxel_bake` bakes on `Cooker::step_runner` (the project's derived-data cache and the cook's
+  settings) and writes no project file. Chosen here: the baked file and its provenance stay
+  the cook's (`VoxelBakeGenerator`), so the tool fills the cache, the next cook is a hit, and the
+  result says whether the file on disk is missing, the same or stale.
+- `voxel_preview` crops a chunk at level 0 only. A coarse level's image packs chunks by
+  `lod_image_sizes`, so a coarse level is previewed whole.
+- `voxel_edit` takes JSON edits (one shape and one op an edit, at most 1,024) or an `MVED` list
+  in hex, applies them to `BakedVoxels::chunks` in memory and lists the dirty chunks (at most
+  256 by coordinate). An `MVED` list is held to the same 1 to 1,024 edits as JSON
+  (`reviews/p4-pr941-review.md` C3).
+- Every file the tools read goes through one checked read: inside the project root by real
+  path, a regular file by `symlink_metadata` before it is opened (a FIFO or device is never
+  opened, so no call blocks on one), and at most 256 MiB. That covers the baked file beside a
+  bake file too: `voxel_bake` reads it through the checked read (a link out of the root, a
+  FIFO or an oversized file reads as `missing`), and `voxel_inspect`'s `baked` is whether the
+  resolved path is a regular file. A bake's images get the same type check and cap inside the
+  content folder (review C1).
+- `voxel_preview` refuses a view larger than 4 MiB of RGBA texels (1,024 by 1,024), the asset
+  preview's `MAX_PREVIEW_PNG`, before gathering the texels, and names `chunk` and a coarser
+  `level`; the encoded PNG is held to the same cap (`MAX_PREVIEW_BYTES`; review C2).
+  `VoxelSurface::with_preview_budget` can only lower it. The caps are constants, not settings.
+- N1: `i8` and `i16` were added to the four tables, in `euc_agent_surface` `reflect.rs` (schema
+  with bounds, JSON reader to `I32` with a range check), `euc_ecs` `agent_surface.rs`,
+  `euc_script` `migrate.rs` and `reflected.rs` (`Conv::I8` and `Conv::I16`: `Int` pins, range
+  checked, and `rt::arg_i8` and `rt::arg_i16` for emitted calls). No engine graph calls such a
+  function, so no generated code changed.
+
+Tests:
+- `euc_voxel_bake` `tests/agent_surface.rs`:
+  - `a_bake_through_the_tool_is_the_cooks_bake`: the tool's bake, then the cook's generator,
+    then the tool again as a cache hit whose bytes equal the written file. It also checks the
+    inspect numbers against the decoded field, and that a changed bake file reports `stale` and
+    writes nothing.
+  - `previews_read_the_baked_atlas`: whole, chunk, coarse and height previews against the atlas
+    and the field, plus refusals.
+  - `an_edit_list_reports_its_dirty_chunks_and_writes_nothing`: JSON and `MVED` give the same
+    answer, and a paint dirties one chunk.
+  - `paths_stay_inside_the_project`: `..`, absolute and missing paths, and a bake file whose
+    image leaves the content folder.
+  - `a_baked_link_out_of_the_project_is_not_followed` (unix): a `.voxbaked` link to a copy of
+    the bake's own bytes outside the root reads as `missing` to `voxel_bake`, `baked: false` to
+    `voxel_inspect`, and is refused by inspect and preview; a link inside the root is followed.
+  - `a_fifo_is_refused_without_blocking` (unix): a FIFO as the baked file, read directly, and
+    as a bake's image, each refused without opening it.
+  - `previews_past_the_budget_are_refused`: the cap is the asset preview's 4 MiB; a budget one
+    byte short of the field refuses the whole colour and height views and names `chunk` and
+    `level`, a chunk and a coarse level still fit, and the budget cannot be raised.
+  - `an_mved_list_is_capped_like_a_json_list`: 1,024 `MVED` edits are taken, 0 and 1,025 are
+    refused at `/mved`, and 1,025 JSON edits at `/edits`.
+- `small_signed_integers_have_a_schema_and_read` (`euc_agent_surface`).
+- `small_signed_integers_are_int_pins` (`euc_script`).
+
+Provisional on: VOX-06 (review), whose bake file, baked format and cook step these tools read
+and run. VOX-10 is not marked `done` before VOX-06 is. It carries VOX-06's open person checks:
+the `euc_voxel_bake` row and peer edge in `engine/layers.ron`, the golden of
+`the_same_field_gives_the_same_bytes` on another platform, and provenance as
+`Origin::Procedural` with the asset type `euc.voxel.baked`.
+
+Person check: the permission split, and that `voxel_bake` writes no project file (approved by
+delegated check in `reviews/p4-pr941-review.md`).
 
 **Spec.** Evolution path v2; engine-mcp spec (tool registration); VOX-06.
 
@@ -1973,6 +2041,30 @@ Still open:
   containers.
 - Remapping a save to a new chunk size (re-cutting the edits by pixel) is not built; a game that
   changes the size refuses old saves' voxel edits.
+
+### VOX-15 Harden the voxel tools' checked read
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | VOX-10 | todo |
+
+**Goal.** Filed by the #941 re-review (`reviews/p4-pr941-review.md`, addendum; not blocking).
+VOX-10's `read_regular` in `euc_voxel_bake/src/agent_surface.rs` checks the file type with
+`symlink_metadata` and then opens the path, so a file swapped for a link or a FIFO between the
+check and the open is still read.
+
+**Scope.**
+- Open with `O_NOFOLLOW` (and non-blocking on unix), or check the opened handle's own metadata
+  (regular file, size within `MAX_VOXEL_FILE_BYTES`) before reading, so the check and the read
+  are of the same file.
+- Nit: the baked-file comparison compares lengths before bytes.
+
+**Tests.** The existing link and FIFO tests still pass; a test that the handle check refuses a
+non-regular file where the platform allows it.
+
+**Done when.** `cargo test -p euc_voxel_bake`; `cargo run -p xtask -- ci`.
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md); VOX-10 above.
 
 ## Module rules for implementers
 

@@ -835,6 +835,42 @@
             reason: "refused (not_found): running effect 0 not found. vfx_list_active lists the session\'s running effects.",
         ),
         (
+            tool: "voxel_bake",
+            example: "Bake one file",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbake.ron` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
+        ),
+        (
+            tool: "voxel_edit",
+            example: "Raise a rectangle",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbaked` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
+        ),
+        (
+            tool: "voxel_inspect",
+            example: "A bake file",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbake.ron` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
+        ),
+        (
+            tool: "voxel_inspect",
+            example: "A baked field",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbaked` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
+        ),
+        (
+            tool: "voxel_preview",
+            example: "One chunk\'s heights",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbaked` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
+        ),
+        (
+            tool: "voxel_preview",
+            example: "The whole field",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbaked` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
+        ),
+        (
             tool: "world_cell_at",
             example: "The leaf cell at the origin",
             code: "not_found",

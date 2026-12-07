@@ -1367,6 +1367,7 @@ dependencies = [
  "euc_verify_harness",
  "euc_verify_scenes",
  "euc_vfx",
+ "euc_voxel_bake",
  "euc_weather",
  "euc_world",
  "euc_world_cook",
@@ -2658,12 +2659,14 @@ dependencies = [
 name = "euc_voxel_bake"
 version = "0.1.0"
 dependencies = [
+ "euc_agent_surface",
  "euc_asset_db",
  "euc_asset_pipeline",
  "euc_ddc",
  "euc_voxel",
  "ron",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

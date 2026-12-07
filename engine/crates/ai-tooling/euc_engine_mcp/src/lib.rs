@@ -100,6 +100,7 @@ pub use euc_terrain_cook::TerrainSurface;
 pub use euc_transport::NetSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
 pub use euc_vfx::VfxSurface;
+pub use euc_voxel_bake::VoxelSurface;
 pub use euc_weather::EnvSurface;
 pub use euc_world_cook::WorldSurface;
 pub use games::{create_game, CreatedGame, GameTarget, GamesSurface, TASK_ORIGIN};
@@ -289,6 +290,7 @@ fn with_surfaces_at(
     registry.register(RenderSurface::new(sessions.clone()))?;
     registry.register(CharSurface::new(sessions.clone()))?;
     registry.register(VfxSurface::new(root, sessions.clone()))?;
+    registry.register(VoxelSurface::new(root))?;
     // The shading models the client registers (`euc_client`), so graphs naming them compile.
     registry.register(
         MaterialSurface::new(root).with_shading_models(
