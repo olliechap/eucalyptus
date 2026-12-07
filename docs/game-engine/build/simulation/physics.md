@@ -2024,6 +2024,32 @@ mover's `yaw` calls `euc_math::det::atan2`, and `euc_physics_format`'s two edge 
 moved, GAME-48's strict movement hash included. Tests: `check-det-math` passes with no physics
 entry; `cargo test -p euc_physics -p euc_physics_format -p euc_gameplay` pass.
 
+### PHYS-46 A deterministic app's physics runs on a pool in the app's mode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-44, KERN-41 | todo |
+
+**Goal.** Filed by KERN-41 (#938), from PHYS-44 (#936, 1dfb1325). `PhysicsPlugin::new()`
+in an app that supplies no `SimJobs` gives the world `SimJobs::shared(physics.sim_workers)`, a
+process pool in Normal mode, whatever the app's `job_mode`. A Deterministic app's physics then
+runs on a Normal pool with no error, which is a determinism hazard. And when
+`PhysicsPlugin::with_jobs` or `SimJobs::of_app` supplies the pool, `physics.sim_workers` is
+ignored without a word.
+
+**Scope.**
+- `PhysicsPlugin::new()` in a Deterministic app either takes the app's pool
+  (`SimJobs::of_app`) or refuses. The implementer chooses which one, and the test pins it.
+- A `physics.sim_workers` that a supplied pool does not run is logged once, or refused.
+
+**Done when.**
+- A test installs `PhysicsPlugin::new()` in a Deterministic app and asserts that the world's
+  physics runs in the app's job mode, or that the install is refused, whichever was chosen.
+- A test covers the `physics.sim_workers` case as chosen.
+- `cargo test -p euc_physics` and `cargo run -p xtask -- ci` pass.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md), PHYS-43, PHYS-44, KERN-15.
+
 ## Module rules for implementers
 
 1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.

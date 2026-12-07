@@ -247,22 +247,30 @@ reflection spec's "Type paths" section.
 
 ## Network telemetry
 
-A game that owns its network endpoint reports it through `euc_telemetry` with the `net` feature on
-(off by default; it adds no async runtime). The engine's game client reports profile roaming's
-failed online calls itself, through `ProfileRoaming::step_reported`. Until the engine's own
-networked host steps the drivers (KERN-35), the game's host does, once a tick after its
-`Endpoint::poll`, passing what that poll produced:
+The engine's networked hosts step the network telemetry drivers themselves (KERN-35), once a tick
+after the endpoint's poll, with what that poll produced:
 
-- **Client.** Keep one `ClientNetTelemetry` beside the connection and call its `step` with the
-  endpoint, the poll's events, the client's `PredictionStats` and `InterpolationClock` when it
-  predicts, and the time. It reports the connect, a sample at `telemetry.perf_hz` and the
-  disconnect, and the reporter checks consent itself. Call `NetReporter::session` on online session
+- **Client.** `euc_client::NetClientLoop` (the client's `net` feature, on by default) connects
+  with the connect token online services hand the player, runs transport, replication and netcode
+  on a headless kernel app, and keeps a `ClientNetTelemetry` beside the connection. Call its
+  `frame` once a frame with `Client::telemetry` and `quit` when the game quits, which closes the
+  connection and reports `net.disconnect`. It reports the connect, a sample at
+  `telemetry.perf_hz` with netcode's `PredictionStats` and `InterpolationClock`, and the
+  disconnect; the reporter checks consent itself. Call `NetReporter::session` on online session
   start and end.
-- **Dedicated server.** Open the server's `TelemetryClient` with `SessionId::for_this_run()`,
-  never the online session id, and call `ServerNetTelemetry::step` each tick with the endpoint,
-  the poll's events and the server's `LocalSeats`. It sends `net.server` once a second.
+- **Dedicated server.** `euc_telemetry::DedicatedServerHost` (telemetry's `server_host` feature, which turns on `net`; KERN-38 moves it into a server-host crate of its own) runs the
+  server on the kernel's server tick loop with its endpoint, replication's and netcode's server
+  plugins and its local seats. It opens the server's `TelemetryClient` under the operator's
+  `telemetry.*` configuration with `SessionId::for_this_run()`, never the online session id, and
+  steps a `ServerNetTelemetry`, which sends `net.server` once a second. The game binds the
+  endpoint with its own key, sets the telemetry's uploader through `telemetry()`, and adds its own
+  callbacks through `app_mut()`.
+- **Your own host.** A game that runs its own endpoint instead steps the drivers the same way:
+  `ClientNetTelemetry::step` or `ServerNetTelemetry::step` once a tick after its
+  `Endpoint::poll`, with euc_telemetry's `net` feature on (it adds no async runtime).
 - **Online errors.** Send a failed call from the game's own online code with
-  `euc_client::report_online_error`.
+  `euc_client::report_online_error`. The engine's game client reports profile roaming's failed
+  online calls itself, through `ProfileRoaming::step_reported`.
 
 `euc_gameplay_net` cannot call these, because it sits below telemetry in the engine's layers.
 

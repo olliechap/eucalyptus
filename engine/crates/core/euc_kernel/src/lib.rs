@@ -1610,10 +1610,25 @@ impl App {
     }
 
     /// An app over a job pool the process already runs (KERN-15), so a windowed game's
-    /// simulation, its content's decode and its client share one set of workers. The pool is
-    /// taken as it is: `desc.workers` and `desc.job_mode` were the pool maker's to apply, and
-    /// the pool drains when its last owner drops, not with the app.
+    /// simulation, its content's decode and its client share one set of workers. The pool
+    /// drains when its last owner drops, not with the app.
+    ///
+    /// `desc.job_mode`, and `desc.workers` when set, must be what the pool already runs:
+    /// an app asked to be deterministic on a pool that is not, or on a different worker count,
+    /// is refused with [`KernelError::JobPoolMismatch`] rather than run on the pool as it is
+    /// (KERN-41).
     pub fn with_jobs(desc: AppDesc, jobs: Arc<JobSystem>) -> Result<Self, KernelError> {
+        let workers_match = desc
+            .workers
+            .is_none_or(|n| pool_workers(n, desc.job_mode, THREADS) == jobs.worker_count());
+        if desc.job_mode != jobs.mode() || !workers_match {
+            return Err(KernelError::JobPoolMismatch {
+                asked_mode: desc.job_mode,
+                asked_workers: desc.workers,
+                pool_mode: jobs.mode(),
+                pool_workers: jobs.worker_count(),
+            });
+        }
         let mut clock = TickClock::new(desc.tick_rate)?;
         clock.set_max_catchup_ticks(desc.max_catchup_ticks);
         clock.set_max_frame_dt(desc.max_frame_dt);
@@ -1967,6 +1982,16 @@ pub enum KernelError {
     ServerLoopInPresentingApp { mode: AppMode },
     #[error("setting {key} = {value} is the wrong type or out of range")]
     BadSetting { key: &'static str, value: String },
+    #[error(
+        "the app asked for {asked_mode:?} jobs on {asked_workers:?} workers, but the shared pool \
+         runs {pool_mode:?} on {pool_workers}"
+    )]
+    JobPoolMismatch {
+        asked_mode: JobMode,
+        asked_workers: Option<usize>,
+        pool_mode: JobMode,
+        pool_workers: usize,
+    },
 }
 
 #[cfg(test)]
@@ -2223,7 +2248,10 @@ mod tests {
     /// Spawns 24 jobs at mixed priorities, each spawning and waiting on three more, and returns
     /// the job ids in the order the jobs ended.
     fn completion_order(jobs: JobSystem) -> Vec<u32> {
-        let jobs = Arc::new(jobs);
+        completion_order_on(&Arc::new(jobs))
+    }
+
+    fn completion_order_on(jobs: &Arc<JobSystem>) -> Vec<u32> {
         let order = Arc::new(Mutex::new(Vec::new()));
         let priorities = [
             TaskPriority::Background,
@@ -2233,7 +2261,7 @@ mod tests {
         ];
         let handles: Vec<JobHandle> = (0..24u32)
             .map(|id| {
-                let (pool, order) = (Arc::clone(&jobs), Arc::clone(&order));
+                let (pool, order) = (Arc::clone(jobs), Arc::clone(&order));
                 jobs.spawn(desc(priorities[id as usize % 4]), move || {
                     let children: Vec<JobHandle> = (1..=3)
                         .map(|k| {
@@ -2274,6 +2302,76 @@ mod tests {
         );
         assert_eq!(single.worker_count(), 0);
         assert_eq!(completion_order(single), one);
+    }
+
+    /// KERN-41 (the #935 post-merge review, F1 and F2): an app on a shared pool gets the pool
+    /// it asked for or an error, and a deterministic app's jobs end in the same order while
+    /// another thread spawns decode jobs on the same pool.
+    #[test]
+    fn a_deterministic_app_on_a_shared_pool_keeps_its_order_under_decode_traffic() {
+        let mode = JobMode::Deterministic {
+            single_thread: false,
+        };
+        let app_desc = |job_mode, workers| AppDesc {
+            job_mode,
+            workers,
+            ..AppDesc::default()
+        };
+        let normal = Arc::new(JobSystem::with_mode(3, JobMode::Normal));
+        for (job_mode, workers) in [(mode, None), (JobMode::Normal, Some(2))] {
+            match App::with_jobs(app_desc(job_mode, workers), Arc::clone(&normal)) {
+                Err(KernelError::JobPoolMismatch {
+                    pool_mode,
+                    pool_workers,
+                    ..
+                }) => assert_eq!((pool_mode, pool_workers), (JobMode::Normal, 3)),
+                Err(other) => panic!("{other}"),
+                Ok(_) => panic!("{job_mode:?} on {workers:?} workers ran on a Normal pool of 3"),
+            }
+        }
+        assert!(App::with_jobs(app_desc(JobMode::Normal, Some(3)), normal).is_ok());
+
+        let baseline = completion_order(JobSystem::with_mode(3, mode));
+        let shared = Arc::new(JobSystem::with_mode(3, mode));
+        let app = App::with_jobs(app_desc(mode, Some(3)), Arc::clone(&shared)).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let decoded = Arc::new(AtomicUsize::new(0));
+        let decoder = {
+            let (pool, stop, decoded) =
+                (Arc::clone(&shared), Arc::clone(&stop), Arc::clone(&decoded));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    let decoded = Arc::clone(&decoded);
+                    // A content decode: some work, then done, on the app's workers.
+                    pool.spawn(desc(TaskPriority::Background), move || {
+                        let mut h = 0u64;
+                        for i in 0..2_000u64 {
+                            h = h.wrapping_mul(31).wrapping_add(i);
+                        }
+                        std::hint::black_box(h);
+                        decoded.fetch_add(1, Ordering::Relaxed);
+                    })
+                    .wait();
+                }
+            })
+        };
+        while decoded.load(Ordering::Relaxed) == 0 {
+            std::thread::yield_now();
+        }
+        let before = decoded.load(Ordering::Relaxed);
+        // At least 10 runs, and on until 20 decode jobs have run among them.
+        let mut runs = 0;
+        while runs < 10 || decoded.load(Ordering::Relaxed) - before < 20 {
+            assert_eq!(
+                completion_order_on(app.shared_jobs()),
+                baseline,
+                "run {runs}"
+            );
+            runs += 1;
+            assert!(runs < 100_000, "the decode jobs never ran");
+        }
+        stop.store(true, Ordering::Release);
+        decoder.join().unwrap();
     }
 
     #[test]

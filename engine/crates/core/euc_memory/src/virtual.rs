@@ -9,6 +9,10 @@
 //! heuristic overcommit the kernel finds the memory when a page is first touched, so a commit
 //! that succeeds can still end in the OOM killer. A tagged range's budget is the check that
 //! holds there (MEM-11).
+//!
+//! A browser build (wasm32) has no virtual memory: a range takes its whole reserve as one block of
+//! linear memory at its first commit (MEM-19). `--cfg euc_web_memory` selects that backend on any
+//! host, so its paths run natively and under Miri (`xtask miri`, MEM-20).
 
 use std::alloc::Layout;
 use std::cell::Cell;
@@ -20,12 +24,17 @@ use crate::{MemTag, MemoryError, MemorySystem};
 /// time does not call the OS for every page.
 const COMMIT_STEP: usize = 64 * 1024;
 
+/// Whether ranges take their whole reserve as one block at the first commit: on wasm32, and on
+/// any host built with `--cfg euc_web_memory` (MEM-19, MEM-20).
+pub(crate) const WHOLE_BLOCKS: bool =
+    cfg!(any(all(target_arch = "wasm32", not(miri)), euc_web_memory));
+
 /// Address space reserved once, committed from its start as it grows, and released on drop.
 ///
 /// It also hands out bump allocations from its committed start ([`VirtualRange::alloc`]), which
 /// [`reset`](VirtualRange::reset) rewinds without giving any pages back.
 pub struct VirtualRange {
-    /// On wasm32, a placeholder until the first commit takes the block (MEM-19).
+    /// With [`WHOLE_BLOCKS`], a placeholder until the first commit takes the block (MEM-19).
     base: Cell<NonNull<u8>>,
     reserved: usize,
     page: usize,
@@ -122,6 +131,29 @@ impl VirtualRange {
 
     /// Bump-allocates `layout` from the range, committing more when it runs past the commit.
     pub fn alloc(&self, layout: Layout) -> Result<NonNull<u8>, MemoryError> {
+        // With whole blocks, the first commit replaces the placeholder base with the block it
+        // takes, which is aligned only to a page. An offset placed against the placeholder would
+        // misalign anything aligned past a page, so the block is taken before anything is
+        // placed (MEM-20).
+        if WHOLE_BLOCKS && self.committed.get() == 0 && layout.size() <= self.reserved {
+            self.grow_to(layout.size(), self.reserved)?;
+        }
+        let (offset, end) = self.place(layout)?;
+        if end > self.committed.get() {
+            let wanted = end.max(self.committed.get().saturating_add(self.step));
+            self.grow_to(end, wanted.min(self.reserved))?;
+        }
+        self.used.set(end);
+        // SAFETY: `offset <= end <= committed <= reserved`, so the pointer is inside the
+        // mapping, and the mapping does not start at null. `base + offset` is a multiple of
+        // `layout.align()`, placed against the base the pointer is made from: the base changes
+        // only at a whole-block range's first commit, which is made above.
+        Ok(unsafe { NonNull::new_unchecked(self.base.get().as_ptr().add(offset)) })
+    }
+
+    /// Where `layout` goes after what is used: its offset from the base, aligned in memory, and
+    /// its end. Refuses past the reservation.
+    fn place(&self, layout: Layout) -> Result<(usize, usize), MemoryError> {
         let base = self.base.get().as_ptr() as usize;
         let offset = (base + self.used.get())
             .checked_next_multiple_of(layout.align())
@@ -133,14 +165,7 @@ impl VirtualRange {
         if end > self.reserved {
             return Err(self.full(end));
         }
-        if end > self.committed.get() {
-            let wanted = end.max(self.committed.get().saturating_add(self.step));
-            self.grow_to(end, wanted.min(self.reserved))?;
-        }
-        self.used.set(end);
-        // SAFETY: `offset <= end <= committed <= reserved`, so the pointer is inside the
-        // mapping, and the mapping does not start at null.
-        Ok(unsafe { NonNull::new_unchecked(self.base.get().as_ptr().add(offset)) })
+        Ok((offset, end))
     }
 
     /// Commits up to `wanted` bytes, rounded to whole pages; `needed <= wanted` is what the
@@ -182,7 +207,7 @@ impl VirtualRange {
         // A browser has no virtual memory: the first commit takes the whole block from linear
         // memory, and the tag is charged for all of it, since that is what the page holds
         // (MEM-19). Opening a range takes nothing.
-        #[cfg(all(target_arch = "wasm32", not(miri)))]
+        #[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
         let target = if have == 0 { self.reserved } else { target };
         let grow = target - have;
         if let Some(tag) = self.tag {
@@ -192,20 +217,20 @@ impl VirtualRange {
                 MemorySystem::try_reserve_quiet(tag, grow as u64)?;
             }
         }
-        #[cfg(all(target_arch = "wasm32", not(miri)))]
-        if have == 0 {
-            match sys::take(self.reserved) {
-                Some(block) => self.base.set(block),
-                None => {
-                    if let Some(tag) = self.tag {
-                        MemorySystem::release(tag, grow as u64);
-                    }
-                    return Err(self.full(needed));
-                }
-            }
-        }
+        // With whole blocks, the first commit is taking the block: a refused take leaves the
+        // placeholder, nothing committed and nothing to free.
+        #[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+        let ok = if have == 0 {
+            take(self.reserved)
+                .map(|block| self.base.set(block))
+                .is_some()
+        } else {
+            // SAFETY: as below.
+            unsafe { commit(self.base.get().as_ptr().add(have), grow) }
+        };
         // SAFETY: `have..target` lies inside the reservation and both ends are page multiples
         // (the reservation itself is a page multiple).
+        #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
         let ok = unsafe { commit(self.base.get().as_ptr().add(have), grow) };
         if !ok {
             if let Some(tag) = self.tag {
@@ -228,14 +253,14 @@ impl VirtualRange {
 
 impl Drop for VirtualRange {
     fn drop(&mut self) {
-        // SAFETY: `base..base + reserved` is the mapping `sys::reserve` made (on wasm32, the block
-        // the first commit took, if it took one), released only here.
-        #[cfg(all(target_arch = "wasm32", not(miri)))]
+        // SAFETY: `base..base + reserved` is the mapping `sys::reserve` made (with whole blocks,
+        // the block the first commit took, if it took one), released only here.
+        #[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
         if self.committed.get() > 0 {
             // SAFETY: as above; a range with nothing committed took no block.
-            unsafe { sys::release(self.base.get().as_ptr(), self.reserved) };
+            unsafe { release_block(self.base.get().as_ptr(), self.reserved) };
         }
-        #[cfg(not(all(target_arch = "wasm32", not(miri))))]
+        #[cfg(not(any(all(target_arch = "wasm32", not(miri)), euc_web_memory)))]
         // SAFETY: as above.
         unsafe {
             sys::release(self.base.get().as_ptr(), self.reserved)
@@ -271,16 +296,57 @@ unsafe fn commit(ptr: *mut u8, bytes: usize) -> bool {
     unsafe { sys::commit(ptr, bytes) }
 }
 
+/// Takes a whole-block range's block ([`sys::take`]). Tests can make it refuse, through the
+/// same count as [`commit`].
+///
+/// In tests every block is aligned to [`TEST_STRIDE`], while the placeholder base is one page
+/// past such a boundary, so an offset placed against the placeholder is misaligned for every
+/// alignment from 8 KiB to the stride, on every run (MEM-21). Outside tests a block is aligned
+/// only to a page.
+#[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+fn take(bytes: usize) -> Option<NonNull<u8>> {
+    #[cfg(test)]
+    if REFUSE_COMMITS.with(|n| n.replace(n.get().saturating_sub(1)) > 0) {
+        return None;
+    }
+    sys::take(bytes, block_align())
+}
+
+/// Releases a block from [`take`].
+///
+/// # Safety
+///
+/// `ptr` and `bytes` are exactly a block from [`take`], not used again.
+#[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+unsafe fn release_block(ptr: *mut u8, bytes: usize) {
+    // SAFETY: `take` made this block with this size and `block_align()`.
+    unsafe { sys::release(ptr, bytes, block_align()) };
+}
+
+/// A block's alignment: a page, or [`TEST_STRIDE`] in tests (MEM-21).
+#[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+fn block_align() -> usize {
+    if cfg!(test) {
+        TEST_STRIDE
+    } else {
+        sys::page_size()
+    }
+}
+
+/// What a test block is aligned to: past the largest alignment the tests ask for (MEM-21).
+#[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+const TEST_STRIDE: usize = 128 << 10;
+
 #[cfg(test)]
 thread_local! {
-    /// The next this many commits on this thread are refused, as if by the OS.
+    /// The next this many commits (or block takes) on this thread are refused, as if by the OS.
     static REFUSE_COMMITS: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Under Miri, which has no `mmap` with `PROT_NONE`, a range is one zeroed heap block and a
 /// commit does nothing: the bytes past the commit are readable there, so Miri checks the
 /// pointer arithmetic above a range and not the faults (MEM-06).
-#[cfg(miri)]
+#[cfg(all(miri, not(euc_web_memory)))]
 mod sys {
     use std::alloc::Layout;
     use std::ptr::NonNull;
@@ -315,8 +381,9 @@ mod sys {
 
 /// WebAssembly has no virtual memory either (MEM-19). Reserving takes nothing; the first
 /// commit takes the whole range as one zeroed block of linear memory ([`take`]), and later
-/// commits find it all committed. A range's base is a placeholder until then.
-#[cfg(all(target_arch = "wasm32", not(miri)))]
+/// commits find it all committed. A range's base is a placeholder until then. `--cfg
+/// euc_web_memory` uses this backend on any host, under Miri too (MEM-20).
+#[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
 mod sys {
     use std::alloc::Layout;
     use std::ptr::NonNull;
@@ -330,12 +397,12 @@ mod sys {
     /// Takes no memory: the base is a placeholder, aligned to a page, that no byte is read
     /// through until [`take`] replaces it.
     pub fn reserve(_bytes: usize) -> Option<NonNull<u8>> {
-        NonNull::new(PAGE as *mut u8)
+        NonNull::new(std::ptr::without_provenance_mut(PAGE))
     }
 
-    /// The whole range, zeroed, from linear memory.
-    pub fn take(bytes: usize) -> Option<NonNull<u8>> {
-        let layout = Layout::from_size_align(bytes, PAGE).ok()?;
+    /// The whole range, zeroed, from linear memory, aligned to `align` (a page outside tests).
+    pub fn take(bytes: usize, align: usize) -> Option<NonNull<u8>> {
+        let layout = Layout::from_size_align(bytes, align).ok()?;
         // SAFETY: the caller takes a non-zero number of whole pages, so the size is not 0.
         NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
     }
@@ -349,14 +416,14 @@ mod sys {
 
     /// # Safety
     ///
-    /// `ptr` and `bytes` are exactly a block from [`take`], not used again.
-    pub unsafe fn release(ptr: *mut u8, bytes: usize) {
+    /// `ptr`, `bytes` and `align` are exactly a block from [`take`], not used again.
+    pub unsafe fn release(ptr: *mut u8, bytes: usize, align: usize) {
         // SAFETY: `take` made this block with this size and alignment.
-        unsafe { std::alloc::dealloc(ptr, Layout::from_size_align_unchecked(bytes, PAGE)) };
+        unsafe { std::alloc::dealloc(ptr, Layout::from_size_align_unchecked(bytes, align)) };
     }
 }
 
-#[cfg(all(unix, not(miri)))]
+#[cfg(all(unix, not(miri), not(euc_web_memory)))]
 mod sys {
     use std::ptr::NonNull;
 
@@ -413,7 +480,7 @@ mod sys {
     }
 }
 
-#[cfg(all(windows, not(miri)))]
+#[cfg(all(windows, not(miri), not(euc_web_memory)))]
 mod sys {
     use std::ptr::NonNull;
 
@@ -654,5 +721,128 @@ mod tests {
             before + range.page_size() as u64
         );
         REFUSE_COMMITS.with(|n| n.set(0));
+    }
+
+    // MEM-20. The `whole_block_` tests run natively, on wasm32 (`xtask wasm-test`) and under
+    // Miri built with `--cfg euc_web_memory` (`xtask miri`), where they take the browser
+    // build's whole-block path on the Miri heap.
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
+    fn whole_block_first_allocations_past_a_page_are_aligned() {
+        // A block is aligned only to a page. In tests each one is aligned to 128 KiB (`take`)
+        // and the placeholder is a page past such a boundary, so an offset placed against the
+        // placeholder misaligns every one of these, on every run (MEM-21).
+        for align in [8192, 16384, 65536] {
+            for _ in 0..2 {
+                let range = VirtualRange::reserve(256 << 10).unwrap();
+                let layout = Layout::from_size_align(8, align).unwrap();
+                let first = range.alloc(layout).unwrap();
+                assert_eq!(first.as_ptr() as usize % align, 0, "first, align {align}");
+                let second = range.alloc(layout).unwrap();
+                assert_eq!(second.as_ptr() as usize % align, 0, "second, align {align}");
+                // SAFETY: both are 8 committed bytes aligned for a `u64`, handed out to nobody
+                // else.
+                unsafe {
+                    first.as_ptr().cast::<u64>().write(1);
+                    second.as_ptr().cast::<u64>().write(2);
+                    assert_eq!(first.as_ptr().cast::<u64>().read(), 1);
+                }
+                #[cfg(any(all(target_arch = "wasm32", not(miri)), euc_web_memory))]
+                {
+                    assert_eq!(range.committed(), range.reserved());
+                    assert_eq!(
+                        range.base().as_ptr() as usize % TEST_STRIDE,
+                        0,
+                        "the block is not the placeholder's offset, so the test bites"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
+    fn whole_block_a_refused_block_is_refunded_and_retried() {
+        let _budgets = budgets();
+        let tag = MemTag(216);
+        let reserve = 256 << 10;
+        // The budget holds a step but not the whole block.
+        MemorySystem::init(vec![MemoryBudget {
+            tag,
+            soft_bytes: 0,
+            hard_bytes: 128 << 10,
+        }]);
+        let range = VirtualRange::reserve_tagged(reserve, tag).unwrap();
+        let placeholder = range.base();
+        let layout = Layout::from_size_align(8, 8192).unwrap();
+        let first = range.alloc(layout);
+        if WHOLE_BLOCKS {
+            assert!(
+                matches!(first, Err(MemoryError::OutOfMemory { .. })),
+                "{first:?}"
+            );
+            assert_eq!(range.committed(), 0, "a refused block commits nothing");
+            assert_eq!(range.base(), placeholder, "and takes nothing");
+            assert_eq!(
+                MemorySystem::reserved_bytes(tag),
+                0,
+                "the charge is returned"
+            );
+        } else {
+            first.unwrap();
+        }
+        drop(range);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+
+        // Within budget, the system refuses the block twice (the step and the fallback), then
+        // gives it on the retry.
+        MemorySystem::init(Vec::new());
+        let range = VirtualRange::reserve_tagged(reserve, tag).unwrap();
+        let placeholder = range.base();
+        REFUSE_COMMITS.with(|n| n.set(2));
+        let err = range.alloc(layout).map(|_| ()).unwrap_err();
+        assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
+        assert_eq!(range.committed(), 0);
+        assert_eq!(range.base(), placeholder);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+        REFUSE_COMMITS.with(|n| n.set(0));
+        let ptr = range.alloc(layout).unwrap();
+        assert_eq!(ptr.as_ptr() as usize % 8192, 0);
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            range.committed() as u64,
+            "the tag is charged what the range holds"
+        );
+        if WHOLE_BLOCKS {
+            assert_eq!(range.committed(), reserve, "the whole block");
+        }
+        drop(range);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
+    fn whole_block_a_range_never_committed_frees_nothing() {
+        // With whole blocks the base is a placeholder until the first commit: dropping a range
+        // that never took its block must not free it (Miri would see a bad free).
+        let _budgets = budgets();
+        let tag = MemTag(217);
+        drop(VirtualRange::reserve_tagged(1 << 20, tag).unwrap());
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
+        // A zero-sized first allocation is aligned too.
+        let range = VirtualRange::reserve_tagged(1 << 20, tag).unwrap();
+        let zst = range
+            .alloc(Layout::from_size_align(0, 65536).unwrap())
+            .unwrap();
+        assert_eq!(zst.as_ptr() as usize % 65536, 0);
+        drop(range);
+        // Nor does a range whose block was refused.
+        let range = VirtualRange::reserve_tagged(1 << 20, tag).unwrap();
+        REFUSE_COMMITS.with(|n| n.set(2));
+        assert!(range.alloc(Layout::new::<u64>()).is_err());
+        REFUSE_COMMITS.with(|n| n.set(0));
+        drop(range);
+        assert_eq!(MemorySystem::reserved_bytes(tag), 0);
     }
 }

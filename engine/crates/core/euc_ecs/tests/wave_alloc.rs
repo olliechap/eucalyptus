@@ -1,21 +1,26 @@
-//! A warm schedule run's allocations are pinned exactly (ECS-33).
+//! A warm schedule run allocates nothing (ECS-35).
 //!
 //! A parallel wave's kernel jobs allocate nothing (KERN-34): each system of a wave is one kernel
 //! job held inline in the queue (`Scope::spawn_inline`), so on a reserved pool a warm wave makes
 //! exactly the allocations the same wave makes with no pool.
 //!
-//! What is left is the ECS's own per-run share, and ECS-33 pins it at `F + P·n` for `n` systems:
-//! the plan is cached, the run's lists are reused, the calls are spawned as they are prepared
-//! and iteration borrows the claim, so all that remains is the wave's pool (`F`: its table and
-//! column lists) and, per system, its prepared call's box and its claim's two lists (`P`).
-//! ECS-35 brings both to 0; when it lands these constants become 0.
+//! ECS-33 cached the plan, reused the run's lists, spawned each system as it was prepared and
+//! made iteration borrow the claim, which left `2 + 3·n` a parallel wave of `n` systems and `5·n`
+//! one system at a time: the pool's table and column lists, and per system its prepared call's
+//! box and its claim's two lists. ECS-35 removes those: the pool's lists live in the world, each
+//! query's claim lists in its own state, each system's prepared run in lists it owns (all reused
+//! through an in-place `collect` of an empty `Vec`), and the job holds the system and its
+//! prepared slot, with no box. So a warm run makes 0, in every pool mode and in both executors.
 //!
 //! The waves run on job workers, so the test reads the process-wide count, and it runs alone in
 //! its binary (`harness = false`).
 
 use std::sync::Arc;
 
-use euc_ecs::{Component, ExecutorMode, Query, World, WorldDesc};
+use euc_ecs::{
+    Commands, Component, Entity, ExecutorMode, Local, Query, Res, ResMut, Resource, With, World,
+    WorldDesc,
+};
 use euc_kernel::{JobMode, JobSystem, Reservation};
 use euc_memory::CountingAllocator;
 
@@ -43,6 +48,88 @@ wave_system!(C4, s4);
 wave_system!(C5, s5);
 wave_system!(C6, s6);
 wave_system!(C7, s7);
+
+/// Stored sparse, and written by [`sparse_writer`].
+#[derive(Clone, Copy)]
+struct Mark(u32);
+impl Component for Mark {}
+
+struct Total(u64);
+impl Resource for Total {}
+
+struct Step(u32);
+impl Resource for Step {}
+
+/// Writes a sparse component across many rows (its slot list is the query's own, ECS-35), and
+/// takes a resource, a `Local` and `Commands` it does not use.
+fn sparse_writer(
+    mut marks: Query<(Entity, &mut Mark)>,
+    step: Res<Step>,
+    mut seen: Local<u64>,
+    _commands: Commands,
+) {
+    for (_, mark) in marks.iter_mut() {
+        mark.0 = mark.0.wrapping_add(step.0);
+        *seen += 1;
+    }
+}
+
+/// Reads two table components with a filter and writes a resource; it shares a wave with
+/// [`sparse_writer`].
+fn table_reader(rows: Query<(&C0, Option<&C1>), With<C2>>, mut total: ResMut<Total>) {
+    for (c0, c1) in rows.iter() {
+        total.0 += u64::from(c0.0) + u64::from(c1.map_or(0, |c| c.0));
+    }
+}
+
+/// A world whose wave is [`sparse_writer`] and [`table_reader`], over two archetypes.
+fn mixed_world(mode: ExecutorMode, pool: Option<(usize, JobMode)>) -> World {
+    let mut world = World::new(WorldDesc::default());
+    world.register_component::<Mark>("wave_alloc::Mark", true);
+    for i in 0..200u32 {
+        let e = world.spawn();
+        world.insert(e, C0(i)).unwrap();
+        world.insert(e, C2(i)).unwrap();
+        if i % 2 == 0 {
+            world.insert(e, C1(i)).unwrap();
+        }
+        if i % 3 == 0 {
+            world.insert(e, Mark(i)).unwrap();
+        }
+    }
+    world.insert_resource(Total(0));
+    world.insert_resource(Step(1));
+    world.add_fn_system(sparse_writer).unwrap();
+    world.add_fn_system(table_reader).unwrap();
+    world.set_executor(mode);
+    if let Some((workers, job_mode)) = pool {
+        let jobs = Arc::new(JobSystem::with_mode(workers, job_mode));
+        jobs.reserve(Reservation {
+            queue_depth: 16,
+            scope_states: 2,
+        });
+        world.set_job_system(jobs);
+    }
+    world
+}
+
+/// Allocations of each of 20 warm runs of [`mixed_world`].
+fn mixed_per_run(mode: ExecutorMode, pool: Option<(usize, JobMode)>) -> Vec<u64> {
+    let mut world = mixed_world(mode, pool);
+    for _ in 0..5 {
+        world.run_schedule();
+    }
+    if mode == ExecutorMode::Parallel {
+        assert_eq!(world.last_plan().len(), 1, "both systems share one wave");
+    }
+    (0..20)
+        .map(|_| {
+            let before = GLOBAL.report().allocations;
+            world.run_schedule();
+            GLOBAL.report().allocations - before
+        })
+        .collect()
+}
 
 /// A world whose one wave runs the first `n` of eight systems, each over its own component, on
 /// a reserved pool of `workers` in `mode`, or with no pool.
@@ -116,14 +203,6 @@ fn per_run(n: usize, mode: ExecutorMode, pool: Option<(usize, JobMode)>) -> (u64
     (first, jobs.map_or(0, |jobs| jobs.stats().boxed_spawns))
 }
 
-/// A parallel wave's pool: its table list and its column list.
-const WAVE_FIXED: u64 = 2;
-/// Per system in a wave: its prepared call's box and its claim's archetype and column lists.
-const WAVE_PER_SYSTEM: u64 = 3;
-/// Per system run one at a time (the Deterministic executor): its own pool's two lists, its
-/// call's box and its claim's two lists.
-const ALONE_PER_SYSTEM: u64 = 5;
-
 fn main() {
     println!("running 1 test (harness = false)");
     let pools = [
@@ -136,26 +215,51 @@ fn main() {
                 single_thread: false,
             },
         ),
+        // The #932 review (C1): the two modes that run every job on the calling thread.
+        (
+            "deterministic, single thread",
+            0,
+            JobMode::Deterministic {
+                single_thread: true,
+            },
+        ),
+        ("shuffle", 0, JobMode::Shuffle { seed: 7 }),
     ];
     let mut report = Vec::new();
     for n in [2, 4, 8] {
-        let want = WAVE_FIXED + WAVE_PER_SYSTEM * n as u64;
         let (alone, _) = per_run(n, ExecutorMode::Parallel, None);
-        assert_eq!(alone, want, "{n} systems, no pool");
+        report.push((n, "no pool", alone));
+        assert_eq!(alone, 0, "{n} systems, no pool");
         for (name, workers, mode) in pools {
             let (on_jobs, boxed) = per_run(n, ExecutorMode::Parallel, Some((workers, mode)));
             report.push((n, name, on_jobs));
             assert_eq!(boxed, 0, "{n} systems, {name}: a wave's job went in a box");
-            assert_eq!(on_jobs, want, "{n} systems, {name}");
+            assert_eq!(on_jobs, 0, "{n} systems, {name}");
         }
         let (one_by_one, _) = per_run(n, ExecutorMode::Deterministic, None);
         report.push((n, "Deterministic executor", one_by_one));
-        assert_eq!(
-            one_by_one,
-            ALONE_PER_SYSTEM * n as u64,
-            "{n} systems, Deterministic executor"
+        assert_eq!(one_by_one, 0, "{n} systems, Deterministic executor");
+    }
+    // Sparse writes, resources, a filter, `Local` and `Commands`: still 0 on every run, on
+    // whichever thread each system lands.
+    let mut cases = vec![
+        ("mixed, no pool", ExecutorMode::Parallel, None),
+        (
+            "mixed, Deterministic executor",
+            ExecutorMode::Deterministic,
+            None,
+        ),
+    ];
+    for (name, workers, mode) in pools {
+        cases.push((name, ExecutorMode::Parallel, Some((workers, mode))));
+    }
+    for (name, mode, pool) in cases {
+        let counts = mixed_per_run(mode, pool);
+        assert!(
+            counts.iter().all(|c| *c == 0),
+            "{name}: a warm run allocated: {counts:?}"
         );
     }
     println!("wave_alloc: allocations a warm run (systems, pool, count): {report:?}");
-    println!("test a_warm_runs_allocations_are_pinned ... ok");
+    println!("test a_warm_run_allocates_nothing ... ok");
 }

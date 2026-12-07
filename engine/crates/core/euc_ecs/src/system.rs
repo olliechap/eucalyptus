@@ -11,7 +11,9 @@
 //! ```
 //!
 //! Each run splits the world into a pool of columns and resources, and each parameter claims
-//! the parts its access names, so the parameters hold disjoint borrows without `unsafe`.
+//! the parts its access names, so the parameters hold disjoint borrows without `unsafe`. The
+//! lists a run fills (the pool's, each query's claim, each system's [`Prepared`]) are kept,
+//! empty, between runs, so a warm run allocates nothing (ECS-35).
 //! [`Commands`] and [`EventWriter`] buffer what they are given and apply it at the schedule's
 //! sync point, in system order and then in the order it was given.
 
@@ -19,7 +21,10 @@ use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 
-use crate::query::{Access, Claimed, Offer, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData};
+use crate::query::{
+    recycle, Access, ClaimBuffers, Claimed, Offer, QueryData, QueryFilter, QueryIter,
+    ReadOnlyQueryData,
+};
 use crate::{
     Anchor, CommandBuffer, Component, EcsError, Entity, EntityReserver, Event, EventQueues,
     Location, QueryState, Resource, World, WorldOp,
@@ -36,6 +41,21 @@ pub struct Pool<'w> {
     events: &'w EventQueues,
     index: EntityIndex<'w>,
     reserver: EntityReserver<'w>,
+    /// Where the lists above go back to when the pool is dropped (ECS-35).
+    buffers: &'w mut PoolBuffers,
+}
+
+/// A pool's lists between runs, empty and holding their allocations, kept in the world so a
+/// warm run makes none (ECS-35). The `'static` is only the element types': the lists never hold
+/// anything between runs.
+#[derive(Default)]
+pub(crate) struct PoolBuffers {
+    archetypes: Vec<(&'static [Entity], std::ops::Range<usize>)>,
+    columns: Vec<Offer<'static>>,
+    sparse: Vec<Offer<'static>>,
+    resources: Vec<(TypeId, Option<ResSlot<'static>>)>,
+    /// A parallel wave's per-system slots for its prepared runs.
+    prepared: Vec<Option<Prepared<'static>>>,
 }
 
 enum ResSlot<'w> {
@@ -77,11 +97,15 @@ impl<'w> Pool<'w> {
             alive,
             free,
             reserved,
+            pool_buffers,
             ..
         } = world;
-        let mut tables = Vec::with_capacity(archetypes.len());
-        // Sized up front: one allocation however many columns there are (ECS-33).
-        let mut columns = Vec::with_capacity(
+        let mut tables = recycle(std::mem::take(&mut pool_buffers.archetypes));
+        tables.reserve(archetypes.len());
+        // Sized up front: at most one allocation however many columns there are (ECS-33), and
+        // none once the world's lists have held this many (ECS-35).
+        let mut columns = recycle(std::mem::take(&mut pool_buffers.columns));
+        columns.reserve(
             archetypes
                 .iter()
                 .map(|archetype| archetype.parts().1.len())
@@ -101,23 +125,23 @@ impl<'w> Pool<'w> {
             }
             tables.push((entities, start..columns.len()));
         }
-        let sparse = sparse
-            .iter_mut()
-            .map(|(ty, set)| {
-                let (index, column, changed, added) = set.parts_mut();
-                Offer::sparse(*ty, index, column, changed, added)
-            })
-            .collect();
-        let resources = resources
-            .iter_mut()
-            .map(|(ty, value)| (*ty, Some(ResSlot::Unique(&mut **value))))
-            .collect();
+        let mut sets = recycle(std::mem::take(&mut pool_buffers.sparse));
+        sets.extend(sparse.iter_mut().map(|(ty, set)| {
+            let (index, column, changed, added) = set.parts_mut();
+            Offer::sparse(*ty, index, column, changed, added)
+        }));
+        let mut slots = recycle(std::mem::take(&mut pool_buffers.resources));
+        slots.extend(
+            resources
+                .iter_mut()
+                .map(|(ty, value)| (*ty, Some(ResSlot::Unique(&mut **value)))),
+        );
         Self {
             archetypes: tables,
             columns,
-            sparse,
+            sparse: sets,
             sparse_types,
-            resources,
+            resources: slots,
             events,
             index: EntityIndex {
                 location,
@@ -125,41 +149,57 @@ impl<'w> Pool<'w> {
                 alive,
             },
             reserver: EntityReserver::new(free, generations, reserved),
+            buffers: pool_buffers,
         }
     }
 
-    /// The columns of `matched` archetypes and the sparse sets that `access` needs.
-    fn claim(&mut self, access: &Access, matched: &[usize], system: &str) -> Claimed<'w> {
-        let mut archetypes = Vec::with_capacity(matched.len());
-        // At most every column of every matched table: one allocation however many it takes.
-        let mut columns = Vec::with_capacity(
-            matched
-                .iter()
-                .map(|index| self.archetypes[*index].1.len())
-                .sum(),
-        );
-        for &index in matched {
+    /// `n` empty slots for a parallel wave's prepared runs, from the world's spare list.
+    pub(crate) fn prepared_slots(&mut self, n: usize) -> Vec<Option<Prepared<'w>>> {
+        let mut slots = recycle(std::mem::take(&mut self.buffers.prepared));
+        slots.resize_with(n, || None);
+        slots
+    }
+
+    /// Gives [`Self::prepared_slots`]' list back for the next wave.
+    pub(crate) fn keep_prepared_slots(&mut self, slots: Vec<Option<Prepared<'w>>>) {
+        self.buffers.prepared = recycle(slots);
+    }
+
+    /// The columns a query's claim plan names (see `QueryState::claim_plan`) and the sparse
+    /// sets `access` needs, in lists taken from `spare` (ECS-35).
+    fn claim(
+        &mut self,
+        (matched, counts, positions): (&[usize], &[usize], &[usize]),
+        spare: ClaimBuffers,
+        access: &Access,
+        system: &str,
+    ) -> Claimed<'w> {
+        let mut claimed = spare.open(self.sparse_types);
+        claimed.archetypes.reserve(matched.len());
+        claimed.columns.reserve(positions.len());
+        let mut positions = positions.iter();
+        for (&index, &count) in matched.iter().zip(counts) {
             let (entities, range) = self.archetypes[index].clone();
-            let start = columns.len();
-            for column in &mut self.columns[range] {
-                columns.extend(column.claim(access, system));
+            let start = claimed.columns.len();
+            for &position in positions.by_ref().take(count) {
+                let column = &mut self.columns[range.start + position];
+                claimed.columns.extend(column.claim(access, system));
             }
-            archetypes.push((index, entities, columns.len() - start));
+            claimed
+                .archetypes
+                .push((index, entities, claimed.columns.len() - start));
         }
-        let sparse = self
-            .sparse
-            .iter_mut()
-            .filter_map(|set| set.claim(access, system))
-            .collect();
-        Claimed {
-            archetypes,
-            columns,
-            sparse,
-            sparse_types: self.sparse_types,
-        }
+        claimed.sparse.extend(
+            self.sparse
+                .iter_mut()
+                .filter_map(|set| set.claim(access, system)),
+        );
+        let sets = claimed.sparse.len();
+        claimed.slots.resize_with(sets, Vec::new);
+        claimed
     }
 
-    fn resource<T: Resource>(&mut self, system: &str) -> &'w T {
+    fn resource<T: Resource>(&mut self, system: &str) -> &'w (dyn Any + Send + Sync) {
         let slot = self.resource_slot::<T>(system);
         let value: &'w (dyn Any + Send + Sync) = match slot.take() {
             Some(ResSlot::Shared(value)) => value,
@@ -171,15 +211,11 @@ impl<'w> Pool<'w> {
         };
         *slot = Some(ResSlot::Shared(value));
         value
-            .downcast_ref()
-            .expect("resource stored under its type")
     }
 
-    fn resource_mut<T: Resource>(&mut self, system: &str) -> &'w mut T {
+    fn resource_mut<T: Resource>(&mut self, system: &str) -> &'w mut (dyn Any + Send + Sync) {
         match self.resource_slot::<T>(system).take() {
-            Some(ResSlot::Unique(value)) => value
-                .downcast_mut()
-                .expect("resource stored under its type"),
+            Some(ResSlot::Unique(value)) => value,
             _ => panic!(
                 "system {system} writes resource {} while another system holds it",
                 std::any::type_name::<T>()
@@ -199,26 +235,120 @@ impl<'w> Pool<'w> {
     }
 }
 
+impl Drop for Pool<'_> {
+    /// The lists go back to the world, empty, for the next run (ECS-35).
+    fn drop(&mut self) {
+        self.buffers.archetypes = recycle(std::mem::take(&mut self.archetypes));
+        self.buffers.columns = recycle(std::mem::take(&mut self.columns));
+        self.buffers.sparse = recycle(std::mem::take(&mut self.sparse));
+        self.buffers.resources = recycle(std::mem::take(&mut self.resources));
+    }
+}
+
 /// What a parameter is given for one run.
+#[derive(Clone, Copy)]
 pub struct RunInfo {
     pub system: &'static str,
     /// The change tick this run writes at.
     pub tick: u32,
 }
 
-/// A function system's parameter: it declares its access and claims it from the pool each run.
+/// One run of a function system, claimed from the pool and not yet run (ECS-35): each query's
+/// columns and each resource, in parameter order, and what every parameter may read. A
+/// parallel wave claims each system's on the scheduling thread, then the system's job builds
+/// its parameters from it, so nothing typed or boxed crosses to the job.
+pub struct Prepared<'w> {
+    queries: Vec<Option<Claimed<'w>>>,
+    resources: Vec<Option<ResSlot<'w>>>,
+    next_query: usize,
+    next_resource: usize,
+    index: EntityIndex<'w>,
+    events: &'w EventQueues,
+    reserver: EntityReserver<'w>,
+    info: RunInfo,
+}
+
+/// A system's [`Prepared`] lists between runs, empty and holding their allocations (ECS-35).
+#[derive(Default)]
+pub(crate) struct PreparedBuffers {
+    queries: Vec<Option<Claimed<'static>>>,
+    resources: Vec<Option<ResSlot<'static>>>,
+}
+
+impl<'w> Prepared<'w> {
+    fn new(pool: &Pool<'w>, spare: PreparedBuffers, info: RunInfo) -> Self {
+        Self {
+            queries: recycle(spare.queries),
+            resources: recycle(spare.resources),
+            next_query: 0,
+            next_resource: 0,
+            index: pool.index,
+            events: pool.events,
+            reserver: pool.reserver,
+            info,
+        }
+    }
+
+    /// What the run is given: the system's name and its tick.
+    pub fn info(&self) -> RunInfo {
+        self.info
+    }
+
+    /// Empties the lists and gives them back to the system.
+    fn close(self) -> PreparedBuffers {
+        PreparedBuffers {
+            queries: recycle(self.queries),
+            resources: recycle(self.resources),
+        }
+    }
+
+    fn take_query(&mut self) -> Claimed<'w> {
+        let claimed = self.queries[self.next_query]
+            .take()
+            .expect("each query fetches the claim it made");
+        self.next_query += 1;
+        claimed
+    }
+
+    fn take_resource(&mut self) -> ResSlot<'w> {
+        let slot = self.resources[self.next_resource]
+            .take()
+            .expect("each resource parameter fetches the claim it made");
+        self.next_resource += 1;
+        slot
+    }
+}
+
+/// A function system's parameter: it declares its access, claims its part of the pool each run
+/// and builds itself from that claim on the system's job.
+///
+/// The run is in two steps (ECS-35), so a parallel wave hands each job only the system and its
+/// [`Prepared`] claim, with nothing boxed: [`Self::claim`] on the scheduling thread, in wave
+/// order, takes this run's columns and resources from the wave's shared pool; [`Self::fetch`],
+/// on the job, builds the parameter from them, in the same parameter order.
 pub trait SystemParam {
     /// Kept between runs (a query's matches, a command buffer, a `Local`).
     type State: Send + 'static;
-    /// `Send`, so a parallel wave can hand a run's parameters to a kernel job (ECS-04).
+    /// `Send`, so a run's parameters may cross to another thread (ECS-04). Since ECS-35 a
+    /// parallel wave builds them on the system's job, from its [`Prepared`] claim.
     type Item<'w, 's>: Send;
     fn init(world: &mut World) -> Self::State;
     fn access(access: &mut Access);
     /// Before the pool is made: refresh anything that reads the whole world.
     fn update(_state: &mut Self::State, _world: &World) {}
+    /// Takes this run's part of `pool` into `prepared`. A parameter that needs nothing from the
+    /// pool claims nothing.
+    fn claim<'w>(
+        _state: &mut Self::State,
+        _pool: &mut Pool<'w>,
+        _prepared: &mut Prepared<'w>,
+        _info: &RunInfo,
+    ) {
+    }
+    /// Builds the parameter from what [`Self::claim`] took.
     fn fetch<'w, 's>(
         state: &'s mut Self::State,
-        pool: &mut Pool<'w>,
+        prepared: &mut Prepared<'w>,
         info: &RunInfo,
     ) -> Self::Item<'w, 's>;
     /// At the sync point, in system order: apply what the run buffered.
@@ -239,6 +369,8 @@ type QueryMarker<'s, D, F> = PhantomData<(&'s (), fn() -> (D, F))>;
 /// A typed query as a system parameter. See [`QueryState`] for `D` and `F`.
 pub struct Query<'w, 's, D: QueryData, F: QueryFilter = ()> {
     claimed: Claimed<'w>,
+    /// Where the claim's lists go back to, empty, when the query is dropped (ECS-35).
+    home: &'s mut ClaimBuffers,
     index: EntityIndex<'w>,
     tick: u32,
     since: u32,
@@ -281,6 +413,13 @@ impl<'w, D: QueryData, F: QueryFilter> Query<'w, '_, D, F> {
     }
 }
 
+impl<D: QueryData, F: QueryFilter> Drop for Query<'_, '_, D, F> {
+    fn drop(&mut self) {
+        let claimed = std::mem::replace(&mut self.claimed, ClaimBuffers::default().open(&[]));
+        *self.home = claimed.close();
+    }
+}
+
 impl<D, F> SystemParam for Query<'_, '_, D, F>
 where
     D: QueryData + 'static,
@@ -302,16 +441,28 @@ where
         state.refresh(world);
     }
 
+    fn claim<'w>(
+        state: &mut QueryState<D, F>,
+        pool: &mut Pool<'w>,
+        prepared: &mut Prepared<'w>,
+        info: &RunInfo,
+    ) {
+        let spare = std::mem::take(state.spare());
+        let claimed = pool.claim(state.claim_plan(), spare, state.access(), info.system);
+        prepared.queries.push(Some(claimed));
+    }
+
     fn fetch<'w, 's>(
         state: &'s mut QueryState<D, F>,
-        pool: &mut Pool<'w>,
+        prepared: &mut Prepared<'w>,
         info: &RunInfo,
     ) -> Query<'w, 's, D, F> {
         let since = state.last_run();
         state.set_last_run(info.tick);
         Query {
-            claimed: pool.claim(state.access(), state.matched(), info.system),
-            index: pool.index,
+            claimed: prepared.take_query(),
+            home: state.spare(),
+            index: prepared.index,
             tick: info.tick,
             since,
             _state: PhantomData,
@@ -342,9 +493,19 @@ impl<T: Resource> SystemParam for Res<'_, T> {
         access.read_resource::<T>();
     }
 
-    fn fetch<'w>(_: &mut (), pool: &mut Pool<'w>, info: &RunInfo) -> Res<'w, T> {
+    fn claim<'w>(_: &mut (), pool: &mut Pool<'w>, prepared: &mut Prepared<'w>, info: &RunInfo) {
+        let value = pool.resource::<T>(info.system);
+        prepared.resources.push(Some(ResSlot::Shared(value)));
+    }
+
+    fn fetch<'w>(_: &mut (), prepared: &mut Prepared<'w>, _: &RunInfo) -> Res<'w, T> {
+        let ResSlot::Shared(value) = prepared.take_resource() else {
+            unreachable!("`Res` claims a shared slot");
+        };
         Res {
-            value: pool.resource::<T>(info.system),
+            value: value
+                .downcast_ref()
+                .expect("resource stored under its type"),
         }
     }
 }
@@ -376,9 +537,19 @@ impl<T: Resource> SystemParam for ResMut<'_, T> {
         access.write_resource::<T>();
     }
 
-    fn fetch<'w>(_: &mut (), pool: &mut Pool<'w>, info: &RunInfo) -> ResMut<'w, T> {
+    fn claim<'w>(_: &mut (), pool: &mut Pool<'w>, prepared: &mut Prepared<'w>, info: &RunInfo) {
+        let value = pool.resource_mut::<T>(info.system);
+        prepared.resources.push(Some(ResSlot::Unique(value)));
+    }
+
+    fn fetch<'w>(_: &mut (), prepared: &mut Prepared<'w>, _: &RunInfo) -> ResMut<'w, T> {
+        let ResSlot::Unique(value) = prepared.take_resource() else {
+            unreachable!("`ResMut` claims a unique slot");
+        };
         ResMut {
-            value: pool.resource_mut::<T>(info.system),
+            value: value
+                .downcast_mut()
+                .expect("resource stored under its type"),
         }
     }
 }
@@ -435,7 +606,7 @@ impl SystemParam for Commands<'_, '_> {
 
     fn fetch<'w, 's>(
         state: &'s mut CommandBuffer,
-        _: &mut Pool<'w>,
+        _: &mut Prepared<'w>,
         _: &RunInfo,
     ) -> Commands<'w, 's> {
         Commands {
@@ -519,7 +690,7 @@ impl SystemParam for SpawnCommands<'_, '_> {
 
     fn fetch<'w, 's>(
         state: &'s mut CommandBuffer,
-        pool: &mut Pool<'w>,
+        prepared: &mut Prepared<'w>,
         _: &RunInfo,
     ) -> SpawnCommands<'w, 's> {
         SpawnCommands {
@@ -527,7 +698,7 @@ impl SystemParam for SpawnCommands<'_, '_> {
                 buffer: state,
                 _world: PhantomData,
             },
-            reserver: pool.reserver,
+            reserver: prepared.reserver,
         }
     }
 
@@ -567,9 +738,9 @@ impl<T: Event> SystemParam for EventReader<'_, T> {
 
     fn access(_: &mut Access) {}
 
-    fn fetch<'w>(_: &mut (), pool: &mut Pool<'w>, _: &RunInfo) -> EventReader<'w, T> {
+    fn fetch<'w>(_: &mut (), prepared: &mut Prepared<'w>, _: &RunInfo) -> EventReader<'w, T> {
         EventReader {
-            events: pool.events,
+            events: prepared.events,
             _type: PhantomData,
         }
     }
@@ -596,7 +767,11 @@ impl<T: Event> SystemParam for EventWriter<'_, T> {
 
     fn access(_: &mut Access) {}
 
-    fn fetch<'w, 's>(state: &'s mut Vec<T>, _: &mut Pool<'w>, _: &RunInfo) -> EventWriter<'s, T> {
+    fn fetch<'w, 's>(
+        state: &'s mut Vec<T>,
+        _: &mut Prepared<'w>,
+        _: &RunInfo,
+    ) -> EventWriter<'s, T> {
         EventWriter { queue: state }
     }
 
@@ -653,7 +828,7 @@ impl<T: Default + Send + 'static> SystemParam for Local<'_, T> {
 
     fn access(_: &mut Access) {}
 
-    fn fetch<'w, 's>(state: &'s mut T, _: &mut Pool<'w>, _: &RunInfo) -> Local<'s, T> {
+    fn fetch<'w, 's>(state: &'s mut T, _: &mut Prepared<'w>, _: &RunInfo) -> Local<'s, T> {
         Local { value: state }
     }
 }
@@ -680,13 +855,23 @@ macro_rules! tuple_param {
                 $($name::update($name, world);)*
             }
 
+            fn claim<'w>(
+                state: &mut Self::State,
+                pool: &mut Pool<'w>,
+                prepared: &mut Prepared<'w>,
+                info: &RunInfo,
+            ) {
+                let ($($name,)*) = state;
+                $($name::claim($name, pool, prepared, info);)*
+            }
+
             fn fetch<'w, 's>(
                 state: &'s mut Self::State,
-                pool: &mut Pool<'w>,
+                prepared: &mut Prepared<'w>,
                 info: &RunInfo,
             ) -> Self::Item<'w, 's> {
                 let ($($name,)*) = state;
-                ($($name::fetch($name, pool, info),)*)
+                ($($name::fetch($name, prepared, info),)*)
             }
 
             fn apply(state: &mut Self::State, world: &mut World) {
@@ -727,14 +912,16 @@ pub(crate) trait RunSystem: Send {
     /// A parallel wave's first step, for every system in the wave before any runs: refresh
     /// what reads the whole world.
     fn update(&mut self, _world: &World) {}
-    /// A parallel wave's second step: claim this run's parameters from the wave's shared pool
-    /// and return the call, to run on a job. `None` for a system that needs the whole world.
-    fn prepare<'a>(
-        &'a mut self,
-        _pool: &mut Pool<'a>,
-        _tick: u32,
-    ) -> Option<Box<dyn FnOnce() + Send + 'a>> {
+    /// A parallel wave's second step, on the scheduling thread: claim this run's parameters
+    /// from the wave's shared pool. `None` for a system that needs the whole world.
+    fn prepare<'w>(&mut self, _pool: &mut Pool<'w>, _tick: u32) -> Option<Prepared<'w>> {
         None
+    }
+    /// The third step, on the system's job: build the parameters from what [`Self::prepare`]
+    /// claimed and run the system with them. Nothing is boxed: the job holds the system and
+    /// its prepared slot (ECS-35).
+    fn run_prepared(&mut self, _prepared: Prepared<'_>) {
+        unreachable!("only a function system prepares a run");
     }
     fn apply(&mut self, world: &mut World);
     /// The run panicked: drop what it buffered (ECS-26).
@@ -747,6 +934,8 @@ struct FunctionSystem<Func, P: SystemParam> {
     func: Func,
     name: &'static str,
     state: Option<P::State>,
+    /// Its [`Prepared`] lists between runs (ECS-35).
+    spare: PreparedBuffers,
 }
 
 /// An exclusive system: it takes the whole world, so it conflicts with every other system.
@@ -868,8 +1057,8 @@ macro_rules! function_system {
             fn run(&mut self, world: &mut World, tick: u32) {
                 RunSystem::update(self, world);
                 let mut pool = Pool::new(world);
-                if let Some(call) = self.prepare(&mut pool, tick) {
-                    call();
+                if let Some(prepared) = self.prepare(&mut pool, tick) {
+                    self.run_prepared(prepared);
                 }
             }
 
@@ -878,21 +1067,26 @@ macro_rules! function_system {
                 <($($name,)*) as SystemParam>::update(state, world);
             }
 
-            fn prepare<'a>(
-                &'a mut self,
-                pool: &mut Pool<'a>,
-                tick: u32,
-            ) -> Option<Box<dyn FnOnce() + Send + 'a>> {
+            fn prepare<'w>(&mut self, pool: &mut Pool<'w>, tick: u32) -> Option<Prepared<'w>> {
                 let state = self.state.as_mut().expect("initialised when added");
                 let info = RunInfo { system: self.name, tick };
-                let ($($name,)*) = <($($name,)*) as SystemParam>::fetch(state, pool, &info);
+                let mut prepared = Prepared::new(pool, std::mem::take(&mut self.spare), info);
+                <($($name,)*) as SystemParam>::claim(state, pool, &mut prepared, &info);
+                Some(prepared)
+            }
+
+            fn run_prepared(&mut self, mut prepared: Prepared<'_>) {
+                let state = self.state.as_mut().expect("initialised when added");
+                let info = prepared.info();
+                let ($($name,)*) =
+                    <($($name,)*) as SystemParam>::fetch(state, &mut prepared, &info);
                 // Calls through `&mut Func` so the higher-ranked bound picks the item types.
                 #[allow(clippy::too_many_arguments)]
                 fn call<$($name),*>(mut func: impl FnMut($($name),*), $($name: $name),*) {
                     func($($name),*);
                 }
-                let func = &mut self.func;
-                Some(Box::new(move || call(func, $($name),*)))
+                call(&mut self.func, $($name),*);
+                self.spare = prepared.close();
             }
 
             fn apply(&mut self, world: &mut World) {
@@ -931,6 +1125,7 @@ macro_rules! function_system {
                         func: self,
                         name,
                         state: None,
+                        spare: PreparedBuffers::default(),
                     }),
                 }
             }
