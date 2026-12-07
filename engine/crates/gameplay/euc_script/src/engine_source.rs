@@ -1,15 +1,15 @@
-//! The engine source a plugin's build fingerprint covers (SCRIPT-29).
+//! The engine source a plugin's build fingerprint covers (SCRIPT-29, SCRIPT-30).
 //!
 //! Shared by `euc_script`'s build script, which feeds it to the fingerprint hash, and by this
 //! crate's tests. It uses only `std`, so the build script needs no new dependency.
 //!
-//! The source is every `euc_*` crate `euc_script` links, found from its manifest: each
-//! `euc_*` key in a `[dependencies]`, `[build-dependencies]` or target-specific dependency table
-//! (not `[dev-dependencies]`, which a plugin does not link), resolved through the workspace
-//! manifest's `euc_x = { path = "..." }` entries, transitively. Optional dependencies are
-//! included whether or not a feature turns them on, so a plugin and a host built with different
-//! features of a crate are not told apart by this list; the features themselves are in the
-//! fingerprint already. For each crate the walk covers its `Cargo.toml`, its `build.rs` and every
+//! The source is the whole engine: every `euc_*` crate the workspace manifest places with a
+//! `euc_x = { path = "..." }` entry in `[workspace.dependencies]` (SCRIPT-30), not only those
+//! `euc_script` links, since a plugin also links engine crates `euc_script` does not (such as
+//! `euc_gameplay` or `euc_physics`) and rustc's `TypeId` does not follow their source. From
+//! those crates and the root the walk also follows each `euc_*` key in a `[dependencies]`,
+//! `[build-dependencies]` or target-specific dependency table (not `[dev-dependencies]`), so a
+//! linked engine crate the workspace gives no path for is named in `missing`. For each crate the walk covers its `Cargo.toml`, its `build.rs` and every
 //! file under `src/` but hidden files and editor leftovers ([`is_source`]: `.DS_Store`, `.swp`,
 //! `~`, `.orig`, `.rej`, `.bak`), by its path relative to the workspace and its bytes with
 //! `\r\n` read as `\n`, so two checkouts of one commit give the same bytes whatever their line
@@ -33,8 +33,9 @@ pub struct EngineSource {
     pub missing: Vec<String>,
 }
 
-/// Walks the `euc_*` crates `root_crate` (a crate folder) links, resolving names through the
-/// workspace manifest at `workspace_manifest`.
+/// Walks every engine crate the workspace manifest at `workspace_manifest` places, and
+/// `root_crate` (a crate folder) with the `euc_*` crates it and they link, resolving names
+/// through that manifest. A placed crate with no `Cargo.toml` is named in `missing`.
 pub fn engine_source(
     workspace_manifest: &Path,
     root_crate: &Path,
@@ -54,9 +55,18 @@ pub fn engine_source(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut queue = vec![(root_name, root_crate.to_path_buf())];
+    let mut queue: Vec<(String, PathBuf)> = paths
+        .iter()
+        .map(|(name, rel)| (name.clone(), workspace.join(rel)))
+        .collect();
+    // Popped first, so the root is read from the folder it was given.
+    queue.push((root_name, root_crate.to_path_buf()));
     while let Some((name, dir)) = queue.pop() {
         if crates.contains_key(&name) {
+            continue;
+        }
+        if !dir.join("Cargo.toml").is_file() {
+            missing.insert(name);
             continue;
         }
         let manifest = std::fs::read_to_string(dir.join("Cargo.toml"))?;
@@ -261,7 +271,7 @@ mod tests {
     }
 
     /// A workspace where `euc_a` links `euc_b` (and `euc_d` on one target, by table) and only
-    /// tests with `euc_c`.
+    /// tests with `euc_c`, which the workspace places too.
     fn workspace(name: &str) -> euc_verify_harness::ScratchDir {
         let dir = euc_verify_harness::scratch_dir(name);
         write(
@@ -306,8 +316,10 @@ mod tests {
         dir
     }
 
+    /// SCRIPT-30: every crate the workspace places is covered, linked by the root or not
+    /// (`euc_c` is only `euc_a`'s dev-dependency); tests are not.
     #[test]
-    fn the_walk_follows_linked_engine_crates_and_skips_test_only_ones() {
+    fn the_walk_covers_every_engine_crate_the_workspace_places() {
         let dir = workspace("euc_engine_source_walk");
         let source = engine_source(&dir.join("Cargo.toml"), &dir.join("crates/euc_a")).unwrap();
         let rels: Vec<&str> = source.files.iter().map(|(rel, _)| rel.as_str()).collect();
@@ -319,6 +331,8 @@ mod tests {
                 "crates/core/euc_b/Cargo.toml",
                 "crates/core/euc_b/src/inner/mod.rs",
                 "crates/core/euc_b/src/lib.rs",
+                "crates/euc_c/Cargo.toml",
+                "crates/euc_c/src/lib.rs",
                 "crates/euc_d/Cargo.toml",
                 "crates/euc_d/src/lib.rs",
             ]
@@ -327,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_linked_source_changes_the_fingerprint_input_and_nothing_else_does() {
+    fn a_changed_engine_source_changes_the_fingerprint_input_and_nothing_else_does() {
         let dir = workspace("euc_engine_source_change");
         let base = stream(&dir, "crates/euc_a");
         assert_eq!(
@@ -336,8 +350,7 @@ mod tests {
             "the same source, the same input"
         );
 
-        // A test-only crate, a test file, a line ending and editor or Finder leftovers do not
-        // change it.
+        // A test file, a line ending and editor or Finder leftovers do not change it.
         for leftover in [
             ".DS_Store",
             "lib.rs~",
@@ -347,7 +360,6 @@ mod tests {
         ] {
             write(&dir.join("crates/core/euc_b/src").join(leftover), "junk");
         }
-        write(&dir.join("crates/euc_c/src/lib.rs"), "pub struct C(u8);\n");
         write(&dir.join("crates/euc_a/tests/t.rs"), "#[test] fn u() {}\n");
         write(
             &dir.join("crates/core/euc_b/src/lib.rs"),
@@ -369,6 +381,24 @@ mod tests {
         assert_eq!(stream(&dir, "crates/euc_a"), base);
         write(&dir.join("crates/core/euc_b/src/extra.rs"), "\n");
         assert_ne!(stream(&dir, "crates/euc_a"), base, "a file was added");
+        std::fs::remove_file(dir.join("crates/core/euc_b/src/extra.rs")).unwrap();
+        assert_eq!(stream(&dir, "crates/euc_a"), base);
+
+        // SCRIPT-30: so does a crate the root does not link, which a plugin may.
+        write(&dir.join("crates/euc_c/src/lib.rs"), "pub struct C(u8);\n");
+        assert_ne!(
+            stream(&dir, "crates/euc_a"),
+            base,
+            "an engine crate outside the root's closure changed"
+        );
+    }
+
+    #[test]
+    fn a_placed_crate_with_no_manifest_is_named() {
+        let dir = workspace("euc_engine_source_unplaced");
+        std::fs::remove_file(dir.join("crates/euc_c/Cargo.toml")).unwrap();
+        let source = engine_source(&dir.join("Cargo.toml"), &dir.join("crates/euc_a")).unwrap();
+        assert_eq!(source.missing, ["euc_c"]);
     }
 
     #[test]
@@ -400,8 +430,10 @@ mod tests {
         );
     }
 
+    /// SCRIPT-30: the real tree's walk covers every engine crate, those a plugin links beside
+    /// this one included.
     #[test]
-    fn this_crate_s_fingerprint_covers_the_engine_crates_it_links() {
+    fn this_crate_s_fingerprint_covers_the_whole_engine() {
         let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let source = engine_source(&crate_dir.join("../../../Cargo.toml"), crate_dir).unwrap();
         assert!(source.missing.is_empty(), "{:?}", source.missing);
@@ -410,17 +442,28 @@ mod tests {
             .iter()
             .map(|d| d.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
-        for linked in [
+        for covered in [
             "euc_script",
             "euc_ecs",
             "euc_kernel",
             "euc_memory",
             "euc_platform",
+            // Not linked by this crate, but by plugins.
+            "euc_gameplay",
+            "euc_physics",
+            "euc_verify_harness",
         ] {
-            assert!(crates.contains(linked), "{linked} missing from {crates:?}");
+            assert!(
+                crates.contains(covered),
+                "{covered} missing from {crates:?}"
+            );
         }
-        // Dev-dependencies only: a plugin does not link it through this crate.
-        assert!(!crates.contains("euc_verify_harness"), "{crates:?}");
+        let manifest = std::fs::read_to_string(crate_dir.join("../../../Cargo.toml")).unwrap();
+        assert_eq!(
+            crates.len(),
+            workspace_paths(&manifest).len(),
+            "every crate the workspace places"
+        );
         assert!(source
             .files
             .iter()

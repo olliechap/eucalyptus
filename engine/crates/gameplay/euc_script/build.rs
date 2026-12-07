@@ -1,6 +1,6 @@
 //! Writes the build fingerprint a gameplay plugin must match before the host calls into it:
 //! a hash of the compiler, target, profile, flags, this crate's features, the workspace's
-//! dependency lock and the source of the engine crates this crate links (SCRIPT-29). Host and
+//! dependency lock and the source of every engine crate (SCRIPT-29, SCRIPT-30). Host and
 //! plugin link this crate, so a plugin built in the same way from the same engine source
 //! carries the same value.
 
@@ -93,9 +93,9 @@ fn building_lock() -> PathBuf {
     fallback
 }
 
-/// The digest of the source of the `euc_*` crates this crate links (SCRIPT-29), found from this
-/// crate's manifest and the workspace manifest three folders up (`engine/Cargo.toml`, in a path
-/// or git checkout alike). A walk that fails gives the digest of a failure marker and a warning,
+/// The digest of the engine's source (SCRIPT-29): every `euc_*` crate placed by the workspace
+/// manifest three folders up (`engine/Cargo.toml`, in a path or git checkout alike), and any
+/// crate they or this one link (SCRIPT-30). A walk that fails gives the digest of a failure marker and a warning,
 /// so the build goes on and a plugin from a broken checkout is refused rather than trusted.
 fn hash_engine_source() -> [u8; 32] {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
