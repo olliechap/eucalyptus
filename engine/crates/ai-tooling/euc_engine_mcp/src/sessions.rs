@@ -396,6 +396,11 @@ impl SessionStore {
         lock_store(self).catalogue.is_some()
     }
 
+    /// The settings catalogue, if one is set.
+    pub(crate) fn settings_catalogue(&self) -> Option<Arc<Catalogue>> {
+        lock_store(self).catalogue.clone()
+    }
+
     /// Checks `session_open`'s `settings` (a JSON object, or absent) as the session would.
     pub(crate) fn check_settings(&self, settings: Option<&Value>) -> Result<(), ToolError> {
         let catalogue = lock_store(self).catalogue();
