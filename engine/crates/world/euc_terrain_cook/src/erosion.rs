@@ -411,7 +411,7 @@ impl Lattice {
                 for (side, slot) in out.iter_mut().enumerate() {
                     if let Some(other) = self.neighbour(at, side) {
                         let there = bed[other] + water[other];
-                        *slot = (flux[at][side] + flux_gain * (surface - there)).max(0.0);
+                        *slot = non_negative(flux[at][side] + flux_gain * (surface - there));
                     }
                 }
                 let total = out[0] + out[1] + out[2] + out[3];
@@ -440,7 +440,7 @@ impl Lattice {
                 let inflow = from_left + from_right + from_up + from_down;
                 let outflow = to_left + to_right + to_up + to_down;
                 let before = water[at];
-                let after = (before + DT * (inflow - outflow) / area).max(0.0);
+                let after = non_negative(before + DT * (inflow - outflow) / area);
                 water_after[at] = after;
                 let mean = 0.5 * (before + after);
                 let (vx, vz) = if mean > 1.0e-6 {
@@ -512,6 +512,17 @@ impl Lattice {
             }
         }
         bed
+    }
+}
+
+/// `v` where it is above zero, else `+0.0` (NaN included). `f32::max(v, 0.0)` leaves the sign
+/// of a zero result to the platform, so water and flux use this, and a zero is `+0.0` on every
+/// machine (TERR-36).
+fn non_negative(v: f32) -> f32 {
+    if v > 0.0 {
+        v
+    } else {
+        0.0
     }
 }
 
