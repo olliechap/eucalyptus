@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, done), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), its edit log's reader bounded by its input (TERR-30, review), source tiles on disk (TERR-20, done), torn saves refused (TERR-31, review), overlapping junctions merged (TERR-32, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, done) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, done), GPU ground cover (TERR-09, done), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, done), ground cover drawn as meshes (TERR-22, done), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, done), its edit log's reader bounded by its input (TERR-30, done), source tiles on disk (TERR-20, done), torn saves refused (TERR-31, done), overlapping junctions merged (TERR-32, done), the cook through the derived-data cache (TERR-23, done), erosion (TERR-25, done), debug views captured as images (TERR-24, done), tiles and foliage in the cell arena (TERR-29, done) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -34,7 +34,7 @@ the whole world; `forest_dense` is its test world. Editing (TERR-12, done): a
 edits with undo and redo, saves them as the `MTED` edit log and cooks only the stale region
 again; debug views read the cooked ground as numbers and lines; the `terrain_*` agent surface
 drives it in a headless session, and draws the level and weights views as pictures
-(TERR-24, review). Generators write source tiles through `TerrainSourceWriter` (PROC-21, in
+(TERR-24, done). Generators write source tiles through `TerrainSourceWriter` (PROC-21, in
 procedural generation's build spec, review), which replaces only the parts it wrote and nobody has
 changed since. Characters and vehicles bend and flatten ground cover through an
 interaction field around the camera, and trees, bushes and rocks are removed by a
@@ -2305,7 +2305,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-20 | review |
+| P4 | M | TERR-20 | done |
 
 **Goal.** A world's terrain cooks from its source tiles through the derived-data cache: each
 cell's `"terrain"`, `"terrain_hlod"` and `"foliage"` payload is a cook step keyed by exactly what
@@ -2451,7 +2451,7 @@ against their keyed hashes. No step output depends on the worker count, the regi
 what else is in the cache. The gate test fails if a tile's key takes in a source more than two
 cells away, or a foliage key a placement outside its reach.
 
-**Built (review).** As above. Provisional on: TERR-20, TERR-12 and TERR-08 (review; the
+**Built.** As above. Provisional on: TERR-20, TERR-12 and TERR-08 (review; the
 source files, the document and the foliage cook these steps wrap). Choices made here:
 - **The steps live in `euc_terrain_cook` over `euc_ddc`, not as a `Processor` in the asset
   pipeline.** `euc_ddc` is layer 0 and links no engine crate; the asset pipeline is layer 1 and
@@ -2491,22 +2491,24 @@ source files, the document and the foliage cook these steps wrap). Choices made 
   data as steps, the `ShelterMask` blob, and the re-cook bench (TERR-26).
 
 Still open:
-- Person check: the step names, versions and inputs are a cache format: changing how an input
+- Person check (delegated, Decision Maker, 2026-12-08): approved, reviews/done-sweep/batch41-ruling-a.md Q5. Person check: the step names, versions and inputs are a cache format: changing how an input
   is written empties every terrain cache entry, local and shared (`TERRAIN_STEP_VERSION`).
-- Person check: far tiles keep TERR-02's rule of no roads; whether far ground should carry the
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch41-ruling-a.md P5. Person check: far tiles keep TERR-02's rule of no roads; whether far ground should carry the
   roads' conform is a look decision.
 - `tests/cache.rs` takes about a minute in a debug build (full cooks of a 4×4-cell forest with
   foliage on three worker counts).
-- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the full ci at 356e91b5 ran cargo-deny and Miri, and the marking records the status.) The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
 **Spec.** What to build 16 and 17; Data formats (source tiles, cooked payloads); Integration
 points (asset pipeline).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-a.md` row 7; record `reviews/done-sweep/TERR-23.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since) and `ci-logs/sweep2/extra-b41.log` L644 for `--features tools`. Every dependency is `done`.
 
 ### TERR-24 Editor: debug views captured as images
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-12 | review |
+| P4 | S | TERR-12 | done |
 
 **Goal.** An agent can look at the terrain as the renderer draws it, beside the numbers
 `terrain_debug_view` gives: `terrain_capture_debug_view` draws a session's cooked terrain from a
@@ -2592,7 +2594,7 @@ passes.
 **Review.** The hook rather than a terrain → render edge or a second namespace; the views the
 render feature has (the module spec also names surface and density).
 
-**Built (review).** As above. Provisional on: TERR-12 (review), whose surface this extends, and
+**Built.** As above. Provisional on: TERR-12 (review), whose surface this extends, and
 TERR-25 (review), whose edits the new erosion tools drive.
 
 - **A hook, not an edge.** Tool names are `<namespace>_<verb>` and a namespace is registered
@@ -2615,16 +2617,19 @@ TERR-25 (review), whose edits the new erosion tools drive.
 Still open:
 - Surface-type and density views drawn on the GPU, so the picture covers every view the module
   spec names.
-- Person check: the hook (`DebugViewCapture`) as the way a renderer reaches the cook crate's
+- Person check (delegated, Decision Maker, 2026-12-08): the `DebugViewCapture` hook decided, reviews/done-sweep/batch41-ruling-a.md P6. Person check: the hook (`DebugViewCapture`) as the way a renderer reaches the cook crate's
   surface.
-- Person check: open a capture on a real GPU; CI and this container have only lavapipe.
-- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+- (Carried to VER-23, batch41-ruling-a.md P1.) Person check: open a capture on a real GPU; CI and this container have only lavapipe.
+- Released (batch43-ruling-b.md row 7): TERR-25 is `done`.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-a.md` row 8, released by `batch43-ruling-b.md` row 7 (TERR-25 `done`); record `reviews/done-sweep/TERR-24.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d and 1ba55f37, docs-only since). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### TERR-25 Editor: erosion
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-12 | review |
+| P4 | M | TERR-12 | done |
 
 **Goal.** A person or an agent can weather the authored ground: `erode` as a brush op and as
 a whole-rectangle edit, thermal (steep ground slides until it holds) or hydraulic (rain runs
@@ -2717,7 +2722,7 @@ documented; the tests pass; `xtask ci` passes.
 **Review.** The choice of terrain's own erosion over procgen's nodes; the version-2 log; the
 closed rectangle edge.
 
-**Built (review).** `src/erosion.rs`, the document, the log and `tests/erosion.rs` as above.
+**Built.** `src/erosion.rs`, the document, the log and `tests/erosion.rs` as above.
 Provisional on: TERR-12 and TERR-20 (both review), whose document, edge rule and log this
 extends.
 
@@ -2753,20 +2758,23 @@ extends.
 - Not built: erosion of layer weights (a sediment or flow mask painted as a layer).
 
 Still open:
-- Person check: terrain's own erosion rather than a terrain → procgen edge, and whether the
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch43-ruling-b.md P3, kernels stay terrain's own; a shared copy only if a person later wants them identical. Person check: terrain's own erosion rather than a terrain → procgen edge, and whether the
   kernels should later move to one shared copy.
-- Person check: `MTED` version 2 (brush op 6, edit tag 5) is a saved format.
-- Person check: the closed rectangle edge and once-per-stroke erosion are behaviour an artist
+- Person check (delegated, Decision Maker, 2026-12-08): approved, reviews/done-sweep/batch43-ruling-b.md Q1a. Person check: `MTED` version 2 (brush op 6, edit tag 5) is a saved format.
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch43-ruling-b.md P3. (Carried to VER-23, batch43-ruling-b.md P1.) Person check: the closed rectangle edge and once-per-stroke erosion are behaviour an artist
   will see.
-- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+- Filed TERR-36 (batch43-ruling-b.md F1): the erosion's output pinned for runs on other machines.
 
 **Spec.** What to build 16; Data formats (brush stroke log).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-b.md` row 1; record `reviews/done-sweep/TERR-25.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d and 1ba55f37, docs-only since). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### TERR-26 Editor: brush and re-cook benches, undo patches
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-12 | review |
+| P4 | S | TERR-12 | done |
 
 **Goal.** Split from TERR-20. Measure the two editor rows of the module spec's Performance budgets
 (brush stroke apply, radius 50 m on a 513² hero tile, ≤ 8 ms; region re-cook after a stroke, one
@@ -2823,7 +2831,7 @@ the tiles before and after, not from the brush).
 
 **Spec.** Performance budgets (editor rows); What to build 16.
 
-**Built (review).** As the Steps above. Measured with `--release` on a 4-core container (not
+**Built.** As the Steps above. Measured with `--release` on a 4-core container (not
 reference hardware), on `forest::forest_hero_document` (new: the 3 × 3 forest with its centre a
 513² hero tile, its road and foliage):
 - `bench_brush_stroke` (a 32-dab raise, radius 50 m, along 40 m): median 18.5 ms, **over** the
@@ -2850,18 +2858,20 @@ Provisional on: TERR-12, TERR-20, TERR-23, TERR-25 (review). Choices made here:
 - **Re-cook without VT.** The virtual texture is not built; its invalidation is the render side's.
 
 Still open:
-- The stroke row is over budget. Each dab walks every sample of its square footprint in `f64`
+- (Filed as TERR-37, batch43-ruling-a F1.) The stroke row is over budget. Each dab walks every sample of its square footprint in `f64`
   with a smoothstep; a paint dab renormalises every layer per sample. Faster kernels (one pass over
   a stroke's footprint, `f32` weights, skipping zero-weight samples) are a follow-up, unfiled.
-- Person check: the benchmarks on reference hardware, and their baseline rows (protected path,
+- (Delegated, Decision Maker, 2026-12-08: the baseline rows approved as qa-lead; the reference run carried to VER-20, batch43-ruling-a A1.) Person check: the benchmarks on reference hardware, and their baseline rows (protected path,
   qa-lead).
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-a.md` A1, #668 (`cfe4817b`) retro read on main; the two `euc_terrain.json` rows approved (qa-lead, delegated); reference benches carried to VER-20; TERR-37 filed; record `reviews/done-sweep/TERR-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### TERR-27 Editor: scatter rule preview
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-12 | review |
+| P4 | S | TERR-12 | done |
 
 **Goal.** Split from TERR-20. `foliage.rule_preview`: the instances a scatter rule would place in
 a region, as data and debug lines, without changing the document, so a person or an agent can
@@ -2915,7 +2925,7 @@ more than 16 cells is refused. The tool on a session: counts and instances as th
 
 **Spec.** Agent surface; What to build 19.
 
-**Built (review).** As the Steps above, in `src/preview.rs`. On the 2 × 2 forest, over a 100 m
+**Built.** As the Steps above, in `src/preview.rs`. On the 2 × 2 forest, over a 100 m
 square across its four cells: a sparse new rule keeps 4,840 instances, adds 16 and removes 31
 (other types lose room to it); tripling the first rule's density adds 45 and removes 235; removing
 the second rule removes 8 and adds 38. Each side equals what a document with the change cooks,
@@ -2935,8 +2945,10 @@ Provisional on: TERR-12 and TERR-08 (review). Choices made here:
   outside the terrain crates.
 
 Still open:
-- Person check: the tool's description and rule schema, read as an agent would.
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: decided, the description and schema read clear, batch43-ruling-a A2.) Person check: the tool's description and rule schema, read as an agent would.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-a.md` A2, #668 (`cfe4817b`) retro read on main; the tool's JSON input checked (security, delegated); its description and schema decided; record `reviews/done-sweep/TERR-27.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### TERR-13 v2: mesh shaders, virtual foliage, deformation
 
@@ -2964,7 +2976,7 @@ foliage from time and weather.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MAT-10 | review |
+| P4 | S | MAT-10 | done |
 
 **Goal.** Off the P3b → P4 gate; it serves the P4 → P5 gate's crack-free golden views. Filed by the
 MAT-10 ruling (`reviews/done-sweep/batch8-ruling-b.md` B6). A lit test scene, and golden views of the CDLOD terrain across levels,
@@ -2973,13 +2985,13 @@ in a commit of their own, which qa-lead (delegable) approves. TERR-04's and TERR
 ask for the same scene, so their rulers can carry theirs here.
 
 Still open:
-- Person check: MAT-10: golden views of textured terrain under lighting (goldens is a protected area), with TERR-04's and TERR-05's.
-- Person check: TERR-04: golden views of the CDLOD terrain across levels (goldens is a protected area).
-- Person check: TERR-05: golden views of painted terrain under lighting (goldens is a protected area); TERR-15's Goal already names painted layers.
+- (Delegated, Decision Maker, 2026-12-08: met by the golden approval, batch41-ruling-a.md Q2.) Person check: MAT-10: golden views of textured terrain under lighting (goldens is a protected area), with TERR-04's and TERR-05's.
+- (Delegated, Decision Maker, 2026-12-08: met by the golden approval, batch41-ruling-a.md Q2.) Person check: TERR-04: golden views of the CDLOD terrain across levels (goldens is a protected area).
+- (Delegated, Decision Maker, 2026-12-08: met by the golden approval, batch41-ruling-a.md Q2.) Person check: TERR-05: golden views of painted terrain under lighting (goldens is a protected area); TERR-15's Goal already names painted layers.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (golden views).
 
-**Built (review).** `euc_terrain_render/tests/lit.rs`: a lit test scene (materials, lighting
+**Built.** `euc_terrain_render/tests/lit.rs`: a lit test scene (materials, lighting
 with a 100,000 lux sun and a sky light, the terrain feature, a grab of `scene.hdr` after
 lighting) and three views, each checked on numbers and held by a golden PNG on a software
 driver (FLIP mean ≤ 0.01, the environment's sky goldens' threshold; bless with
@@ -3007,16 +3019,18 @@ Provisional on: nothing (MAT-10 is done). Choices made here:
 The goldens are in a commit of their own.
 
 Still open:
-- Person check (qa-lead, delegable): approve the three new goldens in
+- qa-lead approval (delegated, Decision Maker, 2026-12-08) of `terrain_lod_lit.png`, `terrain_painted_lit.png` and `terrain_textured_lit.png`: given, reviews/done-sweep/batch41-ruling-a.md Q2. Was: Person check (qa-lead, delegable): approve the three new goldens in
   `euc_terrain_render/tests/goldens/` (goldens is a protected area); this also carries
   TERR-04's and TERR-05's golden-view checks and MAT-10's.
-- Person check: a run on real GPU hardware (recorded on lavapipe).
+- (Carried to VER-20, batch41-ruling-a.md P2.) Person check: a run on real GPU hardware (recorded on lavapipe).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-a.md` row 2; record `reviews/done-sweep/TERR-15.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-20: see its Person-check lines.
 
 ### TERR-16 TerrainFeature re-mirrors a replaced Terrain
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | TERR-04 | review |
+| P4 | XS | TERR-04 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the TERR-04 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B2). `TerrainFeature::sync`
 skips when `seen_revision == terrain.revision()`, and `revision` is a counter per `Terrain`
@@ -3030,7 +3044,7 @@ new one.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (rendering).
 
-**Built (review).** `Terrain::instance_id()` (`euc_terrain/src/terrain.rs`) and
+**Built.** `Terrain::instance_id()` (`euc_terrain/src/terrain.rs`) and
 `TerrainFeature::sync` keyed on `(instance_id, revision)` (`euc_terrain_render/src/feature.rs`).
 Provisional on: nothing (TERR-04 is done). Choices made here:
 - **The id comes from a process-wide counter**, taken by `Terrain::new` and by every clone
@@ -3054,11 +3068,13 @@ revision sharing a cell and that cell's tile revision, then a clone),
 Still open:
 - None.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-a.md` row 3; record `reviews/done-sweep/TERR-16.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`.
+
 ### TERR-17 MTRD decode refuses non-finite floats
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | TERR-07 | review |
+| P4 | XS | TERR-07 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the TERR-07 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B8). `RoadCellData::decode`
 lets a NaN `radius_m`, `s_m` or point through its `<= 0.0` and `< 0.0` checks, and `s_end` may be
@@ -3068,7 +3084,7 @@ infinite. Refuse non-finite floats.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (roads).
 
-**Built (review).** The decoder already refused them: `Reader::f32` in `euc_terrain/src/road.rs`
+**Built.** The decoder already refused them: `Reader::f32` in `euc_terrain/src/road.rs`
 returns `PayloadDecode("a number is not finite")` for any non-finite value, and every float of
 the payload is read through it, so the `<= 0.0` and `< 0.0` checks never see a NaN and `s_end`
 cannot be infinite. The ruling read the range checks without that reader. What was missing is
@@ -3081,6 +3097,8 @@ is done). No code change.
 
 Still open:
 - None.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-a.md` row 4; record `reviews/done-sweep/TERR-17.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Built in #592 (`b8000f67`), with TERR-16.
 
 ### TERR-18 Persistent foliage drawn, and the `forest_dense` gate
 
@@ -3289,9 +3307,10 @@ for a person to confirm:
   it and its baseline is in `verify/baselines/reference/euc_terrain.json`.
 
 Still open:
-- Person check: `engine/layers.ron` gains the peer edge `("euc_terrain_render", "euc_geometry")`
+- Held (batch41-ruling-a.md row 5, Q4): the Done-when gate fails on main since REND-48 (#912) holds the scene to one storage binding; foliage spawns in the 176-byte full layout, so lavapipe's 128 MiB takes 762,039 of 2,138,724 instances. Fixed by TERR-34; mark once TERR-34 is done, on a ci that runs its gate step.
+- architect approval (delegated, Decision Maker, 2026-12-08) of the `layers.ron` peer edge `("euc_terrain_render", "euc_geometry")`: given, reviews/done-sweep/batch41-ruling-a.md Q3a. Person check: `engine/layers.ron` gains the peer edge `("euc_terrain_render", "euc_geometry")`
   (protected; both module specs name it).
-- Person check: run `bench_forest_dense` on reference hardware and confirm the budget row
+- qa-lead approval (delegated, Decision Maker, 2026-12-08) of the `bench_forest_dense` row in `verify/baselines/reference/euc_terrain.json`: given, batch41-ruling-a.md Q3b; the reference run carries to VER-20 when TERR-18 is marked. Person check: run `bench_forest_dense` on reference hardware and confirm the budget row
   (≤ 1.5 ms, hard 2.5 ms) and its baseline; lavapipe records nothing.
 - The GPU scene cannot hold 2.1M instances on an adapter whose storage bindings stop at 128 MiB
   (lavapipe): it grows in powers of two to 4M slots, 192 MiB in its 48-byte buffer. Rendering's
@@ -3503,7 +3522,7 @@ Still open:
 - Person check (delegated, Decision Maker, 2026-11-29): met, the architect approval above. `euc_memory` is a protected area: review `ArenaView`, `SharedRange` and its `unsafe impl Sync`, the view's `Send`/`Sync` impls, `Deref` and `CellArena::view` (`cells.rs`), and that `CellArenas::release` may now leave pages a view reads mapped and charged until the view drops.
 - Person check (delegated, Decision Maker, 2026-11-29): met, reviews/done-sweep/batch33-ruling.md P10. WPART-30, WPART-22, MEM-06 and MEM-13 (done): carried; this WP is provisional on them.
 - Person check (delegated, Decision Maker, 2026-11-29): decided, `MemTag::World` as built, reviews/done-sweep/batch33-ruling.md P10; the unmeasurable budget row is filed as TERR-33 (F1). Terrain is charged to `MemTag::World` with its cells, not to the `MemTag::Terrain` the terrain spec's Integration points list; confirm, or file a terrain tag (a set of terrain's own arenas).
-- Navigation's kind: NAV-18, review.
+- Navigation's kind: NAV-18, done.
 - (Delegated, Decision Maker, 2026-11-29: moot: the marking records the status.) The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 13, with `reviews/done-sweep/retro-TERR-29.md` (approve); `euc_memory` approved (Q3), with Miri covering `cells::tests` in the ci (b15a L19634 to L19646); its checks met and decided (P10); filing: TERR-33 (F1); record `reviews/done-sweep/TERR-29.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
@@ -3512,7 +3531,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | TERR-12 | review |
+| P4 | XS | TERR-12 | done |
 
 **Goal.** Filed by the batch 25 ruling (`reviews/done-sweep/batch25-ruling.md`, TERR-12 HOLD and P1; `reviews/done-sweep/retro-633.md` S1).
 `decode_edits` calls `r.count(1)?` and then `Vec::with_capacity(count)`, so a log that claims one edit
@@ -3579,7 +3598,7 @@ follow a count past its window or into a comment, and passes on the engine.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Data formats).
 
-**Built (review).** As above. Provisional on: nothing (TERR-12 is done).
+**Built.** As above. Provisional on: nothing (TERR-12 is done).
 
 The sweep read every allocation sized by a decoded count in the engine's decoders (about 110
 sites). Nearly all were already bounded: by the bytes left at an item size close to the item's
@@ -3613,16 +3632,18 @@ Still open:
   crash and batch readers, MCP's HTTP bodies and physics snapshots all check first).
 
 Person check:
-- `xtask/src/reserve_guard.rs` is a new `check-deps` check; confirm it belongs there and that
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch43-ruling-b.md P4. `xtask/src/reserve_guard.rs` is a new `check-deps` check; confirm it belongs there and that
   leaving out 8- and 16-bit counts is the right line.
-- No layer edge, crate or dependency was added.
-- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: confirmed by the retro read, batch43-ruling-b.md row 2.) No layer edge, crate or dependency was added.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-b.md` row 2; record `reviews/done-sweep/TERR-30.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d and 1ba55f37, docs-only since) and `ci-logs/sweep2/extra-b43.log` L12 for `reserve_guard`. Every dependency is `done`.
 
 ### TERR-31 Source tiles detect a torn save
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-20 | review |
+| P4 | S | TERR-20 | done |
 
 **Goal.** Filed by the batch 25 ruling (`reviews/done-sweep/batch25-ruling.md`, TERR-20 HOLD and P3; `reviews/done-sweep/retro-645.md` S1).
 A save renames a cell's four files one at a time (heights, weights, holes, then meta), so a crash
@@ -3684,7 +3705,7 @@ never panics, and names the cell and files. The format is still version 1, chang
 while no project holds tiles (the ruling's instruction); the hashes are crash detection, not
 tamper protection.
 
-**Built (review).** As above. Provisional on: nothing; TERR-20 is `done`. Choices made here:
+**Built.** As above. Provisional on: nothing; TERR-20 is `done`. Choices made here:
 - **Version 1 changed in place, not bumped.** The ruling filed this "while no project holds
   tiles; the format is version 1", and no reader of the old meta exists to keep, so a bump would
   only add a second version every reader must refuse. The three hash fields are required: a
@@ -3712,17 +3733,19 @@ Still open:
 - Durability on power loss (an fsync of each file and the folder before the meta's rename) is
   not added: `euc_asset_db::write_atomic` decides that for every content file. A power loss that
   reorders writes is still refused as torn, never opened mixed.
-- Person check: the meta's three new fields are a change to a format under the module spec's
+- Person check (delegated, Decision Maker, 2026-12-08): approved, reviews/done-sweep/batch43-ruling-b.md Q1b. Person check: the meta's three new fields are a change to a format under the module spec's
   Human review rule (version 1, changed in place as the ruling asked).
-- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Data formats).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-b.md` row 3; record `reviews/done-sweep/TERR-31.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d and 1ba55f37, docs-only since). Every dependency is `done`.
 
 ### TERR-32 Overlapping road junctions are merged
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-07, NAV-19, PROC-11 | review |
+| P4 | M | TERR-07, NAV-19, PROC-11 | done |
 
 **Goal.** Filed from NAV-19's Still open (#822). In PROC-11's reference world `pg_valley_1km`
 the three highways end at one town, and two of them cross 32 m before it; `find_junctions`
@@ -3818,7 +3841,7 @@ bearings; the lane cook orders headings without trigonometry). A junction no mer
 unchanged to the bit. `lane_block.txt` is unchanged. Only the `roads` line of the reference
 golden moved.
 
-**Built (review).** As above. Provisional on: NAV-19 (done), whose `crossing_connectors` is the
+**Built.** As above. Provisional on: NAV-19 (done), whose `crossing_connectors` is the
 check this WP passes, and PROC-11 (review), whose reference world and golden it changes. TERR-07
 is `done`. Choices made here:
 - **Merge rather than drop or shrink.** Dropping the inner junction would leave road 1 starting
@@ -3858,23 +3881,25 @@ Still open:
 - Two arms 13 degrees apart at the reference town still overlap at their mouths by about a
   metre: the clearance rule caps at six half widths. Junction templates (the P4 list) are the
   real answer for shallow forks.
-- PROC-26 (in progress elsewhere) may move the reference highways' ends and need the golden
+- (Moot: #830 re-blessed it, approved in batch40-ruling-b Q1.) PROC-26 (in progress elsewhere) may move the reference highways' ends and need the golden
   re-blessed again.
-- Person check: approve the re-blessed reference golden
+- qa-lead approval (delegated, Decision Maker, 2026-12-08) of the `roads` line re-blessed in #827: given, reviews/done-sweep/batch43-ruling-b.md Q2. Person check: approve the re-blessed reference golden
   `engine/content/world/reference/pg_valley_1km.golden.ron` (the `roads` line only: one junction
   instead of two).
-- Person check: the lane cook's fork and right-hairpin rules (navigation's design, changed here
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch43-ruling-b.md P5. Person check: the lane cook's fork and right-hairpin rules (navigation's design, changed here
   because the merged junction needs them).
-- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Splines), navigation's
 lane graphs.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-b.md` row 4; record `reviews/done-sweep/TERR-32.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d and 1ba55f37, docs-only since). Every dependency is `done`. PROC-11 is `done` (#952).
 
 ### TERR-33 Terrain's CPU memory row measured with cell arenas
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-29 | review |
+| P4 | S | TERR-29 | done |
 
 **Goal.** Filed by the TERR-29 done ruling (`reviews/done-sweep/batch33-ruling.md` F1, P10). The
 terrain spec names `MemTag::Terrain` in Threading and memory, Integration points ("`euc_memory`:
@@ -3960,7 +3985,7 @@ order of the report is stable; every heap charge is given back once; a new fixed
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (budgets, Integration points), TERR-29;
 [memory.md](../../modules/core/memory.md) (tags); [world-partition.md](../../modules/world/world-partition.md) (Threading and memory).
 
-**Built (review).** As above. Provisional on: TERR-29 (done), and through it WPART-30, WPART-22,
+**Built.** As above. Provisional on: TERR-29 (done), and through it WPART-30, WPART-22,
 MEM-06 and MEM-13 (done). Choices made here:
 - **Both: the per-kind breakdown for what is in arenas, and a terrain tag for what is not.** A
   `MemTag::Terrain` beside `World` for everything would mean terrain arenas of its own (one more
@@ -4011,15 +4036,182 @@ Still open:
 - The report is not on an agent tool or the overlay yet: a follow-up for world partition's
   `world_stats` (MCP, another owner's crates) to show `memory_report`'s kinds.
 - A flagship-sized measurement of the row waits for the P4 game's world.
-- Person check: architect approval of the new fixed tag in `euc_memory` (`src/tags.rs`, a
+- (Delegated, Decision Maker, 2026-12-08: approved as architect, batch43-ruling-a A3.) Person check: architect approval of the new fixed tag in `euc_memory` (`src/tags.rs`, a
   protected path): `MemTag::WorldTerrain`, id 23, `World.Terrain` under `World`, and
   `MemTag::FIXED` growing to 24.
-- Person check: the new crate edge `euc_terrain` -> `euc_memory` (was a dev-dependency); both
+- (Delegated, Decision Maker, 2026-12-08: approved, batch43-ruling-a A3.) Person check: the new crate edge `euc_terrain` -> `euc_memory` (was a dev-dependency); both
   are allowed by layer, `layers.ron` is unchanged.
-- Person check: the terrain spec's Integration points and Threading and memory now name the
+- (Delegated, Decision Maker, 2026-12-08: confirmed, batch43-ruling-a A3.) Person check: the terrain spec's Integration points and Threading and memory now name the
   built tag (`MemTag::WorldTerrain`) where they named `MemTag::Terrain`, and the budget row's
   "How measured" is restated; confirm the restatement.
-- The eucalyptus MCP server did not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The eucalyptus MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-a.md` A3, #890 (`5b6c69d7`) read on main; `MemTag::WorldTerrain` (id 23) and the `euc_terrain` → `euc_memory` edge approved (architect, delegated); record `reviews/done-sweep/TERR-33.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
+
+### TERR-34 Persistent foliage in the compact static layout, and the `forest_dense` gate in ci
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | REND-34, REND-48, GEOM-15 | todo |
+
+**Goal.** A defect, filed by the TERR-18 ruling (`reviews/done-sweep/batch41-ruling-a.md` Q4 and
+F1: the cause and the numbers are there). Since REND-48 (#912) the GPU scene is held to one
+storage binding, and foliage spawns in the 176-byte full layout, so lavapipe's 128 MiB takes
+762,039 of `forest_dense`'s 2,138,724 instances and TERR-18's Done-when gate fails on main.
+After this WP TERR-18's gate passes again on any adapter whose storage binding holds
+`forest_dense` in the compact layout (lavapipe and WebGPU's 128 MiB included), and it cannot
+regress silently. This WP does not depend on TERR-18: TERR-18 waits on it, and its code is on
+main. The ruling's milestone was P4; it is P4w, REND-48's, because the plan does not let a
+P4 WP depend on a P4w one.
+
+**Change.**
+- `euc_geometry`, `instancing.rs`:
+  - `InstanceBatch::spawn_static(scene, cell: StaticCellId, geometry, material, flags,
+    transforms, culling)`, with `spawn`'s all-or-nothing contract, through
+    `GpuScene::spawn_static`;
+  - `despawn` stays per instance, for a batch that leaves alone.
+- `euc_terrain_render`, `foliage.rs`:
+  - Each foliage cell owns one GPU-scene static cell (`add_static_cell`). Its `CellFrame` comes
+    from the cell's origin and its instances' height range.
+  - Every type's batch spawns into it.
+  - A cell that leaves or is replaced drops its cull data and calls `remove_static_cell`.
+  - A type that does not fit the compact record still spawns, in the full layout, as
+    `spawn_static` already allows. Count it in a new `FoliageCounters::full_layout`, which
+    should stay 0 for foliage.
+- `tests/foliage.rs`:
+  - Remove the stale 48-byte estimate.
+  - `forest_dense_whole_world` asserts every spawned instance `is_compact`,
+    `c.spawn_failures == 0`, `c.instances == total` and `scene().len() == total`.
+  - The frame must then draw (`s.visible > 0 && s.draws <= 15`). If an adapter limit elsewhere
+    refuses the draw, the test asserts that error by type and names the limit. It must not
+    return silently.
+  - A non-ignored debug test, `foliage_instances_are_compact`, on the 3 × 3 block: every
+    instance is compact and lives in its cell's static cell.
+  - Restate TERR-18's Tests paragraph to the tests on main (batch41-ruling-a R3).
+- `engine/ci/pre-merge.ron` (protected, qa-lead), after the "test" step:
+
+  ```ron
+  // TERR-18's gate: forest_dense's 2.1M foliage instances spawn and draw on this
+  // adapter. Ignored in debug (about a minute of cook), so run here in release
+  // (TERR-34; approved by qa-lead, delegated, reviews/done-sweep/batch41-ruling-a.md F1).
+  (name: "foliage forest_dense gate", step: Cargo(["test", "--release", "-p", "euc_terrain_render", "--test", "foliage", "--", "--ignored", "--exact", "forest_dense_whole_world", "--nocapture"]), timeout_min: Some(20)),
+  ```
+
+  Use `affected: true` only if `ci --affected` can tell that `euc_terrain_render`,
+  `euc_geometry`, `euc_renderer` or `euc_terrain_cook` changed. Otherwise leave it unset, so the
+  step always runs. Add the step and its time to CONTRIBUTING's list of ci steps.
+- Docs:
+  - TERR-18's Still open bullet "The GPU scene cannot hold 2.1M instances … 48-byte buffer.
+    Rendering's to decide …" is replaced by one line saying TERR-34 resolved it.
+  - The terrain module spec's TERR-18 paragraph says foliage is compact static.
+
+**Review.**
+- Nothing in `euc_renderer` changes. The renderer's compact layout and C1 limit are used as they
+  are.
+- No new crate, dependency or layer edge.
+- Foliage spends no CPU per instance per frame.
+- The ci step is the only protected change, and it is approved in advance as written above. A
+  different step needs the qa-lead again.
+
+**Tests.**
+- `cargo test -p euc_geometry -p euc_terrain_render`.
+- The release gate passes on lavapipe in the new ci step. Paste its printed line (instances,
+  batches, compact count, first-frame time) into the Built paragraph.
+- `bench_forest_dense` still runs. It is not run as a gate here (batch39-ruling-a R4).
+
+**Done when.**
+- The tests above pass.
+- `cargo run -p xtask -- ci` passes with the new step, its log showing the gate's line.
+- Then TERR-18 can be marked on `batch41-ruling-a.md` with no new read unless its other code
+  changed.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md); [renderer.md](../../modules/rendering/renderer.md) (GPU scene, compact static layout).
+
+### TERR-35 Mesh ground cover in `bench_ground_cover`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | TERR-22 | todo |
+
+**Goal.** Filed by the TERR-22 done ruling (`reviews/done-sweep/batch41-ruling-a.md` P4 and F2).
+TERR-22's budget check carries to VER-20, but `bench_ground_cover` has no mesh type, so the
+reference run cannot measure what TERR-22 adds.
+
+**Change.**
+- `bench_ground_cover` gains a second dense-meadow case: about a quarter of the density as two
+  mesh types (a pebble and a flower, each a few hundred triangles, in the test's own data).
+- It reports `foliage.scatter` (with the compaction) and `foliage.ground_cover` (tufts plus mesh
+  draws) for both cases.
+- The budget row is unchanged.
+
+**Done when.**
+- The bench runs on lavapipe, recording nothing, and the `xtask ci` budgets check passes.
+- The VER-20 line (batch41-ruling-a P2) then covers both cases.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Performance budgets).
+
+### TERR-36 Erosion's output pinned, for runs on other machines
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | TERR-25 | todo |
+
+**Goal.** Filed by the TERR-25 done ruling (`reviews/done-sweep/batch43-ruling-b.md` F1).
+TERR-25's Goal is that an erosion "gives the same bits on every machine, so a replayed or
+collaborator's log builds the same world". Its tests check this on one machine only. Pin it, so
+the VER-23 run on ARM and Windows has something to compare.
+
+**Change.**
+- `euc_terrain_cook/tests/erosion.rs` gains `erosion_bits_are_pinned`, on the test's existing
+  fixed world:
+  - one thermal region across a tile edge;
+  - one hydraulic region over the cone;
+  - one eroding stroke across a hero tile's edge.
+
+  For each it asserts a BLAKE3 of every changed tile's height bits, in cell order, against a
+  constant in the file, with the usual "re-pin only with a person's approval" message.
+- **Hardening, if it costs nothing.** Replace the `f32::max(0.0)` on water and flux in
+  `src/erosion.rs` with an explicit comparison, so the sign of a zero is defined. Either way, the
+  pin holds today's bits; if the replacement moves a bit, the pin is taken after it.
+
+**Done when.** `cargo test -p euc_terrain_cook` passes. VER-23's cross-machine line for TERR-25
+and TERR-36 (batch43-ruling-b.md P1) names the test.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (What to build 16; Data
+formats, brush stroke log).
+
+### TERR-37 Brush stroke apply within its 8 ms row
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TERR-26 | todo |
+
+**Goal.** Filed by the TERR-26 done ruling (`reviews/done-sweep/batch43-ruling-a.md` A1, F1), from
+TERR-26's Still open. `bench_brush_stroke` (a 32-dab raise of radius 50 m along 40 m on the 513²
+hero tile, timed over `TerrainDocument::apply`) took a median 18.5 ms on a 4-core container,
+over the module spec's "Brush stroke apply" row (≤ 8 ms, hard limit 16 ms); a paint stroke took
+64 ms. Each dab walks every sample of its square footprint in `f64` with a smoothstep, and a
+paint dab renormalises every layer at every sample. After this WP a stroke is inside the row's
+target on that container, and undo stays exact.
+
+**Read first.** TERR-26 (its Built paragraph and the patch compare); `euc_terrain_cook`
+`src/edit.rs` (the stroke, the dab kernels, `TileUndo::of`); `tests/bench_editor.rs`; the module
+spec's Performance budgets (editor rows).
+
+**Change.** Faster kernels in `euc_terrain_cook`: one pass over a stroke's whole footprint rather
+than per dab where the ops allow it; the circular footprint, not its square; `f32` or fixed-point
+weights; samples whose weight is zero skipped. The undo compare stays a compare of the tiles
+before and after.
+
+**Tests.** The stroke, paint and erosion edits give the same tiles as before, bit for bit, or a
+documented change for a person to approve; `random_strokes_then_undo_give_the_sources_back_bit_for_bit`
+and the replay tests still pass; `bench_brush_stroke` and `bench_brush_paint` medians recorded.
+
+**Done when.** `cargo test -p euc_terrain_cook`; the benches run with `--release -- --ignored`,
+with the stroke ≤ 8 ms on the container used, recorded here; `cargo run -p xtask -- ci`.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Performance budgets,
+editor rows; What to build 16).
 
 ## Module rules for implementers
 
@@ -4373,7 +4565,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-21 | review |
+| P4 | M | TERR-21 | done |
 
 **Goal.** Ground-cover types can be drawn as small meshes (flowers, pebbles, stones, leaf
 litter) as well as TERR-09's tufts, through the same integer scatter and the Foliage domain, each
@@ -4490,7 +4682,7 @@ result.
 
 **Spec.** Task slicing step 10; What to build 8 and 10; "Foliage and scatter" (ground cover).
 
-**Built (review).** As in Change, API and Tests. Provisional on: TERR-09, TERR-19 and TERR-21
+**Built.** As in Change, API and Tests. Provisional on: TERR-09, TERR-19 and TERR-21
 (review). On lavapipe every chunk's compacted list for a mesh type equals the CPU scatter's
 instances of that type bit for bit (sorted), the tufts' scatter still equals the CPU's, every
 existing ground-cover test passes unchanged in what it asserts, and nothing in `euc_terrain`
@@ -4531,13 +4723,15 @@ open, made here for a person to confirm:
   reach are the tufts'. Chunk boxes grow by the widest mesh.
 
 Still open:
-- Person check: the mesh path as an interface: `GroundCoverMesh`'s limits, the data-not-asset
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch41-ruling-a.md P4. Person check: the mesh path as an interface: `GroundCoverMesh`'s limits, the data-not-asset
   choice, per-type materials for meshes only, tufts left on the whole slot.
-- Person check: the ground-cover budget with mesh types (the compaction counts under
+- (Carried to VER-20, batch41-ruling-a.md P2; needs TERR-35 for the mesh case.) Person check: the ground-cover budget with mesh types (the compaction counts under
   `foliage.scatter`, the mesh draws under `foliage.ground_cover`) on reference hardware: not
   measured; `bench_ground_cover` has no mesh type yet.
-- Person check: a look at lit, shadowed mesh ground cover in wind on real hardware (no golden
+- (Carried to VER-23, batch41-ruling-a.md P1.) Person check: a look at lit, shadowed mesh ground cover in wind on real hardware (no golden
   added).
 - Not built: mesh LODs, meshes from cooked geometry assets, alignment to the ground's normal.
-- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the full ci at 356e91b5 ran cargo-deny and Miri, and the marking records the status.) The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
   cargo-deny and Miri are not installed here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-a.md` row 6; record `reviews/done-sweep/TERR-22.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-20 and VER-23: see its Person-check lines.

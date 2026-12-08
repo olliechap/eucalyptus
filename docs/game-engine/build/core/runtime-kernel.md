@@ -610,7 +610,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | IO-12 | review |
+| P4 | S | IO-12 | done |
 
 **Scope.** After IO-12 a windowed game has the client's pool (content decode) and its `App`'s
 pool, each `kernel.workers` threads. `App` can be built over an existing `Arc<JobSystem>`, and the
@@ -651,6 +651,7 @@ Still open:
   and Play's Simulate are separate paths), so nothing a starter writes calls `Client::app`;
   a game that runs both uses it.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK); post-merge read `reviews/p4-pr935-postmerge-review.md`, its asks built by KERN-41 (`reviews/p4m-pr938-review.md`); record `reviews/done-sweep/KERN-15.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693). Every dependency is `done`.
 
 ### KERN-16 2D clients without the world stack
 
@@ -1189,7 +1190,7 @@ which since KERN-15 may be the client and not the app).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | review |
+| P4 | XS | — | done |
 
 **Goal.** Filed from a game's engine request. The client's material runtime registered only the
 opaque standard material, so `PbrMaterialData` with `PbrAlphaMode::Mask` failed with `unknown
@@ -1206,7 +1207,7 @@ below, a double-sided card draws, a one-sided one does not), and
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client).
 
-**Built (review).** `WorldFeatures::add` registers the standard Surface, Masked and Translucent
+**Built.** `WorldFeatures::add` registers the standard Surface, Masked and Translucent
 materials; Foliage's registers itself with its first stage. Masked shadows were already drawn by
 lighting from the runtime's `MaskedShadowDraw`s. `MeshData::plane(half_x, half_z)` was added to
 `euc_renderer` for a card or tile. `EUC_LOOK_DUMP=dir` saves the test images.
@@ -1216,11 +1217,13 @@ Still open:
   those do not reach them (ENV-28).
 - Person check: a run on real GPU hardware.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-b.md` KERN-28; record `reviews/done-sweep/KERN-28.md`. Carried to VER-23: the look test on real GPU hardware with `EUC_LOOK_DUMP`, and a look at the masked-hole and shadow images.
+
 ### KERN-29 Offscreen shots at full resolution
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | POST-05 | review |
+| P4 | XS | POST-05 | done |
 
 **Goal.** Filed from a game's engine request. `r.post.scale` defaults to 0.67 and dynamic
 resolution drops further on a slow GPU, so shots on lavapipe were drawn at about a third of
@@ -1233,7 +1236,7 @@ draw at 1; `--shot-scale 0.5` draws at 0.5; `shot_scale: None` keeps the setting
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client),
 [post-upscaling.md](../../modules/rendering/post-upscaling.md).
 
-**Built (review).** `PostHandle::force_render_scale(Option<f32>)` wins over `r.post.scale` and
+**Built.** `PostHandle::force_render_scale(Option<f32>)` wins over `r.post.scale` and
 dynamic resolution while set (DRS stops steering and reading GPU time), and
 `PostHandle::render_scale()` says the scale the next frame draws at. `ClientDesc::shot_scale`
 (default `Some(1.0)`) is forced on every offscreen client; `--shot-scale S` (0.33 to 1) sets it
@@ -1241,11 +1244,13 @@ and `None` keeps the game's and player's settings. The `shot …` line prints `r
 A change from the request: it does not try to tell whether the game set `r.post.scale` itself;
 a game that wants its own scale in shots sets `shot_scale` to `None`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-b.md` KERN-29; record `reviews/done-sweep/KERN-29.md`.
+
 ### KERN-30 Spawn a scene file with its materials in one call
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-37, MAT-22 | review |
+| P4 | S | REND-37, MAT-22 | done |
 
 **Goal.** Filed from a game's engine request. Getting a glTF, OBJ or FBX model on screen took the
 game's own code to import it, upload its meshes and textures, build its materials and spawn each
@@ -1264,7 +1269,7 @@ the node placement.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client).
 
-**Built (review).** With the `world` feature, `Client::spawn_scene(path, &SceneOptions) ->
+**Built.** With the `world` feature, `Client::spawn_scene(path, &SceneOptions) ->
 Result<SceneInstance, String>` imports the scene through `Content::scene`, uploads each static
 mesh's parts (`upload_parts`), its textures with mips (normal maps as normal maps, alpha-cut base
 colours keeping their coverage, MAT-22) under `{path}/texture{i}`, and its materials as standard
@@ -1291,7 +1296,9 @@ Still open:
   child is approximated.
 - A texture used by both an alpha-cut and an opaque material gets the options of whichever the
   load meets last.
+- The failed-load test fails on the second material, before any mesh upload, so the geometry rollback (`release_geometry`) is covered by `euc_renderer`'s unit test only (#721 re-review N6).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B1; record `reviews/done-sweep/KERN-30.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; reviewed in `look-pr721-review.md` (re-review clear); `tests/scene_spawn.rs` at L2431 to L2435). Every dependency is `done`.
 
 ### KERN-31 Scoped spawns without allocation
 
@@ -1424,7 +1431,7 @@ the new paths; the deterministic and shuffle orders unchanged from main (a golde
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | KERN-10, TELE-23 | review |
+| P4m | M | KERN-10, TELE-23 | done |
 
 **Goal.** Filed by TELE-23 (`reviews/p4m-b14-plan-ruling.md`, Q1 and T1). No engine crate runs a
 networked client loop or a dedicated server: a game's host owns the endpoint, the transport,
@@ -1452,7 +1459,7 @@ off, they send none.
 loop); [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) ("Network and session
 events").
 
-**Built (review).** Provisional on: TELE-23 (done). Both hosts own their driver and step it once a tick, after the endpoint's poll, with what that poll produced.
+**Built.** Provisional on: TELE-23 (done). Both hosts own their driver and step it once a tick, after the endpoint's poll, with what that poll produced.
 - **Client, `euc_client::NetClientLoop`** (new `net` feature, on by default: the default client already links transport through `online` and physics through `world`, so it adds netcode and replication; without default features the client links no networking crate, as `xtask check-server`'s lean row requires). `NetClientLoop::connect(NetClientDesc, source)` takes a bound client endpoint and the connect token from online services, connects on transport's clock, and runs transport's plugin, replication's client, netcode's client and the client world's schedule (`CLIENT_SCHEDULE`) on a headless `App` of its own. `frame(dt, &TelemetryClient)` runs one frame, then steps its `ClientNetTelemetry` with that frame's poll, netcode's `PredictionStats` (through `NetcodeClient::inspect`) and the world's `InterpolationClock`. `quit` disconnects with `Closed`, flushes, polls once more so the driver reports `net.disconnect`, and shuts the app down; `Drop` closes an unquit connection without reporting.
 - **Dedicated server, `euc_telemetry::DedicatedServerHost`** (telemetry's `server_host` feature, which turns on `net`; `net` now also names its kernel, ECS, input and replication edges; netcode already linked them, so a server's build gains no package). `DedicatedServerHost::new(DedicatedServerDesc)` builds an `AppMode::Server` app with the game's bound server endpoint, replication's `DedicatedServer` plugin, netcode's server plugin, `local_seats` opened in its `LocalSeats`, and the world schedule (`SERVER_SCHEDULE`); `run` is `App::run_server`, `step_ticks` is `App::step_net_ticks`. Its `TelemetryClient` is opened from `ServerTelemetryDesc` (operator settings, registry, build) with `SessionId::for_this_run()`, which the desc cannot set, and a `ServerNetTelemetry` is stepped in `NetReceive` at order 5 (`SERVER_TELEMETRY`), after `transport.poll` (0) and before replication (10) and netcode (20).
 - **Where the server host lives.** In `euc_telemetry`: a host that owns a `TelemetryClient` sits at or above telemetry's layer (5); `euc_client` is a client crate that links winit and the renderer, which a dedicated server must not; and a crate of its own (for example `euc_server` at layer 6) is a new `layers.ron` row, a protected change. Telemetry with `net` is the one existing crate the layers and `check-server` allow.
@@ -1461,31 +1468,35 @@ events").
 - **Docs.** `docs/games.md` "Network telemetry" says the engine's hosts step the drivers; the runtime kernel's and telemetry's Implementation status and `progress.md` are updated. `xtask/src/server.rs`'s lean-row comment now says the client's default `net` feature turns telemetry's `net` on.
 
 Still open:
-- Person check: the networking review the module rules ask for (network-lead): the connect and quit paths, the token handed to `Endpoint::connect` unread, and the telemetry step's place between `transport.poll` and replication's receive.
+- Person check: decided (delegated, Decision Maker, 2026-12-08), batch46-ruling-b.md B2: the connect and quit paths and the telemetry step's place approved on p4m-pr932-review-sec.md checks 1, 6 and 7.
 - Ruled (#932 review, M1, delegated architect, `reviews/p4m-pr932-review-sec.md`): the host stays in `euc_telemetry` for now, behind its own `server_host` feature rather than plain `net`, and KERN-38 moves it into a dedicated server-host crate with its `layers.ron` row, reviewed when it lands. `xtask check-server`'s `SERVER_BUILDS` rows check telemetry with `net` and with `server_host`, each with and without `https`, for presentation code and async runtimes (L1).
 - Person check (accepted, #932 review): `net` on by default in `euc_client`; KERN-39 adds a browser-build row for it.
 - `engine/ci/pre-merge.ron`'s comment on "clippy telemetry net" still says no workspace crate turns `net` on; it is a protected path, left as it is.
 - Neither host ticks the `TelemetryClient`'s uploader: the operator sets and ticks the server's (`telemetry()`), and the client's is the game client's as before.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B2; record `reviews/done-sweep/KERN-35.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; reviewed in `p4m-pr932-review-sec.md`; `net_hosts.rs` at L2401 to L2404; network-lead check decided). Every dependency is `done`.
+
 ### KERN-36 A small scope's wake and wait floor
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | KERN-34 | review |
+| P4m | XS | KERN-34 | done |
 
 **Goal.** Filed by the KERN-34 review (`reviews/p4m-b14a-pr834-review.md`, N3). A scope of 32 small jobs on a 3-worker pool takes about 240 µs however little the jobs do, on main before KERN-34 as after it: the waiting thread's `finish_scope` sleeps in a 200 µs `wait_timeout` when it finds nothing to run (new queued work does not signal that condvar), and an idle worker has to be woken for each batch. Find where the floor comes from with the profiler hooks, and cut it: for example signal the scope's condvar when its last job lowers the count (it does) and wake a worker per batch rather than per job, or spin briefly before the timed wait. The deterministic and shuffle orders must not change.
 
 **Tests.** A release measurement of a 32-job scope and `parallel_for` before and after, interleaved, logged; the KERN-31 and KERN-34 order goldens and `scope_alloc.rs` unchanged; Miri on any changed wait path.
 
-**Built (review).** Measured with `tests/scope_wake.rs` (`bench_scope_wake`, ignored, release: a 32-job scope and a 32-part `parallel_for` on 3 workers, 2,000 calls back to back and after 1 ms idle). The floor was the caller's own wait: with its queue empty and a few jobs still running on workers, `finish_scope` parked on the scope's condvar, and in this container the wake-up after the last job's notify came no sooner than the 200 µs timeout. A 20 µs timeout alone took the back-to-back scope from 257 µs to 8 µs, which located it. Changes: `finish_scope` first looks for the end and for queued work 256 times, with 32 spin-loop hints between looks (at most 8,192 hints, about 0.35 ms on recent x86 cores), before it parks as before, and only on a pool with workers and more than one CPU (`scope_spin_rounds`, PR #915 review C2: with no workers nothing else finishes a job, and on one CPU the spin would hold the core the workers need); `parallel_for`, `parallel_chunks_mut` and `parallel_rows` queue all their parts under one lock and wake at most one parked worker a part (`enqueue_batch`, the `Normal` mode with workers only; the ordered modes and a pool with no workers queue each in turn as before); and the queue counts parked workers, so a job queued into an empty queue wakes one only if one is parked, a job queued behind others wakes none, and a worker that takes a job and leaves more wakes the next. The order modes are unchanged: the deterministic and shuffle paths queue and run as before, and the KERN-31 and KERN-34 tests and `scope_alloc.rs` pass unchanged; `xtask miri` passes, with two new tests in `scope.rs`: `a_scope_spins_only_with_workers_on_more_than_one_cpu` and `batched_parts_and_parked_wakes_run_every_job_once`. Medians on this container (4 cores, release, interleaved runs), before and after: 32 spawns back to back 257 and 19 to 37 µs, after 1 ms idle 60 and 34 to 39 µs (p90 304 and 42 to 58); 32-part `parallel_for` back to back 298 and 26 µs, after idle 64 and 34 to 42 µs. A back-to-back spawn p90 still reaches 300 µs in some runs, when the spin runs out before the last job ends.
+**Built.** Measured with `tests/scope_wake.rs` (`bench_scope_wake`, ignored, release: a 32-job scope and a 32-part `parallel_for` on 3 workers, 2,000 calls back to back and after 1 ms idle). The floor was the caller's own wait: with its queue empty and a few jobs still running on workers, `finish_scope` parked on the scope's condvar, and in this container the wake-up after the last job's notify came no sooner than the 200 µs timeout. A 20 µs timeout alone took the back-to-back scope from 257 µs to 8 µs, which located it. Changes: `finish_scope` first looks for the end and for queued work 256 times, with 32 spin-loop hints between looks (at most 8,192 hints, about 0.35 ms on recent x86 cores), before it parks as before, and only on a pool with workers and more than one CPU (`scope_spin_rounds`, PR #915 review C2: with no workers nothing else finishes a job, and on one CPU the spin would hold the core the workers need); `parallel_for`, `parallel_chunks_mut` and `parallel_rows` queue all their parts under one lock and wake at most one parked worker a part (`enqueue_batch`, the `Normal` mode with workers only; the ordered modes and a pool with no workers queue each in turn as before); and the queue counts parked workers, so a job queued into an empty queue wakes one only if one is parked, a job queued behind others wakes none, and a worker that takes a job and leaves more wakes the next. The order modes are unchanged: the deterministic and shuffle paths queue and run as before, and the KERN-31 and KERN-34 tests and `scope_alloc.rs` pass unchanged; `xtask miri` passes, with two new tests in `scope.rs`: `a_scope_spins_only_with_workers_on_more_than_one_cpu` and `batched_parts_and_parked_wakes_run_every_job_once`. Medians on this container (4 cores, release, interleaved runs), before and after: 32 spawns back to back 257 and 19 to 37 µs, after 1 ms idle 60 and 34 to 39 µs (p90 304 and 42 to 58); 32-part `parallel_for` back to back 298 and 26 µs, after idle 64 and 34 to 42 µs. A back-to-back spawn p90 still reaches 300 µs in some runs, when the spin runs out before the last job ends.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B3; record `reviews/done-sweep/KERN-36.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; reviewed in `p4m-pr915-review.md` (C1, C2 met); scope tests at L5450, L5457 and under Miri at L22891). Every dependency is `done`.
 
 ### KERN-37 Memory's kernel half: a server's memory frame and jobs charged to their tag
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MEM-13 | review |
+| P4 | S | MEM-13 | done |
 
 **Goal.** Filed by the MEM-13 done ruling (`reviews/done-sweep/batch31-ruling.md` F1). MEM-13's open kernel half and
 `reviews/done-sweep/conformance-ruling-2.md` C2, which MEM-13's entry says "a kernel WP should
@@ -1501,7 +1512,7 @@ KERN-34 order goldens unchanged.
 **Spec.** [memory.md](../../modules/core/memory.md) ("Budgets and pressure"),
 [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop, jobs).
 
-**Built (review).** `App::run_server` claims `MemorySystem::claim_frame` when it starts, calls
+**Built.** `App::run_server` claims `MemorySystem::claim_frame` when it starts, calls
 `FrameOwner::end_frame` once a tick (after the tick's phases, before `on_tick`) and releases the
 frame when it returns; when another owner holds it, the run goes without and ends no frame. Every
 job runs under `euc_memory::with_tag` of its `JobDesc::tag`: the pool's `Job` carries the tag and
@@ -1514,6 +1525,8 @@ refusal with a hold of 3 reads Hard for three ticks and then Ok, the run lets th
 run while another owner holds it ends none; `tests/job_tags.rs` (with `EucAllocator` installed):
 a spawned job and a scoped job tagged `MemTag::Audio` that allocate show in
 `tag_stats(MemTag::Audio)`, with 0 and 2 workers, and the caller keeps its tag after an inline run.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` KERN-37, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/KERN-37.md`.
 
 ### KERN-38 The dedicated-server host in a crate of its own
 
@@ -1586,7 +1599,7 @@ session events"), KERN-35.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | KERN-15 | review |
+| P4 | S | KERN-15 | done |
 
 **Goal.** Filed by the #935 post-merge review (`reviews/p4-pr935-postmerge-review.md`, F1 to F3).
 `Client::app` built the game's app on the client's pool whatever `desc.job_mode` and
@@ -1595,7 +1608,7 @@ ran Normal with no error. Nothing showed that a deterministic app's jobs keep th
 that decode jobs share its pool, and the KERN-27 text still said the pool drains when the app
 drops.
 
-**Built (review).** `App::with_jobs`, and so `Client::app`, refuses with
+**Built.** `App::with_jobs`, and so `Client::app`, refuses with
 `KernelError::JobPoolMismatch` (the mode and workers asked for, and the pool's) when
 `desc.job_mode` is not the pool's mode, or `desc.workers` is set to a count the pool does not
 run in that mode. `Client::app` still gives a Shuffle app a pool of its own. The KERN-27 entry
@@ -1618,6 +1631,25 @@ for decode bursts as well as a wave; the client-dropped-first case) are left for
 game's wiring of `Client::app`.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (KERN-15).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #938 merged tree e51f08f5 = the reviewed head `59a17947`, its condition log ci ok; #935 F1 to F3 closed; record `reviews/done-sweep/KERN-41.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
+
+### KERN-42 The kernel's threads guard their signal stacks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PLAT-20 | todo |
+
+**Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1). The job
+workers (`euc_kernel/src/lib.rs`, `euc-worker-N`) and play in editor's threads (`pie.rs`,
+`pie/game.rs`) start without `euc_platform::guard_current_thread`, so a stack overflow in game
+code there ends the process with no crash report (8 KiB std stack on Linux). Start them through
+`euc_platform::spawn_guarded`, or call `guard_current_thread` first.
+
+**Done when.** A test overflows a job worker's stack in a child process and the report names the
+worker; `cargo run -p xtask -- ci`.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); platform.md crash handling.
 
 ## Module rules for implementers
 

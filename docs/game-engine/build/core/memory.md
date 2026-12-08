@@ -1151,7 +1151,7 @@ Architect approval of `euc_memory` (`src/profile.rs`, `src/lib.rs`) for `532ba05
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MEM-06, PLAT-24 | review |
+| P4 | S | MEM-06, PLAT-24 | done |
 
 **Goal.** Filed by the PLAT-24 done ruling (`reviews/done-sweep/batch27-ruling-B.md` A6; `reviews/done-sweep/retro-PLAT-24.md` S1). Memory, with platform. A
 browser has no virtual memory, so on wasm32 `sys::reserve` allocates a `VirtualRange`'s whole
@@ -1181,16 +1181,18 @@ more fails its allocation with `OutOfMemory`. Native builds and Miri are unchang
 (`#[wasm_bindgen_test]`, in `xtask wasm-test`'s required list; natively it checks the 64 MB
 reserve and a partial commit): opening commits nothing and takes no linear memory, the first
 allocation takes and charges exactly 16 MB, and releasing the cell returns the charge. Still open:
-- Person check: whether 16 MB a cell suits the P4w 3D slice's cells, or wants a web setting of
-  its own.
+- Carried to WPART-34: MEM-20 made the cap a setting (`mem.web_cell_arena_reserve_mb`); its default against
+  the P4w 3D slice's cells, and the caller that reads it.
 - MEM-20 carries the post-merge review's findings (`reviews/p4-pr930-postmerge-memory.md`): the
-  first allocation's alignment past a page, the web backend under Miri, and the cap as a setting.
+  first allocation's alignment past a page, the web backend under Miri, and the cap as a setting: built (MEM-20, MEM-21).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK WITH FILING, WPART-34); `euc_memory` approved at `reviews/p4-pr930-postmerge-memory.md`:128, the must-fix built by MEM-20 and MEM-21 (`reviews/p4m-pr938-review.md`, `reviews/p4m-pr940-review.md`); record `reviews/done-sweep/MEM-19.md`, on the full ci with Miri and wasm tests at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693). Every dependency is `done`.
 
 ### MEM-20 A web range's first allocation is aligned to its real block
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MEM-19 | review |
+| P4 | S | MEM-19 | done |
 
 **Goal.** Filed by the #930 post-merge review (`reviews/p4-pr930-postmerge-memory.md`, findings 1,
 3 and 4). On wasm32 `VirtualRange::alloc` placed an allocation against the placeholder base and
@@ -1206,7 +1208,7 @@ range dropped before its first commit frees nothing.
 
 **Spec.** [memory.md](../../modules/core/memory.md) (cell arenas), [platform.md](../../modules/core/platform.md) (web).
 
-**Built (review).**
+**Built.**
 - *The fix.* With whole blocks (wasm32), `alloc` on a range with nothing committed takes the
   block first (`grow_to(size, reserved)`), then places the allocation against the real base
   (`place`), so the offset and the pointer use the same base. A zero-sized first allocation takes
@@ -1232,18 +1234,20 @@ allocations each; 2 since MEM-21), `whole_block_a_refused_block_is_refunded_and_
 `--cfg euc_web_memory`. Checks: `cargo test -p euc_memory`, natively and with `--cfg
 euc_web_memory`; `xtask miri`'s two `euc_memory` runs; `xtask wasm-test` (12 tests passed);
 `check-settings`. Still open:
-- Person check: architect review of `euc_memory` (`src/virtual.rs`, `src/cells.rs`, `src/lib.rs`,
+- (Delegated, Decision Maker, 2026-12-08: made at `reviews/p4m-pr938-review.md`:119, confirmed for the merged tree in batch42-ruling-a R3.) Person check: architect review of `euc_memory` (`src/virtual.rs`, `src/cells.rs`, `src/lib.rs`,
   `Cargo.toml`) by the delegated reviewer.
-- A caller that reads `mem.web_cell_arena_reserve_mb` (world partition's cell arenas, with
+- (Filed as WPART-34, batch38-ruling-a.) A caller that reads `mem.web_cell_arena_reserve_mb` (world partition's cell arenas, with
   `mem.cell_arena_reserve_mb`), which then makes it `live`.
-- The align test passed 1 run in 3 natively with the fix taken out (`reviews/p4m-pr938-review.md`,
+- (Built as MEM-21.) The align test passed 1 run in 3 natively with the fix taken out (`reviews/p4m-pr938-review.md`,
   C4): MEM-21.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #938 merged tree e51f08f5 = the reviewed head `59a17947`, its condition log ci ok; record `reviews/done-sweep/MEM-20.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### MEM-21 The web block alignment test fails every run without its fix
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | MEM-20 | review |
+| P4 | XS | MEM-20 | done |
 
 **Goal.** Filed by the #938 review (`reviews/p4m-pr938-review.md`, C4). With MEM-20's fix taken
 out, `whole_block_first_allocations_past_a_page_are_aligned` still passed 1 native run in 3
@@ -1256,7 +1260,7 @@ run; with it, they pass.
 
 **Spec.** [memory.md](../../modules/core/memory.md) (cell arenas).
 
-**Built (review).**
+**Built.**
 - In test builds of the whole-block backend, `take` asks `sys::take` for a block aligned to
   `TEST_STRIDE` (128 KiB) and `release_block` frees it with the same alignment; outside tests a
   block is aligned to a page, as before. The placeholder is a page past such a boundary, so an
@@ -1272,6 +1276,7 @@ pass with `a_web_cell`. Checks: `cargo test -p euc_memory`, natively and with `-
 euc_web_memory`; `xtask miri`; `xtask wasm-test`. Still open:
 - Optional (C2): a ship or server check that refuses `--cfg euc_web_memory`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #940 merged tree b486024e = the reviewed head `f8b7cd57`, its condition log ci ok; `euc_memory` approved at `reviews/p4m-pr940-review.md`:48; record `reviews/done-sweep/MEM-21.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ## Module rules for implementers
 

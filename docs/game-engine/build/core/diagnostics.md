@@ -458,7 +458,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | DIAG-07 | review |
+| P4 | S | DIAG-07 | done |
 
 **Goal.** Filed by DIAG-07. The spec's agent surface has `diag.capture_start` (`{label}` to
 `{capture_id}`) and `diag.capture_stop` (`{capture_id}` to the file paths), behind the `capture`
@@ -473,7 +473,7 @@ item 18).
 `CaptureSession`, `list_captures` and `prune_captures`: `diag_capture_start` (`{label}` to
 `{capture_id}`, `capture-<n>`; refused while one runs), `diag_capture_stop` (`{capture_id}` to the
 folder, each file's name, path and bytes, the frames, and the captures pruned past
-`diag.capture_keep`; an id that is not running is refused at `/capture_id`), both under
+the default keep (20; DIAG-14 makes it the project's `diag.capture_keep`); an id that is not running is refused at `/capture_id`), both under
 `Permission::Capture`, and the read-only `diag_captures` (`WorldRead`: the kept captures newest
 first and the running id). The registry's audit log records every call. The surface is `Clone`
 over shared state, so a host keeps a clone and calls `CaptureSurface::sample` once a frame;
@@ -487,6 +487,7 @@ capture flag, the list names it). Still open:
 - Sampling a headless session's metrics, once sessions have a metric registry.
 - DIAG-14 carries the post-merge security read's L1 and L2 (`reviews/p4-pr930-postmerge-sec.md`).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK); security read `reviews/p4-pr930-postmerge-sec.md`, its asks carried by DIAG-14; record `reviews/done-sweep/DIAG-11.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693; `a_capture_starts_samples_stops_and_is_listed` L2598). Every dependency is `done`.
 
 ### DIAG-12 The capture log redacts more private field names
 
@@ -531,7 +532,7 @@ The module spec now says that message text is not redacted (`retro-DIAG-07.md` N
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | DIAG-12 | review |
+| P4m | S | DIAG-12 | done |
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, D2). DIAG-12 redacts a field by its name and by private member names inside its value. A value that is itself an IP address or an email address passes when nothing names it: `%from` under an ordinary name, or an address formatted into a value's text. Detect those values by their shape, in a capture's log tail: IPv4 and IPv6 addresses (with or without a port) and email addresses, replaced in place as `<redacted>`, without redacting version strings (`1.2.3`), times (`12:30:05`) or `a::b` paths. Also audit the engine's own `tracing` fields for addresses and ids logged under ordinary names, as D2 did for `euc_transport`'s `peer_addr`.
 
@@ -541,7 +542,7 @@ Also (F-D1, reviews/done-sweep/batch35-ruling-security.md): since #896's D1 fix,
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture sessions), DIAG-12.
 
-**Built (review).** `euc_diagnostics/src/session.rs`: `log_line` writes a field that is not
+**Built.** `euc_diagnostics/src/session.rs`: `log_line` writes a field that is not
 private by name or by a member's name through `redact_shapes`, which replaces each address found
 in the value with `<redacted>` and keeps the rest. Three passes run in order, IPv6, IPv4, email.
 - IPv6: a run of hex digits, `:` and `.` with no letter, digit or `_` touching it, trailing `.`
@@ -600,12 +601,14 @@ which this rule redacts in a capture; no other message text formats an address.
   address; telling the two apart needs a name, which the shape rule does not have.
 - A bare compressed IPv6 address made only of hex letters and colons (`fe::ab`) is kept, and a
   path whose segments are short hex with digits (`a1::b2`) is redacted; both are rare.
-- Message text is still not scanned (the spec's rule that secrets go in fields); an address
+- (Delegated, Decision Maker, 2026-12-08: decided, not now; the spec's rule that secrets go in fields stands, batch45-ruling-a A7.) Message text is still not scanned (the spec's rule that secrets go in fields); an address
   formatted into a message prints. Whether to scan messages too is for a person to decide.
 - The email pass keeps a quoted local part (`"jo doe"@example.com`) and an address written
   with "at" and "dot" (`jo at example dot com`).
-- URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
+- (Filed as DIAG-15, batch45-ruling-a F1.) URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
   `pw@host` only when the host has a dot and a letter label.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A7, #928 (`01d3b665`): merged tree 33ad5e41 = the final head 31e2b4e3, full ci `ci-logs/p4m/batch4-31e2b4e3-ci.log`; security review's M1 to M4 and M3b met; DIAG-15 filed; record `reviews/done-sweep/DIAG-13.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### DIAG-14 Capture tools need write permission and honour the project's capture settings
 
@@ -630,6 +633,37 @@ prunes to the project's `diag.capture_keep`, not 20; a capture's bytes count tow
 a capture past it is refused; a hostile label (`../x`) stays inside the capture root.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (Agent surface).
+
+### DIAG-15 The capture log redacts URL credentials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | DIAG-13 | todo |
+
+**Goal.** Filed by the DIAG-13 done ruling (`reviews/done-sweep/batch45-ruling-a.md` A7, F1), from
+DIAG-13's Still open. The capture log redacts IP and email addresses in field values by their
+shape, but a URL's userinfo (`scheme://user:secret@host`) is not a shape it names: the email pass
+hides `secret@host` only when the host has a dotted, letter-labelled name, so a credential in a
+URL logged as a field can reach the capture file. engine-mcp already redacts URL userinfo in its
+audit (MCP-25). After this WP every `scheme://userinfo@host` in a field value is written with the
+userinfo replaced, before the address passes, and the same in a value that is not a URL is left
+alone.
+
+**Read first.** DIAG-13 (its Built paragraph, the shape rules and Still open); MCP-25's userinfo
+rule in engine-mcp (`url_userinfo_is_redacted_wherever_it_is`: the userinfo up to its last `@`,
+ending at whitespace); `euc_diagnostics/src/session.rs` `log_line`.
+
+**Change.** `euc_diagnostics` `session.rs`: a userinfo pass in the field redaction, the same rule
+as MCP-25's, implemented in `euc_diagnostics` (it sits below engine-mcp). Test data uses reserved
+names only (`.test`, `example.*`), as DIAG-13's M3 requires.
+
+**Tests.** A field holding a URL with `user:pw@` and with `user@` writes neither; a URL with no
+userinfo, an `@` in a path or query, and an email address keep DIAG-13's behaviour; the existing
+redaction tests pass unchanged; the cost per field stays linear (no backtracking).
+
+**Done when.** `cargo test -p euc_diagnostics`; `cargo run -p xtask -- ci`.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction).
 
 ## Module rules for implementers
 

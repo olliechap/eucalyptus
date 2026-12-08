@@ -977,7 +977,7 @@ is unchanged, and `cargo run -p xtask -- ci`. Detection changes get a person's r
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-41 | review |
+| P4m | S | VER-41 | done |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` counts two `powi(2)` in
 `euc_anticheat/src/visibility.rs` (the server's hearing and sight ranges, on the tick) as pending
@@ -993,13 +993,15 @@ in `engine/ci/det-math/allow.ron`. Write them as `x * x`, the same bits, and rem
 
 Provisional on: VER-41 (done).
 
-Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
+Person checks carried from VER-41: settled by VER-41's marking (its Done line: the `det math check` step, `clippy.toml` and `allow.ron` signed off, qa-lead, delegated); no determinism golden moved (batch 46 ruling A1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-a.md` A1: MARK; record `reviews/done-sweep/ACHT-16.md`, built in #928 (`01d3b665`, commit `0eb64e0c`), merged tree = reviewed final head 31e2b4e3 (`ci-logs/p4m/batch4-31e2b4e3-ci.log`, "ci ok", with Miri), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`). Every dependency is `done`.
 
 ### ACHT-17 A policy for hits judged through a degraded rewind
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-52, ACHT-01 | review |
+| P4m | S | NETC-52, ACHT-01 | done |
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, NETC-52). A removed static, such as a destroyed wall or door, that was dropped from physics' rewind window is missing from a view taken before its removal. A shot the victim saw as blocked can then be accepted through it. A player who removes many statics quickly can push older ones past `physics.rewind_max_colliders`. NETC-52 counts such views server-wide in `LagCompensationStats::degraded`, but a server-wide count cannot discount one verdict. Decide the policy per hit through `RewindBuffer::misses_dropped_static(view_time)`: reject the hit, re-check it against the present-time statics, or only discount it in the verdict signals. Have the ACHT soak report `degraded` beside its hit counts.
 
@@ -1012,6 +1014,8 @@ Provisional on: NETC-52 (done).
 Person check (ACHT-17, module rule 3): the live re-trace policy for hits through a degraded rewind is accepted. The residual, that mass static removal denies lag compensation for one rewind window, is recorded under Still open. (Decision Maker, delegated under Ollie's standing instruction, 2026-12-05: `reviews/p4m-pr929-review-sec.md` C2.)
 
 Still open: mass static destruction denies lag compensation to lagging clients for one rewind window (`reviews/p4m-pr929-review-sec.md` S2). A player who removes more statics at once than `physics.rewind_max_colliders` leaves room for makes every connection's views degraded until the window passes, so every lagging client's shots trace live, without lag compensation; repeated destruction keeps that going and favours low-ping players. It is not a hit or wall exploit. The levers are `physics.rewind_max_colliders` and the game's destruction rate: a game with destructible props may bound destruction per tick or raise the cap. NETC-52 carries no person check of its own.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-a.md` A4: MARK; record `reviews/done-sweep/ACHT-17.md`, built in #929 (`626f2247`), merged tree = final head de9de059 (`ci-logs/p4m/batch5-de9de059-ci.log`, "ci ok", with Miri); `p4m-pr929-review-sec.md` S1 met in 2a763162, C1 and C2 met, S2 recorded above. Every dependency is `done`.
 
 ### ACHT-18 A server audit of clients' aim assist
 
@@ -1044,6 +1048,24 @@ signal; the sampled check fits the server tick's budget.
 
 **Done when.** The tests above, `cargo test -p euc_anticheat`, and `cargo run -p xtask -- ci`.
 Detection changes get a person's review.
+
+### ACHT-19 The flood cap against honest clients
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ACHT-04 | todo |
+
+**Goal.** Opened by NETC-43's Scope ("If honest clients still hit it after this, anti-cheat's
+review opens on it"; `reviews/done-sweep/batch46-ruling-b.md`, NETC-43 addendum). After NETC-43,
+honest clients still had ticks synthesised by the flood cap (`MAX_MESSAGES_PER_TICK`, 4): 3 in the
+G3 session's seed 2 (`ci-logs/sweep2/netc43-g3/udp-seed2-loss1.json`) and 13 in NETC-45's seed 2
+(`ci-logs/netc45/fix-udp-seed2-loss1-ee87558d.json`), none beside an unheard shot. Decide with
+data: whether the bunches are a client's sends or datagrams queued in the server's host during a
+hitch (`io_events`, `after_poll_us`), and whether the cap should stay 4 a tick, count frames past
+the newest, or allow a bounded catch-up.
+
+**Done when.** A short analysis from those two runs' JSON, and a ruling. No engine change here: a
+change the ruling asks for is its own WP, with a security review.
 
 ## Module rules for implementers
 

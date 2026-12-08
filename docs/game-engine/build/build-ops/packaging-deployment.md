@@ -875,7 +875,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POST-06 | review |
+| P4 | S | POST-06 | done |
 
 **Goal.** Filed by the POST-06 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-POST-06b and C1; `reviews/done-sweep/retro-POST-06.md` S1). AMD's MIT
 notice for FSR 1 is in `fsr.rs` and `engine/licence_texts/fidelityfx-fsr.txt`, but
@@ -895,7 +895,7 @@ refuses one that does not. A `check-licences` (or deny-step) line fails when a f
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (notices), POST-06.
 
-**Built (review).** `engine/licence_texts/ported.ron` lists code ported into first-party crates
+**Built.** `engine/licence_texts/ported.ron` lists code ported into first-party crates
 (`krate`, `notice`, `why`); its one entry is `euc_post` with `fidelityfx-fsr.txt`. `euc_package`
 embeds the list and each notice at build time (`PORTED_RON`, `PORTED_TEXTS`,
 `notices::ported_notices`), so a pack never depends on `--licence-texts` or on whether the engine
@@ -911,6 +911,10 @@ text taken away), and `every_licence_text_is_an_override_or_a_ported_notice`, wh
 file under `engine/licence_texts/` is neither a locked crate's override (`<crate>.txt` or
 `<crate>-<version>.txt`) nor on `ported.ron`, or when the list and the embedded texts disagree.
 It runs with the crate's tests in `xtask ci`, in place of a separate `check-licences` step.
+
+The release gate (batch27-ruling-B C1) is met.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` PKG-25, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/PKG-25.md`.
 
 ### PKG-26 Publish and strip the shared libraries a pack ships
 
@@ -936,7 +940,7 @@ spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PKG-24 | review |
+| P4w | S | PKG-24 | done |
 
 **Goal.** Filed by the PKG-24 done ruling (`reviews/done-sweep/batch32-ruling.md` F2; `reviews/done-sweep/retro-PKG-24.md` S1).
 `optimise_wasm` (`euc_package/src/web.rs`:469 to :523) keeps any output that starts with `\0asm`
@@ -949,7 +953,7 @@ the packaged smoke.
 **Tests.** A fake `wasm-opt` printing "wasm-opt version 108" is skipped with the report's line, and
 the release still packs.
 
-**Built (review).** `euc_package::web::WASM_OPT_MIN_VERSION` is 110. `optimise_wasm` reads
+**Built.** `euc_package::web::WASM_OPT_MIN_VERSION` is 110. `optimise_wasm` reads
 binaryen's release number from `wasm-opt --version` ("wasm-opt version 123 (version_123)"); below
 the minimum, or when no number can be read, it does not run the tool and returns
 `WasmOptOutcome::TooOld { version }`, whose report line names the one found and binaryen 110 and
@@ -963,6 +967,8 @@ the wasm, the report names 108 and 110, and the release packs). CONTRIBUTING.md 
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), PKG-24.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-a.md` A2: MARK; record `reviews/done-sweep/PKG-27.md`, built in #877 (`ed0a1d05`), `reviews/p4w-pr877-review.md` (N1, N2 done in 6e1a15e8; N4 met: the versions log names its code and the 120 section is closed), on the full ci at 356e91b5. Every dependency is `done`.
+
 ### PKG-29 The packer checks its own build's features
 
 | Milestone | Size | Depends on | Status |
@@ -974,6 +980,31 @@ the wasm, the report names 108 and 110, and the release packs). CONTRIBUTING.md 
 **Done when.** A fixture game with a test-only feature fails `euc-package package` naming the feature; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), BUILD-24.
+
+### PKG-30 The packer reads line tables
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TELE-20, PKG-29 | todo |
+
+**Goal.** Filed by the TELE-20 done ruling (`reviews/done-sweep/batch44-ruling-a.md` TELE-20). TELE-20 gave symbolicated crashes a file and line at ingest, and named three packer hooks it left
+unbuilt. After this WP:
+- (1) `euc-package symbolicate` turns on `euc_diagnostics/debuginfo` and calls
+  `symbolicate_located` with `LineTables::locate_return_addresses` over the store's `debuginfo`,
+  so the command line shows lines as ingest does;
+- (2) a shipping pack of an ELF target stores `debuginfo` by default, or publishes a compact line
+  table beside the symbol table;
+- (3) `build_release` builds through `euc_build::BuildProfile::plan`, so it gets the shipping
+  profile, the line tables and PKG-15's remap. This shares `build_release` with PKG-29; build
+  them together or in order.
+
+**Read first.** TELE-20's Built paragraph and Still open; PKG-29; `euc_package` `symbols.rs`
+and `build_release`; `euc_build::BuildProfile::plan`.
+
+**Done when.** `cargo test -p euc_package` with a test for each, and `cargo run -p xtask -- ci`.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md),
+[telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (crash symbolication).
 
 ## Module rules for implementers
 

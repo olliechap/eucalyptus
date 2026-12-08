@@ -43,15 +43,15 @@
   `VoxelChunks::apply_within` applies an edit's slice inside a region, a region's chunk edits
   encode as `MVCE` (`encode_chunk_edits`, `decode_chunk_edits`, a region-bounded decoder for
   bytes from the network), a catch-up loads with `load_region_edits`, and `region_base_hash`
-  is a region's fixed FNV-1a-64 base hash; the edit types derive `Reflect` (VOX-08b, review).
+  is a region's fixed FNV-1a-64 base hash; the edit types derive `Reflect` (VOX-08b, done).
   `euc_voxel_net` (L4, shared) replicates edits: a client's request is validated, applied and
   sent as ordered per-region batches to every client a region reaches, paced by bytes (VOX-08d,
-  review); a client that missed a region's batches gets it as one snapshot, paged under its own
+  done); a client that missed a region's batches gets it as one snapshot, paged under its own
   budget share, and resyncs on a gap, and the server and the follow are in every build
-  (VOX-08e, review). The connection prune is one merge-walk a map, and the server warns once
-  when its rates can overflow a client's catch-up buffer (VOX-13 and VOX-14, review).
+  (VOX-08e, done). The connection prune is one merge-walk a map, and the server warns once
+  when its rates can overflow a client's catch-up buffer (VOX-13 and VOX-14, done).
   The `voxel_*` agent tools inspect, preview, bake and try edits on bake files and baked fields
-  (VOX-10, review).
+  (VOX-10, done).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades.
 
 v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08e and VOX-12 to VOX-14 under P4m.
@@ -372,7 +372,7 @@ Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/b
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VOX-05, VOX-07, VOX-09, APIPE-04, APIPE-09, PROC-22 | review |
+| P4 | M | VOX-05, VOX-07, VOX-09, APIPE-04, APIPE-09, PROC-22 | done |
 
 **Goal.** A voxel field is authored as a small bake file beside its image, and the ordinary cook
 turns it into one baked file that a game loads with no meshing at all: every chunk's meshes at
@@ -571,7 +571,7 @@ dependency; the new crate is tool side and ships in no game. The `layers.ron` ro
 check.
 
 
-**Built (review).** As above: `src/baked.rs` in `euc_voxel` (`BakedVoxels`, `bake_field`, the
+**Built.** As above: `src/baked.rs` in `euc_voxel` (`BakedVoxels`, `bake_field`, the
 `MVXB` writer and reader, and a crate-private `VoxelChunks::clear_dirty`), and the new crate
 `euc_voxel_bake` (`VoxelBakeSpec`, the step `euc.voxel.bake`, `VoxelBaker`,
 `VoxelBakeGenerator`), with its `engine/layers.ron` row and peer edge and its workspace entries.
@@ -628,19 +628,18 @@ Still open:
 - The agent surface: VOX-10, which waits for the engine MCP crate to settle.
 - Packaging: the asset pipeline has no importer for `.voxbaked`, so a cook records the baked file
   in the asset database but does not yet carry it into a package; a game reads it from content
-  for now. Carrying it is a row in the asset pipeline's formats, outside this package.
+  for now. Carrying it is a row in the asset pipeline's formats, outside this package. Filed as APIPE-49.
 - The bake runs every chunk of a field in one step; a huge field re-bakes whole when one pixel
   changes. Per-chunk steps would cache finer at the cost of more cache entries.
-- Person check: the new crate's `engine/layers.ron` row (`euc_voxel_bake` at L3) and peer edge
-  (`euc_voxel_bake` to `euc_voxel`), a protected file.
-- Person check: the golden of `the_same_field_gives_the_same_bytes` was taken on x86-64 Linux;
-  another platform must match it.
-- Person check: provenance as `Origin::Procedural` with the bake file as its graph, and the
-  asset type `euc.voxel.baked`.
+- Person check (delegated, architect): met; the `layers.ron` row and peer edge (batch48-ruling-a A9).
+- The golden on another platform: carried to VER-23.
+- Person check (delegated, architect): met; provenance as `Origin::Procedural`.
 - Person check: the board was not updated; the `eucalyptus` MCP server does not connect in these
   containers.
 
 No shader, material, PSO or setting changes. No third-party crate added.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-a.md` A9: MARK WITH CARRY (VER-23) AND FILING (APIPE-49); record `reviews/done-sweep/VOX-06.md`, built in #739 (`0570b88d`), merged tree = #739's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### VOX-07 Chunk LODs
 
@@ -1087,7 +1086,7 @@ qa-lead approval of the `euc_voxel::bench_voxel_paint_frame` row in `verify/base
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-05, VOX-06, VOX-11 | review |
+| P4m | S | VOX-05, VOX-06, VOX-11 | done |
 
 **Goal.** Split from VOX-08 (replicated voxel edits, P4m, M) with VOX-08b to VOX-08d by the
 delegated review of its expansion (`reviews/p4m-b16-vox08-plan-ruling.md` V1 and Q11, on
@@ -1124,7 +1123,7 @@ applied and persisted with no renderer linked. `cargo run -p xtask -- check-deps
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Crate(s), Integration points); the
 ruling's V1, V2 and V23.
 
-**Built (review).** As scoped. `euc_voxel_data` holds `lib.rs` (`VoxelError`, `PixelImage`,
+**Built.** As scoped. `euc_voxel_data` holds `lib.rs` (`VoxelError`, `PixelImage`,
 `HeightField`), `edit.rs` (moved with `git mv`, unchanged) and `chunk.rs` (everything of
 `euc_voxel/src/chunk.rs` but the meshing and `ChunkGeometries`/`ChunkSwap`). `euc_voxel`'s new
 `src/meshing.rs` holds `ChunkMeshing` and its implementation for `VoxelChunks` (`chunk_mesh`,
@@ -1135,7 +1134,7 @@ crate-private `render_err`. `PixelImage::contains` stays private in the new crat
 `euc_voxel`'s LOD builder has its own copy of the check. Module spec, Implementation status
 (VOX-08a).
 
-Provisional on: VOX-06, VOX-11 (both in review; PR 853 review M2).
+Provisional on: VOX-06, VOX-11 (both done; PR 853 review M2).
 
 Choices, each made here:
 - **The trait is open, not sealed.** Nothing in the ruling asks for a seal, and a seal would
@@ -1149,21 +1148,18 @@ Choices, each made here:
   the state after an error is the same.
 
 Still open:
-- Person check: the new `engine/layers.ron` row, `"euc_voxel_data": 1`, with no peer edge (the
-  ruling's P1, architect); architect sign-off given at PR 853 (`reviews/p4m-b16a-pr853-review.md`),
-  lapsing if the row or the crate's normal dependencies change.
-- Person check: the API break, to name in the PR (V2): `From<RenderError> for VoxelError` is
-  gone, and the meshing methods need `use euc_voxel::ChunkMeshing`. In this repository only
-  test imports changed (`euc_voxel`'s tests and `euc_voxel_bake/tests/cook.rs`); each game
-  records the break in its own `docs/engine-improvements.md`.
+- Person check: met; architect sign-off at PR 853 (`reviews/p4m-b16a-pr853-review.md` A1), not lapsed (batch49-ruling-a A2).
+- Person check: met; the API break is named in PR 853's body ("API break (V2)").
 - Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
   these containers.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-a.md` A2: MARK; record `reviews/done-sweep/VOX-08a.md`, built in #853 (`7f06c3c5`), merged tree = #853's head (`reviews/p4m-b16a-pr853-review.md`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### VOX-08b Voxel data for replication
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-08a | review |
+| P4m | S | VOX-08a | done |
 
 **Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1). The render-free data
 additions the net crate needs, in `euc_voxel_data`, testable without the network. The
@@ -1201,7 +1197,7 @@ allocation at most k times the input, as `euc_replication/tests/alloc.rs`);
 **Spec.** [voxel.md](../../modules/rendering/voxel.md); the ruling's V1, V6, V7, V11, V16 and
 its tests list (Data, 08b); the expansion's "`MVCE` chunk-edits encoding" and "Clipping".
 
-**Built (review).** `euc_voxel_data/src/region.rs` and `src/chunk.rs`, with no new normal
+**Built.** `euc_voxel_data/src/region.rs` and `src/chunk.rs`, with no new normal
 dependency and no `engine/layers.ron` change.
 - `VoxelEdit::bounds` is `pub`, unchanged (x0, y0, x1, y1, ends exclusive, in `u64`).
 - `VoxelChunks::apply_within(edit, rect) -> EditReceipt`: `apply` with its box intersected with
@@ -1249,7 +1245,7 @@ checks its four seeds. `euc_reflect/tests/derive.rs`: `narrow_signed_integers_ro
 existing `euc_voxel`, `euc_voxel_bake` and `euc_reflect` test and golden is unchanged. Module
 spec, Implementation status (VOX-08b).
 
-Provisional on: VOX-08a (review).
+Provisional on: VOX-08a (done).
 
 Choices, each made here:
 - **The coders take the region.** The expansion sketched `encode_chunk_edits(&[ChunkEdits])`
@@ -1277,18 +1273,19 @@ Still open:
   accepted input twice as a catch-up. `catch_up_then_batches_equals_live` is built here on the
   data alone (the server's batches and seqs kept by the test); the same over the network is
   VOX-08e's late-joiner tests. The `client_rpc` voxel seeds need VOX-08d's registry and are its.
-- Person check: the change to `euc_reflect` (a new `Reflect` for `i8` and `i16`), outside the
-  voxel crates.
+- Person check (delegated reflection owner, Decision Maker, 2026-12-08): met; the change to `euc_reflect` (a new `Reflect` for `i8` and `i16`) approved (batch50-ruling.md B3).
 - Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
   these containers.
 - The VER-07 per-crate fuzz test (`tests/fuzz.rs`) was not extended: neither the ruling nor
   the expansion asks for it.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch50-ruling.md` B3: MARK; record `reviews/done-sweep/VOX-08b.md`, built in #859 (`c8bd78c8`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `tests/alloc.rs` at L15477 and L15479). Every dependency is `done`.
+
 ### VOX-08c Server field source from the bake
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VOX-08a, VOX-06 | review |
+| P4m | XS | VOX-08a, VOX-06 | done |
 
 **Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1, V24, Q6); no longer
 optional. The server's base field comes from the same cooked `MVXB` the clients load, so
@@ -1306,7 +1303,7 @@ headers and heights never panic the reader.
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (the bake processor); the ruling's V24
 and Q6; VOX-06.
 
-**Built (review).** `euc_voxel_data/src/baked.rs`: `BakedBase` (the field, chunk size, levels,
+**Built.** `euc_voxel_data/src/baked.rs`: `BakedBase` (the field, chunk size, levels,
 voxel size, step, the bottom and merge flags, and the field's texels) with `read`, `image` and
 `chunks`; `BAKED_MAGIC` and `BAKED_VERSION` moved here (`euc_voxel` re-exports them). The base
 parse, header to atlas texels, is one hidden `read_baked_prefix` that `BakedVoxels::decode`
@@ -1322,7 +1319,7 @@ from); the VER-07 fuzz target `voxel_baked` also reads every input with `BakedBa
 bake goldens and every other `euc_voxel` and `euc_voxel_bake` test are unchanged. Module spec,
 Implementation status (VOX-08c).
 
-Provisional on: VOX-06, VOX-08a (both in review).
+Provisional on: VOX-06, VOX-08a (both done).
 
 Choices, each made here:
 - **The server does not read the meshes.** The scope says to skip them; a file with damaged
@@ -1335,11 +1332,13 @@ Still open:
 - Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
   these containers.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch50-ruling.md` B4: MARK; record `reviews/done-sweep/VOX-08c.md`, built in #857 (`02cbf2cd`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
+
 ### VOX-08d Replicated voxel edits
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VOX-08b, VOX-08c, REPL-05, REPL-06, REPL-10 | review |
+| P4m | M | VOX-08b, VOX-08c, REPL-05, REPL-06, REPL-10 | done |
 
 **Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1). Its expansion
 (`plans/p4m-b16-vox08d-expansion.md`) was past M, so the delegated review
@@ -1484,6 +1483,8 @@ as the expansion's 3.14 lists them:
 
 Replication's `tests/rpc.rs` covers the two accessors.
 
+Two of these were replaced by design in later WPs: the seek's base by REPL-41's keyframe state, the edited region's wait by VOX-08e's catch-up.
+
 **Person checks (R10).**
 - P1: `"euc_voxel_net": 4` in `engine/layers.ron`, with no peer edge; architect, at the PR.
 - P2: `schema_hash` gains the four RPCs, and `class_table_hash` gains `voxel_region` and
@@ -1493,6 +1494,7 @@ Replication's `tests/rpc.rs` covers the two accessors.
   - `euc_gameplay_net`'s pins.
 - The two replication accessors are additive and read-only. `euc_voxel_net` is not under
   `engine/crates/*/euc_net_*/**`.
+- Met (delegated, Decision Maker, 2026-12-08): P1 and P2 approved at PR 864's review, standing for the row and pins as merged (batch51-ruling A1).
 
 **Gate.** The full `cargo run -p xtask -- ci`, with the log in the PR.
 
@@ -1501,7 +1503,7 @@ replication spec (events, relevance, RPCs); `reviews/p4m-b16-vox08-plan-ruling.m
 P1 and P2; `reviews/p4m-b16d-vox08d-plan-ruling.md` R1 to R7, R9 and R10;
 `plans/p4m-b16-vox08d-expansion.md` sections 2 and 3.
 
-**Built (review).** `euc_voxel_net` in `engine/crates/rendering/euc_voxel_net`, L4, `side =
+**Built.** `euc_voxel_net` in `engine/crates/rendering/euc_voxel_net`, L4, `side =
 "shared"`, `"euc_voxel_net": 4` in `engine/layers.ron` with no peer edge, and a `LEAN` row in
 `engine/xtask/src/server.rs` (no `euc_voxel`, renderer, RHI, materials or wgpu). Edits replicate;
 catch-up and resync are VOX-08e's, which removed the gate below.
@@ -1557,11 +1559,13 @@ determinism double run, cargo-deny, `check-server` with the feature on (the test
 no non-test build may), and instrumented `cargo fuzz` runs (the `client_rpc` target built and
 ran its seeds and 40 s of uninstrumented inputs). Person checks P1 and P2 stand.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch51-ruling.md` A1: MARK; record `reviews/done-sweep/VOX-08d.md`, built in #864 (`ab120d1d`), merged tree = #864's head, approved at `reviews/p4m-b16d-pr864-review.md` (P1, P2; C2 and C4 met, C3 moot), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
+
 ### VOX-08e Voxel catch-up and resync
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VOX-08d, VOX-12 | review |
+| P4m | M | VOX-08d, VOX-12 | done |
 
 **Goal.** Split from VOX-08d (`reviews/p4m-b16d-vox08d-plan-ruling.md`). A client that joins late,
 re-enters a region, or misses a batch gets the region's chunk edits as an absolute catch-up, and
@@ -1640,7 +1644,7 @@ written by `tests/fuzz_seeds.rs` (deferred from VOX-08b).
 section 4; the expansion `plans/p4m-b17-vox08e-expansion.md` and its ruling
 `reviews/p4m-b17-vox08e-plan-ruling.md`, whose G1 to G8 are part of this scope.
 
-**Built (review).** Built on main after VOX-12, to the ruling's G1 to G8, in two commits: the
+**Built.** Built on main after VOX-12, to the ruling's G1 to G8, in two commits: the
 catch-up with the gate still on, then the gate's removal.
 - **Server (G1, G3).** One catch-up a client, in a row with its byte bucket and region cursor,
   pruned with the connection. The flush runs, in order: the prune; the full-queue rule (a client
@@ -1724,11 +1728,13 @@ catch-up with the gate still on, then the gate's removal.
 Not verified here: the reference machine, and instrumented `cargo fuzz` runs beyond the short
 runs in the PR.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch53-ruling.md` B3: MARK WITH FILING (VER-45, a nightly `cargo fuzz` run); the reference machine is VER-20's VOX-08e line; the ruling's 120 s `cargo fuzz` runs of `voxel_page_assembly` and `server_rpc` at 0d563740's tree, exit 0 with no artefact (batch53-ruling Q3); record `reviews/done-sweep/VOX-08e.md`, built in #878 (`efb1b591`), filed in #861 (`f10b246d`), merged tree = #878's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
+
 ### VOX-12 The voxel sync pass's cost
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-08d | review |
+| P4m | S | VOX-08d | done |
 
 **Goal.** Filed by VOX-08d under `reviews/p4m-b16d-vox08d-plan-ruling.md` R9. The server's sync
 pass, the first step of `flush_voxel_server`, asks `ReplicationServer::multicast_reaches` once
@@ -1750,7 +1756,7 @@ and `cargo run -p xtask -- ci` pass.
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Performance budgets, Integration points:
 replication).
 
-**Built (review).** Plan `reviews/p4m-b17-vox12-plan.md`, approved with conditions 1 to 5.
+**Built.** Plan `reviews/p4m-b17-vox12-plan.md`, approved with conditions 1 to 5.
 - **Replication: one read-only accessor.** `ReplicationServer::multicast_reached(conn)` yields
   every entity a multicast queued now would reach on `conn`, in ascending `NetEntity` order: the
   client's relevant list (grace included) filtered by the same `sendable` rule
@@ -1775,11 +1781,13 @@ replication).
   reference-machine figure is carried to VER-20. `prune`, which is O(clients²), takes about
   4 µs of that (0.107 ms with it removed), so it is filed as VOX-13 rather than changed here.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch52-ruling.md` B1: MARK WITH CARRY (VER-20, the reference machine's sync-pass figure); record `reviews/done-sweep/VOX-12.md`, built in #871 (`041b4cfb`), merged tree = #871's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
+
 ### VOX-13 The voxel server's connection prune
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VOX-12 | review |
+| P4m | XS | VOX-12 | done |
 
 **Goal.** Filed by VOX-12 (`reviews/p4m-b17-vox12-plan.md`, condition 3). `VoxelNetServer::prune`
 asks `core.clients().any(..)` for every key of five per-connection maps on every send, which is
@@ -1793,7 +1801,7 @@ euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Memory).
 
-**Built (review).** Provisional on: VOX-12 (review).
+**Built.** Provisional on: VOX-12 (done).
 - **The walk.** `prune` asks a `ClientWalk`, a peekable `ReplicationServer::clients()`, about
   each map's keys in ascending order: the early check is one `all_clients` walk a map, and each
   `retain` is one walk, since `BTreeMap::retain` visits keys in order. `stats.rejected`, keyed by
@@ -1813,11 +1821,13 @@ euc_voxel_net` and `cargo run -p xtask -- ci` pass.
   0.122 to 0.139 ms on main at the same tree otherwise. The container is noisy, so this is a
   direction, not a figure; the reference-machine figure stays with VER-20.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch53-ruling.md` B4: MARK; the reference-machine figure is VER-20's VOX-12 line; record `reviews/done-sweep/VOX-13.md`, built in #887 (`72c193ba`) with its review follow-ups in #891 (`d3ad115a`), merged trees = #887's and #891's heads, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
+
 ### VOX-14 Warn when the catch-up buffer cannot cover the rates
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VOX-08e | review |
+| P4m | XS | VOX-08e | done |
 
 **Goal.** Filed by the #878 review (`reviews/p4m-b17-pr878-review.md`, N2). A client buffers the
 batches above a catch-up's seq within `MAX_ASSEMBLY_BUFFER_BYTES` (4 MiB), a constant because a
@@ -1837,7 +1847,7 @@ none; `cargo test -p euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Catch-up and resync, Memory).
 
-**Built (review).** Provisional on: VOX-08e (review).
+**Built.** Provisional on: VOX-08e (done).
 - **The bound.** The server keeps its largest region's `max_encoded_len()` over every field,
   updated as a field is added, and checks it with the rate clamps (install, `set_params`,
   `set_budget_kbps_avg`, a field added). A catch-up's messages are `B` plus each page's header
@@ -1853,11 +1863,13 @@ none; `cargo test -p euc_voxel_net` and `cargo run -p xtask -- ci` pass.
   catch-up messages) none at a ratio of 5 and one at 6, which matches the "up to 5" in
   `MAX_ASSEMBLY_BUFFER_BYTES`'s doc.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch54-ruling.md` B3: MARK; nothing carried (the VER-20 line #883 added is VOX-08e's); record `reviews/done-sweep/VOX-14.md`, filed in #883 (`8c3350a6`), built in #887 (`72c193ba`), merged trees = #883's and #887's heads, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
+
 ### VOX-10 Voxel agent surface
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VOX-06 | review |
+| P4 | S | VOX-06 | done |
 
 **Scope.** The `voxel.*` tools in the engine MCP server: inspect a bake file or baked field (its
 size, chunks, levels, quads per level, atlas), preview a chunk or the whole field at a level as
@@ -1874,7 +1886,7 @@ value at line 219), `euc_ecs/src/agent_surface.rs` (line 152), `euc_script/src/m
 60) and `euc_script/src/reflected.rs` (the conversion table at line 70). Add both names to each
 when this package is expanded, or in a small follow-up before it.
 
-**Expanded and built (review).** Expanded against `euc_engine_mcp` as it is now (the engine
+**Expanded and built.** Expanded against `euc_engine_mcp` as it is now (the engine
 server registers a surface per module crate's `tools` feature):
 - `euc_voxel_bake::VoxelSurface::new(root)` behind a new `tools` feature, registered in
   `euc_engine_mcp`. Four tools, each documented in the module spec's new "Agent surface" table:
@@ -1932,16 +1944,18 @@ Tests:
 - `small_signed_integers_have_a_schema_and_read` (`euc_agent_surface`).
 - `small_signed_integers_are_int_pins` (`euc_script`).
 
-Provisional on: VOX-06 (review), whose bake file, baked format and cook step these tools read
+Provisional on: VOX-06 (done), whose bake file, baked format and cook step these tools read
 and run. VOX-10 is not marked `done` before VOX-06 is. It carries VOX-06's open person checks:
 the `euc_voxel_bake` row and peer edge in `engine/layers.ron`, the golden of
 `the_same_field_gives_the_same_bytes` on another platform, and provenance as
-`Origin::Procedural` with the asset type `euc.voxel.baked`.
+`Origin::Procedural` with the asset type `euc.voxel.baked`. VOX-06's ruling settled them (batch48-ruling-a A9; batch49-ruling-b B11).
 
 Person check: the permission split, and that `voxel_bake` writes no project file (approved by
 delegated check in `reviews/p4-pr941-review.md`).
 
 **Spec.** Evolution path v2; engine-mcp spec (tool registration); VOX-06.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B11: MARK; record `reviews/done-sweep/VOX-10.md`, built in #941 (`5b153107`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Reviewed in `reviews/p4-pr941-review.md` (APPROVE). Every dependency is `done`.
 
 ### VOX-11 Saved chunk edits record the chunk size
 
@@ -2067,6 +2081,46 @@ non-regular file where the platform allows it.
 **Done when.** `cargo test -p euc_voxel_bake`; `cargo run -p xtask -- ci`.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md); VOX-10 above.
+
+### VOX-16 The voxel keyframe sink's memory bound
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | REPL-41 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch54-ruling.md` B1 (S1, S2, N1), the security review
+of REPL-41. `read_regions` allocates a page table (`vec![None; pages]`, up to 65 entries) for
+each new region key on its first page and charges only the page's payload to `seed.bytes`, and
+an empty payload is accepted. So a crafted replay with a voxel source grows the seed without
+limit within one keyframe tick, up to `MAX_TICK_MESSAGES` records: 200,000 empty pages
+(4.4 MB of records) grew a client by 324 MB with `seed.bytes` at 0
+(`ci-logs/sweep2/extra-b54-ruler.log`). `MAX_SEED_BYTES`'s doc claims a bound that does
+not hold. Version 2 replays and the sink are also unfuzzed.
+
+**Scope.**
+- Charge every region's page table and entry to the seed's bound when the region is first
+  seen, so the bound covers what the seed holds and not only its payload; refuse a page whose
+  payload is empty or, but for the last page, shorter than `PAGE_BYTES`; refuse past the bound
+  before allocating. The source's output does not change (pages are full but for the last).
+- `euc_replication`: `ReplayHeader::decode` applies the `module::Name` rule
+  (`check_name`) to a file's source names, so names that reach logs and errors are printable.
+- Fuzzing: version 2 seeds for `replay_file`, written by the replay tests, and a path that
+  installs the voxel sink (`replay_file` with a voxel registry, or a target of its own beside
+  `voxel_page_assembly`); `tests/fuzz_seeds.rs` writes and runs the seeds.
+
+**Tests.** A unit test that many empty and short pages with new keys are refused once the
+charged bound is reached, and that RSS or a counting allocator stays within the bound; the
+existing `keyframe.rs` tests and `a_seek_shows_the_field_as_it_was_at_the_tick_sought` pass
+unchanged; a header test that a non-`module::Name` source name is refused.
+
+**Done when.** `cargo test -p euc_voxel_net` and `-p euc_replication`; the fuzz seeds test;
+`cargo run -p xtask -- ci`.
+
+**Review.** Security: a decoder of bytes a game did not make. Networking code gets a person's
+review. Must land before a game loads replays it did not record.
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md) (replay keyframes);
+[replication.md](../../modules/networking/replication.md) (format version 2).
 
 ## Module rules for implementers
 
