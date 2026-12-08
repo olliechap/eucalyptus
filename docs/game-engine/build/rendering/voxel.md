@@ -49,7 +49,7 @@
   done); a client that missed a region's batches gets it as one snapshot, paged under its own
   budget share, and resyncs on a gap, and the server and the follow are in every build
   (VOX-08e, done). The connection prune is one merge-walk a map, and the server warns once
-  when its rates can overflow a client's catch-up buffer (VOX-13, done; VOX-14, review).
+  when its rates can overflow a client's catch-up buffer (VOX-13 and VOX-14, done).
   The `voxel_*` agent tools inspect, preview, bake and try edits on bake files and baked fields
   (VOX-10, done).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades.
@@ -1827,7 +1827,7 @@ euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VOX-08e | review |
+| P4m | XS | VOX-08e | done |
 
 **Goal.** Filed by the #878 review (`reviews/p4m-b17-pr878-review.md`, N2). A client buffers the
 batches above a catch-up's seq within `MAX_ASSEMBLY_BUFFER_BYTES` (4 MiB), a constant because a
@@ -1847,7 +1847,7 @@ none; `cargo test -p euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Catch-up and resync, Memory).
 
-**Built (review).** Provisional on: VOX-08e (review).
+**Built.** Provisional on: VOX-08e (done).
 - **The bound.** The server keeps its largest region's `max_encoded_len()` over every field,
   updated as a field is added, and checks it with the rate clamps (install, `set_params`,
   `set_budget_kbps_avg`, a field added). A catch-up's messages are `B` plus each page's header
@@ -1862,6 +1862,8 @@ none; `cargo test -p euc_voxel_net` and `cargo run -p xtask -- ci` pass.
   `set_budget_kbps_avg` and 10 ticks; at `MAX_REGION_PIXELS` with texels (about 824 KB of
   catch-up messages) none at a ratio of 5 and one at 6, which matches the "up to 5" in
   `MAX_ASSEMBLY_BUFFER_BYTES`'s doc.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch54-ruling.md` B3: MARK; nothing carried (the VER-20 line #883 added is VOX-08e's); record `reviews/done-sweep/VOX-14.md`, filed in #883 (`8c3350a6`), built in #887 (`72c193ba`), merged trees = #883's and #887's heads, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### VOX-10 Voxel agent surface
 
@@ -2079,6 +2081,46 @@ non-regular file where the platform allows it.
 **Done when.** `cargo test -p euc_voxel_bake`; `cargo run -p xtask -- ci`.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md); VOX-10 above.
+
+### VOX-16 The voxel keyframe sink's memory bound
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | REPL-41 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch54-ruling.md` B1 (S1, S2, N1), the security review
+of REPL-41. `read_regions` allocates a page table (`vec![None; pages]`, up to 65 entries) for
+each new region key on its first page and charges only the page's payload to `seed.bytes`, and
+an empty payload is accepted. So a crafted replay with a voxel source grows the seed without
+limit within one keyframe tick, up to `MAX_TICK_MESSAGES` records: 200,000 empty pages
+(4.4 MB of records) grew a client by 324 MB with `seed.bytes` at 0
+(`ci-logs/sweep2/extra-b54-ruler.log`). `MAX_SEED_BYTES`'s doc claims a bound that does
+not hold. Version 2 replays and the sink are also unfuzzed.
+
+**Scope.**
+- Charge every region's page table and entry to the seed's bound when the region is first
+  seen, so the bound covers what the seed holds and not only its payload; refuse a page whose
+  payload is empty or, but for the last page, shorter than `PAGE_BYTES`; refuse past the bound
+  before allocating. The source's output does not change (pages are full but for the last).
+- `euc_replication`: `ReplayHeader::decode` applies the `module::Name` rule
+  (`check_name`) to a file's source names, so names that reach logs and errors are printable.
+- Fuzzing: version 2 seeds for `replay_file`, written by the replay tests, and a path that
+  installs the voxel sink (`replay_file` with a voxel registry, or a target of its own beside
+  `voxel_page_assembly`); `tests/fuzz_seeds.rs` writes and runs the seeds.
+
+**Tests.** A unit test that many empty and short pages with new keys are refused once the
+charged bound is reached, and that RSS or a counting allocator stays within the bound; the
+existing `keyframe.rs` tests and `a_seek_shows_the_field_as_it_was_at_the_tick_sought` pass
+unchanged; a header test that a non-`module::Name` source name is refused.
+
+**Done when.** `cargo test -p euc_voxel_net` and `-p euc_replication`; the fuzz seeds test;
+`cargo run -p xtask -- ci`.
+
+**Review.** Security: a decoder of bytes a game did not make. Networking code gets a person's
+review. Must land before a game loads replays it did not record.
+
+**Spec.** [voxel.md](../../modules/rendering/voxel.md) (replay keyframes);
+[replication.md](../../modules/networking/replication.md) (format version 2).
 
 ## Module rules for implementers
 
