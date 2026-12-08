@@ -178,7 +178,7 @@ history's `MTED` edit log. The meta also holds each other file's BLAKE3 and is w
 save that stopped part way is refused as a torn cell (`TerrainCookError::TornSource`, naming the
 cell and files) instead of opening as a mix of two saves (TERR-31, review).
 
-Saves under a game's content folder (TERR-28, review): `TerrainDocument::save_in_content` and
+Saves under a game's content folder (TERR-28, done): `TerrainDocument::save_in_content` and
 `write_source_dir_in_content` take the content root and check the source folder with
 `euc_asset_db::content_write_target` before anything is written, so a folder whose parent links
 out of the content folder, that is itself a link, or that leads out through `..` is refused with

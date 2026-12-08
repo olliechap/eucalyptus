@@ -3311,7 +3311,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | TERR-20, ADB-10 | review |
+| P4m | XS | TERR-20, ADB-10 | done |
 
 **Goal.** The first production caller that saves terrain source tiles under a game's content
 folder (the studio, or an MCP tool) cannot be led out of it. Filed by the ADB-10 review of #751
@@ -3328,7 +3328,7 @@ checks each cell's files against `dir`, not `dir` against the content folder.
 folder links out of the content root is refused and nothing appears outside;
 `a_terrain_save_through_dot_dot_is_refused` on every platform.
 
-**Built (review).** No production terrain save exists yet, so this WP adds the content form now
+**Built.** No production terrain save exists yet, so this WP adds the content form now
 and the first one calls it. `TerrainDocument::save_in_content(content_root, dir)` and
 `write_source_dir_in_content(content_root, dir, sources, meta)` check `dir` with
 `euc_asset_db::content_write_target(content_root, dir)` before anything is written: the nearest
@@ -3347,6 +3347,8 @@ must be a plain name (no `..`), and `dir` must not itself be a link. Then they w
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (source tiles on disk);
 [asset-database.md](../../modules/assets/asset-database.md) (content writes, ADB-10).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row TERR-28; record `reviews/done-sweep/TERR-28.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### TERR-29 Terrain payloads stage in the cell arena
 

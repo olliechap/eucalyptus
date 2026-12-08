@@ -34,7 +34,7 @@
   feature, the wire unchanged; `bench_seal_send` and `bench_recv_open` exist, and a P3 row
   proposal waits on a reference-VM run (TRAN-11, review). The send and receive hot path
   allocates nothing after warm-up, through free lists of datagrams, bodies and payloads
-  (TRAN-12, review). The used-token cache refuses new connections with `ServerFull` when it is
+  (TRAN-12, done). The used-token cache refuses new connections with `ServerFull` when it is
   full of unexpired ids and never evicts one (TRAN-13, done). The handshake limiter keys an
   IPv6 source by its /64 and an IPv4-mapped address as its IPv4 address (TRAN-14, done).
 - Every MNP datagram starts with a byte in `0x80`–`0xBF`; anything else is counted as foreign and
@@ -523,7 +523,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-11 | review |
+| P3b | M | TRAN-11 | done |
 
 **Goal.** After warm-up, a server or client `Connection::send`, `Endpoint::poll` and
 `Endpoint::flush` allocate nothing (the module spec's "Allocations on send/receive hot path: 0"
@@ -579,7 +579,7 @@ shape. If a public change proves unavoidable, stop and ask.
 `cargo test --release -p euc_transport -- --ignored bench_`; `cargo run -p xtask -- ci`.
 
 **Review.** Not a crypto or wire change.
-Person check: the padding and nonce rules (R6 of reviews/tran11-expansion-review.md) against `probe_padding_is_zero_after_a_pooled_buffer_held_data` and `seal`, or a delegated review.
+Person check (delegated, Decision Maker, 2026-12-02: met on main, closed by delegated review, reviews/done-sweep/batch35-ruling-security.md TRAN-12 (a)): the padding and nonce rules (R6 of reviews/tran11-expansion-review.md) against `probe_padding_is_zero_after_a_pooled_buffer_held_data` and `seal`, or a delegated review.
 
 **Built.** As the steps say, with three additions the count found: the sent ring's per-packet
 lists circulate through 64 spares per connection instead of being made on the ring's first lap;
@@ -601,9 +601,11 @@ so the check before the window waits up to about 5 s for the count; the check af
 (reviews/allocfix-pr313-review.md, B1).
 
 **Still open.**
-- Person check: rerun `cargo test --release -p euc_transport -- --ignored bench_` on the reference VM with TRAN-11's row proposal.
+- Person check (carried to VER-20, reviews/done-sweep/batch35-ruling-security.md): rerun `cargo test --release -p euc_transport -- --ignored bench_` on the reference VM with TRAN-11's row proposal.
 - A count through `TransportPlugin` and `UdpIo` on a client.
 - Reporting pooled bytes under `MemTag::Network` ("Buffer usage reports" in Dependencies).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK WITH CARRY): the padding and nonce rules (R6) checked by delegated review; the `bench_` run passes at 370b9143 (`extra-b35.log` L48 to L66, exit L131); carry: the reference-VM bench to VER-20; record `reviews/done-sweep/TRAN-12.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### TRAN-13 Used-token cache fails closed
 
@@ -1266,7 +1268,7 @@ ruling).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Goal.** An investigation. In the `cross_continent` soaks (`euc_gameplay_net`'s
 `tests/anticheat.rs`, 8 bots), every honest connection's `malformed_packets` counter grows by
@@ -1292,7 +1294,9 @@ before code 9 (`MALFORMED_PACKETS`) is used as evidence. `cargo test -p euc_tran
 
 **Review.** Filed by the ACHT-10 PR review (N1, 2026-11-13).
 
-**Built (review).** The malformed packet every honest connection counted on `cross_continent` at about tick 488 was an upstream duplicate: the profile duplicates 0.1% of upstream datagrams, the copy fails the replay window in `Endpoint::on_connection_packet`'s `screen` branch, and that branch counted it as malformed as well as replayed. A sequence the window has already seen now counts in `replays_rejected` only. An honest connection can count replays (about one per 16 s on `cross_continent` at 60 datagrams a second) and no malformed packet. Test: `tests/transport.rs` `a_duplicated_datagram_is_a_replay_and_not_malformed`, on one loopback connection with the soak's link, and with upstream duplication off there is no replay. ACHT-07 can use code 9 (`MALFORMED_PACKETS`) as evidence once this lands.
+**Built.** The malformed packet every honest connection counted on `cross_continent` at about tick 488 was an upstream duplicate: the profile duplicates 0.1% of upstream datagrams, the copy fails the replay window in `Endpoint::on_connection_packet`'s `screen` branch, and that branch counted it as malformed as well as replayed. A sequence the window has already seen now counts in `replays_rejected` only. An honest connection can count replays (about one per 16 s on `cross_continent` at 60 datagrams a second) and no malformed packet. Test: `tests/transport.rs` `a_duplicated_datagram_is_a_replay_and_not_malformed`, on one loopback connection with the soak's link, and with upstream duplication off there is no replay. ACHT-07 can use code 9 (`MALFORMED_PACKETS`) as evidence once this lands.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m3-ruling.md` row TRAN-20; MARK WITH FILING; the security person check (#626 K2) given in the ruling; F1, the result recorded in ACHT-10's Built note, made in the same change; record `reviews/done-sweep/TRAN-20.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### TRAN-21 The round trip recovers after a step up in latency
 
@@ -1752,7 +1756,7 @@ sample (Karn).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | TRAN-21 | review |
+| P4m | M | TRAN-21 | done |
 
 **Goal.** Filed by TRAN-21's ruling (N2). With TRAN-21, late samples reach `Congestion::on_rtt`.
 After a step from 40 ms to 300 ms round trip, the 10 s min-RTT window reads the step as 260 ms
@@ -1773,13 +1777,15 @@ rate) still cuts as today.
 
 **Review.** A plan ruling before code.
 
-**Built (review).** Congestion control tells a route change from queuing (rulings J5, J8, J11). A run of samples over the queuing threshold whose last four are flat (spread at most half the threshold or a tenth of their least), with no real loss since the run began, is a route step: the base rises to their least sample and the ceiling returns to its value when the run began, undoing one cut at most, at most once per 10 s, counted in `route_changes`. Cuts are a round trip apart, by the longer of `srtt` and the newest sample, at most 800 ms; a cut held back counts in `congestion_cuts_held`. The supported-round-trip verdict reads the least measured round trip, which a step does not raise. Path MTU discovery takes back a black-hole loss that a late ack proves spurious, within the count it was in. `set_route_rule_off` restores the old rule. Tests: `tests/late_acks.rs` `a_route_step_is_not_read_as_queuing` (20 to 150 ms each way: one cut, the ceiling back within 10% in 3 s; with the rule off 124 cuts), `stats::tests::alternating_steps_lift_no_ceiling` and `a_run_with_a_loss_is_not_a_route_step`, `pmtu::tests::a_loss_acked_late_stops_counting` and `a_take_back_from_a_restarted_count_undoes_nothing`, and the bottleneck test rebaselined to where the ceiling, the queue and the losses settle.
+**Built.** Congestion control tells a route change from queuing (rulings J5, J8, J11). A run of samples over the queuing threshold whose last four are flat (spread at most half the threshold or a tenth of their least), with no real loss since the run began, is a route step: the base rises to their least sample and the ceiling returns to its value when the run began, undoing one cut at most, at most once per 10 s, counted in `route_changes`. Cuts are a round trip apart, by the longer of `srtt` and the newest sample, at most 800 ms; a cut held back counts in `congestion_cuts_held`. The supported-round-trip verdict reads the least measured round trip, which a step does not raise. Path MTU discovery takes back a black-hole loss that a late ack proves spurious, within the count it was in. `set_route_rule_off` restores the old rule. Tests: `tests/late_acks.rs` `a_route_step_is_not_read_as_queuing` (20 to 150 ms each way: one cut, the ceiling back within 10% in 3 s; with the rule off 124 cuts), `stats::tests::alternating_steps_lift_no_ceiling` and `a_run_with_a_loss_is_not_a_route_step`, `pmtu::tests::a_loss_acked_late_stops_counting` and `a_take_back_from_a_restarted_count_undoes_nothing`, and the bottleneck test rebaselined to where the ceiling, the queue and the losses settle.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m3-ruling.md` row TRAN-25; record `reviews/done-sweep/TRAN-25.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### TRAN-26 The unit RTO allows for the peer's ack delay
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TRAN-21 | review |
+| P4m | S | TRAN-21 | done |
 
 **Goal.** Filed by TRAN-21's review (F5, deviation 2). A reliable unit is resent after
 `srtt + 4 × rttvar`, with no allowance for the peer's ack delay (up to one tick), so a few units
@@ -1794,7 +1800,9 @@ still resent within one RTO plus the allowance.
 
 **Review.** A plan ruling before code.
 
-**Built (review).** The peer's claimed ack delay is clamped to `MAX_ACK_DELAY_ALLOWANCE_US` (100 ms) where it is subtracted from a sample, and kept in a 10 s max window: the unit resend timeout is `rto` plus that window's largest delay, under the 1 s cap, and the loss limit is that timeout plus twice the minimum RTO, so a unit is never resent or declared lost before an ack the peer is allowed to delay (RFC 9002's `max_ack_delay`). `set_ack_delay_allowance_off` restores the old rule for the pin proofs. Tests: `endpoint::tests::a_hostile_ack_delay_is_clamped`, `a_unit_is_resent_after_its_rto_and_the_peer_ack_delay`; the 300 ms route sends no unit twice after warm-up.
+**Built.** The peer's claimed ack delay is clamped to `MAX_ACK_DELAY_ALLOWANCE_US` (100 ms) where it is subtracted from a sample, and kept in a 10 s max window: the unit resend timeout is `rto` plus that window's largest delay, under the 1 s cap, and the loss limit is that timeout plus twice the minimum RTO, so a unit is never resent or declared lost before an ack the peer is allowed to delay (RFC 9002's `max_ack_delay`). `set_ack_delay_allowance_off` restores the old rule for the pin proofs. Tests: `endpoint::tests::a_hostile_ack_delay_is_clamped`, `a_unit_is_resent_after_its_rto_and_the_peer_ack_delay`; the 300 ms route sends no unit twice after warm-up.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m3-ruling.md` row TRAN-26; record `reviews/done-sweep/TRAN-26.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### TRAN-27 Count and mitigate kernel receive-buffer overruns
 
@@ -1997,7 +2005,7 @@ passes. Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | TRAN-01 | review |
+| P3b | XS | TRAN-01 | done |
 
 **Goal.** Filed by the TRAN-02 done ruling (Decision Maker, 2026-11-22). On Ollie's Windows run (`ci-logs/tran02-windows-surface-r1.log`
 and `-r2.log`) `net_codec_alloc` passed on its own and failed with 1 allocation when built with
@@ -2033,6 +2041,8 @@ process-wide with no thread check and is left for its owner (security). Tests:
 counted, nesting, a panic restores the flag); with a thread allocating 200,000 times during
 `net_codec_alloc`'s window the test still passed, and an allocation in the codec loop fails it.
 `cargo test -p euc_platform -p euc_transport` passes on Linux.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK): `euc_memory` signed at `reviews/pr580-handover-tran30-review.md` :77; since then `global.rs` changed by one test rename (9400cddd); record `reviews/done-sweep/TRAN-30.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### TRAN-31 `Connected` names the response it answers
 
@@ -2131,7 +2141,7 @@ R17 and Addendum A); no handshake byte changes, and the client half is TRAN-33.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | TRAN-31 | review |
+| P4m | M | TRAN-31 | done |
 
 **Goal.** Filed by the TRAN-31 plan ruling (Q3). TRAN-31 made the server's handshake seed exact;
 the client's is still a bound on routes over about 100 ms, because the client resends its
@@ -2149,7 +2159,7 @@ WP; a person decides.
 
 **Review.** A plan ruling before code; a handshake change needs a person (module rule 3).
 
-**Built (review).** The mirror of TRAN-31, no handshake byte changed (plan `plans/tran33-plan.md`, ruling `reviews/tran33-plan-ruling.md`).
+**Built.** The mirror of TRAN-31, no handshake byte changed (plan `plans/tran33-plan.md`, ruling `reviews/tran33-plan-ruling.md`).
 - **Server.** `on_response` records the accepted `ChallengeResponse` in the ack state (`track_response`, C1), so its first keep-alive carries `ack <response seq>`. A repeated response from the connected client goes through `screen`'s sequence rule (`screen_seq`: the replay window and the `MAX_SEQ_AHEAD` bound, a refusal counted in `replays_rejected`, C3), is marked in the replay window, and enters the ack state only while no data packet has been tracked (C4). It sets no `ack_dirty`, so it adds no datagram (C5), and it still gets its `Connected` (C6). These are the two protected lines in `endpoint.rs` (C1, C2).
 - **Client.** It keeps its response sends in the same 16-entry handshake ring the server keeps its `Connected` copies in (one ring, renamed in its own commit). After a single response it seeds exactly at `Connected`, as TRAN-24 did. After several it holds its round trip open past `Connected` and closes it on the server's first packet: exact when that packet's newest ack names a response in the ring and the sample is within the bound; otherwise the bound, timed from the first response to `Connected`'s arrival (D6). A named sample longer than the bound can only come from an ack delay cut by the 100 ms clamp (the naming packet came long after, its earlier ones lost), so it seeds the bound: without that, one 30%-loss `heavy_loss` seed seeded 348 ms on a 60 ms link and no longer connected in 200 ticks. The hold holds only loss verdicts and unit resends, for at most `HANDSHAKE_HOLD_US` (1 s) after `Connected`; past it the round trip closes with the bound and `handshake_holds_expired` counts it (D3). The ring is reset at the fallback to the token's next address and at the first `Challenge` (D1).
 - **Switch.** `faults::set_response_ack_off` restores TRAN-31's client and server; the replay check on a repeated response stays, since it has no timing effect (C8).
@@ -2159,11 +2169,13 @@ WP; a person decides.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (handshake).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m3-ruling.md` row TRAN-33; record `reviews/done-sweep/TRAN-33.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ### TRAN-32 Count the handshake holds that end on the cap
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TRAN-24 | review |
+| P4m | S | TRAN-24 | done |
 
 **Goal.** Filed by the PR #626 review (K3, `reviews/p4m-b3a-pr626-review.md`). Ruling J7 asked for
 a count of the server's handshake loss holds that end on the 1 s cap (`HANDSHAKE_HOLD_US`), not by
@@ -2178,7 +2190,7 @@ covers it only if nothing on J2's list changes; otherwise a person (module rule 
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (handshake).
 
-**Built (review).** `TransportStats::handshake_holds_expired`: a loss scan held by the handshake
+**Built.** `TransportStats::handshake_holds_expired`: a loss scan held by the handshake
 marks the connection holding; the first scan after that is not held raises the count if the
 round trip is still open (no sample, no client packet after `Connected`), so it ends on the cap,
 once a connection. Nothing on J2's list changes: the hold's condition is the same predicate split
@@ -2186,6 +2198,8 @@ in two (`handshake_unclosed`, and the time since `Connected` under `HANDSHAKE_HO
 wire byte, verdict or resend changes. Tests: `the_handshake_hold_ends_after_a_second` counts 1;
 `tests/late_acks.rs` `a_long_route_from_the_start_is_acked` holds (`handshake_loss_holds > 0`)
 and closes in time with 0, at the first round trip and at the end.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m3-ruling.md` row TRAN-32; record `reviews/done-sweep/TRAN-32.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### TRAN-34 A WebTransport client transport
 

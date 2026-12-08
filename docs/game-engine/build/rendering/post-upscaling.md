@@ -18,7 +18,7 @@
   rule winning (POST-04, done). TAAU from `r.post.scale` with a thin-feature lock, a bilinear
   fallback and a 67% competitive floor; the renderer's render-scale hook (POST-03, review).
   Depth of field, motion blur, chromatic aberration, vignette, flare ghosts, lens dirt and grain,
-  each off by default (POST-07, review).
+  each off by default (POST-07, done).
   scRGB and HDR10 output, the grade baked on the GPU, log LUTs and a Rec. 2020 working space
   (POST-08, review).
   Post volumes and per-camera overrides, with a stack, parameters and grading LUT a view
@@ -585,7 +585,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | — | review |
+| P4 | L | — | done |
 
 **Goal.** A camera can blur what is out of focus, smear what moves, and show its lens: depth of
 field from a physical lens, motion blur along the motion vectors, and chromatic aberration,
@@ -798,8 +798,10 @@ Still open:
   screenshots (`evidence/post07-ollie-2026-12-01/` in the project files, `01` to `09`). This
   is his visual approval of POST-07, and with it the test bounds above stand unchanged. No
   stored picture was approved as a golden.
-- Person check: time `post.dof.*` at 4K on the reference GPU against the spec's 0.8 ms target
+- Person check (delegated, Decision Maker, 2026-12-02): Carried to VER-20 (reviews/done-sweep/batch34-ruling.md P2). Time `post.dof.*` at 4K on the reference GPU against the spec's 0.8 ms target
   (1.2 ms limit) for the cinematic tier, and `post.mblur.*`, which has no budget row yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 7 and Q2: the look approved by Ollie (#909); carry: the 4K timing to VER-20 (P2); record `reviews/done-sweep/POST-07-b34.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### POST-08 HDR output and wide-gamut grading
 
@@ -1664,21 +1666,23 @@ required.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | POST-05 | review |
+| P4m | S | POST-05 | done |
 
 **Goal.** Filed from the review of PR #702 and planned in the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`, POST-21). `PostStack::apply_setting` clamped each number setting to bounds written in code, which disagreed with `post-upscaling.settings.ron`: `r.post.drs_target_ms` from 1 against the file's 4, and `drs_min_scale` and `drs_max_scale` from 0.33 against the file's 0.5. The settings file is the one source of truth for a range: take the bounds from it, built in with `include_str!` (the kernel's `euc_kernel/src/settings.rs` precedent). The competitive profile's `rules.check` path in `try_setting` does not change (module rule 2).
 
 **Tests.** Every number `r.post.*` key in the settings file, read from the file rather than a hand-kept list, clamps `min - ε` to `min` and `max + ε` to `max`, and keeps a value inside its range.
 
-**Built (review).** `euc_post::bounds` builds the file in (`POST_SETTINGS`) and reads every `Float` and `Int` range once (`number_ranges`); `bounds::clamp` is the only clamp for `r.post.scale`, `taa_gamma`, the four DRS numbers, `exposure_compensation`, `paper_white`, `hdr_peak_nits`, `sharpen` and `colorblind_strength`, and a key the file gives no range is not applied. `try_setting`'s profile check is unchanged. Test: `stack::tests::every_number_setting_is_clamped_to_the_files_range` (it fails on the old clamps at `drs_target_ms`).
+**Built.** `euc_post::bounds` builds the file in (`POST_SETTINGS`) and reads every `Float` and `Int` range once (`number_ranges`); `bounds::clamp` is the only clamp for `r.post.scale`, `taa_gamma`, the four DRS numbers, `exposure_compensation`, `paper_white`, `hdr_peak_nits`, `sharpen` and `colorblind_strength`, and a key the file gives no range is not applied. `try_setting`'s profile check is unchanged. Test: `stack::tests::every_number_setting_is_clamped_to_the_files_range` (it fails on the old clamps at `drs_target_ms`).
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (settings), and its settings file.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row POST-21; record `reviews/done-sweep/POST-21.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### POST-22 Post GPU memory at 4K within its limit
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | POST-17 | review |
+| P4m | M | POST-17 | done |
 
 **Goal.** Filed by POST-17. Post's Performance budgets set its GPU memory at a 4K output to 180 MB
 (hard limit 240 MB), but one TAA view's history pairs alone are 332 MB there (`post.taa` and
@@ -1753,8 +1757,8 @@ its ruling (`reviews/p4m-b15-plan-ruling.md`, C1 to C5 and Q3).
   still measured allocations held to POST-22; the "Post GPU memory at 4K" row (180/240 MB) is
   unchanged; `verify/baselines` and the settings file are untouched.
 
-Still open:
-- Person check: post's GPU memory at a 4K output, after both format changes, over the 240 MB
+Recorded:
+- Done (delegated, Decision Maker, 2026-12-02, reviews/done-sweep/batch35-ruling-rhi.md): the measured case went to a person; Ollie chose the compact colour history and a raised limit on 2026-12-01, built as POST-23 (#906, reviews/p4m-pr906-review.md, 300 MB approved there). The 4K miss closes with POST-23. euc_rhi `Device::labelled_bytes`: architect sign-off in reviews/p4m-b15c-pr849-review.md :126. The case as measured: post's GPU memory at a 4K output, after both format changes, over the 240 MB
   hard limit in two of three cases under either accounting. `post_gpu_memory_at_4k` prints
   both under `--nocapture`: the whole-slot total counts every graph slot holding a `post.*`
   texture in full, and the post-added total leaves out the slots a renderer texture shares
@@ -1777,8 +1781,12 @@ Still open:
   No WP is filed; the person's choice files the one that builds it.
   - Chosen (Ollie, 2026-12-01, in the project chat: "whatever is best" on the recommendation):
     the first option plus a modest raise of the limit. Built as POST-23.
+
+Still open:
 - Still open for P7: the 180 MB target ("all target budgets met", v3).
 - Not tested: a surface past 65.5 km (no disocclusion is detected there).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK): the measured case went to a person and POST-23 (#906) builds the choice; `Device::labelled_bytes` signed off in `reviews/p4m-b15c-pr849-review.md` :126; record `reviews/done-sweep/POST-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### POST-23 TAA history in a compact colour format, and the 4K memory limit at 300 MB
 

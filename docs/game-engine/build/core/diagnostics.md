@@ -452,7 +452,7 @@ Still open:
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (metrics).
 
 **Built (review).** Plan `plans/p4m-b15-plan.md` PR A as amended by `reviews/p4m-b15-plan-ruling.md` D1 to D5 and Q1. `Metrics::recorder(&self) -> MetricRecorder` returns a handle on this thread's shard for that `Metrics`, the same thread-local entry the keyed `record` uses (D2), made and registered on first use; if the thread-locals are gone (thread teardown) it gets a fresh shard registered only in the `Metrics`, which only it writes. `MetricRecorder::record(key, value)` is the slot's index arithmetic, one `OnceLock::get` and the writes. The handle holds `PhantomData<*const ()>`, so it is neither `Send` nor `Sync` (D1; two `compile_fail` doctests, sending it and sharing it by reference), and holds its shard, so one that outlives its `Metrics` is safe and records into a shard no one reads. `Slot::add` is single-writer: relaxed loads and stores, the count and bucket by `wrapping_add` as `fetch_add` did, and the sum the same expression as before, so totals are bit-identical (D3); the single-writer invariant is stated on `Slot`, `MetricRecorder` and the module docs in place of the `try_update` comment, with what a merge during recording may see. The keyed `record` works on the borrowed shard inside `try_with`, with no `Arc` clone, and keeps its first-call registration. The recorder is scoped, one per job, batch or frame update; it cannot live in a world system or a resource, which need `Send + Sync` (D4). No engine code calls `Metrics::record` today, so no caller changes. Tests: the existing `metrics` tests unchanged; `a_recorder_records_what_the_keyed_record_does` (six threads over three rounds record the same samples keyed, through a recorder, and half and half on one shard: equal `Recorded`s, sums bit for bit, one shard per thread per `Metrics`), `a_recorder_shares_the_thread_shard_and_may_outlive_its_metrics`, `a_slot_count_wraps`; `the_bench_fixtures_record_what_they_say` records through a recorder too. Miri ran the metrics tests (D5). Benches (Q1): `bench_counter_inc` and `bench_histogram` keep their names and now record through a `MetricRecorder`, so `verify/baselines/reference/euc_diagnostics.json` and `budgets-sync --check` are untouched; `bench_record_keyed` times the keyed `record` and has no Performance budgets row. In a shared cloud container, release build (`ci-logs/p4m/diag10-bench.log`): `bench_counter_inc` 24.2 ns before, 2.6 ns after; `bench_histogram` 24.6 ns before, 6.2 ns after; `bench_record_keyed` 4.6 ns; `bench_aggregate` (unchanged code) 0.041 and 0.074 ms, host noise.
-- Person check: DIAG-10: the reference-machine samples of `bench_counter_inc` and `bench_histogram` are VER-20's (its DIAG-09 check, taken after DIAG-10 lands); DIAG-10 stays at `review` until then.
+- Person check: DIAG-10: the reference-machine samples of `bench_counter_inc` and `bench_histogram` are VER-20's (its DIAG-09 check, taken after DIAG-10 lands); DIAG-10 stays at `review` until then. Held (Decision Maker, 2026-12-02, `reviews/done-sweep/batch-m5-ruling.md`): the reference sample is the acceptance judgment, so DIAG-10 is marked when VER-20 records it; the code read, the Miri step and the sign-offs are otherwise complete.
 
 ### DIAG-11 Capture agent commands
 
@@ -492,7 +492,7 @@ capture flag, the list names it). Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | DIAG-07 | review |
+| P4m | XS | DIAG-07 | done |
 
 **Goal.** Filed by the DIAG-07 done ruling (`reviews/done-sweep/batch27-ruling-A.md` P13; `reviews/done-sweep/retro-DIAG-07.md` S1). `is_private_field`
 misses `username`, `useremail` and `ipaddr` (its words match only whole), and `session_id`,
@@ -525,6 +525,8 @@ The #896 review's second round (D1, D2):
 
 The module spec now says that message text is not redacted (`retro-DIAG-07.md` N1).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK WITH FILING): #896's D1 to D3 are met on main; the `euc_transport` log field approved; filing: F-D1 into DIAG-13; record `reviews/done-sweep/DIAG-12.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
+
 ### DIAG-13 The capture log redacts private values by their shape
 
 | Milestone | Size | Depends on | Status |
@@ -533,7 +535,9 @@ The module spec now says that message text is not redacted (`retro-DIAG-07.md` N
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, D2). DIAG-12 redacts a field by its name and by private member names inside its value. A value that is itself an IP address or an email address passes when nothing names it: `%from` under an ordinary name, or an address formatted into a value's text. Detect those values by their shape, in a capture's log tail: IPv4 and IPv6 addresses (with or without a port) and email addresses, replaced in place as `<redacted>`, without redacting version strings (`1.2.3`), times (`12:30:05`) or `a::b` paths. Also audit the engine's own `tracing` fields for addresses and ids logged under ordinary names, as D2 did for `euc_transport`'s `peer_addr`.
 
-**Tests.** Addresses and emails in values are redacted in a capture's log tail; versions, times, paths and hashes are not.
+Also (F-D1, reviews/done-sweep/batch35-ruling-security.md): since #896's D1 fix, `value_names_private` starts a scan to the next unescaped quote at every `"`, an escaped `\"` included, so a value of n escaped quotes costs O(n²) and, with no length cap on field values, a 1 MB value can stall `CaptureSession::stop` for minutes. In the scan's `else` branch, step over `\` and the next byte so an escaped quote never opens a scan (the `\"token\":` case still matches through the identifier branch and the separator's quote skip), or cap the scanned length per value (for example 64 KiB) and redact past it.
+
+**Tests.** Addresses and emails in values are redacted in a capture's log tail; versions, times, paths and hashes are not. A value of 64 KiB of `\"` is scanned in linear time.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture sessions), DIAG-12.
 
@@ -563,7 +567,7 @@ in the value with `<redacted>` and keeps the rest. Three passes run in order, IP
   Every scan stops at an ASCII byte or an end, so no span cuts a character. `user@localhost`,
   `a@b.c`, `a@[derive]` and `@handle` stay.
 
-Provisional on: DIAG-12 (review).
+Provisional on: DIAG-12 (done).
 
 Tests: `addresses_and_emails_are_redacted_by_their_shape` (27 values redacted in place, 27
 kept: versions, times, an ISO timestamp, paths, a SHA-256 hash with and without a `sha256:`

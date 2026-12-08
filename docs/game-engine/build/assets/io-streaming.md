@@ -24,7 +24,7 @@
   stored blocks (`StoredRead::Blocks`) to a decode stage on kernel jobs at the spec's priorities
   (`Io::with_jobs`, `Content::open_with_jobs`, the client's `kernel.workers` pool), and
   `io.max_in_flight_mb` admits a read only when its stored and decoded sizes from the TOC fit.
-- IO-07 (review): package files are read through `euc_platform::ReadQueue`, on io_uring on
+- IO-07 (done): package files are read through `euc_platform::ReadQueue`, on io_uring on
   Linux or positional reads elsewhere, chosen by `io.backend` (`auto` falls back with a log line
   where io_uring is refused); an IO thread submits all of a read's blocks at once.
 - **Missing:** dictionary training, LZ4, GPU decompression and DirectStorage (licence open),
@@ -183,7 +183,7 @@ renderer's feedback; `Content` stops reading whole assets for streamed categorie
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | IO-01 | review |
+| P4 | L | IO-01 | done |
 
 **Goal.** Package reads go through a platform read queue with batched submission and
 completion polling, on io_uring on Linux and on positional reads (`pread`) everywhere else, with
@@ -348,13 +348,15 @@ threads is the lock that is gone; from the page cache io_uring completes reads i
 clearly faster on this machine.
 
 Still open:
-- Person check: the parity test and `bench_package_reads` on reference hardware with a cold
+- Person check (delegated, Decision Maker, 2026-12-02): Carried to VER-20 (reviews/done-sweep/batch34-ruling.md P2). The parity test and `bench_package_reads` on reference hardware with a cold
   cache (the spec's gate "throughput bench on reference hardware"), to confirm `auto` should
   prefer io_uring; if it does not win there, `auto` may better default to portable.
-- Person check: the `unsafe` in `reads_uring.rs` (module spec "Human review required": all
+- Person check (delegated, Decision Maker, 2026-12-02): the `unsafe` in `reads_uring.rs`: approved, reviews/done-sweep/retro-b34-prs.md §5. The `unsafe` in `reads_uring.rs` (module spec "Human review required": all
   `unsafe` and backend changes).
 - Direct IO with aligned buffer pools and registered buffers; loose `DirMount` reads still use
   `std::fs`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 6, with `reviews/done-sweep/retro-b34-prs.md` §5; the `unsafe` approved (Q4); the Windows `cargo check` passes (`extra-b34.log` L402); carry: the reference-hardware parity and bench to VER-20 (P2); filing: IO-19 (F2); record `reviews/done-sweep/IO-07.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### IO-08 GPU decompression and DirectStorage
 
@@ -783,7 +785,7 @@ them in `stats.cancelled` (reviews/ioadmit-pr316-review.md, N3).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | IO-04 | review |
+| P4m | M | IO-04 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the IO-04 done ruling (`reviews/done-sweep/batch16-ruling-a.md` A4). `euc_engine_mcp`
 registers `IoSurface::new(root)`, an idle service of the server's own that no game reads through,
@@ -796,11 +798,13 @@ categories.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (agent surface and overlay).
 
-**Built (review).**
+**Built.**
 - **A session's service.** Every `io_*` tool takes an optional `session`. Without it the tool reads the server's own service as before; with it, it reads that session's `SessionIo` part, the `Io` the session streams through, attached with `euc_io::attach_session_io`. A session with none attached is not found ("No IO service is attached to this session") and nothing is started: a read never spawns a service. `IoSurface::with_sessions` takes the host's `SessionAccess`, and `euc_engine_mcp` registers it with its sessions, as the other session surfaces do. `session` on a host without sessions is an invalid argument; an unknown session is not found and names the open ones. `catalogue.json` is regenerated.
 - **The real service, attached.** `world_setup` takes `disk`: `scripted` (the default, unchanged) or `io`, a real `euc_io` service over a memory mount of the generated cells, read through `euc_world::IoBridge` on the service's threads and attached to the session. `euc_world_cook::install_partition_with_io` does the same for a host's own partition and service. The world-partition spec says so.
 - **The streaming page.** `OverlayPageId::Streaming` (`diag.overlay = "streaming"`, after net in the overlay key's cycle) shows the `euc.io.*` rows. While it shows, `euc_client` publishes its content's IO service each frame as `IO_METRICS` (`publish_io`): each category's resident bytes, the categories over budget, the queue, reads in flight, the prefetch share and the deadline misses. The rows are listed by name, like the other pages. Off the page nothing is read, since the residency report allocates.
 - **Tests** (`euc_engine_mcp/tests/io.rs`). `a_streaming_session_shows_its_reads_in_the_io_tools`: `world_setup` with `disk: "io"` and a pinned region, stepped until the reads finish; `io_stats` with `session` shows the partition's submitted and completed requests and bytes read from the real service, `io_mounts` its mount, and the server's own service none of it. `a_host_attached_service_shows_its_asset_in_io_residency`: `io_stats` reads 0 submitted, a texture is read through the attached service, and the next call reads 1, so both calls read the same service; `io_residency`, `io_mounts` and `io_overlay` show the texture. `a_session_that_streams_through_no_service_is_an_error_and_starts_none`: every tool errors and the session has no `SessionIo` afterwards. `a_partition_installed_with_an_io_service_attaches_it`: a second install leaves the first service attached. `a_session_needs_a_host_that_runs_sessions` (`euc_io`). `overlay_draws_the_streaming_page_categories` and `io_gauges_follow_the_categories` (`euc_client`): the page draws every category's row, with the texture's 4,096 bytes; `pages_cycle` (`euc_diagnostics`) includes the page.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row IO-13; record `reviews/done-sweep/IO-13.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### IO-14 Loose reads refuse symlinks out of their root
 
@@ -1074,6 +1078,27 @@ them on later frames, with the package's table fetched first, reading the chunk 
 writes; the IO overlay shows bytes in flight. A game starts once its first level's chunks are in.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (backends).
+
+### IO-19 The io_uring ring keeps count of what a partial submit left
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | IO-07 | todo |
+
+**Goal.** Filed by the IO-07 done ruling (`reviews/done-sweep/batch34-ruling.md` F2; `reviews/done-sweep/retro-b34-prs.md` N5).
+`Ring::reap(wait = true)` sets `unsubmitted = 0` after an `io_uring_enter` that may have consumed
+fewer SQEs than it was asked to (`reads_uring.rs`, `reap`), and `submit` loops while `enter` returns
+0. Either can leave a read's SQE unsubmitted while `wait_completions` blocks on it: a liveness issue
+only, no memory is at risk. Subtract the count `enter` returns in `reap`, as `submit` does; treat a
+0 return with SQEs pending as an error (`EAGAIN`-like) rather than looping; keep `ReadQueue`'s
+contract unchanged.
+
+**Tests.** A unit test of the bookkeeping through a seam that makes `enter` consume fewer than asked
+(a `cfg(test)` hook), showing every read still completes; the parity, cancel and drop tests
+unchanged. This changes `unsafe`-adjacent code in `euc_platform`, so a person reads it (module
+spec, Human review required).
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-07.
 
 ## Module rules for implementers
 

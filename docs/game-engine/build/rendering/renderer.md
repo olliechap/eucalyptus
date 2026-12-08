@@ -258,7 +258,7 @@ Accepted deviations (delegated review, `reviews/done-sweep/conformance-ruling-3.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | DIAG-05 | review |
+| P3a | M | DIAG-05 | done |
 
 **Goal.** Remaining debug views (wireframe, mip level, GPU timings overlay), a graph dump, and
 `render.*` tools (capture a view, list passes and timings, set a debug view) with contract tests.
@@ -268,6 +268,8 @@ Accepted deviations (delegated review, `reviews/done-sweep/conformance-ruling-3.
 **Review.** Tools are read-only except debug view selection.
 
 **Implementer notes.** Non-blocking timings needed `Device::read_timestamps_async` in `euc_rhi`, a protected path. The graph dump lists barriers per pass, not as one top-level list. `r.debug_view` stays without `live: true`: the renderer takes `DebugView` from code and the agent tool, not from settings. While pass timing is on, frames record on one encoder and parallel recording is skipped. After review: `read_timestamps_async` takes `(pool, first, count)` like the blocking read and returns nanoseconds through `TimestampReadback`, with one tick decoder in `euc_rhi`; the renderer keeps one timestamp pool across frames and frees it on drop; the `render_*` tools cache the adapter's caps for the debug view tools and make a device per rendering call, since `Renderer` and `GpuScene` do not free their GPU resources on drop (a follow-up for a later WP).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK WITH FILING): `euc_rhi` signed off in `reviews/rend08-async-timestamps-review.md` (:35; recheck APPROVED :44); filing: REND-52 (F1; REND-50 was taken on main); record `reviews/done-sweep/REND-08.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### REND-04 Virtual texturing
 
@@ -4337,7 +4339,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-37 | review |
+| P4 | M | REND-37 | done |
 
 **Goal.** Filed from PR #721's review. A multi-material model (REND-37) is one GPU-scene
 instance per part, so each part is its own slot, culling test and transform upload, and moving
@@ -4420,8 +4422,10 @@ Still open:
 - A part cannot have its own tint or emission: overrides are per model.
 - One slot and one 32-byte record per part remain; a model with many materials still uses many
   slots.
-- Person check: the change on real GPU hardware, and whether per-model overrides are the wanted
+- Person check (delegated, Decision Maker, 2026-12-02): the real-GPU run: Carried to VER-23 (reviews/done-sweep/batch34-ruling.md P1); per-model overrides decided as the default, reviews/done-sweep/batch34-ruling.md P8. The change on real GPU hardware, and whether per-model overrides are the wanted
   default.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 8, with `reviews/done-sweep/retro-b34-prs.md` §6; per-model overrides decided (P8); carry: the real-GPU run to VER-23 (P1); record `reviews/done-sweep/REND-38.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### REND-46 A view no longer drawn frees its per-view state
 
@@ -4441,7 +4445,7 @@ Still open:
 - **Measured** (lavapipe). In ENV-29's rig (renderer, environment with fog), one view settles at 19 textures and 31 buffers, two views at 26 and 37. Before this change one view after two settled at 19 and 33 for the rest of the run: the 5 textures were pool transients the pool frees after 8 frames anyway, the lasting part was `renderer.view7` and `env.view7`. Now it returns to 19 and 31. Without each feature's `forget_view`, a gone view keeps: post 6 textures and 5 buffers (FSR's alone, 1 buffer); culling with meshlets 7 buffers; VFX 4 buffers.
 - **Tests.** `tests/gone_views.rs` (euc_renderer): `a_view_no_longer_drawn_frees_its_state_after_the_grace` draws two views then one, three times, on the deferred and visbuffer pipelines with a test feature that keeps a history pair per view: through the grace the view keeps its previous camera, the frame past it calls `forget_view` once and frees its buffers, and the next frame (the pool keeps exported outputs a frame longer) the device is back to its one-view counts. `a_view_drawn_round_robin_keeps_its_state_and_history` draws the second view every 2nd and every 8th frame: never forgotten, the same history pair, the device makes no texture or buffer after the first two rounds. Per feature: `an_undrawn_view_frees_the_renderers_and_the_environments_state` (`euc_env_render` tests/fog.rs), `an_undrawn_view_frees_posts_state` (`euc_post` tests/gpu.rs, FSR on), `an_undrawn_view_frees_the_culls_state` (`euc_geometry` tests/meshlets.rs), `an_undrawn_view_frees_its_particle_buffers` (`euc_vfx` tests/particles.rs). Mutation-checked: without the renderer's sweep, with no grace, and with the environment's, post's, FSR's, culling's or VFX's `forget_view` emptied, its test fails. ENV-29's `fog_off_and_an_undrawn_view_free_their_fog` is unchanged and passes.
 - **Checks.** `cargo fmt --all`; `cargo clippy -p euc_renderer -p euc_env_render -p euc_post -p euc_geometry -p euc_vfx -p euc_lighting --all-targets -- -D warnings`: clean; `cargo test` of those six crates: all pass; `cargo run -p xtask -- check-plan`. Log: `ci-logs/p4m/batch5-rend46-tests.log`. The full `xtask ci` was not run here.
-- Provisional on: ENV-29 (review). `plan --ready --allow-review` lists no person check open on ENV-29; the VOX-08d and VOX-08e checks it prints belong to REPL-41, not to this WP.
+- Provisional on: ENV-29 (done). `plan --ready --allow-review` lists no person check open on ENV-29; the VOX-08d and VOX-08e checks it prints belong to REPL-41, not to this WP.
 
 **Still open:**
 - Person check, approved (Decision Maker, delegated, `reviews/p4m-pr929-review.md`): `RenderFeature::forget_view` and `Upscaler::forget_view` are new public trait methods with defaults; `graph::POOL_KEEP_FRAMES` is now public and `VIEW_KEEP_FRAMES` is exported. No feature outside this repository breaks, but a game's feature that keys GPU state by view should answer `forget_view` (its `docs/engine-improvements.md`).
@@ -4592,6 +4596,21 @@ hundreds of MB near `r.max_instances`.
 growth's uploaded bytes drop to the palettes plus the header.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+### REND-52 Renderer, GpuScene and ResourcePool free their GPU resources on drop
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-08 | todo |
+
+**Goal.** Filed by the REND-08 done ruling (`reviews/done-sweep/batch35-ruling-rhi.md`, F1); the follow-up of `reviews/rend08-async-timestamps-review.md`'s recheck, which REND-08's entry calls "a follow-up for a later WP". On main, `Renderer`'s `Drop` (renderer.rs:274) frees only its two timestamp pools, so a tool, the studio or REND-48's re-layout that builds renderers on one shared device leaks GPU memory per renderer. Make `Renderer`, `GpuScene` and `ResourcePool` free every GPU resource they made when dropped. Once they do, the `render_*` agent tools can keep one device across calls. Carry the review's three small items:
+- `wait_pass_timings` can return a frame twice;
+- the debug view's uniform is shared across views;
+- subtract the u64 ticks before the conversion to f64.
+
+**Tests.** Build and drop N renderers (with a scene and a pool) on one device and compare `Device::labelled_bytes` before and after: equal. A test for each of the three items. `euc_rhi` is not changed; if it must be, that part needs the architect's sign-off.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md), REND-08.
 
 **Built (review).** `GpuScene::lay_out` creates the new buffer, submits one copy of each of the
 five tables from the old buffer to its new offset (tables only grow, so each fits), then destroys

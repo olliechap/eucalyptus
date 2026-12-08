@@ -2502,7 +2502,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-11 | review |
+| P4m | S | GAME-11 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-11 done ruling (`reviews/done-sweep/batch19-ruling-b.md` B2). `load_checkpoint_save`
 applies the slot before it looks at the journal inside, and checkpoint saves are written on a later
@@ -2515,13 +2515,15 @@ is still pending.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (missions).
 
-**Built (review).** `retry_mission` reads and decodes the checkpoint slot and checks its journal (this mission, under way, at the checkpoint the failed journal last reached) before restoring it; otherwise the world stays and the journal rewinds as without a save. Tests: `euc_narrative/tests/mission.rs::a_retry_ignores_a_checkpoint_save_of_another_mission`, `a_retry_ignores_a_checkpoint_save_from_before_the_checkpoint` (both fail on the old code).
+**Built.** `retry_mission` reads and decodes the checkpoint slot and checks its journal (this mission, under way, at the checkpoint the failed journal last reached) before restoring it; otherwise the world stays and the journal rewinds as without a save. Tests: `euc_narrative/tests/mission.rs::a_retry_ignores_a_checkpoint_save_of_another_mission`, `a_retry_ignores_a_checkpoint_save_from_before_the_checkpoint` (both fail on the old code).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row GAME-49; record `reviews/done-sweep/GAME-49.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### GAME-50 gameplay_* reads are capped and skip linked folders
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-25 done ruling (`reviews/done-sweep/batch19-ruling-a.md` A5, F2). `read` reads any
 project file whole, with no size cap or extension check, and reads `full` after checking `real`;
@@ -2532,7 +2534,9 @@ project file whole, with no size cap or extension check, and reads `full` after 
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (agent surface).
 
-**Built (review).** `GameplaySurface::read` accepts only `.move.ron` and `.scenario.ron` (checked on the argument and on the canonical path, so a link named like an asset cannot read another file), reads the canonical path it checked, and refuses a file over `MAX_GAMEPLAY_ASSET_BYTES` (1 MiB) through a `take` read. The asset walk uses `DirEntry::file_type`, so it never descends into a linked folder. Test: `agent_surface::tests::oversize_assets_other_files_and_linked_folders_are_refused_or_skipped` (oversize scenario, a `.txt`, a link loop, a link out of `content/`, a `.scenario.ron` link to a `.txt`).
+**Built.** `GameplaySurface::read` accepts only `.move.ron` and `.scenario.ron` (checked on the argument and on the canonical path, so a link named like an asset cannot read another file), reads the canonical path it checked, and refuses a file over `MAX_GAMEPLAY_ASSET_BYTES` (1 MiB) through a `take` read. The asset walk uses `DirEntry::file_type`, so it never descends into a linked folder. Test: `agent_surface::tests::oversize_assets_other_files_and_linked_folders_are_refused_or_skipped` (oversize scenario, a `.txt`, a link loop, a link out of `content/`, a `.scenario.ron` link to a `.txt`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row GAME-50; record `reviews/done-sweep/GAME-50.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### GAME-51 3D sprint stamina on the shared `Stamina`
 
@@ -2602,7 +2606,7 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-52 | review |
+| P4m | S | GAME-52 | done |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md` N6). GAME-52 made presentation allocation-free, but `frame_rig` still clones `CameraRig` every frame, so a frame with a running shake allocates, and shakes are when frames matter. Evaluate the rig in place or into scratch storage.
 
@@ -2610,7 +2614,9 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (camera).
 
-**Built (review).** Plan `plans/p4m-b15-plan.md` PR A as amended by `reviews/p4m-b15-plan-ruling.md` G1 to G3. `frame_rig` (`euc_gameplay/src/plugin.rs`) no longer clones the `CameraRig`: it computes the follow pose from the rig borrowed in the world, and only after its last early return (no physics, no rig, `follow_pose` returning `None`) takes the rig out with `std::mem::take` (the default rig's empty shake list holds no allocation), so a frame whose follow fails leaves the rig in the world untouched (G1). Nothing called while the rig is out reads this entity's `CameraRig`; `note_followed` may insert `RigFollowed`, which moves the entity to another archetype, so the rig goes back through a fresh `get_mut` (G2). The rig's output is unchanged: every existing camera, presentation and replay test passes as it was. Tests: `present_record_alloc` gains a case with two shakes that outlast the 600 presented frames (one started in the warm-up) and one that ends about a second into them, so the frame that drops a finished shake is counted (G3): zero allocations, and afterwards two shakes run and still offset the view. `a_rig_whose_target_is_gone_keeps_its_shakes` (`tests/shake.rs`): after the rig's follow target is despawned, ticks and presented frames leave the rig, its running shake and its state, equal to what it was.
+**Built.** Plan `plans/p4m-b15-plan.md` PR A as amended by `reviews/p4m-b15-plan-ruling.md` G1 to G3. `frame_rig` (`euc_gameplay/src/plugin.rs`) no longer clones the `CameraRig`: it computes the follow pose from the rig borrowed in the world, and only after its last early return (no physics, no rig, `follow_pose` returning `None`) takes the rig out with `std::mem::take` (the default rig's empty shake list holds no allocation), so a frame whose follow fails leaves the rig in the world untouched (G1). Nothing called while the rig is out reads this entity's `CameraRig`; `note_followed` may insert `RigFollowed`, which moves the entity to another archetype, so the rig goes back through a fresh `get_mut` (G2). The rig's output is unchanged: every existing camera, presentation and replay test passes as it was. Tests: `present_record_alloc` gains a case with two shakes that outlast the 600 presented frames (one started in the warm-up) and one that ends about a second into them, so the frame that drops a finished shake is counted (G3): zero allocations, and afterwards two shakes run and still offset the view. `a_rig_whose_target_is_gone_keeps_its_shakes` (`tests/shake.rs`): after the rig's follow target is despawned, ticks and presented frames leave the rig, its running shake and its state, equal to what it was.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row GAME-54; record `reviews/done-sweep/GAME-54.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### GAME-55 Set a predicted pawn's sprint meter from the server
 
@@ -2636,7 +2642,7 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 **Tests.** A server world built with `GameplayNetPlugin` installed before `GameplayPlugin` has no `CameraLodViewer` and no `AnimLodViewer`; an allocation test that runs `gameplay.anim_lod_pin` over steady offline ticks with pinned and cosmetic characters counts zero allocations after warm-up.
 
-**Built (review).** `GameplayPlugin` inserts its `CameraLodViewer` only in a world without `NetworkedAnimLod`, so a server that installed `GameplayNetPlugin` first never gets one and nothing writes an `AnimLodViewer` from its camera; a server that installs `GameplayPlugin` first still has the viewer taken away by `GameplayNetPlugin`, and a client's viewer is `GameplayNetPlugin`'s, in either order. `gameplay.anim_lod_pin` already reads `NetworkedAnimLod` every tick, so it stands down whichever plugin came first; its doc comments now say so. Provisional on: ANIM-22 (review). Tests: `a_server_world_that_installs_gameplay_net_first_gets_no_viewer` (`euc_gameplay_net/tests/anim_lod.rs`: physics, then `GameplayNetPlugin` for a server, then `GameplayPlugin` and `AnimationPlugin`; with a camera rig 20 m above an animated pawn, after six ticks the world has no `CameraLodViewer`, no `AnimLodViewer` and no offline pin) and `anim_lod_pin_alloc` (`euc_gameplay/tests/anim_lod_pin_alloc.rs`, its own binary with `harness = false` and `euc_memory::CountingAllocator`: probes placed with `add_system_between` either side of `gameplay.anim_lod_pin` count its own allocations over 300 steady offline ticks after a 60-tick warm-up, with the stepped pawn and a hit-zone box pinned at Full, a game's own Half pin, and eight cosmetic characters below Full under a camera 20 m up; 300 runs, 0 allocations).
+**Built (review).** `GameplayPlugin` inserts its `CameraLodViewer` only in a world without `NetworkedAnimLod`, so a server that installed `GameplayNetPlugin` first never gets one and nothing writes an `AnimLodViewer` from its camera; a server that installs `GameplayPlugin` first still has the viewer taken away by `GameplayNetPlugin`, and a client's viewer is `GameplayNetPlugin`'s, in either order. `gameplay.anim_lod_pin` already reads `NetworkedAnimLod` every tick, so it stands down whichever plugin came first; its doc comments now say so. Provisional on: ANIM-22 (done). Tests: `a_server_world_that_installs_gameplay_net_first_gets_no_viewer` (`euc_gameplay_net/tests/anim_lod.rs`: physics, then `GameplayNetPlugin` for a server, then `GameplayPlugin` and `AnimationPlugin`; with a camera rig 20 m above an animated pawn, after six ticks the world has no `CameraLodViewer`, no `AnimLodViewer` and no offline pin) and `anim_lod_pin_alloc` (`euc_gameplay/tests/anim_lod_pin_alloc.rs`, its own binary with `harness = false` and `euc_memory::CountingAllocator`: probes placed with `add_system_between` either side of `gameplay.anim_lod_pin` count its own allocations over 300 steady offline ticks after a 60-tick warm-up, with the stepped pawn and a hit-zone box pinned at Full, a game's own Half pin, and eight cosmetic characters below Full under a camera 20 m up; 300 runs, 0 allocations).
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (camera), [animation.md](../../modules/simulation/animation.md) (LOD update rates).
 

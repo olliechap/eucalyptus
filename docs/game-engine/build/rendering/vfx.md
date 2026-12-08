@@ -1290,7 +1290,7 @@ per-kind draw scale, and age offsets for spawns within one emitter step (N6).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VFX-05 | review |
+| P4m | S | VFX-05 | done |
 
 **Scope.** Since VFX-05 the client reserves `VFX_SPAWNS_PER_FRAME_LIMIT` (8,000) instance slots
 when it builds the feature (`euc_client` `features.rs`). `plan_step`, `rank`, `apply_params`,
@@ -1300,7 +1300,7 @@ proportion to 8,000 rather than to the high-water mark. Add a bench of an idle f
 (module spec, budgets). If the walk shows, keep a dense list of live slots and walk that. Off the
 P3b → P4 gate. Filed by the review of the VFX-05 fix (`reviews/combined-pr529-review.md` X6).
 
-**Built (review).** Batch 6b-2 (`plans/p4m-b6b-plan.md`). The walk showed, so the world keeps
+**Built.** Batch 6b-2 (`plans/p4m-b6b-plan.md`). The walk showed, so the world keeps
 `live`, a sorted list of live slot indices (marked on spawn, removed on release, `next_live`
 as a cursor for walks that mutate). `plan_step`, `rank`, `stats`, the unpainted and
 live-emitter walks, `draw_candidates`, `particle_runs`, `apply_params`, `reserve_params` and
@@ -1318,13 +1318,15 @@ unchanged.
   effects 0.0048 ms at 8,000 and 0.0057 ms at 64. Still far inside the target.
 
 Still open:
-- Person check: the reserved-pool benches on the reference runner.
+- Person check: the reserved-pool benches on the reference runner. Carried to VER-20 (batch-m2-ruling.md).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row VFX-21; MARK WITH CARRY, the reserved-pool benches carried to VER-20; record `reviews/done-sweep/VFX-21.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VFX-22 Validate occluders and cap occluding paint
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VFX-11, GAME-47 | review |
+| P4m | S | VFX-11, GAME-47 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VFX-11 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A5) for
 `reviews/vfx11-pr279-review.md` N2, N3 and N6. Refuse (`VfxError`) an occluder with a non-finite
@@ -1340,6 +1342,8 @@ opacity is unchanged against the twin; a dropped view frees its buffer.
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (smoke grenades and competitive fairness).
 
 **Built (review).** `Occluder::is_valid` is `SightVolume::is_valid` (GAME-47's rule) plus a finite, non-negative colour. `VfxWorld::spawn`, `Vfx::spawn` and `set_occluder` refuse an invalid occluder with `VfxError::InvalidOccluder` and keep a running volume; the ECS paths log it and count it in `occluder_errors` (an `Emitter` changed to a bad volume ends its effect, as a mismatch does). A refused `Emitter` is tried again every frame, so it spawns once a slot frees, but it is logged and counted once until it spawns or its `Emitter` changes (review M2; `VfxWorld::refused_emitters` keeps the change tick of each refusal). `SightShape::Box`'s doc says the rotation is a unit quaternion. Occluding paint has its own Game-scope cap, `vfx.occluding_particles` (default 200,000, the same on every tier, live): an occluding effect over it runs with no particles and its volume draws in its flat colour, counted in `unpainted_occluders`. The composite's per-pixel loop is bounded: at most `MAX_OCCLUDERS` (64) occluding effects run at once, a spawn past it is refused with `VfxError::TooManyOccluders` so every running volume is drawn, and the shader also clamps its count to 64. A view's `smoke_buffers` entry records the frame it last drew and is freed two frames after its view goes away, as the lighting feature frees its per-view state; stale `smoke_draws` go with it. Tests in `tests/smoke.rs`: `invalid_occluders_are_refused` (seven bad volumes on spawn, `set_occluder` and the `Emitter` path), `occluders_past_the_composite_bound_are_refused`, `a_refused_emitter_is_counted_once_and_spawns_when_a_slot_frees` (ten frames of one refusal count one; a changed emitter and a NaN one count once each), `occluding_paint_over_its_cap_drops_and_the_volume_stays`, and on the GPU `a_nan_occluder_draws_nothing` (the frame equals the frame with no smoke, every value finite), `unpainted_smoke_over_the_cap_keeps_its_opacity` (cap 0, opacity against the twin within 1/255) and `a_dropped_view_frees_its_smoke_buffer`. The review of #589 (`reviews/p4m-b2-pr589-review.md`) keeps the refusal past 64 for now: gameplay may still block sight with a 65th volume the VFX side refused, which the error and count make visible. One shared cap enforced by gameplay is filed as VFX-25.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK): #589's HOLD (M2) was met by `5102dee6` before the merge, rechecked against main there; no `euc_rhi` lines of its own (RHI-27, RHI-28 and RHI-31 each need their own architect read); record `reviews/done-sweep/VFX-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### VFX-23 Weather under cover, splashes and gusts
 
@@ -1363,7 +1367,7 @@ wind texture is refused.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VFX-09 | review |
+| P4m | S | VFX-09 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VFX-09 done ruling (`reviews/done-sweep/batch20-ruling-b.md` B2), from the non-blocking
 notes 3 and 4 of `reviews/vfx09-pr225-review.md`. The `as u16` casts in `impact.rs` silently truncate
@@ -1376,7 +1380,9 @@ behaviour.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (impacts).
 
-**Built (review).** `ImpactTable::cook` refuses a table with more cues, effect names or decal names than `MAX_IMPACT_TABLE_ENTRIES` (65,534) with `ImpactTableIssue::TooLarge { what, count }`. The `u16` indices are narrowed while the table is built and the size is checked after, so a table over the limit is refused before its truncated indices can be used. A NaN scale also places no mark now, where before it counted as `failed`. `Impacts::fire` spawns no decal when the cue's scale is 0: no mark at that energy is the curve's answer, not a failure, so `stats().failed` stays put. Tests: `tests/impacts.rs::a_table_over_the_index_limit_is_refused` and `a_zero_scale_leaves_no_mark_and_fails_nothing`.
+**Built.** `ImpactTable::cook` refuses a table with more cues, effect names or decal names than `MAX_IMPACT_TABLE_ENTRIES` (65,534) with `ImpactTableIssue::TooLarge { what, count }`. The `u16` indices are narrowed while the table is built and the size is checked after, so a table over the limit is refused before its truncated indices can be used. A NaN scale also places no mark now, where before it counted as `failed`. `Impacts::fire` spawns no decal when the cue's scale is 0: no mark at that energy is the curve's answer, not a failure, so `stats().failed` stays put. Tests: `tests/impacts.rs::a_table_over_the_index_limit_is_refused` and `a_zero_scale_leaves_no_mark_and_fails_nothing`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row VFX-24; record `reviews/done-sweep/VFX-24.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VFX-25 One occluder cap, enforced by gameplay
 

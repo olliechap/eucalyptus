@@ -1014,7 +1014,7 @@ Tests (`scope.rs`): `parallel_rows_splits_several_buffers_in_step`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-05 | review |
+| P4m | S | KERN-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-05 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A2). `AppDesc::from_settings`
 has no caller outside its own tests: every `App::new` on main passes `AppDesc::default()` or a
@@ -1034,7 +1034,7 @@ Play at 60 Hz. A session opened with `kernel.deterministic: true` runs its jobs 
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (settings).
 
-**Built (review).** `euc_kernel/src/settings.rs`: `KERNEL_SETTINGS` (the settings file, built in),
+**Built.** `euc_kernel/src/settings.rs`: `KERNEL_SETTINGS` (the settings file, built in),
 `kernel_catalogue`, `kernel_settings(config, session)` (the game's `config/runtime-kernel.ron`,
 missing meaning defaults, resolved, then the session's values checked as `SessionValues` and
 layered last) and `AppDesc::from_game_config`. Play passes `Session` settings as repeated
@@ -1065,11 +1065,13 @@ order and the test checks both, saying so; review N6), `euc_client`
 `client_job_pool_follows_kernel_workers`. No test compiles a scaffolded game: the flow's test
 checks the program's calls and runs the same calls over the folder the flow wrote.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row KERN-23; record `reviews/done-sweep/KERN-23.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ### KERN-24 Server loop soak, thread CPU time and metrics
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | KERN-10 | review |
+| P4m | M | KERN-10 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-10 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A2) for KERN-10's Still
 open: a `server_tick_soak` at 128 Hz against the spec's jitter row (≤ 0.2 ms p99), run on the
@@ -1083,7 +1085,7 @@ setting here.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop).
 
-**Built (review).** `euc_platform::time::thread_cpu_ns()` (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`
+**Built.** `euc_platform::time::thread_cpu_ns()` (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`
 on Linux, Android, macOS and iOS; `GetThreadTimes`, kernel plus user, on Windows; `None` in a
 browser), two `unsafe` calls with `// SAFETY:` comments in the crate that may hold them, checked
 for Windows, macOS and wasm32 with `cargo check --target`. `LoopClock::thread_cpu_ns` (default
@@ -1103,11 +1105,13 @@ thread clock to it in shipped code. Tests: `euc_platform` `the_thread_clock_coun
 `system_clock_reads_the_thread_clock_it_is_given`; `euc_diagnostics`
 `server_ticks_publish_as_registered_metrics` (a headless app, N ticks on `ManualLoopClock`).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row KERN-24; MARK WITH CARRY, the server soak's Person check carried to VER-20 (already at `verification.md`:2055); record `reviews/done-sweep/KERN-24.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ### KERN-25 A profiler zone ends on the thread that began it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ANIM-02 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B6). `Zone` holds an
 `Arc<dyn ProfilerHooks>`, so it is `Send`; a zone dropped on another thread pops that thread's span
@@ -1118,7 +1122,9 @@ stack (`TracyProfiler::close`), which ends the wrong zone or none. Make `Zone` `
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (profiling).
 
-**Built (review).** `Zone` holds a `PhantomData<*const ()>`, so it is neither `Send` nor `Sync` and a profiler zone cannot end on another thread than the one it began on. Test: a `compile_fail` doctest that moves a zone into `std::thread::spawn`.
+**Built.** `Zone` holds a `PhantomData<*const ()>`, so it is neither `Send` nor `Sync` and a profiler zone cannot end on another thread than the one it began on. Test: a `compile_fail` doctest that moves a zone into `std::thread::spawn`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row KERN-25; record `reviews/done-sweep/KERN-25.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### KERN-26 Every app state change in a frame is observable
 
@@ -1145,7 +1151,7 @@ runs. Keep `entered`/`exited`, and add ordered `entries()` and `exits()` cleared
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-26 | review |
+| P4m | S | KERN-26 | done |
 
 **Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P5). Give `Plugin` a
 `shutdown` hook the app runs in reverse plugin order when it exits, within the spec's 2 s drain
@@ -1157,7 +1163,7 @@ headless server is finished by the hook, not the drop.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (item 15).
 
-**Built (review).** `EnginePlugin::shutdown(&self) -> Option<ShutdownHook>`, where `ShutdownHook`
+**Built.** `EnginePlugin::shutdown(&self) -> Option<ShutdownHook>`, where `ShutdownHook`
 is `Box<dyn FnOnce(&mut App, Duration) + Send>`: `add_plugin` borrows its plugin, so the app
 takes the hook after `build` instead of keeping the plugin (the spec's sketch has
 `shutdown(&self, &mut App)`; a person may want the sketch updated). `App::shutdown()` runs the
@@ -1176,6 +1182,8 @@ is still alive) and `a_recording_left_by_a_panic_is_finished_by_the_drop`, and
 `the_shutdown_hook_waits_at_least_the_floor_and_at_most_the_limit`. Not built: draining
 jobs against the limit and logging jobs still running (the pool drains when its last owner drops,
 which since KERN-15 may be the client and not the app).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row KERN-27; record `reviews/done-sweep/KERN-27.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### KERN-28 Every standard material domain in the game client
 
@@ -1444,7 +1452,7 @@ off, they send none.
 loop); [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) ("Network and session
 events").
 
-**Built (review).** Provisional on: TELE-23 (review). Both hosts own their driver and step it once a tick, after the endpoint's poll, with what that poll produced.
+**Built (review).** Provisional on: TELE-23 (done). Both hosts own their driver and step it once a tick, after the endpoint's poll, with what that poll produced.
 - **Client, `euc_client::NetClientLoop`** (new `net` feature, on by default: the default client already links transport through `online` and physics through `world`, so it adds netcode and replication; without default features the client links no networking crate, as `xtask check-server`'s lean row requires). `NetClientLoop::connect(NetClientDesc, source)` takes a bound client endpoint and the connect token from online services, connects on transport's clock, and runs transport's plugin, replication's client, netcode's client and the client world's schedule (`CLIENT_SCHEDULE`) on a headless `App` of its own. `frame(dt, &TelemetryClient)` runs one frame, then steps its `ClientNetTelemetry` with that frame's poll, netcode's `PredictionStats` (through `NetcodeClient::inspect`) and the world's `InterpolationClock`. `quit` disconnects with `Closed`, flushes, polls once more so the driver reports `net.disconnect`, and shuts the app down; `Drop` closes an unquit connection without reporting.
 - **Dedicated server, `euc_telemetry::DedicatedServerHost`** (telemetry's `server_host` feature, which turns on `net`; `net` now also names its kernel, ECS, input and replication edges; netcode already linked them, so a server's build gains no package). `DedicatedServerHost::new(DedicatedServerDesc)` builds an `AppMode::Server` app with the game's bound server endpoint, replication's `DedicatedServer` plugin, netcode's server plugin, `local_seats` opened in its `LocalSeats`, and the world schedule (`SERVER_SCHEDULE`); `run` is `App::run_server`, `step_ticks` is `App::step_net_ticks`. Its `TelemetryClient` is opened from `ServerTelemetryDesc` (operator settings, registry, build) with `SessionId::for_this_run()`, which the desc cannot set, and a `ServerNetTelemetry` is stepped in `NetReceive` at order 5 (`SERVER_TELEMETRY`), after `transport.poll` (0) and before replication (10) and netcode (20).
 - **Where the server host lives.** In `euc_telemetry`: a host that owns a `TelemetryClient` sits at or above telemetry's layer (5); `euc_client` is a client crate that links winit and the renderer, which a dedicated server must not; and a crate of its own (for example `euc_server` at layer 6) is a new `layers.ron` row, a protected change. Telemetry with `net` is the one existing crate the layers and `check-server` allow.
