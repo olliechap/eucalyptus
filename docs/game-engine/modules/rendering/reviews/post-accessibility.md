@@ -195,10 +195,8 @@ Each row sums to 1, so greys stay grey.
 **Correction.** Daltonisation: the colour lost to the simulation (identity minus the simulation) is
 moved by a fixed shift matrix into channels that vision can see, and the result is mixed with the
 identity by the strength. The shift for protan and deutan moves lost red into green and blue at 0.7;
-for tritan it moves lost blue into red and green at 0.7. The code cites no source for the 0.7
-weights. The protan and deutan shift matrix appears to be the error-shift matrix of the widely used
-daltonisation of Fidaner, Lin and Ozguven (2005), which moves lost red into green and blue at 0.7;
-the reviewer may want to check that source. At full strength the corrections are:
+for tritan it moves lost blue into red and green at 0.7. The protan and deutan shift is the error-modification matrix of Fidaner, Lin and Ozguven (2005);
+the tritan shift is the engine's own analogue (question 7, ruled 2026-12-08). At full strength the corrections are:
 
 | Protan correction | | |
 |---|---|---|
@@ -253,11 +251,19 @@ changes asked for.
 | Reviewer | Date | Tested on | Verdict | Threshold change |
 |---|---|---|---|---|
 | Ollie (owner) | 2026-12-08 | No display used: the review was of this packet's numbers and questions | Limits accepted as written | None |
+| Decision Maker (delegated) | 2026-12-08 | This packet and the code; no display | Question 7: Machado full severity and the 0.7 shift kept; range step, severity and tritan check to POST-28; user test POST-29 | None |
 
 Ollie gave the verdict in the project chat on 2026-12-08 (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd,
 "Yes to all", answering a summary that listed the 10% rise per frame, three flashes a second and
 unlimited falls); an agent recorded it. It accepts the flash limiter's limits as written. The
-summary did not list the colour-vision matrices (question 7), so they are not ruled on. It is the owner's acceptance of the limits, not a compliance claim, and no
-agent makes one. The run in question 6 (clips 1 to 8 on the GPU path through a Harding-type analyser
+summary did not list the colour-vision matrices (question 7), so Ollie did not rule on them. It is
+the owner's acceptance of the limits, not a compliance claim, and no agent makes one. The run in question 6 (clips 1 to 8 on the GPU path through a Harding-type analyser
 on a calibrated display) was not ruled on and has not been done; it is carried to VER-23's hardware
 list.
+
+Question 7 was ruled separately by delegated review (Decision Maker, 2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1),
+under Ollie's standing instruction; it is not part of Ollie's own line above. It keeps Machado's
+full-severity matrices, the strength slider, the cited 0.7 shift and the filter after the grade,
+and files POST-28 (a hue-preserving range step, a simulation severity, a tritan check against
+Brettel 1997) and POST-29 (a test with people who have each kind of colour vision before any claim
+or default change).

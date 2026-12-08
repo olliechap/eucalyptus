@@ -32,7 +32,7 @@
 - **Missing:** the temporal FSR and vendor plugins (POST-19, POST-20), ML upscaling, frame
   generation, a wide-gamut display transform, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). Ollie accepted the flash limiter's limits
-  (tightened by POST-16, review: a rise limit per unit of time and at most three flashes a second)
+  (tightened by POST-16, done: a rise limit per unit of time and at most three flashes a second)
   as written, from the
   [review packet](../../modules/rendering/reviews/post-accessibility.md) (POST-02, done); a
   Harding-type analyser run on a calibrated display waits on hardware (VER-23).
@@ -86,8 +86,9 @@ Still open:
   meters the scene-referred mean before the tonemapper. The earlier note about a 10%-a-frame
   relative limit that let 5 Hz through at 60 fps (1.78:1) described the pre-POST-16 limiter and
   no longer applies (`reviews/done-sweep/batch47-ruling-b.md` B6).
-- Not ruled on: the colour-vision matrices (the packet's question 7). The summary Ollie answered
-  listed only the flash limits, so a person still rules on Machado's matrices and the 0.7 shift.
+- The colour-vision matrices (the packet's question 7): ruled by delegated review (Decision Maker,
+  2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1). Machado full severity and the 0.7 shift kept; follow-ups POST-28
+  (range, severity, tritan check, citations) and POST-29 (a test with people who have each kind).
 
 ### POST-03 TAAU and render scale
 
@@ -1231,7 +1232,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | POST-02 | review |
+| M1 | S | POST-02 | done |
 
 **Goal.** Ollie asked for the flash limiter to be tightened after the POST-02 packet showed its
 per-frame limit let a 3 Hz flash through undimmed at 240 fps and five flashes a second through at
@@ -1266,6 +1267,15 @@ on whether the 10%-a-frame floor below 60 fps stays (F6). The thresholds are mea
 tonemapper (F10), which the packet asks the reviewer about.
 Local flashes, red flashes, falls, metering weights and absolute cd/m² are unchanged and still in
 the packet's "What it does not do".
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08):
+`reviews/done-sweep/post02-q7-post16-ruling.md` part 2. Its numbers were approved by Ollie's acceptance of the packet's limits as written
+(POST-02, cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd): 10% per sixtieth of a second, never more than 10% a frame (the floor below 60 fps
+stays, F6), and at most three flashes a second counted from changes of 12.5% or more; F10 stays a
+packet question. Built in 284758fd and c1af2c99 against `reviews/post16-pr557-review.md` (F3, F4
+and F6 met; F5 fails closed since F3); tests on the full ci at 356e91b5
+(`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", GPU tests on llvmpipe). The analyser run is
+VER-23's (POST-02).
 
 ### POST-15 Post's profile rules below `euc_post`
 
@@ -2098,6 +2108,72 @@ is re-timed.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (dynamic resolution),
 [renderer.md](../../modules/rendering/renderer.md) (render targets at the largest scale).
+
+### POST-28 Colour-vision filters: hue-preserving range, a simulation severity, tritan checked
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POST-02 | todo |
+
+**Goal.** Filed by delegated review (Decision Maker, 2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1, question 7). The
+colour-vision correction keeps the hue it creates, authors can simulate anomalous vision as well as
+dichromacy, and the tritan simulation is checked against a second model.
+
+**Scope.**
+- (a) Replace the per-channel clamp after the filter matrix, on the CPU reference and in the
+  tonemap pass, with one hue-preserving range step: when a channel is below 0, mix towards the
+  colour's Rec.709 luminance just enough that the least channel is 0; then, when a channel is above
+  1, scale the colour by 1 over its largest channel. The filter matrix stays one 3x3. This changes
+  output, so the CPU reference,
+  `colour_filters_apply_their_matrix_and_the_setting_turns_them_on` and the packet's clip 4 notes
+  change with it.
+- (b) `r.post.colorblind_simulation_severity` (Float 0.1..1, default 1, session scope), using
+  Machado's published severity matrices, interpolated between the 0.1 steps. Declare it in
+  `post-upscaling.settings.ron`, without `live: true` until read.
+- (c) A CPU comparison of Machado's tritan simulation with Brettel, Viénot and Mollon (1997) over
+  the packet's tritan clips. Keep Machado unless the two disagree visibly; if they do, add the
+  two-plane Brettel tritan as the simulation, with its per-pixel choice.
+- (d) Cite Fidaner, Lin and Ozguven (2005) on the protan and deutan shift in `access.rs`
+  (`correction`), and say the tritan shift is the engine's own.
+
+**Tests.** Hue (the CPU hue angle in a perceptual space such as Oklab) is kept within a stated bound
+for saturated primaries through each correction; greys stay grey; the GPU matches the CPU; severity 1
+equals today's matrices, and severity 0 is the identity.
+
+**Done when.** `cargo test -p euc_post`, `cargo run -p xtask -- check-settings`, `cargo run -p xtask
+-- ci`.
+
+**Review.** The renderer owner. No per-type shift is tuned here (POST-29).
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md); the
+[accessibility review packet](../../modules/rendering/reviews/post-accessibility.md), question 7.
+
+### POST-29 Colour-vision correction: a test with people who have each kind
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | POST-28 | todo |
+
+**Goal.** Filed by delegated review (Decision Maker, 2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1, question 7e).
+Evidence that the correction helps, or does not, before any game calls it tested or its defaults or
+shifts change.
+
+**Scope.**
+- People with protan, deutan and tritan vision, both dichromats and anomalous trichromats where
+  they can be found, use the packet's clips 1, 2 and 5 and a game-like HUD scene.
+- They do it with the filter off and at strengths 0.25, 0.5 and 1, on a display named in the
+  record.
+- The record holds discrimination (same or different, and naming), comfort and naturalness, and
+  the strength each person prefers.
+
+**Done when.** The results and any change to the 0.7 shifts, the strength default or the help text
+are recorded in the packet's reviewer's record and here, by a person.
+
+**Review.** A person owns it. No agent records a verdict or claims a result, and a delegated review
+cannot close it.
+
+**Spec.** The [accessibility review packet](../../modules/rendering/reviews/post-accessibility.md),
+question 7.
 
 ## Module rules for implementers
 
