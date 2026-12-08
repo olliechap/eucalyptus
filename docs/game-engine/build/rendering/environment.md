@@ -293,7 +293,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-02 | review |
+| P4 | M | ENV-02 | done |
 
 **Goal.** A `WaterQuery` sample and a hull's 64-point batch cost what the module's budget table
 allows (80 ns, hard limit 150 ns; 2 µs, hard limit 4 µs), so vehicles, swimming and AI can sample
@@ -427,17 +427,17 @@ operations per wave per Newton pass, three passes over 12 waves, four lanes wide
 the throughput this core gives; a single sample is bound by the latency of three dependent passes.
 
 Still open:
-- **Perf: the hard limits are not met here** (above). The reference runner is faster per core
+- Filed as ENV-30 (delegated review, Decision Maker, 2026-12-08): **Perf: the hard limits are not met here** (above). The reference runner is faster per core
   (clock), so the single sample may fall under 150 ns there; the batch needs about three times
   this container's speed to reach 4 µs at 12 waves. The ways on, smallest first: a game draws
   fewer waves (cost is linear in them); an x86-64-v3 (AVX2) build doubles the lanes with no code
   change; the rotation pass above; ENV-07's cascade carrying the wind sea, with fewer Gerstner
   swell waves summed directly.
-- Person check: `bench_water_sample` and `bench_water_batch` on the reference runner (none
-  recorded here), and whether the budget rows should be filed for them.
-- Cross-platform bits: IEEE-only by construction, run on x86-64 only; an ARM64 run of
-  `the_same_water_gives_the_same_bits` against x86-64's bits is not done (as for ENV-02).
+- Carried: VER-20 already holds ENV-02's `bench_water_sample` and `bench_water_batch` line, which runs this kernel (2026-12-08: 333.07 ns and 10.30 µs on the 4-vCPU container, `ci-logs/sweep2/extra-b36.log` L557 and L560).
+- Carried: VER-23 already holds ENV-02's `the_same_water_gives_the_same_bits` run on ARM and Windows, which runs this kernel.
 - The board was not updated (the engine MCP server did not connect).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-b.md` B5, #637 (`2d9829ca`) read on main; the hard limits filed as ENV-30; benches by hand in `ci-logs/sweep2/extra-b36.log` L535 to L565; record `reviews/done-sweep/ENV-20.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### ENV-03 Atmosphere LUTs, sky and aerial perspective
 
@@ -2399,7 +2399,7 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-06 | review |
+| P4 | M | ENV-06 | done |
 
 **Goal.** Split from ENV-16. The clouds' three noises (the shape noise, 128³; the detail noise,
 32³; the equalised coverage noise, 256²) become a cooked asset, `CloudNoiseSet`, made once by a
@@ -2562,7 +2562,7 @@ L3 and the peer edge to `euc_env_render`. The module's budget table gains the co
 `verify/baselines/reference/euc_env_render.json`, where the module's baselines are filed (the
 sync files a module's rows under its first crate, so the new crate has no file of its own).
 
-Provisional on: ENV-06 (review), and the module owner's review of the choices below.
+Provisional on: ENV-06 (done), and the module owner's review of the choices below (given as built, delegated review, Decision Maker, 2026-12-08, batch36-ruling-b B6).
 
 Choices:
 - **What the cooked noise is.** The CPU noise the twin always read, stored as the GPU stores
@@ -2630,14 +2630,16 @@ Still open:
   packaging and asset modules have no runtime asset handle for a renderer feature yet. A
   `eucalyptus-cook` subcommand for the set is not built either; a project calls the cooker.
 - The bake could be dropped once games ship the cooked set; it is kept as the fallback.
-- Person check: `layers.ron` (protected): the new crate at L3 and the edge
+- (Delegated, Decision Maker, 2026-12-08: met, architect sign-off, batch36-ruling-b B6.) Person check: `layers.ron` (protected): the new crate at L3 and the edge
   `euc_env_render_cook` → `euc_env_render`.
-- Person check: the new baseline row in `verify/baselines/reference/euc_env_render.json`
+- (Delegated, Decision Maker, 2026-12-08: the row met, qa-lead sign-off; the reference run Carried to VER-20.) Person check: the new baseline row in `verify/baselines/reference/euc_env_render.json`
   (`bench_cloud_noise_cook`, ≤ 2 s, hard 4 s) and its run on the reference runner; the 1.0 s
   above is this container's.
-- Person check: a run on real GPU hardware: the one-step texels counted above are lavapipe's;
+- (Delegated, Decision Maker, 2026-12-08: Carried to VER-23.) Person check: a run on real GPU hardware: the one-step texels counted above are lavapipe's;
   another driver's bake may round other texels, while the cooked set is the same everywhere.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-b.md` B6, #669 (`688c1a4e`) read on main, with the architect's `layers.ron` and the qa-lead's `euc_env_render` baseline sign-offs (delegated); carries: the cook bench to VER-20, the real-GPU run to VER-23; record `reviews/done-sweep/ENV-21.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### ENV-22 Clouds in the sky light
 
@@ -3585,6 +3587,22 @@ counts return to their starting values.
 **Built (review).** `FogView::destroy(device)` destroys the view's `lit` and `integrated` volumes and its `uniform`, `forward`, `media_acc` and smoke buffers. The grid-resize path uses it. After the fog is prepared each frame, it runs for every view when the media is off, and for each view id absent from `PrepareContext::views`; that view's `FogOutputs` entry goes too. The list of ids is collected only when there is one to free. Test: `fog_off_and_an_undrawn_view_free_their_fog` (`tests/fog.rs`, lavapipe). After the first on and off, four more toggles return the device's live textures and buffers to the same on and off counts. Off frees 2 textures and 4 buffers a view. Two views then one frees the second view's fog, and repeating that three times does not grow the device. With the fix reverted, the off assertion fails. Without the absent-view part, the two-view assertion fails. Seen while testing, not in scope: the second view also leaves 5 textures and 2 buffers of the renderer's and other features' own per-view state once it stops being drawn. That is filed as REND-46.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 10, reviewed in `reviews/p4m-b19-pr896-review.md` (the per-view leak filed as REND-46); record `reviews/done-sweep/ENV-29.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
+
+### ENV-30 Water queries under their hard limits
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-20 | todo |
+
+**Goal.** Filed by the ENV-20 done ruling (`reviews/done-sweep/batch36-ruling-b.md`, B5, F1), which moved ENV-20's unmet budget here. `bench_water_sample` ≤ 150 ns and `bench_water_batch` ≤ 4 µs at 12 waves on the reference runner, with targets of 80 ns and 2 µs. ENV-20's bound and bit-identity tests stay unchanged. At 356e91b5 on the 4-vCPU container they measured 333.07 ns and 10.30 µs (`ci-logs/sweep2/extra-b36.log` L560, L557). Routes, from ENV-20's Still open:
+- a per-target x86-64-v3 build of the kernel, if the build module allows it;
+- the rotation pass for the third Newton step, with its bound restated;
+- a documented wave-count budget for games;
+- ENV-07's cascade carrying the wind sea.
+
+**Done when.** VER-20's run of ENV-02's water line, recorded, under the hard limits, or a person's ruling on the budget rows.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md), ENV-20.
 
 ## Module rules for implementers
 

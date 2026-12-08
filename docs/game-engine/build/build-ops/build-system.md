@@ -949,7 +949,7 @@ when xtask itself is reached.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the Decision Maker's ruling on PR #538
 (`reviews/plat02-plat05-pr538-review.md` Q6, Q13). `xtask check-test-hooks` refuses test-only cargo
@@ -1053,6 +1053,8 @@ not a workspace member.
     ECS owner.
   - Person check: `engine/layers.ron` is protected; the `euc_package` → `euc_build` peer edge
     above needs the architect's yes before the packer hook lands. This WP adds no edge.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § BUILD-24: MARK WITH FILING; record `reviews/done-sweep/BUILD-24.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). `check-ship-features` fails naming `fixture_game_test_net` (`ci-logs/sweep2/extra-b36.log` L427 to L431). Filed PKG-29 (the packer's hook and `server_image` reading `is_test_only_feature`). Every dependency is `done`.
 
 ### BUILD-25 A peer edge joins two crates on one layer
 
@@ -1646,7 +1648,7 @@ paragraphs; the Built paragraphs of APIPE-37 and APIPE-41 (asset-pipeline build 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph as data).
 
 **Built (review).** As the Change list says.
-- Provisional on: nothing (no dependencies). It builds on APIPE-41 (review), whose two
+- Provisional on: nothing (no dependencies). It builds on APIPE-41 (done), whose two
   no-default-features steps it folds in.
 - **Sweep.** The workspace crates with a `default` list are `euc_asset_pipeline`, `euc_audio`,
   `euc_audio_codec`, `euc_client`, `euc_input`, `euc_nav_build`, `euc_package`, `euc_platform`,

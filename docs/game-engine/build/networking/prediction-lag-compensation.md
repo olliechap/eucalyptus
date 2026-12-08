@@ -2050,7 +2050,7 @@ VER-41 in [verification](../ai-tooling/verification.md).
 
 **Built.** The shot-origin tolerance in `lagcomp.rs` squares each axis as `d * d` (the bits `powi(2)` gave), and the error decay in `smooth.rs` is `det::pow(0.5, dt / half_life)`, the platform `powf` with strict mode off and the soft `pow` with it on. `engine/ci/det-math/allow.ron` has no `euc_netcode` entry; `xtask check-det-math` and `cargo test -p euc_netcode` pass.
 
-Provisional on: VER-41 (review).
+Provisional on: VER-41 (done).
 
 Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
 

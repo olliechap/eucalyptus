@@ -963,6 +963,18 @@ the wasm, the report names 108 and 110, and the release packs). CONTRIBUTING.md 
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), PKG-24.
 
+### PKG-29 The packer checks its own build's features
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | BUILD-24 | todo |
+
+**Goal.** Filed by the BUILD-24 done ruling (`reviews/done-sweep/batch36-ruling-a.md`, § BUILD-24). `euc-package`'s `build_release` (`src/bin/euc-package.rs`) calls `euc_build::check_shipped_features` on the build it is about to make, so `euc-package package` run directly (not through `xtask package`) is checked too. `server_image` reads `euc_build::is_test_only_feature` instead of its own copy, and the copy and its pin test go. The `euc_package` → `euc_build` peers entry in `engine/layers.ron` gets its architect approval at this WP.
+
+**Done when.** A fixture game with a test-only feature fails `euc-package package` naming the feature; `cargo run -p xtask -- ci` passes.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), BUILD-24.
+
 ## Module rules for implementers
 
 1. Signing keys and store credentials are never read from, or written to, the repository.

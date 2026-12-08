@@ -1032,6 +1032,18 @@ buffers and 5 of its own:
 - Evidence (`ci-logs/p4w/geom28-*.log`): euc_geometry's tests pass natively and under
   `EUC_RHI_WEB_PROFILE=1` without a lifted count; `xtask web-storage` finds no pipeline over 8.
 
+### GEOM-29 Cull stats buffers are replaced create first
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | GEOM-28 | todo |
+
+**Goal.** Filed by the GEOM-28 done ruling (`reviews/done-sweep/batch36-ruling-a.md`, § GEOM-28; `reviews/p4w-pr919-review.md` S1). `view_buffers` (`culling.rs`) destroys the old stats buffer before it creates the new one, so if the create fails the stats map keeps the destroyed handle: the next build destroys it a second time, and `CullStatsReader` can hand out a dead handle. Create the new stats buffer, then swap the map entries, then destroy the old one (REND-48 C1's order), so a failed create leaves the old buffer live and no handle is destroyed twice.
+
+**Done when.** A test with a device that fails the create keeps the view's old buffer readable; `cargo test -p euc_geometry` passes.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md), GEOM-28.
+
 ## Module rules for implementers
 
 1. Every GPU culling path has a CPU twin and a property test against it.

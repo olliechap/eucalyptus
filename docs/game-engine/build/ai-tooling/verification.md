@@ -44,7 +44,7 @@
   scratch path check against tests that share one.
 - VER-07 (done): `euc_verify_harness::fuzz`, a deterministic stable fuzzer; 116 targets in 36
   decoder crates, a smoke in `cargo test` and `xtask fuzz` for the nightly `gate.fuzz`.
-- VER-37 (review): `xtask mutants`, an in-repo `syn` mutator over the code a day's changes
+- VER-37 (done): `xtask mutants`, an in-repo `syn` mutator over the code a day's changes
   touched; `FindingKind::Test` and a task for a crate whose tests let more than 20% of mutants
   survive; the nightly `gate.mutation`.
 - VER-39 (review): `euc_verify_harness`'s tests kill every mutant over the whole crate but those
@@ -757,7 +757,7 @@ and that `gate.fuzz` is in a commit of its own.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-07 | review |
+| P4 | M | VER-07 | done |
 
 **Goal.** Agents write most of the engine's tests, and a test that runs the code without checking
 what it does passes every gate. Each night the code a day's changes touched is mutated, one small
@@ -961,6 +961,8 @@ in a commit of its own.
   - Person check: that an in-repo `syn` mutator rather than `cargo-mutants` is the right tool,
     and the operator set (negation only for comparisons).
   - The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § VER-37: MARK WITH CARRY (VER-20); record `reviews/done-sweep/VER-37.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). `gate.mutation` signed off (qa-lead, delegated); the in-repo syn mutator accepted (delegated). Carried to VER-20: one reference-machine `gate.mutation` nightly within 12,600 s at `mutation_minutes` 150, `mutation_max_mutants` 200. Every dependency is `done`.
 
 ### VER-38 The hidden-variant store
 
@@ -1241,6 +1243,10 @@ that every error and `Debug` of the configuration is free of the address and tok
   runner wrote.
 
 Still open:
+- Person check (Ollie, the owner): sign `verify/hidden-variants-policy.md` (store, curators,
+  gate hosts) and decide whether `hidden.rs` and the policy join `agents/protected-areas.ron`.
+  The layers edge and the gate flag are approved (delegated, 2026-12-08,
+  `reviews/done-sweep/batch36-ruling-a.md`).
 - Person check: **the owner reviews, edits and signs `verify/hidden-variants-policy.md`** (a draft,
   not Decided), choosing the store, the curators and the gate hosts. No variant may be stored and
   no marker set before then.
@@ -1353,7 +1359,7 @@ mutant silently (the run prints every skip).
 (Anti-gaming row).
 
 **Built (review).**
-- **Provisional on:** VER-37 (review), whose mutator this extends and measures with, and VER-38
+- **Provisional on:** VER-37 (done), whose mutator this extends and measures with, and VER-38
   (review), whose guard and store it tests; through them VER-07 and VER-35 (review).
 - **Reproduced over the whole crate.** `--base eb32f366^` (the commit before the harness was
   first added, as `mer_verify_harness`; a later base sees the rename as changed lines only) and
@@ -2200,6 +2206,10 @@ Still open:
 - Person check: LGT-02: on the reference GPU, run `cargo test --release -p euc_lighting --test bench -- --ignored bench_city --nocapture` and record `bench_city_day`, `bench_city_night_rain`, `bench_city_night_rain_competitive` and `bench_city_night_signs` against the module's budget rows (city day 5.0 ms target, 6.0 ms limit; city night rain 5.5 ms, 6.5 ms).
 - Person check: TRAN-12: on the reference VM, rerun `cargo test --release -p euc_transport -- --ignored bench_` and bring TRAN-11's row proposal with the figures (container figures: `ci-logs/sweep2/extra-b35.log` L48 to L66; reviews/done-sweep/batch35-ruling-security.md).
 - Person check: APIPE-22: run `bench_ddc_remote_batch` against a real S3-compatible store in the same region and record it against the budget row's 20 ms target and 60 ms hard limit (loopback: 4.26 ms, `ci-logs/sweep2/extra-b34.log` L814; reviews/done-sweep/batch35-ruling-security.md).
+- Person check: VER-37: run one `gate.mutation` nightly on the reference machine and check that `mutation_minutes` 150 and `mutation_max_mutants` 200 finish inside `timeout_s` 12,600 with room to spare; adjust the settings (not the timeout) if they do not (`reviews/done-sweep/batch36-ruling-a.md`).
+- Person check: APIPE-39: run `cargo test --release -p euc_asset_pipeline --test bench_bc7 -- --ignored --nocapture` on the 16-core reference workstation and replace the divide-by-four figures; hard content must stay under 4 s (sweep at 356e91b5 on 4 workers: 4.42 s and 13.68 s, about 1.11 s and 3.42 s scaled; `reviews/done-sweep/batch36-ruling-a.md`).
+- Person check: ISO-07e: run `bench_iso_gpu_frame_500_prims` (`euc_iso` tests/bench_gpu_frame.rs) on the reference machine's GPU and record its samples (2 ms target, 8 ms hard limit); on lavapipe it measured 14.1 ms (`ci-logs/sweep2/extra-b34.log` L1041).
+- Person check: ENV-21: `bench_cloud_noise_cook` on the reference runner and record its samples (≤ 2 s, hard 4 s; a median of 1.00 s on the 4-core container).
 
 - Person check: APIPE-40: run `cargo test --release -p euc_lighting --test bench -- --ignored --exact bench_capture_encode --nocapture` on the reference GPU and record LGT-31's (LGT-34's) reference sample of `bench_capture_encode` (High, two-region on) against the "Capture BC6H encode (128², 8,190 blocks)" row (≤ 0.3 ms target, hard limit 0.6 ms). It is the run-time encoder's cost without APIPE-40's: run-time captures keep LGT-34's best-only nudge (`lighting.capture_encode_two_region`, ratio 1/1), and only the cook nudges every mode within 5/4 (`reviews/p4m-pr926-review-b.md` C6; on lavapipe the two-region encode is 151.1 ms at APIPE-40's head against 168.9 ms on main, `ci-logs/p4m/apipe40-c5-evidence-*.log`). A wider run-time nudge (5/4) is a later setting, ruled on with that sample in hand (LGT-48).
 
@@ -2375,6 +2385,7 @@ Still open:
 - Person check: PKG-19: on a packaged playtest build with a real GPU and window (at least one of Windows, or Linux on X11 or Wayland): a first launch with the PSO cache cleared shows the warm-up bar filling and reaching full; a second launch shows the boot walk's bar over the first frames, then gone; a resize or minimise during the first launch's walk does not fail the launch. (batch-m1-ruling.md P4)
 - Person check: BEH-21: on an ARM machine or on Windows, run `cargo test --release -p euc_gameplay_weapons --test arena -- --ignored bot_soak_ten_minutes --exact --nocapture` and confirm it passes with `most shooters 2`; the equality is by design, and another floating-point host could move it. (batch-m6-ruling.md P1)
 - Person check: ONLN-25: on Windows with developer mode on, run `cargo test -p euc_online --lib join::`; the log must show that the symlink was made (the assertion path of `a_symlink_swapped_in_after_the_check_is_refused_on_windows` ran) and that the test passed. (batch-m2-ruling.md)
+- Person check: ENV-21: run `euc_env_render` `tests/clouds.rs` (`the_cooked_noise_is_the_bake`, `cooked_noise_gives_the_twins_clouds`) on real GPU hardware; the bake-against-set texel counts (25 of 4,194,304 shape samples, 1 of 32,768 detail) are lavapipe's, and another driver may round other texels while the cooked set is the same everywhere.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -3091,7 +3102,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-30, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POP-12 | review |
+| P4 | S | POP-12 | done |
 
 **Goal.** Filed by POP-12. Strict mode only makes a run the same on every platform if
 simulation code calls `euc_math::det` for its transcendentals, and today only `euc_gameplay`
@@ -3224,6 +3235,8 @@ pending entry without a filed WP.
     commit for review.
   - Person check: no determinism golden moved (every fix is bit-identical with strict mode off;
     GAME-48's and POP-12's strict hashes pass unchanged).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § VER-41: MARK; record `reviews/done-sweep/VER-41.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). The `det math check` step, `ci/det-math/clippy.toml` and `allow.ron` signed off (qa-lead, delegated); `check-det-math` is a ci step (L23379). Every dependency is `done`.
 
 ### VER-42 No new pipeline over WebGPU's storage budget
 
