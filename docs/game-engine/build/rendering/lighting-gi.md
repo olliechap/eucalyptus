@@ -1567,7 +1567,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-40 | review |
+| P4 | M | LGT-40 | done |
 
 **Goal.** Make SDF GI the Medium (and, until LGT-10, High and Ultra) tier's diffuse indirect
 light. Under `r.gi.method` `sdf` or `hwrt`, the view the GI caches follow reads LGT-40's
@@ -1706,7 +1706,7 @@ per-triangle colours) needs the material system's graph compiled to a card-captu
 new material shader variant, so it changes material hashes and re-cooks PSOs; it is its own WP,
 LGT-43, so this one changes none.
 
-**Built (review).** As above: `GiMethod::Sdf` (from `sdf` and `hwrt`, the Medium, High and Ultra
+**Built.** As above: `GiMethod::Sdf` (from `sdf` and `hwrt`, the Medium, High and Ultra
 preset), `euc_lighting::sdf_gi` (the blend's twin, the reach, `GiMemory`), the resolve reading
 `lighting.screen_probes.diffuse` in the SDF GI view, the camera-cut reset, the debug pass
 `lighting.screen_probes.debug` with `LightingDebug::SurfaceCache` and `RadianceProbes`,
@@ -1717,7 +1717,7 @@ preset), `euc_lighting::sdf_gi` (the blend's twin, the reach, `GiMemory`), the r
 in `COMMON_WGSL`), and one new compute pipeline. No material's source, hash or PSO changes; no
 PSO re-cook. With no GI instances (every game today) the graph and the image are the ones before,
 bit for bit (`no_gi_instances_runs_as_screen`).** No new crate, dependency or layer edge.
-Provisional on: LGT-40, LGT-39 and LGT-09 (review; this builds on their code as merged on
+Provisional on: LGT-40, LGT-39 and LGT-09 (done; this builds on their code as merged on
 `main`), and carries forward their Person checks on the reference GPU.
 Choices made here (the owner delegated design decisions; no Open section is marked Decided):
 - **`Sdf` is its own method; other views run as `screen`.** The screen probes run in the one view
@@ -1774,13 +1774,15 @@ Still open:
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- The budgets on the reference GPU at 1440p: "Screen probes + integrate" (1.5 ms, hard 2.2 ms) and
+- Carried to VER-20 (batch50-ruling.md B1). The budgets on the reference GPU at 1440p: "Screen probes + integrate" (1.5 ms, hard 2.2 ms) and
   "Total lighting GPU, competitive tier" (2.0 ms, hard 2.5 ms) with SDF GI on.
-- Whether GTAO stays off SDF GI's diffuse light by default (`r.gi.screen_probe_gtao`), comparing
+- Approved (delegated renderer, Decision Maker, 2026-12-08), batch50-ruling.md B1; the corner comparison goes with the VER-20 line. Whether GTAO stays off SDF GI's diffuse light by default (`r.gi.screen_probe_gtao`), comparing
   corners both ways.
-- The fade over the last fifth of the reach (`SDF_GI_FADE`) and SSGI, not baked light, in views
+- Approved (delegated renderer, Decision Maker, 2026-12-08), batch50-ruling.md B1. The fade over the last fifth of the reach (`SDF_GI_FADE`) and SSGI, not baked light, in views
   without screen probes.
-- LGT-40's, LGT-39's and LGT-09's Person checks, carried forward.
+- Already carried by their own rulings (VER-20, and VER-23's LGT-09 line). LGT-40's, LGT-39's and LGT-09's Person checks, carried forward.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch50-ruling.md` B1: MARK WITH CARRY (VER-20); record `reviews/done-sweep/LGT-41.md`, built in #879 (`2c2d4ce2`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `tests/sdf_gi.rs` from L6041). Every dependency is `done`. The 1440p GPU budgets are carried to VER-20.
 
 ### LGT-42 SDF GI gates: goldens, response and leaking
 

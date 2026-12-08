@@ -738,7 +738,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-39 | review |
+| P4 | M | REND-39 | done |
 
 **Scope.** Filed by REND-39, which built the feature and its `vt.*` counters (read through
 `Renderer::feature_counters("vt")`). A `vt_residency` debug view: each pixel that samples a
@@ -864,8 +864,7 @@ impl MaterialRuntime { pub fn set_vt_residency(&mut self, on: bool); pub fn vt_r
 - No normal module, hash or pipeline changes; the variant compiles only while the view is on.
 - The row names match the budget rows exactly.
 
-**Built (review).** As the steps above. Provisional on: REND-04 (review), REND-39 (review),
-REND-42 (review). Choices made here:
+**Built.** As the steps above. Provisional on: REND-04 (done), REND-39 (done), REND-42 (done). Choices made here:
 - **The class comes from the material's own sample.** Only the material knows a pixel's uv and
   level of detail, so the classification is a debug-only variant of virtual texture materials,
   compiled only while the view is on (`CompileOptions::vt_residency`), rather than a branch in
@@ -903,17 +902,17 @@ Still open:
   twin.
 - `render_graph_dump`'s rows show the `vt.*` counters only once the tools render a session's
   own world (sessions do not extract to a renderer yet).
-- Person check: the palette on screen, and that the legend in `render_debug_views` and the
-  `DebugView` docs is enough to read it.
-- Person check: the counter rename (`page_latency_frames.p95` to `page_latency_frames`).
-- Person check: the regenerated `euc_engine_mcp_client/catalogue.json` (MCP-owned data; the
-  only change is the enum).
+- Person check (delegated renderer, Decision Maker, 2026-12-08): the palette and the legend approved; the look on screen is carried to VER-23 (batch50-ruling.md B2).
+- Person check (delegated renderer, Decision Maker, 2026-12-08): met; the counter rename (`page_latency_frames.p95` to `page_latency_frames`) approved (batch50-ruling.md B2).
+- Person check (delegated MCP owner, Decision Maker, 2026-12-08): met; the regenerated `euc_engine_mcp_client/catalogue.json` (the enum only) approved (batch50-ruling.md B2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch50-ruling.md` B2: MARK WITH CARRY (VER-23); record `reviews/done-sweep/REND-45.md`, built in #873 (`3a40c7ed`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`. The palette on screen is carried to VER-23. It releases REND-40 and REND-41 (batch49-ruling-b B5 and B6).
 
 ### REND-40 Compressed physical pages and GPU transcode
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-04, APIPE-14 | review |
+| P4 | L | REND-04, APIPE-14 | done |
 
 **Scope.** Filed by REND-04, whose pages are RGBA8. Pages cook to BC7 (colour), BC5 (normals)
 and BC6H (HDR) with the asset pipeline's encoders, one atlas per format as the spec says, a
@@ -1065,8 +1064,7 @@ check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask
 - Two formats stream through one feature, each into its own atlas.
 - No material module or hash changed; no `layers.ron` edge or third-party crate is new.
 
-**Built (review).** As the steps above. Provisional on: REND-04, REND-39, REND-42, REND-45 and
-REND-41 (all review); APIPE-14 is done. Changed: `euc_renderer_vt` (`format`, `cook`, `system`,
+**Built.** As the steps above. Provisional on: REND-04, REND-39, REND-42, REND-45 and REND-41 (all done); APIPE-14 is done. Changed: `euc_renderer_vt` (`format`, `cook`, `system`,
 `budget`, `gpu`, `twin`, `shader`, `feature`, `lib`; new `tests/compressed.rs`; cases in
 `tests/cook.rs`, `tests/gpu.rs`, `tests/fuzz.rs`; `tests/drive.rs`'s header), `euc_materials`
 (`tests/vt.rs` only). New dependencies of `euc_renderer_vt`: `euc_asset_pipeline` (L1, no default
@@ -1144,16 +1142,17 @@ Still open:
   slowly; HDR virtual textures are rare (skies and probes are ordinary textures).
 - A format's atlas, once made, stays allocated after its last texture is removed, until the
   feature is dropped; freeing it would need the bindings rebuilt.
-- Person check: that BC5 virtual textures sampling as red, green, 0, 1 (the material rebuilds
-  Z) is what normal-map materials expect.
-- Person check: the `MVTX` version 2 header and refusing version 1.
-- Person check: the measured quality and costs above on reference hardware (REND-43's gate).
+- Person check (delegated renderer, Decision Maker, 2026-12-08): met; BC5 virtual textures sampling as red, green, 0, 1, with the material rebuilding Z, approved (batch49-ruling-b B5).
+- Person check (delegated architect, Decision Maker, 2026-12-08): met; the `MVTX` version 2 header refusing version 1 approved (batch49-ruling-b B5).
+- Person check: the measured quality and costs above on reference hardware: REND-43 (batch49-ruling-b).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B5: MARK, released by `reviews/done-sweep/batch50-ruling.md` B2 (REND-45 done); record `reviews/done-sweep/REND-40.md`, built in #880 (`6c31a9e7`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). The quality and costs on reference hardware are REND-43's. Every dependency is `done`.
 
 ### REND-41 Anisotropic filtering of virtual textures
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-04 | review |
+| P4 | M | REND-04 | done |
 
 **Scope.** Filed by REND-04, whose sampling is trilinear. Sample along the major axis of the
 footprint (up to 8 taps within the 4-texel border, more with a wider border), pick the level
@@ -1281,8 +1280,7 @@ check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask
 - Only virtual texture modules change hash, and the PR says so.
 - The setting is live and tiered, and needs no device feature.
 
-**Built (review).** As the steps above. Provisional on: REND-04 (review), REND-39 (review),
-REND-45 (review). Changed: `euc_renderer_vt` (`shader`, `twin`, `system`, `gpu`, `feature`,
+**Built.** As the steps above. Provisional on: REND-04 (done), REND-39 (done), REND-45 (done). Changed: `euc_renderer_vt` (`shader`, `twin`, `system`, `gpu`, `feature`,
 `lib`; new `tests/aniso.rs`; cases in `tests/gpu.rs` and `tests/drive.rs`), `euc_materials`
 (`compile.rs`'s `vt_decls` and golden, `runtime.rs`'s placeholder), `renderer.settings.ron`.
 No crate, dependency or `layers.ron` edge is new. **Virtual texture material modules change
@@ -1330,10 +1328,11 @@ Still open:
   budget (REND-42) will evict sooner at high and ultra.
 - Feedback asks for one page a pixel; a footprint that spans two pages relies on its neighbours
   and the phase for the second.
-- Person check: the four virtual texture module hashes in `VT_HASHES_REND_41` (an intended
-  re-cook of virtual texture modules only).
-- Person check: `r.vt.anisotropy`'s tier values (1, 4, 8, 16) and its help text.
-- Person check: a grazing virtual texture on screen at each tier on reference hardware.
+- Person check (delegated renderer, Decision Maker, 2026-12-08): met; the four virtual texture module hashes in `VT_HASHES_REND_41` approved (batch49-ruling-b B6).
+- Person check (delegated design, Decision Maker, 2026-12-08): met; `r.vt.anisotropy`'s tier values (1, 4, 8, 16) and its help approved (batch49-ruling-b B6).
+- Person check: a grazing virtual texture on screen at each tier on reference hardware: REND-43 (batch49-ruling-b).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B6: MARK, released by `reviews/done-sweep/batch50-ruling.md` B2 (REND-45 done); record `reviews/done-sweep/REND-41.md`, built in #875 (`b6afbb1a`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). The grazing look on reference hardware is REND-43's. Every dependency is `done`.
 
 ### REND-42 Streaming priorities from gameplay and residency budgets
 

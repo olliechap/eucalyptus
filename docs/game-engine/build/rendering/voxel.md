@@ -1159,7 +1159,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-08a | review |
+| P4m | S | VOX-08a | done |
 
 **Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1). The render-free data
 additions the net crate needs, in `euc_voxel_data`, testable without the network. The
@@ -1197,7 +1197,7 @@ allocation at most k times the input, as `euc_replication/tests/alloc.rs`);
 **Spec.** [voxel.md](../../modules/rendering/voxel.md); the ruling's V1, V6, V7, V11, V16 and
 its tests list (Data, 08b); the expansion's "`MVCE` chunk-edits encoding" and "Clipping".
 
-**Built (review).** `euc_voxel_data/src/region.rs` and `src/chunk.rs`, with no new normal
+**Built.** `euc_voxel_data/src/region.rs` and `src/chunk.rs`, with no new normal
 dependency and no `engine/layers.ron` change.
 - `VoxelEdit::bounds` is `pub`, unchanged (x0, y0, x1, y1, ends exclusive, in `u64`).
 - `VoxelChunks::apply_within(edit, rect) -> EditReceipt`: `apply` with its box intersected with
@@ -1245,7 +1245,7 @@ checks its four seeds. `euc_reflect/tests/derive.rs`: `narrow_signed_integers_ro
 existing `euc_voxel`, `euc_voxel_bake` and `euc_reflect` test and golden is unchanged. Module
 spec, Implementation status (VOX-08b).
 
-Provisional on: VOX-08a (review).
+Provisional on: VOX-08a (done).
 
 Choices, each made here:
 - **The coders take the region.** The expansion sketched `encode_chunk_edits(&[ChunkEdits])`
@@ -1273,18 +1273,19 @@ Still open:
   accepted input twice as a catch-up. `catch_up_then_batches_equals_live` is built here on the
   data alone (the server's batches and seqs kept by the test); the same over the network is
   VOX-08e's late-joiner tests. The `client_rpc` voxel seeds need VOX-08d's registry and are its.
-- Person check: the change to `euc_reflect` (a new `Reflect` for `i8` and `i16`), outside the
-  voxel crates.
+- Person check (delegated reflection owner, Decision Maker, 2026-12-08): met; the change to `euc_reflect` (a new `Reflect` for `i8` and `i16`) approved (batch50-ruling.md B3).
 - Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
   these containers.
 - The VER-07 per-crate fuzz test (`tests/fuzz.rs`) was not extended: neither the ruling nor
   the expansion asks for it.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch50-ruling.md` B3: MARK; record `reviews/done-sweep/VOX-08b.md`, built in #859 (`c8bd78c8`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `tests/alloc.rs` at L15477 and L15479). Every dependency is `done`.
+
 ### VOX-08c Server field source from the bake
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VOX-08a, VOX-06 | review |
+| P4m | XS | VOX-08a, VOX-06 | done |
 
 **Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1, V24, Q6); no longer
 optional. The server's base field comes from the same cooked `MVXB` the clients load, so
@@ -1302,7 +1303,7 @@ headers and heights never panic the reader.
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (the bake processor); the ruling's V24
 and Q6; VOX-06.
 
-**Built (review).** `euc_voxel_data/src/baked.rs`: `BakedBase` (the field, chunk size, levels,
+**Built.** `euc_voxel_data/src/baked.rs`: `BakedBase` (the field, chunk size, levels,
 voxel size, step, the bottom and merge flags, and the field's texels) with `read`, `image` and
 `chunks`; `BAKED_MAGIC` and `BAKED_VERSION` moved here (`euc_voxel` re-exports them). The base
 parse, header to atlas texels, is one hidden `read_baked_prefix` that `BakedVoxels::decode`
@@ -1318,7 +1319,7 @@ from); the VER-07 fuzz target `voxel_baked` also reads every input with `BakedBa
 bake goldens and every other `euc_voxel` and `euc_voxel_bake` test are unchanged. Module spec,
 Implementation status (VOX-08c).
 
-Provisional on: VOX-06, VOX-08a (both in review).
+Provisional on: VOX-06, VOX-08a (both done).
 
 Choices, each made here:
 - **The server does not read the meshes.** The scope says to skip them; a file with damaged
@@ -1330,6 +1331,8 @@ Choices, each made here:
 Still open:
 - Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
   these containers.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch50-ruling.md` B4: MARK; record `reviews/done-sweep/VOX-08c.md`, built in #857 (`02cbf2cd`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### VOX-08d Replicated voxel edits
 

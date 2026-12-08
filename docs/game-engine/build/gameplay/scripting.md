@@ -1900,7 +1900,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | SCRIPT-24 | review |
+| P4 | S | SCRIPT-24 | done |
 
 **Scope.** Filed by SCRIPT-24, which built `script_emit_rust` behind
 `ScriptSurface::with_emit_tool`. `euc_engine_mcp` builds its script surface with the tool on;
@@ -1912,8 +1912,9 @@ the tool `script.emit_rust` with `{program_id}`; the built tool also takes `grap
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) Agent surface.
 
-**Built (review).** `euc_engine_mcp` registers `ScriptSurface::new(root).with_emit_tool()`, so the engine server lists `script_emit_rust`. `catalogue.json` is regenerated, `docs/agents.md`'s `script` rows gain the tool, VER-27's DocFreshness baseline drops `script_emit_rust` from the scripting spec's unbuilt names (blessed; the baseline change is a person check), and the spec's tool table names `{graph}`, `name` and `context` beside `{program_id}`.
+**Built.** `euc_engine_mcp` registers `ScriptSurface::new(root).with_emit_tool()`, so the engine server lists `script_emit_rust`. `catalogue.json` is regenerated, `docs/agents.md`'s `script` rows gain the tool, VER-27's DocFreshness baseline drops `script_emit_rust` from the scripting spec's unbuilt names (blessed; the baseline change is a person check, approved by the delegated MCP owner, Decision Maker, 2026-12-08, batch50-ruling.md B5), and the spec's tool table names `{graph}`, `name` and `context` beside `{program_id}`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch50-ruling.md` B5: MARK; record `reviews/done-sweep/SCRIPT-26.md`, built in #936 (`1dfb1325`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### SCRIPT-25 Compiled-only graphs in shipping
 
@@ -2165,7 +2166,7 @@ Performance budgets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-25 | review |
+| P4 | M | SCRIPT-25 | done |
 
 **Scope.** Filed by SCRIPT-25, whose bench (`bench_graph_compiled_vs_interpreted`) measured
 compiled graphs at 1.15× the interpreter's speed over the corpus's fault-free graphs, against the
@@ -2282,7 +2283,7 @@ ops), the ignored bench. `graph_equivalence_strict.rs` unchanged and passing.
 counts the ops the interpreter would; typed results only for stable registers; the corpus passes
 with tight budgets in both modes; the emitted text is the same twice.
 
-**Built (review).** As above, with two more changes found by profiling: generated `run`
+**Built.** As above, with two more changes found by profiling: generated `run`
 functions run a path's blocks in turn instead of returning to the host after each (`BlockFn`'s
 contract allows either), and the ops a module ran in a tick are now the budget it used, so a
 charge touches one counter; a variable store of the variable's own type skips the conversion
@@ -2313,7 +2314,7 @@ each block checks its breakpoint, charges, returns a `Step` and writes back ever
 another block reads, about 40 instructions with three to five ops in it, against about 100
 instructions per op on the interpreter. SCRIPT-28 is filed for both.
 
-Provisional on: SCRIPT-25 (review) and through it SCRIPT-06 and SCRIPT-24 (review).
+Provisional on: SCRIPT-25 (done) and through it SCRIPT-06 and SCRIPT-24 (done).
 
 Choices:
 - **Charge groups, not a cheaper charge.** A charge is a compare and a subtract; grouping
@@ -2342,17 +2343,19 @@ Still open:
   game's bindings would cost less, so a game's ratio sits between the two numbers.
 
 Person check:
-- `EMIT_VERSION` 3 and the generated file shape (`if !ALL { f.charge_n(..)?; }` group charges,
+- Approved (delegated scripting owner, Decision Maker, 2026-12-08), batch50-ruling.md B6. `EMIT_VERSION` 3 and the generated file shape (`if !ALL { f.charge_n(..)?; }` group charges,
   `f.var`/`f.host_value`/`f.host_call_value` typed results, `let f<reg>_<type>` reads, the `run`
   loop); every checked-in generated module changed, and the new
   `euc_script_bindgen/tests/graph_equivalence/logic/`.
-- The public API above, and `BlockFn` now allowed to run a whole path.
-- The module spec's 10–30× against these numbers (the expectation is a person check; the
+- Approved (delegated scripting owner, Decision Maker, 2026-12-08), batch50-ruling.md B6. The public API above, and `BlockFn` now allowed to run a whole path.
+- Not this WP's acceptance; read on SCRIPT-28 (batch50-ruling.md B6). The module spec's 10–30× against these numbers (the expectation is a person check; the
   budget row bounds the interpreter's slowness, so it passes).
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting", Performance
 budgets.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch50-ruling.md` B6: MARK; record `reviews/done-sweep/SCRIPT-27.md`, built in #881 (`b7226edb`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe, and `ci-logs/sweep2/extra-b50.log` (check-graphs)). Every dependency is `done`.
 
 ### SCRIPT-28 Compiled graphs across blocks and a lighter host tick
 
@@ -2626,7 +2629,7 @@ engine, which would build the engine twice.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-29 | review |
+| P4m | S | SCRIPT-29 | done |
 
 **Scope.** Filed by the review of PR #942 (`reviews/p4m-pr942-review.md` S1). SCRIPT-29 hashes
 the source of `euc_script`'s own `euc_*` closure (12 crates), but a plugin also links engine
@@ -2642,7 +2645,7 @@ engine is hashed). Test: a library built against a changed source of an engine c
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins), SCRIPT-29.
 
-**Built (review).**
+**Built.**
 - *The way chosen: the whole engine.* `engine_source` now seeds its walk with every `euc_*`
   crate the workspace manifest's `[workspace.dependencies]` places by `path`, then the root, and
   follows the `euc_*` crates any of them link as before, so a linked crate with no path is still
@@ -2665,6 +2668,8 @@ dev-depends on is covered), `a_changed_engine_source_changes_the_fingerprint_inp
 places). `the_built_fingerprint_holds_this_walk_s_digest` still ties the build script to the
 walk. Not done, as for SCRIPT-29: an end-to-end test that builds a plugin library against a
 modified copy of the engine.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch50-ruling.md` B7: MARK; record `reviews/done-sweep/SCRIPT-30.md`, built in #943 (`3ede7772`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; reviewed in `reviews/p4m-pr943-review.md`). Every dependency is `done`.
 
 ### SCRIPT-31 The plugin host keeps a plugin that holds a replay keyframe hook
 

@@ -60,7 +60,7 @@
 
 **Built (script API registration, SCRIPT-22, done).** `ScriptApiError` (`Function(FnRegisterError)` or `Type(ScriptTypeError)`, `From` both) is what a crate's `register_script_api` returns. The call thunk `#[script_api(call)]` generates allows `deprecated`, so marking a `#[deprecated]` function no longer warns in its own crate (`tests/deprecated_call.rs` denies the lint).
 
-**Built (narrow signed integers, VOX-08b, review).** `i8` and `i16` implement `Reflect` and `FromReflect` as primitives (`TypeKind::Primitive`, one-segment paths), stored as `Value::I32`, which holds every value they take; either integer value reads back when it is in range and is refused out of it, as the unsigned integers are. Added for `euc_voxel_data`'s `EditOp::Raise(i16)`, so the edit types derive `Reflect`. No existing type's value, binary form or schema changes.
+**Done (narrow signed integers, VOX-08b).** `i8` and `i16` implement `Reflect` and `FromReflect` as primitives (`TypeKind::Primitive`, one-segment paths), stored as `Value::I32`, which holds every value they take; either integer value reads back when it is in range and is refused out of it, as the unsigned integers are. Added for `euc_voxel_data`'s `EditOp::Raise(i16)`, so the edit types derive `Reflect`. No existing type's value, binary form or schema changes.
 
 **Still to do.** Map `TypeInfo` names neither key nor value type (there is no map impl yet). The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `xtask schema` and its `registry.json` files, the schema hash in the export, and the rest of this spec.
 
