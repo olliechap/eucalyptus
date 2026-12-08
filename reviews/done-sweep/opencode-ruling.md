@@ -271,4 +271,98 @@ rulings append:
 - **BUILD-31 retro N1.** If a browser build ever adds `RUSTFLAGS` target features, pass the same
   flags to `web_resolve`'s `rustc --print cfg`.
 - **MCP-34 (1744ce626).** It changes `xtask/src/web.rs` after BUILD-31 and still waits for its
-  own retro-review (base ci provenance L23396). This ruling does not cover it.
+  own retro-review (base ci provenance L23396). Ruled in the addendum below, row 4.
+
+## Addendum, 2026-12-08: MCP-34 (row 4)
+
+The coordinator added MCP-34 (opencode commit 1744ce626) with the same method. The
+retro-review is `/mnt/project-files/reviews/retro-opencode-MCP-34.md`. Main is still 6964c53d,
+and `starter.rs` is unchanged since the commit.
+
+### Ruling
+
+| # | WP | Verdict | Grounds |
+|---|---|---|---|
+| 4 | MCP-34 | **HOLD** (stays `review`) | The code is clear (no engine change, no prompts, the check's target folder, no layer or licence issue). Tests pass at L16622 to L16691 and L16654, and `check-plan` at L23393. The dependencies VER-31 and IO-16 are `done`. **Missing:** the Done-when's "`cargo run -p xtask -- starter-check 2d_top_down --web`, logged, ending `starter-check 2d_top_down: ok`". No log is on the mount, ci does not run the command, and it could not be run here (1.8 GB of disk free, a cold release wasm32 build, the starter fetched). See retro H1 |
+
+### Questions
+
+- **Q4. Can the Windows run in the Built paragraph stand in for the log?** No. The Done-when
+  says "logged", and the Built paragraph names no log.
+- **Q5. Is publishing the README section a gate?** No. The Goal says the text "is written here
+  for a person to publish", and the starter repository is outside the engine repository. Its
+  owner publishes it with a starter bump, by `docs/starters.md`'s procedure. The line stays
+  open as a hand-off.
+
+### Release condition (H1)
+
+1. On Linux, at the marking head, from `engine/`, run:
+
+   ```
+   cargo run -p xtask -- starter-check 2d_top_down --web 2>&1 | tee ci-logs/sweep2/extra-mcp34.log
+   ```
+
+   The machine needs Chromium, the wasm32 target, clang, the pinned `wasm-bindgen-cli`, access
+   to the starter repository, and room for a release wasm32 build.
+2. The log must end `starter-check 2d_top_down: ok` and show the `cook` and `web` steps and the
+   "played in the browser" line.
+3. If it does, mark MCP-34 on this ruling with no new read, provided `engine/xtask/src/starter.rs`
+   and the `cargo_command`/`Args::cargo_env` part of `web.rs` are unchanged.
+4. If it fails, file the failure against MCP-34. It stays `review`.
+
+### Edits now (in the same done-sweep PR as rows 1 to 3)
+
+- **Repo file.** Copy `/mnt/project-files/reviews/retro-opencode-MCP-34.md` to
+  `reviews/retro-opencode-MCP-34.md`.
+- **`reviews/direct-commits.ron`:110 (MCP-34, sha 1744ce62…):** `review: None,` →
+  `review: Some("reviews/retro-opencode-MCP-34.md"),`. Add to its `note` string: "
+  Retro-reviewed in opencode-ruling.md row 4; the marking waits for its logged run."
+  `check-provenance` then routes it as "listed and reviewed". Its status stays `review`.
+- **MCP-34's Still-open lines** (`build/ai-tooling/engine-mcp.md`):
+  - **:1629 (publish the README).** Prefix with "Person check (delegated, Decision Maker,
+    2026-12-08): not a gate for marking, reviews/done-sweep/opencode-ruling.md Q5; the
+    starter's owner publishes it with a bump."
+  - **:1635 (`ci/nightly.ron` `--web`).** Prefix with "Person check (delegated, Decision
+    Maker, 2026-12-08): decided, opencode-ruling.md P4: no change for now." P4 explains why: the
+    nightly entry stays `--skip-offline` without `--web` until the nightly machine has
+    Chromium, the wasm32 target, clang and `wasm-bindgen-cli`. Adding `--web` then is a change
+    to a protected path, with the qa-lead's sign-off.
+  - **:1638 (carried from VER-31).** Add: "(Moot: the `browser smoke` step was approved in
+    batch30-ruling.md P3; the fixture's golden is VER-36.)"
+  - **:1633 (follow the README in Chrome).** Its carry is part of the edits at release (below).
+    Leave it as it is until then.
+
+### Edits at release (only after the release condition is met)
+
+- **Build spec** (`build/ai-tooling/engine-mcp.md`):
+  - :1429, status `review` → `done`;
+  - :1587, `**Built (review).**` → `**Built.**`;
+  - after :1638, before `### MCP-35`, add:
+
+    > **Done.** Marked done by delegated review (Decision Maker, <date>):
+    > `reviews/done-sweep/opencode-ruling.md` row 4, on the retro-review
+    > `reviews/retro-opencode-MCP-34.md` of the opencode commit 1744ce626 (no PR; listed in
+    > `reviews/direct-commits.ron`); on the full ci with Miri at main 356e91b5
+    > (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips) and the logged starter run
+    > `ci-logs/sweep2/extra-mcp34.log` at <sha>. Every dependency is `done`. Carried to VER-23:
+    > see its Person-check lines.
+
+- **:1633.** Prefix with "Person check (delegated, Decision Maker, <date>): carried,
+  opencode-ruling.md P5." and end with "(Carried to VER-23, opencode-ruling.md P5.)"
+- **P5, VER-23** (`build/ai-tooling/verification.md`:2353). Replace the start of the line:
+  - Before: "Person check: BUILD-30, IO-16, APIPE-37 (carried from PLAT-24): build the
+    `2d_top_down` starter with"
+  - After: "Person check: BUILD-30, IO-16, APIPE-37, MCP-34 (carried from PLAT-24): following
+    the starter README's "Play it in a browser" section once it is published (MCP-34), build the
+    `2d_top_down` starter with"
+  - Leave the rest of the line as it is.
+- **Module spec** (`modules/ai-tooling/engine-mcp.md`:35): "(the starter in a browser, MCP-34,
+  review)" → "(…, MCP-34, done)".
+- **`progress.md`:**
+  - :165, "MCP-34, review)" → "MCP-34, done)";
+  - :1508, "(MCP-34, review)" → "(MCP-34, done)".
+
+### For a later batch
+
+Retro N1: give `the_template_settings_go_into_the_check_folders_config` a template made inside
+the test for its "no settings" case. Fold it into the next WP that touches `starter.rs`.

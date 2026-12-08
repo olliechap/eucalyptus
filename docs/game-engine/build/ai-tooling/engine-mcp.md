@@ -1628,16 +1628,16 @@ the same steps as before (its folder now has the template's `config/`, as a game
 - Provisional on: VER-31, IO-16 (and theirs: BUILD-30, PLAT-24).
 
 **Still open:**
-- Person check: publish the "Play it in a browser" section above to the starter's README
+- Person check (delegated, Decision Maker, 2026-12-08): not a gate for marking, reviews/done-sweep/opencode-ruling.md Q5; the starter's owner publishes it with a bump. Person check: publish the "Play it in a browser" section above to the starter's README
   (`olliechap/eucalyptus-2d-starter`, after "Checks"), then move `new-game.ron`'s `rev` (and
   `engine`, if the starter is bumped with it) by the bump procedure in `docs/starters.md`. No
   project process lets an engine change edit a starter, and this WP does not push to it.
 - Person check: follow that README section on a game made from the starter and play it in
   desktop Chrome (carried from IO-16: it shows the loading line, then plays with its content).
-- Person check: whether `ci/nightly.ron`'s `starter-check 2d_top_down --skip-offline` entry gains
+- Person check (delegated, Decision Maker, 2026-12-08): decided, opencode-ruling.md P4: no change for now. Person check: whether `ci/nightly.ron`'s `starter-check 2d_top_down --skip-offline` entry gains
   `--web` (a protected path; the nightly machine then needs Chromium, the wasm32 target, clang and
   `wasm-bindgen-cli`).
-- Person check (carried from VER-31): the fixture's golden and the `browser smoke` step's approval.
+- Person check (carried from VER-31): the fixture's golden and the `browser smoke` step's approval. (Moot: the `browser smoke` step was approved in batch30-ruling.md P3; the fixture's golden is VER-36.)
 
 ### MCP-35 The script API and type schemas in the agent catalogue
 

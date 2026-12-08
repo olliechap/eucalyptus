@@ -107,8 +107,8 @@
         (
             sha: "1744ce62678979007449032eaef6c4d0101314a6",
             subject: "MCP-34 The 2D starter's web check",
-            review: None,
-            note: "Harness: opencode, no PR; batch30-ruling.md 'For a later batch' asks for a retro-review.",
+            review: Some("reviews/retro-opencode-MCP-34.md"),
+            note: "Harness: opencode, no PR; batch30-ruling.md 'For a later batch' asks for a retro-review. Retro-reviewed in opencode-ruling.md row 4; the marking waits for its logged run.",
         ),
         (
             sha: "869018f63df77f4fd346c129293d073ce841d0d0",
