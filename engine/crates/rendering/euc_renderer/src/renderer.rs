@@ -238,6 +238,9 @@ pub struct Renderer {
     timings_pool: Option<(euc_rhi::TimestampPool, u32)>,
     /// The last frame whose timings came back, and its passes' GPU milliseconds.
     pass_timings: Option<(u64, Vec<(String, f64)>)>,
+    /// The last frame [`Renderer::wait_pass_timings`] returned, which it does not return again
+    /// (REND-52).
+    pass_timings_waited: Option<u64>,
     /// Stamp every frame's start and end ([`Renderer::set_frame_timing`]).
     frame_timing: bool,
     /// Two slots, the frame's first and last stamp, kept across frames.
@@ -273,12 +276,37 @@ struct FrameScratch {
     gone: Vec<ViewId>,
 }
 
+/// The milliseconds from `start` to `end` ticks: the ticks are subtracted as integers first,
+/// since a tick count past 2^53 is not exact as an `f64` (REND-52).
+pub(crate) fn ticks_to_ms(start: u64, end: u64, period_ns: f64) -> f64 {
+    end.saturating_sub(start) as f64 * period_ns / 1.0e6
+}
+
 /// Frames of pass timings in flight at most; an older frame's are dropped unread.
 const TIMINGS_IN_FLIGHT: usize = 4;
 
 impl Drop for Renderer {
-    /// Frees the pass timer's pool; timings still on their way back drop with their own copy.
+    /// Frees every GPU resource the renderer made (REND-52), so renderers built and dropped on
+    /// one device leave it as it was: each feature forgets every view and then destroys its
+    /// own resources ([`RenderFeature::forget_view`], [`RenderFeature::destroy`]), then the view
+    /// uniforms and the timer pools go. The graph pool and the GPU scene free theirs as they
+    /// drop. Timings still on their way back drop with their own copy.
     fn drop(&mut self) {
+        let device = self.device.clone();
+        let mut views: Vec<ViewId> = self.view_frames.keys().copied().collect();
+        views.sort_unstable();
+        for slot in &mut self.features {
+            for &view in &views {
+                slot.feature.forget_view(&device, view);
+            }
+            slot.feature.destroy(&device);
+        }
+        let mut buffers: Vec<(ViewId, Buffer)> = self.view_buffers.drain().collect();
+        buffers.sort_unstable_by_key(|(id, _)| *id);
+        for (_, buffer) in buffers {
+            device.destroy_buffer(buffer);
+        }
+        self.outputs.clear();
         if let Some((pool, _)) = self.timings_pool.take() {
             self.device.destroy_timestamp_pool(pool);
         }
@@ -321,6 +349,7 @@ impl Renderer {
             timings_pending: VecDeque::new(),
             timings_pool: None,
             pass_timings: None,
+            pass_timings_waited: None,
             frame_timing: false,
             frame_timer_pool: None,
             frame_timings_pending: VecDeque::new(),
@@ -655,13 +684,20 @@ impl Renderer {
             .map(|(frame, passes)| (*frame, passes.as_slice()))
     }
 
-    /// Waits for every frame's timings still on the GPU and returns the newest. For tools and
-    /// tests; a frame loop reads [`Renderer::pass_timings`] instead.
+    /// Waits for every frame's timings still on the GPU and returns the newest, once: `None`
+    /// when no frame has landed since the last call returned one, so a tool that renders and
+    /// waits frame by frame counts each frame once (REND-52). For tools and tests; a frame
+    /// loop reads [`Renderer::pass_timings`] instead.
     pub fn wait_pass_timings(&mut self) -> Option<(u64, &[(String, f64)])> {
         if !self.timings_pending.is_empty() {
             let _ = self.device.wait_idle();
             self.take_pass_timings();
         }
+        let frame = self.pass_timings.as_ref()?.0;
+        if self.pass_timings_waited == Some(frame) {
+            return None;
+        }
+        self.pass_timings_waited = Some(frame);
         self.pass_timings()
     }
 
@@ -709,16 +745,17 @@ impl Renderer {
         }
         self.device.poll();
         while let Some((frame, pending)) = self.frame_timings_pending.front_mut() {
-            let Some(read) = pending.try_take() else {
+            let period_ns = pending.period_ns();
+            let Some(read) = pending.try_take_ticks() else {
                 break;
             };
-            if let Ok(times) = read
-                && let [start, end, ..] = times[..]
+            if let Ok(ticks) = read
+                && let [start, end, ..] = ticks[..]
                 && end >= start
             {
                 self.gpu_frame = Some(GpuFrameTime {
                     frame: *frame,
-                    gpu_ms: (end - start) / 1.0e6,
+                    gpu_ms: ticks_to_ms(start, end, period_ns),
                 });
             }
             self.frame_timings_pending.pop_front();

@@ -1,6 +1,8 @@
 //! A textured, alpha-blended quad list on the RHI, used by the studio overlay path and by the
 //! renderer's 2D feature.
 
+use std::sync::Arc;
+
 use crate::binding::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, SamplerKind,
@@ -56,8 +58,21 @@ pub struct SpriteRenderer {
     device: Device,
     pipeline: PipelineHandle,
     layout: BindGroupLayout,
-    sampler: Sampler,
+    /// Shared by the renderer's clones and freed with the last of them (REND-52).
+    sampler: Arc<OwnedSampler>,
     format: Format,
+}
+
+/// A sampler destroyed when dropped.
+struct OwnedSampler {
+    device: Device,
+    sampler: Sampler,
+}
+
+impl Drop for OwnedSampler {
+    fn drop(&mut self) {
+        self.device.destroy_sampler(self.sampler);
+    }
 }
 
 impl SpriteRenderer {
@@ -117,7 +132,10 @@ impl SpriteRenderer {
             device: device.clone(),
             pipeline,
             layout,
-            sampler,
+            sampler: Arc::new(OwnedSampler {
+                device: device.clone(),
+                sampler,
+            }),
             format,
         })
     }
@@ -163,7 +181,7 @@ impl SpriteRenderer {
                 self.layout,
                 vec![
                     BindingResource::Texture(atlas),
-                    BindingResource::Sampler(self.sampler),
+                    BindingResource::Sampler(self.sampler.sampler),
                 ],
             ),
         );

@@ -597,6 +597,80 @@ fn pass_timing_does_not_block_and_lands_later() {
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
 
+/// REND-52: `wait_pass_timings` returns each frame once, so a tool that renders and waits frame
+/// by frame never counts a frame twice.
+#[test]
+fn waiting_for_pass_timings_returns_each_frame_once() {
+    let Some(mut r) = renderer() else { return };
+    add_cube(&mut r, MaterialParams::default(), WorldPos::ORIGIN);
+    r.set_pass_timing(true);
+    if !r.timing_passes() {
+        return;
+    }
+    let views = [camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN)];
+    let frame = |r: &mut Renderer| {
+        r.render(&FrameInput {
+            views: &views,
+            time: 0.0,
+        })
+        .unwrap();
+    };
+    frame(&mut r);
+    let (first, _) = r.wait_pass_timings().expect("timings");
+    assert!(
+        r.wait_pass_timings().is_none(),
+        "no frame landed since frame {first}"
+    );
+    // The landed frame stays readable without waiting.
+    assert_eq!(r.pass_timings().map(|(f, _)| f), Some(first));
+    frame(&mut r);
+    let (second, _) = r.wait_pass_timings().expect("the next frame's timings");
+    assert!(second > first, "{second} after {first}");
+    assert!(r.wait_pass_timings().is_none());
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+/// REND-52: each view's GPU timings bars are its own uniform, written as its pass is built, not
+/// one buffer every view overwrites before the frame is submitted; a gone view's goes with it.
+#[test]
+fn every_view_has_its_own_gpu_timings_bars() {
+    let Some(mut r) = renderer() else { return };
+    add_cube(&mut r, MaterialParams::default(), WorldPos::ORIGIN);
+    r.set_debug_view(DebugView::GpuTimings);
+    if !r.timing_passes() {
+        return;
+    }
+    let first = camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN);
+    let mut second = camera(at(4.0, 0.0, 0.0), WorldPos::ORIGIN);
+    second.id = ViewId(5);
+    let both = [first.clone(), second];
+    for _ in 0..3 {
+        r.render(&FrameInput {
+            views: &both,
+            time: 0.0,
+        })
+        .unwrap();
+    }
+    let device = r.device().clone();
+    let one = device.labelled_bytes("renderer.gpu_timings.view0");
+    assert!(one > 0, "view 0 has its bars");
+    assert_eq!(device.labelled_bytes("renderer.gpu_timings.view5"), one);
+    assert_eq!(device.labelled_bytes("renderer.gpu_timings"), 2 * one);
+    // Past the grace the second view's bars are freed; the first keeps its own.
+    for _ in 0..=euc_renderer::VIEW_KEEP_FRAMES {
+        r.render(&FrameInput {
+            views: std::slice::from_ref(&first),
+            time: 0.0,
+        })
+        .unwrap();
+    }
+    device.wait_idle().unwrap();
+    device.collect_garbage();
+    assert_eq!(device.labelled_bytes("renderer.gpu_timings.view5"), 0);
+    assert_eq!(device.labelled_bytes("renderer.gpu_timings.view0"), one);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
 /// RHI-26: pass and frame timings are read in the frame's own lists, so a timed frame takes
 /// as many submits as an untimed one.
 #[test]

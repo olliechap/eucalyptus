@@ -497,6 +497,21 @@ impl RenderFeature for VisBufferFeature {
         }
     }
 
+    /// Frees every view's cluster records and parameters, in view order (REND-52).
+    fn destroy(&mut self, device: &Device) {
+        let mut views: Vec<ViewId> = self
+            .clusters
+            .keys()
+            .chain(self.params.keys())
+            .copied()
+            .collect();
+        views.sort_unstable();
+        views.dedup();
+        for view in views {
+            self.forget_view(device, view);
+        }
+    }
+
     /// Creates the visibility resources; draws ids and depth after the G-buffer passes; resolves
     /// the default material first at `MaterialResolve`, before features that add to the
     /// G-buffer there, so a surface they draw in front is never overwritten.

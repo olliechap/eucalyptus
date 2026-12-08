@@ -21,7 +21,7 @@ use euc_math::Vec3;
 use euc_rhi::{
     AccessScope, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
     BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget,
-    CullMode, DepthState, Format, GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc,
+    CullMode, DepthState, Device, Format, GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc,
     RasterState, ShaderStages, StoreOp,
 };
 
@@ -881,6 +881,13 @@ struct ItemDraw {
 }
 
 impl RenderFeature for TranslucencyFeature {
+    /// Frees every view's sorted list (REND-52).
+    fn destroy(&mut self, device: &Device) {
+        for (_, (buffer, _, _)) in std::mem::take(&mut self.lists) {
+            device.destroy_buffer(buffer);
+        }
+    }
+
     fn name(&self) -> &'static str {
         Self::NAME
     }
