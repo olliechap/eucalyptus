@@ -85,17 +85,17 @@
   doubled at disocclusions, traced through a closest-depth pyramid, then the clipmap's near field,
   then the radiance cache; filtered, projected to L1 SH and gathered at full resolution with
   plane weights, a bent normal and a clamped history into `lighting.screen_probes.diffuse`, read by
-  nothing yet; a CPU twin, 148 MB at 1440p (LGT-40, review).
+  nothing yet; a CPU twin, 148 MB at 1440p (LGT-40, done).
 - SDF GI's gates: goldens at Medium and High against a checked-in path-traced reference, the
   response to a door opened and a lamp switched on, a sealed room beside a sunlit one with thin
   walls; and the leaks and lag they found fixed (the screen trace's hand-off, card selection on
   thin walls, visibility-weighted radiance cache reads, validity and the sky fallback, the
-  specular without captures, the cache's schedule) (LGT-42, review); SDF GI brought to the
+  specular without captures, the cache's schedule) (LGT-42, done); SDF GI brought to the
   spec's Medium golden (FLIP 0.095), the door's 4-frame response and the white furnace (within
   1.7%), with a 300-frame stability gate: probes' SH fitted to their exact irradiance, cards
   capturing the BRDF's reflectance, no double occlusion in the gather, the room's own specular,
   trusted cache reads, a tighter card ray origin and a bounce blend that follows large changes
-  (LGT-44, review); SDF GI's High golden, light-switch response and temporal row measured to
+  (LGT-44, done); SDF GI's High golden, light-switch response and temporal row measured to
   their causes, with
   two designs tried and not shipped (each broke a gate): the creases' bent normal and the
   probes' clamped history (LGT-45, review).
@@ -2204,7 +2204,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-42 | review |
+| P4 | M | LGT-42 | done |
 
 **Goal.** Bring the integrated SDF GI to the module spec's rows where LGT-42's gates measure it
 short, by finding where the window room's light is lost and fixing the GI, never the threshold:
@@ -2282,7 +2282,7 @@ the WGSL do the same arithmetic (the GPU-against-twin tests pass); no material h
 bounds follow the spec's numbers where reached and POST-03's rule where not, with the measured
 values beside them; GPU memory and pass time unchanged or reported.
 
-**Built (review).** As above. **Shaders and pipelines: lighting's own only (`RESOLVE_WGSL`'s
+**Built.** As above. **Shaders and pipelines: lighting's own only (`RESOLVE_WGSL`'s
 specular without captures, the screen probes' trace, filter and gather, the surface cache's light
 pass and its trace include's `rc_sample`). No material's source, hash or PSO changes; no PSO
 re-cook.** No new crate, dependency, layer edge or setting; GPU memory unchanged (no buffer or
@@ -2368,6 +2368,9 @@ Still open:
   ray origin).
 - Person check: LGT-42's, LGT-41's, LGT-40's, LGT-39's and LGT-09's Person checks, carried
   forward.
+- Person checks (delegated, Decision Maker, 2026-12-08, qa-lead): met; the bounds (High's golden 0.105, the lamp 6 frames, the temporal gate at measured × 1.3) approved as interim, with the spec's values held by LGT-46 and LGT-47 through LGT-45; the temporal row read as batch52-ruling Q3 sets it (σ²/μ² a pixel, lighting's output before TAA); the four reblessed goldens approved; the carried checks settled at those WPs' markings (batch52-ruling B2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch52-ruling.md` B2: MARK; record `reviews/done-sweep/LGT-44.md`, built in #894 (`051e8f04`), merged tree = #894's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### LGT-45 SDF GI's High golden, light-switch response and temporal stability
 
@@ -2527,7 +2530,7 @@ least half). LGT-45's commits 8fbce59 and f43a71f hold the GPU and twin code and
 numbers.
 
 **Spec.** "Testing and acceptance criteria" (Temporal, Response, Energy, Leaking); "Performance
-budgets" ("GI lag"); LGT-45's Built paragraph.
+budgets" ("GI lag"); LGT-45's Built paragraph. The temporal row is read as `reviews/done-sweep/batch52-ruling.md` Q3 sets it.
 
 ### LGT-47 SDF GI's crease light for the High golden
 

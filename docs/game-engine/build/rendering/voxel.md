@@ -1732,7 +1732,7 @@ runs in the PR.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-08d | review |
+| P4m | S | VOX-08d | done |
 
 **Goal.** Filed by VOX-08d under `reviews/p4m-b16d-vox08d-plan-ruling.md` R9. The server's sync
 pass, the first step of `flush_voxel_server`, asks `ReplicationServer::multicast_reaches` once
@@ -1754,7 +1754,7 @@ and `cargo run -p xtask -- ci` pass.
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Performance budgets, Integration points:
 replication).
 
-**Built (review).** Plan `reviews/p4m-b17-vox12-plan.md`, approved with conditions 1 to 5.
+**Built.** Plan `reviews/p4m-b17-vox12-plan.md`, approved with conditions 1 to 5.
 - **Replication: one read-only accessor.** `ReplicationServer::multicast_reached(conn)` yields
   every entity a multicast queued now would reach on `conn`, in ascending `NetEntity` order: the
   client's relevant list (grace included) filtered by the same `sendable` rule
@@ -1778,6 +1778,8 @@ replication).
   from 0.70 to 0.77 ms a send before to 0.110 to 0.114 ms after, under R9's 0.25 ms. The
   reference-machine figure is carried to VER-20. `prune`, which is O(clients²), takes about
   4 µs of that (0.107 ms with it removed), so it is filed as VOX-13 rather than changed here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch52-ruling.md` B1: MARK WITH CARRY (VER-20, the reference machine's sync-pass figure); record `reviews/done-sweep/VOX-12.md`, built in #871 (`041b4cfb`), merged tree = #871's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### VOX-13 The voxel server's connection prune
 
