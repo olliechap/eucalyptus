@@ -697,9 +697,10 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
         let (jobs, queue) = mpsc::channel();
         let gate = Gate::new(self.max_connections, self.max_per_peer);
         let (refused, refusing) = mpsc::sync_channel(MAX_REFUSING);
-        std::thread::Builder::new()
-            .name("mcp-http-refuse".into())
-            .spawn(move || refuse_loop(&refusing))?;
+        euc_platform::spawn_guarded(
+            std::thread::Builder::new().name("mcp-http-refuse".into()),
+            move || refuse_loop(&refusing),
+        )?;
         // However this thread leaves, a panicking call included, the accept thread stops and
         // the port is let go.
         let stop = StopAccepting {
@@ -707,9 +708,10 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
             wake: self.listener.local_addr().ok(),
         };
         let stopped = Arc::clone(&stop.stopped);
-        std::thread::Builder::new()
-            .name("mcp-http-accept".into())
-            .spawn(move || accept_loop(accept, &jobs, &gate, &refused, &stopped))?;
+        euc_platform::spawn_guarded(
+            std::thread::Builder::new().name("mcp-http-accept".into()),
+            move || accept_loop(accept, &jobs, &gate, &refused, &stopped),
+        )?;
         // The accept thread holds a sender for as long as it runs, so the queue ends only
         // after it has sent why it stopped.
         for job in queue {
@@ -1277,12 +1279,13 @@ fn accept_loop(
             continue;
         };
         let mut remote = Remote { jobs: jobs.clone() };
-        let spawned = std::thread::Builder::new()
-            .name("mcp-http-read".into())
-            .spawn(move || {
+        let spawned = euc_platform::spawn_guarded(
+            std::thread::Builder::new().name("mcp-http-read".into()),
+            move || {
                 let _admitted = admitted;
                 exchange(&mut remote, &mut TcpConn { stream, accepted });
-            });
+            },
+        );
         // A thread that could not start drops its connection, and its place, with it.
         drop(spawned);
     }

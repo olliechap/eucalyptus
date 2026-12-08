@@ -729,10 +729,11 @@ impl ServerUdpIo {
             io.running.fetch_add(1, Ordering::AcqRel);
             let running = Running(io.running.clone());
             // README §8.2: the server network IO threads are transport's own. std::thread until
-            // platform has spawn_thread (affinity and pinning come with it).
-            let spawned = std::thread::Builder::new()
-                .name(format!("euc-net-io-{i}"))
-                .spawn(move || {
+            // platform has spawn_thread (affinity and pinning come with it), through
+            // `spawn_guarded` so a stack overflow here writes a crash report (TRAN-39).
+            let spawned = euc_platform::spawn_guarded(
+                std::thread::Builder::new().name(format!("euc-net-io-{i}")),
+                move || {
                     let _running = running;
                     let admit = Admission {
                         source: SourceBudget::new(limits.source.0, limits.source.1),
@@ -741,7 +742,8 @@ impl ServerUdpIo {
                         hasher,
                     };
                     io_thread(i, &thread_socket, &thread_inbox, &stop, work, admit);
-                });
+                },
+            );
             // On an error, dropping `io` stops and joins the threads already started.
             let handle = spawned.map_err(TransportError::Io)?;
             io.sockets.push(Some(socket));

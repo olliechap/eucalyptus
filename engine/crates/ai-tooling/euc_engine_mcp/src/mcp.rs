@@ -140,9 +140,9 @@ impl McpServer {
         let (stop, stopped) = channel::<()>();
         let watcher = {
             let client = Arc::clone(&client);
-            std::thread::Builder::new()
-                .name("mcp-watch".into())
-                .spawn(move || {
+            euc_platform::spawn_guarded(
+                std::thread::Builder::new().name("mcp-watch".into()),
+                move || {
                     // Wakes once a second until the read loop ends and drops `stop`.
                     while let Err(RecvTimeoutError::Timeout) =
                         stopped.recv_timeout(Duration::from_secs(1))
@@ -154,7 +154,8 @@ impl McpServer {
                             let _ = write_line(TOOLS_CHANGED);
                         }
                     }
-                })?
+                },
+            )?
         };
         let result = self.read_stdin(|server| {
             if let Ok(mut name) = client.lock() {

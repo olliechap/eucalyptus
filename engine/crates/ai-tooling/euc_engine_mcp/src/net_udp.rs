@@ -900,7 +900,7 @@ pub(crate) fn serve(start: &Value, memory_mb: Option<u64>) -> Result<(), String>
     let start = Start::parse(start)?;
     // Watches stdin: the host closing it (or dying) ends this child at once, even mid-run.
     let (lines_in, lines) = mpsc::channel::<String>();
-    std::thread::spawn(move || {
+    let _ = euc_platform::spawn_guarded(std::thread::Builder::new(), move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if lines_in.send(line).is_err() {
@@ -910,10 +910,11 @@ pub(crate) fn serve(start: &Value, memory_mb: Option<u64>) -> Result<(), String>
         std::process::exit(0);
     });
     let (built_in, built) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("net_udp.step".into())
-        .spawn(move || step_forever(start, memory_mb, built_in))
-        .map_err(|err| err.to_string())?;
+    euc_platform::spawn_guarded(
+        std::thread::Builder::new().name("net_udp.step".into()),
+        move || step_forever(start, memory_mb, built_in),
+    )
+    .map_err(|err| err.to_string())?;
     let mut stdout = std::io::stdout();
     let mut answer = |result: &Result<ToolOutput, ToolError>| -> Result<(), String> {
         writeln!(stdout, "{}", encode_result(result))

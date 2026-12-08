@@ -2343,7 +2343,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PLAT-20 | todo |
+| P4 | XS | PLAT-20 | review |
 
 **Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1).
 `euc_transport/src/server_io.rs` starts its IO thread without `euc_platform::guard_current_thread`,
@@ -2354,6 +2354,10 @@ so a stack overflow there ends a dedicated server with no crash report. Start it
 person's review (module rule 4).
 
 **Spec.** [transport.md](../../modules/networking/transport.md); platform.md crash handling.
+
+**Built (review).** `ServerUdpIo` starts each `euc-net-io-N` thread through
+`euc_platform::spawn_guarded`; nothing else changes (name, error path, join on drop). Needs a
+person's review (module rule 4).
 
 ## Module rules for implementers
 

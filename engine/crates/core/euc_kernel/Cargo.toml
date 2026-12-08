@@ -23,15 +23,18 @@ serde_json = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_memory = { workspace = true }
 euc_reflect = { workspace = true }
+# `spawn_guarded`: job workers and play in editor's threads get an alternate signal stack, so a
+# stack overflow there writes a crash report (KERN-42).
+euc_platform = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
-# `server_tick_soak` measures busy time on the platform's thread clock (KERN-24). Dev only: the
-# kernel itself takes the clock from its caller.
-euc_platform = { workspace = true }
+# `server_tick_soak` measures busy time on the platform's thread clock (KERN-24), and
+# `worker_overflow` installs the crash handler. The kernel itself still takes the clock from its
+# caller; it uses the platform only to guard its threads' signal stacks.
 # For `bench::exclusive()` in tests/scope_wake.rs (VER-26). Without the fixtures, which need the
 # ECS.
 euc_verify_harness = { workspace = true, default-features = false }

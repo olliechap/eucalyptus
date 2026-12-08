@@ -613,10 +613,11 @@ impl StudioHost {
         let (to_main, calls) = channel();
         let thread = {
             let shared = Arc::clone(&shared);
-            std::thread::Builder::new()
-                .name("studio-link".into())
-                .spawn(move || serve(link, shared, from_main, to_main, Box::new(wake)))
-                .map_err(|err| format!("the studio link did not start: {err}"))?
+            euc_platform::spawn_guarded(
+                std::thread::Builder::new().name("studio-link".into()),
+                move || serve(link, shared, from_main, to_main, Box::new(wake)),
+            )
+            .map_err(|err| format!("the studio link did not start: {err}"))?
         };
         Ok(Self {
             to_thread,
