@@ -773,7 +773,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-02 | review |
+| P4 | S | GEOM-02 | done |
 
 **Goal.** Meshlet culling works for any item count. `dispatch(item_count.div_ceil(64), 1, 1)`
 (`euc_geometry/src/meshlet.rs`:896), with one item per instance and meshlet (:760), passes WebGPU's
@@ -786,7 +786,7 @@ P3b → P4 gate. Filed by the GEOM-02 done ruling (`reviews/done-sweep/batch4-ru
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (meshlets).
 
-**Built (review).** `euc_geometry::meshlet`. The work items are now one entry per instance
+**Built.** `euc_geometry::meshlet`. The work items are now one entry per instance
 (`MESHLET_ENTRY_STRIDE`, 32 B: slot, first meshlet, the mesh's first index and base vertex, then
 the instance's first work item and meshlet count), not one per (instance, meshlet); an
 invocation finds its instance by a binary search over the entries' first work items
@@ -811,11 +811,13 @@ cull (`the_meshlet_cull_spans_dispatch_rows_and_bounds_its_items`).
   on the instance path whole; the cluster DAG (GEOM-08) replaces this path for large worlds.
 - Person check: none beyond CI; no new golden.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 13; record `reviews/done-sweep/GEOM-17.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
+
 ### GEOM-18 Bound the visbuffer cluster records
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-13 | review |
+| P4 | S | GEOM-13 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GEOM-13 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B3), like GEOM-17. The
 record space is 3 × capacity × 16 B, where capacity is each instance's largest LOD record count
@@ -827,7 +829,7 @@ over. Bound the capacity, or size it by group.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (visibility buffer).
 
-**Built (review).** `euc_geometry::visbuffer`, `culling`. The record capacity per group is
+**Built.** `euc_geometry::visbuffer`, `culling`. The record capacity per group is
 `vis_record_capacity(wanted, binding)`: the CPU's upper bound (every instance at its largest
 LOD plus every meshlet test), or as many records as three groups of 16 B fit in the device's
 storage binding and buffer sizes, whichever is fewer (2,796,202 a group at 128 MiB). So `ensure`
@@ -850,11 +852,13 @@ records stay inside 192 bytes and 12 are counted dropped; unbounded, none are.
   could surface it (the agent surface is not built).
 - Person check: none beyond CI; no new golden.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 14; record `reviews/done-sweep/GEOM-18.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
+
 ### GEOM-19 Per-instance cull data on the meshlet path
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-15 | review |
+| P4 | S | GEOM-15 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GEOM-15 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B3). The meshlet cull
 (`MESHLET_CULL_WGSL`) never reads `InstanceCullData`, so under the visibility-buffer pipeline no
@@ -867,7 +871,7 @@ occlusion and non-casters only).
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (instancing at volume).
 
-**Built (review).** `euc_geometry::meshlet`, `culling`. The meshlet cull binds the per-instance
+**Built.** `euc_geometry::meshlet`, `culling`. The meshlet cull binds the per-instance
 cull data (binding 7, flag 2) and applies it as the instance cull does: in perspective views the
 draw distance range from the instance's bounds centre, and the LOD bias on the error threshold
 (`geo.error_threshold_px`, now passed to the meshlet cull). Meshlets are the finest LOD only, so
@@ -891,11 +895,13 @@ shadow view draws it).
 - Still open: meshlets for LODs past the finest (with the cluster DAG, GEOM-08).
 - Person check: none beyond CI; no new golden.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 15; record `reviews/done-sweep/GEOM-19.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
+
 ### GEOM-20 Impostor step asks the cook's memory gate
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | GEOM-05 | review |
+| P4 | XS | GEOM-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GEOM-05 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B3). The baker holds f32
 frames at about 40 B a texel, about 2.7 GB at the settings cap (an 8192 atlas), plus a sample
@@ -906,7 +912,7 @@ through the gate before baking.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (impostors).
 
-**Built (review).** `euc_geometry_build::impostor::bake_memory_estimate(settings, vertices,
+**Built.** `euc_geometry_build::impostor::bake_memory_estimate(settings, vertices,
 workers)` gives a bake's peak: every frame's `f32` texels at level 0 and the level below, the
 three atlases at every level, and per worker a frame's samples and depths, its projected vertices
 and its texels (2.6 GB plus per-worker buffers at the settings cap, the ruling's figure). The
@@ -925,6 +931,8 @@ covers the estimate, and a second cook from the cache leaves the gate's stats un
 - Still open: world partition's HLOD cook does not bake impostors yet (WPART-20), so nothing in a
   cook passes the gate today but a direct `ImpostorCooker`.
 - Person check: none.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 16; record `reviews/done-sweep/GEOM-20.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
 
 ### GEOM-21 Close the cluster cut's quality gap at 2.5 m
 
