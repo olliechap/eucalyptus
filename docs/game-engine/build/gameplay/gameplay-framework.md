@@ -831,7 +831,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-13 | review |
+| P3b | S | GAME-13 | done |
 
 **Goal.** A networked pawn's `MovementParams` reach its owner and the other clients when the
 server changes them (a buff, a class change, a mode's settings), so movement params need not be
@@ -878,6 +878,8 @@ change sends them once.
     rewrites a pawn's mirror, and the other client's copy is never written again after it arrived.
   - Mutation-checked: a client stepping with its own `MovementParams` instead of the mirror fails
     the first; a server writing the mirror every tick fails the second.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-b.md` B4, #367 reviewed at merge (`reviews/game40-pr367-review.md`, approve; `ci-logs/game40.log` "ci ok" at 02e5ffcd, whose tree the squash `f19fc89c` keeps); record `reviews/done-sweep/GAME-40.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### GAME-41 Feed replication's interest management from the networked pawn
 

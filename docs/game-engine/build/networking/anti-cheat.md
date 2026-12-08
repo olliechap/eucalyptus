@@ -991,7 +991,7 @@ in `engine/ci/det-math/allow.ron`. Write them as `x * x`, the same bits, and rem
 
 **Built.** `visibility.rs` squares the hearing range and each source's distance as `x * x` (the bits `powi(2)` gave), and `engine/ci/det-math/allow.ron` has no `euc_anticheat` entry. `xtask check-det-math` and `cargo test -p euc_anticheat` pass.
 
-Provisional on: VER-41 (review).
+Provisional on: VER-41 (done).
 
 Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
 
@@ -1050,3 +1050,8 @@ Detection changes get a person's review.
 1. The server validates; the client is never trusted.
 2. Bots are held to the same checks as players.
 3. Detection and enforcement changes get a person's review.
+
+Still open:
+- Person check: INPUT-17: INPUT-05: the tier strengths (Off 0, Low 0.5, Standard 1, High 1.25) are fairness defaults for a person to review.
+- INPUT-17 N1 (batch36-ruling-b): the recompute takes a tick's look as INPUT-17's runner does (the frame's view less the previous frame's). State in the input spec whether a frame's view includes earlier applied assist; if a game folds the delta into the latched view, assist feeds its own `moving`.
+
