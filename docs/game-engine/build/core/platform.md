@@ -1170,6 +1170,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | M1 | M | PLAT-02 | done |
+
 **Goal.** PLAT-02's Windows half, split out by the Decision Maker's ruling on PR #538
 (`reviews/plat02-plat05-pr538-review.md` Q13, 2026-11-20). An access violation or abort on Windows
 writes diagnostics' `CrashReport` with a stack, without allocating in the handler, as the signal
@@ -1253,6 +1254,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | PLAT-03 | done |
+
 **Goal.** Off the P3b → P4 gate. Filed by the PLAT-03 done ruling (`reviews/done-sweep/batch16-ruling-b.md` B5). Nothing calls
 `Watchdog::start`, `check_in`, `mark_zone` or `CrashHook::install`. The kernel calls `check_in` each
 frame and `mark_zone` at its frame phases; `plat.hang_timeout_s` and `plat.crash_handler` become

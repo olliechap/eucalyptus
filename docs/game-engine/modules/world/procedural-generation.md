@@ -59,7 +59,7 @@ in a cache is not run or loaded: a warm run reads only the requested outputs. Ru
 touch the DDC, and a damaged entry is a miss. An entry whose stated length its blocks cannot head
 is refused before anything is reserved, and its raw bytes grow a block at a time (TERR-30,
 review). Procgen has no shared-cache switch of its own: the shared tier follows
-`ddc.shared_url` and `ddc.shared_write` (PROC-25, review).
+`ddc.shared_url` and `ddc.shared_write` (PROC-25, done).
 
 The node library's first batch (PROC-05, done) is in `euc_procgen::nodes`: `terrain.noise@1` and
 `mask.noise@1` (fBm, ridged and billow over perlin, simplex or value noise, with domain warp),

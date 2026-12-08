@@ -3970,3 +3970,23 @@ header fails its cell with `PayloadDecode`.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (payload kinds).
 
+### WPART-36 Data-layer overrides add and remove components; saves record removed components
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ECS-28 | todo |
+
+**Goal.** Filed by the ECS-28 done ruling (`reviews/done-sweep/batch42-ruling-b.md` ECS-28; the
+ruling named WPART-34, taken by then, so this is the next free id). ECS-28 built
+`World::remove_value` for WPART-10 and WPART-13, which are done, and nothing uses it yet. After
+this WP:
+- a data layer's override can add a component the owner lacks and take it away again when the
+  layer unloads, through `World::set_value` and `World::remove_value`, lifting WPART-10's Still
+  open limit;
+- a component the game removed from a persisted entity is recorded in the save and removed
+  again on load, lifting WPART-13's.
+
+**Done when.** `cargo test -p euc_world` with a test for each, and `cargo run -p xtask -- ci`.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (data layers, saves).
+

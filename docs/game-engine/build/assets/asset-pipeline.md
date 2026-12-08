@@ -1933,6 +1933,7 @@ computes level sizes unchecked (`texture.rs`:65 and :208).
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P3c | XS | KERN-18 | done |
+
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-18 done ruling (`reviews/done-sweep/batch9-ruling-a.md` A6) for
 `reviews/genericity-pr264-review.md`'s follow-up, which no WP and no test covers: the collider
 fingerprint `build_id_fields` adds in a release cook.
@@ -3515,3 +3516,34 @@ Still open (person checks): the new step in `engine/ci/pre-merge.ron` (a protect
 4. USD and Alembic are not dependencies until a person decides their licences. zstd goes through
    `euc_compress`.
 5. No third-party files are committed as test fixtures; tests generate their own.
+
+### APIPE-48 Animation resampling cooks the same bytes on every host
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MATH-11 | todo |
+
+**Goal.** Filed by the MATH-11 done ruling (`reviews/done-sweep/batch42-ruling-a.md` R1, F1),
+from MATH-11's Still open. `ir.rs` `slerp` resamples animation clips with the platform's `acos`
+and `sin`, and the anim cook step is not keyed `PerHost`, so two hosts can write different bytes
+for one cache key into a shared cache. After this WP a resampled clip is the same bytes on every
+host, or its key says which host made it.
+
+**Read first.** Asset pipeline spec: cache keys and determinism (`Determinism::PerHost`, the
+audio steps' keys); math build spec MATH-11 (`Quat::slerp` on `det`) and MATH-14 (strict mode);
+`ir.rs` `slerp` and its comment on `ANIM_PROCESSOR_VERSION`.
+
+**Change.** One of these, chosen at review and recorded:
+- (a) Resample with `euc_math`'s `Quat::slerp`, cook the anim step in strict mode, and key it
+  with an anim-only processor version, so the bump recooks animation cooks only, not every asset
+  (today `ANIM_PROCESSOR_VERSION` is in every asset's key, `cook.rs`:1514).
+- (b) Key the anim step `PerHost`, as audio's Opus steps are.
+
+**Tests.** A clip resampled at keys that `acos` and `atan2` round differently cooks to pinned
+bytes (a), or to a key that names the host (b). Changing the anim version recooks a clip and not
+a texture.
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cache keys), MATH-11.
+

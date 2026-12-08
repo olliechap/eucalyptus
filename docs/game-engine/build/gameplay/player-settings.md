@@ -182,6 +182,7 @@ client, with no crate edge between settings and online services.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | POST-05 | done |
+
 **Scope.** View distance, foliage, motion blur, depth of field, dynamic resolution and HDR rows.
 
 **Goal.** The P4 row of the spec's "Pages by phase" table on the Graphics page: view distance,
@@ -326,6 +327,7 @@ module's spec.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | ONLN-15 | done |
+
 **Goal.** A game's saved value of a `Game` row with no player scope reaches the running client
 and the modules it feeds. Today `PlayerSettings` holds only the player's rows: such a row
 cannot be stored (`SettingsError::NotPlayer`) and resolves to its catalogue default, whatever
@@ -607,6 +609,7 @@ cross-module readers printed, rather than also requiring the owning module to li
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4w | M | RHI-34 | done |
+
 **Goal.** Filed by the #907 review (`reviews/p4w-pr907-review.md` C3). On a page every hardware
 GPU gets no recommended preset. The browser reports no video memory (`vram_mb` is 0), and
 `run_timed_pass` refuses on a page (it cannot wait), so `known_facts` returns `None` and

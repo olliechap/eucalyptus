@@ -150,6 +150,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P3a | M | PLAT-05 | done |
+
 **Goal.** Gyro aiming with calibration and a flick-stick mode for pads that report motion.
 
 **Tests.** Calibration unit tests; flick-stick turns to the stick angle.

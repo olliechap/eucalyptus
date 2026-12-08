@@ -790,6 +790,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | POP-04 | done |
+
 **Goal.** An agent can put population in a headless session, drive it and read it, with no
 renderer and no game: a generated city of districts and virtual agents, sources that bring
 agents alive and send them back, and the density field's targets against what is actually
@@ -965,6 +966,7 @@ CPU budget.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | POP-01, WPART-06, NAV-06 | done |
+
 **Goal.** Districts and spawn capacity stream with the world. A leaf cell's cooked district
 raster and polygon overrides (`.mdist`) and its spawn capacity (`.mpopcap`: sidewalk area and
 lane length per 32 m spawn tile) are its `"district"` and `"spawn_capacity"` payloads; world

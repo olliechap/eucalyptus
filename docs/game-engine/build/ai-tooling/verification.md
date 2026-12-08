@@ -1989,6 +1989,7 @@ Person check:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P3b | S | — | done |
+
 **Goal.** Run the net soaks (VER-05's loopback and MCP-23's real-UDP run) on the host the
 P3b → P4 gate runs on, and from those runs set the four provisional host-rule settings of
 MCP-23's C8 (`verify.soak_udp.probe_p99_ms`, `probe_max_ms`, `steal_pct` and
@@ -2220,6 +2221,7 @@ Still open:
 - Person check: LGT-34: on the reference GPU, run `measure_capture_encode_two_region` (both variants, one 128² capture) beside APIPE-40's `bench_capture_encode` line, and confirm the default (two-region on at High and Ultra only): if the two-region encode is over the 0.6 ms hard limit, file a WP to turn it off at High or make the score cheaper. (batch39-ruling-a.md P2)
 - Person check: LGT-37: on the reference GPU, run `cargo test --release -p euc_lighting --test probe_pages -- --ignored measure_probe_pages --nocapture` and record `lighting.resolve` flat and paged (lavapipe: 1.95 and 3.59 ms at 256²), and the forward pass with paged probes; a cost a person finds too high goes to a WP (a budget row or a cheaper lookup). (batch39-ruling-a.md P2)
 - Person check: REND-33: run `cargo test --release -p euc_renderer --test bench_rebase -- --ignored --nocapture` on the reference machine and record the `bench_rebase` samples in `verify/baselines/reference/euc_renderer.json` (≤ 1.5 ms, hard limit 3 ms; 4.4 ms on the 2.1 GHz container, almost all for the 16,384 full instances). A hard-limit miss files the cell-relative full instances named in REND-33's Still open.
+- Person check: POST-18: on the reference GPU at 4K with DRS held at 0.5, time the fog, cluster and cloud passes against the same passes at a native 0.5 render size; the difference is the cost of dispatching over the allocation, which POST-27 removes (`reviews/done-sweep/batch42-ruling-a.md` R2).
 
 - Person check: APIPE-40: run `cargo test --release -p euc_lighting --test bench -- --ignored --exact bench_capture_encode --nocapture` on the reference GPU and record LGT-31's (LGT-34's) reference sample of `bench_capture_encode` (High, two-region on) against the "Capture BC6H encode (128², 8,190 blocks)" row (≤ 0.3 ms target, hard limit 0.6 ms). It is the run-time encoder's cost without APIPE-40's: run-time captures keep LGT-34's best-only nudge (`lighting.capture_encode_two_region`, ratio 1/1), and only the cook nudges every mode within 5/4 (`reviews/p4m-pr926-review-b.md` C6; on lavapipe the two-region encode is 151.1 ms at APIPE-40's head against 168.9 ms on main, `ci-logs/p4m/apipe40-c5-evidence-*.log`). A wider run-time nudge (5/4) is a later setting, ruled on with that sample in hand (LGT-48).
 
@@ -2415,6 +2417,7 @@ Still open:
 - Person check: REND-33: on real GPU hardware, run `euc_renderer` `tests/precision.rs` and compare the checker's FLIP curve with the lavapipe figures in REND-33's Built paragraph (0.0046 at the camera, 0.061 at 2 km).
 - Person check: REND-35: on real GPU hardware, run `euc_client` `tests/look.rs` (`baked_vertex_occlusion_darkens_contact_edges_and_colours_tint`) and `euc_renderer`'s mesh and bake tests; they ran on lavapipe only.
 - Person check: REND-36: on real GPU hardware, run `euc_renderer` `tests/canvas.rs` `truetype_text_draws_with_an_outline` and look at the text against `tests/goldens/canvas_ttf_text.png`.
+- Person check: POST-18: on a real GPU, run a real scene with DRS on and the scale stepping (r.post.drs_min_scale 0.5); look at the right and bottom edges of the image for texels from past the drawn rectangle, and at fog, clouds, SSR and SSGI across a step. Measured only at 64 px on lavapipe (`reviews/done-sweep/batch42-ruling-a.md` R2).
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

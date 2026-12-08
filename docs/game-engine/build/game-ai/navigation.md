@@ -1048,6 +1048,7 @@ finds in the lane graph or the follower.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | WPART-30, TERR-29, NAV-15 | done |
+
 **Goal.** Filed by WPART-30 beside TERR-29: navigation's `NavTileKind` still decodes each cell's
 nav tiles onto the heap. Here it stages their bulk arrays in the cell's arena, as terrain does, so
 a streamed cell's navmesh is charged to `MemTag::World` in the cell's `CellMemory` row, goes in the

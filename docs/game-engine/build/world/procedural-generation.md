@@ -1472,6 +1472,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-28, standing instruction 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | PROC-08, PROC-09, PROC-10 | done |
+
 **Goal.** One reference world, engine test content with no game's names, lore or assets, that
 runs every P4 open-world feature of this module end to end and pins the result: a graph
 (`pg_valley`) builds macro terrain from noise, erodes it, fills lakes and cuts rivers, classifies
@@ -1747,6 +1748,7 @@ surface, whole-world regeneration under 10 minutes, runtime generation for onlin
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | PROC-08 | done |
+
 **Goal.** Off the P3b → P4 gate. Filed by the PROC-08 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C4), for What to build item
 7's "alignment, clustering", which PROC-08 did not build. A placement can align to the ground's
 normal (a weight between up and normal); a clustered scatter places parents, then children within a
@@ -1797,6 +1799,7 @@ Person checks made (delegated): the parameters (`align_to_normal` 0–1, default
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | XS | PROC-08 | done |
+
 **Goal.** Off the P3b → P4 gate. Filed by the PROC-08 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C4, C10). `euc_procgen` is a
 shared crate whose output is pinned; Rust documents `powi`'s precision as unspecified.
 `src/nodes/scatter.rs`:195, :259 and :459 use `d * d` in place of `.powi(2)`.
@@ -2534,6 +2537,7 @@ points: asset-database, asset-pipeline).
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | PROC-10 | done |
+
 **Goal.** Split from PROC-10. Three kinds of authored data reach a bake. **Source inputs**: a
 painted mask or a height stamp, saved as a `.procfield`, is read by a graph node whose
 parameters carry the file's content hash, so the hash reaches the node's key, the proc DDC and
@@ -2746,6 +2750,7 @@ Person checks made (delegated): the formats (override file format 2, the manifes
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | PROC-09, PROC-20 | done |
+
 **Goal.** Found by PROC-20's gate. `road.highway@1` sets each link's heights with its own
 cut-and-fill profile, so two highways that end at one anchor can end there at different
 heights: on PROC-20's gate hills one shared town has its ends 1.2 m apart (a junction still
@@ -2878,7 +2883,7 @@ Person checks made (delegated): dropping `road.highway@1` approved; the anchor's
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PROC-04 | review |
+| P4 | XS | PROC-04 | done |
 
 **Goal.** Filed by the PROC-04 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-PROC-04c; `reviews/done-sweep/retro-PROC-04.md` S1). Remove
 `procgen.cache_remote` from `procedural-generation.settings.ron` and the module spec's settings
@@ -2890,11 +2895,13 @@ cache, the remedy is a per-step policy in `euc_ddc`.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (DDC), PROC-04.
 
-**Built (review).** `procgen.cache_remote` is gone from `procedural-generation.settings.ron` and
+**Built.** `procgen.cache_remote` is gone from `procedural-generation.settings.ron` and
 from the module spec's CVar table; nothing in the engine read it. The spec now says that procgen's
 DDC entries follow `ddc.shared_url` and `ddc.shared_write` like every other step's, and that a
 per-step policy in `euc_ddc` is the remedy if proc pieces ever flood the shared cache. Tests:
 `check-settings` passes; the proc DDC tests (`euc_procgen` `tests/ddc.rs`) pass unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` PROC-25, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/PROC-25.md`.
 
 ### PROC-26 Highway end stretches are checked against avoid
 

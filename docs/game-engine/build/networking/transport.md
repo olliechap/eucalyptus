@@ -1970,6 +1970,7 @@ review.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | MCP-22, TRAN-04 | done |
+
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-22 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C1). No crate reads a
 session value yet, and none of the `Session` settings is `live`, so `session_open` refuses every
 key. TRAN-04's Goal and the transport module spec say the session builder maps

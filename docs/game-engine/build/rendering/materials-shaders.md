@@ -627,6 +627,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | MAT-07 | done |
+
 **Goal.** A material can be a screen effect. A PostProcess-domain graph says what one pixel of
 the view becomes, from the scene's colour and depth there and around it; post draws the effects
 a view's stack names, in order, over its HDR image before the exposure and the grade, each at
@@ -1113,6 +1114,7 @@ Wetness and snow are ENV-09's, and the virtual texture is TERR-06's.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | XS | MAT-01 | done |
+
 **Goal.** Off the P3b → P4 gate. Filed by the MAT-01 done ruling (`reviews/done-sweep/batch16-ruling-c.md` C3).
 `euc_lighting/src/feature.rs` (the shadow views' caster draws in `build_view`) groups casters in
 O(casters × masked²) every frame. Bucket casters by material in one pass (a `BTreeMap`), not
@@ -1204,6 +1206,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | MAT-22 | done |
+
 **Goal.** Filed from MAT-22's review. With mips and `r.mat.anisotropy` 8, the shipped default, the
 resolve's `textureSampleGrad` and the raster's implicit samples part on lavapipe by albedo max 27,
 occlusion 10 and normal max 0.55: far over the MAT-03 ceilings (albedo 4, normal 1e-2).

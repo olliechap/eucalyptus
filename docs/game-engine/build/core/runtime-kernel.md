@@ -611,6 +611,7 @@ module's spec.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | IO-12 | done |
+
 **Scope.** After IO-12 a windowed game has the client's pool (content decode) and its `App`'s
 pool, each `kernel.workers` threads. `App` can be built over an existing `Arc<JobSystem>`, and the
 client shares its pool with the game's `App`, its `SimJobs` and its content, so the process runs
@@ -1485,7 +1486,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MEM-13 | review |
+| P4 | S | MEM-13 | done |
 
 **Goal.** Filed by the MEM-13 done ruling (`reviews/done-sweep/batch31-ruling.md` F1). MEM-13's open kernel half and
 `reviews/done-sweep/conformance-ruling-2.md` C2, which MEM-13's entry says "a kernel WP should
@@ -1501,7 +1502,7 @@ KERN-34 order goldens unchanged.
 **Spec.** [memory.md](../../modules/core/memory.md) ("Budgets and pressure"),
 [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop, jobs).
 
-**Built (review).** `App::run_server` claims `MemorySystem::claim_frame` when it starts, calls
+**Built.** `App::run_server` claims `MemorySystem::claim_frame` when it starts, calls
 `FrameOwner::end_frame` once a tick (after the tick's phases, before `on_tick`) and releases the
 frame when it returns; when another owner holds it, the run goes without and ends no frame. Every
 job runs under `euc_memory::with_tag` of its `JobDesc::tag`: the pool's `Job` carries the tag and
@@ -1514,6 +1515,8 @@ refusal with a hold of 3 reads Hard for three ticks and then Ok, the run lets th
 run while another owner holds it ends none; `tests/job_tags.rs` (with `EucAllocator` installed):
 a spawned job and a scoped job tagged `MemTag::Audio` that allocate show in
 `tag_stats(MemTag::Audio)`, with 0 and 2 workers, and the caller keeps its tag after an inline run.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` KERN-37, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/KERN-37.md`.
 
 ### KERN-38 The dedicated-server host in a crate of its own
 
@@ -1586,7 +1589,7 @@ session events"), KERN-35.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | KERN-15 | review |
+| P4 | S | KERN-15 | done |
 
 **Goal.** Filed by the #935 post-merge review (`reviews/p4-pr935-postmerge-review.md`, F1 to F3).
 `Client::app` built the game's app on the client's pool whatever `desc.job_mode` and
@@ -1595,7 +1598,7 @@ ran Normal with no error. Nothing showed that a deterministic app's jobs keep th
 that decode jobs share its pool, and the KERN-27 text still said the pool drains when the app
 drops.
 
-**Built (review).** `App::with_jobs`, and so `Client::app`, refuses with
+**Built.** `App::with_jobs`, and so `Client::app`, refuses with
 `KernelError::JobPoolMismatch` (the mode and workers asked for, and the pool's) when
 `desc.job_mode` is not the pool's mode, or `desc.workers` is set to a count the pool does not
 run in that mode. `Client::app` still gives a Shuffle app a pool of its own. The KERN-27 entry
@@ -1628,3 +1631,5 @@ game's wiring of `Client::app`.
 4. Simulation never reads wall-clock time; it uses `TickClock`.
 5. Ticks are `u64` and monotonic; ticks and frames are never conflated.
 6. Deterministic mode output does not depend on worker count.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #938 merged tree e51f08f5 = the reviewed head `59a17947`, its condition log ci ok; #935 F1 to F3 closed; record `reviews/done-sweep/KERN-41.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.

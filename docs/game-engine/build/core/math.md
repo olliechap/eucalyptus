@@ -440,7 +440,7 @@ disc on a 0.1 probe grid; and each error and empty case.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** One shortest-arc quaternion slerp, `Quat::slerp` in `euc_math`, built on the `det::`
 functions so strict mode makes it the same on every platform. Physics' rewind and tick
@@ -507,7 +507,7 @@ the asset pipeline passes unchanged, and no golden changes.
 **Review.** The operation order in `Quat::slerp` is the old one; the reference test runs both
 modes; no simulation crate's bits move.
 
-**Built (review).** `Quat::dot` and `Quat::slerp` in `euc_math`'s `lib.rs`, tested in the new
+**Built.** `Quat::dot` and `Quat::slerp` in `euc_math`'s `lib.rs`, tested in the new
 `src/quat_tests.rs`. Provisional on: nothing (no dependencies). Choices made here:
 
 - **The canonical slerp is physics' one, bit for bit.** Physics' rewind (lag-compensated hit
@@ -541,18 +541,20 @@ modes; no simulation crate's bits move.
   `smooth::toward` are normalised lerps, each with its own operation order; none is a slerp copy.
 
 Still open:
-- Animation onto `Quat::slerp` (or a `Quat::nlerp`/`slerp` pair on `det`) is a deliberate
+- (Delegated, Decision Maker, 2026-12-08: since VER-41 animation's `acos` and `sin` are `det`'s, so only the optional move onto `Quat::slerp` is left, for the animation owner; batch42-ruling-a R1.) Animation onto `Quat::slerp` (or a `Quat::nlerp`/`slerp` pair on `det`) is a deliberate
   simulation change: pose hashes, predicted root motion and net-state tests would need
   re-checking. It is also the step that makes animation's sampling the same across platforms in
   strict mode, which its platform `acos` and `sin` are not today. A WP for the animation owner.
 - One `Quat::nlerp` for the three nlerps, the same way, if their owners want it.
-- The asset pipeline's slerp onto `Quat::slerp`, once `ANIM_PROCESSOR_VERSION` keys only
+- (Filed as APIPE-48, batch42-ruling-a F1.) The asset pipeline's slerp onto `Quat::slerp`, once `ANIM_PROCESSOR_VERSION` keys only
   animation cooks (an asset-pipeline WP). Its clip resampling uses the platform's `acos` and
   `sin` and the anim cook step is not keyed `PerHost`, so two hosts can resample a key a ulp
   apart today; moving it and cooking in strict mode, or keying the step per host as audio's
   are, would close that.
-- Person check: accept endpoints within 2 ulp of the inputs instead of exact (above).
-- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: accepted; callers return exact endpoints before the blend, batch42-ruling-a R1.) Person check: accept endpoints within 2 ulp of the inputs instead of exact (above).
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R1, #779 (`95c3701b`) retro read on main: bit-identical to the three copies in both modes, no wire change; 2-ulp endpoints accepted; APIPE-48 filed; record `reviews/done-sweep/MATH-11.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). It has no dependencies.
 
 ### MATH-12 SoA batch kernels for culling and bounds
 
@@ -733,6 +735,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | — | done |
+
 **Goal.** `euc_math`'s `BitReader` refills byte by byte. A refill that loads up to a word at a
 time (bounded at the slice end, little-endian by construction, no `unsafe`) helps every decoder
 on one code path. Filed by TRAN-23's plan ruling (`reviews/tran23-plan-review.md`, delegated
@@ -796,6 +799,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | — | done |
+
 **Goal.** `Quat::from_axis_angle` takes its sine and cosine from `det::sin` and `det::cos`, so
 every rotation built from an angle is the same bits on every platform in strict mode, as
 `Vec2::from_angle` (MATH-09) and `Quat::slerp` (MATH-11) already are. Outside strict mode its bits

@@ -559,6 +559,7 @@ world.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | NARR-07 | done |
+
 **Scope.** The non-blocking notes from the delegated review of NARR-07 (PR #436):
 - A test that a client which writes its proxy `NetJournal`, or sends a raw `EventState` for the
   journal entity, leaves the server's journal unchanged and is refused (N1).
@@ -860,6 +861,7 @@ bytes a tick (108 KB a minute at 60 Hz).
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | NARR-16 | done |
+
 **Goal.** A challenge run saved part way and loaded again carries on as if it had never
 stopped, for long open-world events a player saves in the middle of. Split from NARR-16. The
 run's whole state goes into the game's save through gameplay's `SaveParticipant`, as
@@ -1048,6 +1050,7 @@ Choices:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | NARR-16 | done |
+
 **Scope.** Split from NARR-16. `euc_engine_mcp` registers the narrative surface built
 `NarrativeSurface::with_challenge_tools`, so the engine server serves
 `narrative_validate_challenges` and `narrative_run_challenge`: the narrative tool count in
@@ -1086,6 +1089,7 @@ contract and doc freshness tests, and `cargo run -p xtask -- ci`.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | NARR-08, NARR-16 | done |
+
 **Goal.** Two fixes NARR-16 noted outside its scope. A cylinder gate is taken by a racer whose
 tick passes right through it: the segment starts and ends outside but crosses the cylinder, as
 a fast racer's often does. It is taken at the segment's entry point, at the same sub-tick

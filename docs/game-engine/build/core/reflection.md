@@ -360,6 +360,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | REFL-02 | done |
+
 **Goal.** A localisation id names one string for the life of a game, on every platform and in
 every build, and two ids that hash to one `LocKey` stop the build with both ids named. Today
 `LocKey::from_id` is FNV-1a 64 over the id's bytes with no written contract, and the only
@@ -999,6 +1000,7 @@ code, which is REFL-01's. Off the P3b → P4 gate. Filed by the REFL-05 done-swe
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | REFL-05 | done |
+
 **Goal.** `encode_versioned` and `decode_versioned` reach every versioned value in a tree, not
 only those in the fields of structs and tuple structs. Today both walks skip a value inside
 `Option<T>`, `Vec<T>`, an array or an enum variant, and only the holder's own migration covers a
@@ -1191,6 +1193,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | REFL-11 | done |
+
 **Goal.** A tool that holds a `&dyn Reflect` or `&mut dyn Reflect` of a live value reads one field
 by path, writes one field by path, takes the whole value as a counted `Value` (`as_value`), and
 applies a `Patch` in place (`apply_patch`), as the module spec's item 1 and API sketch list. REFL-11
@@ -1388,6 +1391,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | REFL-07 | done |
+
 **Goal.** Scripting's bindgen, the graph editor's node palette and the agent catalogue need to
 know which reflected types are part of the script API, at what stability and since which
 version, and which of them are ECS components, resources or events, so a script can read a

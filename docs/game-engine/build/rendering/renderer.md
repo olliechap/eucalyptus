@@ -3077,6 +3077,7 @@ now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | REND-18 | done |
+
 **Goal.** A named `InsertionPoint::Overlay` between `Post` and `Ui`, for 2D and screen-space
 layers composited over the scene and under the UI. The pixel canvas adds every pass and declares
 its use of the output there, as a full frame and over a world, and the UI stays at `Ui`. So the
@@ -3403,6 +3404,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | REND-17 | done |
+
 **Goal.** A 2D game's sprites move every canvas frame instead of every tick: an entity's pose
 on the canvas's plane is kept at the start of the tick beside its current one, recorded as
 each tick begins, blended at the frame's alpha and snapped on a discontinuity, by the same
@@ -3516,6 +3518,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | MEM-03 | done |
+
 **Goal.** Recording closures and per-view build lists stop heap-allocating in steady state, as the
 renderer's invariant 8 asks; no renderer crate uses a frame arena today. Off the P3b → P4 gate.
 Filed by the REND-07 done ruling (`reviews/done-sweep/conformance-ruling-3.md` C6).
@@ -3649,6 +3652,7 @@ Person check:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | REND-10, WPART-07, WPART-27 | done |
+
 **Goal.** A streamed world's static meshes reach the renderer as compact static instances
 through the engine's own client path, and the renderer's origin follows world partition's. Off
 the P3b → P4 gate. Filed by the REND-10 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B5)
@@ -4069,6 +4073,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | REND-10, REND-34 | done |
+
 **Scope.** Split from REND-31. The module spec's precision row as written: a 1 mm checker 100 km
 from the world origin against the same checker at the origin (FLIP ≤ 0.005), and no jitter over
 0.1 px across 600 frames of camera motion with origin moves. `bench_rebase` built as a `bench_*`
@@ -4205,6 +4210,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | — | done |
+
 **Goal.** Filed from a game's engine request. Static meshes had no vertex colour, so a game could
 not tint vertices or bake contact shading into a mesh without a texture per mesh. Add an RGBA
 vertex colour to static meshes, multiplied into the material's base colour, with its alpha as
@@ -4256,6 +4262,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | — | done |
+
 **Goal.** Filed from a game's engine request. The canvas drew text only in the 8x8 bitmap font,
 so a game's titles, dialogue and HUD could not use its own typeface. Draw TrueType and OpenType
 text on the canvas at any size, with an outline, a shadow and a box behind it, in the same
@@ -4588,7 +4595,7 @@ after each, and pins a palette growth's uploaded bytes at every table whole (REN
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | REND-48 | review |
+| P4w | S | REND-48 | done |
 
 **Goal.** Filed by the REND-48 review (`reviews/p4w-pr912-review.md` C2). Since REND-48 packs the
 scene's per-instance tables into one buffer, any table that outgrows its room lays the whole buffer
@@ -4604,6 +4611,21 @@ growth's uploaded bytes drop to the palettes plus the header.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
 
+**Built.** `GpuScene::lay_out` creates the new buffer, submits one copy of each of the
+five tables from the old buffer to its new offset (tables only grow, so each fits), then destroys
+the old buffer and writes the 16-byte header. It no longer marks every slot, the cells or the
+palettes dirty: what changed since the last upload is still dirty and is written after the copy,
+since a submit runs the uploads pending before it first. `SceneStats::copied_bytes` counts the
+copy, and `uploaded_bytes` now counts a new layout's header. In
+`every_table_grows_in_turn_and_the_gpu_follows_the_cpu`, the palette growth's upload falls from
+every table (1290 records, 257 full instances, 17 cells and the palettes, 472,048 bytes) to the
+header, the palettes and the reskinned instance's record and transforms (16 + 393,216 + 32 + 144
+bytes), the copy is every old table, and the GPU still reads back what the CPU holds after each
+growth. Still open:
+- Renderer review (delegated, 2026-12-08): approved, `reviews/done-sweep/batch42-ruling-b.md` REND-49.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` REND-49, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/REND-49.md`.
+
 ### REND-52 Renderer, GpuScene and ResourcePool free their GPU resources on drop
 
 | Milestone | Size | Depends on | Status |
@@ -4618,19 +4640,6 @@ growth's uploaded bytes drop to the palettes plus the header.
 **Tests.** Build and drop N renderers (with a scene and a pool) on one device and compare `Device::labelled_bytes` before and after: equal. A test for each of the three items. `euc_rhi` is not changed; if it must be, that part needs the architect's sign-off.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md), REND-08.
-
-**Built (review).** `GpuScene::lay_out` creates the new buffer, submits one copy of each of the
-five tables from the old buffer to its new offset (tables only grow, so each fits), then destroys
-the old buffer and writes the 16-byte header. It no longer marks every slot, the cells or the
-palettes dirty: what changed since the last upload is still dirty and is written after the copy,
-since a submit runs the uploads pending before it first. `SceneStats::copied_bytes` counts the
-copy, and `uploaded_bytes` now counts a new layout's header. In
-`every_table_grows_in_turn_and_the_gpu_follows_the_cpu`, the palette growth's upload falls from
-every table (1290 records, 257 full instances, 17 cells and the palettes, 472,048 bytes) to the
-header, the palettes and the reskinned instance's record and transforms (16 + 393,216 + 32 + 144
-bytes), the copy is every old table, and the GPU still reads back what the CPU holds after each
-growth. Still open:
-- Person check: a renderer review.
 
 ### REND-50 Every per-view grace on the renderer's eight frames
 

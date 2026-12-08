@@ -4053,6 +4053,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | LGT-33, LGT-31 | done |
+
 **Scope (outline, as filed).** LGT-32's GPU encoder writes mode 11 only, held bit for bit to the texture
 cook's `bc6h_encode_block_mode11`; since LGT-33 the cook also writes the ten two-region modes,
 so run-time captures keep mode 11's hue loss in small strongly coloured mips (LGT-25's painted
@@ -6329,6 +6330,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | LGT-22, LGT-36 | done |
+
 **Goal.** A game whose world is baked by LGT-22 streams its baked lighting with its cells: as a
 cell activates, its probe volumes and lightmap atlases come up with it, its lightmapped static
 instances are placed in its atlas, and they go when it deactivates. Many cells are lit at once,
@@ -7138,6 +7140,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | LGT-08, LGT-29 | done |
+
 **Goal.** Every static mesh the asset cook makes carries its distance field (LGT-08) and its
 surface cards (LGT-29), as sub-assets beside it in the same package, so LGT-09's tracer finds a
 field and cards for any mesh a cell places without a separate bake. The cook stays

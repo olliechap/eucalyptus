@@ -765,6 +765,7 @@ and `doc-in-capital-src` each raise `unsafe` and the path's API gate (all missed
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P3b | XS | — | done |
+
 **Goal.** Filed by the batch 30 done ruling (`reviews/done-sweep/batch30-ruling.md`, addendum). `plan --accept-order` lists a WP's
 open person checks only from `- Person check: …` bullets. Entries that write a bare
 `Person check:` heading with bullets under it (PROC-10, GEOM-25 and LGT-08 among them) were

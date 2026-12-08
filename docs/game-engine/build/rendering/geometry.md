@@ -939,6 +939,7 @@ covers the estimate, and a second cook from the cache leaves the gate's stats un
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | GEOM-14 | done |
+
 **Goal.** On the geometry module's quality gate, off the P3b → P4 gate. Filed by the GEOM-14 done
 ruling (`reviews/done-sweep/batch23-ruling-b.md` B3). The spec's bound, FLIP mean ≤ 0.01 per test mesh at 3 distances
 ([geometry.md](../../modules/rendering/geometry.md)), stands at 2.5 m, where the one-pixel cut
@@ -2253,6 +2254,7 @@ Person check:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | GEOM-24 | done |
+
 **Goal.** `euc_terrain_render`'s `far_trees_cast_their_impostors_shadow` runs in CI. GEOM-24
 found that a shadow view over TERR-18's foliage block segfaults lavapipe inside its compiled
 shader code, on `main`, with impostors off too, and ignored the test. Find whether the engine or

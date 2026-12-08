@@ -1159,7 +1159,7 @@ mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-24 | review |
+| P4 | S | PHYS-24 | done |
 
 **Goal.** A capsule overlapping a level upright cylinder past the capsule's radius, with the
 cylinder's axis inside the capsule's core, is pushed out the shorter way. PHYS-24 measured both
@@ -1189,7 +1189,7 @@ contact it can zero credit, which is conservative. The wrong-way pop is judged a
 own motion, so the risk is a false Review, never credit. The reviewer reads this note at
 PHYS-24's PR review.
 
-**Built (review).** `core_contact` takes a closed form when the capsule overlaps a cylinder
+**Built.** `core_contact` takes a closed form when the capsule overlaps a cylinder
 whose axis is parallel to its segment (within 1e-6 of the cosine): their Minkowski difference
 is the cylinder, lengthened by the segment's half-length and grown by the capsule's radius, so
 inside the lengthened cylinder the push is sideways (along the line between the two axes) or
@@ -1205,8 +1205,9 @@ checks seven offsets through the side, top, bottom, rim and axis by hand within 
 cylinder); the `test-faults` switch `set_parallel_cylinder_off` (`EUC_PHYSICS_BEFORE=phys26`,
 also implied by `phys24`) gives the PHYS-30 hash back. The security note above is unchanged in
 direction: the push now points the shorter way, so a wrong-way pop no longer happens. Still open:
-- Person check: a physics review of the closed form.
+- Physics review of the closed form (delegated, 2026-12-08): approved, `reviews/done-sweep/batch42-ruling-b.md` PHYS-26; the parallel test accepts about 1.4 mrad.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` PHYS-26, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/PHYS-26.md`.
 
 ### PHYS-27 A projectile's hit on a large surface is exact
 
@@ -1246,6 +1247,7 @@ than about 1 cm. The reviewer judges at the WP's review whether that touches ant
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | — | done |
+
 **Goal.** `SceneQuery::overlap` reports a capsule, box, hull or cylinder overlapping a height
 field. parry's `intersection_test` has no such pair: it returns `Err(Unsupported)` for every
 shape but a ball against a `HeightField`. `overlap_local` reads any error as no overlap, so
@@ -2002,7 +2004,7 @@ identical at any worker count (`city_batches_match_on_jobs`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VER-41 | review |
+| P4 | S | VER-41 | done |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` refuses platform `f32`/`f64` transcendentals in
 shared crates, and physics' are counted as pending in `engine/ci/det-math/allow.ron` because
@@ -2021,12 +2023,16 @@ with a note. Remove the three files' entries from the allow file.
 **Spec.** [physics.md](../../modules/simulation/physics.md); VER-41 in
 [verification](../ai-tooling/verification.md).
 
-**Built (review).** The character controller's `cos_max_slope` calls `euc_math::det::cos`, a
+**Built.** The character controller's `cos_max_slope` calls `euc_math::det::cos`, a
 mover's `yaw` calls `euc_math::det::atan2`, and `euc_physics_format`'s two edge checks write each
 `powi(2)` as `d * d` (the same bits). The three files' `pending` entries are gone from
 `engine/ci/det-math/allow.ron`. With strict mode off the results are bit-identical, so no golden
 moved, GAME-48's strict movement hash included. Tests: `check-det-math` passes with no physics
 entry; `cargo test -p euc_physics -p euc_physics_format -p euc_gameplay` pass.
+
+allow.ron approval (p4-pr927) stands; its condition is met by the base ci (L23380).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` PHYS-45, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/PHYS-45.md`.
 
 ### PHYS-46 A deterministic app's physics runs on a pool in the app's mode
 

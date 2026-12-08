@@ -2306,6 +2306,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | TERR-20 | done |
+
 **Goal.** A world's terrain cooks from its source tiles through the derived-data cache: each
 cell's `"terrain"`, `"terrain_hlod"` and `"foliage"` payload is a cook step keyed by exactly what
 it reads, so a cook after an edit cooks only the payloads whose inputs changed, and reads every
@@ -2967,6 +2968,7 @@ foliage from time and weather.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | MAT-10 | done |
+
 **Goal.** Off the P3b → P4 gate; it serves the P4 → P5 gate's crack-free golden views. Filed by the
 MAT-10 ruling (`reviews/done-sweep/batch8-ruling-b.md` B6). A lit test scene, and golden views of the CDLOD terrain across levels,
 painted layers, and textured layers with normal and surface maps. They are committed to `goldens`
@@ -3020,6 +3022,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | XS | TERR-04 | done |
+
 **Goal.** Off the P3b → P4 gate. Filed by the TERR-04 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B2). `TerrainFeature::sync`
 skips when `seen_revision == terrain.revision()`, and `revision` is a counter per `Terrain`
 instance, so a replaced `Terrain` resource whose revision count happens to be equal is never
@@ -3063,6 +3066,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | XS | TERR-07 | done |
+
 **Goal.** Off the P3b → P4 gate. Filed by the TERR-07 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B8). `RoadCellData::decode`
 lets a NaN `radius_m`, `s_m` or point through its `<= 0.0` and `< 0.0` checks, and `s_end` may be
 infinite. Refuse non-finite floats.
@@ -4482,6 +4486,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | TERR-21 | done |
+
 **Goal.** Ground-cover types can be drawn as small meshes (flowers, pebbles, stones, leaf
 litter) as well as TERR-09's tufts, through the same integer scatter and the Foliage domain, each
 mesh type with a material of its own. What grows does not change: the scatter, its CPU twin and

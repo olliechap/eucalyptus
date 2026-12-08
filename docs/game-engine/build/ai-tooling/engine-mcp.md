@@ -1151,6 +1151,7 @@ includes them.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P3c | XS | MCP-17 | done |
+
 **Goal.** The audit entry for any tool argument that parses as a URL with userinfo records it with
 the userinfo replaced, so a credential `games_create` refuses never lands in `.eucalyptus/audit.jsonl`.
 Ordered by the MCP-17 PR review (`reviews/mcp17-pr254-review.md`:55). Off the P3b → P4 gate. Filed by

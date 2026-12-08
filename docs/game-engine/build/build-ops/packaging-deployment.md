@@ -875,7 +875,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POST-06 | review |
+| P4 | S | POST-06 | done |
 
 **Goal.** Filed by the POST-06 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-POST-06b and C1; `reviews/done-sweep/retro-POST-06.md` S1). AMD's MIT
 notice for FSR 1 is in `fsr.rs` and `engine/licence_texts/fidelityfx-fsr.txt`, but
@@ -895,7 +895,7 @@ refuses one that does not. A `check-licences` (or deny-step) line fails when a f
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (notices), POST-06.
 
-**Built (review).** `engine/licence_texts/ported.ron` lists code ported into first-party crates
+**Built.** `engine/licence_texts/ported.ron` lists code ported into first-party crates
 (`krate`, `notice`, `why`); its one entry is `euc_post` with `fidelityfx-fsr.txt`. `euc_package`
 embeds the list and each notice at build time (`PORTED_RON`, `PORTED_TEXTS`,
 `notices::ported_notices`), so a pack never depends on `--licence-texts` or on whether the engine
@@ -911,6 +911,10 @@ text taken away), and `every_licence_text_is_an_override_or_a_ported_notice`, wh
 file under `engine/licence_texts/` is neither a locked crate's override (`<crate>.txt` or
 `<crate>-<version>.txt`) nor on `ported.ron`, or when the list and the embedded texts disagree.
 It runs with the crate's tests in `xtask ci`, in place of a separate `check-licences` step.
+
+The release gate (batch27-ruling-B C1) is met.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` PKG-25, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/PKG-25.md`.
 
 ### PKG-26 Publish and strip the shared libraries a pack ships
 

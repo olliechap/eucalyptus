@@ -1791,7 +1791,7 @@ the amendment above chooses; the resource-writing case stays as filed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ECS-21 | review |
+| P4 | S | ECS-21 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-21 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A4). A slot whose
 generation reaches `u32::MAX` is retired, not reused at generation 1 (module rule 3). Slot reuse
@@ -1806,7 +1806,7 @@ reuses a second it wraps in about fifty days of server uptime.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (entity lifecycle).
 
-**Built (review).** A slot is retired when an entity at generation `u32::MAX` is despawned:
+**Built.** A slot is retired when an entity at generation `u32::MAX` is despawned:
 `remove_from_storage` leaves it off the free list, so `spawn`, `reserve_entity` and
 `EntityReserver` never see it and it stays dead for good (`is_retired` in `euc_ecs/src/lib.rs`).
 The free list is now a permutation of the dead, unretired indices. A snapshot still leaves the
@@ -1818,11 +1818,13 @@ recognised by its stored generation, so the snapshot form and MSNP's version are
 `a_retired_slot_stays_retired_through_a_snapshot` (which also checks the restored world hands out
 the live one's ids and that a snapshot listing the retired slot as free is refused).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` ECS-27, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/ECS-27.md`.
+
 ### ECS-28 `World::remove_value` by component path
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-13 and WPART-10 done rulings (`reviews/done-sweep/batch13-ruling-b.md` B4, B5).
 Remove a component by its reflected path, as `get_value` and `set_value` read and write by path,
@@ -1834,7 +1836,7 @@ overrides may add components, and WPART-13 may record removals.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (reflection bridge).
 
-**Built (review).** `World::remove_value(entity, component)` removes a reflected component by its
+**Built.** `World::remove_value(entity, component)` removes a reflected component by its
 path or a unique short name, as `get_value` and `set_value` take it, and returns the value it held
 (`Ok(None)` when the entity had none, which changes nothing). `ReflectReg` gains a `remove` entry
 that calls the typed `World::remove`, so hooks (the guid index), removal records and the
@@ -1843,6 +1845,10 @@ ambiguous names are errors, and a dead entity is `EcsError::Dead`. Tests: `tests
 `remove_value_by_path_then_restore` and `remove_value_then_snapshot_round_trip`, and
 `tests/guid.rs` `remove_value_by_name_unindexes_the_guid`. WPART-10 and WPART-13 can now use it;
 neither was changed here.
+
+Filed WPART-36 (overrides add and remove components; saves record removals). The ruling named WPART-34, which batch 38 had taken, and WPART-35 was taken in batch 41.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` ECS-28, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/ECS-28.md`.
 
 ### ECS-29 Run `euc_ecs`'s chunk tests under Miri
 

@@ -2966,6 +2966,7 @@ to "missed on a 2.10 GHz host, met on a 2.30 GHz host" with commits.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | S | REPL-09 | done |
+
 **Goal.** Off the P3b → P4 gate. Filed by the REPL-09 ruling (`reviews/done-sweep/batch15-ruling-a.md` A5). The replay writer's
 hand-over pool is 8 buffers of 32 KB: at real time about 1.3 s of the spec model's stream (0.8 s for
 the heavy fixture), and a sink that stalls longer (a cloud disk's fsync, a network sink) stops the
@@ -3516,7 +3517,7 @@ Still open: the networking person review of the code (module rule 4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-36 | review |
+| P4 | S | REPL-36 | done |
 
 **Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, H1/M1).
 The replay writer sizes its pool in buffers (`pool_for(headroom_s, rate)` in units of
@@ -3545,7 +3546,7 @@ with `repl.replay.headroom_s` up to 60. On Windows that is commit charge.
 **Review.** Owned by networking and security: it is a server memory bound that clients can
 push. Networking code gets a person's review (module rule 4).
 
-**Built (review).**
+**Built.**
 - *The bound.* The first of the scope's two ways: every buffer goes into the pool at
   `BUFFER_BYTES`, two blocks (64 KiB). The writer clears a returned buffer and shrinks it to that
   on its own thread (`shrink_to`), and makes the buffers it adds at that size; the `high`
@@ -3575,13 +3576,17 @@ thread drops the idle buffers above it at its next hand-over (`ChunkWriter::trim
 never allocating. The test now runs 600 steady ticks after the keyframe and asserts the pool is
 back at `pool_for(5, 65520.0)` buffers (11), holding at most 11 × `BUFFER_BYTES`, after more
 than 100 at the keyframe.
-Still open: the networking and security person review (module rule 4).
+Still open:
+- Networking and security review made (delegated, 2026-12-08, `reviews/done-sweep/batch42-ruling-a.md` R3, with `batch38-ruling-a.md` §7).
+- Optional, from the #943 review (`reviews/p4m-pr943-review.md`): C3, hysteresis, shrinking to `max(BUFFER_BYTES, recent typical tick)` under the byte budget, so a steady large-tick stream stops reallocating; C4, assert `pool_capacity() <= pool_buffers() * BUFFER_BYTES` after every tick and that no waiting buffer exceeds `BUFFER_BYTES`; C5, a scoped `build-override` opt-level for the slow unoptimised hash.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #943 merged at `a897a1f9` (tree eb86eca5), the reviewed head `1fdab01d` plus a doc-link fix, a test spawn retry and a serde_json advisory bump, regated (`ci-logs/p4m/b10-a897a1f9-regate.log`, REGATE EXIT 0); record `reviews/done-sweep/REPL-43.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REPL-44 The replay stall test stalls the writer on every run
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | REPL-36 | review |
+| P4 | XS | REPL-36 | done |
 
 **Goal.** Filed from the #932 gate, against REPL-36 as #927 brought it in (the post-merge review of
 #927, `reviews/p4-pr927-postmerge-review.md`, read the stall tests as passing).
@@ -3596,7 +3601,7 @@ outside the 240..360 window). Two causes:
   tick thread stored after handing each buffer over. A read that paired one hand-over's ticks with
   a later one's bytes measured a higher rate, so the pool could reach 25 buffers instead of 24.
 
-**Built (review).** Each `Job::Data` carries the tick count at its hand-over, and the writer
+**Built.** Each `Job::Data` carries the tick count at its hand-over, and the writer
 sizes the pool from the raw bytes it has itself been handed over that tick count, so the pool's
 size depends only on the stream and not on when the writer reads. The two atomics are gone. The test
 records one tick after the sink is shut, closes that chunk, and waits (`stuck`) until the writer
@@ -3607,6 +3612,9 @@ Before it, 8 of 300 runs of the test-only half failed (all 25-buffer pools), and
 the original failed on main.
 
 **Review.** Networking code, a person's review (module rule 4).
+Networking review made (delegated, 2026-12-08, `reviews/done-sweep/batch42-ruling-a.md` R3; 300 + 600 runs, 0 failures, `batch38-ruling-a.md` §7).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #938 merged tree e51f08f5 = the reviewed head `59a17947`, its condition log ci ok; the flake fix confirmed; record `reviews/done-sweep/REPL-44.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REPL-45 A hooked replay's bytes in the determinism double run
 

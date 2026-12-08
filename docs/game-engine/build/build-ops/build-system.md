@@ -1485,6 +1485,7 @@ Still open:
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P3b | S | — | done |
+
 **Goal.** Filed by the batch 30 done ruling (`reviews/done-sweep/batch30-ruling.md` Q8 and F3). Eighteen commits reached main with
 no PR (`Harness: opencode`), so they skipped `xtask ci`, the only gate, and their protected paths
 lost their owners. `xtask check-provenance` reads `git log` from a recorded base. Every commit
@@ -1716,6 +1717,7 @@ Snapshots shared across machines need the system C toolchain in the key: `cc --v
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P3b | S | BUILD-08 | done |
+
 **Goal.** Filed from the VOX-08b review (`reviews/p4m-b16b-pr859-review.md` S5). rustdoc with
 `-D warnings` and the fuzz workspace's clippy fail on main, and `xtask ci` runs neither, so both
 regress unseen. Fix the failures and add both to ci.
