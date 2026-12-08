@@ -1,0 +1,35 @@
+cargo-fuzz: 1 targets in /tmp/scratch/fuzz, 30 s each, hang after 10 s, on nightly-2026-10-01; corpus /tmp/scratch-corpus; reproducers under <repo>/engine/xtask/../target/cargo-fuzz
+target                                     runs     ok
+planted                                     923     no
+cargo-fuzz failure: target=planted kind=crash reproducer=<repo>/engine/xtask/../target/cargo-fuzz/planted/crash-0979861f08f8c62c6b00e5c27ed6a26ba1bd4070 (replay: cd /tmp/scratch/fuzz && cargo fuzz run --debug-assertions planted <repo>/engine/xtask/../target/cargo-fuzz/planted/crash-0979861f08f8c62c6b00e5c27ed6a26ba1bd4070)
+    #32 0x55bc653bf816 in main ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libfuzzer-sys-0.4.13/libfuzzer/FuzzerMain.cpp:20:30
+    #33 0x7f38afc2a1c9 in __libc_start_call_main csu/../sysdeps/nptl/libc_start_call_main.h:58:16
+    #34 0x7f38afc2a28a in __libc_start_main csu/../csu/libc-start.c:360:3
+    #35 0x55bc651d9ed4 in _start (/tmp/scratch/fuzz/target/x86_64-unknown-linux-gnu/release/planted+0x87ed4) (BuildId: b0682db1150822b3c33af9e7fa147954a85e90bb)
+
+NOTE: libFuzzer has rudimentary signal handlers.
+      Combine libFuzzer with AddressSanitizer or similar for better crash reports.
+SUMMARY: libFuzzer: deadly signal
+MS: 1 ChangeBit-; base unit: 36e2e3d1af6b7811e9e2a0c1a63abb775d64dd0e
+0x45,0x55,0x43,
+EUC
+artifact_prefix='<repo>/engine/xtask/../target/cargo-fuzz/planted/'; Test unit written to <repo>/engine/xtask/../target/cargo-fuzz/planted/crash-0979861f08f8c62c6b00e5c27ed6a26ba1bd4070
+Base64: RVVD
+────────────────────────────────────────────────────────────────────────────────
+
+Error: Fuzz target exited with exit status: 77
+
+Stack backtrace:
+   0: <anyhow::Error>::msg::<alloc::string::String>
+   1: <cargo_fuzz::project::FuzzProject>::exec_fuzz
+   2: cargo_fuzz::main
+   3: std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> core::result::Result<(), anyhow::Error>, core::result::Result<(), anyhow::Error>>
+   4: std::rt::lang_start::<core::result::Result<(), anyhow::Error>>::{closure#0}
+   5: std::rt::lang_start_internal
+   6: main
+   7: __libc_start_call_main
+             at ./csu/../sysdeps/nptl/libc_start_call_main.h:58:16
+   8: __libc_start_main_impl
+             at ./csu/../csu/libc-start.c:360:3
+   9: _start
+cargo-fuzz: 1 failure(s)

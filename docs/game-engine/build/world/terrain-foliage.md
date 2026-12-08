@@ -4131,7 +4131,7 @@ P4 WP depend on a P4w one.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | TERR-22 | todo |
+| P4 | XS | TERR-22 | review |
 
 **Goal.** Filed by the TERR-22 done ruling (`reviews/done-sweep/batch41-ruling-a.md` P4 and F2).
 TERR-22's budget check carries to VER-20, but `bench_ground_cover` has no mesh type, so the
@@ -4150,11 +4150,34 @@ reference run cannot measure what TERR-22 adds.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Performance budgets).
 
+**Built (review).** In `euc_terrain_render/tests/ground_cover.rs`:
+- Two meadows (`Meadow::Tufts`, `Meadow::Meshes`) on the same 8 × 8 flat tiles. The mesh
+  meadow's table is grass, a pebble and a flower, all ground cover. The pebble and the flower
+  each take an eighth of the point tile (`per_m2 / 8`), ahead of the grass, which takes every
+  point left: a quarter of the density as meshes.
+- The meshes are the test's own data: a pebble, a squashed sphere of 16 segments and 8 rings
+  (224 triangles, with normals); a flower, an eight-sided stem of four sections, a yellow centre
+  of 16 and six two-sided petals of 24 (368 triangles, vertex colours). The pebble is still in
+  the wind and takes no interaction; the flower sways.
+- `bench_ground_cover` runs both meadows in turn, with the camera path and frame count it had.
+  Each prints the median of `foliage.scatter` (with the compaction) and of
+  `foliage.ground_cover` (tufts plus mesh draws). The tufts meadow records the sum under
+  `euc_terrain::bench_ground_cover`, the budget row's name, as before; the mesh meadow records it
+  as `euc_terrain::bench_ground_cover_meshes`, which no row names (the gate gives it no verdict),
+  so the budget row and `verify/baselines` are unchanged. The VER-20 line names it.
+- `Rig::with_types` takes a foliage table; `Rig::with_meshes` calls it with `types()`.
+- New test, not ignored: `the_mesh_meadow_grows_and_draws_its_meshes`. The meshes validate and
+  have 224 and 368 triangles. On the test adapter every chunk equals the CPU scatter. The
+  compacted mesh lists and the CPU's grass come to 75 %, 12.5 % and 12.5 % within one point.
+  The tufts and the mesh types are drawn, with no validation error.
+- On lavapipe the bench prints "not measured: llvmpipe … is a software rasteriser" and records
+  nothing; the test passes there (13.8 s).
+
 ### TERR-36 Erosion's output pinned, for runs on other machines
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | TERR-25 | todo |
+| P4 | XS | TERR-25 | review |
 
 **Goal.** Filed by the TERR-25 done ruling (`reviews/done-sweep/batch43-ruling-b.md` F1).
 TERR-25's Goal is that an erosion "gives the same bits on every machine, so a replayed or
@@ -4179,6 +4202,21 @@ and TERR-36 (batch43-ruling-b.md P1) names the test.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (What to build 16; Data
 formats, brush stroke log).
+
+**Built (review).**
+- `erosion_bits_are_pinned` in `tests/erosion.rs`, on the file's fixed cone worlds:
+  - a thermal region of 120 m across the corner of four standard tiles (4 tiles changed);
+  - a hydraulic region of 100 m over the cone;
+  - an eroding stroke of radius 16 m across the left edge of a hero tile (the hero tile and its
+    left neighbour both change).
+- Each case is pinned by a BLAKE3 of the changed tiles' height bits, the tiles in `CellId` order
+  and each tile's samples in its own order. The assertion's message says to re-pin only with a
+  person's approval.
+- Hardening: `src/erosion.rs`'s two `.max(0.0)` on the outflow pipes and the water depth are now
+  `non_negative`, an explicit `v > 0.0` comparison that gives `+0.0` for a zero, a negative or
+  NaN. The pins were taken before and after the change: no bit moved.
+- VER-23 gains the cross-machine line naming the test (ARM and Windows).
+- `cargo test -p euc_terrain_cook` passes (debug, x86-64 Linux).
 
 ### TERR-37 Brush stroke apply within its 8 ms row
 
