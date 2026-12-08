@@ -134,11 +134,14 @@ fn read_checked(
     }
     rules(&meta).map_err(fail)?;
     after_open(&real);
-    let mut bytes = Vec::new();
+    // Sized for the most it reads, so the buffer never moves and a key leaves no copy in an
+    // allocation that grew (ONLN-20).
+    let mut bytes = Vec::with_capacity(MAX_TLS_FILE_BYTES as usize + 1);
     file.take(MAX_TLS_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| fail(&e.to_string()))?;
     if bytes.len() as u64 > MAX_TLS_FILE_BYTES {
+        zeroize::Zeroize::zeroize(&mut bytes);
         return Err(fail("is larger than 64 KiB"));
     }
     Ok(bytes)
@@ -188,6 +191,13 @@ struct Read {
     cert: Vec<u8>,
     key: Vec<u8>,
     hash: blake3::Hash,
+}
+
+/// The key's PEM is wiped once the pair is parsed or refused (ONLN-20).
+impl Drop for Read {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.key);
+    }
 }
 
 fn read_pair(files: &TlsFiles) -> Result<Read, TlsFileError> {

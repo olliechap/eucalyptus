@@ -27,7 +27,7 @@ aead = ["dep:ring"]
 # `AsyncTlsServer` and `AsyncTlsClient`: TLS over tokio streams for the online services only
 # (ONLN-18; reviews/onln18-plan-review.md). Links tokio, so no game client or server may turn it
 # on (`xtask check-server`). ring gives the certificate fingerprint.
-tokio = ["server", "dep:tokio", "dep:tokio-rustls", "dep:ring"]
+tokio = ["server", "dep:tokio", "dep:tokio-rustls", "dep:ring", "dep:zeroize"]
 
 [dependencies]
 rustls = { workspace = true, optional = true }
@@ -37,6 +37,8 @@ rcgen = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 thiserror = { workspace = true }
+# The parsed key's DER wiped once ring holds the key (ONLN-20).
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 euc_tls = { path = ".", features = ["client", "server", "aead", "tokio"] }

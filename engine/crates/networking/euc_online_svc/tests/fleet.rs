@@ -524,6 +524,21 @@ mod agones {
         );
     }
 
+    /// ONLN-20: the allocation's body, which holds the session's key, is written into one
+    /// buffer that never grew, so no copy of the key is left in one it outgrew.
+    #[test]
+    fn the_allocation_body_is_one_buffer_that_never_grew() {
+        let api = FakeApi::start(vec![]);
+        let fleet = agones(&api, Duration::from_millis(800));
+        let body = fleet.allocation_body(&request(0x0123_4567));
+        assert_eq!(body.capacity(), 4096);
+        assert!(body.len() < 1024, "{}", body.len());
+        let key = host()
+            .session_join_key(SessionId(0x0123_4567))
+            .annotation_hex();
+        assert!(String::from_utf8_lossy(&body).contains(&key));
+    }
+
     #[test]
     fn every_reply_case_is_read() {
         let rt = runtime();

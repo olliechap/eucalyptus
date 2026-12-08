@@ -28,6 +28,8 @@ euc_asset_db = { workspace = true }
 euc_transport = { workspace = true }
 prost = { workspace = true }
 thiserror = { workspace = true }
+# Join keys, session keys and their transient copies are wiped once used (ONLN-20).
+zeroize = { workspace = true }
 
 # The gRPC-Web transport's sockets: TLS through euc_tls, not built for WebAssembly, so a web build
 # links no rustls or ring (ONLN-11).

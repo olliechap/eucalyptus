@@ -106,6 +106,47 @@ pub enum Event {
     },
 }
 
+/// A whole request, its head ([`request_head`]'s) then `body`, written into one allocation of
+/// exactly its length, so a secret in a header or the body leaves no copy in a buffer that grew
+/// (ONLN-20). The caller wipes it once sent.
+pub fn request_with_body(
+    method: &str,
+    path: &str,
+    host: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Vec<u8> {
+    let length = body.len().to_string();
+    let head = method.len()
+        + 1
+        + path.len()
+        + " HTTP/1.1\r\nhost: ".len()
+        + host.len()
+        + 2
+        + headers
+            .iter()
+            .map(|(n, v)| n.len() + 2 + v.len() + 2)
+            .sum::<usize>()
+        + "content-length: ".len()
+        + length.len()
+        + 4;
+    let mut out = Vec::with_capacity(head + body.len());
+    for part in [method, " ", path, " HTTP/1.1\r\nhost: ", host, "\r\n"] {
+        out.extend_from_slice(part.as_bytes());
+    }
+    for (name, value) in headers {
+        for part in [*name, ": ", *value, "\r\n"] {
+            out.extend_from_slice(part.as_bytes());
+        }
+    }
+    for part in ["content-length: ", &length, "\r\n\r\n"] {
+        out.extend_from_slice(part.as_bytes());
+    }
+    out.extend_from_slice(body);
+    debug_assert_eq!(out.len(), out.capacity());
+    out
+}
+
 /// Writes a request head: the request line, `host`, then `headers` and `content-length`.
 /// Callers make sure no value holds CR or LF.
 pub fn request_head(
@@ -170,6 +211,26 @@ pub struct ResponseReader {
     closed: Option<bool>,
     pending: std::collections::VecDeque<Event>,
     failed: Option<Http1Error>,
+    /// Whether the reply may hold a secret (ONLN-20): the buffer then never leaves an unwiped
+    /// copy behind when it grows, and is wiped, with any pending body, on drop.
+    wipe: bool,
+}
+
+impl Drop for ResponseReader {
+    fn drop(&mut self) {
+        if self.wipe {
+            use zeroize::Zeroize;
+            #[cfg(test)]
+            crate::join::wipe_hook::wiping("reader", &self.buf);
+            // The whole capacity, so what a compaction moved left is wiped too.
+            self.buf.zeroize();
+            for event in &mut self.pending {
+                if let Event::Body(bytes) = event {
+                    bytes.zeroize();
+                }
+            }
+        }
+    }
 }
 
 /// A bare CR or LF in `bytes` at or after `from`, ignoring a last CR that the next byte may
@@ -196,7 +257,17 @@ impl ResponseReader {
             closed: None,
             pending: std::collections::VecDeque::new(),
             failed: None,
+            wipe: false,
         }
+    }
+
+    /// [`Self::new`] for a reply that may hold a secret, such as a session's join key
+    /// (ONLN-20): when the buffer grows, the old one is wiped before it is freed, and the
+    /// buffer and any pending body are wiped on drop. The caller wipes the bodies it takes.
+    pub fn wiping(max_body: usize) -> Self {
+        let mut reader = Self::new(max_body);
+        reader.wipe = true;
+        reader
     }
 
     /// Whether the response is complete.
@@ -215,6 +286,16 @@ impl ResponseReader {
         if self.pos > 0 && self.pos * 2 >= self.buf.len() {
             self.buf.drain(..self.pos);
             self.pos = 0;
+        }
+        let needed = self.buf.len() + bytes.len();
+        if self.wipe && needed > self.buf.capacity() {
+            // Grow by hand, so the old allocation is wiped rather than freed by a realloc.
+            let mut grown = Vec::with_capacity(needed.max(2 * self.buf.capacity()).max(4096));
+            grown.extend_from_slice(&self.buf);
+            #[cfg(test)]
+            crate::join::wipe_hook::wiping("reader_grown", &self.buf);
+            zeroize::Zeroize::zeroize(&mut self.buf);
+            self.buf = grown;
         }
         self.buf.extend_from_slice(bytes);
     }
@@ -728,6 +809,44 @@ mod tests {
         assert_eq!(
             drain(&mut r, b"HTTP/1.1 200 OK\r\ncontent-length: 1\r\n\r\nxy"),
             Err(Http1Error::AfterEnd)
+        );
+    }
+
+    /// ONLN-20: a whole request is the head [`request_head`] writes then the body, in one
+    /// buffer of exactly its length; and a wiping reader reads what a plain one does, in pieces
+    /// that make its buffer grow.
+    #[test]
+    fn a_request_is_one_exact_buffer_and_a_wiping_reader_reads_the_same() {
+        let headers = [
+            ("authorization", "Bearer t0k"),
+            ("accept", "application/json"),
+        ];
+        let body = br#"{"a":1}"#;
+        let whole = request_with_body("POST", "/p", "h:1", &headers, body);
+        let mut want = request_head("POST", "/p", "h:1", &headers, body.len());
+        want.extend_from_slice(body);
+        assert_eq!(whole, want);
+        assert_eq!(whole.len(), whole.capacity());
+        let empty = request_with_body("GET", "/", "h", &[], b"");
+        assert_eq!(empty, request_head("GET", "/", "h", &[], 0));
+        assert_eq!(empty.len(), empty.capacity());
+
+        let reply = [
+            b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n".as_slice(),
+            &b"5\r\nhello\r\n".repeat(2000),
+            b"0\r\n\r\n",
+        ]
+        .concat();
+        let read = |mut r: ResponseReader| {
+            let mut out = Vec::new();
+            for part in reply.chunks(5000) {
+                out.extend(drain(&mut r, part).unwrap());
+            }
+            out
+        };
+        assert_eq!(
+            read(ResponseReader::wiping(1 << 20)),
+            read(ResponseReader::new(1 << 20))
         );
     }
 

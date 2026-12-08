@@ -26,9 +26,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use euc_online::http1::{request_head, Event, ResponseReader};
+use euc_online::http1::{request_with_body, Event, ResponseReader};
 use euc_online::{AccountId, ImageDigest, RegionId, SessionId, SessionJoinKey};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use zeroize::{Zeroize, Zeroizing};
 
 /// The settings key for [`FleetConfig::allocation_timeout`].
 pub const ALLOCATION_TIMEOUT_KEY: &str = "online.allocation_timeout_s";
@@ -59,6 +60,9 @@ pub const MAX_ALLOCATION_BUCKETS: usize = 65_536;
 
 /// The largest Kubernetes API reply read.
 pub const MAX_REPLY_BYTES: usize = 64 * 1024;
+/// Room for an allocation's body: about 450 bytes with the longest labels, so it is written into
+/// one buffer that never moves (ONLN-20).
+const MAX_ALLOCATION_BODY_BYTES: usize = 4096;
 /// Where the services' projected service-account volume is mounted (C13): the token and the
 /// cluster CA, `ca.crt`, from the `kube-root-ca.crt` ConfigMap.
 pub const SERVICE_ACCOUNT_DIR: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
@@ -540,10 +544,12 @@ pub fn in_cluster_address(
     Ok(SocketAddr::new(ip, port))
 }
 
-/// Reads at most `max` bytes of `path`; more is an error.
-fn read_capped(path: &Path, max: u64) -> Option<Vec<u8>> {
+/// Reads at most `max` bytes of `path`; more is an error. The buffer is sized for the most it
+/// reads, so it never moves and leaves no copy of a token behind (ONLN-20); it is wiped when
+/// dropped, and a caller that keeps it wipes it itself.
+fn read_capped(path: &Path, max: u64) -> Option<Zeroizing<Vec<u8>>> {
     let file = std::fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
+    let mut bytes = Zeroizing::new(Vec::with_capacity(max as usize + 1));
     file.take(max + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= max).then_some(bytes)
 }
@@ -551,6 +557,13 @@ fn read_capped(path: &Path, max: u64) -> Option<Vec<u8>> {
 /// The `Authorization` header's value, built only here, on the in-cluster path (C12). Never
 /// printed.
 struct Bearer(String);
+
+/// The header is wiped once the request is written (ONLN-20).
+impl Drop for Bearer {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl std::fmt::Debug for Bearer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -568,7 +581,11 @@ impl Bearer {
             return Err(FleetError::Unauthorized);
         }
         let token = std::str::from_utf8(token).map_err(|_| FleetError::Unauthorized)?;
-        Ok(Self(format!("Bearer {token}")))
+        // One allocation of exactly its length, so no copy is left in a buffer that grew.
+        let mut header = String::with_capacity("Bearer ".len() + token.len());
+        header.push_str("Bearer ");
+        header.push_str(token);
+        Ok(Self(header))
     }
 }
 
@@ -747,8 +764,13 @@ impl AgonesFleet {
 
     /// The allocation's JSON: a `Ready` server of this fleet in the region, never an
     /// `Allocated` one (ruling R1.4), with the three annotations.
+    ///
+    /// The body holds the session's join key: it is written into one buffer that never moves,
+    /// and the hex and the JSON value it was built from are wiped (ONLN-20). The caller wipes
+    /// the body once sent.
     pub fn allocation_body(&self, request: &AllocationRequest) -> Vec<u8> {
-        serde_json::json!({
+        let mut key = request.join_key.annotation_hex();
+        let mut value = serde_json::json!({
             "apiVersion": "allocation.agones.dev/v1",
             "kind": "GameServerAllocation",
             "spec": {
@@ -763,13 +785,21 @@ impl AgonesFleet {
                     "annotations": {
                         SESSION_ANNOTATION: hex(&request.session.0.to_be_bytes()),
                         JOIN_KEY_ID_ANNOTATION: request.join_key.key_id().to_string(),
-                        JOIN_KEY_ANNOTATION: request.join_key.annotation_hex(),
+                        JOIN_KEY_ANNOTATION: key,
                     }
                 }
             }
-        })
-        .to_string()
-        .into_bytes()
+        });
+        key.zeroize();
+        let mut body = Vec::with_capacity(MAX_ALLOCATION_BODY_BYTES);
+        // Writing into a Vec fails only when it cannot grow.
+        let _ = serde_json::to_writer(&mut body, &value);
+        wipe_json(&mut value);
+        debug_assert!(
+            body.capacity() == MAX_ALLOCATION_BODY_BYTES,
+            "the body grew"
+        );
+        body
     }
 
     /// One read of [`FLEET_SELF_CHECK_NAME`] through the same call path as allocate and
@@ -792,7 +822,7 @@ impl AgonesFleet {
         path: &str,
         body: &[u8],
         deadline: tokio::time::Instant,
-    ) -> Result<(u16, Vec<u8>), FleetError> {
+    ) -> Result<(u16, Zeroizing<Vec<u8>>), FleetError> {
         tokio::time::timeout_at(deadline, self.call_inner(method, path, body))
             .await
             .map_err(|_| FleetError::Timeout)?
@@ -803,7 +833,7 @@ impl AgonesFleet {
         method: &str,
         path: &str,
         body: &[u8],
-    ) -> Result<(u16, Vec<u8>), FleetError> {
+    ) -> Result<(u16, Zeroizing<Vec<u8>>), FleetError> {
         const HEADERS: [(&str, &str); 3] = [
             ("content-type", "application/json"),
             ("accept", "application/json"),
@@ -815,8 +845,7 @@ impl AgonesFleet {
                 let tcp = tokio::net::TcpStream::connect(addr)
                     .await
                     .map_err(|_| FleetError::Unreachable)?;
-                let mut out = request_head(method, path, host, &HEADERS, body.len());
-                out.extend_from_slice(body);
+                let out = Zeroizing::new(request_with_body(method, path, host, &HEADERS, body));
                 exchange(tcp, &out).await
             }
             Api::InCluster(api) => {
@@ -836,9 +865,12 @@ impl AgonesFleet {
                 };
                 let mut headers = HEADERS.to_vec();
                 headers.push(("authorization", bearer.0.as_str()));
-                let mut out = request_head(method, path, &api.host, &headers, body.len());
+                // The request holds the token and, on an allocation, the session's key: one
+                // buffer of exactly its length, wiped once sent (ONLN-20).
+                let out =
+                    Zeroizing::new(request_with_body(method, path, &api.host, &headers, body));
+                drop(headers);
                 drop(bearer);
-                out.extend_from_slice(body);
                 let (status, reply) = exchange(tls, &out).await?;
                 if matches!(status, 401 | 403) {
                     return Err(FleetError::Unauthorized);
@@ -850,29 +882,37 @@ impl AgonesFleet {
 }
 
 /// Writes `request` to `stream` and reads one HTTP/1.1 reply: its status and body.
+///
+/// A reply can echo the session's key (an allocation's annotations), so it is read as a secret
+/// (ONLN-20): the reader wipes what it held, the reply is sized for the largest one so it never
+/// moves and is wiped when dropped, each body taken is wiped once copied, and so is the read
+/// buffer.
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     request: &[u8],
-) -> Result<(u16, Vec<u8>), FleetError> {
+) -> Result<(u16, Zeroizing<Vec<u8>>), FleetError> {
     stream
         .write_all(request)
         .await
         .map_err(|_| FleetError::Unreachable)?;
-    let mut reader = ResponseReader::new(MAX_REPLY_BYTES);
+    let mut reader = ResponseReader::wiping(MAX_REPLY_BYTES);
     let mut status = None;
-    let mut reply = Vec::new();
-    let mut buf = [0u8; 8192];
+    let mut reply = Zeroizing::new(Vec::with_capacity(MAX_REPLY_BYTES));
+    let mut buf = Zeroizing::new([0u8; 8192]);
     loop {
         while let Some(event) = reader.next_event().map_err(|_| FleetError::Malformed)? {
             match event {
                 Event::Head(head) => status = Some(head.status),
-                Event::Body(bytes) => reply.extend_from_slice(&bytes),
+                Event::Body(mut bytes) => {
+                    reply.extend_from_slice(&bytes);
+                    bytes.zeroize();
+                }
                 Event::End { .. } => {
                     return status.map(|s| (s, reply)).ok_or(FleetError::Malformed);
                 }
             }
         }
-        match stream.read(&mut buf).await {
+        match stream.read(&mut buf[..]).await {
             Ok(0) => reader.close(true),
             Ok(n) => reader.push(&buf[..n]),
             Err(_) => reader.close(false),
@@ -891,9 +931,27 @@ pub enum AllocationReply {
 /// Reads a `GameServerAllocation` reply: only `status.state`, `status.gameServerName`,
 /// `status.address` (an IP literal) and the first port of `status.ports`. An unknown state is
 /// not allocated (ruling R3.6). Never panics.
+///
+/// The reply's strings, the key's annotation among them, are wiped once read (ONLN-20).
 pub fn read_allocation(body: &[u8]) -> Result<AllocationReply, FleetError> {
-    let value: serde_json::Value =
+    let mut value: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| FleetError::Malformed)?;
+    let read = allocation_reply(&value);
+    wipe_json(&mut value);
+    read
+}
+
+/// Wipes every string a JSON value holds (ONLN-20). Object keys are names, never secrets.
+fn wipe_json(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => text.zeroize(),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(wipe_json),
+        serde_json::Value::Object(map) => map.values_mut().for_each(wipe_json),
+        _ => {}
+    }
+}
+
+fn allocation_reply(value: &serde_json::Value) -> Result<AllocationReply, FleetError> {
     let status = value.get("status").ok_or(FleetError::Malformed)?;
     match status.get("state").and_then(|s| s.as_str()) {
         Some("Allocated") => {}
@@ -933,7 +991,7 @@ impl Fleet for AgonesFleet {
             "/apis/allocation.agones.dev/v1/namespaces/{}/gameserverallocations",
             self.namespace
         );
-        let body = self.allocation_body(request);
+        let body = Zeroizing::new(self.allocation_body(request));
         loop {
             let (status, reply) = self.call("POST", &path, &body, deadline).await?;
             if !(200..300).contains(&status) {
@@ -1057,6 +1115,54 @@ mod tests {
             (v4.server_name.as_str(), v4.host.as_str()),
             ("10.96.0.1", "10.96.0.1:443")
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ONLN-20: the API call's reply, which can echo the session's key, comes back in one
+    /// buffer sized for the largest reply, read in small pieces, so it never moved; the request
+    /// with the bearer header is one buffer of exactly its length; and the header is built
+    /// without a buffer that grew.
+    #[test]
+    fn the_api_call_s_buffers_never_move() {
+        let key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let body = format!(
+            r#"{{"metadata":{{"annotations":{{"k":"{key}"}}}},"pad":"{}"}}"#,
+            "p".repeat(9000)
+        );
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (status, got) = rt.block_on(async {
+            let (client, mut server) = tokio::io::duplex(512);
+            let serve = async move {
+                let mut head = [0u8; 64];
+                let _ = server.read(&mut head).await.unwrap();
+                for part in reply.as_bytes().chunks(700) {
+                    server.write_all(part).await.unwrap();
+                }
+                drop(server);
+            };
+            let (out, ()) = tokio::join!(exchange(client, b"GET / HTTP/1.1\r\n\r\n"), serve);
+            out.unwrap()
+        });
+        assert_eq!(status, 200);
+        assert_eq!(got.as_slice(), body.as_bytes());
+        assert_eq!(got.capacity(), MAX_REPLY_BYTES, "the reply never moved");
+
+        let dir = std::env::temp_dir().join(format!("euc_bearer_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("token"), b"abc.def-ghi\n").unwrap();
+        let bearer = Bearer::read(&dir.join("token")).unwrap();
+        assert_eq!(bearer.0, "Bearer abc.def-ghi");
+        assert_eq!(bearer.0.capacity(), bearer.0.len());
+        let headers = [("authorization", bearer.0.as_str())];
+        let request = request_with_body("POST", "/x", "h", &headers, b"{}");
+        assert_eq!(request.len(), request.capacity());
         let _ = std::fs::remove_dir_all(dir);
     }
 

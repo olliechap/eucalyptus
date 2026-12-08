@@ -27,6 +27,8 @@ use crate::http1::{request_head, Event, ResponseReader};
 use crate::join::{SessionJoinKey, JOIN_KEY_BYTES};
 use crate::SessionId;
 
+use zeroize::Zeroize;
+
 /// The sidecar's REST port when `AGONES_SDK_HTTP_PORT` is not set.
 pub const DEFAULT_SDK_PORT: u16 = 9358;
 /// The environment variable Agones sets to the sidecar's REST port.
@@ -133,19 +135,39 @@ pub fn key_from_annotations(
 ) -> Option<SessionJoinKey> {
     let session = strict_hex::<16>(session?)?;
     let key_id = strict_u8(key_id?)?;
-    let key = strict_hex::<JOIN_KEY_BYTES>(key?)?;
-    Some(SessionJoinKey::from_bytes(
-        key_id,
-        SessionId(u128::from_be_bytes(session)),
-        key,
-    ))
+    let mut key = strict_hex::<JOIN_KEY_BYTES>(key?)?;
+    let built = SessionJoinKey::from_bytes(key_id, SessionId(u128::from_be_bytes(session)), key);
+    // The parsed copy (ONLN-20).
+    key.zeroize();
+    Some(built)
+}
+
+/// Wipes every string a parsed reply holds (ONLN-20): the join key's annotation is one of
+/// them. Keys are names, never secrets, and are left as they are.
+pub(crate) fn wipe_json(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            #[cfg(test)]
+            crate::join::wipe_hook::wiping("json", text.as_bytes());
+            text.zeroize();
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(wipe_json),
+        serde_json::Value::Object(map) => map.values_mut().for_each(wipe_json),
+        _ => {}
+    }
 }
 
 /// Reads `GET /gameserver`'s reply: only `status.state` and the three annotations under
 /// `object_meta` (or `objectMeta`). Never panics; an unknown state is not allocated.
 pub fn read_game_server(body: &[u8]) -> Result<GameServerState, AgentError> {
-    let value: serde_json::Value =
+    let mut value: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| AgentError::Malformed)?;
+    let read = game_server_state(&value);
+    wipe_json(&mut value);
+    read
+}
+
+fn game_server_state(value: &serde_json::Value) -> Result<GameServerState, AgentError> {
     let state = value
         .get("status")
         .and_then(|s| s.get("state"))
@@ -164,7 +186,7 @@ pub fn read_game_server(body: &[u8]) -> Result<GameServerState, AgentError> {
             note(JOIN_KEY_ID_ANNOTATION),
             note(JOIN_KEY_ANNOTATION),
         ),
-        public_endpoint(&value),
+        public_endpoint(value),
     ))
 }
 
@@ -462,11 +484,21 @@ impl AgentDriver {
             SidecarCall::Watch => self.request("GET", "/gameserver", b""),
         };
         match (call, result) {
-            (SidecarCall::Watch, Ok(body)) => match read_game_server(&body) {
-                Ok(state) => Outcome::GameServer(state),
-                Err(err) => Outcome::Failed(err),
-            },
-            (_, Ok(_)) => Outcome::Done,
+            (SidecarCall::Watch, Ok(mut body)) => {
+                let read = read_game_server(&body);
+                // The reply holds the session's key in its annotations (ONLN-20).
+                #[cfg(test)]
+                crate::join::wipe_hook::wiping("reply", &body);
+                body.zeroize();
+                match read {
+                    Ok(state) => Outcome::GameServer(state),
+                    Err(err) => Outcome::Failed(err),
+                }
+            }
+            (_, Ok(mut body)) => {
+                body.zeroize();
+                Outcome::Done
+            }
             (_, Err(err)) => Outcome::Failed(err),
         }
     }
@@ -493,17 +525,27 @@ impl AgentDriver {
         // `Background` job: per-read timeouts alone would let a trickling sidecar run long.
         #[allow(clippy::disallowed_methods)]
         let started = std::time::Instant::now();
-        let mut reader = ResponseReader::new(MAX_REPLY_BYTES);
-        let (mut status, mut reply) = (None, Vec::new());
-        let mut buf = [0u8; 4096];
+        // The reply may hold the session's key (ONLN-20): the reader wipes what it held on
+        // drop, the reply is sized for the largest one so it never moves, each body taken is
+        // wiped once copied, and the read buffer is wiped on the way out.
+        let mut reader = ResponseReader::wiping(MAX_REPLY_BYTES);
+        let mut buf = zeroize::Zeroizing::new([0u8; 4096]);
+        let mut status = None;
+        let mut reply = zeroize::Zeroizing::new(Vec::with_capacity(MAX_REPLY_BYTES));
         loop {
             while let Some(event) = reader.next_event().map_err(|_| AgentError::Malformed)? {
                 match event {
                     Event::Head(head) => status = Some(head.status),
-                    Event::Body(bytes) => reply.extend_from_slice(&bytes),
+                    Event::Body(mut bytes) => {
+                        reply.extend_from_slice(&bytes);
+                        #[cfg(test)]
+                        crate::join::wipe_hook::wiping("body", &bytes);
+                        bytes.zeroize();
+                    }
                     Event::End { .. } => {
+                        // Handed out whole; the caller wipes it. Every other way out wipes it here.
                         return match status {
-                            Some(200..=299) => Ok(reply),
+                            Some(200..=299) => Ok(std::mem::take(&mut *reply)),
                             _ => Err(AgentError::CallFailed),
                         };
                     }
@@ -515,7 +557,7 @@ impl AgentDriver {
             if late {
                 return Err(AgentError::CallFailed);
             }
-            match tcp.read(&mut buf) {
+            match tcp.read(&mut buf[..]) {
                 Ok(0) => reader.close(true),
                 Ok(n) => reader.push(&buf[..n]),
                 Err(_) => return Err(AgentError::CallFailed),
@@ -530,6 +572,63 @@ mod tests {
 
     const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
     const SESSION: &str = "0123456789abcdef0011223344556677";
+
+    /// ONLN-20: the sidecar path. A fake sidecar on loopback answers `GET /gameserver` with
+    /// the session's key in its annotations, in small writes so the reader's buffer grows. The
+    /// watch reads the key, and every buffer that held its hex was wiped before it was freed:
+    /// the reader's (each time it grew and on drop), each body it handed out, the reply and the
+    /// parsed JSON's strings. The reply is sized for the largest one, so it never moved.
+    #[test]
+    fn the_sidecar_path_wipes_every_buffer_that_held_the_key() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = format!(
+            r#"{{"object_meta":{{"annotations":{{"{SESSION_ANNOTATION}":"{SESSION}","{JOIN_KEY_ID_ANNOTATION}":"1","{JOIN_KEY_ANNOTATION}":"{KEY}","padding":"{pad}"}}}},"status":{{"state":"Allocated"}}}}"#,
+            pad = "p".repeat(6000)
+        );
+        let server = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().unwrap();
+            let mut head = [0u8; 1024];
+            let _ = tcp.read(&mut head).unwrap();
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            for part in reply.as_bytes().chunks(1000) {
+                tcp.write_all(part).unwrap();
+                tcp.flush().unwrap();
+            }
+        });
+        let dir = std::env::temp_dir();
+        let (_, driver) = fleet_agent(port, &dir.join("no-such-credential"), 60);
+        crate::join::wipe_hook::watch(KEY.as_bytes());
+        let reply = driver.request("GET", "/gameserver", b"").unwrap();
+        assert_eq!(reply.capacity(), MAX_REPLY_BYTES, "the reply never moved");
+        assert!(reply.windows(64).any(|w| w == KEY.as_bytes()));
+        let mut held = crate::join::wipe_hook::held();
+        // The bodies always held it; the reader's buffer did when it grew or was dropped with
+        // the key still in what it holds.
+        assert!(held.contains(&"body"), "{held:?}");
+        assert!(
+            held.iter()
+                .all(|s| ["body", "reader", "reader_grown"].contains(s)),
+            "{held:?}"
+        );
+        // The watch as the driver makes it: the reply and the parsed strings are wiped.
+        let read = read_game_server(&reply);
+        let mut reply = reply;
+        crate::join::wipe_hook::wiping("reply", &reply);
+        reply.zeroize();
+        assert!(reply.iter().all(|b| *b == 0));
+        held = crate::join::wipe_hook::held();
+        assert_eq!(held, ["json", "reply"]);
+        match read {
+            Ok(GameServerState::Allocated(Some(key), _)) => assert_eq!(key.annotation_hex(), KEY),
+            other => panic!("{other:?}"),
+        }
+        server.join().unwrap();
+    }
 
     #[test]
     fn annotations_are_read_strictly() {
