@@ -24,6 +24,11 @@ required-features = ["tools"]
 name = "server_image"
 required-features = ["tools"]
 
+# `euc-package package` refuses a game whose build turns on a test-only feature (PKG-29).
+[[test]]
+name = "ship_features"
+required-features = ["tools"]
+
 [[test]]
 name = "integrity"
 required-features = ["tools"]
@@ -46,6 +51,7 @@ default = ["tools"]
 tools = [
     "dep:euc_agent_surface",
     "dep:euc_anticheat",
+    "dep:euc_build",
     "dep:brotli",
     "dep:euc_compress",
     "dep:euc_diagnostics",
@@ -75,6 +81,9 @@ euc_agent_surface = { workspace = true, optional = true }
 # (PKG-13): the manifest type and the names packaging and the server share. Tools only.
 euc_anticheat = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true }
+# The shipping feature rule (PKG-29): `euc-package package` checks the build it makes with
+# `check_shipped_features`, and the server image reads `is_test_only_feature`. Tools only.
+euc_build = { workspace = true, optional = true }
 # The symbol store (TELE-06): the table format and lookup are diagnostics', a stored table is
 # one zstd frame, and the build-id note parser is the one the crash hook reads its image with.
 euc_compress = { workspace = true, optional = true }

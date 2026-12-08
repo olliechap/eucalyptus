@@ -2172,7 +2172,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-07 | todo |
+| P4 | S | REFL-07 | review |
 
 **Goal.** Filed by the SCRIPT-22 done ruling (`reviews/done-sweep/batch48-ruling-a.md` A6).
 `cargo run -p xtask -- codegen` exits 1 because its `schema` and `cvars` steps name binaries that
@@ -2184,6 +2184,21 @@ until they exist, so `xtask codegen` passes on main.
 `cargo run -p xtask -- ci`.
 
 **Spec.** [reflection.md](../../modules/core/reflection.md) (codegen).
+
+**Built.** The steps are removed from codegen until their tools exist, the Goal's second choice.
+`euc_build::codegen::CODEGEN_STEPS` holds script bindgen alone; the schema and cvar steps moved
+unchanged to `PLANNED_STEPS`, whose doc says each goes back at the front of `CODEGEN_STEPS`, in
+order, in the change that builds its tool. `schema_step()` returns the planned schema step, so
+`xtask schema` still runs it and names the missing `euc-schema` tool. `cargo run -p xtask --
+codegen` ran script bindgen (4 files and 3 graphs written under `target/codegen/script`, the
+checked-in 3 fresh), printed `codegen ok: 1 steps at <commit>`, exited 0, and `git status
+--porcelain` listed only this change's files. Test:
+`codegen::tests::steps_run_in_the_spec_order_and_name_their_owner` pins both lists.
+
+Still open:
+- The tools are not built. A binary in `euc_reflect` would export only the types linked into it
+  (its own and the math types), not the engine's registry, so where the schema and cvar export
+  tools live, and which registry they read, is a design question for the reflection owner.
 
 ## Module rules for implementers
 

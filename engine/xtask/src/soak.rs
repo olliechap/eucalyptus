@@ -228,27 +228,6 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
 
 #[cfg(test)]
 mod tests {
-    use euc_build::{TEST_FEATURE_PREFIX, TEST_ONLY_FIXTURES};
-
-    /// The rule is the server image's, character for character (PR #706 review, N1), until
-    /// `euc_package::server_image` reads `euc_build`'s (BUILD-24).
-    #[test]
-    fn the_rule_matches_the_server_images() {
-        let source = include_str!("../../crates/build-ops/euc_package/src/server_image.rs");
-        for line in [
-            format!("pub const TEST_FEATURE_PREFIX: &str = {TEST_FEATURE_PREFIX:?};"),
-            format!(
-                "pub const TEST_ONLY_FIXTURES: [&str; 2] = [{:?}, {:?}];",
-                TEST_ONLY_FIXTURES[0], TEST_ONLY_FIXTURES[1]
-            ),
-        ] {
-            assert!(
-                source.contains(&line),
-                "server_image.rs no longer has: {line}"
-            );
-        }
-    }
-
     use super::*;
 
     #[test]

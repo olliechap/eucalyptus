@@ -62,6 +62,8 @@
 
 **Done (narrow signed integers, VOX-08b).** `i8` and `i16` implement `Reflect` and `FromReflect` as primitives (`TypeKind::Primitive`, one-segment paths), stored as `Value::I32`, which holds every value they take; either integer value reads back when it is in range and is refused out of it, as the unsigned integers are. Added for `euc_voxel_data`'s `EditOp::Raise(i16)`, so the edit types derive `Reflect`. No existing type's value, binary form or schema changes.
 
+**Done (`xtask codegen` passes without the reflection tools, REFL-22, review).** The codegen driver's schema and cvar export steps named tools this crate does not have (`euc-schema`, `euc-cvar-export`), so `cargo run -p xtask -- codegen` always exited 1. The two steps moved from `euc_build::codegen::CODEGEN_STEPS` to `PLANNED_STEPS`, so `xtask codegen` runs script bindgen alone, writes its stamp and exits 0, leaving the tree clean; `xtask schema` still runs the planned schema step and names the missing tool. Each step goes back at the front of `CODEGEN_STEPS` in the change that builds its tool. The tools are not built: a tool inside `euc_reflect` would see only the types linked into it, so where the whole engine's registry is assembled for them is open.
+
 **Still to do.** Map `TypeInfo` names neither key nor value type (there is no map impl yet). The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `xtask schema` and its `registry.json` files, the schema hash in the export, and the rest of this spec.
 
 

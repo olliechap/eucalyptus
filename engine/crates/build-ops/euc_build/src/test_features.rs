@@ -6,8 +6,8 @@
 //! predate the prefix. The prefix marks a feature where it is declared, so a new crate is covered
 //! with no list to keep. `xtask check-test-hooks` (the session hosts' normal builds), the shipping
 //! check of `xtask build` and `xtask check-ship-features` (any game's build, and `xtask package`
-//! before it builds a game) all read it from here. `euc_package::server_image` keeps the same two
-//! definitions word for word, pinned by a test in xtask, until it reads them from here.
+//! before it builds a game), `euc-package package` (the build it makes, PKG-29) and
+//! `euc_package::server_image` all read it from here.
 
 /// Every feature whose name starts with this exists only for tests.
 pub const TEST_FEATURE_PREFIX: &str = "test-";
