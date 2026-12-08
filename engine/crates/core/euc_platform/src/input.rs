@@ -990,15 +990,21 @@ impl RawInput {
     /// events stay for the next drain.
     pub fn drain_until(&mut self, deadline_ns: u64, out: &mut Vec<RawInputEvent>) {
         let start = out.len();
-        let mut kept = VecDeque::with_capacity(self.ring.len());
-        for event in self.ring.drain(..) {
+        // In place, so a ring that never overflows allocates nothing here once `out` has room
+        // (PLAT-32).
+        self.ring.retain(|event| {
             if event.t_ns <= deadline_ns {
-                out.push(event);
+                out.push(*event);
+                false
             } else {
-                kept.push_back(event);
+                true
             }
+        });
+        // A ring that grew past its size for a burst of edges gives the memory back once the
+        // burst has drained.
+        if self.ring.capacity() > self.capacity && self.ring.len() <= self.capacity {
+            self.ring.shrink_to(self.capacity);
         }
-        self.ring = kept;
         out[start..].sort_by_key(|event| event.t_ns);
     }
 
@@ -1874,6 +1880,69 @@ pub(crate) mod tests {
         assert_eq!(out, sent, "every press and release, in order");
         assert_eq!(input.stats().dropped, 0);
         assert_eq!(input.stats().grown, 12);
+    }
+
+    /// PLAT-32: a ring that never overflows allocates nothing, pushing or draining, once warm;
+    /// one that grew for a burst gives the memory back when the burst drains.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_ring_that_never_overflows_allocates_nothing() {
+        use crate::raw_mouse_evdev::tests::count;
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 64,
+            gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
+        });
+        let key = |t, pressed| {
+            ev(
+                DeviceId::KEYBOARD,
+                t,
+                RawInputKind::Key {
+                    key: KeyCode::W,
+                    pressed,
+                    repeat: false,
+                },
+            )
+        };
+        let mv = |t| {
+            ev(
+                DeviceId::MOUSE,
+                t,
+                RawInputKind::MouseMove { dx: 1.0, dy: 0.0 },
+            )
+        };
+        let mut out = Vec::with_capacity(64);
+        let mut allocs = 0;
+        for frame in 0..200u64 {
+            let t = frame * 100;
+            let before = count::allocations();
+            for i in 0..8 {
+                input.push(if i % 4 == 0 {
+                    key(t + i, i % 8 == 0)
+                } else {
+                    mv(t + i)
+                });
+            }
+            out.clear();
+            // Half the frames leave events for the next drain.
+            input.drain_until(if frame % 2 == 0 { t + 3 } else { t + 99 }, &mut out);
+            allocs += count::allocations() - before;
+        }
+        assert_eq!(allocs, 0);
+        assert_eq!(input.stats().grown, 0);
+
+        // A burst of edges past the ring's size grows it; draining it gives the memory back.
+        let mut t = 1_000_000;
+        for _ in 0..100 {
+            input.push(key(t, true));
+            input.push(key(t + 1, false));
+            t += 2;
+        }
+        assert_eq!(input.stats().grown, 200 - 64);
+        out = Vec::with_capacity(256);
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out.len(), 200);
+        assert!(input.ring.capacity() <= 64 * 2, "{}", input.ring.capacity());
     }
 
     /// PLAT-32: before growing, the ring drops the oldest key repeat, which changes no held

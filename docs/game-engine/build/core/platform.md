@@ -1615,11 +1615,21 @@ release, and growth loses nothing.
   is input the game has not drained for many frames; the bound keeps a stalled game's memory
   finite.
 - PLAT-D9's rule ("lost clicks are bugs") is kept, and now holds for edges too.
+- Allocation: growth allocates. It happens on the thread that owns `RawInput` (the main thread,
+  in `push` from window events and `pump`), never on the raw input or pad threads, whose rings
+  and backlogs are unchanged. `drain_until` now drains in place (`retain`), so a ring that never
+  overflows allocates nothing in steady state, and a ring that grew shrinks back to its size
+  once the burst drains (`a_ring_that_never_overflows_allocates_nothing`, Linux, with the
+  crate's counting allocator).
+- Seen by a game: `RawInput::stats()` returns `grown` and `dropped` (with `coalesced` and
+  `motion_dropped`), and the client's `Input::raw` is public, so a game or a diagnostics page
+  reads them there.
 - Tests:
   - `a_full_ring_of_edges_keeps_every_release` (8 slots, 20 key and button presses and releases:
     all arrive in order, `dropped` 0, `grown` 12) replaces
     `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`;
   - `a_full_ring_drops_repeats_then_grows_to_its_bound`;
+  - `a_ring_that_never_overflows_allocates_nothing`;
   - `overflow_coalesces_motion_and_keeps_buttons` and the pad-sample test now assert growth
     where they asserted a drop;
   - `a_full_ring_merges_motion_and_keeps_key_order` passes unchanged.
