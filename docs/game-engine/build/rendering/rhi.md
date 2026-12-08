@@ -2202,7 +2202,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Goal.** Readback refuses a range that overflows, and an in-place read cannot lose a submit or
 another read. Off the P3b → P4 gate: no in-tree caller reaches these. Filed by the RHI-09 done ruling
@@ -2225,7 +2225,29 @@ another read. Off the P3b → P4 gate: no in-tree caller reaches these. Filed by
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
 
-**Built (review).** `start_readback` checks `offset.checked_add(size)`, so both wrapping pairs are `RhiError::Validation` on `read_buffer` and `read_buffer_async`. The readback ring's `round_up` saturates at `u64::MAX` (every caller passes one buffer's read, far below it). The device keeps the set of buffers mapped by an in-place read not yet taken or dropped. A command that writes one (`copy_buffer`, `copy_texture_to_buffer`, `clear_buffer`, `update_buffer`, `copy_from_staging`) is logged as `EncoderState` and skipped as it is recorded; a list recorded before the read started notes the readback buffers it writes, and `Queue::submit` refuses that list alone, logged, and submits the rest. It holds the set's lock from that check until wgpu has the submit (review S3), so an in-place read started on another thread cannot land between them. `write_buffer` and `write_buffer_with` into such a buffer are refused. A second in-place read of the same buffer is a validation error, so the first lands. Tests in `tests/cts/readback.rs`: `readback_ranges_that_overflow_are_refused`, `a_write_during_an_in_place_read_is_skipped_and_the_submit_runs` and `a_second_in_place_read_is_refused_and_the_first_lands`.
+**Built.** `start_readback` checks `offset.checked_add(size)`, so both wrapping pairs are `RhiError::Validation` on `read_buffer` and `read_buffer_async`. The readback ring's `round_up` saturates at `u64::MAX` (every caller passes one buffer's read, far below it). The device keeps the set of buffers mapped by an in-place read not yet taken or dropped. A command that writes one (`copy_buffer`, `copy_texture_to_buffer`, `clear_buffer`, `update_buffer`, `copy_from_staging`) is logged as `EncoderState` and skipped as it is recorded; a list recorded before the read started notes the readback buffers it writes, and `Queue::submit` refuses that list alone, logged, and submits the rest. It holds the set's lock from that check until wgpu has the submit (review S3), so an in-place read started on another thread cannot land between them. `write_buffer` and `write_buffer_with` into such a buffer are refused. A second in-place read of the same buffer is a validation error, so the first lands. Tests in `tests/cts/readback.rs`: `readback_ranges_that_overflow_are_refused`, `a_write_during_an_in_place_read_is_skipped_and_the_submit_runs` and `a_second_in_place_read_is_refused_and_the_first_lands`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row RHI-27; MARK WITH FILING, filed RHI-36 (F1); with the architect sign-off on #589's `euc_rhi` (4fc6c92e, 5102dee6) given retro, and the #589 HOLD closed by 5102dee6 (recheck in the ruling); record `reviews/done-sweep/RHI-27.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
+### RHI-36 One locked step starts an in-place read
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | RHI-27 | todo |
+
+**Goal.** Filed by RHI-27's done ruling (`reviews/done-sweep/batch-m5-ruling.md`, F1), to take near the front of the queue. The
+second-read guard is check-then-insert, not one step: `read_buffer_async` calls
+`reading_in_place(raw)` (`euc_rhi/src/device.rs`:2648), releases the lock, and `map_in_place`
+inserts later (:2715). Two threads reading the same readback buffer in place can both pass the
+check, and dropping either read calls `buffer.unmap()` (:1080), which unmaps the buffer under the
+other. Make it one locked step: `if !set.insert(buffer.clone()) { refuse }`, under the same lock,
+before `map_async`. No engine caller reads one buffer from two threads today.
+
+**Tests.** Two threads race 1,000 times on one buffer, and exactly one read lands each round.
+
+**Review.** `euc_rhi` is protected (architect).
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
 
 ### RHI-28 Staging failure paths and size arithmetic
 
@@ -2257,7 +2279,7 @@ each entry point). A concurrent destroy test may be added if it is cheap (N12).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | RHI-02 | review |
+| P4m | XS | RHI-02 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the RHI-02 fix review (`reviews/sweep-fixes-pr527-review.md` W9). The CTS readback and
 timestamp helpers spin on `yield_now` with no bound (`euc_rhi/tests/cts/readback.rs`:9 to :17 and
@@ -2269,13 +2291,15 @@ message that names the bound.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md).
 
-**Built (review).** `tests/cts/util.rs` has `READBACK_ROUNDS` (8) and `until_landed`, which polls, tries and waits for idle at most that many times and then panics naming the bound. The CTS readback helper, its timestamp read, the resolved-pass wait and the async timestamp read use it in place of unbounded `yield_now` spins. The CTS suite passes on the software adapter (432 tests).
+**Built.** `tests/cts/util.rs` has `READBACK_ROUNDS` (8) and `until_landed`, which polls, tries and waits for idle at most that many times and then panics naming the bound. The CTS readback helper, its timestamp read, the resolved-pass wait and the async timestamp read use it in place of unbounded `yield_now` spins. The CTS suite passes on the software adapter (432 tests).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row RHI-29; with the architect sign-off on #589's `euc_rhi` given retro; record `reviews/done-sweep/RHI-29.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### RHI-30 Device-loss review follow-ups
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | RHI-08 | review |
+| P4m | S | RHI-08 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the RHI-08 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A1, F1), from the three
 follow-ups in `reviews/rhi08-device-lost-review.md`. (a) An expected-panic scope, so
@@ -2289,13 +2313,15 @@ last 16; the fault hook's panicking poll becomes a loss in `Timeline::wait` and 
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (device loss).
 
-**Built (review).** (a) `euc_platform::catch_expected` is `catch_unwind` with the crash handler's report held instead of written: the returned `ExpectedPanic` drops it on `recovered()`, and writes it on `resume()` (which then unwinds) or when dropped without either; a panic the call catches itself is reported as before. `LossState::guard`, which every `wgpu` poll goes through, uses it, so a panic that comes with a loss writes no `Panic` report (the loss's own `DeviceLost` report is the client's, as before) and any other panic is reported and goes on unwinding. The previous hook (the message on stderr) still runs. In a build with `panic = "abort"` (a game's release profile may set it) the hook writes the report at once instead of holding it, since the process aborts as soon as the hook returns and nothing can recover (review A-S3); the choice is `holds_report`, unit-tested as `an_abort_build_writes_an_expected_panics_report_at_once`, since the engine's test profiles unwind and cannot run the abort path itself. (b) `PassMark::dropped` counts the pipelines the 16 cap dropped, and the mark keeps the 16 most recently bound distinct pipelines, oldest first (a rebound pipeline moves to the end). `LostPass::dropped_pipelines` and the attachment's `pipelines_dropped` carry the count. (c) A `cfg(test)` fault hook on `LossState`, `fail_next_poll`, makes the next poll mark the loss and panic, as `wgpu` 30 does on a hal loss. Tests: `euc_platform`'s `an_expected_panic_that_is_recovered_writes_no_report` (a child with the crash handler: a recovered panic writes nothing, a resumed one and one caught inside the call write theirs); `lost::tests::a_recovered_loss_writes_no_panic_report` (a child of the rhi test binary with the crash handler loses its llvmpipe device through the fault hook and then panics once without a loss: one report, the bug's; it fails with the guard dropping the `ExpectedPanic` instead of recovering it); `a_pass_over_the_pipeline_cap_keeps_the_last_ones_and_counts_the_rest`; `the_fault_hook_turns_a_timeline_wait_into_a_loss` (`Timeline::wait`, retried until a wait polls since a finished serial returns before polling, and `wait_idle`) and `the_fault_hook_turns_a_staging_poll_into_a_loss` (a full chunk closed and finished but not retired, so the next full-chunk slice polls). They ran on llvmpipe here; without an adapter the device tests return early.
+**Built.** (a) `euc_platform::catch_expected` is `catch_unwind` with the crash handler's report held instead of written: the returned `ExpectedPanic` drops it on `recovered()`, and writes it on `resume()` (which then unwinds) or when dropped without either; a panic the call catches itself is reported as before. `LossState::guard`, which every `wgpu` poll goes through, uses it, so a panic that comes with a loss writes no `Panic` report (the loss's own `DeviceLost` report is the client's, as before) and any other panic is reported and goes on unwinding. The previous hook (the message on stderr) still runs. In a build with `panic = "abort"` (a game's release profile may set it) the hook writes the report at once instead of holding it, since the process aborts as soon as the hook returns and nothing can recover (review A-S3); the choice is `holds_report`, unit-tested as `an_abort_build_writes_an_expected_panics_report_at_once`, since the engine's test profiles unwind and cannot run the abort path itself. (b) `PassMark::dropped` counts the pipelines the 16 cap dropped, and the mark keeps the 16 most recently bound distinct pipelines, oldest first (a rebound pipeline moves to the end). `LostPass::dropped_pipelines` and the attachment's `pipelines_dropped` carry the count. (c) A `cfg(test)` fault hook on `LossState`, `fail_next_poll`, makes the next poll mark the loss and panic, as `wgpu` 30 does on a hal loss. Tests: `euc_platform`'s `an_expected_panic_that_is_recovered_writes_no_report` (a child with the crash handler: a recovered panic writes nothing, a resumed one and one caught inside the call write theirs); `lost::tests::a_recovered_loss_writes_no_panic_report` (a child of the rhi test binary with the crash handler loses its llvmpipe device through the fault hook and then panics once without a loss: one report, the bug's; it fails with the guard dropping the `ExpectedPanic` instead of recovering it); `a_pass_over_the_pipeline_cap_keeps_the_last_ones_and_counts_the_rest`; `the_fault_hook_turns_a_timeline_wait_into_a_loss` (`Timeline::wait`, retried until a wait polls since a finished serial returns before polling, and `wait_idle`) and `the_fault_hook_turns_a_staging_poll_into_a_loss` (a full chunk closed and finished but not retired, so the next full-chunk slice polls). They ran on llvmpipe here; without an adapter the device tests return early.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row RHI-30; with the architect sign-off on ce236f4 (`euc_rhi`) and 00ac9e9 (`engine/layers.ron`) given retro; record `reviews/done-sweep/RHI-30.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### RHI-31 The crash marker survives a lost device
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | RHI-19, RHI-08 | review |
+| P4m | XS | RHI-19, RHI-08 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the RHI-19 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A2, F2). `Client::draw` calls
 `mark_first_frame` after `present` even when that frame lost the device, and `recover_device`'s
@@ -2307,7 +2333,9 @@ the device is lost, and the marker is cleared on frame 1's fence.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (pipeline cache).
 
-**Built (review).** The pipeline cache holds its device's timeline. `mark_first_frame` does nothing on a lost device; otherwise its first call notes the newest submit, and the marker is removed once that submit's fence has completed, by that call or a later one (the client calls it every frame). The cache's close keeps the marker when the device is lost, so `recover_device`'s drop no longer clears it. Tests in `tests/gpu.rs`: `a_lost_first_frame_keeps_the_marker` (`simulate_loss` before the first frame; the next device reports `CrashMarker` and gets no blob) and `the_marker_clears_on_the_first_frames_fence`.
+**Built.** The pipeline cache holds its device's timeline. `mark_first_frame` does nothing on a lost device; otherwise its first call notes the newest submit, and the marker is removed once that submit's fence has completed, by that call or a later one (the client calls it every frame). The cache's close keeps the marker when the device is lost, so `recover_device`'s drop no longer clears it. Tests in `tests/gpu.rs`: `a_lost_first_frame_keeps_the_marker` (`simulate_loss` before the first frame; the next device reports `CrashMarker` and gets no blob) and `the_marker_clears_on_the_first_frames_fence`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row RHI-31; with the architect sign-off on #589's `euc_rhi` given retro; record `reviews/done-sweep/RHI-31.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### RHI-32 Command recording without allocating
 

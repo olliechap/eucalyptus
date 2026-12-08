@@ -474,7 +474,7 @@ are held.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | UI-09 | review |
+| P4m | XS | UI-09 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the UI-09 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B4), from the two nits in
 `reviews/ui09-pr410-review.md`, unfixed on main.
@@ -486,13 +486,15 @@ are held.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (session browser).
 
-**Built (review).** A session row holding the player's party uses `sessions.row.party` (or `sessions.row.unmeasured.party`), which say "Your party" in text as well as by colour. The leader's line is `sessions.member.leading` ("{name}  Leader  {state}"), so a ready leader still shows "Leader". The `session_browser` golden is re-blessed. Tests: `tests/session_browser.rs::the_screen_lists_sessions_and_the_party`, `tests/goldens.rs::session_browser_matches_its_golden`.
+**Built.** A session row holding the player's party uses `sessions.row.party` (or `sessions.row.unmeasured.party`), which say "Your party" in text as well as by colour. The leader's line is `sessions.member.leading` ("{name}  Leader  {state}"), so a ready leader still shows "Leader". The `session_browser` golden is re-blessed. Tests: `tests/session_browser.rs::the_screen_lists_sessions_and_the_party`, `tests/goldens.rs::session_browser_matches_its_golden`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row UI-16; record `reviews/done-sweep/UI-16.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### UI-17 Modifiers clear when focus is lost
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | UI-15 | review |
+| P4m | S | UI-15 | done |
 
 **Scope.** No modifier is reset when the window loses focus. After Alt-Tab the Alt release is
 often never delivered, so `alt` sticks and Ctrl+A, C, X and V stop working in text fields until
@@ -505,7 +507,7 @@ field.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (text input), UI-15.
 
-**Built (review).** Batch 7. The fix is in the platform, so it covers the action map as well
+**Built.** Batch 7. The fix is in the platform, so it covers the action map as well
 as text fields. After the review of #714 it releases every held input, not only the modifiers: a
 movement key held across Alt-Tab (or Cmd-Tab on macOS, where winit sends no synthetic releases)
 would otherwise stick. `RawInput` keeps the keys pushed as down, in order, and a bit for each
@@ -518,6 +520,8 @@ are released once each, in the order they went down; a released key, a released 
 repeat are not); `euc_ui` `tests/text_field.rs::modifiers_clear_when_focus_is_lost` (Alt down,
 focus lost and back, then Ctrl+A selects all; without the focus loss the stuck Alt makes it no
 shortcut).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row UI-17; record `reviews/done-sweep/UI-17.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### UI-18 Distance-field glyphs within their budget, off the painting thread
 

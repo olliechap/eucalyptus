@@ -530,7 +530,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AGENT-03 | review |
+| P4m | S | AGENT-03 | done |
 
 **Scope.** 91 commits on main, all from October 2026, put `Task:`, `Harness:` and `Gates:` in a
 paragraph before the `Co-Authored-By` paragraph, where neither git nor `read_trailers` reads them
@@ -545,11 +545,13 @@ Off the P3b → P4 gate. Filed by the AGENT-03 done ruling
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (provenance
 trailers, AGENT-03).
 
-**Built (review).**
+**Built.**
 - **The check.** `read_trailers` (`euc_agents/src/provenance.rs`) still reads only the last paragraph. It now also looks for a misplaced block: a paragraph other than the subject and the last, where every line is a `Key: value` trailer and at least two of `Task`, `Harness` and `Gates` appear. One `Task:` line in prose is not a block. A misplaced block adds `MISPLACED` (exported) to the commit's problems, so `xtask provenance verify` reports it as malformed and fails the range.
 - **Tests.** `a_trailer_block_before_the_last_paragraph_is_misplaced` covers the October shape (the block, then a `Co-Authored-By` paragraph), the fixed shape (one final paragraph) and prose with one `Task:` line. The `xtask provenance` fixture repository gains a fourth commit in the misplaced shape, and the verify test expects it reported.
 - **Guidance.** `docs/agents.md` ("Several agents at once") says to put `Task:`, `Harness:` and `Gates:` in the last paragraph with `Co-Authored-By`, with an example.
 - **Not changed.** Old commits are not rewritten, and whether every commit must carry the trailers stays a person's decision (AGENT-03). This checkout is shallow, so a run over main's history here reads no trailers; the 91 commits stay countable from a full clone.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row AGENT-17; record `reviews/done-sweep/AGENT-17.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### AGENT-18 Gate evasion paths and hostile sources
 
@@ -711,7 +713,7 @@ positive), and `an_oversized_unclaimed_file_in_a_crate_fails_closed` (in a crate
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AGENT-21 | review |
+| P4m | S | AGENT-21 | done |
 
 **Goal.** Filed by the #731 re-review (`reviews/p4m-b9-pr731-review.md`, S10), applying the
 AGENT-21 ruling. `known_kind` exempted every `*.md`, `Cargo.toml`, `Cargo.lock`, `deny.toml` and
@@ -729,7 +731,7 @@ API gate, one for a nested `Cargo.lock`, and the oversized check for a doc and a
 
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md).
 
-**Built (review).** `known_kind` holds for `Cargo.toml` and Markdown only when no folder in the
+**Built.** `known_kind` holds for `Cargo.toml` and Markdown only when no folder in the
 path is `src`, `tests`, `benches` or `examples` (`in_source_folder`), and for `Cargo.lock`,
 `deny.toml` and `rust-toolchain.toml` only in a folder `WORKSPACE_ROOTS` lists (the repository
 root, `engine/` and `engine/fuzz/`, where the repository keeps them), so a `rustls` bump in
@@ -755,6 +757,8 @@ and `doc-in-capital-src` each raise `unsafe` and the path's API gate (all missed
 `manifest-unsafe-lint` raises only the manifest rule's `unsafe`. Cost: every tracked known kind
 (250) added whole as a one-file change raises the same gates as at 42efa7f6, 104 files, all crate
 `Cargo.toml` files whose `[lints]` say `unsafe_code` (`ci-logs/p4m/agent22-known-kinds-measure.log`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row AGENT-22; record `reviews/done-sweep/AGENT-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### AGENT-23 `plan --accept-order` reads a bare "Person check:" list
 

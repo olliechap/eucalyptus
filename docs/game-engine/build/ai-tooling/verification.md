@@ -1638,7 +1638,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-05 | review |
+| P4m | S | VER-05 | done |
 
 **Goal.** Two gaps the VER-05 PR review left as notes (reviews/ver05-pr424-review.md, N2 and N4)
 close, so that the soak's desync row and its unfired-shot tracker each have a run that fails
@@ -1670,13 +1670,15 @@ and its report is unchanged apart from the new fields; the full form's run time 
 **Review.** The desync comparison uses each component's own codec tolerance, never a looser
 one; the new fault is test-only and changes nothing in a run without it.
 
-**Built (review).** The net soak's end state compares every replicated component of every entity each client holds with the server's view, as the codec encodes them, after the bots stand still. The server's view of each client is kept for the last 64 settle ticks; a remote proxy is compared at its state tick (`NetEntityMap::state_tick`), which it has settled on, and a predicted entity at the server's tick, from the client's prediction history (`PredictionClient::predicted_at`), or from its world when the world no longer holds what prediction produced last. A predicted value that `PredictedComponent::matches` the server's within its tolerance counts as equal; the rest compare as codec bytes, so a value within one quantum compares equal. The entity sets must match too. `EndState::components_mismatched` lists each client's first difference, by entity and component name, and `desync` fails on it beside the position figure, which stays. `ReplicationClient::world_state` (new) reads a client's world with sink-routed components as the world has them. Two faults: `Fault::CorruptedWeapon` adds seven rounds to the first `NetWeapon` in one client's world (whichever weapon its query returns first, not necessarily its own; any held weapon proves the check) after the stand-still, outside prediction (a predicted value changed earlier is healed by reconcile), and `Fault::DroppedFire` clears one client's fire button on the server from the first press after T0 to its release, after netcode's take and before gameplay reads it. The `unfired_shots` failure now names each client with unexplained shots. The harness `Client` gains `replication`, the client's core. Tests: `tests/net_soak.rs` `a_corrupted_weapon_fails_as_a_desync_by_component` (only `desync`, naming client 2 and `NetWeapon`, with the players within 5 cm), `a_dropped_fire_press_fails_on_unfired_shots` (naming client 1 only), and `a_moved_copy_fails_as_a_desync` now fails on both desync rows; the 16-client short soak and the other seeds pass. The full form (`cargo run --release -p xtask -- soak net --minutes 10 --clients 16 --seed 1`) at 5052a2c passes: 600 simulated seconds in 487 s of wall time on a 4-core 2.10 GHz cloud host (791 s with the release build), report in `ci-logs/p4m/ver13-full-soak-5052a2c.log`.
+**Built.** The net soak's end state compares every replicated component of every entity each client holds with the server's view, as the codec encodes them, after the bots stand still. The server's view of each client is kept for the last 64 settle ticks; a remote proxy is compared at its state tick (`NetEntityMap::state_tick`), which it has settled on, and a predicted entity at the server's tick, from the client's prediction history (`PredictionClient::predicted_at`), or from its world when the world no longer holds what prediction produced last. A predicted value that `PredictedComponent::matches` the server's within its tolerance counts as equal; the rest compare as codec bytes, so a value within one quantum compares equal. The entity sets must match too. `EndState::components_mismatched` lists each client's first difference, by entity and component name, and `desync` fails on it beside the position figure, which stays. `ReplicationClient::world_state` (new) reads a client's world with sink-routed components as the world has them. Two faults: `Fault::CorruptedWeapon` adds seven rounds to the first `NetWeapon` in one client's world (whichever weapon its query returns first, not necessarily its own; any held weapon proves the check) after the stand-still, outside prediction (a predicted value changed earlier is healed by reconcile), and `Fault::DroppedFire` clears one client's fire button on the server from the first press after T0 to its release, after netcode's take and before gameplay reads it. The `unfired_shots` failure now names each client with unexplained shots. The harness `Client` gains `replication`, the client's core. Tests: `tests/net_soak.rs` `a_corrupted_weapon_fails_as_a_desync_by_component` (only `desync`, naming client 2 and `NetWeapon`, with the players within 5 cm), `a_dropped_fire_press_fails_on_unfired_shots` (naming client 1 only), and `a_moved_copy_fails_as_a_desync` now fails on both desync rows; the 16-client short soak and the other seeds pass. The full form (`cargo run --release -p xtask -- soak net --minutes 10 --clients 16 --seed 1`) at 5052a2c passes: 600 simulated seconds in 487 s of wall time on a 4-core 2.10 GHz cloud host (791 s with the release build), report in `ci-logs/p4m/ver13-full-soak-5052a2c.log`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row VER-13; record `reviews/done-sweep/VER-13.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VER-14 Determinism across builds: a second binary built differently
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-01 | review |
+| P4m | S | VER-01 | done |
 
 **Goal.** The determinism step catches a result that depends on how the binary was built, not
 only on the run. Today its two runs share one binary, so anything ordered by `TypeId`, by a
@@ -1707,13 +1709,15 @@ passes on `main`; `cargo run -p xtask -- ci`.
 **Review.** Filed with NETC-27 on the reviewer's ruling of 2026-11-14. It touches `engine/ci`,
 a protected area: the plan goes to review first.
 
-**Built (review).** The plan and its review: `/mnt/project-files/plans/ver14-plan.md`, `reviews/ver14-plan-review.md` (V1 to V6).
+**Built.** The plan and its review: `/mnt/project-files/plans/ver14-plan.md`, `reviews/ver14-plan-review.md` (V1 to V6).
 - **Traces.** `determinism_trace` (`euc_ecs/tests/headless.rs`) runs the serial headless world from seed 7 and writes the tick and blake3 of the world's snapshot each tick. `prediction_trace` (`euc_netcode/tests/prediction.rs`) runs the long-round-trip shot scene (a server and two predicting clients over the loopback link, a seeded conditioner with 2 % loss, the scene's virtual clock) and writes, each tick, hashes of the server's and each client's world state and of the packets each client's connection carried both ways in the last two seconds (the server's packet log: header fields, acks, message counts and the first plaintext bytes of each payload). Both are ignored and write only when `EUC_DETERMINISM_TRACE` names a file. Neither needs `test-net`.
 - **Two builds** (`xtask/src/cross_build.rs`). A is `cargo test --release` in the workspace's target directory; B adds the crates' `tools` features (`euc_ecs/tools`; `euc_netcode/tools` and `euc_replication/tools`), sets `codegen-units=1` and builds in `target/determinism-b`, which the step deletes with the traces whatever happened. The `tools` features add the agent surfaces and their JSON and change no system, schedule or state. `compare` names the first tick that differs and which fields; a trace shorter than the ticks asked for fails. Each trace covers `verify.cross_build_ticks` ticks (600), a project setting in `verification.settings.ron`. A step killed from outside (a ci timeout) leaves build B's directory, which the next run reuses.
 - **Controls.** Each scene's A trace runs twice and must match itself before A is compared with B (V1, V4).
 - **The fixture.** The test-only `cross-build-fixture` feature (`euc_ecs`) adds a system that folds the `TypeId` hashes of eight types into a component on the first tick (V2). The types live in the test crate, whose metadata hash changes with the package's features (V3). The step builds it in A twice (they must match) and in B (they must differ): it diverges at tick 1. `check-test-hooks` fails a session host that turns `cross-build-fixture` or `determinism-fixture` on (V1).
 - **Where it runs.** `xtask determinism` (pre-merge) runs the ECS scene and the fixture; `xtask determinism-net` runs the networked scene and is a step of `engine/ci/nightly.ron`, added in its own commit under Ollie's standing instruction with the plan review (V6). Timings are in the PR's log; the nightly pipeline's test in `euc_build` lists the step.
 - **Tests** (`xtask`). `compare`: equal traces, the first differing tick and field, short and empty traces. With a stand-in runner: a fixture pair that matches fails the step, one that differs passes, and build B's directory and the traces are removed on success and on failure. `check-test-hooks` refuses either fixture on `euc_ecs`. `the_trace_length_is_a_project_setting`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row VER-14; qa-lead approval of the `engine/ci/nightly.ron` step `determinism across builds, net scene`: given (delegated, Decision Maker, 2026-12-02), reviews/done-sweep/batch-m6-ruling.md Q2; record `reviews/done-sweep/VER-14.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VER-15 The bench host header: CPU family, model, stepping and steal
 
@@ -2194,7 +2198,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Scope.** GPU tests return early when the machine has no adapter, so a run with no adapter
 passes them silently and a test log cannot show they ran. When `EUC_REQUIRE_GPU=1` is set, the
@@ -2206,11 +2210,13 @@ the done sweep's ruling on GPU evidence (`reviews/done-sweep/batch1-ruling-b.md`
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test tiers), the RHI's
 `tests/gpu.rs`.
 
-**Built (review).** `euc_rhi` gains `REQUIRE_GPU_VAR` (`EUC_REQUIRE_GPU`), `gpu_required()`, `Device::headless_for_test()` and `Device::for_test(result)`.
+**Built.** `euc_rhi` gains `REQUIRE_GPU_VAR` (`EUC_REQUIRE_GPU`), `gpu_required()`, `Device::headless_for_test()` and `Device::for_test(result)`.
 - **What the helpers return.** With an adapter, they return the device, and print the adapter's name, type, backend and driver once per test binary, straight to the stderr handle so the test harness does not capture it and the ci log names the adapter. With no adapter, they return `None`, so the test skips; with the variable set to `1`, they panic instead. Any other device error panics.
 - **Call sites.** Every GPU test's device helper and early return across the workspace now goes through them: 74 files of `Device::headless().ok()` and `let Ok(device) = Device::headless() else`, the RHI's own `device()` helpers (`tests/gpu.rs`, `lost.rs`, `staging.rs`, `cts/util.rs`), the iso helpers, and `is_err()` early returns. After the #665 review (B2), also `euc_package/tests/prewarm.rs`'s `launch`, `euc_renderer`'s `parallel_record.rs` (which made a `Renderer::headless(..).ok()`) and `staging.rs`, `euc_rhi`'s `driver_change_invalidates` and `cts/instance.rs` (an instance with no adapter asserts the variable is unset), and the `euc_engine_mcp` tool tests whose tool makes the device (`char.rs`, `lighting.rs`, `render.rs` twice, `terrain.rs`), which now assert `!gpu_required()` before skipping on "no GPU adapter". Left as they are: `euc_verify/tests/shots_gate.rs`, which skips only its GPU-class assertions with no GPU class, and `euc_lighting/tests/bench.rs`'s test of the no-hardware path. Production code keeps `Device::headless()`.
 - **`xtask ci`.** The new `xtask/src/gpu.rs` sets the variable for every step when a Vulkan driver manifest is installed. On Linux it looks at a file named by `VK_DRIVER_FILES` or `VK_ICD_FILENAMES`, else a `.json` in the loader's `icd.d` directories. A value the caller set wins. `ci` prints which applied. Other platforms are not detected, so the variable must be set by hand there.
 - **Tests.** `a_missing_adapter_skips_unless_a_gpu_is_required` (in `euc_rhi`), plus `a_driver_is_found_by_variable_or_directory` and `the_caller_decides_else_a_driver_does` (in xtask).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row VER-21; Architect approval of `euc_rhi` (`src/device.rs`, `src/lib.rs` and the test helpers in `lost.rs`, `pipeline.rs`, `resources.rs`, `tests/`) for `302c1600` (#665): given (delegated, Decision Maker, 2026-12-02), reviews/done-sweep/batch-m6-ruling.md Q3; record `reviews/done-sweep/VER-21.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VER-22 Third-party content audit of an earlier side game's imports
 
@@ -2252,7 +2258,7 @@ in this repository).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-01 | review |
+| P4m | S | VER-01 | done |
 
 **Goal.** The determinism step catches by construction what it now catches only by chance:
 systems in one wave that share state the schedule cannot see (atomics, interior mutability,
@@ -2265,7 +2271,9 @@ ruling 1).
 **Done when.** The step runs the shuffled run; a mutation whose result depends on which of a
 wave's two systems starts first fails it on every run; `cargo run -p xtask -- ci`.
 
-**Built (review).** `euc_ecs/tests/headless.rs` gains a `Pool` (serial, N threads, or shuffled with a seed) and `Headless::with_pool`. The `determinism` test, after the N-thread comparison, runs `check_determinism` again with a source whose second run uses `JobSystem::with_mode(0, JobMode::Shuffle { seed: 0x5EED_0024 })` on the parallel executor, asserts it holds, that `integrate` and `census` ran as shuffled jobs every tick, and prints `shuffled run: seed …, waves …`. `xtask determinism`'s judge requires both summaries (`did not run both comparisons` otherwise), fails on a divergence in either, and shows both schedules; `a_run_without_the_shuffled_comparison_fails_the_step` tests it. The mutation is `world_with(seed, true)`: `order_first` (declares a read of `Vel`) and `order_second` (writes an `OrderSeen` component) share a wave and a process-wide atomic the schedule cannot see, so `order_second`'s result depends on which starts first. `a_wave_order_dependence_fails_the_shuffled_run` (not ignored) runs it three times through the shuffled comparison and each fails, naming `OrderSeen`, with the two systems in one wave; two serial runs of the same world agree.
+**Built.** `euc_ecs/tests/headless.rs` gains a `Pool` (serial, N threads, or shuffled with a seed) and `Headless::with_pool`. The `determinism` test, after the N-thread comparison, runs `check_determinism` again with a source whose second run uses `JobSystem::with_mode(0, JobMode::Shuffle { seed: 0x5EED_0024 })` on the parallel executor, asserts it holds, that `integrate` and `census` ran as shuffled jobs every tick, and prints `shuffled run: seed …, waves …`. `xtask determinism`'s judge requires both summaries (`did not run both comparisons` otherwise), fails on a divergence in either, and shows both schedules; `a_run_without_the_shuffled_comparison_fails_the_step` tests it. The mutation is `world_with(seed, true)`: `order_first` (declares a read of `Vel`) and `order_second` (writes an `OrderSeen` component) share a wave and a process-wide atomic the schedule cannot see, so `order_second`'s result depends on which starts first. `a_wave_order_dependence_fails_the_shuffled_run` (not ignored) runs it three times through the shuffled comparison and each fails, naming `OrderSeen`, with the two systems in one wave; two serial runs of the same world agree.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row VER-24; record `reviews/done-sweep/VER-24.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VER-23 Display-machine runs for carried checks
 
@@ -2352,12 +2360,15 @@ Still open:
 - Person check: LGT-36: on real GPU hardware, run `euc_lighting_bake` `tests/time_keys.rs` (end keys bit for bit, the midpoint against the CPU twin), and watch baked light follow a moving sun between two time keys in a viewport; no golden is added.
 - Person check: REND-34: on real GPU hardware, run `euc_renderer` `tests/static_instances.rs` and `tests/scene_accessors.rs` (compact static instances decoded in vertex shaders; lavapipe only so far), on a device with wgpu's default eight storage buffers a group if one is at hand.
 - Person check: TERR-21: on real hardware, look at lit, shadowed ground cover in wind in a viewport (`standard.foliage` and a Foliage material of your own), and run `euc_terrain_render` `tests/ground_cover.rs` there; no golden is added.
+- Person check: PKG-19: on a packaged playtest build with a real GPU and window (at least one of Windows, or Linux on X11 or Wayland): a first launch with the PSO cache cleared shows the warm-up bar filling and reaching full; a second launch shows the boot walk's bar over the first frames, then gone; a resize or minimise during the first launch's walk does not fail the launch. (batch-m1-ruling.md P4)
+- Person check: BEH-21: on an ARM machine or on Windows, run `cargo test --release -p euc_gameplay_weapons --test arena -- --ignored bot_soak_ten_minutes --exact --nocapture` and confirm it passes with `most shooters 2`; the equality is by design, and another floating-point host could move it. (batch-m6-ruling.md P1)
+- Person check: ONLN-25: on Windows with developer mode on, run `cargo test -p euc_online --lib join::`; the log must show that the symlink was made (the assertion path of `a_symlink_swapped_in_after_the_check_is_refused_on_windows` ran) and that the test passed. (batch-m2-ruling.md)
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-11 | review |
+| P4m | S | VER-11 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VER-11 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B5) for the review's four
 non-blocking items and its O(n) note, all still on main:
@@ -2373,12 +2384,14 @@ lingers no tick; a session run twice gives the same report.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (playtest bots).
 
-**Built (review).** Each item, with its test:
+**Built.** Each item, with its test:
 - **`restore_failed`.** It finds the cell through a `by_snapshot` index (a snapshot to its cell, kept as snapshots are taken and replaced) instead of walking the whole archive. Test: `a_dropped_snapshot_clears_only_its_cell`.
 - **`LINGER_MAX_S`.** It is now `STUCK_S_MAX` (600, the setting's maximum) plus `LINGER_MARGIN_S`, so the stuck detector fires even at the longest window. Test: `the_longest_stuck_window_still_lingers_past_it`.
 - **`with_linger_s(0.0)`.** The bot no longer lingers at all: lingering needs a linger tick left. Test: `zero_linger_lingers_no_tick`, which also shows that a 0.5 s linger runs and then gives up its cell.
 - **`SessionWorld::restore`.** It returns true once `session_restore` succeeds, so the run resets its detectors after a real rewind. A failed `session_observe` after it is kept and returned by the next `step`, which ends the run as a failed read after a step does. Test: `a_restore_whose_refresh_fails_still_resets_the_detectors` (`tests/session.rs`), which makes the first observe after a restore fail: one reset, and the run's error names the read.
 - **Double run.** Test: `a_session_run_twice_gives_the_same_report`. An explorer plays an engine-mcp session for 20 s twice, with the stuck detector; ticks, findings, coverage, snapshots, restores and the final pose match to the bit, and wall times are left out.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row VER-25; record `reviews/done-sweep/VER-25.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VER-26 Benchmarks time alone
 

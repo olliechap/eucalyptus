@@ -834,7 +834,7 @@ is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | BUILD-08 | review |
+| P4m | S | BUILD-08 | done |
 
 Filed from reviews/onln16-pr428-review.md (evidence rule, 4). `xtask ci` runs with whatever
 debug setting the environment gives it, and a container that cannot fit a debug-on build runs
@@ -845,20 +845,22 @@ target directory that the step deletes afterwards, for the crates whose behaviou
 debug info or the binary's layout: `euc_package`, `euc_diagnostics`, `euc_platform`,
 `euc_telemetry` and `euc_anticheat_integrity`. The ci report's header states the debug setting
 of the main run (`debug: CARGO_PROFILE_DEV_DEBUG=<v> CARGO_PROFILE_TEST_DEBUG=<v>`, or `debug:
-profile defaults`). `engine/ci` is protected: the Decision Maker, as the delegated qa-lead,
-approved adding exactly this one step when this WP brings it.
+profile defaults`). `engine/ci` is protected: Ollie approved adding exactly this one step as qa-lead (2026-11-24,
+message cmsg_01LTfZgig7JEGHXLqUk7Vi144sZdPmVGqQ7dnecJ6UQ1Nf; reviews/done-sweep/batch-m6-ruling.md Q1).
 
 **Tests.** The step's crate list is the one above; the step removes its target directory on
 success and on failure; the report names the debug setting.
 
 **Done when.** `cargo test -p xtask -p euc_build`; `cargo run -p xtask -- ci`.
 
-**Built (review).**
+**Built.**
 - **The step.** `engine/ci/pre-merge.ron` gains `test with debug info`, `Xtask(["debug-test"])`, right after `test`. `xtask debug-test` (`xtask/src/debug_test.rs`) runs `cargo test -p` over `euc_build::DEBUG_SENSITIVE_CRATES` (`euc_package`, `euc_diagnostics`, `euc_platform`, `euc_telemetry`, `euc_anticheat_integrity`). It removes every `CARGO_PROFILE_*` variable from the child's environment and sets `CARGO_TARGET_DIR` to `<target>/ci-debug`. `run_and_clean` deletes that directory whether the tests passed or failed, and a directory it cannot delete fails the step.
 - **The report.** `CiReport` gains `debug` (`#[serde(default)]`, so older reports still read). `xtask ci` prints it first and writes it in the report: `euc_build::debug_setting` gives `debug: CARGO_PROFILE_DEV_DEBUG=<v> CARGO_PROFILE_TEST_DEBUG=<v>` (with `unset` for one not set), or `debug: profile defaults`.
 - **Tests.** `the_debug_sensitive_crates_are_the_build_specs`, `the_debug_line_names_the_main_runs_setting` and `the_report_carries_the_debug_line` (`euc_build`). `the_target_directory_goes_on_success`, `the_target_directory_goes_on_failure` and `the_command_tests_the_listed_crates_without_profile_overrides` (`xtask`). The pipeline test lists the new step.
 - **Measured.** In a container, the step took 185 s and peaked at 4.7 GB, then the directory was gone; every test passed with debug info on.
-- **Protected.** The `engine/ci` edit is this one step: approved by qa-lead (Ollie) 2026-11-24, thread message cmsg_01LTfZgig7JEGHXLqUk7Vi144sZdPmVGqQ7dnecJ6UQ1Nf (and decision card cmsg_01LTfZgig7JEGHXLqUk7Vi14Fh4ZmPe6yT53vfDPEf82hc).
+- **Protected.** The `engine/ci` edit is this one step: approved by qa-lead (Ollie) 2026-11-24, thread message cmsg_01LTfZgig7JEGHXLqUk7Vi144sZdPmVGqQ7dnecJ6UQ1Nf (asked first on decision card cmsg_01LTfZgig7JEGHXLqUk7Vi14Fh4ZmPe6yT53vfDPEf82hc, which records no answer).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row BUILD-20; MARK WITH FILING (D1); qa-lead approval of the `engine/ci/pre-merge.ron` step `test with debug info`: given by Ollie (2026-11-24, message cmsg_01LTfZgig7JEGHXLqUk7Vi144sZdPmVGqQ7dnecJ6UQ1Nf) and confirmed (delegated, Decision Maker, 2026-12-02), reviews/done-sweep/batch-m6-ruling.md Q1; record `reviews/done-sweep/BUILD-20.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### BUILD-21 The side check reads every dependency form
 
@@ -893,7 +895,7 @@ does as a dev-dependency).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | BUILD-04 | review |
+| P4m | S | BUILD-04 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-04 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A1, the qa-lead's five ways
 round the lints).
@@ -911,13 +913,15 @@ call, each failing clippy.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (determinism lints).
 
-**Built (review).** `engine/clippy.toml` adds `std::time::Instant::elapsed`, `std::time::SystemTime::elapsed`, `rand::rng`, `rand::random`, `getrandom::fill`, `getrandom::u32` and `getrandom::u64` to `disallowed-methods` (the rand and getrandom entries `allow-invalid`, since most crates link neither). The existing uses each take a statement-level `#[allow(clippy::disallowed_methods)]` with a comment: wall-time measurements in benches and budget checks (`euc_agent_surface` registry timing and store age, `euc_nav`'s time budget through one `since` helper, `euc_gameplay_net`'s tools-only rewind timing, `euc_verify_bots`, `euc_verify_scenes`' wall-second rows, `euc_online`'s agent call deadline, and the timing tests of `euc_physics`, `euc_netcode`, `euc_anticheat`, `euc_anticheat_integrity` and `euc_gameplay_net`), and keys and ids from OS randomness (`euc_online`'s dev and join keys, `euc_online_svc`'s ids, test keys). `euc_kernel`, `euc_platform`, `euc_diagnostics` and `euc_transport` now deny `disallowed_types`; the only map type they needed was the transport IO's keyed hash, now the alias `KeyedHash` with one allow, since it makes lookup keys only. `xtask check-deps`' side check (`sides::lint_errors`) fails a `shared` or `server` crate whose `[lints.clippy]` does not deny both lints, unless it is a proc-macro crate or, for methods only, in `METHODS_ALLOWED` (`euc_diagnostics`, `euc_io`, `euc_kernel`, `euc_platform`, `euc_transport`); `a_server_crate_must_deny_the_determinism_lints` tests it. The `clock_read` fixture adds `SystemTime::now`, a `RandomState`, and a `getrandom::fill` call through a stand-in `getrandom` path crate (so it builds offline); `xtask/tests/determinism_lints.rs` asserts each of those and the `Instant::elapsed` read fails clippy.
+**Built.** `engine/clippy.toml` adds `std::time::Instant::elapsed`, `std::time::SystemTime::elapsed`, `rand::rng`, `rand::random`, `getrandom::fill`, `getrandom::u32` and `getrandom::u64` to `disallowed-methods` (the rand and getrandom entries `allow-invalid`, since most crates link neither). The existing uses each take a statement-level `#[allow(clippy::disallowed_methods)]` with a comment: wall-time measurements in benches and budget checks (`euc_agent_surface` registry timing and store age, `euc_nav`'s time budget through one `since` helper, `euc_gameplay_net`'s tools-only rewind timing, `euc_verify_bots`, `euc_verify_scenes`' wall-second rows, `euc_online`'s agent call deadline, and the timing tests of `euc_physics`, `euc_netcode`, `euc_anticheat`, `euc_anticheat_integrity` and `euc_gameplay_net`), and keys and ids from OS randomness (`euc_online`'s dev and join keys, `euc_online_svc`'s ids, test keys). `euc_kernel`, `euc_platform`, `euc_diagnostics` and `euc_transport` now deny `disallowed_types`; the only map type they needed was the transport IO's keyed hash, now the alias `KeyedHash` with one allow, since it makes lookup keys only. `xtask check-deps`' side check (`sides::lint_errors`) fails a `shared` or `server` crate whose `[lints.clippy]` does not deny both lints, unless it is a proc-macro crate or, for methods only, in `METHODS_ALLOWED` (`euc_diagnostics`, `euc_io`, `euc_kernel`, `euc_platform`, `euc_transport`); `a_server_crate_must_deny_the_determinism_lints` tests it. The `clock_read` fixture adds `SystemTime::now`, a `RandomState`, and a `getrandom::fill` call through a stand-in `getrandom` path crate (so it builds offline); `xtask/tests/determinism_lints.rs` asserts each of those and the `Instant::elapsed` read fails clippy.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row BUILD-22; Security approval of the `euc_anticheat` and `euc_anticheat_integrity` test and dev-dependency changes for `302c1600` (#665): given (delegated, Decision Maker, 2026-12-02), reviews/done-sweep/batch-m6-ruling.md Q3; record `reviews/done-sweep/BUILD-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### BUILD-23 A changed manifest always reaches the manifest cross-check
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | BUILD-21 | review |
+| P4m | XS | BUILD-21 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-08 and BUILD-21 fix review (`reviews/sweep-fixes-pr527-review.md` W4).
 `xtask/src/manifest.rs` never returns an error, so a dependency shape it misreads is caught only
@@ -935,7 +939,9 @@ when xtask itself is reached.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md).
 
-**Built (review).** `affected_crates` adds `xtask` whenever a changed path is a `Cargo.toml` (a change to the workspace manifest already selects everything), so under `--affected` a changed member manifest always runs `the_workspace_manifests_read_as_cargo_reads_them`. That cross-check now calls `cargo metadata --no-deps --offline` (`server::local_metadata`), so it needs no network. The shapes the reader still misses are unchanged and stay caught by the cross-check if a member uses one. Test: `ci::tests::a_changed_manifest_selects_xtask`.
+**Built.** `affected_crates` adds `xtask` whenever a changed path is a `Cargo.toml` (a change to the workspace manifest already selects everything), so under `--affected` a changed member manifest always runs `the_workspace_manifests_read_as_cargo_reads_them`. That cross-check now calls `cargo metadata --no-deps --offline` (`server::local_metadata`), so it needs no network. The shapes the reader still misses are unchanged and stay caught by the cross-check if a member uses one. Test: `ci::tests::a_changed_manifest_selects_xtask`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row BUILD-23; record `reviews/done-sweep/BUILD-23.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### BUILD-24 Test-only features never reach a shipped game build
 
@@ -1050,7 +1056,7 @@ not a workspace member.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | BUILD-05 | review |
+| P4m | XS | BUILD-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-05 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B2.2). `check_layers_with`
 accepts an edge to a higher layer when it is listed in `peers` (the arm `(false, Some(edge))` at
@@ -1062,13 +1068,15 @@ different layers, in one place (`LayerMap::load` or a `LayerMap::check`) that bo
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (layers).
 
-**Built (review).** `LayerMap::check` refuses a peer edge whose two crates are on different layers, and `LayerMap::from_ron` (so `load`) applies it. xtask's `check_layers_with` reports the same error first and accepts a peer edge only between crates on one layer, so the arm that let a peer reach a higher layer is gone and both readers apply one rule. Test: `layers::tests::a_peer_across_two_layers_is_refused_by_both_readers`.
+**Built.** `LayerMap::check` refuses a peer edge whose two crates are on different layers, and `LayerMap::from_ron` (so `load`) applies it. xtask's `check_layers_with` reports the same error first and accepts a peer edge only between crates on one layer, so the arm that let a peer reach a higher layer is gone and both readers apply one rule. Test: `layers::tests::a_peer_across_two_layers_is_refused_by_both_readers`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row BUILD-25; record `reviews/done-sweep/BUILD-25.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### BUILD-26 No game content in the engine, checked by structure
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B5.2). A title grep cannot
 guard the engine without writing the titles into it, so an `xtask` check in `ci` refuses the shapes
@@ -1085,13 +1093,34 @@ neutral name with a space.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md); README rules 2 and 3.
 
-**Built (review).** `xtask/src/content.rs`, run by `xtask check-deps` (the ci "layer check" step) as the content check over `git ls-files --cached --others --exclude-standard`, so an uncommitted file is caught too; outside a checkout it walks the tree, leaving out `.git` and `target`. It refuses, naming each path:
+**Built.** `xtask/src/content.rs`, run by `xtask check-deps` (the ci "layer check" step) as the content check over `git ls-files --cached --others --exclude-standard`, so an uncommitted file is caught too; outside a checkout it walks the tree, leaving out `.git` and `target`. It refuses, naming each path:
 - a `Cargo.toml` under `engine/crates` whose `[package]` name does not start with `euc_`, unless a folder on its path is `fixtures`;
 - any file under `engine/games/`, `games/` or `docs/game/`, and any file named `game.ron`;
 - a file under `engine/content/` that [`engine/content/manifest.ron`](../../../../engine/content/manifest.ron) does not list with a non-empty origin (a path ending in `/` covers a folder), and a manifest entry that matches no file;
 - a file with an image, audio, font, model or archive extension (case-insensitive) outside `engine/content/` and `engine/licence_texts/` that no entry of [`engine/asset-allowlist.ron`](../../../../engine/asset-allowlist.ron) (globs, `*` within a folder and `**` across) covers with a reason, and an entry with no reason or that matches nothing.
 
 The manifest lists the Ubuntu font and its licence, the sample box, the locomotion graph and the sample world; the allowlist has the renderers' test goldens and `euc_io`'s version 1 package fixture. `euc_package/src/manifest.rs`'s bad-name test value is now `"sample name"`. Tests in `content.rs`, each on a fixture tree built in a temporary folder: a clean tree passes; a non-`euc_` crate fails and a fixture crate does not; each game folder and a `game.ron` fail; unlisted content, content listed with an empty origin and a stale entry fail; five binary assets in other places fail; an allowlist entry with no reason or no match fails; the glob rules; and the repository itself passes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row BUILD-26; MARK WITH FILING, filed BUILD-38 (F1); record `reviews/done-sweep/BUILD-26.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
+### BUILD-38 The content check reads the workspace's members
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | BUILD-26 | todo |
+
+**Goal.** Filed by BUILD-26's done ruling (`reviews/done-sweep/batch-m6-ruling.md`, F1; the #679 review's BUILD-26 nit).
+`xtask check-deps`'s content check reads only `Cargo.toml` files under `engine/crates/`. A
+workspace member elsewhere, such as `engine/my_game`, whose package name does not start with
+`euc_` is not refused. Read `members` and `exclude` from `engine/Cargo.toml` (or `cargo metadata
+--no-deps --offline`, as BUILD-23's cross-check does). Apply the `euc_` rule to every member
+outside a `fixtures` folder. When a tracked manifest has been deleted from the worktree, report
+"deleted" rather than "cannot read".
+
+**Tests.** A fixture workspace with a non-`euc_` member outside `engine/crates` fails, naming it;
+the repository itself passes.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the content check).
 
 ### BUILD-27 `ci ok` names a non-default pipeline
 
@@ -1212,7 +1241,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Filed by the review of PR #704 (`reviews/anim20-pr704-review.md`). `xtask plan`'s `is_id` accepted only two-digit ids, so a WP split in parts with a letter suffix (ANIM-20a, ANIM-20b, ISO-07a to ISO-07c) was not a package: it had no status, its dependencies were never checked, and `plan --ready` never listed it. Accept an optional lowercase letter after the two digits.
 
@@ -1220,7 +1249,9 @@ Person check:
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (plan).
 
-**Built (review).** `is_id` in `xtask/src/plan.rs` takes two digits and an optional lowercase letter (`ISO-07c` yes; `ISO-07C`, `ISO-7a`, `ISO-07ab` no). `check-plan` now counts every split package: the split ones, which all pass its checks. ANIM-23 now depends on ANIM-20b. Tests: `plan::tests::a_split_work_package_has_a_status_and_dependencies` (fails with the old `is_id`) and `an_id_defined_twice_is_a_problem` (the duplicate check had no test; this id first collided with the BUILD-28 batch 6a filed).
+**Built.** `is_id` in `xtask/src/plan.rs` takes two digits and an optional lowercase letter (`ISO-07c` yes; `ISO-07C`, `ISO-7a`, `ISO-07ab` no). `check-plan` now counts every split package: the split ones, which all pass its checks. ANIM-23 now depends on ANIM-20b. Tests: `plan::tests::a_split_work_package_has_a_status_and_dependencies` (fails with the old `is_id`) and `an_id_defined_twice_is_a_problem` (the duplicate check had no test; this id first collided with the BUILD-28 batch 6a filed).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row BUILD-29; retro read in the ruling (#707 has no review on record); record `reviews/done-sweep/BUILD-29.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### BUILD-30 `xtask web`: build a game for the browser
 

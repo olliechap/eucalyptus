@@ -1867,7 +1867,7 @@ out-of-range index. Off the P3b → P4 gate. Filed by the APIPE-07 done ruling
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-05 | review |
+| P4m | S | APIPE-05 | done |
 
 **Goal.** A total decoded-pixel budget per scene for the FBX and glTF importers, and a cap on the
 bytes the parent reads from the FBX worker, so a scene over either fails as an error. Since APIPE-05
@@ -1882,10 +1882,29 @@ done ruling (`reviews/done-sweep/batch3-ruling-b.md` B2).
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers, the FBX worker).
 
-**Built (review).** `raster::ImageBudget` charges each embedded image's decoded bytes (4 a pixel at 8-bit RGBA, 16 at float RGBA) against `MAX_SCENE_IMAGE_BYTES` (2 GiB); once over, nothing more decodes and the glTF and FBX importers fail the scene with an error naming the limit (a texture that fails otherwise is still a warning). `FbxWorker::import` reads the worker's stdout through `MAX_FBX_WORKER_OUTPUT` (the budget + `MAX_FBX_BYTES`, 4 GiB) into a buffer that grows to the cap and no further, and stderr through 64 KiB, killing the worker past the cap or on a failed read before waiting on it; `wait_with_output` is gone. The limits are constants beside `MAX_IMAGE_PIXELS` and `MAX_FBX_BYTES`, not settings: each doc says why (settings.md, "What stays a constant"). The cleared plan said settings; the PR 710 review accepted constants (S1), for a person to confirm. The PR 710 review's S6 moved the budget from pixels (2 × `MAX_IMAGE_PIXELS`, up to 8 GiB of float images) to bytes and the worker cap from 6 GiB to 4 GiB. Tests: `importers::a_gltf_over_its_embedded_image_budget_is_refused` (three 4×4 data-URI images: 8-bit PNGs refused at 160 bytes and imported at 192; float EXRs refused at 192 and imported at 768), `importers::the_scene_limits_are_pinned`, `fbx_worker::an_fbx_over_its_embedded_image_budget_is_refused` (the 2×2 embedded normal map, refused at 15 bytes, imported at 16) and `fbx_worker::a_worker_output_over_the_cap_is_refused` (a 16-byte cap, then an ordinary import still works).
+**Built.** `raster::ImageBudget` charges each embedded image's decoded bytes (4 a pixel at 8-bit RGBA, 16 at float RGBA) against `MAX_SCENE_IMAGE_BYTES` (2 GiB); once over, nothing more decodes and the glTF and FBX importers fail the scene with an error naming the limit (a texture that fails otherwise is still a warning). `FbxWorker::import` reads the worker's stdout through `MAX_FBX_WORKER_OUTPUT` (the budget + `MAX_FBX_BYTES`, 4 GiB) into a buffer that grows to the cap and no further, and stderr through 64 KiB, killing the worker past the cap or on a failed read before waiting on it; `wait_with_output` is gone. The limits are constants beside `MAX_IMAGE_PIXELS` and `MAX_FBX_BYTES`, not settings: each doc says why (settings.md, "What stays a constant"). The cleared plan said settings; the PR 710 review accepted constants (S1), for a person to confirm. The PR 710 review's S6 moved the budget from pixels (2 × `MAX_IMAGE_PIXELS`, up to 8 GiB of float images) to bytes and the worker cap from 6 GiB to 4 GiB. Tests: `importers::a_gltf_over_its_embedded_image_budget_is_refused` (three 4×4 data-URI images: 8-bit PNGs refused at 160 bytes and imported at 192; float EXRs refused at 192 and imported at 768), `importers::the_scene_limits_are_pinned`, `fbx_worker::an_fbx_over_its_embedded_image_budget_is_refused` (the 2×2 embedded normal map, refused at 15 bytes, imported at 16) and `fbx_worker::a_worker_output_over_the_cap_is_refused` (a 16-byte cap, then an ordinary import still works).
 
 Still open:
-- Not covered (PR 710 review N5): mips of a KTX2 image are not charged, there is still no worker timeout, and no test runs a worker that keeps writing after the parent stops reading.
+- Not covered (PR 710 review N5): mips of a KTX2 image are not charged, there is still no worker timeout, and no test runs a worker that keeps writing after the parent stops reading. Filed as APIPE-45.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row APIPE-24; MARK WITH FILING, filed APIPE-45 (F2); Person check (delegated, Decision Maker, 2026-12-02): the two limits stay constants, decided as built (P5); record `reviews/done-sweep/APIPE-24.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
+### APIPE-45 The rest of the scene image budget: KTX2 mips and a worker timeout
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | APIPE-24 | todo |
+
+**Goal.** Filed by APIPE-24's done ruling (`reviews/done-sweep/batch-m1-ruling.md`, F2): the PR 710 review's N5, recorded under
+APIPE-24 as not covered. Charge every mip of an embedded KTX2 image against
+`MAX_SCENE_IMAGE_BYTES`. Give the FBX worker a wall-clock limit (a constant beside
+`MAX_FBX_WORKER_OUTPUT`, with the reason in its doc), after which the parent kills it and fails
+the import. Test a worker that keeps writing after the parent stops reading.
+
+**Tests.** A scene whose KTX2 mips pass the budget is refused; a worker that never exits is killed
+at the limit; a writing worker past the cap is killed and the parent's memory stays bounded.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers, the FBX worker).
 
 ### APIPE-25 Checked sizes in cooked texture decode
 
@@ -1966,7 +1985,7 @@ under the project root (path, size, modification time) with the state before; it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | APIPE-04 | review |
+| P4m | XS | APIPE-04 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-04 fix review (`reviews/sweep-fixes-pr527-review.md` W2).
 - `validate` drops `db.problems()`: a sidecar newer than the build, or an unreadable or orphaned
@@ -1979,13 +1998,15 @@ test fails when the tool leaves any new file under the project root.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
 
-**Built (review).** `asset_validate` returns the database's `problems` (unreadable, orphaned or newer sidecars, duplicate ids). `validate_changes_nothing_in_the_project` compares a whole-tree snapshot (path, size, modified time) of the project root and checks a `format: 99` sidecar is reported.
+**Built.** `asset_validate` returns the database's `problems` (unreadable, orphaned or newer sidecars, duplicate ids). `validate_changes_nothing_in_the_project` compares a whole-tree snapshot (path, size, modified time) of the project root and checks a `format: 99` sidecar is reported.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row APIPE-28; record `reviews/done-sweep/APIPE-28.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### APIPE-29 Bounded clip decode
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | APIPE-04 | review |
+| P4m | XS | APIPE-04 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ANIM-06 ruling (`reviews/done-sweep/batch11-ruling-b.md` B2), like AUD-16.
 `content.rs` loads runtime content with `CompressedClip::decode(...)` and then `clip.to_ir()`.
@@ -1998,7 +2019,9 @@ allocates.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (animation import).
 
-**Built (review).** `CompressedClip::decode` refuses a header the cook cannot write: a rate outside (0, `MAX_CLIP_SAMPLE_RATE` = 1000], a duration outside 0 to `MAX_CLIP_SECONDS` (3600), or a frame count other than `ceil(duration × rate) + 1`; and it sums the values `to_ir` would make (frames × (1 + channels) a track) as it reads tracks, refusing past `MAX_CLIP_IR_VALUES` (64 Mi, 256 MiB of `f32`) before allocating. `compress_clip` refuses a clip over the same budget, so the cook never writes one the runtime refuses. Tests: `anim::tests::a_crafted_clip_with_a_huge_frame_count_is_refused_before_it_allocates` (a 60-byte `u32::MAX`-frame header; 64 wide tracks of 0-bit channels at the largest legal header; bad rates and durations) and `the_cook_refuses_a_clip_over_the_expansion_budget`.
+**Built.** `CompressedClip::decode` refuses a header the cook cannot write: a rate outside (0, `MAX_CLIP_SAMPLE_RATE` = 1000], a duration outside 0 to `MAX_CLIP_SECONDS` (3600), or a frame count other than `ceil(duration × rate) + 1`; and it sums the values `to_ir` would make (frames × (1 + channels) a track) as it reads tracks, refusing past `MAX_CLIP_IR_VALUES` (64 Mi, 256 MiB of `f32`) before allocating. `compress_clip` refuses a clip over the same budget, so the cook never writes one the runtime refuses. Tests: `anim::tests::a_crafted_clip_with_a_huge_frame_count_is_refused_before_it_allocates` (a 60-byte `u32::MAX`-frame header; 64 wide tracks of 0-bit channels at the largest legal header; bad rates and durations) and `the_cook_refuses_a_clip_over_the_expansion_budget`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row APIPE-29; record `reviews/done-sweep/APIPE-29.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### APIPE-30 Per-host step keys use the full host triple and a maths fingerprint in every build
 
@@ -2166,7 +2189,7 @@ import (for example at `MAX_OBJ_BYTES`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | APIPE-03 | review |
+| P4m | XS | APIPE-03 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B1.4).
 `CountingAllocator::alloc` records a size only when `System.alloc` returns non-null
@@ -2182,15 +2205,17 @@ qa-lead in the ruling).
 
 Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`): B1.4 signs only the gate edit in advance; the `global.rs` change takes the architect's sign-off at review. The test's size is one no host grants, and a refusal moves only `largest`.
 
-**Built (review).** `CountingAllocator::alloc` does `fetch_max` on `largest` before `System.alloc` (euc_memory, its own commit, no sign-off claimed in advance). `gate.import_robustness` passes `--config profile.release.overflow-checks=true` (verify/gates, its own commit, B1.4). Test: `euc_memory` `global::tests::a_refused_request_still_raises_largest` (a near-`isize::MAX` request is refused; `largest` equals it, `allocations` and `live_bytes` do not move; native only, as Miri reports such a request). The gate's run with the new flag: `ci-logs/p4m/apipe33-gate-import-robustness.log`.
+**Built.** `CountingAllocator::alloc` does `fetch_max` on `largest` before `System.alloc` (euc_memory, its own commit, no sign-off claimed in advance). `gate.import_robustness` passes `--config profile.release.overflow-checks=true` (verify/gates, its own commit, B1.4). Test: `euc_memory` `global::tests::a_refused_request_still_raises_largest` (a near-`isize::MAX` request is refused; `largest` equals it, `allocations` and `live_bytes` do not move; native only, as Miri reports such a request). The gate's run with the new flag: `ci-logs/p4m/apipe33-gate-import-robustness.log`.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (robustness).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row APIPE-33; with the architect sign-off on a90e723 (`euc_memory/src/global.rs`) given (A2); record `reviews/done-sweep/APIPE-33.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### APIPE-34 Audio codec follow-ups from the APIPE-08 review
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-08 done ruling (`reviews/done-sweep/batch18-ruling-a.md` A2, F2), for
 `reviews/apipe08-pr183-review.md`:16 to :26's follow-ups, unmet and untracked on main: 3, `audio_key`
@@ -2204,7 +2229,7 @@ shorter than one frame; 11, the WAV scale is 32767 against 32768; 8, an `eam_dec
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (audio cooking).
 
-**Built (review).** Under the batch 6b ruling (`plans/p4m-b6b-plan.md`, non-finite samples refused).
+**Built.** Under the batch 6b ruling (`plans/p4m-b6b-plan.md`, non-finite samples refused).
 - 3: `audio_cook::audio_output_key` keys a sound `PerHost` only when `may_choose_opus` (an explicit `opus`, or `auto` with `snd.cook_opus` on); PCM16 and IMA ADPCM keys hold the codec fingerprint alone. Test `cook_tests::only_a_sound_that_may_cook_to_opus_is_keyed_per_host`.
 - 4: `encode::kernel_table` returns a shared table per rate, built once. Test `a_rates_kernel_is_built_once`.
 - 7: `euc_audio_codec::refuse_non_finite` in `encode_media`, `encode_opus` and `cook_sound`: "sample F of channel C is NaN/inf/-inf; the source is corrupt", and the cook report prefixes the asset path. Tests `non_finite_samples_are_refused` (every codec) and `cook_tests::a_non_finite_sample_is_refused_by_asset_channel_and_index` (NaN, +inf and -inf in a float WAV).
@@ -2213,14 +2238,16 @@ shorter than one frame; 11, the WAV scale is 32767 against 32768; 8, an `eam_dec
 - 8: `engine/fuzz/fuzz_targets/eam_decode.rs` with seeds (PCM16, ADPCM, Opus with a loop); 120 s locally, clean (`ci-logs/p4m/b6b-fuzz-*.log`), a smoke run only. No nightly job runs `cargo fuzz` targets yet, so none was added to a gate.
 
 Still open:
-- The Tests line's "the fuzz target runs in the nightly fuzz job" is not met: no gate runs `cargo fuzz`. VER-07 (fuzz and mutation workers) owns nightly scheduling, with the module spec's 1 CPU-hour a night and REPL-28's `-malloc_limit_mb=64 -rss_limit_mb=2048`.
-- Person check: approve the moved `GOLDEN_PCM16` and `GOLDEN_ADPCM` goldens and the pinned sound key in `png_scene_and_sound_keys_are_pinned`, all moved once by item 11's scale change (32767 to 32768); the PR 710 body classifies the diff. Approved by the PR 710 re-review (`reviews/p4m-b6b1-pr710-review.md`, Re-review, S7) under Ollie's standing instruction to follow the reviewer's recommendation (project message cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): one intended cause, the 32768 scale.
+- The Tests line's "the fuzz target runs in the nightly fuzz job" is not met: no gate runs `cargo fuzz`. VER-07 (fuzz and mutation workers) owns nightly scheduling, with the module spec's 1 CPU-hour a night and REPL-28's `-malloc_limit_mb=64 -rss_limit_mb=2048`. Nightly: VER-07's `gate.fuzz` (batch-m1-ruling.md P2).
+- Person check: approve the moved `GOLDEN_PCM16` and `GOLDEN_ADPCM` goldens and the pinned sound key in `png_scene_and_sound_keys_are_pinned`, all moved once by item 11's scale change (32767 to 32768); the PR 710 body classifies the diff. Approved by the PR 710 re-review (`reviews/p4m-b6b1-pr710-review.md`, Re-review, S7) under Ollie's standing instruction to follow the reviewer's recommendation (project message cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): one intended cause, the 32768 scale. Person check (delegated, Decision Maker, 2026-12-02): met, reviews/done-sweep/batch-m1-ruling.md P2.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row APIPE-34; Person check (delegated, Decision Maker, 2026-12-02): the moved goldens and pinned sound key met (P2); record `reviews/done-sweep/APIPE-34.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### APIPE-35 Texture usage strictness and a pinned cache key
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-19 | review |
+| P4m | S | APIPE-19 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-19 done ruling (`reviews/done-sweep/batch21-ruling-a.md` A2, F1), from the entry's
 follow-ups that guard correctness. (a) Refuse an unknown `usage` string (such as `"pixle"`) instead
@@ -2235,13 +2262,15 @@ inputs.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (textures).
 
-**Built (review).** `check_texture_usage` refuses a `usage` the cook does not know, in the cook and in a folder read. `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` pins one key each for a PNG, a scene and a sound with fixed ids, and checks a KTX2's key is the same under `exact` and `filtered`. The `2d_top_down` template now sets `cook.color_images: "exact"` in `new-game.ron` (it did not before), checked by `template_settings_are_saved`. Test: `an_unknown_texture_usage_is_refused`.
+**Built.** `check_texture_usage` refuses a `usage` the cook does not know, in the cook and in a folder read. `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` pins one key each for a PNG, a scene and a sound with fixed ids, and checks a KTX2's key is the same under `exact` and `filtered`. The `2d_top_down` template now sets `cook.color_images: "exact"` in `new-game.ron` (it did not before), checked by `template_settings_are_saved`. Test: `an_unknown_texture_usage_is_refused`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row APIPE-35; record `reviews/done-sweep/APIPE-35.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### APIPE-36 One `.mtl` read is bounded too
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | APIPE-32 | review |
+| P4m | XS | APIPE-32 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the review of PR #584 (`reviews/p4m-b1-pr584-review.md` S4). APIPE-32 bounds the total
 `.mtl` bytes one OBJ import reads, but each of the three `read` callbacks (`cook.rs`'s
@@ -2255,7 +2284,7 @@ the three callbacks.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (OBJ import).
 
-**Built (review).** Batch 8. `import_obj` takes an `MtlRead` callback, `(path, limit)`, where
+**Built.** Batch 8. `import_obj` takes an `MtlRead` callback, `(path, limit)`, where
 `limit` is the bytes left under `MAX_OBJ_MTL_BYTES`; each callback reads at most `limit + 1`
 bytes and the import refuses anything past `limit`, so one huge `.mtl` is read only to the cap.
 The old "too large" warning for a single file is gone: the cap refuses it first.
@@ -2283,6 +2312,8 @@ calls, and each has a test that a limit of 100 reads 101 bytes of a 10,000-byte 
 `tests::the_load_mesh_mtl_callback_reads_only_its_bound` (and keeps the bytes for the cache key).
 With `limit as u64 + 1` replaced by `u64::MAX` in all three, all three fail. The review's S3
 (loose reads follow symlinks out of the mount) is filed as IO-14.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row APIPE-36; record `reviews/done-sweep/APIPE-36.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### APIPE-37 A browser client links no importers
 
