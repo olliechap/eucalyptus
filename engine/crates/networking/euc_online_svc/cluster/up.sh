@@ -139,14 +139,33 @@ TARGET_DIR="$OUT/target"
 SHIP=(--release --config profile.release.opt-level=3 --config 'profile.release.lto="thin"'
       --config profile.release.codegen-units=16 --config profile.release.debug=0
       --config profile.release.strip=false --target x86_64-unknown-linux-gnu)
+# The build machine's folders are remapped as a shipping plan remaps them (PKG-15), or the pack
+# refuses the binary for holding this machine's paths: least specific first, since rustc and the
+# C compilers apply the last mapping that matches.
+REMAP=()
+for pair in "${HOME:-}=/home" "${RUSTUP_HOME:-${HOME:-}/.rustup}=/rustup" \
+            "${CARGO_HOME:-${HOME:-}/.cargo}=/cargo" "$ENGINE=/build" "$TARGET_DIR=/target"; do
+  from="${pair%=*}"
+  case "$from" in ""|/|/.rustup|/.cargo) continue ;; esac
+  REMAP+=("$pair")
+done
+SHIP_RUSTFLAGS="-C target-feature=+crt-static"
+SHIP_CFLAGS=""
+for pair in "${REMAP[@]}"; do
+  SHIP_RUSTFLAGS="$SHIP_RUSTFLAGS --remap-path-prefix=$pair"
+  SHIP_CFLAGS="${SHIP_CFLAGS:+$SHIP_CFLAGS }-ffile-prefix-map=$pair"
+done
 say "building the fixture server, the beacon, the services, the fleet probe and the key copier (static, no tools)"
-(cd "$ENGINE" && RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR="$TARGET_DIR" \
+(cd "$ENGINE" && RUSTFLAGS="$SHIP_RUSTFLAGS" CFLAGS="$SHIP_CFLAGS" CXXFLAGS="$SHIP_CFLAGS" \
+  CARGO_TARGET_DIR="$TARGET_DIR" \
   cargo build -q "${SHIP[@]}" -p euc_online --example fleet_fixture)
-(cd "$ENGINE" && RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR="$TARGET_DIR" \
+(cd "$ENGINE" && RUSTFLAGS="$SHIP_RUSTFLAGS" CFLAGS="$SHIP_CFLAGS" CXXFLAGS="$SHIP_CFLAGS" \
+  CARGO_TARGET_DIR="$TARGET_DIR" \
   cargo build -q "${SHIP[@]}" -p euc_online_svc --bin online-beacon --bin online-accounts \
   --example fleet_probe)
 # The init steps' key copier (PKG-16): std and libc only, packed FROM scratch the same way.
-(cd "$ENGINE" && RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR="$TARGET_DIR" \
+(cd "$ENGINE" && RUSTFLAGS="$SHIP_RUSTFLAGS" CFLAGS="$SHIP_CFLAGS" CXXFLAGS="$SHIP_CFLAGS" \
+  CARGO_TARGET_DIR="$TARGET_DIR" \
   cargo build -q "${SHIP[@]}" -p euc_keycopy --bin euc-keycopy)
 # The local CA's tool: a tools build for the host only, never packed.
 (cd "$ENGINE" && cargo build -q -p euc_online_svc --features tools --bin euc-local-certs)
