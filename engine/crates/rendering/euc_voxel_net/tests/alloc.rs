@@ -105,12 +105,50 @@ fn main() {
     assert_eq!(s.server.voxel().stats().resyncs, sent);
     let (waits, pages, per_page) = paging(&mut s);
     let (in_flight, full) = assembly(&mut s);
+    let (seeded, held) = seed_bound();
     println!(
         "alloc ok: {TICKS} idle ticks allocate nothing in the drain, the flush and the follow; \
          {sent} resyncs drained; {waits} waiting flushes allocate nothing and {pages} pages \
          allocate {per_page} each; {in_flight} follow ticks with an assembly in flight and \
-         {full} with a full buffer allocate nothing"
+         {full} with a full buffer allocate nothing; a crafted keyframe of {seeded} one-byte \
+         regions under new keys held {held} live bytes, within the seed's bound"
     );
+}
+
+/// VOX-16 (batch 54 S1): a crafted keyframe of one-byte pages, each under a new region key,
+/// is refused once the seed's charged bound is reached, and what the seed holds, counted by the
+/// allocator, stays within that bound: its page tables and entries are charged, not only its
+/// payload. Before VOX-16 200,000 empty pages grew a client by 324 MB with the seed's count at 0.
+/// The records' header is `page = 1:u8 field:u8 region_x:u16 region_y:u16 seq:u32 page:u16
+/// pages:u16`.
+fn seed_bound() -> (u64, u64) {
+    use euc_voxel_net::fuzz::{keyframe_record, MAX_SEED_HELD};
+    let mut world = euc_ecs::World::new(euc_ecs::WorldDesc::default());
+    keyframe_record(&mut world, 3, &[0]).unwrap();
+    let mut record = Vec::with_capacity(15);
+    let before = GLOBAL.report().live_bytes;
+    let mut accepted = 0u64;
+    for k in 0u32.. {
+        record.clear();
+        record.extend_from_slice(&[1, 7]);
+        record.extend_from_slice(&(k as u16).to_le_bytes());
+        record.extend_from_slice(&((k >> 16) as u16).to_le_bytes());
+        record.extend_from_slice(&1u32.to_le_bytes());
+        record.extend_from_slice(&0u16.to_le_bytes());
+        record.extend_from_slice(&1u16.to_le_bytes());
+        record.push(9);
+        if keyframe_record(&mut world, 3, &record).is_err() {
+            break;
+        }
+        accepted += 1;
+    }
+    let held = GLOBAL.report().live_bytes - before;
+    assert!(accepted > 100_000, "{accepted} regions before the bound");
+    assert!(
+        held <= MAX_SEED_HELD as u64,
+        "the seed holds {held} bytes, past its bound of {MAX_SEED_HELD}"
+    );
+    (accepted, held)
 }
 
 /// A joiner's multi-page catch-up of a scattered region: counts each flush, and gives the

@@ -4,15 +4,18 @@
 //!   voxel registry;
 //! - `server_rpc` (VOX-08e, G6): one message of each client-to-server voxel RPC, through the
 //!   receive and then the voxel server's drain and resync handler;
-//! - `voxel_page_assembly` (VOX-08e, E11): operation sequences for a client's follow.
+//! - `voxel_page_assembly` (VOX-08e, E11): operation sequences for a client's follow;
+//! - `voxel_replay_file` (VOX-16): a version 2 replay of a voxel server with the voxel keyframe
+//!   source, played with seeks through the voxel sink.
 //!
 //! An RPC seed's first byte is the target's flags: bit 0 says the message came on the events
 //! channel, bit 1 picks the voxel registry. Each seed is checked against the entry the target
 //! calls, and the checked-in files must match what this file writes today. `EUC_FUZZ_BLESS=1`
 //! rewrites them; a plain run never writes into the repository.
 
-#[path = "common/fixture.rs"]
-mod fixture;
+mod common;
+
+use common::fixture;
 
 use std::path::{Path, PathBuf};
 
@@ -251,4 +254,75 @@ fn the_voxel_page_assembly_seeds_are_current() {
     }
     assert!(runs[3].refused >= 1, "{:?}", runs[3]);
     check_seeds("voxel_page_assembly", &seeds);
+}
+
+/// The writer a recording goes into.
+#[derive(Clone, Default)]
+struct File(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for File {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// VOX-16: the `voxel_replay_file` seed, a version 2 recording of a voxel server with the voxel
+/// keyframe source, chunks of 60 ticks and edits before the second and third keyframes, run
+/// through the target's entry with the voxel sink: it plays whole and its field converges.
+#[test]
+fn the_voxel_replay_file_seeds_are_current() {
+    let mut s = common::Session::new(1);
+    euc_voxel_net::add_voxel_keyframe_source(&mut s.server.core).unwrap();
+    let file = File::default();
+    let mut desc = euc_replication::ReplayDesc::new(0x16);
+    desc.chunk_ticks = Some(60);
+    s.server
+        .core
+        .start_replay(desc, Box::new(file.clone()))
+        .unwrap();
+    s.sync_all(300);
+    let first = s.tick;
+    while s.tick < first + 50 {
+        s.step();
+    }
+    s.clients[0]
+        .request(&[common::set(2, 2, 20), common::set(40, 2, 21)])
+        .unwrap();
+    while s.tick < first + 110 {
+        s.step();
+    }
+    s.clients[0].request(&[common::set(70, 40, 9)]).unwrap();
+    while s.tick < first + 150 {
+        s.step();
+    }
+    s.server.core.finish_replay().unwrap().unwrap();
+    let bytes = file.0.lock().unwrap().clone();
+    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 2, "version 2");
+
+    let (mut world, registry) = fixture::voxel_replay_replication();
+    let channels = euc_replication::ReplicationChannels::from_layout(&common::layout()).unwrap();
+    let played = fuzz::replay_file_seeking(
+        &registry,
+        channels,
+        &mut world,
+        &bytes,
+        euc_voxel_net::add_voxel_keyframe_sink,
+        euc_ecs::World::run_schedule,
+    )
+    .unwrap();
+    assert!(played > 0);
+    let player = world
+        .resource::<euc_voxel_net::VoxelNetFields>()
+        .unwrap()
+        .chunks(fixture::ID)
+        .unwrap();
+    let server = s.server.chunks();
+    for c in server.chunks() {
+        assert_eq!(server.chunk_bytes(c), player.chunk_bytes(c), "chunk {c:?}");
+    }
+    check_seeds("voxel_replay_file", &[("recorded", bytes)]);
 }

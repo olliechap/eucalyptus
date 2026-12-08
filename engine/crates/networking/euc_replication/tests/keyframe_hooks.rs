@@ -408,3 +408,46 @@ fn a_seek_clears_the_rpc_inboxes() {
     reader.seek(&mut client, &mut world, 5).unwrap();
     assert_eq!(inbox(&world), 0, "the seek back cleared it");
 }
+
+/// VOX-16: the `replay_file` fuzz target's version 2 seed (`engine/fuzz/seeds/replay_file/`), a
+/// hooked recording, which the target plays whole with its records unhandled, and which the
+/// seeking entry plays with the sink installed, handing it a keyframe's records at each seek.
+/// The checked-in file must match what this test writes today; `EUC_FUZZ_BLESS=1` rewrites it.
+#[test]
+fn the_version_2_replay_fuzz_seed_is_current() {
+    let bytes = record_hooked();
+    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 2);
+    let channels = || euc_replication::ReplicationChannels::from_layout(&layout()).unwrap();
+    let (_, mut world, registry) = player();
+    let played =
+        euc_replication::fuzz::replay_file(&registry, channels(), &mut world, &bytes).unwrap();
+    assert_eq!(played, TICKS);
+    let (_, mut world, registry) = player();
+    euc_replication::fuzz::replay_file_seeking(
+        &registry,
+        channels(),
+        &mut world,
+        &bytes,
+        |c| c.add_keyframe_sink(SOURCE, counter_sink),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        seen(&world).len(),
+        2 * 3,
+        "two records at each of three keyframes"
+    );
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../fuzz/seeds/replay_file/hooked_v2");
+    if std::env::var_os("EUC_FUZZ_BLESS").is_some() {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    let on_disk = std::fs::read(&path)
+        .unwrap_or_else(|err| panic!("{}: {err}; run with EUC_FUZZ_BLESS=1", path.display()));
+    assert!(
+        on_disk == bytes,
+        "{} is stale; run with EUC_FUZZ_BLESS=1",
+        path.display()
+    );
+}

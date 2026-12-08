@@ -221,7 +221,7 @@ impl ReplayHeader {
     /// The header and its length. Refuses a wrong magic, a version other than 1 and 2
     /// (`ReplayVersion`), a cut header, a chunk length of zero or over [`MAX_CHUNK_TICKS`], a
     /// build id that is too long or not UTF-8, and in version 2 a source table that is empty,
-    /// out of order, cut, not UTF-8 or whose id is not its name's.
+    /// out of order, cut, not UTF-8, not `module::Name` or whose id is not its name's.
     pub(crate) fn decode(b: &[u8]) -> Result<(Self, usize), ReplicationError> {
         Self::decode_up_to(b, REPLAY_FORMAT_VERSION_HOOKED)
     }
@@ -272,7 +272,12 @@ impl ReplayHeader {
                 at += len;
                 let name = std::str::from_utf8(name)
                     .map_err(|_| format("a keyframe source name that is not UTF-8"))?;
-                if name.is_empty() || super::keyframe::keyframe_hook_id(name) != id {
+                // The `module::Name` rule registration applies (VOX-16), so a name that
+                // reaches a log or an error is printable.
+                if super::keyframe::check_name(name).is_err() {
+                    return Err(format("a keyframe source name that is not `module::Name`"));
+                }
+                if super::keyframe::keyframe_hook_id(name) != id {
                     return Err(format("a keyframe source whose id is not its name's"));
                 }
                 if keyframe_sources
@@ -1330,6 +1335,44 @@ mod tests {
         let mut swapped = hooked.clone();
         swapped.keyframe_sources.reverse();
         assert!(swapped.encode(&mut Vec::new()).is_err(), "out of order");
+    }
+
+    /// VOX-16: a version 2 header whose source name is not `module::Name` (one segment, an
+    /// empty segment, or a control character) is refused, even when its id is the name's, so a
+    /// name that reaches a log or an error is printable.
+    #[test]
+    fn a_header_source_name_that_is_not_module_name_is_refused() {
+        let v1 = {
+            let mut v1 = Vec::new();
+            header_at_60().encode(&mut v1).unwrap();
+            v1
+        };
+        let with_name = |name: &str| {
+            let mut b = v1.clone();
+            b[4] = 2;
+            b.extend_from_slice(&1u16.to_le_bytes());
+            b.extend_from_slice(&super::super::keyframe::keyframe_hook_id(name).to_le_bytes());
+            b.push(name.len() as u8);
+            b.extend_from_slice(name.as_bytes());
+            b
+        };
+        let good = with_name("test::Alpha");
+        assert_eq!(ReplayHeader::decode(&good).unwrap().1, good.len());
+        for bad in [
+            "Alpha",
+            "test::",
+            "::Alpha",
+            "test::::Alpha",
+            "test::Al\x1bpha",
+            "a::\n",
+        ] {
+            match ReplayHeader::decode(&with_name(bad)) {
+                Err(ReplicationError::ReplayFormat(why)) => {
+                    assert!(why.contains("not `module::Name`"), "{bad:?}: {why}")
+                }
+                other => panic!("{bad:?}: {other:?}"),
+            }
+        }
     }
 
     /// One tick of about 4 KB of stream: 60 of them are about 241 KB a second.

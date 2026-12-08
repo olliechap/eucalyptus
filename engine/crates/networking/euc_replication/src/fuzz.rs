@@ -78,6 +78,54 @@ pub fn replay_file(
     played
 }
 
+/// The most keyframes [`replay_file_seeking`] seeks to, so one input's cost stays bounded.
+pub const MAX_FUZZ_SEEKS: usize = 16;
+
+/// A replay file (VOX-16) opened into a client that `install` has given its keyframe sinks
+/// (a game's, such as the voxel sink), seeked to each of its first [`MAX_FUZZ_SEEKS`] keyframes,
+/// which hands the sinks their records, then played from the last one to its end, with `run`
+/// (the game's schedule, which loads what a sink kept) after each seek and step; the client is
+/// then emptied. The ticks it applied after the last seek, or the first refusal.
+pub fn replay_file_seeking(
+    registry: &std::sync::Arc<ReplicationRegistry>,
+    channels: ReplicationChannels,
+    world: &mut World,
+    bytes: &[u8],
+    install: impl FnOnce(&mut ReplicationClient) -> Result<(), ReplicationError>,
+    run: impl FnMut(&mut World),
+) -> Result<u64, ReplicationError> {
+    let mut client = ReplicationClient::new(std::sync::Arc::clone(registry), channels);
+    let played = seek_and_play(registry, &mut client, world, bytes, install, run);
+    client.playback_clear(world);
+    clear(registry, world);
+    played
+}
+
+fn seek_and_play(
+    registry: &std::sync::Arc<ReplicationRegistry>,
+    client: &mut ReplicationClient,
+    world: &mut World,
+    bytes: &[u8],
+    install: impl FnOnce(&mut ReplicationClient) -> Result<(), ReplicationError>,
+    mut run: impl FnMut(&mut World),
+) -> Result<u64, ReplicationError> {
+    install(client)?;
+    let mut reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), registry)?;
+    let keyframes: Vec<u64> = reader.keyframes().take(MAX_FUZZ_SEEKS).collect();
+    for tick in keyframes {
+        reader.seek(client, world, tick)?;
+        run(world);
+    }
+    let mut ticks = 0;
+    loop {
+        match reader.step_into(client, world, 1)? {
+            0 => return Ok(ticks),
+            n => ticks += u64::from(n),
+        }
+        run(world);
+    }
+}
+
 /// A server's `SpawnBatch` (REPL-10) on a fresh client that has not joined yet, which is then
 /// emptied: the entities it spawned, or the refusal. Checked whole before anything is applied.
 pub fn client_batch(

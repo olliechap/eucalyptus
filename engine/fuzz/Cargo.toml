@@ -123,6 +123,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "voxel_replay_file"
+path = "fuzz_targets/voxel_replay_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "voxel_page_assembly"
 path = "fuzz_targets/voxel_page_assembly.rs"
 test = false

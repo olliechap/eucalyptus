@@ -38,8 +38,19 @@ const PAGE: u8 = 1;
 const PAGE_HEADER: usize = 1 + 1 + 2 + 2 + 4 + 2 + 2;
 /// The region bytes one page record holds.
 const PAGE_BYTES: usize = MAX_KEYFRAME_RECORD_BYTES - PAGE_HEADER;
-/// The most bytes a seed holds over every region: the largest cap a source may have.
+/// The most region bytes a keyframe carries: the largest cap a source may have.
 const MAX_SEED_BYTES: usize = *KEYFRAME_EXT_MAX_BYTES_RANGE.end() as usize;
+/// What a seed charges for a region when it first sees it, beside its page table: the map entry
+/// and its share of the map's nodes (VOX-16).
+const REGION_CHARGE: usize = 128;
+/// What a seed charges for each page a region names when it first sees the region: the page
+/// table's slot (VOX-16).
+const PAGE_SLOT_CHARGE: usize = std::mem::size_of::<Option<Vec<u8>>>();
+/// The most a seed holds, its tables and entries charged with its pages' bytes (VOX-16): five
+/// times [`MAX_SEED_BYTES`], so a keyframe at the largest cap whose every region is a single
+/// chunk edit (28 bytes, 42 with its page header) still fits whole, and a crafted file of tiny
+/// or empty pages under new keys is refused at it, before anything is allocated.
+pub const MAX_SEED_HELD: usize = 5 * MAX_SEED_BYTES;
 
 /// Adds the voxel keyframe source to a server, before it records. A server with no
 /// [`VoxelNetServer`] writes only the `begin` record.
@@ -116,7 +127,12 @@ pub(crate) fn write_region(
     seq: u32,
     bytes: &[u8],
 ) -> bool {
-    let pages = bytes.len().div_ceil(PAGE_BYTES).max(1);
+    // An empty region is not an encoding; the sink refuses an empty page (VOX-16).
+    if bytes.is_empty() {
+        out.leave_out();
+        return false;
+    }
+    let pages = bytes.len().div_ceil(PAGE_BYTES);
     let Ok(count) = u16::try_from(pages) else {
         out.leave_out();
         return false;
@@ -164,11 +180,14 @@ impl SeedRegion {
 
 /// The voxel state a replay seek's keyframe held, which the follow loads at its next run and
 /// empties (REPL-41). Each keyframe's `begin` record replaces it whole, so two seeks before a
-/// follow run leave only the second one's.
+/// follow run leave only the second one's. It holds at most five times the largest keyframe cap, its page
+/// tables and map entries counted (VOX-16).
 #[derive(Debug, Default)]
 pub struct ReplayRegionSeed {
     pub(crate) tick: Option<u64>,
     pub(crate) regions: BTreeMap<(u8, [u16; 2]), SeedRegion>,
+    /// What the seed holds: every region's entry and page table, charged when the region is
+    /// first seen, and every page's bytes.
     bytes: usize,
 }
 
@@ -217,21 +236,36 @@ pub(crate) fn read_regions(world: &mut World, tick: u64, record: &[u8]) -> Resul
             if pages == 0 || page >= pages || pages > MAX_SEED_BYTES.div_ceil(PAGE_BYTES) {
                 return Err(format!("a region page {page} of {pages}"));
             }
-            if seed.bytes + bytes.len() > MAX_SEED_BYTES {
-                return Err("region pages past the largest keyframe cap".into());
+            // The source writes every page full but the last, and no page empty (VOX-16).
+            let last = page + 1 == pages;
+            if bytes.is_empty() || bytes.len() > PAGE_BYTES || (!last && bytes.len() < PAGE_BYTES) {
+                return Err(format!(
+                    "a region page {page} of {pages} of {} bytes",
+                    bytes.len()
+                ));
             }
-            let region = seed
-                .regions
-                .entry((field, coord))
-                .or_insert_with(|| SeedRegion {
-                    seq,
-                    pages: vec![None; pages],
-                });
-            if region.seq != seq || region.pages.len() != pages || region.pages[page].is_some() {
+            let key = (field, coord);
+            // A new region's entry and page table are charged before they are allocated.
+            let table = match seed.regions.get(&key) {
+                Some(_) => 0,
+                None => REGION_CHARGE + pages * PAGE_SLOT_CHARGE,
+            };
+            if seed.bytes + table + bytes.len() > MAX_SEED_HELD {
+                return Err("region pages past the seed's bound".into());
+            }
+            if let Some(region) = seed.regions.get(&key)
+                && (region.seq != seq
+                    || region.pages.len() != pages
+                    || region.pages[page].is_some())
+            {
                 return Err("pages of one region that disagree".into());
             }
+            let region = seed.regions.entry(key).or_insert_with(|| SeedRegion {
+                seq,
+                pages: vec![None; pages],
+            });
             region.pages[page] = Some(bytes.to_vec());
-            seed.bytes += bytes.len();
+            seed.bytes += table + bytes.len();
             Ok(())
         }
         _ => Err("a record that is neither a begin nor a region page".into()),
@@ -343,6 +377,84 @@ mod tests {
         write_cached_region(&mut last, &mut cache, &mut out, region(5, 1), || None);
         assert_eq!(out.written_for_tests().1, 1);
         assert!(cache.is_empty());
+    }
+
+    /// A page record: `pages` pages of a region at `coord`, this one `page`, of `len` bytes.
+    fn page_record(coord: [u16; 2], page: u16, pages: u16, len: usize) -> Vec<u8> {
+        let mut r = vec![PAGE, 1];
+        r.extend_from_slice(&coord[0].to_le_bytes());
+        r.extend_from_slice(&coord[1].to_le_bytes());
+        r.extend_from_slice(&1u32.to_le_bytes());
+        r.extend_from_slice(&page.to_le_bytes());
+        r.extend_from_slice(&pages.to_le_bytes());
+        r.resize(PAGE_HEADER + len, 7);
+        r
+    }
+
+    fn coord(k: usize) -> [u16; 2] {
+        [k as u16, (k >> 16) as u16]
+    }
+
+    /// VOX-16 (batch 54 S1): an empty page, a page over a page's bytes, and a page short of a
+    /// page's bytes that is not its region's last are refused; and tiny pages under new keys,
+    /// each charging its region's entry and page table, are refused at the seed's bound, which
+    /// covers what the seed holds and not only its payload.
+    #[test]
+    fn empty_and_short_pages_under_new_keys_are_refused_at_the_charged_bound() {
+        let mut world = seeded(&[vec![BEGIN]], 5).unwrap();
+        for k in 0..1000 {
+            assert!(read_regions(&mut world, 5, &page_record(coord(k), 0, 1, 0)).is_err());
+        }
+        assert_eq!(world.resource::<ReplayRegionSeed>().unwrap().regions(), 0);
+        let over = page_record([0, 0], 0, 1, PAGE_BYTES + 1);
+        assert!(read_regions(&mut world, 5, &over).is_err());
+        let short = page_record([0, 0], 0, 2, PAGE_BYTES - 1);
+        assert!(read_regions(&mut world, 5, &short).is_err(), "not the last");
+        read_regions(&mut world, 5, &page_record([0, 0], 1, 2, 1)).unwrap();
+        read_regions(&mut world, 5, &page_record([0, 0], 0, 2, PAGE_BYTES)).unwrap();
+
+        let mut world = seeded(&[vec![BEGIN]], 5).unwrap();
+        let per_region = REGION_CHARGE + PAGE_SLOT_CHARGE + 1;
+        let fits = MAX_SEED_HELD / per_region;
+        let mut accepted = 0;
+        for k in 0..fits + 10 {
+            if read_regions(&mut world, 5, &page_record(coord(k), 0, 1, 1)).is_err() {
+                break;
+            }
+            accepted += 1;
+        }
+        assert_eq!(accepted, fits, "refused at the bound, not before");
+        let seed = world.resource::<ReplayRegionSeed>().unwrap();
+        assert_eq!(seed.regions(), fits);
+        assert!(seed.bytes <= MAX_SEED_HELD);
+        // A region that names many pages charges its whole table before its first page.
+        let pages = MAX_SEED_BYTES.div_ceil(PAGE_BYTES) as u16;
+        let wide = page_record(coord(fits + 20), pages - 1, pages, 1);
+        assert!(read_regions(&mut world, 5, &wide).is_err());
+    }
+
+    /// VOX-16: the source's output still fits the sink whole: a keyframe at the largest cap
+    /// whose every region is the smallest encoding a region has (one chunk edit of one column,
+    /// 28 bytes).
+    #[test]
+    fn a_keyframe_of_the_smallest_regions_at_the_largest_cap_is_read_whole() {
+        let len = 28;
+        let regions = MAX_SEED_BYTES / (PAGE_HEADER + len);
+        let mut out = KeyframeOut::for_tests(MAX_SEED_BYTES);
+        let bytes = vec![3u8; len];
+        for k in 0..regions {
+            assert!(write_region(&mut out, 1, coord(k), 1, &bytes));
+        }
+        let (recs, refused) = out.written_for_tests();
+        assert_eq!((recs.len(), refused), (regions, 0));
+        let mut world = seeded(&[vec![BEGIN]], 9).unwrap();
+        for r in &recs {
+            read_regions(&mut world, 9, r).unwrap();
+        }
+        assert_eq!(
+            world.resource::<ReplayRegionSeed>().unwrap().regions(),
+            regions
+        );
     }
 
     #[test]

@@ -78,6 +78,22 @@ pub use server::{
 
 pub use euc_voxel_data::{VoxelChunks, VoxelEdit};
 
+/// Entry points for the keyframe sink's allocation test and fuzzing (VOX-16). Not an API.
+#[doc(hidden)]
+pub mod fuzz {
+    pub use crate::keyframe::MAX_SEED_HELD;
+
+    /// One keyframe record into the sink, as a seek's keyframe hands it: what
+    /// [`crate::add_voxel_keyframe_sink`] installs.
+    pub fn keyframe_record(
+        world: &mut euc_ecs::World,
+        tick: u64,
+        record: &[u8],
+    ) -> Result<(), String> {
+        crate::keyframe::read_regions(world, tick, record)
+    }
+}
+
 /// The replication class of a field's region entities, whose radius is
 /// [`VoxelNetDesc::region_radius_m`].
 pub const REGION_CLASS: &str = "voxel_region";
