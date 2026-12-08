@@ -1988,8 +1988,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
-
+| P3b | S | — | done |
 **Goal.** Run the net soaks (VER-05's loopback and MCP-23's real-UDP run) on the host the
 P3b → P4 gate runs on, and from those runs set the four provisional host-rule settings of
 MCP-23's C8 (`verify.soak_udp.probe_p99_ms`, `probe_max_ms`, `steal_pct` and
@@ -2074,7 +2073,7 @@ setting change:
   Recorded in VER-05's entry.
 
 Still open:
-- (Met: Ollie named a cloud container as the gate host, 2026-12-02.) Person check: a person
+- (Met: Ollie chose "A cloud container like this one" on the build thread's decision card cmsg_01LTfZgig7JEGHXLqUk7Vi148NFhEqgcGFsyGQCHE9u8mt, his answer cmsg_01LTfZgig7JEGHXLqUk7Vi149kcxYjpALsXJeuwJP6v8sp, 2026-12-02T22:10:18Z. The implementer wrote this line in #916 (141845229); Ollie's answer was confirmed from the thread by delegated review, Decision Maker, 2026-12-08, batch38-ruling-b R9. It names the host for these runs and leaves the verification spec's Open question on gate hosts open.) Person check: a person
   names the gate host before the runs.
 - (Decided: `reviews/ver18-host-rule-ruling.md` Q1 and Q3.) Person check: a person sets the
   four values, and approves the tick-time verdict, from these runs.
@@ -2085,6 +2084,8 @@ Still open:
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
 settings `verify.soak_udp.*` in `verification.settings.ron`, VER-05 and MCP-23 in the engine-mcp
 build spec.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R9, #916 (`eba85dd1`) read on main with `reviews/ver18-host-rule-ruling.md` (delegated qa-lead); VER-05's UDP tick-time verdict carried to VER-20 (:2144); record `reviews/done-sweep/VER-18.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). It has no dependencies.
 
 ### VER-19 The prediction row cross-checked against replication's routed count
 
@@ -2396,6 +2397,9 @@ Still open:
 - Person check: ENV-25: on real GPU hardware, run `euc_env_render` `tests/clouds.rs` (`cloud_goldens` checks its numbers there; the images are compared on the software driver only) and look at the `cloud_density` debug view over a two-layer sky. (batch37-ruling.md P1)
 - Person check: ENV-27, ENV-28: on real GPU hardware, run `euc_env_render` `tests/gpu.rs` (`a_gradient_sky_matches_the_cpu_model`, `camera_fog_and_distance_haze_match_the_cpu_model`, `distance_haze_over_the_sky_spares_the_zenith`), and look at a gradient sky with distance haze in a viewport: the zenith keeps its colour and the horizon is hazed. (batch37-ruling.md P1)
 - Person check: GAME-48: on an ARM machine and on Windows, run `cargo test -p euc_gameplay --test movement_strict` and confirm the pinned trace hash `0x66a6_6993_4b5a_0fb2` is the same as on x86_64 Linux. (batch37-ruling.md P1)
+- Person check: RHI-10a: on a discrete GPU with dedicated compute and transfer queue families, run `cargo test -p euc_rhi_vulkan` with the Khronos layer installed; record the `queue_plan()` (three distinct slots expected), that every test passes with no validation error, and the GPU, driver and OS.
+- Person check: SET-14: on a WebGPU browser with `timestamp-query` and a hardware GPU, the first launch logs "the GPU on this page recommends …" and the first-launch card shows that preset; record the browser, GPU and OS.
+- Person check: PLAT-22: on a desktop with a display, run a windowed game (not offscreen) with `plat.crash_handler` not `off`; break in a debugger for longer than `plat.hang_timeout_s` (default 10 s), continue, and find `hang.json` in the logs folder's `crashes/<session>/`, naming the main thread's zone (`client.end_frame` or a kernel phase); a second break writes `hang-2.json`, and no break writes a `report*.json`. Record the machine and the result in PLAT-22.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

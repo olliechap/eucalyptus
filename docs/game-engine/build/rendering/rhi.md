@@ -752,13 +752,14 @@ Still open:
 - Debug names on Vulkan objects from labels (`vkSetDebugUtilsObjectNameEXT`), for captures.
 - Submits from several threads at once without the one submit lock (RHI-11).
 - A real loss on a real driver (lavapipe cannot lose a device).
-- Person check: the `unsafe` allowance in `euc_rhi_vulkan/Cargo.toml` (`unsafe_code = "allow"`,
-  README §7.3 lists `euc_rhi*`); Miri cannot run foreign calls, so the lavapipe tests run every
-  block instead of the Miri or loom test §7.3 names.
-- Person check: the new crate's `layers.ron` entry (L2) and the peer edge
-  `("euc_rhi_vulkan", "euc_rhi")`.
-- Person check: the queue plan and the timeline on a discrete GPU with dedicated compute and
-  transfer families (lavapipe has one family with one queue, so every kind shares it there).
+- The `unsafe` allowance and the `layers.ron` entry (L2) with the peer edge are approved
+  (architect, delegated, 2026-12-08, `reviews/p4-pr895-retro-review.md`); the lavapipe tests
+  under the Khronos layer stand in for §7.3's Miri test, and BUILD-40 makes the gate run the
+  layer.
+- Held for RHI-37: timeline wait and signal values are not kept within
+  `maxTimelineSemaphoreValueDifference` (`reviews/done-sweep/batch38-ruling-a.md`).
+- Carried to VER-23: the queue plan and the timeline on a discrete GPU with dedicated compute and
+  transfer families.
 
 ### RHI-10b Vulkan memory: TLSF heaps, buffers, textures and aliasing
 
@@ -2248,6 +2249,48 @@ before `map_async`. No engine caller reads one buffer from two threads today.
 **Review.** `euc_rhi` is protected (architect).
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
+
+### RHI-37 Timeline values stay within the driver's value difference
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | RHI-10a | todo |
+
+**Goal.** Filed by the RHI-10a retro review (`reviews/p4-pr895-retro-review.md`, M1 and L1).
+Vulkan requires each wait and signal value on a timeline semaphore to differ from the
+semaphore's current value, and from any outstanding wait or signal on it, by at most
+`maxTimelineSemaphoreValueDifference` (at least 2^31−1; VkSubmitInfo2's value-difference
+rules). `euc_rhi_vulkan`'s `Queue::submit` takes fence values from the caller and checks only
+that a signal raises its fence, so a safe call (a fence at 0 signalled with `1 << 40`) reaches
+`vkQueueSubmit2` out of range; and each queue's semaphore is signalled with the device-wide
+serial, so a queue left idle while others submit 2^31 times is signalled past the difference.
+lavapipe's limit is so large that ci cannot see either.
+
+**Scope.**
+- Read `maxTimelineSemaphoreValueDifference` (`VkPhysicalDeviceVulkan12Properties`) into the
+  adapter.
+- In `Queue::submit`, under the submit lock and before anything reaches Vulkan, refuse with
+  `ValidationKind::FenceOrder` (no serial taken, no fence changed) a signal or wait value more
+  than the difference away from the fence's current value (read from its semaphore).
+- Keep each queue's semaphore within the difference of the serial it is next signalled with:
+  a queue with nothing pending that has fallen more than half the difference behind is raised
+  from the host (`vkSignalSemaphore`) to the newest completed serial first, or another rule its
+  SAFETY comment names.
+- On `VK_ERROR_DEVICE_LOST` from `vkQueueSubmit2`, retire the batch's command pools at the
+  serial instead of resetting them; they are destroyed with the device.
+- The `queue_submit2` SAFETY comment names the value-difference rules it now relies on.
+
+**Tests.** With the limit as a parameter, so the tests bite on lavapipe: a signal past it is
+refused with `FenceOrder`, takes no serial and leaves the fence; a wait past it is refused; an
+idle queue's semaphore is raised before a far signal; the existing unit, CTS and `vulkan.rs`
+tests pass with the Khronos layer installed and clean.
+
+**Done when.** `cargo test -p euc_rhi_vulkan` with the Khronos layer installed;
+`cargo run -p xtask -- ci`.
+
+**Review.** `euc_rhi*` is protected: an architect read of the new checks and SAFETY text.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (Synchronisation), RHI-10a.
 
 ### RHI-28 Staging failure paths and size arithmetic
 

@@ -1150,8 +1150,7 @@ includes them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | MCP-17 | review |
-
+| P3c | XS | MCP-17 | done |
 **Goal.** The audit entry for any tool argument that parses as a URL with userinfo records it with
 the userinfo replaced, so a credential `games_create` refuses never lands in `.eucalyptus/audit.jsonl`.
 Ordered by the MCP-17 PR review (`reviews/mcp17-pr254-review.md`:55). Off the P3b → P4 gate. Filed by
@@ -1171,6 +1170,8 @@ after the authority and scp-style `user@host:path` are unchanged. Tests:
 in `euc_engine_mcp`: three `games_create` calls refused for a credential in `engine_git` (a
 password, a bare token) and `template_git` leave no token in `audit.jsonl`, and each entry keeps
 the URL as `https://REDACTED@host/...`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R7, #916 (`eba85dd1`) read on main; record `reviews/done-sweep/MCP-25.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### MCP-26 Session access guards
 

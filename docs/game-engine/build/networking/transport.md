@@ -1969,8 +1969,7 @@ review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-22, TRAN-04 | review |
-
+| P4 | S | MCP-22, TRAN-04 | done |
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-22 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C1). No crate reads a
 session value yet, and none of the `Session` settings is `live`, so `session_open` refuses every
 key. TRAN-04's Goal and the transport module spec say the session builder maps
@@ -1992,14 +1991,15 @@ client endpoint is left as it was. It takes only a `SessionValues`, which Play, 
 test or a server's launch arguments make, each checked against the catalogue;
 `TransportConfig::from_settings` still never reads the key, so a saved value, a project, remote
 config or a player cannot reach it. `net.allow_insecure` is now `live: true`, so `session_open`
-accepts it. `TRANSPORT_SETTINGS` holds the transport's settings file for catalogue checks. Tests in
+accepts it. (TRAN-37 took `live` off again until a caller reads it: on main `session_open` refuses the
+key.) `TRANSPORT_SETTINGS` holds the transport's settings file for catalogue checks. Tests in
 `tests/transport.rs`: `a_tools_session_with_allow_insecure_accepts_a_dev_token` (connects with
 `tools`, refused without it, refused when off or absent, a client untouched) and
 `resolved_values_never_reach_allow_insecure`; `settings_cannot_enable_insecure_tokens` still
 passes. Still open:
-- Person check: the security read this WP names (only a `tools` build's session builder can turn
-  it on; no saved value, remote config or player can).
+- Security read on record (`reviews/p4-pr927-postmerge-review.md` L1); networking read made (delegated, 2026-12-08).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK); record `reviews/done-sweep/TRAN-29.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693). Every dependency is `done`.
 
 ### TRAN-30 Allocation-counting tests count only the measuring thread
 

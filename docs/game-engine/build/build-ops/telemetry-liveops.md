@@ -355,7 +355,7 @@ Still open:
 - Carried from PLAT-02 (provisional dependency), now owned by PLAT-21 (`reviews/done-sweep/batch23-ruling-a.md` Part 2): its two Person checks, the Windows run of
   `cargo test -p euc_platform --test crash`, and the review of the signal path in
   `euc_platform/src/crash.rs`. This WP adds nothing between the handler's entry and the
-  re-raise: the modules are gathered at install.
+  re-raise: the modules are gathered at install. (PLAT-21 is done: the Windows run met 2026-12-03 and the exception-path review met, batch38-ruling-b R8.)
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch7-ruling-a.md` A2, cleared by `reviews/done-sweep/batch23-ruling-a.md` Part 2 (PLAT-02 and PKG-03 are done; its files are unchanged since the A2 read), with its two Person checks met (delegated) and PLAT-02's carried checks pointed at PLAT-21; record `reviews/done-sweep/TELE-06.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 

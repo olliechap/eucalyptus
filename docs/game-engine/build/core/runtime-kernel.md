@@ -610,8 +610,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | IO-12 | review |
-
+| P4 | S | IO-12 | done |
 **Scope.** After IO-12 a windowed game has the client's pool (content decode) and its `App`'s
 pool, each `kernel.workers` threads. `App` can be built over an existing `Arc<JobSystem>`, and the
 client shares its pool with the game's `App`, its `SimJobs` and its content, so the process runs
@@ -651,6 +650,7 @@ Still open:
   and Play's Simulate are separate paths), so nothing a starter writes calls `Client::app`;
   a game that runs both uses it.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK); post-merge read `reviews/p4-pr935-postmerge-review.md`, its asks built by KERN-41 (`reviews/p4m-pr938-review.md`); record `reviews/done-sweep/KERN-15.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693). Every dependency is `done`.
 
 ### KERN-16 2D clients without the world stack
 

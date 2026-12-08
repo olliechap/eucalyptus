@@ -2965,8 +2965,7 @@ to "missed on a 2.10 GHz host, met on a 2.30 GHz host" with commits.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-09 | review |
-
+| P4 | S | REPL-09 | done |
 **Goal.** Off the P3b → P4 gate. Filed by the REPL-09 ruling (`reviews/done-sweep/batch15-ruling-a.md` A5). The replay writer's
 hand-over pool is 8 buffers of 32 KB: at real time about 1.3 s of the spec model's stream (0.8 s for
 the heavy fixture), and a sink that stalls longer (a cloud disk's fsync, a network sink) stops the
@@ -2996,10 +2995,12 @@ its 8 buffers, since it waits instead. A recording that stops for lack of a buff
 `a_stall_inside_the_headroom_keeps_recording_and_one_past_it_stops_once` (a 3 s headroom at about
 241 KB/s gives 24 buffers; a 2 s stall keeps recording, a 5 s stall stops once, 2 to 4 s in). The
 ticks are paced by tick count against the measured rate, not by a wall clock. Still open:
-- Person check: a networking review (module rule 4).
+- Networking review made (delegated, 2026-12-08, `reviews/done-sweep/batch38-ruling-a.md`).
 - The first second of a recording still has only the 8-buffer pool (about 1 s of the spec model's
   stream), so a sink that stalls at the very start can stop it sooner than the headroom.
-- The stall test was timing-dependent and the pool's size could vary by one buffer; REPL-44 fixes both.
+- The stall test was timing-dependent and the pool's size could vary by one buffer; REPL-44 fixes both. Confirmed at 356e91b5: 0 failures in 300 runs and in 600 under load.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK); security read `reviews/p4-pr927-postmerge-review.md`, its M1 built by REPL-43 (`reviews/p4m-pr943-review.md`), the stall test by REPL-44 (`reviews/p4m-pr938-review.md`); record `reviews/done-sweep/REPL-36.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693). Every dependency is `done`.
 
 ### REPL-37 Replication tooling follow-ups
 

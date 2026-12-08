@@ -32,7 +32,7 @@
 - `haptic_asset.rs`: `HapticAsset` with a track per motor, trigger effects and a two-motor
   fallback; `HapticsPlayer::play_asset` and `HapticCaps` per pad (INPUT-07, done).
 - `gyro.rs`: `GyroLook` with stationary calibration, local, player and world space and flick
-  stick, off by default, fed by platform's `RawInputKind::PadMotion` (INPUT-06, review).
+  stick, off by default, fed by platform's `RawInputKind::PadMotion` (INPUT-06, done).
 - **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, haptic assets through the asset
   database, accessibility, late latch for gamepad look and gyro still in the ring, a pad motion backend, per-event
   latency stats.
@@ -149,8 +149,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | PLAT-05 | review |
-
+| P3a | M | PLAT-05 | done |
 **Goal.** Gyro aiming with calibration and a flick-stick mode for pads that report motion.
 
 **Tests.** Calibration unit tests; flick-stick turns to the stick angle.
@@ -169,6 +168,8 @@ live with the first motion backend. Mode automatic waits for handheld detection,
 flick stick are off by default. Not yet: a motion backend (PLAT-10, with handheld detection,
 the ring policy and the five rows going live), late latch of gyro still in the ring, IMU
 goldens, sensor-fused gravity, the ratcheting button.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R1, #221 approved at its second recheck (`reviews/input06-pr221-review.md`, 31e335c), "Off by default" read on main (handhelds' automatic gyro is PLAT-10's decision 7); record `reviews/done-sweep/INPUT-06.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### INPUT-07 Haptic assets and adaptive triggers
 

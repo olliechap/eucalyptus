@@ -458,8 +458,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | DIAG-07 | review |
-
+| P4 | S | DIAG-07 | done |
 **Goal.** Filed by DIAG-07. The spec's agent surface has `diag.capture_start` (`{label}` to
 `{capture_id}`) and `diag.capture_stop` (`{capture_id}` to the file paths), behind the `capture`
 permission and audited. Add them, and a read-only `diag.captures` listing, to this crate's
@@ -473,7 +472,7 @@ item 18).
 `CaptureSession`, `list_captures` and `prune_captures`: `diag_capture_start` (`{label}` to
 `{capture_id}`, `capture-<n>`; refused while one runs), `diag_capture_stop` (`{capture_id}` to the
 folder, each file's name, path and bytes, the frames, and the captures pruned past
-`diag.capture_keep`; an id that is not running is refused at `/capture_id`), both under
+the default keep (20; DIAG-14 makes it the project's `diag.capture_keep`); an id that is not running is refused at `/capture_id`), both under
 `Permission::Capture`, and the read-only `diag_captures` (`WorldRead`: the kept captures newest
 first and the running id). The registry's audit log records every call. The surface is `Clone`
 over shared state, so a host keeps a clone and calls `CaptureSurface::sample` once a frame;
@@ -487,6 +486,7 @@ capture flag, the list names it). Still open:
 - Sampling a headless session's metrics, once sessions have a metric registry.
 - DIAG-14 carries the post-merge security read's L1 and L2 (`reviews/p4-pr930-postmerge-sec.md`).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK); security read `reviews/p4-pr930-postmerge-sec.md`, its asks carried by DIAG-14; record `reviews/done-sweep/DIAG-11.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693; `a_capture_starts_samples_stops_and_is_listed` L2598). Every dependency is `done`.
 
 ### DIAG-12 The capture log redacts more private field names
 

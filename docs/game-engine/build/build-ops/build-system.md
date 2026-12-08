@@ -1484,8 +1484,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
-
+| P3b | S | — | done |
 **Goal.** Filed by the batch 30 done ruling (`reviews/done-sweep/batch30-ruling.md` Q8 and F3). Eighteen commits reached main with
 no PR (`Harness: opencode`), so they skipped `xtask ci`, the only gate, and their protected paths
 lost their owners. `xtask check-provenance` reads `git log` from a recorded base. Every commit
@@ -1530,6 +1529,8 @@ step. The done-sweep record generator is a thread's procedure, not code in this 
 should run `check-provenance --wp <ID>` for each WP before listing it. Protected paths:
 `engine/ci/pre-merge.ron` (qa-lead). Not done here: branch protection for `main` (an owner
 action).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R5, #916 (`eba85dd1`) read on main, with the qa-lead's `pre-merge.ron` approval (`reviews/pr916-review.md`, Addendum: qa-lead); provenance green at 356e91b5 (0 bare); record `reviews/done-sweep/BUILD-32.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). It has no dependencies.
 
 ### BUILD-33 ci runs the wasm-only tests
 
@@ -1714,8 +1715,7 @@ Snapshots shared across machines need the system C toolchain in the key: `cc --v
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | BUILD-08 | review |
-
+| P3b | S | BUILD-08 | done |
 **Goal.** Filed from the VOX-08b review (`reviews/p4m-b16b-pr859-review.md` S5). rustdoc with
 `-D warnings` and the fuzz workspace's clippy fail on main, and `xtask ci` runs neither, so both
 regress unseen. Fix the failures and add both to ci.
@@ -1782,26 +1782,6 @@ scratch crate, and a lint in the fuzz library. `xtask ci` lists both steps in it
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md); BUILD-08 (the pipeline as
 data); RHI-20 and REPL-28 (the fuzz workspace).
 
-### BUILD-37 ci runs every test target that needs a feature
-
-| Milestone | Size | Depends on | Status |
-|---|---|---|---|
-| P4m | XS | TELE-23 | todo |
-
-**Goal.** Filed by the TELE-23 done ruling (`reviews/done-sweep/batch34-ruling.md` F1, Q7). "test telemetry net"
-(`engine/ci/pre-merge.ron`:73) runs `cargo test -p euc_telemetry --features net --test net_adapters`,
-so `tests/net_host.rs` (TELE-23's, `required-features = ["net"]`) is compiled by "clippy telemetry
-net" but never run. The P4m sweep found the same gap through DIAG-10's record (`reviews/done-sweep/batch-m5-ruling.md` F2, which also names `a_link_that_vanishes_without_an_event_is_let_go`); this WP is that filing. Make the step run every test target of the crate with the feature (`--tests`),
-or add `--test net_host`. Add an `xtask` check, beside the test-hooks or no-default checks, that
-fails when a `[[test]]` target with `required-features` is run by no step of `pre-merge.ron`; it
-allows bins and examples.
-
-**Tests.** The step's run includes `net_host`'s 4 tests; the check fails on a fixture workspace with
-an unrun feature-gated test and passes once a step names it. `engine/ci` is a qa-lead path: the
-qa-lead approves the step change at the WP's review.
-
-**Spec.** [build-system.md](../../modules/build-ops/build-system.md), TELE-23.
-
 **Built.** Every rustdoc failure is fixed in place, with no lint allowed and no public API
 changed: links to private items and links that did not resolve became code (`` `NAME` ``), or
 were pointed at the item (`AudioEngine::set_mix_settings`); the four names that are two kinds of
@@ -1822,6 +1802,28 @@ path: `engine/ci/pre-merge.ron` (qa-lead), approved in `reviews/pr916-review.md`
 qa-lead). Coverage limit: rustdoc runs for the host target only and `DOCUMENTED_ALONE` is a fixed
 list, so `cfg(windows)` and `wasm32` docs (PLAT-21's Windows module among them) are not
 link-checked. The fuzz workspace's lock is not committed, so the fuzz step can drift (BUILD-39).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R6, #916 (`eba85dd1`) read on main, with the qa-lead's approval of both steps; BUILD-39 filed for the fuzz lock; record `reviews/done-sweep/BUILD-36.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
+
+### BUILD-37 ci runs every test target that needs a feature
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | TELE-23 | todo |
+
+**Goal.** Filed by the TELE-23 done ruling (`reviews/done-sweep/batch34-ruling.md` F1, Q7). "test telemetry net"
+(`engine/ci/pre-merge.ron`:73) runs `cargo test -p euc_telemetry --features net --test net_adapters`,
+so `tests/net_host.rs` (TELE-23's, `required-features = ["net"]`) is compiled by "clippy telemetry
+net" but never run. The P4m sweep found the same gap through DIAG-10's record (`reviews/done-sweep/batch-m5-ruling.md` F2, which also names `a_link_that_vanishes_without_an_event_is_let_go`); this WP is that filing. Make the step run every test target of the crate with the feature (`--tests`),
+or add `--test net_host`. Add an `xtask` check, beside the test-hooks or no-default checks, that
+fails when a `[[test]]` target with `required-features` is run by no step of `pre-merge.ron`; it
+allows bins and examples.
+
+**Tests.** The step's run includes `net_host`'s 4 tests; the check fails on a fixture workspace with
+an unrun feature-gated test and passes once a step names it. `engine/ci` is a qa-lead path: the
+qa-lead approves the step change at the WP's review.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md), TELE-23.
 
 ### BUILD-39 The fuzz workspace builds from a committed lock
 
@@ -1865,3 +1867,28 @@ BUILD-36.
 4. `#![forbid(unsafe_code)]` in `euc_build` and `xtask`.
 5. A new third-party dependency is a proposal until a person records the licence check (and a
    `cargo vet` audit once vet is set up).
+
+### BUILD-40 ci needs the Khronos validation layer where it needs a GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | — | todo |
+
+**Goal.** Filed by the batch 38 ruling (`reviews/done-sweep/batch38-ruling-a.md`, RHI-10a). The
+full ci at 356e91b5 printed "validation layer not installed" (L12200): the Vulkan backend's
+suite, whose Built texts (RHI-10a to RHI-10c) and `unsafe` allowance rest on the Khronos layer
+being on and clean, ran without it on the gate host. Miri cannot run foreign calls, so the layer
+is the only automatic check of Vulkan valid usage.
+
+**Scope.** `CONTRIBUTING.md`'s Linux packages gain `vulkan-validationlayers`. Where `xtask ci`
+sets `EUC_REQUIRE_GPU=1` because a Vulkan driver is installed, it also requires
+`VK_LAYER_KHRONOS_validation` to be listed by the loader, and fails naming the package unless
+`--allow-missing vk-validation` is passed, which the last line reports as `--allow-missing deny`
+does.
+
+**Tests.** An `xtask` unit test of the decision: driver and layer present, driver without the
+layer (refused, and allowed with the flag), no driver (not required).
+
+**Done when.** `cargo run -p xtask -- ci` on a host with the package prints "Vulkan CTS runs on …,
+validation layer on" and ends `ci ok`.
+

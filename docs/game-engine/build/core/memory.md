@@ -1151,8 +1151,7 @@ Architect approval of `euc_memory` (`src/profile.rs`, `src/lib.rs`) for `532ba05
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MEM-06, PLAT-24 | review |
-
+| P4 | S | MEM-06, PLAT-24 | done |
 **Goal.** Filed by the PLAT-24 done ruling (`reviews/done-sweep/batch27-ruling-B.md` A6; `reviews/done-sweep/retro-PLAT-24.md` S1). Memory, with platform. A
 browser has no virtual memory, so on wasm32 `sys::reserve` allocates a `VirtualRange`'s whole
 reserve zeroed, `commit` does nothing, and the tag is charged only for commits: budgets and pressure
@@ -1181,10 +1180,12 @@ more fails its allocation with `OutOfMemory`. Native builds and Miri are unchang
 (`#[wasm_bindgen_test]`, in `xtask wasm-test`'s required list; natively it checks the 64 MB
 reserve and a partial commit): opening commits nothing and takes no linear memory, the first
 allocation takes and charges exactly 16 MB, and releasing the cell returns the charge. Still open:
-- Person check: whether 16 MB a cell suits the P4w 3D slice's cells, or wants a web setting of
-  its own.
+- Carried to WPART-34: MEM-20 made the cap a setting (`mem.web_cell_arena_reserve_mb`); its default against
+  the P4w 3D slice's cells, and the caller that reads it.
 - MEM-20 carries the post-merge review's findings (`reviews/p4-pr930-postmerge-memory.md`): the
-  first allocation's alignment past a page, the web backend under Miri, and the cap as a setting.
+  first allocation's alignment past a page, the web backend under Miri, and the cap as a setting: built (MEM-20, MEM-21).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK WITH FILING, WPART-34); `euc_memory` approved at `reviews/p4-pr930-postmerge-memory.md`:128, the must-fix built by MEM-20 and MEM-21 (`reviews/p4m-pr938-review.md`, `reviews/p4m-pr940-review.md`); record `reviews/done-sweep/MEM-19.md`, on the full ci with Miri and wasm tests at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693). Every dependency is `done`.
 
 ### MEM-20 A web range's first allocation is aligned to its real block
 

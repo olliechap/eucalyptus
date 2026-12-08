@@ -606,8 +606,7 @@ cross-module readers printed, rather than also requiring the owning module to li
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-34 | review |
-
+| P4w | M | RHI-34 | done |
 **Goal.** Filed by the #907 review (`reviews/p4w-pr907-review.md` C3). On a page every hardware
 GPU gets no recommended preset. The browser reports no video memory (`vram_mb` is 0), and
 `run_timed_pass` refuses on a page (it cannot wait), so `known_facts` returns `None` and
@@ -657,13 +656,14 @@ Still open:
   still gets no recommended preset, and the client says so.
 - The first frames on a page draw at the store's defaults until the ranking lands and the
   preset is applied (a few frames: the pass is one submit).
-- Person check: on a WebGPU browser with `timestamp-query` and a hardware GPU, the first launch
-  logs "the GPU on this page recommends …" and the first-launch card shows that preset.
+- Carried to VER-23 (the browser check).
 - Chrome rounds GPU timestamps to 100 µs, about 1% of the reference GPU's 720p pass; a pass
   read as 0 is dropped, which biases a fast GPU's median upward (SET-15 times the batch span).
 - SET-15 carries the #933 post-merge review's findings (`reviews/p4-pr933-postmerge-review.md`).
   Chrome rounds timestamps to 100 µs unless its developer flag is on, about 1% of the
   reference GPU's 720p pass.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK WITH CARRY, VER-23); `euc_rhi` approved at `reviews/p4-pr933-postmerge-review.md`:165; record `reviews/done-sweep/SET-14.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693); SET-15 carries the post-merge findings. Every dependency is `done`.
 
 ### SET-15 A page's GPU probe spreads its passes and keeps the player's choice
 

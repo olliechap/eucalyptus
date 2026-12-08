@@ -3917,3 +3917,26 @@ resident; a fade hold is still dropped; `holds_dropped_on_pressure` is updated t
 4. Authoritative positions are `f64`; `f32` local positions stay in the client process.
 5. `euc_world` never names another crate's payload type.
 6. The planner is O(sources × cells in radius), never O(world cells).
+
+### WPART-34 Cell arenas read the web cap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | WPART-22, MEM-20 | todo |
+
+**Goal.** Filed by the MEM-19 done ruling (`reviews/done-sweep/batch38-ruling-a.md`). On wasm32 a
+cell arena reserves at most 16 MB (`WEB_CELL_ARENA_RESERVE`), and a cell takes all of it at its
+first allocation. MEM-20 made the cap a setting, `mem.web_cell_arena_reserve_mb` (default 16,
+not `live`), but `cell_arena_reserve` still applies the constant. World partition's cell arenas
+(WPART-22) read it beside `mem.cell_arena_reserve_mb` in a web build and mark it `live`.
+
+**Tests.** Under `--cfg euc_web_memory` (or wasm32), a world's cell arena reserves the setting's
+value, and a cell that needs more fails its allocation with `OutOfMemory`; `check-settings`.
+
+**Done when.** `cargo test -p euc_world`, the `euc_memory` web-backend run of
+`xtask miri`, and `cargo run -p xtask -- ci`.
+
+Still open:
+- Person check (carried from MEM-19): whether 16 MB suits the P4w 3D slice's cells. Measure the
+  slice's largest cell's arena use on a page and set the default from it with headroom.
+

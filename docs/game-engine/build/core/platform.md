@@ -665,7 +665,7 @@ check.
 - PLAT-D9 holds: presses and releases are never lost while any `PadMotion` remains.
 - The PR claims nothing about Windows or macOS beyond what was built.
 
-**Built.** Provisional on: PLAT-05 (done), INPUT-06 (review).
+**Built.** Provisional on: PLAT-05 (done), INPUT-06 (done).
 - `sdl3-sys` 0.7.2 (SDL 3.4.18) with the ruling's features, under
   `cfg(any(target_os = "linux", windows))`; the ruling's `deny.toml` wrapper and feature rules;
   `sdl3-sys` in `FORBIDDEN`, with `a_shared_crate_with_sdl3_is_refused`.
@@ -1169,8 +1169,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | PLAT-02 | review |
-
+| M1 | M | PLAT-02 | done |
 **Goal.** PLAT-02's Windows half, split out by the Decision Maker's ruling on PR #538
 (`reviews/plat02-plat05-pr538-review.md` Q13, 2026-11-20). An access violation or abort on Windows
 writes diagnostics' `CrashReport` with a stack, without allocating in the handler, as the signal
@@ -1235,11 +1234,11 @@ does); `std::process::abort` and `__fastfail` end the process without raising an
 in-process handler sees, so a `panic = "abort"` build is reported by the panic hook only.
 
 Still open:
-- (Met: Ollie ran it on his Surface Pro, x86_64 Windows, MSVC, 2026-12-03. His first run, at pre-rebase 56e57616, passed 5 of 6, and the panic test's status check was the test's bug. His second, at pre-rebase ddf99e4c, which is this PR's bd98c3c5f, passed 6 of 6. The crate and its tests are unchanged since; the KERN-36 euc_kernel change from main is the only difference in the test binary. Evidence: `evidence/plat21-ollie-2026-12-03/crash-tests-surface-pro.txt`, from his messages cmsg_01LTfZgig7JEGHXLqUk7Vi14M61DfQmC5NqmDJfKcoCmTs and cmsg_01LTfZgig7JEGHXLqUk7Vi14J2ZEmx1J9wkuZPcvbaiYKb. Confirmed, delegated qa-lead, Decision Maker, 2026-12-03, reviews/pr916-review.md Addendum: qa-lead.) Person check: on Ollie's Windows machine, run `cargo test -p euc_platform --test crash`: the
+- (Met: Ollie ran it on his Surface Pro, x86_64 Windows, MSVC, 2026-12-03. His first run, at pre-rebase 56e57616, passed 5 of 6, and the panic test's status check was the test's bug. His second, at pre-rebase ddf99e4c, which is this PR's bd98c3c5f, passed 6 of 6. The crate and its tests are unchanged since; the KERN-36 euc_kernel change from main is the only difference in the test binary. Evidence: `evidence/plat21-ollie-2026-12-03/crash-tests-surface-pro.txt`, from his messages cmsg_01LTfZgig7JEGHXLqUk7Vi14M61DfQmC5NqmDJfKcoCmTs and cmsg_01LTfZgig7JEGHXLqUk7Vi14J2ZEmx1J9wkuZPcvbaiYKb. Confirmed, delegated qa-lead, Decision Maker, 2026-12-03, reviews/pr916-review.md Addendum: qa-lead. This line was written into the file by the implementer in #916 (first in 5334e21f, then in the qa-lead's words), not by Ollie; the run output was re-read from his own message, delegated review, Decision Maker, 2026-12-08, batch38-ruling-b R8.) Person check: on Ollie's Windows machine, run `cargo test -p euc_platform --test crash`: the
   access violation, the panic and the C abort in a child each write one report diagnostics'
   reader accepts, and the child still dies of the access violation and the abort. Record the
   machine and the result here.
-- Person check: the exception path's review: no allocation, lock or formatting in the handler.
+- (Delegated, Decision Maker, 2026-12-08: met, batch38-ruling-b R8; E1, `CreateFileW` allocates from the process heap, filed into PLAT-29 step 5.) Person check: the exception path's review: no allocation, lock or formatting in the handler.
   Record with it (#916 review S1, `reviews/pr916-review.md`): the handler is a vectored one, so it
   sees first-chance exceptions before any `__try` or SEH frame. A fatal code that a foreign
   library (a GPU driver, an anti-virus hook) raises and handles itself writes a false report and
@@ -1247,12 +1246,13 @@ Still open:
   `CONCURRENT_CRASH_WAIT_MS` (5 s) and calls `TerminateProcess`, so a second handled first-chance
   exception kills a healthy process. PLAT-29 is the fix.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R8, #916 (`eba85dd1`) read on main; Ollie's Windows run (evidence/plat21-ollie-2026-12-03/) confirmed; the exception-path review met here, with E1 filed into PLAT-29; a Windows cross-clippy of `euc_platform` clean at 356e91b5; record `reviews/done-sweep/PLAT-21.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
+
 ### PLAT-22 Wire the crash hook and hang watchdog into the client and kernel
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-03 | review |
-
+| P4 | S | PLAT-03 | done |
 **Goal.** Off the P3b → P4 gate. Filed by the PLAT-03 done ruling (`reviews/done-sweep/batch16-ruling-b.md` B5). Nothing calls
 `Watchdog::start`, `check_in`, `mark_zone` or `CrashHook::install`. The kernel calls `check_in` each
 frame and `mark_zone` at its frame phases; `plat.hang_timeout_s` and `plat.crash_handler` become
@@ -1288,9 +1288,12 @@ naming both zones and the panic at `report.json`); `euc_kernel`
 `a_games_platform_config_sets_the_crash_rows`.
 
 Still open:
-- Person check: the client's start-up path has no automated test, since it needs a window. Run
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-23, batch38-ruling-b R2.) Person check: the client's start-up path has no automated test, since it needs a window. Run
   a windowed game, break in a debugger past `plat.hang_timeout_s`, and find `hang.json` in the
   logs folder's `crashes/<session>/`.
+- Filed as PLAT-33 (batch38-ruling-b R2, N2): the default `out_of_process` is not a live option.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R2, #927 (`b524dbd6`) read on main against the #927 post-merge review (L2 filed as PLAT-30, #931); the windowed check carried to VER-23; PLAT-33 filed; record `reviews/done-sweep/PLAT-22.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### PLAT-23 load_or_quarantine caps the save it reads
 
@@ -1608,6 +1611,33 @@ The raw thread's own ring and backlog already keep every press (PLAT-05, PLAT-10
   `a_full_ring_merges_motion_and_keeps_key_order` still passes.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (input, PLAT-D9).
+
+### PLAT-33 `plat.crash_handler`'s default is an option the engine has
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PLAT-22 | todo |
+
+**Goal.** Filed by the PLAT-22 done ruling (`reviews/done-sweep/batch38-ruling-b.md` R2, N2). Since
+PLAT-22, `plat.crash_handler` is live. Its default, `out_of_process`, is a phase 2 option with no
+`live: true` of its own, which settings.md §6 greys out and `settings_set` refuses. The engine
+accepts it and installs the in-process handler, and its help text says a separate process still
+writes a dump when the heap is corrupt, which no build does yet.
+
+**Scope.**
+- Until a separate crash process exists, make what a game ships with true. Either the default
+  becomes `in_process`, or `out_of_process` stays the default and its help says that it runs
+  in process for now. A person picks at review, since players see it.
+- `xtask check-settings` refuses a live setting whose default is a choice option that is not
+  live, unless the entry says why in a comment the check reads.
+
+**Tests.** A check-settings fixture with a live setting whose default option is not live fails;
+the engine's settings files pass.
+
+**Done when.** `cargo run -p xtask -- check-settings`, `cargo test -p xtask`, and
+`cargo run -p xtask -- ci`.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (crash handling), settings.md §6.
 
 ### PLAT-26 The page: canvas size, fullscreen, pointer lock and hidden tabs
 
@@ -2002,6 +2032,16 @@ calls `TerminateProcess`, so a second handled first-chance exception ends a heal
 3. Check that a debugger attached still sees the exception first, and that the C runtime's
    `SIGABRT` path is unchanged.
 4. Update the module spec's crash paragraph and PLAT-21's notes.
+5. Open the report without the process heap (`reviews/done-sweep/batch38-ruling-b.md` R8, E1).
+   `CreateFileW` converts the DOS path to an NT path in a buffer it allocates from the process
+   heap, so a crash in the heap (`STATUS_HEAP_CORRUPTION`, or a fault while a thread holds the
+   heap lock) can fault again or wait inside the handler. Make each report path's NT form
+   (`\??\` and the absolute path) as a `UNICODE_STRING` at install and open it with
+   `NtCreateFile` (`FILE_CREATE`), or show on Windows that the open the handler makes does not
+   call `RtlAllocateHeap` (a breakpoint under a debugger), and record which. Correct "take no
+   heap lock" in PLAT-21's Built paragraph and the module spec to match, and note there that
+   `STATUS_HEAP_CORRUPTION` and `STATUS_STACK_BUFFER_OVERRUN` normally arrive by `__fastfail`,
+   which no in-process handler sees (E2).
 
 **Tests.** In `tests/crash/windows.rs`, a child that raises an access violation and handles it
 itself (a small C fixture with `__try`/`__except`, built by the test's build script) writes no
@@ -2009,7 +2049,7 @@ report and goes on; a real access violation on another thread after it still wri
 report, and the child dies of it. The existing three Windows tests pass unchanged.
 
 **Done when.** The tests above pass on Windows (a person runs them), and the exception-path review
-of PLAT-21 reads the new path.
+of PLAT-21 reads the new path, including step 5's choice.
 
 Still open:
 - Person check: a person runs `cargo test -p euc_platform --features test-crash-gate --test crash`
