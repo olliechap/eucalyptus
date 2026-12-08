@@ -249,6 +249,9 @@ pub struct ScriptHost {
     /// The running game plugin, with the library that holds its code.
     plugin: Option<plugin::LoadedPlugin>,
     world_setup: Option<WorldSetup>,
+    /// Why plugin loads and swaps are refused: a library was left loaded because code in it
+    /// was still held outside the world (SCRIPT-31).
+    plugin_poisoned: Option<String>,
 }
 
 /// Builds the fresh world a plugin swap registers into.
@@ -282,6 +285,7 @@ impl ScriptHost {
             write_back: compiled::WriteBack::Live,
             plugin: None,
             world_setup: None,
+            plugin_poisoned: None,
         }
     }
 
@@ -348,6 +352,7 @@ impl ScriptHost {
 
     /// Load a gameplay cdylib that exports `euc_game_version() -> u32`.
     pub fn load_game(&mut self, path: &Path) -> Result<u32, ScriptError> {
+        self.refuse_if_poisoned()?;
         let lib = DynLib::open(path).map_err(|err| ScriptError::Load(err.to_string()))?;
         let version = lib
             .symbol_u32(b"euc_game_version")

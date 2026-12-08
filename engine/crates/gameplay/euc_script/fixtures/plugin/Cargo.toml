@@ -16,6 +16,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 euc_ecs = { workspace = true }
+euc_kernel = { workspace = true }
 euc_reflect = { workspace = true }
 euc_script = { workspace = true }
 serde = { workspace = true }
