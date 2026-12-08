@@ -1494,7 +1494,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | PLAT-05 | todo |
+| P4m | S | PLAT-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed when PLAT-05 was narrowed (`reviews/done-sweep/batch23-ruling-a.md` addendum D1). The raw
 input thread also reads the keyboard and gamepads, through the same ring, with the same
@@ -1504,6 +1504,106 @@ timestamps, and never coalesces key or button changes.
 survives a full ring; `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (input).
+
+**Built (review).** Narrowed to S by its plan ruling (`reviews/p4m-plat19-plan-ruling.md`, a
+security person check under the delegation); the raw keyboard reader moved to PLAT-31.
+- *Gamepads (Q1).* Met by PLAT-10, with no new code: pads run on `euc-pad-input`, the one thread
+  that calls SDL, and reach the game's ring in `RawInput::pump` on the same `now_ns` timeline,
+  with presses that never merge (`pad_motion_never_coalesces`, `the_pad_backlog_keeps_presses`).
+  Moving them onto the raw mouse thread would break PLAT-10's one-thread rule.
+- *Keys never coalesce.* `ring_never_coalesces_keys` (200 seeded random bursts of presses,
+  repeats and releases between motion, through the raw thread's 8-slot ring and backlog with a
+  slow consumer: every key event arrives in order, the motion's sum is kept, nothing is dropped)
+  and `a_full_ring_merges_motion_and_keeps_key_order` (the game's ring: a full ring merges
+  motion and keeps every key event in order). The rule holds for any future key reader, which
+  hands keys over the same way.
+- *Found: the game's ring can drop a key edge.* When the ring is full and holds no motion to
+  merge or drop, PLAT-D9 drops its oldest event, which can be a key or button press or release;
+  a lost release leaves a key held down. `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`
+  pins that rule as it is today, and PLAT-32 is filed to keep every edge.
+- *Windows (ruling Q2).* No raw keyboard on Windows: `RIDEV_INPUTSINK` (and
+  `RIDEV_EXINPUTSINK`) delivers keys typed into other apps, and a message-only window has no
+  foreground-only registration. The module spec's design item 5 now says so.
+- *Text and keys (Q4).* Documented as unordered relative to each other.
+
+Provisional on: PLAT-05 (review).
+
+### PLAT-31 A Linux raw keyboard, if its timing gain is measured
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | PLAT-19 | todo |
+
+**Goal.** Filed by PLAT-19's plan ruling (`reviews/p4m-plat19-plan-ruling.md`). Key times from
+the device's clock on Linux (evdev), as a player opt-in, only if they are worth a
+keylogger-class reader.
+
+**M0, a person check, first.** On real Linux hardware, under X11 and under Wayland, at 60 and
+144 fps: the error of a key event's time as the engine sees it today (the window path, stamped
+at pump) against the evdev event time, and the delivery delay to the game, as the median and the
+99th percentile. Proceed only if the median error is over 2 ms, or a named genre (rhythm,
+fighting) needs the sub-frame order; otherwise close this WP as not needed. Context, not
+evidence: with one poll a frame the window path's wait alone would be about half a frame
+(about 8 ms at 60 fps, 3.5 ms at 144), less where the event loop wakes mid-frame. The cloud
+container that built PLAT-19 has no input devices, so it could not measure.
+
+**If M0 passes**, the ruling's K1 to K8 bind:
+- K1: keyboard fds open only while the game is focused and responsive, closed at once on focus
+  loss; while gated, bytes are read and discarded undecoded, with one aggregate counter;
+  nothing about a dropped key reaches the ring, backlog, stats, logs, diagnostics, crash
+  reports, telemetry or agent tools.
+- K2: keys are admitted only while focused, the main thread has pumped within
+  `KEYBOARD_ALIVE_MS` (100 ms, at most 250) and the player opted in; `Focused(false)` clears the
+  flag first; refocus syncs held keys with `EVIOCGKEY` and sends no presses.
+- K3: `plat.keyboard_raw`, Toggle, default false, a player setting, `restart`; a game's own
+  saved true is refused or ignored; help text names the background read, the `input` group,
+  and that it bypasses OS remapping and on-screen keyboards.
+- K4: never ask a player to join `input` or run as root; unopenable devices mean `Window` with
+  a plain reason.
+- K5: only devices with `EV_KEY` and the letter keys; rejected nodes are remembered.
+- K6: off in tools builds and headless sessions; agent tools and captures see only admitted
+  keys; no device identity reaches telemetry or crash reports.
+- K7: window keys the raw thread did not see still count (on-screen keyboards, remappers,
+  Sticky Keys).
+- K8: `unfocused_keys_are_never_decoded`, `a_stalled_main_thread_closes_the_gate`,
+  `refocus_sends_no_presses_for_held_keys`, `keyboard_raw_is_off_unless_the_player_chose_it`
+  and the K7 test.
+
+No Windows raw keyboard in any case (PLAT-19's ruling).
+
+**Spec.** [platform.md](../../modules/core/platform.md) (input).
+
+**Review.** Security: a person's review of the plan and the reader (the ruling's person check).
+
+### PLAT-32 The game's input ring never drops a key or button edge
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PLAT-19 | todo |
+
+**Goal.** Found while building PLAT-19. When `RawInput`'s ring is full, `make_room_in` merges or
+drops motion first, but once only edges are left PLAT-D9 drops the oldest event, which can be a
+key or mouse or pad button press or release (`a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`
+pins it today). **A lost release leaves a key or button held down** until the player presses it
+again: a stuck key, a character that keeps walking or firing. A lost press is a missed input.
+The raw thread's own ring and backlog already keep every press (PLAT-05, PLAT-10).
+
+**Work.**
+- Keep the order of making room: merge an older motion into a later one of the same control,
+  merge the incoming motion, drop the oldest `PadMotion` (counted in `motion_dropped`).
+- When only edges remain, never drop one: grow the ring (bounded, with the growth counted in
+  `RingStats`), or coalesce a press and its later release of the same control into one tap
+  that a reader still sees as a press then a release. Pick one in the plan, and say what happens
+  at the growth bound.
+- Update PLAT-D9 and the `RingStats` docs to match.
+
+**Done when.**
+- A test fills the ring with key and button edges past its size and asserts that every release
+  arrives, in order after its press, and that `dropped` stays 0.
+- `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it` is replaced by that test, and
+  `a_full_ring_merges_motion_and_keeps_key_order` still passes.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (input, PLAT-D9).
 
 ### PLAT-26 The page: canvas size, fullscreen, pointer lock and hidden tabs
 
