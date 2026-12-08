@@ -1708,3 +1708,45 @@ Still open:
 6. This crate hosts only cross-module tools: `engine_*`, `session_*`, `tasks_*`, `games_*`, the
    studio and `probe`. A module's surface lives in its own crate behind `tools` and is registered
    here (build README rule 12).
+
+### MCP-38 Output schemas in the catalogue, and examples their tools accept
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VER-27 | todo |
+
+**Goal.** Filed by the VER-27 done ruling (`reviews/done-sweep/batch43-ruling-a.md` A7, F2), from
+VER-27's Still open. `gate.surface_contract` runs every tool example and checks each output
+against the tool's output schema from the catalogue export, but `ToolDesc` has no output schema
+(the spec's `mcp.validate_output`), so today it checks none ("0 outputs checked against an output
+schema, 105 ran with no output schema to check"). Six examples are refused by their own tools
+and held in `verify/surface_contract.ron`. After this WP the export carries output schemas, the
+gate checks the outputs of the examples that run, and the six entries are gone.
+
+**Read first.** engine-mcp spec: item 15 (catalogue export), item 16 (contract tests), Data
+formats (`catalogue.json`), `mcp.validate_output`; MCP-09; VER-27's Built paragraph;
+`euc_agent_surface` `ToolDesc`, `validate`, `Registry::export_catalogue`;
+`euc_verify` `surface::catalogue_output_schemas`; `verify/surface_contract.ron`.
+
+**Change.**
+- `ToolDesc` gains an optional output schema, exported as each tool entry's `output` in
+  `catalogue.json`; the export and `euc_engine_mcp_client`'s copy regenerated. A schema change
+  follows engine-mcp's versioning (invariant 5; `schema_hash` covers input and output).
+- Output schemas for every tool whose example runs in a fresh session today (the 105).
+- The six self-refused examples fixed in their surfaces: `ai_spawn_brain` "A brain from a
+  behaviour asset" (a missing asset is `not_found`, not `invalid_input`); `input_inject` "Jump and
+  move right" (`sandbox.jump`); `session_set` "Add lag to a session" (a setting an empty project
+  has); and an example for `gameplay_run_scenario`, `mat_compile` and `narrative_run_mission`,
+  whose empty call is refused.
+- Their entries removed from `verify/surface_contract.ron` (the ratchet requires it).
+
+**Tests.** The surface gate's log counts the checked outputs (above 0); an output that breaks its
+declared schema fails it (as VER-27's fake-surface test does, now on a real tool); the catalogue
+test keeps the client's copy equal to the server.
+
+**Done when.** `cargo test -p euc_agent_surface -p euc_engine_mcp -p euc_engine_mcp_client -p
+euc_verify`; `cargo run -p xtask -- ci`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (items 15 and 16),
+[verification.md](../../modules/ai-tooling/verification.md) (gate kinds).
+

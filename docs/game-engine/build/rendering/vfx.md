@@ -656,7 +656,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VFX-12 | review |
+| P4 | M | VFX-12 | done |
 
 **Goal.** Rain, snow and dust stop on the surfaces physics knows about, on screen and off it.
 Today particles collide only with the main view's depth buffer (`CollideDepth`), so rain falls
@@ -773,7 +773,7 @@ query count is bounded per frame. A field that is not set casts nothing. No part
 through a surface it was under. The sim kernel's shared text changes, so every effect's
 simulation pipeline is new: cooked PSOs are cooked again.
 
-**Built (review).** As the Steps above. On lavapipe, with the camera looking away from a 12 m
+**Built.** As the Steps above. On lavapipe, with the camera looking away from a 12 m
 physics roof: 200 particles falling with `CollideScene(kill: true)` are all gone by step 58 and
 were all above the roof at step 20, while without a query all 200 fall below it; with
 `kill: false, bounce: 0, friction: 1` every particle rests within 2 cm of the roof's top and stays;
@@ -812,13 +812,15 @@ Still open:
 - Splashes where rain dies (collision events that spawn child effects) stay VFX-23's.
 - The field holds one surface per column: particles under a roof that is in the field fall through
   the floor beneath it off screen.
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
-- Person check: run `tests/collision.rs` and the `euc_vfx` suite on real GPU hardware, and look at
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
+- (Carried to VER-23, batch43-ruling-b.md P1.) Person check: run `tests/collision.rs` and the `euc_vfx` suite on real GPU hardware, and look at
   the rain example under a roof in a game. No golden is added.
-- Person check: confirm the height-field reading of the spec's CPU collision (above), and the
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch43-ruling-b.md P7. Person check: confirm the height-field reading of the spec's CPU collision (above), and the
   field's size, cell and ray reach.
 
 **Spec.** What to build 16; the `VfxCollisionQuery` sketch; task slicing step 12.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-b.md` row 6; record `reviews/done-sweep/VFX-20.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d and 1ba55f37, docs-only since). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### VFX-13 Low-res translucency, OIT and async compute
 
