@@ -98,7 +98,7 @@
   (LGT-44, done); SDF GI's High golden, light-switch response and temporal row measured to
   their causes, with
   two designs tried and not shipped (each broke a gate): the creases' bent normal and the
-  probes' clamped history (LGT-45, review).
+  probes' clamped history (LGT-45, done).
 - **Missing:** VSM and RT shadows, SDF GI's High golden, light-switch response and temporal
   stability (LGT-46, LGT-47), HWRT GI, ReSTIR,
   the path-traced reference, captures from
@@ -1957,7 +1957,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-41 | review |
+| P4 | M | LGT-41 | done |
 
 **Goal.** The surface cache's cards (LGT-09) hold each texel's albedo, emissive, normal and depth,
 captured on the CPU from per-triangle colours a game passes (`capture_cards`). A textured,
@@ -2122,7 +2122,7 @@ keeps its CPU capture. No per-frame GPU allocation beyond the scratch grown to t
 **Spec.** "Global illumination" item 3; LGT-09's Built paragraph ("Still open"); split from
 LGT-41.
 
-**Built (review).** As above. **A new material shader variant, `ShaderVariant::CardCapture`:
+**Built.** As above. **A new material shader variant, `ShaderVariant::CardCapture`:
 its modules and pipelines (`materials.<m>.card`) are new, so a project that turns SDF GI on with
 GI meshes that name their materials, and cooks PSOs with `PsoCook::set_card_capture(true)`, must
 re-cook its PSO payload to prewarm them.** No existing material module's text or hash changes
@@ -2199,6 +2199,9 @@ Still open:
 - Person check: the textured gate's bounds (within 5% of the twin, three times closer than the
   per-triangle capture) as the gate for this WP.
 - Person check: LGT-44's, LGT-42's, LGT-41's and LGT-09's Person checks, carried forward.
+- Person checks (delegated, Decision Maker, 2026-12-08, qa-lead): met; the PSO re-cook is a project's step when it turns SDF GI on (the default cook and every existing record unchanged); the textured gate's bounds approved; the capture's GPU time carried to VER-20; the cook's filling of `GiMeshDesc::gpu` filed as LGT-50; the carried checks settled at those WPs' markings (batch53-ruling B1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch53-ruling.md` B1: MARK WITH CARRY (VER-20, the capture's GPU time) and FILING (LGT-50); record `reviews/done-sweep/LGT-43.md`, built in #897 (`4fa3e937`), merged tree = #897's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### LGT-44 SDF GI to the spec's goldens, response and stability
 
@@ -2376,7 +2379,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-44 | review |
+| P4 | M | LGT-44 | done |
 
 **Goal.** Bring the rows LGT-44 left short to the module spec's numbers, by finding what holds
 each one back and fixing the GI, never the threshold: High's golden at FLIP 0.05 against the
@@ -2432,7 +2435,7 @@ the WGSL do the same arithmetic; no material hash changes; the bounds follow the
 where reached and POST-03's rule where not, with the measured values beside them; GPU memory and
 pass time unchanged or reported; the rows out of reach have their measurements and a follow-up.
 
-**Built (review).** Measurements and two designs; **no engine change is shipped**: each change
+**Built.** Measurements and two designs; **no engine change is shipped**: each change
 that moved a row also broke a gate LGT-44 set, so this WP ends in its own "out of reach" branch
 (the gates kept, the measurements below, follow-ups LGT-46 and LGT-47). The only code change is
 the stability gate's report, which now gives the share of pixels whose relative variance is
@@ -2508,6 +2511,9 @@ Still open:
   whose own noise scores 0.024 against itself blurred) or a less noisy one.
 - Person check: LGT-44's, LGT-43's, LGT-42's, LGT-41's, LGT-40's, LGT-39's and LGT-09's Person
   checks, carried forward.
+- Person checks (delegated, Decision Maker, 2026-12-08, qa-lead): met; the bounds are LGT-44's, approved as interim, with the spec's values held by LGT-46 and LGT-47; the temporal row read as batch52-ruling Q3 sets it; the reference's own noise is LGT-47's (a less noisy reference, the 0.05 unchanged); the carried checks settled at those WPs' markings (batch53-ruling B2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch53-ruling.md` B2: MARK, with LGT-43 (B1); record `reviews/done-sweep/LGT-45.md`, built in #904 (`84c45da7`), merged tree = #904's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### LGT-46 Screen probes' history held by a change test
 
@@ -2545,6 +2551,8 @@ and an energy-neutral short-range occlusion (the occluded share of the probes' l
 the occluders' last-frame light) to 0.0696; both raised the sealed room's brightest block from
 1.16% to 1.43% (gated at 1.3%), so the leak at the wall top (LGT-46) comes first. The rest is the
 probes' noise (LGT-46) and the reference's own noise (0.024 against itself blurred).
+
+Before judging 0.05, re-trace the window room's reference with more samples until its FLIP against itself blurred 3 × 3 is at most 0.01, update `sdf_gi_reference.hash`, and rebless `sdf_gi_reference.png` with the qa-lead's approval; the 0.05 does not change. If the re-trace's cost is out of reach for a test, say so with the figures for a person to rule (`reviews/done-sweep/batch53-ruling.md` Q2).
 
 **Spec.** "Testing and acceptance criteria" (Golden, Leaking); LGT-45's Built paragraph.
 
@@ -7476,6 +7484,32 @@ Still open:
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Data formats and schemas,
 Performance budgets), LGT-30.
+
+### LGT-50 Cooked GI meshes name their renderer mesh and materials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | LGT-43, LGT-30 | todo |
+
+**Goal.** Filed by LGT-43 (`reviews/done-sweep/batch53-ruling.md` B1). The surface cache
+captures a card through its materials' graphs only when `GiMeshDesc::gpu` names the renderer
+mesh and the material of each index range. Games fill it with the mesh they upload; a GI mesh
+from the cook (LGT-30's `MeshGiProcessor`) has none, so cooked content bounces its CPU
+capture's flat colours.
+
+**Scope.** Where a cooked GI mesh is loaded beside its renderer mesh, fill `gpu` from the
+mesh's sections and their material instances, so cooked content is captured on the GPU with
+no game code; a mesh with no material keeps its CPU capture. If the cooked payload must
+change, its version moves and any golden it changes is reblessed with a person's approval.
+No new crate or layer edge.
+
+**Done when.** A GI mesh loaded from cooked assets with a textured material has its cards
+captured on the GPU (a lavapipe test in the manner of `a_textured_wall_bounces_its_own_colours`,
+built from cooked assets); `cargo run -p xtask -- check-plan` and `cargo run -p xtask -- ci`
+pass.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Global illumination"
+item 3); LGT-43's Built paragraph ("Still open").
 
 ## Module rules for implementers
 

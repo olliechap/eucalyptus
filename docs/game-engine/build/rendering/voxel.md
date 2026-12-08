@@ -43,13 +43,13 @@
   `VoxelChunks::apply_within` applies an edit's slice inside a region, a region's chunk edits
   encode as `MVCE` (`encode_chunk_edits`, `decode_chunk_edits`, a region-bounded decoder for
   bytes from the network), a catch-up loads with `load_region_edits`, and `region_base_hash`
-  is a region's fixed FNV-1a-64 base hash; the edit types derive `Reflect` (VOX-08b, review).
+  is a region's fixed FNV-1a-64 base hash; the edit types derive `Reflect` (VOX-08b, done).
   `euc_voxel_net` (L4, shared) replicates edits: a client's request is validated, applied and
   sent as ordered per-region batches to every client a region reaches, paced by bytes (VOX-08d,
-  review); a client that missed a region's batches gets it as one snapshot, paged under its own
+  done); a client that missed a region's batches gets it as one snapshot, paged under its own
   budget share, and resyncs on a gap, and the server and the follow are in every build
-  (VOX-08e, review). The connection prune is one merge-walk a map, and the server warns once
-  when its rates can overflow a client's catch-up buffer (VOX-13 and VOX-14, review).
+  (VOX-08e, done). The connection prune is one merge-walk a map, and the server warns once
+  when its rates can overflow a client's catch-up buffer (VOX-13, done; VOX-14, review).
   The `voxel_*` agent tools inspect, preview, bake and try edits on bake files and baked fields
   (VOX-10, done).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades.
@@ -1565,7 +1565,7 @@ ran its seeds and 40 s of uninstrumented inputs). Person checks P1 and P2 stand.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VOX-08d, VOX-12 | review |
+| P4m | M | VOX-08d, VOX-12 | done |
 
 **Goal.** Split from VOX-08d (`reviews/p4m-b16d-vox08d-plan-ruling.md`). A client that joins late,
 re-enters a region, or misses a batch gets the region's chunk edits as an absolute catch-up, and
@@ -1644,7 +1644,7 @@ written by `tests/fuzz_seeds.rs` (deferred from VOX-08b).
 section 4; the expansion `plans/p4m-b17-vox08e-expansion.md` and its ruling
 `reviews/p4m-b17-vox08e-plan-ruling.md`, whose G1 to G8 are part of this scope.
 
-**Built (review).** Built on main after VOX-12, to the ruling's G1 to G8, in two commits: the
+**Built.** Built on main after VOX-12, to the ruling's G1 to G8, in two commits: the
 catch-up with the gate still on, then the gate's removal.
 - **Server (G1, G3).** One catch-up a client, in a row with its byte bucket and region cursor,
   pruned with the connection. The flush runs, in order: the prune; the full-queue rule (a client
@@ -1728,6 +1728,8 @@ catch-up with the gate still on, then the gate's removal.
 Not verified here: the reference machine, and instrumented `cargo fuzz` runs beyond the short
 runs in the PR.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch53-ruling.md` B3: MARK WITH FILING (VER-45, a nightly `cargo fuzz` run); the reference machine is VER-20's VOX-08e line; the ruling's 120 s `cargo fuzz` runs of `voxel_page_assembly` and `server_rpc` at 0d563740's tree, exit 0 with no artefact (batch53-ruling Q3); record `reviews/done-sweep/VOX-08e.md`, built in #878 (`efb1b591`), filed in #861 (`f10b246d`), merged tree = #878's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
+
 ### VOX-12 The voxel sync pass's cost
 
 | Milestone | Size | Depends on | Status |
@@ -1785,7 +1787,7 @@ replication).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VOX-12 | review |
+| P4m | XS | VOX-12 | done |
 
 **Goal.** Filed by VOX-12 (`reviews/p4m-b17-vox12-plan.md`, condition 3). `VoxelNetServer::prune`
 asks `core.clients().any(..)` for every key of five per-connection maps on every send, which is
@@ -1799,7 +1801,7 @@ euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Memory).
 
-**Built (review).** Provisional on: VOX-12 (review).
+**Built.** Provisional on: VOX-12 (review).
 - **The walk.** `prune` asks a `ClientWalk`, a peekable `ReplicationServer::clients()`, about
   each map's keys in ascending order: the early check is one `all_clients` walk a map, and each
   `retain` is one walk, since `BTreeMap::retain` visits keys in order. `stats.rejected`, keyed by
@@ -1818,6 +1820,8 @@ euc_voxel_net` and `cargo run -p xtask -- ci` pass.
   `the_sync_pass_cost_at_64_clients_and_1024_regions` gave 0.113 to 0.117 ms a send, against
   0.122 to 0.139 ms on main at the same tree otherwise. The container is noisy, so this is a
   direction, not a figure; the reference-machine figure stays with VER-20.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch53-ruling.md` B4: MARK; the reference-machine figure is VER-20's VOX-12 line; record `reviews/done-sweep/VOX-13.md`, built in #887 (`72c193ba`) with its review follow-ups in #891 (`d3ad115a`), merged trees = #887's and #891's heads, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### VOX-14 Warn when the catch-up buffer cannot cover the rates
 

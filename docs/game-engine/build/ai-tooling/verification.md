@@ -2240,6 +2240,7 @@ Still open:
 
 - Person check: APIPE-40: run `cargo test --release -p euc_lighting --test bench -- --ignored --exact bench_capture_encode --nocapture` on the reference GPU and record LGT-31's (LGT-34's) reference sample of `bench_capture_encode` (High, two-region on) against the "Capture BC6H encode (128², 8,190 blocks)" row (≤ 0.3 ms target, hard limit 0.6 ms). It is the run-time encoder's cost without APIPE-40's: run-time captures keep LGT-34's best-only nudge (`lighting.capture_encode_two_region`, ratio 1/1), and only the cook nudges every mode within 5/4 (`reviews/p4m-pr926-review-b.md` C6; on lavapipe the two-region encode is 151.1 ms at APIPE-40's head against 168.9 ms on main, `ci-logs/p4m/apipe40-c5-evidence-*.log`). A wider run-time nudge (5/4) is a later setting, ruled on with that sample in hand (LGT-48).
 - Person check: VOX-12: on the reference machine, run `cargo test --release -p euc_voxel_net --test edits_net -- --exact the_sync_pass_cost_at_64_clients_and_1024_regions --nocapture` and put the printed figure in the voxel spec's CPU row ("The server's voxel flush, sync pass included, with nothing to send, at 64 clients × 1,024 regions", ≤ 0.25 ms a send; 0.110 to 0.114 ms optimised in a cloud container). Over 0.25 ms, file a WP. (batch52-ruling.md B1)
+- Person check: LGT-43: on the reference GPU at 1440p with SDF GI on, the card capture's GPU time (the capture raster and `lighting.surface_cache_capture`) in a steady frame at `r.gi.surface_cache_captures` 16 (Medium) and 64 (High), and over a camera cut that makes hundreds of cards resident, against the spec's 1.0 ms for both caches; over it, file a WP to batch cards into one pass (a scratch atlas). (batch53-ruling.md B1)
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -3500,6 +3501,34 @@ Still open:
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), MCP-23's C8
 in the engine-mcp build spec, VER-18.
+
+### VER-45 A nightly `cargo fuzz` run over `engine/fuzz`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | VER-07 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch53-ruling.md` B3 (VOX-08e). The coverage-guided
+targets in `engine/fuzz/` (replication, online, RHI, the asset registry, EAM, MVCE, PSO,
+replay, the world manifest, and VOX-08e's `voxel_page_assembly` and the voxel server's
+`server_rpc`) run only as short local runs in their PRs. VER-07's nightly runs each crate's
+stable `tests/fuzz.rs` and leaves `engine/fuzz/` out, and no gate runs `cargo fuzz`
+(asset-pipeline's and asset-database's Built paragraphs say the same).
+
+**Scope.** A nightly step in `engine/ci/nightly.ron` that builds `engine/fuzz` on its pinned
+toolchain and runs every target from its checked-in seeds for a set time each (a setting in
+`verification.settings.ron`, not live until read), keeping each target's corpus between runs
+outside the repository, and on a crash leaving the reproducer and the target's name and filing
+a finding as the other nightly gates do. A machine without the pinned nightly or
+`cargo-fuzz` skips the step with a message, as the starter check does. A protected file waits
+for its owner, in a commit of its own.
+
+**Done when.** `cargo run -p xtask -- ci --pipeline ci/nightly.ron` runs the step (or skips it
+with its message); a crash planted in a scratch target is reported with its reproducer; and
+`cargo run -p xtask -- check-settings`, `check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (fuzz and mutation
+workers); VER-07's Built paragraph ("Still open": no coverage feedback).
 
 ## Module rules for implementers
 
