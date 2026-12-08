@@ -802,7 +802,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | review |
+| P4 | M | MAT-07 | done |
 
 **Goal.** A UI quad can be drawn by a material: an animated button, a dissolving icon, a
 gradient panel, a scan-line overlay. A Ui-domain graph says what one pixel of a quad looks
@@ -909,7 +909,7 @@ ci` pass, with the GPU tests run on an adapter.
 **Review.** The WGSL template and `ui::twin` are the same sums, and the UI's own colour rules.
 A UI without material quads draws exactly as before. No other module's text or hash changes.
 
-**Built (review).** As above. Provisional on: MAT-17 (review), whose post-process domain this
+**Built.** As above. Provisional on: MAT-17 (review), whose post-process domain this
 extends (`is_caller_drawn`, the counters' pattern). Choices the module specs leave open or that
 differ from their text, made here and for a person to confirm:
 - **The UI renderer owns the pass; the materials crate owns the shader and the contract.** A
@@ -950,6 +950,8 @@ Still open:
   sheets.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
   container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` MAT-18; record `reviews/done-sweep/MAT-18.md`. Carried to VER-23: `cargo test -p euc_ui --features materials --test materials` on real GPU hardware. The two pre-merge steps approved (qa-lead, delegated).
 
 ### MAT-11 Layered BSDF and character shading models
 

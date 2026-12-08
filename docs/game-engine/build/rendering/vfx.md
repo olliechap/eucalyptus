@@ -1390,7 +1390,7 @@ behaviour.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VFX-22, GAME-47 | review |
+| P4m | M | VFX-22, GAME-47 | done |
 
 **Scope.** VFX-22 refuses the 65th occluding effect on the VFX side, which breaks VFX-11's rule
 that a client draws smoke exactly where the server's sight stops: gameplay's `SightBlocker` for
@@ -1414,8 +1414,8 @@ draw.
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (Smoke grenades and competitive fairness),
 [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (sight blockers).
 
-**Built (review).** Items 1 and 2, on the "server refuses past 64" option (no merging), which
-the review of #714 accepted; a person confirms it.
+**Built.** Items 1 and 2, on the "server refuses past 64" option (no merging), which
+the review of #714 accepted; decided (delegated, 2026-12-08, `reviews/done-sweep/batch44-ruling-a.md` VFX-25): refuse past 64, no merging.
 - `euc_math::MAX_LIVE_SIGHT_BLOCKERS` is 64 and `euc_vfx::MAX_OCCLUDERS` is defined as it; a VFX
   test checks the composite shader's constant matches.
 - The cap is structural. `SightBlocker`'s field is private (a `compile_fail` doctest shows a bare
@@ -1450,6 +1450,8 @@ Tests:
 - `euc_vfx`: `the_smoke_composite_matches_its_cpu_side` checks the shader constant.
 
 Item 3 (tiles) is not built: the cap stays 64.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` VFX-25; record `reviews/done-sweep/VFX-25.md`. #714's S1 fixed on main (structural cap, `networked_smoke_past_the_cap_is_refused_on_the_server`).
 
 ### VFX-26 Particles in the translucency queue
 

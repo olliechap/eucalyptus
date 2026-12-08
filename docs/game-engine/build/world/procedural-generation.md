@@ -2319,7 +2319,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-10, ADB-06 | review |
+| P4 | S | PROC-10, ADB-06 | done |
 
 **Goal.** Split from PROC-10. Every file a bake writes has an asset-database record whose
 provenance names what made those exact bytes: the graph (its id and content hash), the seed, the
@@ -2466,11 +2466,11 @@ the tool added the generator. No licence setting: the licence follows the bake's
 bytes it already has; provenance is only appended and never approved here; old `.meta` files
 read; no bake bytes or keys moved.
 
-**Built (review).** As above, in `euc_asset_db` (`provenance.rs`), `euc_asset_pipeline`
+**Built.** As above, in `euc_asset_db` (`provenance.rs`), `euc_asset_pipeline`
 (`generate.rs`, `cook.rs`, `lib.rs`) and `euc_procgen_bake` (`generator.rs`, `bake.rs`,
 `tests/cook.rs`). No bake bytes, step keys, file formats or versions changed. Provisional on:
-PROC-10 (done), PROC-21 and PROC-23 (review), whose bake, files and inputs the generator runs, and
-ADB-06 (review), whose `record_write` records the entries. Choices made here, for a person to
+PROC-10 (done), PROC-21 and PROC-23 (done), whose bake, files and inputs the generator runs, and
+ADB-06 (done), whose `record_write` records the entries. Choices made here, for a person to
 confirm:
 - **`step` instead of the spec's `engine_version`.** For PROC-10's reason: the bake step's
   version and each node's `@version` are what change bytes; an engine version would mark every
@@ -2526,11 +2526,13 @@ Person check:
 - The asset type `euc.procgen.field`, and that baked `.procset.ron` files and manifests are still
   packed as data like every RON source.
 - That procedural entries need no approval.
-- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
   connect, so the task board was not updated.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Integration
 points: asset-database, asset-pipeline).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B8; record `reviews/done-sweep/PROC-22.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `euc_procgen_bake` `tests/cook.rs` at L9743; PROC-23 done in #952). Every dependency is `done`.
 
 ### PROC-23 Source inputs, field overrides and lock regions
 

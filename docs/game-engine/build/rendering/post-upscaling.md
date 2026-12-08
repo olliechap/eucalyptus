@@ -1797,7 +1797,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | POST-22 | review |
+| P4m | M | POST-22 | done |
 
 **Goal.** Filed by the person's choice for POST-22 (Ollie, 2026-12-01: the recommendation, the
 colour history at R11G11B10 plus one Rgba16Float aux pair, with a modest raise of the limit;
@@ -1810,7 +1810,7 @@ thin-feature test re-measured, with a bound that moved marked for the person.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
 
-**Built (review).**
+**Built.**
 - The colour history `post.taa` is a Rg11b10Ufloat pair where the device draws to that format
   (`DeviceCaps::rg11b10_renderable`, new in `euc_rhi`: wgpu's `RG11B10UFLOAT_RENDERABLE`, and in
   `euc_rhi_vulkan` the format's colour attachment and blend features, checked against wgpu by
@@ -1902,6 +1902,8 @@ Still open:
   the goldens; with VER-23.
 - Open question for a person (review C4): whether a WebGL2 page at a 4K output, 321.1 MB on the
   Rgba16Float fallback, needs its own answer. Not decided here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` POST-23; record `reviews/done-sweep/POST-23.md`. #906's C1 to C4 met on main; the `euc_rhi` sign-off stands. Carried to VER-23: thin features on hardware at 4K.
 
 ### POST-24 TAA settles on alpha-cut, thin-chroma edges
 

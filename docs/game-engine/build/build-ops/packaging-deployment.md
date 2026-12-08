@@ -986,3 +986,29 @@ the wasm, the report names 108 and 110, and the release packs). CONTRIBUTING.md 
 3. `.mpak` bytes come only from io-streaming's `PackageFormat`.
 4. A shipping manifest never contains dev-only assets.
 5. `#![forbid(unsafe_code)]`.
+
+### PKG-30 The packer reads line tables
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TELE-20, PKG-29 | todo |
+
+**Goal.** Filed by the TELE-20 done ruling (`reviews/done-sweep/batch44-ruling-a.md` TELE-20). TELE-20 gave symbolicated crashes a file and line at ingest, and named three packer hooks it left
+unbuilt. After this WP:
+- (1) `euc-package symbolicate` turns on `euc_diagnostics/debuginfo` and calls
+  `symbolicate_located` with `LineTables::locate_return_addresses` over the store's `debuginfo`,
+  so the command line shows lines as ingest does;
+- (2) a shipping pack of an ELF target stores `debuginfo` by default, or publishes a compact line
+  table beside the symbol table;
+- (3) `build_release` builds through `euc_build::BuildProfile::plan`, so it gets the shipping
+  profile, the line tables and PKG-15's remap. This shares `build_release` with PKG-29; build
+  them together or in order.
+
+**Read first.** TELE-20's Built paragraph and Still open; PKG-29; `euc_package` `symbols.rs`
+and `build_release`; `euc_build::BuildProfile::plan`.
+
+**Done when.** `cargo test -p euc_package` with a test for each, and `cargo run -p xtask -- ci`.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md),
+[telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (crash symbolication).
+

@@ -3182,7 +3182,7 @@ sets from replication's mesh, persistent online dirty state.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WPART-03 | review |
+| P4 | XS | WPART-03 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-03 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B1).
 `due_ticks_become_deadlines_once_the_time_is_set` (`bridge.rs`) asserts only that the request ends
@@ -3195,7 +3195,7 @@ unbounded with `yield_now`: give it an iteration bound in the same change.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (streaming).
 
-**Built (review).** As above. Provisional on: none (WPART-03 is done). The mapping is
+**Built.** As above. Provisional on: none (WPART-03 is done). The mapping is
 `due_priority(due_tick, time) -> (IoPriority, Deadline)` in `bridge.rs`, private, and
 `IoBridge::request` calls it. `due_ticks_map_to_a_deadline_and_priority` asserts every branch:
 no time set gives `(Near, None)` for any due tick; late and due-now give `(Critical, Asap)`; due
@@ -3207,6 +3207,8 @@ near, instead of spinning forever. The old end-to-end test stays.
 
 Still open:
 - none.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B1; record `reviews/done-sweep/WPART-23.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `due_ticks_map_to_a_deadline_and_priority` at L15765). Every dependency is `done`.
 
 ### WPART-24 Parse each entity payload once per activation
 
@@ -3262,7 +3264,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WPART-08 | review |
+| P4 | XS | WPART-08 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-08 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B4). `level_range`
 (`euc_world_cook/src/hlod.rs`) falls back to `CellId::from_bits(1)..=CellId::from_bits(0)` as "an
@@ -3273,7 +3275,7 @@ loop runs over `1..=grid.top_level()`. Return early, or use an empty `Option`, a
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
 
-**Built (review).** As above. Provisional on: none (WPART-08 is done). `level_range` is gone:
+**Built.** As above. Provisional on: none (WPART-08 is done). `level_range` is gone:
 `at_level(map, level)` gives the entries of a cell-keyed map at one level, and a level no
 `CellId` can have gives none, since `CellId::new` refuses it and no range is made. The unit
 test calls it past the last level and at `u8::MAX` (nothing, no panic) and at real levels
@@ -3282,11 +3284,13 @@ test calls it past the last level and at `u8::MAX` (nothing, no panic) and at re
 Still open:
 - none.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B2; record `reviews/done-sweep/WPART-25.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; the HLOD level test at L16140). Every dependency is `done`.
+
 ### WPART-26 Key or version MCEL values by component layout
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-06 | review |
+| P4 | S | WPART-06 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the sweep's check that `reviews/done-sweep/batch12-ruling-b.md` B1 asked for. MCEL values
 are `euc_reflect::to_binary` with no type version (REFL-05's `encode_versioned` is not used), and
@@ -3303,7 +3307,7 @@ re-cooks), or write each value with `encode_versioned` and migrate on load.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (entity payloads).
 
-**Built (review).** Keyed, with the layouts also recorded in the payload. Provisional on: none
+**Built.** Keyed, with the layouts also recorded in the payload. Provisional on: none
 (WPART-06 is done). Choices made here, for a person to confirm:
 - **Key, not version.** A cooked payload is derived data: the cook can always make it again
   from the source, so the cache key is where a layout change belongs, as it is for every other
@@ -3344,8 +3348,10 @@ both change the hash; an unregistered component cannot be cooked with layouts. T
 is a unit test in `entities.rs`.
 
 Still open:
-- Person check: the entity payload's format changed (`MCEL` version 2, a layout hash per type); sign off on the change and on refusing a mismatched payload at activation instead of loading what still decodes.
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B4.
 - Not built: a caller. Nothing in the engine cooks a project's cells yet (the generators write payloads in process); the world cook that does hands its cells to `CellEntityCooker`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B4; record `reviews/done-sweep/WPART-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `tests/cell_cook.rs` at L16172; MCEL v2 approved). Every dependency is `done`.
 
 ### WPART-27 HLOD proxy render feature
 
@@ -3513,7 +3519,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-19 | review |
+| P4 | S | WPART-19 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-19 done ruling (`reviews/done-sweep/batch14-ruling-b.md` B4). No command cooks a
 world's HLOD yet: add the command that hands `Cooker::step_runner` to `HlodCooker`, report why each
@@ -3524,10 +3530,7 @@ reasons reported; damaged and crafted bytes refused by `unpack` without a panic.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
 
-Still open:
-- Person check: WPART-19: measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.
-
-**Built (review).** As above. Provisional on: none (WPART-19 is done). Choices made here:
+**Built.** As above. Provisional on: none (WPART-19 is done). Choices made here:
 - **A command beside the pipeline's binary.** `euc_world_cook` depends on `euc_asset_pipeline`,
   so `eucalyptus-cook` cannot link the world cook. The new binary `eucalyptus-cook-world` (in
   `euc_world_cook`) has the `hlod` command, and `eucalyptus-cook` runs any command it does not
@@ -3559,13 +3562,15 @@ child, and a cleared cache rebuilds with the same inputs; bad world files fail w
 `hlod_cache.rs` unit tests cover `unpack`, the record and `rebuild_reasons`.
 
 Still open:
-- Person check: WPART-19: measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.
+- Carried to VER-20 (batch44-ruling-b.md B5).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B5; record `reviews/done-sweep/WPART-28.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `tests/world_command.rs` at L16264; rebuild time carried to VER-20). Every dependency is `done`.
 
 ### WPART-29 Look-ahead spread through `det::sin`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WPART-05 | review |
+| P4 | XS | WPART-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-05 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C10, C11). `euc_world` is
 a shared crate, and the server runs the look-ahead planner, whose wanted set and due ticks decide
@@ -3577,7 +3582,7 @@ which gameplay cells a server requests and activates; `planner.rs`:224 takes the
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (look-ahead).
 
-**Built (review).** As above. Provisional on: none (WPART-05 is done). The spread is
+**Built.** As above. Provisional on: none (WPART-05 is done). The spread is
 `along × det::sin(min(turn_rate × t, π/2) as f32) × 0.5`, with the angle narrowed to `f32`
 first as the WP says; the rest of the look-ahead is basic operations, which are already the
 same on every platform. `tests/lookahead_strict.rs` runs in its own binary because strict mode
@@ -3586,6 +3591,8 @@ quarter-turn cap has the spread of the formula over `det::soft::sin`, to the bit
 
 Still open:
 - none.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B3; record `reviews/done-sweep/WPART-29.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `tests/lookahead_strict.rs` at L15987). Every dependency is `done`.
 
 ### WPART-31 Far HLOD cells cast shadows in lighting's maps
 

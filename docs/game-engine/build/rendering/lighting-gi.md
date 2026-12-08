@@ -610,7 +610,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-08, LGT-29, LGT-03 | review |
+| P4 | L | LGT-08, LGT-29, LGT-03 | done |
 
 **Goal.** The Medium tier's real-time GI (module spec, "Global illumination") is three pieces:
 a surface cache of lit cards, a radiance cache of world-space probes, and screen probes that
@@ -841,7 +841,7 @@ upload. The cache reads no setting it does not declare.
   reference, `test_gi_response` (a light switched on reaches 90% in four frames) and the leaking
   test (no light through a closed wall into a dark room).
 
-**Built (review).** The surface cache, as above: `euc_lighting::surface_cache` (the capture
+**Built.** The surface cache, as above: `euc_lighting::surface_cache` (the capture
 `capture_cards`, the allocator `CardAtlas`, `SurfaceCache` with residency and the schedule as
 a `FramePlan` a frame, the twin `CpuSurfaceCache`) and `SurfaceCacheGpu` with the passes
 `lighting.surface_cache_light` and `lighting.surface_cache_combine`, the radiance atlas and the
@@ -931,11 +931,11 @@ Still open:
   bindings, or held as halves.
 - The field buffer is rebuilt whole when a mesh is added or removed; incremental upload with
   streaming (world partition's cells) comes with LGT-39's clipmap.
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
-- Person check: the update's GPU time at the Medium and High budgets on the reference GPU
-  (`measure_surface_cache_update` prints it), against the spec's 1.0 ms target for both caches.
-- Person check: the goldens `tests/goldens/surface_cache_{medium,high}.png` (blessed on
-  lavapipe) as the surface cache's references.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Carried to VER-20 (batch44-ruling-b.md B9).
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B9: approved as the surface cache's lavapipe references. Carried to VER-23 (batch44-ruling-b.md B9): the real-GPU run.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B9; record `reviews/done-sweep/LGT-09.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `tests/surface_cache.rs` at L6073 to L6093; GPU time to VER-20, real-GPU goldens to VER-23). Every dependency is `done`.
 
 ### LGT-39 Radiance cache
 
@@ -4667,7 +4667,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-25, LGT-22 | review |
+| P4 | M | LGT-25, LGT-22 | done |
 
 **Scope (outline, as filed).** A level's captures are authored as cell content: the world cook
 bakes each with `euc.lighting.capture_bake` over LGT-22's bake scene of its cell (and the
@@ -4867,7 +4867,7 @@ material hash changes.
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
 fallback").
 
-**Built (review).** As above. `euc_lighting`: new `src/streamed_captures.rs` (`MRCI` v1,
+**Built.** As above. `euc_lighting`: new `src/streamed_captures.rs` (`MRCI` v1,
 `StreamedCaptures::check_part`, `split_capture`, `assemble_capture`); `src/captures.rs`
 (`ReflectionCapture::without_terms`, `same_mips`, `PlacedCapture::terms_generation`);
 `src/feature.rs` (`set_reflection_capture_terms`; the relit map keeps the terms generation a slot
@@ -4882,7 +4882,7 @@ writes `.mrci` and `.mrcp`). `euc_world_render`: new `src/streamed_captures.rs`
 `tests/relit_captures.rs`; 5 in `euc_world_render/tests/streamed_captures.rs` (four need no
 device; `only_the_pairs_terms_are_read` renders on lavapipe) and a unit test.
 
-Provisional on: LGT-37 (`review`), whose deferred payload kinds, `baked_cell_payloads` and
+Provisional on: LGT-37 (`done`), whose deferred payload kinds, `baked_cell_payloads` and
 streaming pattern this follows; through LGT-22's scenes and steps, LGT-31's terms and LGT-36's
 pair rule (all `done`). LGT-25 is `done`.
 
@@ -4937,14 +4937,12 @@ Still open:
 - A prefetch of captures just outside the nearest (to hide the read on a swap) is not built; the
   read budget goes nearest first.
 - Data layers carry no captures (LGT-22 bakes base content only).
-- Person check: the change to how LGT-22 bakes captures (a scene a capture, origin at the
-  capture; every existing capture bake rebakes once), and its effect on capture quality where a
-  box's margin cuts off content the cell's scene held.
-- Person check: the new payload kinds `reflection_captures` (`MRCI` v1) and deferred
-  `reflection_capture` (parts as `MRCP`), and `LightingHandle::set_reflection_capture_terms`.
-- Person check: the defaults of `r.gi.capture_stream_reads` (8) and
-  `r.gi.capture_stream_hysteresis_m` (2 m).
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B10.
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B10.
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B10.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B10; record `reviews/done-sweep/LGT-27.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; streamed-capture tests at L5754, L6281, L16291, L16348; LGT-37 done in #952). Every dependency is `done`. Carried to VER-23 (batch44-ruling-b.md B10): capture quality where a box margin cuts off content.
 
 ### LGT-28 Roughness correction for captures read at the box wall
 
@@ -7424,7 +7422,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | LGT-21 | review |
+| P4m | XS | LGT-21 | done |
 
 **Goal.** Filed by the LGT-21 done ruling (`reviews/done-sweep/batch28-ruling.md` Q3; `reviews/done-sweep/retro-LGT-21.md` S1). The
 Tests line named `the_lightmap_mesh_step_is_cached_and_strict`, which was never written, and no
@@ -7435,9 +7433,11 @@ refactor cannot leave it with a stale key.
 `LightmapBaker::mesh` twice and the second call is a cache hit with equal bytes; change the mesh or
 the UVs and it misses; with verification on, the step is re-run and agrees.
 
-**Built (review).** `the_lightmap_mesh_step_is_cached_and_strict` (`euc_lighting_bake/tests/lightmaps.rs`) runs `LightmapBaker::mesh` through a `StepRunner` on a folded two-quad card: the first call misses and its bytes are `lightmap_cooked_mesh`'s, with the layout's UVs in the second UV set and the triangle count kept; the second hits with the same key and bytes; the same triangles with one corner moved, and a finer layout of the same mesh, each miss with another key; UVs laid out for another mesh are refused, not cooked; and on a runner with verification at 100% a hit is cooked again and agrees (`verified: Some(true)`, same bytes). No code changed.
+**Built.** `the_lightmap_mesh_step_is_cached_and_strict` (`euc_lighting_bake/tests/lightmaps.rs`) runs `LightmapBaker::mesh` through a `StepRunner` on a folded two-quad card: the first call misses and its bytes are `lightmap_cooked_mesh`'s, with the layout's UVs in the second UV set and the triangle count kept; the second hits with the same key and bytes; the same triangles with one corner moved, and a finer layout of the same mesh, each miss with another key; UVs laid out for another mesh are refused, not cooked; and on a runner with verification at 100% a hit is cooked again and agrees (`verified: Some(true)`, same bytes). No code changed.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback"), LGT-21.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` LGT-38; record `reviews/done-sweep/LGT-38.md`. #915's review B1 cleared (fix on main; full ci at 356e91b5).
 
 ### LGT-49 Mesh fields and cards within the size target
 

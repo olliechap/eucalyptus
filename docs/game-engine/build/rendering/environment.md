@@ -3383,7 +3383,7 @@ camera and the clock on the next frame into the same texture, and `wind_bounds` 
 
 Still open:
 - The default `WorldWind` is the spec's 128 × 16 × 128 volume: 262,144 samples a frame on the
-  CPU, about 40 ms at `bench_wind_one`'s 160 ns for a following field. A game that follows the
+  CPU, about 27 ms at `bench_wind_one`'s 108 ns for a following field. A game that follows the
   world's wind now uses a smaller volume; evaluating the wind on the GPU is ENV-13.
 - Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-A.md P21. A run on real GPU hardware (the test ran on lavapipe).
 
