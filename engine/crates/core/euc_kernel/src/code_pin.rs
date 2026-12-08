@@ -252,9 +252,11 @@ mod tests {
     #[test]
     fn a_pin_s_drop_removes_it_only_from_its_own_registry() {
         // Two registries count ids from 1 each, as a library's own and its host's do, so a pin
-        // made in one has the id of a pin in the other.
-        let a: &'static Registry = Box::leak(Box::new(Registry::new()));
-        let b: &'static Registry = Box::leak(Box::new(Registry::new()));
+        // made in one has the id of a pin in the other. Statics, as the real ones are, so Miri's
+        // leak check sees nothing leaked.
+        static A: Registry = Registry::new();
+        static B: Registry = Registry::new();
+        let (a, b) = (&A, &B);
         let in_a = CodePin::new_in(a, "a".into(), 0x10);
         let in_b = CodePin::new_in(b, "b".into(), 0x20);
         assert_eq!((in_a.id, in_b.id), (1, 1));

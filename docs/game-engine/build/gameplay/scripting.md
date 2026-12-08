@@ -2766,6 +2766,11 @@ and `pin-early` (pins a hook in its entry point, before `register`) gives
 `a_pin_made_before_register_is_the_host_s_and_refuses_the_unload`.
 The fixture pins through `euc_kernel` only, so `euc_script` gains no replication dependency.
 
+Still open:
+- Code that runs before the link, such as a library constructor (a `ctor` attribute), can still
+  pin into the library's own registry, and the host never sees those pins. It is rare, and
+  closing it needs unsafe code.
+
 ### SCRIPT-32 Every registry that keeps plugin code outside the world pins it
 
 | Milestone | Size | Depends on | Status |
