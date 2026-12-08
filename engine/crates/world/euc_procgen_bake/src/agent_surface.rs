@@ -109,7 +109,26 @@ impl ProcgenSurface {
         }
         let real = self.resolve(path, pointer)?;
         let failed = |e: std::io::Error| ToolError::failed(format!("{path}: {e}"));
-        let file = fs::File::open(&real).map_err(failed)?;
+        // As the voxel tools do (VOX-15): on unix the open neither follows a link swapped in
+        // after `resolve` nor waits for a FIFO's writer, and the type is checked on the handle.
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = match options.open(&real) {
+            Ok(file) => file,
+            #[cfg(unix)]
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(ToolError::invalid(
+                    pointer,
+                    "the path is not a regular file",
+                ))
+            }
+            Err(e) => return Err(failed(e)),
+        };
         let meta = file.metadata().map_err(failed)?;
         if !meta.is_file() {
             return Err(ToolError::invalid(
@@ -203,12 +222,13 @@ impl ProcgenSurface {
             (None, Some(tile)) => {
                 let [tx, tz] = pair_i64(Some(tile), "/tile")?;
                 let t = i64::from(tile_samples);
-                GridRect::new(
-                    tx.saturating_mul(t),
-                    tz.saturating_mul(t),
-                    tile_samples,
-                    tile_samples,
-                )
+                // The tile's first and one-past-last samples must both fit an i64, or the
+                // rectangle's end would overflow.
+                let origin = |i: i64| i.checked_mul(t).filter(|o| o.checked_add(t).is_some());
+                let (Some(x), Some(z)) = (origin(tx), origin(tz)) else {
+                    return Err(ToolError::invalid("/tile", "the tile is out of range"));
+                };
+                GridRect::new(x, z, tile_samples, tile_samples)
             }
             _ => {
                 return Err(ToolError::invalid(

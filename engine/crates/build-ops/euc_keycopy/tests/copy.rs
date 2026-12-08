@@ -210,3 +210,41 @@ fn the_binary_copies_and_reports_a_refusal() {
     let usage = Command::new(bin).arg(&source).output().unwrap();
     assert_eq!(usage.status.code(), Some(2));
 }
+
+/// No key byte reaches the binary's output: stdout stays empty and stderr holds paths and
+/// reasons only, on success, on a refusal (the target exists) and on an I/O failure (the
+/// target's folder is missing). PKG-16's layers review, C2.
+#[test]
+fn no_key_byte_reaches_the_output() {
+    let dir = scratch("quiet");
+    let key = b"KEYCOPY-SECRET-5f3a9c0e7b21d4";
+    let source = secret_volume(&dir, "token-key", key);
+    let target = dir.join("keys/token-key");
+    let bin = env!("CARGO_BIN_EXE_euc-keycopy");
+    let run = |target: &Path| Command::new(bin).arg(&source).arg(target).output().unwrap();
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    let quiet = |out: &std::process::Output| {
+        assert!(out.stdout.is_empty(), "stdout: {:?}", out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.stderr.windows(key.len()).any(|w| w == key),
+            "the key's bytes are in stderr: {err}"
+        );
+        assert!(
+            !err.to_ascii_lowercase().contains(&hex),
+            "the key's hex is in stderr: {err}"
+        );
+    };
+    let ok = run(&target);
+    assert!(ok.status.success());
+    assert!(ok.stderr.is_empty());
+    quiet(&ok);
+    let exists = run(&target);
+    assert_eq!(exists.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&exists.stderr).contains("the target exists"));
+    quiet(&exists);
+    let missing = run(&dir.join("no-such-folder/token-key"));
+    assert_eq!(missing.status.code(), Some(1));
+    quiet(&missing);
+    assert_eq!(std::fs::read(&target).unwrap(), key);
+}

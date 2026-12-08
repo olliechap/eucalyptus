@@ -2066,6 +2066,7 @@ dependencies = [
  "euc_verify_harness",
  "euc_world",
  "euc_world_cook",
+ "libc",
  "ron",
  "serde",
  "serde_json",

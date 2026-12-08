@@ -14,7 +14,7 @@ ships = false
 [features]
 # The `procgen_*` agent tools (PROC-12), which the engine MCP server registers. Their preview
 # images are PNGs, so the tools turn on the pipeline's encoder (`import`).
-tools = ["dep:euc_agent_surface", "dep:serde_json", "euc_asset_pipeline/import"]
+tools = ["dep:euc_agent_surface", "dep:serde_json", "dep:libc", "euc_asset_pipeline/import"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
@@ -41,6 +41,10 @@ euc_world = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+
+# The tools open graphs with O_NOFOLLOW and O_NONBLOCK on unix (PROC-12 review, as VOX-15).
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 euc_agent_surface = { workspace = true, features = ["host"] }

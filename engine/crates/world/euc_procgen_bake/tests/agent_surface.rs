@@ -240,6 +240,47 @@ fn a_tile_preview_covers_one_tile() {
     assert_eq!(width, depth);
 }
 
+/// A tile whose samples would overflow an `i64` is refused, not wrapped or panicked on.
+#[test]
+fn a_tile_out_of_range_is_refused() {
+    let (_, mut surface) = project("tile-range");
+    for tile in [
+        json!([i64::MAX, 0]),
+        json!([0, i64::MIN]),
+        json!([i64::MAX / 2, 1]),
+    ] {
+        invalid(
+            call(
+                &mut surface,
+                "procgen_preview",
+                json!({ "graph": GRAPH, "outputs": ["1.height"], "tile": tile }),
+            ),
+            "/tile",
+        );
+    }
+}
+
+/// A FIFO named as a graph opens without blocking and is refused by the handle check.
+#[cfg(unix)]
+#[test]
+fn a_fifo_graph_is_refused_without_blocking() {
+    let (root, mut surface) = project("fifo");
+    let fifo = root.join("content/gen/pipe.procgraph.ron");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    invalid(
+        call(
+            &mut surface,
+            "procgen_graph_get",
+            json!({ "graph": "content/gen/pipe.procgraph.ron" }),
+        ),
+        "/graph",
+    );
+}
+
 #[test]
 fn explain_traces_a_point_to_its_node() {
     let (_, mut surface) = project("explain");
