@@ -173,7 +173,7 @@ elsewhere with a held id being dropped and reported. Order: generation, patches,
 patch made inside a region is reported, not applied. The manifest lists every file read with its
 hash. A bake with no sources or layers keeps PROC-10's step key and bytes.
 
-The P4 reference world (PROC-11, review): `pg_valley`, engine test content in
+The P4 reference world (PROC-11, done): `pg_valley`, engine test content in
 `engine/content/world/reference/` that names nothing of any game, runs every P4 feature above end
 to end. Its graph builds valley terrain from noise, erodes it, fills lakes and cuts rivers,
 classifies five biomes, routes three highways between four towns around the water and scatters
@@ -667,8 +667,8 @@ time (avoid GPL ports of CGAL code).
   distribution of tiles.
 - **Content**: starter graphs (6 templates, see What to build), 3 building style kits (modern,
   1920s brick, industrial) with grammars, interior kits for 6 room types, zoning legend presets.
-- **Test data**: seeded reference worlds `pg_valley_4km`, `pg_city_2km`, `pg_suburb_1km` with
-  approved golden hashes.
+- **Test data**: seeded reference worlds `pg_valley_1km` (PROC-11; a 4 km bake of its graph for the
+  cook-time budgets is still to come), `pg_city_2km`, `pg_suburb_1km` with approved golden hashes.
 - **Runtime**: `"procgen"` payload kind, runtime pool, restricted node set compiled into the client.
 - **Docs**: rustdoc; `AGENT.md`; "how to write a node" guide with determinism checklist.
 

@@ -36,7 +36,7 @@ cook's `RoadCurve` (centripetal Catmull-Rom, stations every 0.5 m), `SourceSet::
 priority), `find_junctions` (crossings and road ends, clustered, with arms and a radius),
 `extrude_roads` (profile extrusion and junction pads, chunked per cell) and `cook_road_data`
 with the `MTRD` payload (lane runs with their centre lines, and junctions, per cell) that
-navigation reads as data. Its decoder refuses every non-finite float (TERR-17, review).
+navigation reads as data. Its decoder refuses every non-finite float (TERR-17, done).
 Junctions whose discs overlap at one height are merged into one, in the smallest disc that
 holds them, with mouths where each road leaves it (TERR-32, review).
 
@@ -48,7 +48,7 @@ into the G-buffer and the shadow depth with holes cut out. `terrain.lod_ranges_m
 `Terrain::instance_id` (a number no other `Terrain` value in the process has, a clone included)
 and the revision, so a replaced `Terrain` resource is mirrored afresh whatever its revision, and it
 holds the pool to 2..=`MAX_POOL_SLOTS` (65535) slots, starting the mirror again if a sync before
-the pool was made handed out slots it lacks (TERR-16, review). Lit golden views (TERR-15, review): `tests/lit.rs` draws the CDLOD hills
+the pool was made handed out slots it lacks (TERR-16, done). Lit golden views (TERR-15, done): `tests/lit.rs` draws the CDLOD hills
 across levels, painted layers and textured layers (colour, normal and surface maps) under
 lighting's sun and sky light, checks each on numbers, and holds each with a golden PNG on a
 software driver.
@@ -140,7 +140,7 @@ Ground cover casts into shadow views by each type's `ShadowMode`: `Near` within
 every view fades the tufts by their distance from the main view, so shadows fall from exactly
 the tufts the camera sees. `GroundCoverFeature::new` takes the material runtime.
 
-Ground cover drawn as meshes (TERR-22, review): a type's draw entry is a tuft or one of the
+Ground cover drawn as meshes (TERR-22, done): a type's draw entry is a tuft or one of the
 feature's meshes (`GroundCoverShape`, `GroundCoverMesh`, one LOD given as data through
 `GroundCoverFeature::with_meshes`). After the scatter, a compaction pass
 (`foliage.ground_cover_compact`) sorts each chunk's mesh instances by type into a list with one
@@ -202,7 +202,7 @@ empty); a spline is replaced or removed only while it has the hash the writer le
 edited or deleted is kept and reported, and splines the record does not name are never touched.
 `SplineRoad`, the edit log and `MTRD` are unchanged.
 
-The cook through the derived-data cache (TERR-23, review): `euc_terrain_cook::TerrainCooker`
+The cook through the derived-data cache (TERR-23, done): `euc_terrain_cook::TerrainCooker`
 cooks each leaf cell's tile (`euc.terrain.tile`), each far cell's source and tile
 (`euc.terrain.far_source`, `euc.terrain.far`) and each leaf cell's foliage list
 (`euc.terrain.foliage`) as `euc_ddc` cook steps through the asset pipeline's `StepRunner`. A

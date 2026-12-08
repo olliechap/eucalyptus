@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes), `euc_procgen_bake` (tool side, the bake) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, done), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, done) and no `powi` (PROC-19, done), highways and spline masks (PROC-09, done) with one height per anchor (PROC-24, done) and end stretches checked against avoid (PROC-26, review), the bake with provenance and overrides (PROC-10, done), bake writers into terrain (PROC-21, done), source inputs, field deltas and lock regions (PROC-23, done), the P4 reference world `pg_valley_1km` with goldens (PROC-11, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, done), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, done) and no `powi` (PROC-19, done), highways and spline masks (PROC-09, done) with one height per anchor (PROC-24, done) and end stretches checked against avoid (PROC-26, review), the bake with provenance and overrides (PROC-10, done), bake writers into terrain (PROC-21, done), source inputs, field deltas and lock regions (PROC-23, done), the P4 reference world `pg_valley_1km` with goldens (PROC-11, done) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1471,8 +1471,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-28, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-08, PROC-09, PROC-10 | review |
-
+| P4 | M | PROC-08, PROC-09, PROC-10 | done |
 **Goal.** One reference world, engine test content with no game's names, lore or assets, that
 runs every P4 open-world feature of this module end to end and pins the result: a graph
 (`pg_valley`) builds macro terrain from noise, erodes it, fills lakes and cuts rivers, classifies
@@ -1614,7 +1613,7 @@ more than about a minute to a debug `ci` run and leaves no cache folders behind.
 but the goldens; the gate runs every stage on the modules' own functions; the bake reads only
 its declared inputs (same bytes on any worker count and tile size).
 
-**Built (review).** As above, in `euc_procgen_bake` (`src/reference.rs`, `tests/reference.rs`)
+**Built.** As above, in `euc_procgen_bake` (`src/reference.rs`, `tests/reference.rs`)
 and `engine/content/world/reference/` (four text files, about 16 KB). No new crate, layer edge,
 setting or third-party dependency; `euc_ecs` and `euc_world_cook` are dev-dependencies of the
 bake for the streaming test (not layer edges). The goldens: eleven baked files, 64 tiles, 16 far
@@ -1666,17 +1665,19 @@ Still open:
   for the cook-time budgets, and benches on this world (none is wired yet).
 - The reference world does not run through the cook's `BakeGenerator` (PROC-22); its own tests
   cover that path.
-- Cross-platform goldens (VER-23): the goldens are from Linux x86-64.
+- (Carried to VER-23, batch41-ruling-a.md P1.) Cross-platform goldens (VER-23): the goldens are from Linux x86-64.
 
 Person check:
-- PROC-06 (carried): look at eroded terrain once a preview exists and tune the hydraulic
+- (Carried to VER-23, batch41-ruling-a.md P1.) PROC-06 (carried): look at eroded terrain once a preview exists and tune the hydraulic
   defaults. A top-down render of this world looked right at 1 m, but it is not a terrain preview.
-- The goldens in `pg_valley_1km.golden.ron` as the reference world's first approved hashes.
-- The world's size and name (`pg_valley_1km` rather than the spec's `pg_valley_4km`).
-- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+- qa-lead approval (delegated, Decision Maker, 2026-12-08) of `pg_valley_1km.golden.ron` as the reference world's first approved hashes (#759), with #827's and #830's deltas: given, reviews/done-sweep/batch41-ruling-a.md Q1. Was: the goldens in `pg_valley_1km.golden.ron` as the reference world's first approved hashes.
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch41-ruling-a.md P3. The world's size and name (`pg_valley_1km` rather than the spec's `pg_valley_4km`).
+- (Delegated, Decision Maker, 2026-12-08: moot: the full ci at 356e91b5 ran cargo-deny and Miri, and the marking records the status.) `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
   connect, so the task board was not updated.
 
 **Spec.** Task slicing step 7.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-a.md` row 1; record `reviews/done-sweep/PROC-11.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Its provisional PROC-18 to PROC-24 are `done` (#952). Since #827 and #830 the golden has 1 junction and 8,659 foliage instances (batch41-ruling-a.md Q1). Carried to VER-23: see its Person-check lines.
 
 ### PROC-12 Agent surface
 

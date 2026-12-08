@@ -3940,3 +3940,33 @@ Still open:
 - Person check (carried from MEM-19): whether 16 MB suits the P4w 3D slice's cells. Measure the
   slice's largest cell's arena use on a page and set the default from it with headroom.
 
+### WPART-35 The world cook writes `static_meshes` payloads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-31, WPART-28 | todo |
+
+**Goal.** Filed by the REND-31 done ruling (`reviews/done-sweep/batch41-ruling-b.md` R2, F2).
+REND-31 defined the `static_meshes` payload (`MSTM` version 1) and its client path, and LGT-22
+bakes from it, but nothing writes it: tests cook payloads by hand. After this WP the world cook
+(`eucalyptus-cook world`, WPART-28) writes each cell's and data layer's `static_meshes` payload
+from the static mesh objects the world lists, the same objects `HlodSource` reads, each in the
+cell whose loose bounds hold its pivot, and adds it to the manifest. On the client,
+`StaticMeshesKind::on_loaded` refuses a payload whose header cell is not the cell it is loaded
+for (today it keeps the loading cell and ignores the header), so a cook or packaging mistake
+fails the cell instead of drawing meshes in another cell's frame.
+
+**Read first.** REND-31's and WPART-28's Built paragraphs; `euc_world/src/static_mesh.rs`;
+`euc_world_cook` (the world file, `HlodCooker`); `euc_world_render/src/statics.rs`
+(`on_loaded`); module spec: payload kinds, HLOD.
+
+**Tests.** The world command on a generated project writes one payload per cell and layer with
+meshes, byte-identical on a second cook; every mesh's pivot lies in its cell's loose bounds;
+`euc_world_render` `tests/statics.rs` streams the cooked world; a payload with another cell's
+header fails its cell with `PayloadDecode`.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook -p euc_world_render`;
+`cargo run -p xtask -- ci`.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (payload kinds).
+

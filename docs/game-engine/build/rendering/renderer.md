@@ -3515,8 +3515,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MEM-03 | review |
-
+| P4 | M | MEM-03 | done |
 **Goal.** Recording closures and per-view build lists stop heap-allocating in steady state, as the
 renderer's invariant 8 asks; no renderer crate uses a frame arena today. Off the P3b → P4 gate.
 Filed by the REND-07 done ruling (`reviews/done-sweep/conformance-ruling-3.md` C6).
@@ -3535,7 +3534,7 @@ frames of the deferred pipeline with translucent instances, and a hard limit of 
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) ("Invariants" item 8, "Known traps").
 
-**Built (review).** Every bullet above, and one step past the first: an executor's bind groups
+**Built.** Every bullet above, and one step past the first: an executor's bind groups
 are now kept across frames, so a steady frame builds no `BindGroupDesc` and creates no backend
 bind group at all.
 - `src/bind_cache.rs` (new): `BindGroupCache` keys a group by its layout and its entries'
@@ -3628,27 +3627,28 @@ Still open:
 - RHI-32 (filed): recording without allocating in `euc_rhi` (attachment views kept per texture,
   no descriptor clones in checks, reused pass lists); then `record`'s limit goes to 0.
 - The graph's per-frame structure (pass boxes, resource names, compile, `to_json` every frame,
-  `FrameReport`'s pass names): REND-11's topology cache.
+  `FrameReport`'s pass names): REND-11's topology cache. Filed as REND-53.
 - Other crates' executors still call `bind_transient` (lighting 16, geometry 28, environment 42,
   VFX 17, post 8, terrain 12, materials 11 and others); each moves to `PassContext::bind` in its
   own change. `visbuffer.rs` and the canvas in this crate do too: neither is in the deferred
-  frame this bench measures.
+  frame this bench measures. Filed as REND-53.
 - A source with `ordered` (VFX-26) still gets a `Vec` per span; the translucent setup and
   recorder boxes are the graph's closure shape.
 - `MaterialRuntime::update_instances` still clones `frame_shadow` and `frame_translucent` into
   the scene each frame when they are not empty.
 
 Person check:
-- The allocation limit in `bench_frame_steady_state` is not the spec's literal 0 (see Choices).
-- No shader, pipeline or material changed: PSO and material hashes are unchanged.
-- No new crate edge: `euc_materials` gains `euc_memory` (layer 0) as a dev-dependency only.
+- (Delegated, Decision Maker, 2026-12-08: decided, the bench's limits stand as REND-30's gate; the spec's zero for the whole frame is REND-53's, batch41-ruling-b R1.) The allocation limit in `bench_frame_steady_state` is not the spec's literal 0 (see Choices).
+- (Delegated, Decision Maker, 2026-12-08: met, #688 changes no shader or material source and `STANDARD_OPAQUE_HASH` passes, batch41-ruling-b R1.) No shader, pipeline or material changed: PSO and material hashes are unchanged.
+- (Delegated, Decision Maker, 2026-12-08: met, a dev-dependency only, batch41-ruling-b R1.) No new crate edge: `euc_materials` gains `euc_memory` (layer 0) as a dev-dependency only.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R1, #688 (`09adfacc`) read on main; `bench_frame_steady_state` passes in the base ci (L10481); the limit decided; filing: REND-53; record `reviews/done-sweep/REND-30.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REND-31 Static meshes from world partition into the compact scene
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-10, WPART-07, WPART-27 | review |
-
+| P4 | M | REND-10, WPART-07, WPART-27 | done |
 **Goal.** A streamed world's static meshes reach the renderer as compact static instances
 through the engine's own client path, and the renderer's origin follows world partition's. Off
 the P3b → P4 gate. Filed by the REND-10 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B5)
@@ -3755,7 +3755,7 @@ cell and leaves with it); `a_layer_brings_its_statics_and_takes_them_away`.
 **Review.** No renderer or shader change. The callbacks never touch the scene. A cell's frame is a
 function of the cell and its payload. Nothing here runs on a server (`server_relevant` false).
 
-**Built (review).** As above. Provisional on: WPART-27 (done), whose crate this adds to.
+**Built.** As above. Provisional on: WPART-27 (done), whose crate this adds to.
 Measured on lavapipe: a source walking a row of twelve 128 m cells 100 km from the world origin
 keeps several cells live at once (more than one, never all twelve), loading ahead and unloading
 behind; every streamed mesh is a compact instance within half a
@@ -3788,20 +3788,22 @@ made here:
 Still open:
 - **Nothing cooks `static_meshes` yet.** There is no cook step that reads a level's placed
   objects (WPART-08 says the same of HLOD sources); the tests cook payloads by hand. A cook
-  processor that writes them from a level's static mesh objects is world partition's.
+  processor that writes them from a level's static mesh objects is world partition's. Filed as WPART-35, with the header-cell check.
 - **No game client calls `sync` yet.** The engine has no streaming client loop; a game wires it
   as the crate docs show.
 - REND-32 and REND-34 (GPU memory) and REND-33 (the precision row, `bench_rebase`) as split below.
-- The `eucalyptus` board was not updated: its MCP server does not connect in this container.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` board was not updated: its MCP server does not connect in this container.
 
 Person check:
-- The `MSTM` format (version 1, 88 bytes a mesh, `f64` positions) before a cook writes it.
-- A run on real GPU hardware; the tests ran on lavapipe only. No golden is added.
+- (Delegated, Decision Maker, 2026-12-08: approved, `MSTM` version 1 as built; renumbering the renderer's flags or any layout change bumps the version, batch41-ruling-b R2.) The `MSTM` format (version 1, 88 bytes a mesh, `f64` positions) before a cook writes it.
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-23, batch41-ruling-b R2.) A run on real GPU hardware; the tests ran on lavapipe only. No golden is added.
 
 **Split.** REND-10 left four things. This WP is the client path. Shaders reading the compact
 records in place (the GPU memory) is REND-32: it changes every feature crate's shaders. The
 module spec's precision row as written and `bench_rebase` are REND-33: renderer tests and a
 benchmark, independent of both.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R2, #619 (`724abe9a`) read on main; `MSTM` v1 approved; the real-GPU run carried to VER-23; filing: WPART-35; record `reviews/done-sweep/REND-31.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REND-32 Shaders read compact static instances in place
 
@@ -4066,8 +4068,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-10, REND-34 | review |
-
+| P4 | S | REND-10, REND-34 | done |
 **Scope.** Split from REND-31. The module spec's precision row as written: a 1 mm checker 100 km
 from the world origin against the same checker at the origin (FLIP ≤ 0.005), and no jitter over
 0.1 px across 600 frames of camera motion with origin moves. `bench_rebase` built as a `bench_*`
@@ -4141,7 +4142,7 @@ is a benchmark the perf gate reads.
 **Review.** The benchmark measures CPU and bytes, not GPU time, and the row says so. The FLIP part
 of the row holds as written only with the origin near the camera: read the curve.
 
-**Built (review).** As above. Provisional on: REND-34 (done). Measured on lavapipe and the
+**Built.** As above. Provisional on: REND-34 (done). Measured on lavapipe and the
 2.1 GHz container:
 - **Checker.** FLIP mean 0.0046 (p99 0.13) with the origin at the camera. Against the camera's
   distance from the origin:
@@ -4182,27 +4183,28 @@ Choices made:
   `verify/baselines/reference/euc_renderer.json` is unchanged.
 
 Still open:
-- **Person check (the row).** With world partition's default policy (moves at 2 km), a 1 mm
+- (Delegated, Decision Maker, 2026-12-08: decided, the row restated for the origin at the camera with the policy's 2 km figure beside it; the rebase distance and frames unchanged, batch41-ruling-b R3.) **Person check (the row).** With world partition's default policy (moves at 2 km), a 1 mm
   checker seen at 7 pixels a millimetre has a FLIP mean up to 0.061, not 0.005. Either restate
   the row for the policy's distance, lower the client's rebase distance, or make cell entries
   and the camera relative to each view (128 KB a view a frame for 4,096 cells; full instances
   would follow). The jitter part holds as written.
-- **Person check (the budget).** The restated `bench_rebase` row on reference hardware (VER-20).
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-20, batch41-ruling-b R3.) **Person check (the budget).** The restated `bench_rebase` row on reference hardware (VER-20).
   The container's 4.4 ms is over the 3 ms hard limit, almost all of it for the 16,384 full
   instances. Writing full instances relative to their cells as well would make a move
   per-cell only.
-- Person check: `layers.ron` is unchanged; `euc_verify_harness` is a new dev-dependency of
+- (Delegated, Decision Maker, 2026-12-08: met, batch41-ruling-b R3.) Person check: `layers.ron` is unchanged; `euc_verify_harness` is a new dev-dependency of
   `euc_renderer` (dev-dependencies are not checked).
-- The `eucalyptus` board was not updated: its MCP server does not connect in this container.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` board was not updated: its MCP server does not connect in this container.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Testing, Performance budgets).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R3, #659 (`69801dfe`) read on main; the row decided; `bench_rebase` carried to VER-20 and the precision tests on a real GPU to VER-23; record `reviews/done-sweep/REND-33.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REND-35 Vertex colours on static meshes and a baked ambient occlusion
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
-
+| P4 | M | — | done |
 **Goal.** Filed from a game's engine request. Static meshes had no vertex colour, so a game could
 not tint vertices or bake contact shading into a mesh without a texture per mesh. Add an RGBA
 vertex colour to static meshes, multiplied into the material's base colour, with its alpha as
@@ -4218,7 +4220,7 @@ mesh refused) and the `bake` unit tests (`an_l_shapes_inner_corner_bakes_darker_
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Implementation status).
 
-**Built (review).** `MeshData::colors: Vec<[f32; 4]>` (empty is white), stored as `unorm8x4` at
+**Built.** `MeshData::colors: Vec<[f32; 4]>` (empty is white), stored as `unorm8x4` at
 `STATIC_COLOR_OFFSET` (56) of a 60-byte static vertex (`STATIC_STRIDE`); skinned meshes take
 none. The deferred material shaders read it at location 5 (`MatVsOut` location 8) and the
 visibility buffer from fetch word 14 (`VIS_STATIC_WORDS` 15): `rgb` multiplies the base colour
@@ -4245,14 +4247,15 @@ Still open:
   colour into its base colour gets it twice.
 - Vertex colours on skinned meshes.
 - A cook-time option for the bake in the asset pipeline.
-- Person check: a run on real GPU hardware.
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-23, batch41-ruling-b R4.) Person check: a run on real GPU hardware.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R4, #720 (`f2587eff`) with its merge-time review `reviews/look-pr720-review.md`, whose should-fixes S1 to S3 are on main; the real-GPU run carried to VER-23; record `reviews/done-sweep/REND-35.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). It has no dependencies.
 
 ### REND-36 TrueType text on the pixel canvas
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
-
+| P4 | M | — | done |
 **Goal.** Filed from a game's engine request. The canvas drew text only in the 8x8 bitmap font,
 so a game's titles, dialogue and HUD could not use its own typeface. Draw TrueType and OpenType
 text on the canvas at any size, with an outline, a shadow and a box behind it, in the same
@@ -4273,7 +4276,7 @@ and 48 px in `content/fonts/Ubuntu-Light.ttf`, outlined, over the clear colour).
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Pixel canvas, Implementation
 status).
 
-**Built (review).** `Canvas2d::add_font(bytes) -> Result<CanvasFont, String>` loads a TTF or
+**Built.** `Canvas2d::add_font(bytes) -> Result<CanvasFont, String>` loads a TTF or
 OTF through `swash` (MIT OR Apache-2.0). `CanvasFont` is cheap to clone and shareable;
 `metrics(size)` gives ascent, descent and line height, `measure(text, size)` the drawn size, and
 `CanvasFrame::text(&font, text, top_left, size_px, &TextStyle)` draws it with the bitmap font's
@@ -4298,7 +4301,9 @@ Still open:
 - `euc_renderer` links `swash` even for clients that draw no TrueType text; a feature could
   leave it out of 2D-only and wasm builds.
 - Wrapping to a width, and bidirectional text.
-- Person check: the golden's look on a real GPU.
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-23, batch41-ruling-b R5.) Person check: the golden's look on a real GPU.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R5, #721 (`17a58533`) and #724 (`59c7023b`) with their reviews `reviews/look-pr721-review.md` (clear at :234) and `reviews/look-pr724-review.md`; the golden's look carried to VER-23; record `reviews/done-sweep/REND-36.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). It has no dependencies.
 
 ### REND-37 Meshes with several materials
 
@@ -4687,3 +4692,36 @@ to the one-view counts of live textures and buffers after the grace, with no val
 3. Goldens on the software driver are the regression gate; a golden changes only with a reason in
    the PR.
 4. Game code reaches the renderer through features and handles, never its internals.
+
+### REND-53 The steady frame without heap allocations: feature executors and the graph's structure
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REND-30, REND-11, RHI-32 | todo |
+
+**Goal.** Filed by the REND-30 done ruling (`reviews/done-sweep/batch41-ruling-b.md` R1, F1).
+The renderer's invariant 8 and its Known-traps gate ("zero heap allocations in
+`bench_frame_steady_state`") hold today only for what REND-30 and RHI-32 own: the deferred
+frame's executors bind kept groups, and recording allocates only `wgpu`'s 33 a frame. The rest
+of a steady frame still allocates: build 70 and compile 48 (the graph's per-frame pass boxes,
+resource names and dump), prepare 85 and submit about 100 (443 to 453 a frame at 356e91b5), and
+every other crate's executors call `bind_transient` each frame (lighting, geometry,
+environment, VFX, post, terrain, materials, and this crate's `visbuffer.rs` and canvas). After
+this WP each executor binds through `PassContext::bind`, the graph keeps its per-frame structure
+across frames that hit REND-11's cache, and the bench limits every zone at its measured figure,
+with what is left named and why (the backend's own work).
+
+**Read first.** Module spec: Invariants item 8, Known traps. REND-30's, REND-11's and RHI-32's
+Built paragraphs. `euc_renderer` `src/bind_cache.rs`, `src/graph.rs`, `src/renderer.rs` and
+`tests/bench_frame_steady_state.rs`; each feature crate's `bind_transient` call sites.
+
+**Tests.** `bench_frame_steady_state` with limits on build, compile, prepare and submit; a
+second steady-state frame in the same bench (or its own `harness = false` binary) with the
+shipped 3D features on (lighting, environment, post, VFX, terrain foliage), asserting no
+transient bind group and the same allocation count on every frame.
+
+**Done when.** `cargo test -p euc_renderer --test bench_frame_steady_state` and the feature
+crates' tests; `cargo run -p xtask -- ci`.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Invariants, Known traps).
+

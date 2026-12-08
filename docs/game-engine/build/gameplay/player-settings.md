@@ -181,8 +181,7 @@ client, with no crate edge between settings and online services.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POST-05 | review |
-
+| P4 | M | POST-05 | done |
 **Scope.** View distance, foliage, motion blur, depth of field, dynamic resolution and HDR rows.
 
 **Goal.** The P4 row of the spec's "Pages by phase" table on the Graphics page: view distance,
@@ -236,7 +235,7 @@ values are a choice made here and say so.
 
 **Spec.** Evolution path v1 (P4).
 
-**Built (review).**
+**Built.**
 - Provisional on: POST-05 (done), whose dynamic resolution and HDR rows this page shows
   unchanged.
 - New machine player rows, each already live:
@@ -262,14 +261,16 @@ values are a choice made here and say so.
   pages; motion blur and depth of field off; each preset's values and Custom after an edit;
   HDR rows on an HDR display only; `settings.applied` HDR; the competitive lock on cloud
   rendering over an Ultra choice that comes back when the mode ends.
-- Board: not updated (the engine's MCP server did not connect).
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) Board: not updated (the engine's MCP server did not connect).
 
 Still open:
-- Person check: the four new tier lists, chosen here.
-- Person check: `r.env.cloud_mode` at Low takes the flat layer, the value the competitive rule
+- (Delegated, Decision Maker, 2026-12-08: approved, High keeps each default and each list is monotone, batch41-ruling-b R6.) Person check: the four new tier lists, chosen here.
+- (Delegated, Decision Maker, 2026-12-08: approved, Low matches the competitive pin, batch41-ruling-b R6.) Person check: `r.env.cloud_mode` at Low takes the flat layer, the value the competitive rule
   pins.
 - The platform reporting HDR per monitor, so the game need not pass it in.
 - Wheel rows (only with a wheel connected) and an HDR calibration screen are not built.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R6, #674 (`5d47d05d`) read on main; the tier lists and Low's flat clouds approved; record `reviews/done-sweep/SET-06.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### SET-07 Accessibility, ray tracing and console presets
 
@@ -324,8 +325,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ONLN-15 | review |
-
+| P4 | M | ONLN-15 | done |
 **Goal.** A game's saved value of a `Game` row with no player scope reaches the running client
 and the modules it feeds. Today `PlayerSettings` holds only the player's rows: such a row
 cannot be stored (`SettingsError::NotPlayer`) and resolves to its catalogue default, whatever
@@ -426,7 +426,7 @@ values are in the engine.
 Filed by the ONLN-15 review recheck (delegated review, 2026-11-13;
 `reviews/onln15-pr421-review.md`), when `online.max_rtt_ms` stayed not live for want of it.
 
-**Built (review).** Provisional on: nothing; ONLN-15's `RegionChoice::from_settings` and the
+**Built.** Provisional on: nothing; ONLN-15's `RegionChoice::from_settings` and the
 services' `--settings` reader are used as merged.
 
 - `euc_settings::GameValues` (`src/game_values.rs`) holds a game's values from its
@@ -469,9 +469,9 @@ Still open:
   the studio reads the game's files itself.
 - Other `Game` rows with no player scope that a client module reads by key can now be fed the
   same way; each turns live with the WP that shows its reader is fed.
+- (Delegated, Decision Maker, 2026-12-08: approved, built into the program as the shipped shape; `read_dir` stays for tools and file-based games, batch41-ruling-b R7.) Person check: that building a game's values into its program (rather than a packaged `config/` file) is the shape wanted for shipped games.
 
-Person check: that building a game's values into its program (rather than a packaged
-`config/` file) is the shape wanted for shipped games.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R7, #694 (`24aa0129`) read on main; `cargo test -p euc_settings -p euc_client --features euc_client/online` in `ci-logs/sweep2/extra-b41.log` (exit 0, L340); the shape approved; record `reviews/done-sweep/SET-11.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### SET-12 Settings tools keep a running game's session locks
 
