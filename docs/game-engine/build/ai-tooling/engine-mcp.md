@@ -1430,7 +1430,7 @@ the second timeout; the catalogue's `offset` minimum is `0`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-31, IO-16 | review |
+| P4w | S | VER-31, IO-16 | done |
 
 **Scope.** `xtask starter-check 2d_top_down --web` builds the starter with `xtask web` and runs
 the browser smoke on it, and the starter's README gains a "Play it in a browser" section, so every
@@ -1588,7 +1588,7 @@ the same steps as before (its folder now has the template's `config/`, as a game
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (starters).
 
-**Built (review).**
+**Built.**
 - **No engine change.** The starter's 404 in a browser is IO-16's design: a browser build always
   fetches `content.mpak`, and a page without it must fail (`xtask web --smoke` requires that). An
   empty `content/` cooks to a valid package (a release cook for `pc-client` of the empty folder:
@@ -1634,12 +1634,14 @@ the same steps as before (its folder now has the template's `config/`, as a game
   (`olliechap/eucalyptus-2d-starter`, after "Checks"), then move `new-game.ron`'s `rev` (and
   `engine`, if the starter is bumped with it) by the bump procedure in `docs/starters.md`. No
   project process lets an engine change edit a starter, and this WP does not push to it.
-- Person check: follow that README section on a game made from the starter and play it in
-  desktop Chrome (carried from IO-16: it shows the loading line, then plays with its content).
+- Person check (delegated, Decision Maker, 2026-12-08): carried, opencode-ruling.md P5. Person check: follow that README section on a game made from the starter and play it in
+  desktop Chrome (carried from IO-16: it shows the loading line, then plays with its content). (Carried to VER-23, opencode-ruling.md P5.)
 - Person check (delegated, Decision Maker, 2026-12-08): decided, opencode-ruling.md P4: no change for now. Person check: whether `ci/nightly.ron`'s `starter-check 2d_top_down --skip-offline` entry gains
   `--web` (a protected path; the nightly machine then needs Chromium, the wasm32 target, clang and
   `wasm-bindgen-cli`).
 - Person check (carried from VER-31): the fixture's golden and the `browser smoke` step's approval. (Moot: the `browser smoke` step was approved in batch30-ruling.md P3; the fixture's golden is VER-36.)
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/opencode-ruling.md` row 4, on the retro-review `reviews/retro-opencode-MCP-34.md` of the opencode commit 1744ce626 (no PR; listed in `reviews/direct-commits.ron`); on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips) and the logged starter run `ci-logs/sweep2/extra-mcp34.log` at 6f5de82b. Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### MCP-35 The script API and type schemas in the agent catalogue
 

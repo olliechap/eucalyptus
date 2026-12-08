@@ -2081,6 +2081,42 @@ it counts against this WP and moves it to P3b.
 
 **Review.** Networking code gets a person's review.
 
+### NETC-55 A claim rides as many messages as its frame
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-25 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch46-ruling-b.md`'s NETC-43 addendum (G3 session at
+6964c53d, seed 1: client 2, shot 5, tick 317; the same class as NETC-25's run 6-5, #506 review
+M1). A message carries `redundancy()` frames (`netcode.input_redundancy` 6, plus one at 1% loss)
+but puts hit claims only on its newest `CLAIM_REDUNDANCY` (3). A run of three lost messages from a
+firing tick then delivers the frame in time, deep in the fourth message, without its claim: the
+tick runs real, no late-claim path applies, and the shot gets no verdict (`fired_real_no_claim`,
+claim `dropped_redundancy`, unexplained). Every frame a message carries keeps its claims, so a
+claim has its frame's redundancy.
+
+**Change.** `euc_netcode/src/input.rs`: in `encode_since`, every carried frame keeps its claims;
+`write_within`'s byte guard (the oldest frame's claims given up first, counted) stays the only
+bound; `CLAIM_REDUNDANCY` goes, or is restated as the message's frame count, with its comment.
+The server ignores a claim for a frame it already took as the buffer's repeat, as today
+(`duplicate` stays the buffer's repeats only; `unmatched` does not grow). In the first commit,
+`KNOWN_RED_UNFIRED` (`euc_verify_bots/src/net_soak_udp.rs`) names NETC-55; it comes off when this
+WP's G3 passes.
+
+**Tests.** A scripted loss of the three messages after a firing tick (and of `redundancy() − 1`):
+the claim arrives with its frame and the shot gets its verdict; red on main. The byte cap still
+gives up the oldest claims first. Steady-state message bytes: say whether the input-message golden
+moves (claims now on every carried frame); if it does, re-bless it with a note. On loopback at 0%,
+`duplicate` and `unmatched` stay 0 and every row is unchanged.
+
+**Done when.** The tests; `cargo test -p euc_netcode -p euc_gameplay_net -p euc_verify_bots`; a G3
+session (the first three valid 10-minute UDP runs at 1%, VER-18's host rule) passes with the
+`known_red` label off; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code and anti-cheat get a person's review: a claim is evidence anti-cheat
+reads, and upstream bytes grow.
+
 ## Module rules for implementers
 
 1. The server decides every outcome; the client predicts and is corrected.
@@ -3828,7 +3864,7 @@ loopback, with no rise in late frames or unheard shots over the first 60 s;
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-25 | review |
+| P3b | S | NETC-25 | done |
 
 **Goal.** Decide with data. A client resuming after a stall sends one message a tick for every
 tick it missed; the server decodes at most 4 messages a client a tick
@@ -3888,6 +3924,8 @@ off only there; loopback 10-minute runs at seeds 1 to 3 with every row unchanged
 `cargo run -p xtask -- ci`.
 
 **Review.** Networking code and anti-cheat get a person's review.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B8 and its NETC-43 addendum (MARK WITH FILING): record `reviews/done-sweep/NETC-43.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri); loopback runs in `ci-logs/netc43-44-gate/`; the G3 session `ci-logs/sweep2/extra-netc43-g3.log` (seeds 2 and 3 pass; seed 1's one unheard shot is claim redundancy, not a backlog: filed NETC-55, which takes the `known_red` label); the flood-cap review its Scope opens is filed as ACHT-19. Every dependency is `done`.
 
 ### NETC-44 Claims for shots fired on a re-simulated tick
 

@@ -1049,6 +1049,24 @@ signal; the sampled check fits the server tick's budget.
 **Done when.** The tests above, `cargo test -p euc_anticheat`, and `cargo run -p xtask -- ci`.
 Detection changes get a person's review.
 
+### ACHT-19 The flood cap against honest clients
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ACHT-04 | todo |
+
+**Goal.** Opened by NETC-43's Scope ("If honest clients still hit it after this, anti-cheat's
+review opens on it"; `reviews/done-sweep/batch46-ruling-b.md`, NETC-43 addendum). After NETC-43,
+honest clients still had ticks synthesised by the flood cap (`MAX_MESSAGES_PER_TICK`, 4): 3 in the
+G3 session's seed 2 (`ci-logs/sweep2/netc43-g3/udp-seed2-loss1.json`) and 13 in NETC-45's seed 2
+(`ci-logs/netc45/fix-udp-seed2-loss1-ee87558d.json`), none beside an unheard shot. Decide with
+data: whether the bunches are a client's sends or datagrams queued in the server's host during a
+hitch (`io_events`, `after_poll_us`), and whether the cap should stay 4 a tick, count frames past
+the newest, or allow a bounded catch-up.
+
+**Done when.** A short analysis from those two runs' JSON, and a ruling. No engine change here: a
+change the ruling asks for is its own WP, with a security review.
+
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.
