@@ -2033,7 +2033,7 @@ The counter is server-wide, as `view_failures` is, so it is a health signal. A s
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-41 | review |
+| P4m | S | VER-41 | done |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` counts two platform transcendentals in
 `euc_netcode` as pending in `engine/ci/det-math/allow.ron`: `powi(2)` in the server's
@@ -2052,7 +2052,9 @@ VER-41 in [verification](../ai-tooling/verification.md).
 
 Provisional on: VER-41 (done).
 
-Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
+Person checks carried from VER-41: settled by VER-41's marking (its Done line: the `det math check` step, `clippy.toml` and `allow.ron` signed off, qa-lead, delegated); no determinism golden moved (batch 46 ruling A2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-a.md` A2: MARK; record `reviews/done-sweep/NETC-53.md`, built in #928 (`01d3b665`, commit `0eb64e0c`), merged tree = reviewed final head 31e2b4e3 (`ci-logs/p4m/batch4-31e2b4e3-ci.log`, "ci ok", with Miri), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`). Every dependency is `done`.
 
 ### NETC-54 Server ticks dropped past the catch-up shift the steady lag
 
@@ -2525,7 +2527,7 @@ its addendum on T4): option A.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-20 | review |
+| P3b | M | NETC-20 | done |
 
 **Goal.** A predicted spawn with a dynamic body (a grenade, a thrown prop), spawned under a key on
 both sides, is simulated alike by the server and the client that predicts it, and its server
@@ -2557,7 +2559,7 @@ predictions compared and 25 different, 20 `Corrected`, 20 rollbacks a client, 0 
 block ACHT-10.
 
 **Built.** Planned in `reviews/netc22-plan.md`; ruled in `reviews/netc22-plan-review.md` (go,
-with C1 to C11 and an addendum on C6). Provisional on: NETC-20 (`done`), NETC-16 (`review`). No
+with C1 to C11 and an addendum on C6). Provisional on: NETC-20 (`done`), NETC-16 (`done`). No
 wire, codec, `Hello`, channel or schema change, and no protected area.
 
 - **The baseline was partly a test fault (C1).** The grenade scene's `registry()`
@@ -2722,6 +2724,8 @@ wire, codec, `Hello`, channel or schema change, and no protected area.
   - The server's "no allocation per tick" is by construction (two reused lists), not measured.
     The client's list of entities with a body's tick is reused too, and an entity drops its
     `BodyAt` once the tick has left the history window.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B6; record `reviews/done-sweep/NETC-22.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; reviewed in `netc22-pr413-review.md` (r3 approved); L7584, L7596, L8606). Every dependency is `done`.
 
 ### NETC-24 A body-state restore survives a body that is gone
 
@@ -3607,7 +3611,7 @@ with no lost press, and `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-25 | review |
+| P4 | S | NETC-25 | done |
 
 **Superseded by NETC-25 PR 2** (delegated review, 2026-11-19: "PR 2 interim" in
 `reviews/netc25-pr506-review.md`, P2-15 to P2-26, and the plan revision 3 ruling in
@@ -3626,6 +3630,8 @@ without a verdict after NETC-25's PR 2: its `late_only` claim fate and burst cau
 does not, and `cargo run -p xtask -- ci`.
 
 **Review.** Touches hit validation: networking code and anti-cheat get a person's review.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B7; built by NETC-25 PR 2 (#509, `3bafa28c`), whose record and rulings (batch29-ruling.md row 19, retro-NETC-25.md) cover its Done when; on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; the late-claim tests at L4179 to L4199). Every dependency is `done`.
 
 ### NETC-35 Claims on every frame a target can still use
 
@@ -3887,7 +3893,7 @@ off only there; loopback 10-minute runs at seeds 1 to 3 with every row unchanged
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-25 | review |
+| P3b | S | NETC-25 | done |
 
 **Goal** (plan rulings H1 to H11, `reviews/netc25-pr509-review.md`). A snap to an older weapon
 state re-sends no claim for a shot number the client already fired and claimed, so an honest
@@ -3961,6 +3967,8 @@ snap always goes to the newest state).
 (H4).
 
 **Review.** Networking code and anti-cheat get a person's review.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B9; record `reviews/done-sweep/NETC-44.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; reviewed in `netc43-44-pr553-review.md`; `resim_claims.rs` at L4494; UDP rows 0 in `ci-logs/netc45/`; H4 and the ledger bound confirmed). Every dependency is `done`.
 
 ### NETC-45 Many clients snap too old at once over UDP
 

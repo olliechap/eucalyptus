@@ -58,7 +58,7 @@
 
 **Still to do.** `Affine3`, intrinsic or wider SIMD kernels, `Obb`, `Ray` and the ray queries, fixed point (`Fixed32`, `Fixed64`, first needed by a rollback mode in v2), `f16`, OpenSimplex2, Worley and ridged noise, `f64` noise inputs and the 8-wide batch API, Hermite and uniform B-spline curves, closed splines, `closest_distance`, the `bench_noise` and `bench_spline` benchmarks, the error-bound report, 10⁷-sample bound tests and the agent surface. The smallest-three bounds measured here (0.5°, 0.26° and 0.008° at 29, 32 and 47 bits) are looser than this spec's design targets (0.3°, 0.15° and 0.005°), which plain smallest-three quantisation does not reach; `max_error_degrees` returns the measured bounds.
 
-**`det::pow_f64` (TRAN-36, review).** `det::pow_f64` and `soft::pow64`, the `f64` form of strict-mode `pow` with the same special cases, for the transport conditioner's seeded jitter.
+**`det::pow_f64` (TRAN-36, done).** `det::pow_f64` and `soft::pow64`, the `f64` form of strict-mode `pow` with the same special cases, for the transport conditioner's seeded jitter.
 
 ## Purpose and scope
 

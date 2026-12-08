@@ -700,7 +700,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-17 | review |
+| P4 | S | MCP-17 | done |
 
 **Scope.** `settings_list`, `settings_get` and `settings_set` (and `euc_knowledge::settings`,
 which they and the studio's Settings page use) find a game only under `engine/games/<slug>/`, so
@@ -721,7 +721,7 @@ without `engine` is no game) and `agents_read_values_and_change_live_settings` u
 **Done when.** `cargo test -p euc_settings --features tools -p euc_knowledge -p euc_engine_mcp`;
 `cargo run -p xtask -- ci`.
 
-**Built (review).** Provisional on: nothing.
+**Built.** Provisional on: nothing.
 
 - `euc_reflect::settings::files`: `GAME_MANIFEST`, `own_game(root)` (the `slug` of `root/game.ron`
   when it names an `engine` that is not `None`), `games` now includes it, and
@@ -736,6 +736,7 @@ without `engine` is no game) and `agents_read_values_and_change_live_settings` u
 - In a game's own repository the project's values and the game's share `config/`; `settings_get`
   reads the folder once.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B4; record `reviews/done-sweep/MCP-19.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; post-merge read `p4-pr935-postmerge-review.md`; its Done-when tests in `ci-logs/sweep2/extra-b46.log` (exit 0)). Every dependency is `done`.
 
 ### MCP-20 The engine's tools in a game's repository
 
@@ -1666,7 +1667,7 @@ paragraph; scripting spec's agent surface row `script.api`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MCP-10 | review |
+| P4m | XS | MCP-10 | done |
 
 **Goal.** Filed by the MCP-10 done ruling (`reviews/done-sweep/batch29-ruling.md` row 17; `reviews/mcp10-pr418-review.md` N2).
 `netsim_reconnect` steps up to 1,200 ticks without the session's wall check. Cutting it short
@@ -1676,10 +1677,11 @@ resumable form first, then check the wall budget between steps.
 **Tests.** A reconnect over the wall budget stops, logs the ticks it ran, and a second call
 resumes it to connected; one within the budget behaves as now.
 
-**Built (review).** `netsim_reconnect` (version 2) runs in a resumable form: a `PendingReconnect` on the session holds the client, the phase (the server knowing the client, then the client predicting its pawn) and the ticks spent in it, against 600 a phase as before. A call steps at most its new optional `max_ticks` (1 to 1,200) and checks the 30 s wall budget every 16 ticks, as `session_step` does. Cut short, it returns `truncated: true`, `connected: false` and `ticks_run`, and logs itself with the ticks it ran as `max_ticks`, so a replay stops at the same tick without reading the clock; the next `netsim_reconnect` for that client resumes it and logs a plain call. While one is pending, a reconnect of another client is refused with the pending client named. A reconnect within the budget logs and returns as before, with `connected` and `truncated` added. Tests: `net_session::tests::a_reconnect_past_its_wall_budget_stops_logs_and_resumes` (a budget of 0 stops at the first check, 16 ticks, logs `max_ticks: 16`, and a second call connects) and `tests/netsim.rs` `a_reconnect_cut_short_resumes_and_replays` (cut at 3 ticks and resumed, the session ends at the same tick and hashes as a reconnect in one call, and its call log replays to the same hash in a fresh server). `catalogue.json` regenerated.
+**Built.** `netsim_reconnect` (version 2) runs in a resumable form: a `PendingReconnect` on the session holds the client, the phase (the server knowing the client, then the client predicting its pawn) and the ticks spent in it, against 600 a phase as before. A call steps at most its new optional `max_ticks` (1 to 1,200) and checks the 30 s wall budget every 16 ticks, as `session_step` does. Cut short, it returns `truncated: true`, `connected: false` and `ticks_run`, and logs itself with the ticks it ran as `max_ticks`, so a replay stops at the same tick without reading the clock; the next `netsim_reconnect` for that client resumes it and logs a plain call. While one is pending, a reconnect of another client is refused with the pending client named. A reconnect within the budget logs and returns as before, with `connected` and `truncated` added. Tests: `net_session::tests::a_reconnect_past_its_wall_budget_stops_logs_and_resumes` (a budget of 0 stops at the first check, 16 ticks, logs `max_ticks: 16`, and a second call connects) and `tests/netsim.rs` `a_reconnect_cut_short_resumes_and_replays` (cut at 3 ticks and resumed, the session ends at the same tick and hashes as a reconnect in one call, and its call log replays to the same hash in a fresh server). `catalogue.json` regenerated.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B5; record `reviews/done-sweep/MCP-36.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; reviewed in `p4m-pr915-review.md`; L3082, L3260; N5 is MCP-37). Every dependency is `done`.
 
 ### MCP-37 A replayed call runs without the wall budget
 
