@@ -1268,14 +1268,19 @@ fn in_froxel(light: GpuLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
 @compute @workgroup_size(64)
 fn build_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
     let g = lighting.grid;
-    let total = g.x * g.y * g.z;
-    let f = gid.x;
-    if (f >= total) {
+    // The grid covers the view's allocation; only the columns and rows over the render
+    // rectangle are built, the ones its pixels read (POST-27, ClusterGrid::drawn). Without
+    // dynamic resolution they are the whole grid and `f` is the invocation.
+    let tile_px = max(u32(lighting.cluster.w), 1u);
+    let d = min(g.xy, (vec2<u32>(u_view.viewport.xy) + vec2<u32>(tile_px - 1u)) / tile_px);
+    let i = gid.x;
+    if (i >= d.x * d.y * g.z) {
         return;
     }
-    let x = f % g.x;
-    let y = (f / g.x) % g.y;
-    let z = f / (g.x * g.y);
+    let x = i % d.x;
+    let y = (i / d.x) % d.y;
+    let z = i / (d.x * d.y);
+    let f = (z * g.y + y) * g.x + x;
     let tile = lighting.cluster.w;
     let size = u_view.viewport.xy;
     let x0 = min(f32(x) * tile, size.x) / size.x * 2.0 - 1.0;

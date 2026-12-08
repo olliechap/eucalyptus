@@ -611,6 +611,20 @@ impl FroxelGrid {
         }
     }
 
+    /// The froxels the light and integrate passes fill for a `width` × `height` render
+    /// rectangle at the grid's top left, when the grid covers a larger allocation (POST-27):
+    /// the columns and rows over the rectangle and one more each, the neighbour the forward fog
+    /// lookup's bilinear filter and the history's trilinear filter read at the rectangle's
+    /// edge, with every slice. The whole grid when the rectangle is the grid's own size.
+    pub fn drawn(&self, width: u32, height: u32) -> [u32; 3] {
+        let cover = |px: u32, n: u32| (px.max(1).div_ceil(FOG_TILE_PX) + 1).min(n);
+        [
+            cover(width, self.size[0]),
+            cover(height, self.size[1]),
+            self.size[2],
+        ]
+    }
+
     /// The view depth at slice coordinate `s` (0 at the eye, `size[2]` at `far_m`).
     pub fn slice_depth(&self, s: f32) -> f32 {
         let u = s / self.size[2] as f32;

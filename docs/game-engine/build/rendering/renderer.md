@@ -4637,7 +4637,7 @@ growth. Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-08 | todo |
+| P4 | S | REND-08 | review |
 
 **Goal.** Filed by the REND-08 done ruling (`reviews/done-sweep/batch35-ruling-rhi.md`, F1); the follow-up of `reviews/rend08-async-timestamps-review.md`'s recheck, which REND-08's entry calls "a follow-up for a later WP". On main, `Renderer`'s `Drop` (renderer.rs:274) frees only its two timestamp pools, so a tool, the studio or REND-48's re-layout that builds renderers on one shared device leaks GPU memory per renderer. Make `Renderer`, `GpuScene` and `ResourcePool` free every GPU resource they made when dropped. Once they do, the `render_*` agent tools can keep one device across calls. Carry the review's three small items:
 - `wait_pass_timings` can return a frame twice;
@@ -4647,6 +4647,52 @@ growth. Still open:
 **Tests.** Build and drop N renderers (with a scene and a pool) on one device and compare `Device::labelled_bytes` before and after: equal. A test for each of the three items. `euc_rhi` is not changed; if it must be, that part needs the architect's sign-off.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md), REND-08.
+
+**Built.** Dropping a renderer returns its device to where it was before the renderer was made:
+- `Renderer`'s `Drop` calls `forget_view` on every feature for every view it still knew, then a
+  new hook, `RenderFeature::destroy(&mut self, device)` (default: nothing), once on every
+  feature, then destroys the view uniforms and the two timer pools.
+- `GpuScene` keeps its device and frees on drop the mesh pool's four buffers, its data and
+  material buffers, its bind group, the forward light buffer and the forward fallbacks (buffers,
+  the textures behind their views, three samplers).
+- `ResourcePool` keeps the device it first made something on and frees on drop its pooled
+  textures and buffers, its history pairs and its kept bind groups. A pool that never made
+  anything drops with nothing to do.
+- The renderer's features answer `destroy`: direct draws, deferred (light, tonemap, timings
+  buffers), translucency (its lists), the visibility buffer (its per-view buffers); the sprite
+  feature drops its `SpriteRenderer`.
+- The review's three items: `wait_pass_timings` returns a frame once (`None` until a newer one
+  lands); the GPU timings view has a bar uniform per view (`renderer.gpu_timings.view<id>`, freed
+  in `forget_view`); pass and frame times subtract their `u64` ticks before converting to `f64`.
+
+Tests (all on lavapipe): `dropped_renderers_return_the_device_to_where_it_was` and
+`a_dropped_scene_and_pool_free_what_they_made` (`tests/drop.rs`: labelled bytes and the counts of
+textures, buffers, views, samplers and bind groups equal before and after, for `forward2d`,
+`deferred` and `visbuffer`, three rounds each and two renderers at once; before the change one
+`forward2d` renderer left 10.5 MB in 9 textures, 18 buffers, 3 views, 4 samplers and a bind
+group), `waiting_for_pass_timings_returns_each_frame_once` (fails with the old return),
+`every_view_has_its_own_gpu_timings_bars`, and the unit test
+`pass_spans_subtract_their_ticks_before_converting` (2^60 + 1000 ticks of 1 ns reads 0.001 ms).
+
+Choices made:
+- **`forget_view` for every view before `destroy`**, so per-view state in every feature crate
+  (environment, post, VFX, culling, lighting) goes on drop with no change there. Feature-wide
+  resources of features outside `euc_renderer` (their pipelines' buffers, lookup tables) wait
+  for each crate to answer `destroy`; this WP names the renderer, the scene and the pool, and
+  the test uses the renderer's own pipelines.
+- **The pool learns its device lazily** rather than `ResourcePool::new` taking one, so the
+  public constructor is unchanged.
+- **Bind group layouts and pipelines are not freed**: the device interns them and every
+  renderer on the device shares them.
+- The `render_*` agent tools still open a device per call; keeping one across calls is now
+  possible and left for a later change.
+
+Still open:
+- Person check: the architect's sign-off on the `euc_rhi` change. Two additive pieces were
+  needed: `TimestampReadback::try_take_ticks`, `wait_ticks` and `period_ns` (the ticks were only
+  available as `f64` nanoseconds, so the subtraction could not happen first), and
+  `SpriteRenderer`'s sampler held in a shared owner that destroys it with the last clone (the
+  sprite renderer is `Clone` and its sampler was never freed).
 
 ### REND-50 Every per-view grace on the renderer's eight frames
 

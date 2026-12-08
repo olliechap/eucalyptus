@@ -12,9 +12,12 @@ use euc_env_render::{
     cloud_update_texel_in, ground_distance_km, sky_capture_direction, AtmosphereLuts,
     AtmosphereSky, CloudCover, CloudCoverage, CloudKind, CloudLayer, CloudLighting, CloudTwin,
     Clouds, EnvironmentFeature, EnvironmentHandle, FogMedia, FroxelGrid, SkyInputs, SkySh,
-    CLOUD_SKY_SIZE, CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES, SKY_CAPTURE_DIRECTIONS,
+    CLOUD_SKY_SIZE, CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES, FOG_TILE_PX, SKY_CAPTURE_DIRECTIONS,
 };
-use euc_lighting::{LightDesc, LightingFeature, LightingHandle, SkyLight};
+use euc_lighting::{
+    assign_lights, ClusterConfig, ClusterGrid, ClusterView, LightDesc, LightingFeature,
+    LightingHandle, SkyLight,
+};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -1184,6 +1187,187 @@ fn a_scale_sweep_keeps_the_lit_scene_and_its_histories() {
         "the cloud history survives every step"
     );
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// A rig with lighting, volumetric fog and clouds, and lighting's clusters 8 pixels a tile so a
+/// 64-pixel view has a grid to shrink (POST-27).
+fn dispatch_rig(scale: Option<Arc<Mutex<f32>>>) -> Option<(Rig, View)> {
+    let mut rig = Rig::new(true)?;
+    if let Some(scale) = scale {
+        rig.r
+            .add_feature(Box::new(Sweeper(scale)))
+            .expect("sweeper");
+    }
+    let lighting = rig.lighting.clone().unwrap();
+    lighting.set_cluster_config(ClusterConfig {
+        tile_px: 8,
+        ..ClusterConfig::default()
+    });
+    let to_sun = Vec3::new(0.5, 0.6, -0.3).normalize_or_zero();
+    lighting.set_light(1, LightDesc::directional(to_sun * -1.0, 80_000.0));
+    for (key, x) in [(2, -3.0), (3, 0.0), (4, 3.0)] {
+        lighting.set_light(key, LightDesc::point(at(x, 2.0, -8.0), 800.0, 4.0));
+    }
+    rig.env.set_atmosphere(Some(sky()));
+    rig.env.set_sky_inputs(inputs(to_sun));
+    rig.env.set_clouds(Some(two_layers(0.55)));
+    rig.env.set_fog_media(Some(FogMedia {
+        density: 0.01,
+        base_y_m: 1e4,
+        anisotropy: 0.0,
+        ..FogMedia::NONE
+    }));
+    rig.set("r.env.cloud_steps", SettingValue::Int(16));
+    rig.set("r.env.cloud_light_steps", SettingValue::Int(2));
+    rig.add_box(Vec3::new(0.0, -0.5, 0.0), Vec3::new(400.0, 1.0, 400.0));
+    rig.add_box(Vec3::new(0.0, 2.0, -12.0), Vec3::new(4.0, 4.0, 4.0));
+    let view = camera(at(0.0, 3.0, 0.0), at(0.0, 3.5, -10.0));
+    Some((rig, view))
+}
+
+#[test]
+fn at_half_scale_fog_clusters_and_clouds_dispatch_only_the_render_rectangle() {
+    // POST-27: the grids cover the 64-pixel allocation, but at scale 0.5 the fog's light and
+    // integrate passes, lighting's cluster pass and the cloud march cover the 32-pixel
+    // rectangle (the fog one column and row more, which its filters read at the edge).
+    let scale = Arc::new(Mutex::new(1.0));
+    let Some((mut rig, view)) = dispatch_rig(Some(Arc::clone(&scale))) else {
+        return;
+    };
+    rig.frame(&view);
+    let lighting = rig.lighting.clone().unwrap();
+    let fog = rig.env.fog_outputs(ViewId(0)).expect("fog");
+    let clouds = rig.env.cloud_outputs(ViewId(0)).expect("clouds");
+    assert_eq!(
+        fog.dispatched, fog.grid.size,
+        "at full scale the whole grid"
+    );
+    assert_eq!(clouds.dispatched, clouds.size);
+    let full = lighting.stats();
+    assert_eq!(full.cluster_froxels, full.froxels);
+    *scale.lock().unwrap() = 0.5;
+    rig.frame(&view);
+    let fog = rig.env.fog_outputs(ViewId(0)).expect("fog");
+    let [gx, gy, gz] = fog.grid.size;
+    assert_eq!(
+        [gx, gy],
+        [SIZE / FOG_TILE_PX; 2],
+        "the grid keeps the allocation"
+    );
+    let half = (SIZE / 2) / FOG_TILE_PX;
+    assert_eq!(fog.dispatched, [half + 1, half + 1, gz]);
+    let clouds = rig.env.cloud_outputs(ViewId(0)).expect("clouds");
+    let div = SIZE / clouds.size[0];
+    assert_eq!(
+        clouds.size,
+        [SIZE / div; 2],
+        "the targets keep the allocation"
+    );
+    assert_eq!(clouds.dispatched, [SIZE / 2 / div; 2]);
+    let stats = lighting.stats();
+    let grid = ClusterGrid::for_view(&lighting.cluster_config(), SIZE, SIZE);
+    assert_eq!(stats.froxels, grid.len());
+    assert_eq!(stats.cluster_froxels, (SIZE / 2 / 8).pow(2) * grid.z);
+    // The froxels over the rectangle hold the lights the CPU assigns for a native view of the
+    // rectangle's size: the pass maps its invocations onto the larger grid's indices.
+    let (_, lists) = lighting
+        .read_froxels(rig.r.device(), ViewId(0))
+        .expect("froxels");
+    let small = View::perspective(ViewId(0), at(0.0, 3.0, 0.0), 1.0, SIZE / 2, SIZE / 2)
+        .looking_at(at(0.0, 3.5, -10.0));
+    let (native_grid, native_lists) = assign_lights(
+        &ClusterView::new(&small, WorldPos::ORIGIN),
+        &lighting.cluster_config(),
+        &lighting.packed_lights(),
+        lighting.settings().max_per_froxel,
+    );
+    let mut lit = 0;
+    for z in 0..native_grid.z {
+        for y in 0..native_grid.y {
+            for x in 0..native_grid.x {
+                let want = &native_lists[native_grid.index(x, y, z) as usize];
+                lit += usize::from(!want.is_empty());
+                assert_eq!(
+                    &lists[grid.index(x, y, z) as usize],
+                    want,
+                    "froxel {x} {y} {z}"
+                );
+            }
+        }
+    }
+    assert!(lit > 0, "some froxel lists a light");
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn a_frame_is_the_same_reached_by_a_sweep_or_set() {
+    // POST-27: the texels past this frame's rectangle are no longer filled, so a frame drawn
+    // after larger ones must not read them. Fog and clouds without their histories: the lit
+    // scene at 75% (the clouds cut to the rectangle) and at 50% (the fog too) after a sweep
+    // that drew larger frames just before equals it at that scale from the start.
+    for target in [24u32, 16] {
+        let down = |from: u32, to: u32| (to..=from).rev().map(|k| k as f32 / 32.0);
+        let frames: Vec<f32> = down(32, 16)
+            .chain((16..=24).map(|k| k as f32 / 32.0))
+            .chain(down(24, target))
+            .collect();
+        let size = (SIZE * target / 32) as usize;
+        let draw = |sweep: bool| -> Option<Vec<[f32; 4]>> {
+            let scale = Arc::new(Mutex::new(1.0));
+            let mut rig = Rig::new(false)?;
+            rig.r
+                .add_feature(Box::new(Sweeper(Arc::clone(&scale))))
+                .expect("sweeper");
+            let to_sun = Vec3::new(0.5, 0.6, -0.3).normalize_or_zero();
+            *rig.light.lock().unwrap() = Some(ForwardLight {
+                directional: vec![ForwardDirectional {
+                    direction: to_sun * -1.0,
+                    color: [1_000.0; 3],
+                }],
+                sky_up: [0.0; 3],
+                sky_down: [0.0; 3],
+            });
+            rig.env.set_atmosphere(Some(sky()));
+            rig.env.set_sky_inputs(inputs(to_sun));
+            rig.env.set_clouds(Some(two_layers(0.55)));
+            rig.env.set_fog_media(Some(FogMedia {
+                density: 0.01,
+                base_y_m: 1e4,
+                anisotropy: 0.0,
+                ..FogMedia::NONE
+            }));
+            rig.set("r.env.cloud_temporal", SettingValue::Bool(false));
+            rig.set("r.env.cloud_steps", SettingValue::Int(16));
+            rig.set("r.env.cloud_light_steps", SettingValue::Int(2));
+            rig.add_box(Vec3::new(0.0, -0.5, 0.0), Vec3::new(400.0, 1.0, 400.0));
+            rig.add_box(Vec3::new(0.0, 2.0, -12.0), Vec3::new(4.0, 4.0, 4.0));
+            let view = camera(at(0.0, 3.0, 0.0), at(0.0, 3.5, -10.0));
+            for &s in &frames {
+                *scale.lock().unwrap() = if sweep { s } else { target as f32 / 32.0 };
+                rig.frame(&view);
+            }
+            let clouds = rig.env.cloud_outputs(ViewId(0)).expect("clouds");
+            assert!(clouds.dispatched[0] < clouds.size[0], "the march is cut");
+            let fog = rig.env.fog_outputs(ViewId(0)).expect("fog");
+            assert_eq!(
+                fog.dispatched[0] < fog.grid.size[0],
+                target == 16,
+                "the fog is cut at 50%"
+            );
+            assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+            // The rectangle of the 64-pixel HDR.
+            let image = rig.image();
+            Some(
+                (0..size)
+                    .flat_map(|y| image[y * SIZE as usize..][..size].to_vec())
+                    .collect(),
+            )
+        };
+        let Some(swept) = draw(true) else { return };
+        let set = draw(false).expect("set");
+        let differ = swept.iter().zip(&set).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "texels that differ at {target}/32");
+    }
 }
 
 // ENV-22: the clouds in the sky light.
