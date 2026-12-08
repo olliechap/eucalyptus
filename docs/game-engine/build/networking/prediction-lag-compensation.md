@@ -16,7 +16,7 @@ input pipeline (NETC-02, done): the `input` channel and its schemas, the client'
 and `InputSender`, and the server's per-client `ServerInputBuffer`. It has prediction and
 reconciliation (NETC-03, done): `PredictedComponent`, the shared `Prediction` systems,
 `PredictionClient` with its history ring, sink and `ReconcileReport`, and `PredictionServer`.
-It has visual smoothing (NETC-04, review): `NetVisualOffset` and `first_time_predicted`.
+It has visual smoothing (NETC-04, done): `NetVisualOffset` and `first_time_predicted`.
 Nothing else is built. *Input* already has `InputFrame` with sub-tick edges, the codec and redundancy;
 physics will have snapshots and the rewind buffer (PHYS-07, PHYS-08). Settings: 21 keys, none live.
 
@@ -694,7 +694,7 @@ the < 5 cm bound applies to visible snaps after smoothing.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-03 | review |
+| P3b | S | NETC-03 | done |
 
 **Goal.** `NetVisualOffset` hides corrections over a few frames, and `first_time_predicted` stops
 re-simulated ticks from re-firing footsteps, sounds and effects.
@@ -740,6 +740,8 @@ simulates bit for bit the same); `the_offset_eases_snaps_and_ignores`;
 `camera_attached_entities_never_smooth`. Mutations: re-simulating with
 `first_time_predicted` true, not adding the offset, and adding it with the wrong sign each fail
 a test.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK): the review's M1 landed (c62f8c06); client-side presentation only; record `reviews/done-sweep/NETC-04.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### NETC-05 Interpolation of remote pawns
 
@@ -1691,7 +1693,7 @@ reader. Provisional on: NETC-13 (done).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-14 | review |
+| P3b | M | NETC-14 | done |
 
 **Goal.** A predicted spawn whose server state, at its tick, matches the local copy's history is
 adopted in place, with no rollback: the server's entity takes the copy's place in the history
@@ -1777,6 +1779,8 @@ unless it is the same entity.
     - adopting a mismatch fails the mismatch test;
     - no re-parenting, or no offset moved, fails the attachment test;
     - adopting with a component unsent fails the second-component test.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK): `ColumnSnapshot::rebind` signed off as delegated architect (`reviews/netc16-pr368-review.md` :19, :158); record `reviews/done-sweep/NETC-16.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### NETC-23 Hand back from the interpolated drawn pose
 
@@ -2003,7 +2007,7 @@ seeding a buffer from the reconciler's states when an entity leaves prediction; 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PHYS-20, NETC-07 | review |
+| P4m | XS | PHYS-20, NETC-07 | done |
 
 **Goal.** Filed by the NETC-18 done ruling (`reviews/done-sweep/batch29-ruling.md` Q5 and row 12; `reviews/phys20-pr378-review.md`
 :72 to :75 and N1 :165). PHYS-20 keeps statics in the rewind window and counts the ones it drops
@@ -2022,6 +2026,8 @@ ACHT-01 can discount verdicts taken then.
 - `euc_physics` tests/rewind.rs: `changed_statics_past_the_budget_are_counted_and_seen_live` gains the view-time checks, and `no_dropped_static_marks_no_view` is new.
 
 The counter is server-wide, as `view_failures` is, so it is a health signal. A single verdict's check is `misses_dropped_static(view_time)`, and the policy for such hits is ACHT-17 (#896 review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 11, reviewed in `reviews/p4m-b19-pr896-review.md` (ACHT-16 and ACHT-17 filed); record `reviews/done-sweep/NETC-52.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### NETC-53 Netcode calls `euc_math::det` for its transcendentals
 
@@ -3263,7 +3269,7 @@ with the `prediction` row green and no start-up `ahead` snaps.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-28 | review |
+| P3b | S | NETC-28 | done |
 
 **Goal.** Nothing stops a game from putting a predicted component on the event stream, and
 reconciliation assumes it is not. Filed by NETC-28's review (#465, P5); not fixed there. Moved
@@ -3332,6 +3338,8 @@ the ring, the capture's per-component tick) before code.
 `cargo run -p xtask -- ci`.
 
 **Review.** The choice between the options is a person's decision.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK): N6 is cb41b833, N7 was in the PR, and N8 is covered by the full base ci; `a_value_in_a_skipped_state_is_not_lost` was replaced by `a_change_in_a_skipped_state_arrives_with_the_next_state`; record `reviews/done-sweep/NETC-31.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### NETC-32 The verdict reaches the shooter
 

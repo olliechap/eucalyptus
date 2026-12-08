@@ -60,7 +60,7 @@ Not built: an occlusion map, so weather falls indoors and under roofs too (envir
 
 **Done (impact table limits and zero-scale marks, VFX-24, done).** An impact table over the index limit is refused at cook, and a hit whose energy curve gives 0 leaves no mark and counts no failure.
 
-**Done (occluder validation and paint cap, VFX-22, review).** An occluder that is not finite, has a negative size or a non-unit rotation is refused on spawn and `set_occluder`; occluding paint has a cap the same on every tier (`vfx.occluding_particles`), over which only paint drops; at most 64 occluding effects run, so the composite loop is bounded, and a refused `Emitter` is logged and counted once; and a gone view's smoke buffer is freed.
+**Done (occluder validation and paint cap, VFX-22, done).** An occluder that is not finite, has a negative size or a non-unit rotation is refused on spawn and `set_occluder`; occluding paint has a cap the same on every tier (`vfx.occluding_particles`), over which only paint drops; at most 64 occluding effects run, so the composite loop is bounded, and a refused `Emitter` is logged and counted once; and a gone view's smoke buffer is freed.
 
 **Done (one smoke cap, VFX-25, review).** Gameplay owns the cap: `MAX_OCCLUDERS` is `euc_math::MAX_LIVE_SIGHT_BLOCKERS` (64), every sight blocker goes through the server's refusal past it, and sight and drawing count the same 64, so no smoke blocks sight unseen. A client removes a smoke's `Occluding` emitter once its volume ends, which frees the occluding slot that frame. Per-tile binning beyond 64 is not built.
 

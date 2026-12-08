@@ -1947,7 +1947,7 @@ delegated check in `reviews/p4-pr941-review.md`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | VOX-05 | review |
+| P4 | XS | VOX-05 | done |
 
 **Goal.** Filed by the batch 25 ruling (`reviews/done-sweep/batch25-ruling.md`, VOX-05 HOLD and P6; `reviews/done-sweep/retro-689.md` S1).
 `ChunkEdits` is `{ chunk, columns: [local index, height], texels }`, and `voxel.chunk_size` is a
@@ -2033,14 +2033,16 @@ Choices, each made here:
   `Params`.
 
 Still open:
-- Person check: the default rule above (an edited value without the field loads at 32 and is
+- Person check (delegated, Decision Maker, 2026-12-02): decided, reviews/done-sweep/batch34-ruling.md P3. The default rule above (an edited value without the field loads at 32 and is
   refused at any other size; an unedited one loads at any size).
-- Person check: `VoxelError` gains a variant; it is not `#[non_exhaustive]`, and no crate in this
+- Person check (delegated, Decision Maker, 2026-12-02): decided, reviews/done-sweep/batch34-ruling.md P3. `VoxelError` gains a variant; it is not `#[non_exhaustive]`, and no crate in this
   repository matches on it, but a game's exhaustive match would need an arm.
-- Person check: the board was not updated; the `eucalyptus` MCP server does not connect in these
+- Person check (delegated, Decision Maker, 2026-12-02): moot: the marking records the status. The board was not updated; the `eucalyptus` MCP server does not connect in these
   containers.
 - Remapping a save to a new chunk size (re-cutting the edits by pixel) is not built; a game that
   changes the size refuses old saves' voxel edits.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 1, with `reviews/done-sweep/retro-b34-prs.md` §1; its checks decided (P3); record `reviews/done-sweep/VOX-11.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### VOX-15 Harden the voxel tools' checked read
 

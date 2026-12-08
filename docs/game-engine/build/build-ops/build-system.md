@@ -336,7 +336,7 @@ stubs that exec missing tools with a clear error.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | BUILD-07 | review |
+| P4 | L | BUILD-07 | done |
 
 **Goal.** A new worktree, a fresh container or a `rm -rf target` before the gate starts from a
 warm target instead of compiling every third-party crate again, and a machine with sccache shares
@@ -463,7 +463,7 @@ unchanged, with or without sccache.
 **Built (review).** `xtask cache snapshot|restore|prune|status|env` in `xtask/src/cache.rs`
 (`cache/key.rs`, `cache/archive.rs`, `cache/tests.rs`); `BuildSettings` reads the three new
 settings; CONTRIBUTING ("Warm builds"), `docs/agents.md` ("Start warm, not clean"). The remote
-half is BUILD-35. The `eucalyptus` MCP server did not connect, so the board was not updated.
+half is BUILD-35. The `eucalyptus` MCP server did not connect, so the board was not updated (delegated, Decision Maker, 2026-12-02: moot: the marking records the status).
 
 Provisional on: none (BUILD-07 is done).
 
@@ -515,10 +515,10 @@ Measured on this container (4 cores), `CARGO_INCREMENTAL=0`, debug info off:
   from clean.
 
 Still open:
-- Person check: the key's inputs (`key.rs`: the files and the environment variables that change
+- Person check (delegated, Decision Maker, 2026-12-02): approved, reviews/done-sweep/batch34-ruling.md P6; Windows, macOS and sccache: Carried to VER-23 (reviews/done-sweep/batch34-ruling.md P1). The key's inputs (`key.rs`: the files and the environment variables that change
   outputs). A variable that changes outputs and is in neither the key nor Cargo's fingerprints
   would give a stale third-party crate.
-- Person check: CONTRIBUTING's "Warm builds" and `docs/agents.md`'s new paragraph, which tell
+- Person check (delegated, Decision Maker, 2026-12-02): approved, reviews/done-sweep/batch34-ruling.md P6. CONTRIBUTING's "Warm builds" and `docs/agents.md`'s new paragraph, which tell
   agents how to start.
 - Workspace crates of another tree or folder are always rebuilt. Keeping the unchanged ones needs
   each unit's inputs hashed at snapshot time and checked at restore (dep-info and
@@ -536,6 +536,8 @@ Still open:
   program's folder; `--workspace` is the way there) were not run.
 - No layer map change: xtask gains `euc_compress` and `blake3` (workspace dependencies) and the
   dev-dependency `euc_verify_harness`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 4, with `reviews/done-sweep/retro-b34-prs.md` §3; its checks decided (P6); D3 for BUILD-35; carry: Windows, macOS and sccache to VER-23 (P1); record `reviews/done-sweep/BUILD-10.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### BUILD-11 Remote execution for rustc
 
@@ -1700,6 +1702,8 @@ a key mismatch. Read APIPE-22's object-store client first and reuse it rather th
 HTTP client. The gate from task slicing step 8: a second machine restores a snapshot and
 incremental-builds within budget.
 
+Snapshots shared across machines need the system C toolchain in the key: `cc --version` and `cmake --version`, or the host image id. Cargo does not fingerprint the compiler `PATH` finds, so a local snapshot can ignore it and a shared one cannot (`retro-b34-prs.md` N2; batch34-ruling.md D3).
+
 **Spec.** Task slicing step 8; [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v2.
 
 ### BUILD-36 ci runs rustdoc and the fuzz workspace's clippy
@@ -1773,6 +1777,26 @@ scratch crate, and a lint in the fuzz library. `xtask ci` lists both steps in it
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md); BUILD-08 (the pipeline as
 data); RHI-20 and REPL-28 (the fuzz workspace).
+
+### BUILD-37 ci runs every test target that needs a feature
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | TELE-23 | todo |
+
+**Goal.** Filed by the TELE-23 done ruling (`reviews/done-sweep/batch34-ruling.md` F1, Q7). "test telemetry net"
+(`engine/ci/pre-merge.ron`:73) runs `cargo test -p euc_telemetry --features net --test net_adapters`,
+so `tests/net_host.rs` (TELE-23's, `required-features = ["net"]`) is compiled by "clippy telemetry
+net" but never run. The P4m sweep found the same gap through DIAG-10's record (`reviews/done-sweep/batch-m5-ruling.md` F2, which also names `a_link_that_vanishes_without_an_event_is_let_go`); this WP is that filing. Make the step run every test target of the crate with the feature (`--tests`),
+or add `--test net_host`. Add an `xtask` check, beside the test-hooks or no-default checks, that
+fails when a `[[test]]` target with `required-features` is run by no step of `pre-merge.ron`; it
+allows bins and examples.
+
+**Tests.** The step's run includes `net_host`'s 4 tests; the check fails on a fixture workspace with
+an unrun feature-gated test and passes once a step names it. `engine/ci` is a qa-lead path: the
+qa-lead approves the step change at the WP's review.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md), TELE-23.
 
 **Built.** Every rustdoc failure is fixed in place, with no lint allowed and no public API
 changed: links to private items and links that did not resolve became code (`` `NAME` ``), or

@@ -34,7 +34,7 @@
   feature, the wire unchanged; `bench_seal_send` and `bench_recv_open` exist, and a P3 row
   proposal waits on a reference-VM run (TRAN-11, review). The send and receive hot path
   allocates nothing after warm-up, through free lists of datagrams, bodies and payloads
-  (TRAN-12, review). The used-token cache refuses new connections with `ServerFull` when it is
+  (TRAN-12, done). The used-token cache refuses new connections with `ServerFull` when it is
   full of unexpired ids and never evicts one (TRAN-13, done). The handshake limiter keys an
   IPv6 source by its /64 and an IPv4-mapped address as its IPv4 address (TRAN-14, done).
 - Every MNP datagram starts with a byte in `0x80`–`0xBF`; anything else is counted as foreign and
@@ -523,7 +523,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-11 | review |
+| P3b | M | TRAN-11 | done |
 
 **Goal.** After warm-up, a server or client `Connection::send`, `Endpoint::poll` and
 `Endpoint::flush` allocate nothing (the module spec's "Allocations on send/receive hot path: 0"
@@ -579,7 +579,7 @@ shape. If a public change proves unavoidable, stop and ask.
 `cargo test --release -p euc_transport -- --ignored bench_`; `cargo run -p xtask -- ci`.
 
 **Review.** Not a crypto or wire change.
-Person check: the padding and nonce rules (R6 of reviews/tran11-expansion-review.md) against `probe_padding_is_zero_after_a_pooled_buffer_held_data` and `seal`, or a delegated review.
+Person check (delegated, Decision Maker, 2026-12-02: met on main, closed by delegated review, reviews/done-sweep/batch35-ruling-security.md TRAN-12 (a)): the padding and nonce rules (R6 of reviews/tran11-expansion-review.md) against `probe_padding_is_zero_after_a_pooled_buffer_held_data` and `seal`, or a delegated review.
 
 **Built.** As the steps say, with three additions the count found: the sent ring's per-packet
 lists circulate through 64 spares per connection instead of being made on the ring's first lap;
@@ -601,9 +601,11 @@ so the check before the window waits up to about 5 s for the count; the check af
 (reviews/allocfix-pr313-review.md, B1).
 
 **Still open.**
-- Person check: rerun `cargo test --release -p euc_transport -- --ignored bench_` on the reference VM with TRAN-11's row proposal.
+- Person check (carried to VER-20, reviews/done-sweep/batch35-ruling-security.md): rerun `cargo test --release -p euc_transport -- --ignored bench_` on the reference VM with TRAN-11's row proposal.
 - A count through `TransportPlugin` and `UdpIo` on a client.
 - Reporting pooled bytes under `MemTag::Network` ("Buffer usage reports" in Dependencies).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK WITH CARRY): the padding and nonce rules (R6) checked by delegated review; the `bench_` run passes at 370b9143 (`extra-b35.log` L48 to L66, exit L131); carry: the reference-VM bench to VER-20; record `reviews/done-sweep/TRAN-12.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### TRAN-13 Used-token cache fails closed
 
@@ -2003,7 +2005,7 @@ passes. Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | TRAN-01 | review |
+| P3b | XS | TRAN-01 | done |
 
 **Goal.** Filed by the TRAN-02 done ruling (Decision Maker, 2026-11-22). On Ollie's Windows run (`ci-logs/tran02-windows-surface-r1.log`
 and `-r2.log`) `net_codec_alloc` passed on its own and failed with 1 allocation when built with
@@ -2039,6 +2041,8 @@ process-wide with no thread check and is left for its owner (security). Tests:
 counted, nesting, a panic restores the flag); with a thread allocating 200,000 times during
 `net_codec_alloc`'s window the test still passed, and an allocation in the codec loop fails it.
 `cargo test -p euc_platform -p euc_transport` passes on Linux.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK): `euc_memory` signed at `reviews/pr580-handover-tran30-review.md` :77; since then `global.rs` changed by one test rename (9400cddd); record `reviews/done-sweep/TRAN-30.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### TRAN-31 `Connected` names the response it answers
 

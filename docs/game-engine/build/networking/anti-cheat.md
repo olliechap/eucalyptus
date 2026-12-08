@@ -154,7 +154,7 @@ with an outside impulse (N2), the slack and the sweep.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, REPL-14, REPL-26 | review |
+| P3b | M | ACHT-01, REPL-14, REPL-26 | done |
 
 **Goal.** A `RelevancyPolicy` that withholds entities a client cannot see or hear (with margins), to
 blunt wallhacks.
@@ -220,6 +220,8 @@ and the P6 potentially visible set carry the cost.
 its positions travel only in snapshot components on entities the policy judges (pawn mirrors,
 projectiles) or that hide with their carrier (weapons). The leaks that remain are named in the
 spec's Risks: kill feed and minimap, smoke and particles, and sounds with no loudness event.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK): F1 to F10 of `reviews/acht03-pr392-review.md` stand on main; `bench_visibility_16` median 0.0063 ms and p99 0.0220 ms (`extra-b35.log` L189), within the row; record `reviews/done-sweep/ACHT-03.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### ACHT-04 Input and RPC validators
 
@@ -1005,7 +1007,7 @@ Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected,
 
 **Built.** The policy is a live re-trace. `LagCompensator::view_at` and `view_back` refuse a view at a time `RewindBuffer::misses_dropped_static` answers true for, with the new `NetcodeError::DegradedView`, and count it in `LagCompensationStats::degraded` (in neither `views` nor `view_failures` now). The server's hitscan view (`euc_gameplay_net` `server_hitscan_view`) then traces the shot in the live world, a live fallback, and returns the shot with the new `ViewCheck::Degraded` (`ShotView::degraded`; `rewinds()` is false for it). Its claim is counted in the new `VerdictCounts::degraded`, outside agreement as `warmup` is, with no rewind and no `HitTrace`, so ACHT-05's re-trace does not run in a view it cannot trust; a late claim carries the same check. A projectile's degraded `view_back` falls back to the live world through the existing path. Cover views are still built and counted, since they only refuse hits. Why this policy: refusing the hit would cost every honest hit for a window after mass destruction; only discounting it would still apply damage through the missing wall; tracing live gives damage from where things are now, which is never through a wall that still stands. Tests: `euc_netcode` `views_taken_while_the_window_has_dropped_a_static_are_degraded` (the shot's view refused, the cover views still built), `a_lag_past_the_window_rewinds_to_its_oldest_tick` (`degraded()` stops a rewind) and the verdict-count test (degraded claims out of agreement); `euc_gameplay_net` `a_shot_through_a_window_that_dropped_a_static_traces_the_live_world` (6,001 statics removed in one tick mid-run: the window drops statics, the shots in it are degraded, judged live with no trace, and the rest agree at 0.99 or better); `hitreg.rs`'s `check` asserts no degraded claim on an honest run; the two- and ten-minute bot soaks print views built, `degraded`, live fallbacks and degraded claims beside their hit counts and assert none (the two-minute soak: 8,889 claims, 8,894 views, 0 degraded).
 
-Provisional on: NETC-52 (review).
+Provisional on: NETC-52 (done).
 
 Person check (ACHT-17, module rule 3): the live re-trace policy for hits through a degraded rewind is accepted. The residual, that mass static removal denies lag compensation for one rewind window, is recorded under Still open. (Decision Maker, delegated under Ollie's standing instruction, 2026-12-05: `reviews/p4m-pr929-review-sec.md` C2.)
 

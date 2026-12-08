@@ -30,7 +30,7 @@
 - APIPE-40 (review): the cook's BC6H two-region search nudges every mode within 5/4 of the
   best; the crossed-channel worst texel is 0.1787 stops (0.18 target);
   `TEXTURE_PROCESSOR_VERSION` 6. Run-time captures keep LGT-34's best-only nudge.
-- APIPE-22 (review): `euc_ddc_remote` opens `s3://` and `https://` shared caches; batched
+- APIPE-22 (done): `euc_ddc_remote` opens `s3://` and `https://` shared caches; batched
   lookups, write-back off the cook workers, credentials from the environment only.
 - APIPE-42 (review): `eucalyptus-cook ddc prune --shared` (a dry run unless `--apply`) prunes a
   folder share or an S3 bucket by age and size; `ddc lifecycle` prints the bucket rule.
@@ -1579,7 +1579,7 @@ No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | APIPE-09 | review |
+| P4 | M | APIPE-09 | done |
 
 **Goal.** `ddc.shared_url` may name an S3-compatible bucket (`s3://bucket/prefix`) or a plain
 HTTP cache (`https://host/path`, and `http://` on a trusted network), as well as a folder. The
@@ -1722,7 +1722,8 @@ pub fn open_shared(url: &str, project_root: &Path, write: bool, options: &Remote
 switches for failure modes, a request log (method, path, headers) for asserting what was sent.
 - `euc_ddc`: `lookup_shared_remembers_misses_and_put_forgets`,
   `write_behind_puts_leave_the_worker_and_flush`, `a_full_write_queue_drops_and_counts`,
-  `put_if_absent_default_and_backfill`.
+  `put_if_absent_default_checks_first` and `a_writers_local_hit_backfills_the_shared_cache`
+  (`put_if_absent_default_and_backfill` was never written under that name; reviews/done-sweep/batch35-ruling-security.md).
 - `euc_ddc_remote` unit: address forms and refusals (credentials in the URL, unknown query
   keys, http with a key off loopback), environment precedence, SigV4 against the AWS example,
   `Debug` redaction, response-head and chunk parsing with hostile input.
@@ -1789,7 +1790,7 @@ misses a reader neither keeps nor mends, and a writer's cook puts over them).
 `budgets-sync --check` passes with the existing baseline row. `check-deps`, `check-server`,
 `check-settings`, `check-plan` pass.
 
-Provisional on: `layers.ron` (protected) gaining `euc_ddc_remote` at layer 1 and the peer edge
+Provisional on (met: architect sign-off, delegated, Decision Maker, 2026-12-02, reviews/done-sweep/batch35-ruling-security.md): `layers.ron` (protected) gaining `euc_ddc_remote` at layer 1 and the peer edge
 `("euc_asset_pipeline", "euc_ddc_remote")`.
 
 Choices made here (the owner delegated design decisions; none marks an Open section Decided):
@@ -1830,7 +1831,7 @@ Still open:
 - The remote is checked against loopback only; no test runs against AWS S3, MinIO or an nginx
   cache.
 
-Person check:
+Person check (delegated, Decision Maker, 2026-12-02, reviews/done-sweep/batch35-ruling-security.md: the `layers.ron` row and edge signed off; the defaults, the writer's probe and the credential rules confirmed; the bench's admission is present and the same-region figure is carried to VER-20; follow-ups A1 to A5 filed as APIPE-44):
 - `engine/layers.ron`: the `euc_ddc_remote` row at layer 1 and the
   `("euc_asset_pipeline", "euc_ddc_remote")` peer edge.
 - The new settings' defaults (5 s timeout, 8 connections, 512 MB queue) and that a writer's
@@ -1839,6 +1840,8 @@ Person check:
   this engine's own names; no keys over plain http off loopback) are the ones a studio expects.
 - The bench measures loopback, so the budget row's "same region" number is not proven against a
   real store.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK WITH CARRY AND FILING): a retro security read of `euc_ddc_remote` (credentials, TLS, SigV4, response bounds), and the `layers.ron` row and edge signed off as delegated architect; carry: the same-region bench to VER-20; filing: APIPE-44 (A1 to A5); record `reviews/done-sweep/APIPE-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### APIPE-23 `build_meshlets` validates its indices
 
@@ -3365,6 +3368,25 @@ Person check:
   `euc.virtual_texture`.
 - `cook.vt_fallback_px` and its default of 256.
 
+### APIPE-44 Remote shared-cache hardening
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | APIPE-22 | review |
+
+**Goal.** Filed by the APIPE-22 done ruling (`reviews/done-sweep/batch35-ruling-security.md`, A1 to A5), the retro security read of `euc_ddc_remote`. A1 and A4 are code; A2, A3 and A5 can be documentation.
+- **A1, a refused address echoes its credentials.** `url_error` puts the whole address into `DdcError::SharedUrl`, whose Display quotes it, so `https://user:secret@host/`, `s3://KEY:SECRET@bucket` or an `AWS_ENDPOINT_URL` with userinfo prints the secret in the error that refuses it (the endpoint case goes through `format!("endpoint {url:?}: {e}")` in address.rs). Strip userinfo (everything between `://` and `@`) before any error quotes an address.
+- **A2, a project file chooses the host that receives the bearer token.** `EUC_DDC_HTTP_TOKEN` goes to whatever host `ddc.shared_url` names, and that is a project setting, so a cook of an untrusted branch can send it to its own host; for S3 the access key id and any `AWS_SESSION_TOKEN` go there too. Bind the credential to a host (for example an optional `EUC_DDC_HTTP_HOST` or `EUC_DDC_S3_ENDPOINT_HOST`: when set, credentials go only to that host and the cook refuses another), or document that a machine with credentials cooks only trusted project files.
+- **A3, the trust wording.** lib.rs says "the remote is trusted with nothing". The hash check catches corruption, not tampering: whoever can write the store, or the network for `http://`, can serve a self-consistent entry. Say so; a build that ships cooked output should read over `https://` from a store only trusted writers fill.
+- **A4, a slow server can hold a cook past `ddc.shared_timeout_ms`.** The timeout applies per socket read, DNS has none, and each resolved address gets its own connect timeout, while the setting's help says it bounds the whole request. Add a deadline per request (elapsed time checked between reads, each socket timeout set to what remains), or reword the help and add a total cap per entry such as a minimum transfer rate.
+- **A5, the writer's probe does not test write permission.** It is a HEAD, so a read-only credential passes and every later PUT fails and is dropped. Say so in the setting's help or the module spec; optionally probe with a `put_if_absent` of a fixed tiny entry.
+
+**Tests.** A1: a refused address with userinfo, and an `AWS_ENDPOINT_URL` with userinfo, give errors that do not contain the secret. A4: a loopback server that sends one byte just inside each read timeout is cut off at the per-request deadline. A2, if built: credentials are refused for a host other than the bound one. This changes credential handling, so a security review signs it off.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md), APIPE-22.
+
+**Built (review).** By #920 (`fd875b51`, reviewed in `reviews/p4m-pr920-review.md`), before this entry reached main: all five gaps are closed, as the module spec's Implementation status paragraph on APIPE-44 says. Its follow-ups are APIPE-46.
+
 ### APIPE-46 Shared-cache lookup cap counts only abandoned lookups, and tighter address redaction
 
 | Milestone | Size | Depends on | Status |
@@ -3427,7 +3449,7 @@ region, `?X-Amz-Signature=`, `endpoint=SECRETVALUE`, `endpoint=ftp://…`, `endp
 (no `//`), and a well-formed `style`, `region` and `http://` endpoint kept, and checks that no
 output holds `SECRET`.
 
-Provisional on: APIPE-22 (review).
+Provisional on: APIPE-22 (done).
 
 **Still open.** A lowercase `region` value is still kept as long as it is `[a-z0-9-]`, so a
 lowercase hex or base32 token pasted into `region=` would print. Narrowing it (for example to

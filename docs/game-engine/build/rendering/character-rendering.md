@@ -1041,7 +1041,7 @@ Tests:
   `tests/map_shadows.rs`, the REND-28 snap test in `tests/ecs.rs`, and `euc_client`'s
   `tests/character_poses.rs` (CHAR-18).
 
-Provisional on: REND-38 (review), CHAR-20 (done) and CHAR-21 (done), and through them
+Provisional on: REND-38 (done), CHAR-20 (done) and CHAR-21 (done), and through them
 CHAR-16, CHAR-19, REND-37 and WPART-31 (done). Their person checks carry forward:
 - CHAR-16's and CHAR-20's goldens;
 - CHAR-20's and CHAR-21's PSO re-cooks;

@@ -323,7 +323,7 @@ recurse.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-03 | review |
+| M1 | S | MEM-03 | done |
 
 **Scope.** When the step commit (`committed + 64 KiB`) is refused, retry at the needed size rounded
 to a page and name it in the error, so an allocation that fits the budget is not refused. Add a
@@ -346,6 +346,8 @@ After review: the speculative step reserves with `try_reserve_quiet`, so a refus
 is not pressure; only a refusal of what is needed latches Hard, which the fallback test now checks
 through a subscriber. `dropping_a_range_unmaps_it` is gated on 64-bit, and `OutOfMemory`'s doc names
 both meanings of `needed`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK): `euc_memory` signed at the recheck of 6b264f1b (`reviews/m1-batch-pr350-review.md` :233 to :251); the fallback in `VirtualRange::grow_to` is unchanged on main; record `reviews/done-sweep/MEM-11.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### MEM-12 Leak sampler hardening
 

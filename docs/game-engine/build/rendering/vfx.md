@@ -1326,7 +1326,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VFX-11, GAME-47 | review |
+| P4m | S | VFX-11, GAME-47 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VFX-11 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A5) for
 `reviews/vfx11-pr279-review.md` N2, N3 and N6. Refuse (`VfxError`) an occluder with a non-finite
@@ -1342,6 +1342,8 @@ opacity is unchanged against the twin; a dropped view frees its buffer.
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (smoke grenades and competitive fairness).
 
 **Built (review).** `Occluder::is_valid` is `SightVolume::is_valid` (GAME-47's rule) plus a finite, non-negative colour. `VfxWorld::spawn`, `Vfx::spawn` and `set_occluder` refuse an invalid occluder with `VfxError::InvalidOccluder` and keep a running volume; the ECS paths log it and count it in `occluder_errors` (an `Emitter` changed to a bad volume ends its effect, as a mismatch does). A refused `Emitter` is tried again every frame, so it spawns once a slot frees, but it is logged and counted once until it spawns or its `Emitter` changes (review M2; `VfxWorld::refused_emitters` keeps the change tick of each refusal). `SightShape::Box`'s doc says the rotation is a unit quaternion. Occluding paint has its own Game-scope cap, `vfx.occluding_particles` (default 200,000, the same on every tier, live): an occluding effect over it runs with no particles and its volume draws in its flat colour, counted in `unpainted_occluders`. The composite's per-pixel loop is bounded: at most `MAX_OCCLUDERS` (64) occluding effects run at once, a spawn past it is refused with `VfxError::TooManyOccluders` so every running volume is drawn, and the shader also clamps its count to 64. A view's `smoke_buffers` entry records the frame it last drew and is freed two frames after its view goes away, as the lighting feature frees its per-view state; stale `smoke_draws` go with it. Tests in `tests/smoke.rs`: `invalid_occluders_are_refused` (seven bad volumes on spawn, `set_occluder` and the `Emitter` path), `occluders_past_the_composite_bound_are_refused`, `a_refused_emitter_is_counted_once_and_spawns_when_a_slot_frees` (ten frames of one refusal count one; a changed emitter and a NaN one count once each), `occluding_paint_over_its_cap_drops_and_the_volume_stays`, and on the GPU `a_nan_occluder_draws_nothing` (the frame equals the frame with no smoke, every value finite), `unpainted_smoke_over_the_cap_keeps_its_opacity` (cap 0, opacity against the twin within 1/255) and `a_dropped_view_frees_its_smoke_buffer`. The review of #589 (`reviews/p4m-b2-pr589-review.md`) keeps the refusal past 64 for now: gameplay may still block sight with a 65th volume the VFX side refused, which the error and count make visible. One shared cap enforced by gameplay is filed as VFX-25.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK): #589's HOLD (M2) was met by `5102dee6` before the merge, rechecked against main there; no `euc_rhi` lines of its own (RHI-27, RHI-28 and RHI-31 each need their own architect read); record `reviews/done-sweep/VFX-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### VFX-23 Weather under cover, splashes and gusts
 
