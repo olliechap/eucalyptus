@@ -1332,7 +1332,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | BUILD-30 | review |
+| P4w | S | BUILD-30 | done |
 
 **Goal.** Two rulings assume the engine ships no web build: `deny.toml`'s `webpki-root-certs`
 exception ("reached only through rustls-platform-verifier on wasm32, a target the engine does not
@@ -1438,7 +1438,7 @@ line; `cargo run -p xtask -- ci` runs both checks (in its "server check" step).
 `ring` is not refused; `deny.toml` is unchanged; the refusal in `xtask web` happens before any
 build and names `https` and why.
 
-**Built (review).** In `engine/xtask/src/server.rs`, added beside the native checks (none of
+**Built.** In `engine/xtask/src/server.rs`, added beside the native checks (none of
 `check_server`, `walk`, `active_edges` or `Metadata` changed): `WEB_TARGET`, `NO_WEB_TLS`,
 `WEB_BUILDS` (the 2D client, and the client with `world` and `online`), `web_metadata` and
 `web_resolve` (a cfg evaluator over `rustc --print cfg --target wasm32-unknown-unknown`, which
@@ -1469,17 +1469,18 @@ played, so the browser smoke itself was not run to the end on this branch. Not r
 coordinator runs it on Linux). Provisional on: BUILD-30, VER-31.
 
 Still open:
-- Person check: record whether `wasm-bindgen-futures` counts as an async runtime for the rule
+- Person check (delegated, Decision Maker, 2026-12-08): decided by Ollie (the Answered line below), reviews/done-sweep/opencode-ruling.md Q1. Person check: record whether `wasm-bindgen-futures` counts as an async runtime for the rule
   that no client links one (the reviewer's view: it does not, since it only drives the page's own
   microtask queue), and re-read the `webpki-root-certs` exception now that a web build ships.
   The 2D client's wasm32 tree already links `wasm-bindgen-futures` through winit, wgpu and cpal, and
   RHI-33 adds it to `euc_client` directly; `NO_ASYNC_RUNTIME` does not list it.
   - Answered (Ollie, 2026-12-01, project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, item 3 "whatever is best", taking the recommendation): `wasm-bindgen-futures` does not count as an
-    async runtime, and the `webpki-root-certs` exception stands. Marking BUILD-31 done is still
-    a person's step.
+    async runtime, and the `webpki-root-certs` exception stands. Marking BUILD-31 done is still a person's step. (Done by delegated review, opencode-ruling.md row 1.)
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md); [web-play.md](../../web-play.md)
 ("Decisions it touches").
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/opencode-ruling.md` row 1, on the retro-review `reviews/retro-opencode-BUILD-31.md` of the opencode commit 6c0e73967 (no PR; listed in `reviews/direct-commits.ron`); on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d). Every dependency is `done`. Provisional BUILD-30 and VER-31 are `done`.
 
 ### BUILD-32 Every commit on main is reviewed or accounted for
 

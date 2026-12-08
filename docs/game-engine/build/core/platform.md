@@ -1356,7 +1356,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | review |
+| P4w | S | PLAT-24 | done |
 
 Moved from P4 to P4w on 2026-11-27 ([web-play.md](../../web-play.md)).
 
@@ -1455,7 +1455,7 @@ promise; releases come before `Removed`; event times stay on the `now_ns` timeli
 
 **Spec.** [platform.md](../../modules/core/platform.md) (input).
 
-**Built (review).** On wasm32 with `gamepads`, `RawInput::new` with `GamepadBackend::Native`
+**Built.** On wasm32 with `gamepads`, `RawInput::new` with `GamepadBackend::Native`
 starts `WebPads` (`pad_web.rs`) instead of SDL, failing headless with the reason when the page
 may not call `navigator.getGamepads()`; `pump` polls it once a frame and applies its messages
 (`apply_web_pad`, beside the untouched `pump_pads`), and `send_haptics` plays `dual-rumble` or
@@ -1475,10 +1475,12 @@ real pad (no pad on this machine, and no wasm test runner in the workspace). Pro
 PLAT-24.
 
 Still open:
-- Person check: in desktop Chrome and Firefox, a standard pad (Xbox or DualSense) in a game's
+- Person check (delegated, Decision Maker, 2026-12-08): carried, reviews/done-sweep/opencode-ruling.md P1. Person check: in desktop Chrome and Firefox, a standard pad (Xbox or DualSense) in a game's
   web build appears after its first button press, moves and presses as on desktop (sticks up is
   up, triggers 0 to 1), rumbles in Chrome, and unplugging it while a button is held releases the
-  button before the pad is removed.
+  button before the pad is removed. (Carried to VER-23, opencode-ruling.md P1.)
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/opencode-ruling.md` row 2, on the retro-review `reviews/retro-opencode-PLAT-25.md` of the opencode commit 4f0a6188b (no PR; listed in `reviews/direct-commits.ron`); on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### PLAT-18 Raw mouse on macOS (IOHID)
 
@@ -1640,6 +1642,36 @@ the engine's settings files pass.
 `cargo run -p xtask -- ci`.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (crash handling), settings.md §6.
+
+### PLAT-34 A browser's IndexedDB that never answers, is upgraded or is closed does not stop the game
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | PLAT-27 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/opencode-ruling.md` F1, from PLAT-27's retro-review
+(`reviews/retro-opencode-PLAT-27.md` N1, N2, N3 and N5). A browser build always starts its
+game, and keeps its saves, whatever the page's IndexedDB does.
+
+**Work.**
+- `open_web_storage` waits on `indexedDB.open` with no bound, and the game starts only from
+  `done`. Add a bounded wait, set with a timer and not a loop. When it runs out, call
+  `done(LocalStorage { reason })`. A late `success` closes the database and changes nothing.
+- Handle `blocked` on the open request as an error, with its reason. Close the database on
+  `versionchange`. On the database's `close` event, send the remaining writes to local storage
+  with one warning, not one warning per write.
+- At start, warn once and name the local-storage `euc:` entries that do not decode. Leave them
+  in place.
+- Decide in the plan, then build: when a journal entry is older than a later transaction that
+  committed just before a crash, either store a generation with each value and journal entry
+  so that the start reads the newer one, or state this window in `storage.rs`'s promise.
+
+**Done when.** `cargo test -p euc_platform`; `cargo clippy -p euc_platform --target
+wasm32-unknown-unknown -- -D warnings`; `cargo run -p xtask -- ci`. A test for each item where
+the logic can be pure Rust; for the glue, a wasm test if ci's `wasm tests` runner has
+IndexedDB, otherwise a person check carried to VER-23.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (storage).
 
 ### PLAT-26 The page: canvas size, fullscreen, pointer lock and hidden tabs
 
@@ -1843,7 +1875,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | review |
+| P4w | S | PLAT-24 | done |
 
 **Scope.** Local storage holds about 5 MB a site and stores bytes as base64. Keep files in
 IndexedDB, written through on `write_atomic`, with an in-memory copy loaded before the game starts
@@ -1958,7 +1990,7 @@ not only in the tests; the promise stated in the docs matches what the code does
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
 
-**Built (review).** On wasm32, `open_web_storage` opens IndexedDB (`euc`, store `files`) through
+**Built.** On wasm32, `open_web_storage` opens IndexedDB (`euc`, store `files`) through
 request and transaction events, reads every file with `getAllKeys` and `getAll` in one readonly
 transaction, lays local storage's `euc:` entries on top, switches `read_file`, `write_atomic` and
 `load_or_quarantine` to the copy in memory (`WebFiles`, `storage_web_files.rs`), issues the
@@ -1986,10 +2018,13 @@ left native-only (`storage.rs`'s file tests, `lib.rs`'s `DynLib` test, `time.rs`
 PLAT-24.
 
 Still open:
-- Person check: in desktop Chrome, Firefox and Safari, a game's web build saves, reloads straight
+- Person check (delegated, Decision Maker, 2026-12-08): carried, reviews/done-sweep/opencode-ruling.md P1. Person check: in desktop Chrome, Firefox and Safari, a game's web build saves, reloads straight
   after (F5) and keeps the save; a build from before PLAT-27 that left saves in local storage keeps them after the update
   (DevTools shows them in IndexedDB `euc`/`files` and gone from local storage); with IndexedDB
-  blocked (site data blocked in settings), the console warns and saves fall back to local storage.
+  blocked (site data blocked in settings), the console warns and saves fall back to local storage. (Carried to VER-23, opencode-ruling.md P1.)
+- Filed PLAT-34 (opencode-ruling.md F1): an IndexedDB that never answers, is upgraded or is closed does not stop the game.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/opencode-ruling.md` row 3, on the retro-review `reviews/retro-opencode-PLAT-27.md` of the opencode commit 82285123f (no PR; listed in `reviews/direct-commits.ron`); on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d). Every dependency is `done`. Filed PLAT-34 (F1). Carried to VER-23: see its Person-check lines.
 
 ### PLAT-28 The UDP tests wait on readiness, not the wall clock
 

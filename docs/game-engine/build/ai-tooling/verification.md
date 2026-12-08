@@ -2433,6 +2433,8 @@ Still open:
 - Person check: POST-23: look at thin features on hardware at 4K, since lavapipe's numbers stand in for the goldens (`reviews/done-sweep/batch44-ruling-a.md` POST-23).
 - Person check: LGT-09: on a machine with a real GPU, run `cargo test -p euc_lighting --test surface_cache medium_and_high_goldens` and confirm both goldens hold at FLIP 0.01.
 - Person check: LGT-27: on a real GPU, a cell with a reflection capture whose box margin cuts off content the cell held (a room against a wall of a larger hall): compare the capture before and after the scene-per-capture bake.
+- Person check: PLAT-25: in desktop Chrome and Firefox, a standard pad (Xbox or DualSense) in a game's web build appears after its first button press, moves and presses as on desktop (sticks up is up, triggers 0 to 1), rumbles in Chrome, and unplugging it while a button is held releases the button before the pad is removed. (opencode-ruling.md P1)
+- Person check: PLAT-27: in desktop Chrome, Firefox and Safari, a game's web build saves, reloads straight after (F5) and keeps the save; a build from before PLAT-27 that left saves in local storage keeps them after the update (DevTools shows them in IndexedDB `euc`/`files` and gone from local storage); with site data blocked, the console warns and saves fall back to local storage. (opencode-ruling.md P1)
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
