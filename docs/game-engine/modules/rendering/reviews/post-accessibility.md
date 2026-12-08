@@ -248,4 +248,16 @@ scene as a PNG.
 ## The reviewer's record
 
 The reviewer writes the outcome here, with the date, what was tested and on what display, and any
-changes asked for. Until then neither feature has been reviewed.
+changes asked for.
+
+| Reviewer | Date | Tested on | Verdict | Threshold change |
+|---|---|---|---|---|
+| Ollie (owner) | 2026-12-08 | No display used: the review was of this packet's numbers and questions | Limits accepted as written | None |
+
+Ollie gave the verdict in the project chat on 2026-12-08 (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd,
+"Yes to all", answering a summary that listed the 10% rise per frame, three flashes a second and
+unlimited falls); an agent recorded it. It accepts the flash limiter's limits as written. The
+summary did not list the colour-vision matrices (question 7), so they are not ruled on. It is the owner's acceptance of the limits, not a compliance claim, and no
+agent makes one. The run in question 6 (clips 1 to 8 on the GPU path through a Harding-type analyser
+on a calibrated display) was not ruled on and has not been done; it is carried to VER-23's hardware
+list.

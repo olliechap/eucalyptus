@@ -31,10 +31,11 @@
   from AMD's MIT source), selected by `r.post.upscaler` (POST-06, review). 27 of 30 settings live.
 - **Missing:** the temporal FSR and vendor plugins (POST-19, POST-20), ML upscaling, frame
   generation, a wide-gamut display transform, the rest of the `post.*` surface (`set_stack`,
-  upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
-  limiter (tightened by POST-16, review: a rise limit per unit of time and at most three flashes
-  a second) and the colour-vision matrices, from the
-  [review packet](../../modules/rendering/reviews/post-accessibility.md) (POST-02, review).
+  upscalers, DRS, latency, goldens, profile validation). Ollie accepted the flash limiter's limits
+  (tightened by POST-16, review: a rise limit per unit of time and at most three flashes a second)
+  as written, from the
+  [review packet](../../modules/rendering/reviews/post-accessibility.md) (POST-02, done); a
+  Harding-type analyser run on a calibrated display waits on hardware (VER-23).
 
 ## Work packages
 
@@ -59,7 +60,7 @@ read the stack, exposure and pass timings and capture a stage.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | XS | — | review |
+| M1 | XS | — | done |
 
 **Goal.** A short document in the module spec's folder with test clips and numbers so a person can
 review the flash limiter against the Harding test and the colour-vision matrices. The WP prepares the
@@ -69,22 +70,24 @@ review; a person does it.
 
 **Review.** No claim of compliance is written by an agent.
 
+**Done (2026-12-08).** Ollie, the owner, reviewed the packet and accepted the limits as written
+("Yes to all", project chat, 2026-12-08, cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd), answering a summary that listed the 10% rise per
+frame, at most three flashes a second and unlimited falls. No threshold changed and no display was
+used. An agent wrote it into the packet's [reviewer's record](../../modules/rendering/reviews/post-accessibility.md#the-reviewers-record);
+no agent claims compliance.
+
 Still open:
-- Person check: a person reviews the flash limiter's threshold against the Harding test (it limits
-  rises of the mean only, not local flashes or falls) and the colour-vision matrices, using the
-  packet `docs/game-engine/modules/rendering/reviews/post-accessibility.md` with its clips and
-  questions. Record the reviewer, the verdict and any threshold change here. No agent writes a
-  compliance claim, so a delegated review cannot close this.
-- Fixed in the done sweep (`reviews/done-sweep/batch16-ruling-c.md` C9, doc only): the
-  player-facing help of `r.post.flash_limiter` and the module spec's feature list no longer say the
-  limiter follows the Harding thresholds. The packet now compares the 10%-a-frame relative limit with
-  the Harding and ITU-R BT.1702 definitions (5 Hz at 60 fps still swings 1.78:1), adds the worst
-  cases at 144 and 240 fps, describes the GPU path (a black frame meters to bin 0, so the next frame
-  is limited; the limiter inherits the metering mode's weights, and `Spot` sees only the centre),
-  and notes the likely source of the 0.7 shift weights (Fidaner et al. 2005). The person check above
-  is still open: run the clips on the GPU path at 60 fps and at 144 fps or more through a
-  Harding-type analyser on a calibrated display, rule on the threshold and the matrices, and record
-  the reviewer, the date, the display and the verdict in the packet's "reviewer's record" and here.
+- Carried to VER-23 (hardware): a Harding-type analyser run on a calibrated display, with the
+  packet's clips 1 to 8 on the GPU path at 60 fps and at 144 fps or more, limiter on and off. Ollie
+  did not rule on whether the run is needed, so it waits on hardware, not on this WP.
+- The packet's numbers are POST-16's (since 2026-11-22): a rise limit of 10% per sixtieth of a
+  second, never more than 10% in one frame, and at most three flashes a second, counted from changes
+  of 12.5% or more. Falls, local flashes and saturated-red flashes are not limited, and the limiter
+  meters the scene-referred mean before the tonemapper. The earlier note about a 10%-a-frame
+  relative limit that let 5 Hz through at 60 fps (1.78:1) described the pre-POST-16 limiter and
+  no longer applies (`reviews/done-sweep/batch47-ruling-b.md` B6).
+- Not ruled on: the colour-vision matrices (the packet's question 7). The summary Ollie answered
+  listed only the flash limits, so a person still rules on Machado's matrices and the 0.7 shift.
 
 ### POST-03 TAAU and render scale
 
