@@ -351,9 +351,9 @@ pub struct ActivationCounters {
     pub overrides_applied: u64,
     /// Overrides taken away again, with the overridden values put back.
     pub overrides_restored: u64,
-    /// Components of an override left out because the overridden entity has no such
-    /// component: an override changes components, it does not add them.
-    pub override_components_skipped: u64,
+    /// Components an override added because the overridden entity had no such component;
+    /// each is removed again with the last source that has it (WPART-36).
+    pub override_components_added: u64,
     /// Level instances spawned, nested ones included (WPART-11).
     pub instances_spawned: u64,
     /// Instance overrides patched into a component as its entity was spawned.

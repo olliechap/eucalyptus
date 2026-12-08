@@ -4007,7 +4007,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ECS-28 | todo |
+| P4 | S | ECS-28 | review |
 
 **Goal.** Filed by the ECS-28 done ruling (`reviews/done-sweep/batch42-ruling-b.md` ECS-28; the
 ruling named WPART-34, taken by then, so this is the next free id). ECS-28 built
@@ -4022,6 +4022,42 @@ this WP:
 **Done when.** `cargo test -p euc_world` with a test for each, and `cargo run -p xtask -- ci`.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (data layers, saves).
+
+**Built (review).**
+- **Overrides add and remove.** The owner of a shared entity keeps an `absent` list: paths it
+  is known not to have. An override with such a component adds it, and `Overridden::apply`
+  removes it with `World::remove_value` when no source has it any more. When a source arrives
+  below the owner, the old owner becomes an override with every reflected component the
+  entity held that no source above had added (its guid excepted; a component gameplay gave
+  the entity counts as the owner's), and the new owner lacks whatever the sources above have
+  and it does not, so the result is what a fresh load with those layers gives; a layer owner
+  that leaves hands over the same way. `ActivationCounters::override_components_skipped` is
+  now `override_components_added`.
+- **Saves record removed components.** `CellDelta::removed_components` (guid to component
+  paths) holds components activation wrote that the game took away. Capture finds them as a
+  baseline path with no component; spawning removes them again after the patches, and a layer
+  writing the path back removes it again too. A component a layer added and took away again
+  leaves the baseline (`rewritten`), so it is not recorded; a removal of one while the layer
+  was on is kept for when the layer comes back. `problem()` refuses a removal on an entity
+  that is removed or added, on a path it also patches, an empty list or path, and guid 0.
+  `CELL_DELTA_VERSION` is 2, with `cell_delta_migrations`' first step (1 to 2, an empty
+  list); the REFL-14 golden, a version 1 delta, still reads back. New counters:
+  `component_removals_recorded`, `component_removals_applied`.
+
+Tests: `tests/layers.rs` `an_override_adds_a_component_the_entity_lacks_and_takes_it_away`
+(replaces `an_override_does_not_add_a_component_the_entity_lacks`, whose rule this WP lifts),
+`a_new_owner_below_gets_the_old_owners_extra_components_on_top`, and the soak
+`random_layer_switches_end_where_a_fresh_load_does` now has unlabelled base and WINTER
+entities, so its 60 seeds add and take away labels (467 adds) and still end where a fresh load
+does; `tests/persistence.rs` `removed_components_read_back_and_bad_ones_are_refused`,
+`a_removed_component_stays_removed_after_reload_and_in_a_save` and
+`a_component_a_layer_added_and_took_away_is_not_a_removal`; the delta fuzz seed holds a
+removal.
+
+Still open:
+- Person check: the delta layout change (version 2, `removed_components`, the 1-to-2 step).
+  A save a build with this change writes holds version 2 deltas, which an older build refuses
+  as from a newer build.
 
 ## Module rules for implementers
 

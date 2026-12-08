@@ -9,6 +9,9 @@
 //!   from what activation wrote when it spawned the entity.
 //! - **added**: entities the cell did not author but owns, given to it with
 //!   [`Activation::adopt_entity`], with every reflected component they hold in full.
+//! - **removed components**: for an authored entity, the paths of components activation
+//!   wrote and the game took away; they are removed again as the entity is spawned
+//!   (WPART-36, through [`euc_ecs::World::remove_value`]).
 //!
 //! Capture is a diff, not a log: when an entity leaves (its cell or its data layer unloads)
 //! each component activation wrote is read back and compared with what was written (the
@@ -41,11 +44,12 @@
 //!
 //! ```text
 //! CellDelta { removed: [guid], changed: [Entity { guid, components: [Component { path, patch }] }],
-//!             added:   [Entity { guid, components: [Component { path, value }] }] }
+//!             added:   [Entity { guid, components: [Component { path, value }] }],
+//!             removed_components: [Entity { guid, paths: [path] }] }
 //! ```
 //!
 //! Guids are their 16-hex-digit text, lists ascend by guid and by path, and a patch is
-//! `Patch::to_value`. A delta has one valid encoding: `decode` refuses bytes that do not
+//! `Patch::to_value`. Version 1 had no `removed_components`; its step adds the empty list. A delta has one valid encoding: `decode` refuses bytes that do not
 //! encode back to themselves, and never panics.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,8 +63,9 @@ use euc_reflect::{
 use super::Activation;
 use crate::{CellId, WorldError, WorldPartition};
 
-/// The version of the delta's layout this build writes.
-pub const CELL_DELTA_VERSION: u16 = 1;
+/// The version of the delta's layout this build writes. Version 2 added `removed_components`
+/// (WPART-36).
+pub const CELL_DELTA_VERSION: u16 = 2;
 /// The type path a delta is versioned under. It never changes.
 pub const CELL_DELTA_TYPE_PATH: &str = "euc_world::CellDelta";
 
@@ -77,6 +82,10 @@ pub struct CellDelta {
     pub changed: BTreeMap<EntityGuid, BTreeMap<String, Patch>>,
     /// Entities the cell adopted, with their components by path.
     pub added: BTreeMap<EntityGuid, BTreeMap<String, Value>>,
+    /// Authored entities the game took components away from: the paths of those components,
+    /// removed again when the entity is spawned (WPART-36). Never an entity that is
+    /// `removed` or `added`, nor a path it has a patch for.
+    pub removed_components: BTreeMap<EntityGuid, BTreeSet<String>>,
 }
 
 fn delta_info() -> &'static TypeInfo {
@@ -92,11 +101,28 @@ fn delta_registry() -> TypeRegistry {
     registry
 }
 
+/// Version 1 to 2 (WPART-36): an empty `removed_components` list.
+fn add_removed_components(value: &mut Value) -> Result<(), ReflectError> {
+    match value {
+        Value::Struct { fields, .. } => {
+            if fields.iter().any(|(name, _)| name == "removed_components") {
+                return Err(bad("version 1 has no `removed_components`"));
+            }
+            fields.push(("removed_components".to_string(), Value::List(Vec::new())));
+            Ok(())
+        }
+        _ => Err(bad("not a delta")),
+    }
+}
+
 /// The migrations that bring an older [`CellDelta`] layout to [`CELL_DELTA_VERSION`], for
-/// [`CellDelta::decode_with`]. Empty while the layout is at version 1; a layout change adds
-/// its step here in the same change.
+/// [`CellDelta::decode_with`]. A layout change adds its step here in the same change.
 pub fn cell_delta_migrations() -> MigrationSet {
-    let steps: [Migration; 0] = [];
+    let steps = [Migration::new(
+        CELL_DELTA_TYPE_PATH,
+        1,
+        add_removed_components,
+    )];
     let mut set = MigrationSet::new();
     for step in steps {
         // A step is refused only when it repeats another, which review catches.
@@ -209,6 +235,17 @@ impl Reflect for CellDelta {
                 )
             })
             .collect();
+        let removed_components = self
+            .removed_components
+            .iter()
+            .map(|(id, paths)| {
+                let paths = paths.iter().map(|path| Value::Str(path.clone())).collect();
+                structure(
+                    "Entity",
+                    vec![("guid", guid(id)), ("paths", Value::List(paths))],
+                )
+            })
+            .collect();
         structure(
             "CellDelta",
             vec![
@@ -218,6 +255,7 @@ impl Reflect for CellDelta {
                 ),
                 ("changed", Value::List(changed)),
                 ("added", Value::List(added)),
+                ("removed_components", Value::List(removed_components)),
             ],
         )
     }
@@ -261,6 +299,21 @@ impl FromReflect for CellDelta {
                 .collect();
             delta.added.insert(guid, values);
         }
+        let mut last = None;
+        for entity in list(value, "removed_components")? {
+            let guid = next_guid(entity.field("guid").unwrap_or(&Value::Unit), &mut last)?;
+            let mut paths = BTreeSet::new();
+            for path in list(entity, "paths")? {
+                let Value::Str(path) = path else {
+                    return Err(bad("a removed component's path is not text"));
+                };
+                if path.is_empty() || paths.last().is_some_and(|last: &String| path <= last) {
+                    return Err(bad("removed component paths are out of order"));
+                }
+                paths.insert(path.clone());
+            }
+            delta.removed_components.insert(guid, paths);
+        }
         Ok(delta)
     }
 }
@@ -268,7 +321,10 @@ impl FromReflect for CellDelta {
 impl CellDelta {
     /// Whether the delta says nothing: the cell is as cooked.
     pub fn is_empty(&self) -> bool {
-        self.removed.is_empty() && self.changed.is_empty() && self.added.is_empty()
+        self.removed.is_empty()
+            && self.changed.is_empty()
+            && self.added.is_empty()
+            && self.removed_components.is_empty()
     }
 
     /// What is wrong with a delta built by hand, or `None`. A delta this crate captured, or
@@ -277,6 +333,7 @@ impl CellDelta {
         if self.removed.iter().any(|guid| guid.0 == 0)
             || self.changed.keys().any(|guid| guid.0 == 0)
             || self.added.keys().any(|guid| guid.0 == 0)
+            || self.removed_components.keys().any(|guid| guid.0 == 0)
         {
             return Some("guid 0 is reserved".into());
         }
@@ -297,6 +354,28 @@ impl CellDelta {
         for (guid, values) in &self.added {
             if values.keys().any(String::is_empty) {
                 return Some(format!("entity {guid} has an empty component path"));
+            }
+        }
+        for (guid, paths) in &self.removed_components {
+            if self.removed.contains(guid) {
+                return Some(format!(
+                    "entity {guid} is both removed and has removed components"
+                ));
+            }
+            if self.added.contains_key(guid) {
+                return Some(format!(
+                    "entity {guid} is both added and has removed components"
+                ));
+            }
+            if paths.is_empty() || paths.iter().any(String::is_empty) {
+                return Some(format!("entity {guid} has an empty removed component"));
+            }
+            if let Some(patches) = self.changed.get(guid)
+                && let Some(path) = paths.iter().find(|path| patches.contains_key(*path))
+            {
+                return Some(format!(
+                    "entity {guid}'s component `{path}` is both patched and removed"
+                ));
             }
         }
         None
@@ -416,6 +495,10 @@ pub struct PersistCounters {
     pub entities_captured: u64,
     /// Entities found destroyed and recorded as removed.
     pub removals_recorded: u64,
+    /// Components found taken away from an authored entity and recorded (WPART-36).
+    pub component_removals_recorded: u64,
+    /// Recorded component removals applied to an entity as it was spawned or rewritten.
+    pub component_removals_applied: u64,
 }
 
 /// What activation needs of persistence that is not per cell.
@@ -484,6 +567,7 @@ impl TrackedSet {
         let id = EntityGuid(guid);
         if !world.is_alive(tracked.entity) {
             delta.changed.remove(&id);
+            delta.removed_components.remove(&id);
             if tracked.adopted {
                 // It was never authored here, so there is nothing to keep from coming back.
                 delta.added.remove(&id);
@@ -508,11 +592,28 @@ impl TrackedSet {
             return true;
         }
         let mut patches = BTreeMap::new();
+        // A removal of a component activation has since taken away too (a layer that added
+        // it went) cannot be seen now: it is kept, for when the layer brings it back.
+        let mut removed: BTreeSet<String> = delta
+            .removed_components
+            .get(&id)
+            .map(|kept| {
+                kept.iter()
+                    .filter(|path| !tracked.baseline.contains_key(*path))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         for (path, before) in &tracked.baseline {
-            // A component the game removed cannot be taken away again on load (the ECS has
-            // no removal by path), so it is not recorded.
-            let Ok(Some(now)) = world.get_value(tracked.entity, path) else {
-                continue;
+            // A component the game removed is recorded by path and taken away again on load
+            // (WPART-36).
+            let now = match world.get_value(tracked.entity, path) {
+                Ok(Some(now)) => now,
+                Ok(None) => {
+                    removed.insert(path.clone());
+                    continue;
+                }
+                Err(_) => continue,
             };
             if euc_reflect::to_binary(&now) == *before {
                 continue;
@@ -537,6 +638,16 @@ impl TrackedSet {
             delta.changed.remove(&id);
         } else {
             delta.changed.insert(id, patches);
+        }
+        if removed.is_empty() {
+            delta.removed_components.remove(&id);
+        } else {
+            let before = delta.removed_components.get(&id);
+            counters.component_removals_recorded += removed
+                .iter()
+                .filter(|path| before.is_none_or(|before| !before.contains(*path)))
+                .count() as u64;
+            delta.removed_components.insert(id, removed);
         }
         true
     }
@@ -568,6 +679,15 @@ fn apply_patch(
     }
 }
 
+/// Takes the component `path` away from `entity` again, as the delta records. A component the
+/// entity does not have is already gone; one the world no longer knows is dropped.
+fn apply_removal(counters: &mut PersistCounters, world: &mut World, entity: Entity, path: &str) {
+    match world.remove_value(entity, path) {
+        Ok(_) => counters.component_removals_applied += 1,
+        Err(_) => counters.patches_dropped += 1,
+    }
+}
+
 impl CellPersist {
     /// A cell's state as it starts to activate: the delta the store holds for it.
     pub(super) fn begin(shared: &mut PersistShared, cell: CellId) -> Self {
@@ -587,6 +707,7 @@ impl CellPersist {
         if shared.store.unplaced.remove(&id) {
             self.delta.removed.insert(id);
             self.delta.changed.remove(&id);
+            self.delta.removed_components.remove(&id);
             shared.counters.tombstones_placed += 1;
         }
         if self.delta.removed.contains(&id) {
@@ -636,6 +757,18 @@ impl CellPersist {
                 apply_patch(&mut shared.counters, world, entity, path, patch);
             }
         }
+        if let Some(paths) = self.delta.removed_components.get(&EntityGuid(guid)) {
+            for path in paths {
+                // Only what activation wrote: a component the entity was not given now is
+                // not taken from it.
+                if shared.never.contains(path)
+                    || !self.tracked.by_guid[&guid].baseline.contains_key(path)
+                {
+                    continue;
+                }
+                apply_removal(&mut shared.counters, world, entity, path);
+            }
+        }
     }
 
     /// Activation is about to overwrite components of `guid`'s entity (a layer's override
@@ -671,18 +804,29 @@ impl CellPersist {
             return;
         }
         let patches = self.delta.changed.get(&EntityGuid(guid));
+        let removals = self.delta.removed_components.get(&EntityGuid(guid));
         for path in paths {
             if shared.never.contains(path) {
                 continue;
             }
-            let Ok(Some(value)) = world.get_value(entity, path) else {
-                continue;
+            let value = match world.get_value(entity, path) {
+                Ok(Some(value)) => value,
+                // Activation took the component away (a layer that added it went, WPART-36):
+                // it is not the player's to have removed.
+                Ok(None) => {
+                    tracked.baseline.remove(path);
+                    continue;
+                }
+                Err(_) => continue,
             };
             tracked
                 .baseline
                 .insert(path.to_string(), euc_reflect::to_binary(&value));
             if let Some(patch) = patches.and_then(|patches| patches.get(path)) {
                 apply_patch(&mut shared.counters, world, entity, path, patch);
+            }
+            if removals.is_some_and(|removals| removals.contains(path)) {
+                apply_removal(&mut shared.counters, world, entity, path);
             }
         }
     }
@@ -726,6 +870,7 @@ impl CellPersist {
         self.tracked.forget(guid);
         self.delta.changed.remove(&id);
         self.delta.added.remove(&id);
+        self.delta.removed_components.remove(&id);
         if !adopted {
             self.delta.removed.insert(id);
         }

@@ -93,6 +93,11 @@ fn guid(c: CellId, layer: u32, index: u32) -> u64 {
 
 /// An entity payload: `(guid, serial)` props, each with a label naming where it came from.
 fn props(what: &str, entities: &[(u64, i32)]) -> Vec<u8> {
+    props_labelled(what, entities, |_| true)
+}
+
+/// [`props`], with a label only on the entities `labelled` picks (WPART-36).
+fn props_labelled(what: &str, entities: &[(u64, i32)], labelled: impl Fn(u64) -> bool) -> Vec<u8> {
     let mut builder = EntityPayloadBuilder::new();
     for (guid, serial) in entities {
         let prop = Prop {
@@ -100,6 +105,9 @@ fn props(what: &str, entities: &[(u64, i32)]) -> Vec<u8> {
             height_m: *serial as f32 * 0.5,
         };
         builder.add_value(*guid, prop_path(), &prop.to_value());
+        if !labelled(*guid) {
+            continue;
+        }
         let label = Label {
             text: what.to_string(),
         };
@@ -255,12 +263,26 @@ impl Rig {
         self.world.get::<Label>(entity).unwrap().text.clone()
     }
 
+    /// The label, or `None` for an entity without one (WPART-36).
+    fn label_or_none(&self, entity: Entity) -> Option<String> {
+        self.world
+            .get::<Label>(entity)
+            .map(|label| label.text.clone())
+    }
+
+    /// The data layer of `c` that spawned `entity`, if one did.
+    fn layer_of(&self, c: CellId, entity: Entity) -> Option<DataLayerId> {
+        [NIGHT, MISSION, WINTER]
+            .into_iter()
+            .find(|layer| self.activation.layer_entities(c, *layer).contains(&entity))
+    }
+
     fn by_guid(&self, guid: u64) -> Option<Entity> {
         self.world.guid_entity(EntityGuid(guid))
     }
 
     /// Everything the cells have live: guid to its prop and label.
-    fn live(&self) -> BTreeMap<u64, (i32, String)> {
+    fn live(&self) -> BTreeMap<u64, (i32, Option<String>)> {
         let mut out = BTreeMap::new();
         let manifest = self.streamer.manifest();
         for record in manifest.cells() {
@@ -272,7 +294,10 @@ impl Rig {
             );
             for entity in lists.flatten() {
                 let guid = self.world.get::<EntityGuid>(*entity).unwrap().0;
-                let was = out.insert(guid, (self.prop(*entity).serial, self.label(*entity)));
+                let was = out.insert(
+                    guid,
+                    (self.prop(*entity).serial, self.label_or_none(*entity)),
+                );
                 assert!(was.is_none(), "guid {guid:x} is live twice");
             }
         }
@@ -1055,7 +1080,10 @@ fn the_highest_active_layer_wins_whatever_the_order_of_switches() {
         let live = rig.live();
         assert_eq!(live.len(), 4);
         for i in 0..4u32 {
-            assert_eq!(live[&guid(c, 0, i)], (i as i32, "layer 0".to_string()));
+            assert_eq!(
+                live[&guid(c, 0, i)],
+                (i as i32, Some("layer 0".to_string()))
+            );
         }
         let counters = rig.activation.counters();
         assert_eq!(
@@ -1066,10 +1094,12 @@ fn the_highest_active_layer_wins_whatever_the_order_of_switches() {
     }
 }
 
+/// WPART-36: an override adds a component its entity lacks, and the component goes again
+/// when the layer does; with two layers that add it, it stays until the last one goes.
 #[test]
-fn an_override_does_not_add_a_component_the_entity_lacks() {
+fn an_override_adds_a_component_the_entity_lacks_and_takes_it_away() {
     let c = cell(5, 5);
-    // A base entity with a prop and no label; the layer overrides both.
+    // A base entity with a prop and no label; the layers override both.
     let target = guid(c, 0, 0);
     let mut base = EntityPayloadBuilder::new();
     base.add_value(
@@ -1084,6 +1114,12 @@ fn an_override_does_not_add_a_component_the_entity_lacks() {
     let payloads = vec![
         (c, ENTITIES, None, base.finish().unwrap()),
         (c, ENTITIES, Some(NIGHT), props("night", &[(target, 70)])),
+        (
+            c,
+            ENTITIES,
+            Some(MISSION),
+            props("mission", &[(target, 80)]),
+        ),
     ];
     let mut rig = Rig::new(&payloads, 2_000);
     rig.streamer.set_layer_state(NIGHT, LayerState::Active);
@@ -1091,12 +1127,94 @@ fn an_override_does_not_add_a_component_the_entity_lacks() {
     rig.settle();
     let entity = rig.by_guid(target).unwrap();
     assert_eq!(rig.prop(entity).serial, 70);
-    assert!(rig.world.get::<Label>(entity).is_none());
-    assert_eq!(rig.activation.counters().override_components_skipped, 1);
+    assert_eq!(rig.label(entity), "night", "added by the override");
+    assert_eq!(rig.activation.counters().override_components_added, 1);
+
+    // A second layer that has it too: the higher one's value, and it stays while either is
+    // on, whichever goes first.
+    rig.streamer.set_layer_state(MISSION, LayerState::Active);
+    rig.settle();
+    assert_eq!(rig.label(entity), "mission");
+    rig.streamer.set_layer_state(MISSION, LayerState::Inactive);
+    rig.settle();
+    assert_eq!(rig.label(entity), "night");
+    rig.streamer.set_layer_state(MISSION, LayerState::Active);
     rig.streamer.set_layer_state(NIGHT, LayerState::Inactive);
     rig.settle();
+    assert_eq!(rig.label(entity), "mission");
+
+    rig.streamer.set_layer_state(MISSION, LayerState::Inactive);
+    rig.settle();
+    assert_eq!(rig.by_guid(target), Some(entity), "never spawned again");
     assert_eq!(rig.prop(entity).serial, 7);
+    assert!(
+        rig.world.get::<Label>(entity).is_none(),
+        "taken away with the last layer that had it"
+    );
+    assert_eq!(rig.activation.overridden_entities(c), 0);
+}
+
+/// WPART-36: a layer that arrives below an entity's owner owns it from then on, and what
+/// only the old owner had is added over it, as a fresh load with both layers gives.
+#[test]
+fn a_new_owner_below_gets_the_old_owners_extra_components_on_top() {
+    let c = cell(5, 7);
+    let shared = guid(c, 9, 0);
+    // WINTER (priority 10, id 3) sits below MISSION (priority 20); WINTER's entity has no
+    // label, MISSION's has one.
+    let mut winter = EntityPayloadBuilder::new();
+    winter.add_value(
+        shared,
+        prop_path(),
+        &Prop {
+            serial: 3,
+            height_m: 1.5,
+        }
+        .to_value(),
+    );
+    let payloads = vec![
+        (c, ENTITIES, None, layer_props(c, 0, 1)),
+        (c, ENTITIES, Some(WINTER), winter.finish().unwrap()),
+        (
+            c,
+            ENTITIES,
+            Some(MISSION),
+            props("mission", &[(shared, 20)]),
+        ),
+    ];
+    let mut rig = Rig::new(&payloads, 2_000);
+    rig.streamer.set_layer_state(MISSION, LayerState::Active);
+    rig.want(c);
+    rig.settle();
+    assert_eq!(rig.label(rig.by_guid(shared).unwrap()), "mission");
+    rig.streamer.set_layer_state(WINTER, LayerState::Active);
+    rig.settle();
+    let entity = rig.by_guid(shared).unwrap();
+    assert_eq!(rig.prop(entity).serial, 20);
+    assert_eq!(rig.label(entity), "mission", "the old owner's label on top");
+    assert_eq!(rig.layer_of(c, entity), Some(WINTER));
+
+    let mut fresh = Rig::new(&payloads, 2_000);
+    fresh.streamer.set_layer_state(MISSION, LayerState::Active);
+    fresh.streamer.set_layer_state(WINTER, LayerState::Active);
+    fresh.want(c);
+    fresh.settle();
+    assert_eq!(rig.live(), fresh.live());
+
+    // MISSION goes: WINTER's entity as authored, with no label.
+    rig.streamer.set_layer_state(MISSION, LayerState::Inactive);
+    rig.settle();
+    let entity = rig.by_guid(shared).unwrap();
+    assert_eq!(rig.prop(entity).serial, 3);
     assert!(rig.world.get::<Label>(entity).is_none());
+    // And WINTER going while MISSION is on spawns MISSION's again, label and all.
+    rig.streamer.set_layer_state(MISSION, LayerState::Active);
+    rig.settle();
+    rig.streamer.set_layer_state(WINTER, LayerState::Inactive);
+    rig.settle();
+    let entity = rig.by_guid(shared).unwrap();
+    assert_eq!(rig.prop(entity).serial, 20);
+    assert_eq!(rig.label(entity), "mission");
 }
 
 #[test]
@@ -1554,7 +1672,17 @@ fn soak_payloads(cells: &[CellId]) -> Vec<Payload> {
     let mut payloads = Vec::new();
     for (n, c) in cells.iter().enumerate() {
         let base = 3 + (n as u32 % 4);
-        payloads.push((*c, ENTITIES, None, layer_props(*c, 0, base)));
+        // Base prop 0 has no label, and no WINTER entity has one, so overrides add labels and
+        // take them away again (WPART-36).
+        let base_entities: Vec<(u64, i32)> =
+            (0..base).map(|i| (guid(*c, 0, i), i as i32)).collect();
+        let unlabelled = guid(*c, 0, 0);
+        payloads.push((
+            *c,
+            ENTITIES,
+            None,
+            props_labelled("layer 0", &base_entities, |g| g != unlabelled),
+        ));
         for (l, layer) in [NIGHT, MISSION, WINTER].into_iter().enumerate() {
             // Not every cell has every layer.
             if (n + l) % 3 == 2 {
@@ -1572,7 +1700,9 @@ fn soak_payloads(cells: &[CellId]) -> Vec<Payload> {
                 *c,
                 ENTITIES,
                 Some(layer),
-                props(&format!("layer {}", layer.0), &entities),
+                props_labelled(&format!("layer {}", layer.0), &entities, |_| {
+                    layer != WINTER
+                }),
             ));
         }
     }
@@ -1590,7 +1720,7 @@ fn random_layer_switches_end_where_a_fresh_load_does() {
     let layers = [NIGHT, MISSION, WINTER];
     let states = [LayerState::Inactive, LayerState::Loaded, LayerState::Active];
     // What the runs did, summed, so the property is known not to be vacuous.
-    let mut done = [0u64; 6];
+    let mut done = [0u64; 7];
     for seed in 0..60u64 {
         let mut rng = Rng::stream(0x1a7e_5000 + seed, StreamId(11));
         let mut rig = Rig::new(&payloads, 4 + (seed % 5) as u32);
@@ -1698,6 +1828,7 @@ fn random_layer_switches_end_where_a_fresh_load_does() {
             layer_counters.read_failures,
             counters.overrides_applied,
             counters.overrides_restored,
+            counters.override_components_added,
         ]) {
             *sum += value;
         }

@@ -8,13 +8,15 @@
 //! then id. Then:
 //!
 //! - The entity exists while it has a source. The lowest source **owns** it: the entity has
-//!   exactly the components that source gives it.
-//! - Every higher source **overrides**: where it has a component the entity has, its value
-//!   wins over the sources below. A component the owner does not have is left out and
-//!   counted; an override changes an object, it does not grow it.
+//!   the components that source gives it.
+//! - Every higher source **overrides**: each component it has wins over the sources below,
+//!   and a component the owner does not have is added (WPART-36). When the last source that
+//!   has such a component goes, the component is removed again
+//!   ([`euc_ecs::World::remove_value`]).
 //!
 //! So a night layer that holds a street lamp of the base content turns that lamp on, and
-//! switching the layer off puts back the value from before. A layer entity nothing below has
+//! switching the layer off puts back the value from before, and takes away a light component
+//! the night layer gave a lamp that had none. A layer entity nothing below has
 //! is simply added and removed with its layer. When the owner of a shared entity leaves, the
 //! entity is spawned again from the next source; when a source arrives below the owner, the
 //! entity is spawned again from the newcomer. In both cases the guid stays and the `Entity`
@@ -94,6 +96,9 @@ struct Source {
     /// from the world when the override arrived (or all of them, when the owner arrived
     /// after). For an override, every component of its payload entity.
     components: Vec<(String, Value)>,
+    /// For the owner: component paths it is known not to have, which a higher source adds
+    /// and which are removed when no source has them (WPART-36). Empty for an override.
+    absent: Vec<String>,
 }
 
 /// An entity of a cell that more than one source holds.
@@ -112,14 +117,15 @@ fn find<'a>(components: &'a [(String, Value)], path: &str) -> Option<&'a Value> 
 }
 
 impl Overridden {
-    /// Writes the value `path` should have now: the highest source's that has it. A path the
-    /// owner is not known to have is not written: either the entity lacks the component, or
-    /// no override touches it.
+    /// Writes the value `path` should have now: the highest source's that has it, or, for a
+    /// component the owner lacks and no source has any more, none: it is removed. A path
+    /// the owner is not known to have or lack is not written: no override touches it.
     fn apply(&self, path: &str, world: &mut World) -> Result<(), EcsError> {
         let Some(owner) = self.sources.first() else {
             return Ok(());
         };
-        if find(&owner.components, path).is_none() {
+        let lacks = owner.absent.iter().any(|absent| absent == path);
+        if !lacks && find(&owner.components, path).is_none() {
             return Ok(());
         }
         match self
@@ -129,19 +135,59 @@ impl Overridden {
             .find_map(|source| find(&source.components, path))
         {
             Some(value) => world.set_value(self.entity, path, value),
+            None if lacks => world.remove_value(self.entity, path).map(|_| ()),
             None => Ok(()),
         }
     }
 
-    /// Writes every component the owner is known to have.
+    /// Writes every component the owner is known to have or to lack.
     fn apply_all(&self, world: &mut World) -> Result<(), EcsError> {
         let Some(owner) = self.sources.first() else {
             return Ok(());
         };
-        for (path, _) in &owner.components {
+        for path in owner
+            .components
+            .iter()
+            .map(|(path, _)| path)
+            .chain(&owner.absent)
+        {
             self.apply(path, world)?;
         }
         Ok(())
+    }
+
+    /// The owner holds every component of its payload entity: what the sources above it have
+    /// and it does not is what it lacks.
+    fn owner_lacks_the_rest(&mut self) {
+        let Some((owner, above)) = self.sources.split_first_mut() else {
+            return;
+        };
+        owner.absent.clear();
+        for source in above.iter() {
+            for (path, _) in &source.components {
+                if find(&owner.components, path).is_none() && !owner.absent.contains(path) {
+                    owner.absent.push(path.clone());
+                }
+            }
+        }
+    }
+
+    /// Every component path a source of this entity writes or takes away.
+    fn paths(&self) -> Vec<&str> {
+        let mut paths: Vec<&str> = Vec::new();
+        for source in &self.sources {
+            let named = source
+                .components
+                .iter()
+                .map(|(path, _)| path)
+                .chain(&source.absent);
+            for path in named {
+                if !paths.contains(&path.as_str()) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
     }
 }
 
@@ -227,6 +273,7 @@ pub(super) fn place_entity(
                 key: owner_key,
                 layer: owner,
                 components: Vec::new(),
+                absent: Vec::new(),
             }],
         });
         live.layers.entry(layer).or_default().shared.push(guid);
@@ -239,7 +286,8 @@ pub(super) fn place_entity(
             // and what is kept is the authored value, not the player's.
             live.persist.before_write(persist, world, guid);
             for (path, _) in &components {
-                if find(&record.sources[0].components, path).is_some() {
+                let owner = &record.sources[0];
+                if find(&owner.components, path).is_some() || owner.absent.contains(path) {
                     continue;
                 }
                 let before = match live.persist.authored(guid, path) {
@@ -248,7 +296,12 @@ pub(super) fn place_entity(
                 };
                 match before {
                     Ok(Some(before)) => record.sources[0].components.push((path.clone(), before)),
-                    Ok(None) => counters.override_components_skipped += 1,
+                    // The owner lacks it: this override adds it, and it goes again with the
+                    // last source that has it (WPART-36).
+                    Ok(None) => {
+                        record.sources[0].absent.push(path.clone());
+                        counters.override_components_added += 1;
+                    }
                     Err(err) => return Err(decode(component_error(path, &err))),
                 }
             }
@@ -259,6 +312,7 @@ pub(super) fn place_entity(
                     key,
                     layer: Some(layer),
                     components,
+                    absent: Vec::new(),
                 },
             );
             let record = &live.overridden[&guid];
@@ -275,16 +329,37 @@ pub(super) fn place_entity(
 
         // This layer is below the entity's owner, so it is the owner from now on: the entity
         // is spawned again with this layer's components, and the old owner becomes an
-        // override with the values it had for them. A component only the old owner had goes
-        // with the old entity, as it would on a fresh load.
+        // override with the values it had for them, and for the components only it had,
+        // which it adds over the new owner as on a fresh load (WPART-36).
         // WPART-13: the player's changes are read back before the entity is spawned again.
         live.persist.before_write(persist, world, guid);
         let old = &mut record.sources[0];
+        // The old owner's own components: every reflected component the entity holds that
+        // no source above added, but its guid. One gameplay gave the entity counts as the
+        // owner's.
+        let guid_path = euc_reflect::Reflect::type_name(&EntityGuid(guid));
+        let mut own: Vec<&str> = components.iter().map(|(path, _)| path.as_str()).collect();
+        for path in world.reflected_names() {
+            if path == guid_path
+                || own.contains(&path)
+                || old.absent.iter().any(|absent| absent == path)
+            {
+                continue;
+            }
+            if matches!(world.get_value(existing, path), Ok(Some(_))) {
+                own.push(path);
+            }
+        }
+        let own: Vec<String> = own.into_iter().map(str::to_string).collect();
         let mut kept = Vec::new();
-        for (path, _) in &components {
+        for path in &own {
             // The old owner's own value: what was kept when something overrode it, else what
             // it was spawned with (WPART-13), else what the world holds, which nothing has
             // overridden.
+            // A component a source above added is not the old owner's.
+            if old.absent.contains(path) {
+                continue;
+            }
             let value = match find(&old.components, path) {
                 Some(value) => Some(value.clone()),
                 None => match live.persist.authored(guid, path) {
@@ -294,12 +369,13 @@ pub(super) fn place_entity(
                         .map_err(|err| decode(component_error(path, &err)))?,
                 },
             };
-            match value {
-                Some(value) => kept.push((path.clone(), value)),
-                None => counters.override_components_skipped += 1,
+            if let Some(value) = value {
+                kept.push((path.clone(), value));
             }
         }
         old.components = kept;
+        // An override lacks nothing: what it does not have, the owner below decides.
+        old.absent.clear();
         if let Some(other) = owner
             && let Some(state) = live.layers.get_mut(&other)
         {
@@ -330,19 +406,16 @@ pub(super) fn place_entity(
                 key,
                 layer: Some(layer),
                 components,
+                absent: Vec::new(),
             },
         );
+        record.owner_lacks_the_rest();
         record
             .apply_all(world)
             .map_err(|err| decode(format!("entity {guid:016x}: {err}")))?;
-        let written = record.sources[0].components.iter();
-        live.persist.spawned(
-            persist,
-            world,
-            entity,
-            guid,
-            written.map(|(path, _)| path.as_str()),
-        );
+        let written = record.paths();
+        live.persist
+            .spawned(persist, world, entity, guid, written.into_iter());
         return Ok(Placed::Spawned);
     }
 
@@ -669,15 +742,11 @@ impl Activation {
             for (path, value) in &record.sources[0].components {
                 let _ = world.set_value(heir, path, value);
             }
+            record.owner_lacks_the_rest();
             let _ = record.apply_all(world);
-            let written = record.sources[0].components.iter();
-            live.persist.spawned(
-                &mut self.persist,
-                world,
-                heir,
-                guid,
-                written.map(|(path, _)| path.as_str()),
-            );
+            let written = record.paths();
+            live.persist
+                .spawned(&mut self.persist, world, heir, guid, written.into_iter());
             if record.sources.len() == 1 {
                 live.overridden.remove(&guid);
             }
