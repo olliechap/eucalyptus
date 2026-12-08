@@ -21,6 +21,10 @@ pub const CROSS_BUILD_TICKS: &str = "verify.cross_build_ticks";
 /// hang time to the harness (`euc_verify_harness::fuzz::HANG_ENV`).
 pub const FUZZ_SECONDS: &str = "verify.fuzz_seconds";
 pub const FUZZ_HANG_S: &str = "verify.fuzz_hang_s";
+/// Seconds each `engine/fuzz` target runs under `cargo fuzz` in the nightly `gate.cargo_fuzz`
+/// (VER-45). `xtask cargo-fuzz` reads it from the project's settings, with `verify.fuzz_hang_s`
+/// as libFuzzer's per-input timeout.
+pub const CARGO_FUZZ_SECONDS: &str = "verify.cargo_fuzz_seconds";
 /// The nightly mutation run (VER-37): the share of mutants in changed code a crate's tests may let
 /// survive, the wall minutes and the most mutants a run spends, and a mutant's test timeout as a
 /// multiple of the unmutated run. `xtask mutants` reads them from the project's settings;

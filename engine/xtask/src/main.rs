@@ -3,6 +3,7 @@ mod agent_code;
 mod bench_guard;
 mod build;
 mod cache;
+mod cargo_fuzz;
 mod cdp;
 mod content;
 mod cross_build;
@@ -54,6 +55,7 @@ fn main() {
         Some("determinism") => check_determinism(),
         Some("determinism-net") => check_determinism_net(),
         Some("fuzz") => run_fuzz(args.collect()),
+        Some("cargo-fuzz") => run_cargo_fuzz(args.collect()),
         Some("mutants") => run_mutants(args.collect()),
         Some("miri") => miri(args.collect()),
         Some("check-plan") => check_plan(),
@@ -102,6 +104,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- determinism-net");
             eprintln!("       {}", fuzz::USAGE);
+            eprintln!("       {}", cargo_fuzz::USAGE);
             eprintln!("       {}", mutants::USAGE);
             eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
             eprintln!("       cargo run -p xtask -- check-plan");
@@ -1327,6 +1330,19 @@ fn verify(command: &[&str], args: Vec<String>) {
 /// The nightly fuzz run over every crate's `tests/fuzz.rs` (VER-07).
 fn run_fuzz(args: Vec<String>) {
     let result = fuzz::FuzzArgs::parse(args).and_then(|args| fuzz::fuzz(&workspace_root(), &args));
+    match result {
+        Ok(code) => std::process::exit(code),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The nightly coverage-guided run over `engine/fuzz` (VER-45).
+fn run_cargo_fuzz(args: Vec<String>) {
+    let result = cargo_fuzz::Args::parse(args)
+        .and_then(|args| cargo_fuzz::cargo_fuzz(&workspace_root(), &args));
     match result {
         Ok(code) => std::process::exit(code),
         Err(err) => {
