@@ -7,8 +7,9 @@ use crate::codec::{Reader, Wire, Writer};
 use crate::ir::{AnimChannelIr, AnimPath, AnimationIr, Interpolation};
 use crate::AssetError;
 
-/// The animation processor's version. Bump it on any change to cooked clip bytes.
-pub const ANIM_PROCESSOR_VERSION: u32 = 1;
+/// The animation processor's version. Bump it on any change to cooked clip bytes. Only scene
+/// cooks key on it (APIPE-48). Version 2 resamples rotations with `euc_math`'s strict slerp.
+pub const ANIM_PROCESSOR_VERSION: u32 = 2;
 
 const MANI_MAGIC: &[u8; 4] = b"MANI";
 const MANI_VERSION: u16 = 1;
@@ -202,7 +203,13 @@ fn quantise(values: &[f32], tolerance: f32) -> QuantChannel {
             data: Vec::new(),
         };
     }
-    let start = ((extent / (2.0 * tolerance) + 1.0).log2().ceil() as u8).clamp(1, 24);
+    // The fewest bits whose levels cover the range at twice the tolerance: `ceil(log2(x))`,
+    // counted with exact powers of two rather than the platform's `log2`, so every host starts
+    // the search at the same width (APIPE-48).
+    let need = extent / (2.0 * tolerance) + 1.0;
+    let start = (1u8..=24)
+        .find(|bits| (1u32 << bits) as f32 >= need)
+        .unwrap_or(24);
     for bits in start..=24 {
         let levels = ((1u32 << bits) - 1) as f32;
         let step = extent / levels;
@@ -619,5 +626,79 @@ mod tests {
         }
         let err = compress_clip(&long, &settings).unwrap_err();
         assert!(err.to_string().contains("budget"), "{err}");
+    }
+
+    /// The `acos` slerp the resampler used before APIPE-48, verbatim.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the old platform copy, for comparison"
+    )]
+    fn acos_slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+        let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+        let b = if dot < 0.0 {
+            dot = -dot;
+            [-b[0], -b[1], -b[2], -b[3]]
+        } else {
+            b
+        };
+        if dot > 0.9995 {
+            return crate::ir::normalize4(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t));
+        }
+        let theta = dot.clamp(-1.0, 1.0).acos();
+        let sin = theta.sin();
+        let wa = ((1.0 - t) * theta).sin() / sin;
+        let wb = (t * theta).sin() / sin;
+        crate::ir::normalize4(std::array::from_fn(|i| a[i] * wa + b[i] * wb))
+    }
+
+    /// A clip whose rotation keys are literals, so its source is the same on every host, and
+    /// far enough apart that resampling takes the sine path between 30 fps frames.
+    fn literal_rotation_clip() -> AnimationIr {
+        let keys: [[f32; 4]; 4] = [
+            [0.0, 0.0, 0.0, 1.0],
+            [0.2, 0.55, -0.1, 0.8],
+            [-0.45, 0.3, 0.6, -0.59],
+            [0.7, -0.1, 0.05, 0.7],
+        ];
+        AnimationIr {
+            name: "turn".into(),
+            duration: 1.3,
+            channels: vec![AnimChannelIr {
+                node: 1,
+                path: AnimPath::Rotation,
+                interpolation: Interpolation::Linear,
+                times: vec![0.0, 0.37, 0.81, 1.3],
+                values: keys.iter().flatten().copied().collect(),
+                components: 4,
+            }],
+        }
+    }
+
+    /// A clip resampled where the old `acos` slerp and the strict `atan2` one round apart cooks
+    /// to pinned bytes: the resampler uses only the soft maths, so every host writes these
+    /// (APIPE-48).
+    #[test]
+    fn resampled_rotations_cook_to_pinned_bytes() {
+        let clip = literal_rotation_clip();
+        let channel = &clip.channels[0];
+        let settings = AnimSettings::default();
+        let mut apart = 0;
+        for f in 0..=39 {
+            let t = (f as f32 / settings.sample_rate).min(clip.duration);
+            let next = channel.times.partition_point(|k| *k <= t).clamp(1, 3);
+            let (t0, t1) = (channel.times[next - 1], channel.times[next]);
+            let s = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+            let key = |k: usize| -> [f32; 4] { std::array::from_fn(|i| channel.values[k * 4 + i]) };
+            let new = crate::ir::slerp(key(next - 1), key(next), s);
+            let old = acos_slerp(key(next - 1), key(next), s);
+            apart += usize::from(new.map(f32::to_bits) != old.map(f32::to_bits));
+        }
+        assert!(apart > 0, "no frame where the two slerps round apart");
+        let bytes = compress_clip(&clip, &settings).unwrap().encode();
+        let hash = euc_asset_db::ContentHash::of(&bytes).to_hex();
+        assert_eq!(
+            hash,
+            "49f53cd8a102c76bc9e01e81ce8f07a5e326b33ca5bcd27648a89790dc193d2f"
+        );
     }
 }

@@ -1053,6 +1053,19 @@ impl Cooker {
     /// source images (APIPE-41).
     #[cfg(all(test, import))]
     pub(crate) fn source_key_hex(&self, db: &AssetDb, target: &CookTarget, path: &str) -> String {
+        self.source_key_hex_at(db, target, path, ANIM_PROCESSOR_VERSION)
+    }
+
+    /// [`Cooker::source_key_hex`] as if the animation processor were at `anim_version`
+    /// (APIPE-48).
+    #[cfg(all(test, import))]
+    pub(crate) fn source_key_hex_at(
+        &self,
+        db: &AssetDb,
+        target: &CookTarget,
+        path: &str,
+        anim_version: u32,
+    ) -> String {
         let record = db
             .records()
             .find(|r| r.source_path.as_deref() == Some(path))
@@ -1066,7 +1079,7 @@ impl Cooker {
                 .and_then(std::fs::read)
                 .expect("the source"),
         };
-        source_key(&self.context(db, target), &job).to_hex()
+        source_key_at(&self.context(db, target), &job, anim_version).to_hex()
     }
 
     /// Plain files to pack as they are: sources with an asset record of type `euc.file` that
@@ -1491,6 +1504,11 @@ fn open_shared_cache(
 }
 
 fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
+    source_key_at(ctx, job, ANIM_PROCESSOR_VERSION)
+}
+
+/// The cache key of `job` with the animation processor at `anim_version`.
+fn source_key_at(ctx: &Ctx, job: &Job, anim_version: u32) -> CacheKey {
     let settings: Vec<u8> = job
         .importer
         .settings
@@ -1506,12 +1524,14 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .input("importer-settings", &settings)
         // The last component is the sprite sheet importer's version 1, frozen: since APIPE-20
         // sheets key on their own `sprite-sheet` input, so a sheet change recooks only sheets.
+        // The one before it is the animation processor's version 1, frozen the same way: since
+        // APIPE-48 scenes, the only sources with clips, key on their own `anim` version.
         .input(
             "versions",
             format!(
                 "{GLTF_IMPORTER_VERSION}.{FBX_IMPORTER_VERSION}.{IMAGE_IMPORTER_VERSION}.\
                  {AUDIO_IMPORTER_VERSION}.{DATA_IMPORTER_VERSION}.{MESH_PROCESSOR_VERSION}.\
-                 {TEXTURE_PROCESSOR_VERSION}.{ANIM_PROCESSOR_VERSION}.1"
+                 {TEXTURE_PROCESSOR_VERSION}.1.1"
             )
             .as_bytes(),
         )
@@ -1529,6 +1549,11 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
     // one stays as it was (LGT-30).
     if job.type_id == types::SCENE && !ctx.mesh_processors.is_empty() {
         key = key.input("mesh-processors", &processors_key(&ctx.mesh_processors));
+    }
+    // Only a scene cooks clips, so only a scene keys on the animation processor's version, and
+    // a bump recooks scenes and no other source (APIPE-48).
+    if job.type_id == types::SCENE {
+        key = key.input("anim-processor", anim_version.to_string().as_bytes());
     }
     if job.type_id == types::SPRITE_SHEET {
         key = key.input(
