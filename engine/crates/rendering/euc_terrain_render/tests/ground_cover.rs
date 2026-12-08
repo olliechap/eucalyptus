@@ -1113,7 +1113,7 @@ fn pebble_mesh() -> GroundCoverMesh {
 /// 16 (368 in all). Its colours are white on the stem and the petals, yellow in the centre.
 fn flower_mesh() -> GroundCoverMesh {
     let mut mesh = GroundCoverMesh::default();
-    let mut vertex = |mesh: &mut GroundCoverMesh, p: [f32; 3], colour: [f32; 4]| {
+    let vertex = |mesh: &mut GroundCoverMesh, p: [f32; 3], colour: [f32; 4]| {
         mesh.positions.push(p);
         mesh.colours.push(colour);
         mesh.positions.len() as u32 - 1

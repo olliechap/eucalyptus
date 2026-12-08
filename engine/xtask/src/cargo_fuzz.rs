@@ -120,14 +120,12 @@ pub fn parse_output(text: &str) -> TargetOutcome {
     let mut out = TargetOutcome::default();
     for line in text.lines() {
         let line = line.trim();
-        if let Some(rest) = line.strip_prefix("Done ") {
-            if let Some(n) = rest.split_whitespace().next().and_then(|n| n.parse().ok()) {
-                out.runs = n;
-            }
-        } else if let Some(rest) = line.strip_prefix('#') {
-            if let Some(n) = rest.split_whitespace().next().and_then(|n| n.parse().ok()) {
-                out.runs = out.runs.max(n);
-            }
+        let first_number =
+            |rest: &str| -> Option<u64> { rest.split_whitespace().next()?.parse().ok() };
+        if let Some(n) = line.strip_prefix("Done ").and_then(first_number) {
+            out.runs = n;
+        } else if let Some(n) = line.strip_prefix('#').and_then(first_number) {
+            out.runs = out.runs.max(n);
         }
         if line.contains("ERROR: libFuzzer: timeout") {
             out.kind = Some("timeout".into());
