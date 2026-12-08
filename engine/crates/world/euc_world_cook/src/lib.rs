@@ -6,7 +6,8 @@
 //! builds the HLOD proxy of every cell that has content below it (WPART-08).
 //! [`EntityPayloadBuilder`] writes a cell's entity payload; [`LevelBuilder`] and
 //! [`InstanceListBuilder`] write cooked levels and the instances that place them, and
-//! [`check_instances`] checks what they expand to (WPART-11).
+//! [`check_instances`] checks what they expand to (WPART-11). [`build_static_meshes`] writes
+//! each cell's and data layer's `static_meshes` payload (WPART-35).
 //!
 //! Cook output is deterministic: the same objects give the same result whatever order they
 //! arrive in.
@@ -21,6 +22,7 @@ mod hlod;
 mod hlod_cache;
 mod instances;
 mod manifest;
+mod statics;
 mod world_command;
 
 #[cfg(feature = "tools")]
@@ -45,6 +47,10 @@ pub use instances::{
     InstanceOverride, LevelBuilder,
 };
 pub use manifest::{ManifestBuilder, ManifestError};
+pub use statics::{
+    build_static_meshes, static_meshes_asset_id, StaticMeshBuild, StaticMeshError,
+    StaticMeshObject, StaticMeshPayload,
+};
 pub use world_command::{cook_world_hlod, WorldHlodReport, HLOD_RECORD_DIR};
 
 use euc_math::DAabb;

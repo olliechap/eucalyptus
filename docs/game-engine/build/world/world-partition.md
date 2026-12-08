@@ -3944,7 +3944,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-31, WPART-28 | todo |
+| P4 | M | REND-31, WPART-28 | review |
 
 **Goal.** Filed by the REND-31 done ruling (`reviews/done-sweep/batch41-ruling-b.md` R2, F2).
 REND-31 defined the `static_meshes` payload (`MSTM` version 1) and its client path, and LGT-22
@@ -3969,6 +3969,39 @@ header fails its cell with `PayloadDecode`.
 `cargo run -p xtask -- ci`.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (payload kinds).
+
+**Built (review).** `euc_world_cook::statics` (new): `StaticMeshObject`, `build_static_meshes`,
+`StaticMeshBuild` (`payloads`, `payload`, `add_to_manifest`), `StaticMeshPayload`,
+`StaticMeshError` and `static_meshes_asset_id` (sub-assets of the world:
+`static_meshes/<cell>` and `static_meshes/<cell>/layer/<id>`). One payload per cell and layer
+with meshes, meshes by guid, payloads in manifest order, so the bytes do not depend on input
+order. An object whose pivot is outside its cell's loose bounds, a cell outside the grid, a guid
+listed twice, or a mesh no payload may hold is an error naming the object, never moved to
+another cell. The manifest lists each payload in its layer, and base payloads' meshes and
+materials as the cell's dependencies (a layer's are not, as the cell would hold them while the
+layer is off). The world command (`eucalyptus-cook world hlod`) reads two new optional fields:
+the world's `layers` (`id`, `kind`, `priority`, `replicated`) and each object's `layer` and
+`flags` (the renderer's instance flags, 0 when left out); an object names a declared layer or
+the command fails. Every object is a static mesh drawn with its first material; only base
+objects feed the HLOD, since a proxy would draw a layer's objects while the layer is off. With
+`--out` the command writes each payload as `<asset>.static_meshes` and the world manifest
+(proxies and static meshes) as `<world>.manifest`, and its summary line ends with the payload
+and mesh counts. On the client, `StaticMeshesKind::on_loaded` refuses a payload whose header
+names another cell with `PayloadDecode` ("its header names cell …, not this cell").
+
+Tests: `euc_world_cook` `statics` unit tests (one payload per cell and layer whatever the
+order; the loose-bounds edge at 191 m and 193 m; a duplicate guid; a zero scale named by its
+guid); `tests/world_command.rs` `the_world_command_writes_static_mesh_payloads` (ten payloads for
+eight base cells and a layer in two, every pivot in its cell's loose bounds, each listed in the
+manifest at its size, byte-identical output on a second cook) and
+`a_static_mesh_outside_its_cell_or_layer_fails_the_command`; `euc_world_render`
+`tests/statics.rs` now cooks every rig's world through `build_static_meshes` and
+`add_to_manifest`, and `a_payload_with_another_cells_header_fails_its_cell` (run on lavapipe).
+
+Still open:
+- The world still comes from the RON world file; a world cook that reads levels writes the same
+  objects through `build_static_meshes` when it exists.
+- A static mesh draws with one material, the object's first: `MSTM` v1 holds one per mesh.
 
 ### WPART-36 Data-layer overrides add and remove components; saves record removed components
 

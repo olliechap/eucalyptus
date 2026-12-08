@@ -2,6 +2,9 @@
 //! `WorldStatics`, and the renderer's origin follows world partition's. Every test streams a
 //! cooked manifest through a real `WorldPartition`, 100 km from the world origin. They need a
 //! device for the GPU scene (lavapipe in CI) and return early without an adapter.
+//!
+//! WPART-35: the payloads and the manifest come from the world cook's `build_static_meshes`,
+//! and a payload whose header names another cell fails its cell.
 
 use std::collections::BTreeMap;
 
@@ -15,15 +18,16 @@ use euc_renderer::{
 use euc_rhi::Device;
 use euc_world::{
     CellId, CellState, DataLayerId, DataLayerKind, GridDesc, LayerState, ManifestLayer,
-    PartitionRole, PayloadRecord, PlannerConfig, PlannerSource, ScriptedIo, SourcePriority,
-    StaticMesh, StaticMeshes, StreamConfig, WorldManifest, WorldPartition, STATIC_MESHES_KIND,
+    PartitionRole, PlannerConfig, PlannerSource, ScriptedIo, SourcePriority, StaticMesh,
+    StreamConfig, WorldManifest, WorldPartition,
 };
-use euc_world_cook::ManifestBuilder;
+use euc_world_cook::{build_static_meshes, ManifestBuilder, StaticMeshObject, StaticMeshPayload};
 use euc_world_render::{static_cell_frame, StaticAssets, WorldStatics};
 
 const ROCK: AssetId = AssetId(0x0B0C);
 const SPIRE: AssetId = AssetId(0x0B0D);
 const NIGHT: DataLayerId = DataLayerId(3);
+const WORLD: AssetId = AssetId(0xE0C4_1157);
 /// Leaf cells per side of the test grid: 2,048 leaves of 128 m, so the world reaches 131 km.
 const SIZE_LOG2: u8 = 11;
 /// The first cell of the row, about 100 km from the world origin on X and Z.
@@ -112,6 +116,16 @@ impl StaticAssets for Assets {
 
 impl Rig {
     fn new(payloads: &[Payload]) -> Option<Rig> {
+        Self::cooked(payloads, |_| {})
+    }
+
+    /// A rig whose world the world cook cooks from `payloads`' meshes, each set's meshes
+    /// given rising guids so the cook keeps their order; `tamper` may change the cooked
+    /// payloads before they reach the disk.
+    fn cooked(
+        payloads: &[Payload],
+        tamper: impl FnOnce(&mut Vec<StaticMeshPayload>),
+    ) -> Option<Rig> {
         let device = Device::headless_for_test()?;
         let mut renderer = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let meshes = renderer.scene_mut().meshes_mut();
@@ -129,28 +143,29 @@ impl Rig {
         });
         let mut io = ScriptedIo::new(7);
         let mut cooked = BTreeMap::new();
+        let mut objects = Vec::new();
         for (cell, layer, meshes) in payloads {
-            let bytes = StaticMeshes {
-                cell: *cell,
-                meshes: meshes.clone(),
-            }
-            .encode()
-            .unwrap();
-            let which = layer.map_or(0, |l| u128::from(l.0) + 1);
-            let asset = AssetId((which << 80) | (u128::from(cell.to_bits()) << 1) | 1);
-            builder.add_payload(
-                *cell,
-                PayloadRecord {
-                    kind: STATIC_MESHES_KIND,
+            for mesh in meshes {
+                objects.push(StaticMeshObject {
+                    guid: objects.len() as u64 + 1,
+                    cell: *cell,
                     layer: *layer,
-                    asset,
-                    level: 0,
-                    stored_bytes: bytes.len() as u32,
-                    raw_bytes: bytes.len() as u32,
-                },
-            );
-            io.insert(asset, 0, bytes);
+                    mesh: mesh.mesh,
+                    material: mesh.material,
+                    position: mesh.position,
+                    rotation: mesh.rotation,
+                    scale: mesh.scale,
+                    flags: mesh.flags,
+                });
+            }
             cooked.insert((*cell, *layer), meshes.clone());
+        }
+        let mut build = build_static_meshes(&grid(), WORLD, &objects).expect("cooks");
+        assert_eq!(build.payloads.len(), payloads.len());
+        build.add_to_manifest(&mut builder);
+        tamper(&mut build.payloads);
+        for payload in build.payloads {
+            io.insert(payload.asset, 0, payload.bytes);
         }
         let manifest = WorldManifest::open(builder.finish().unwrap()).unwrap();
         let mut partition = WorldPartition::new(
@@ -413,5 +428,33 @@ fn a_layer_brings_its_statics_and_takes_them_away() {
     assert!(rig.statics.static_cell(cell, Some(NIGHT)).is_none());
     assert_eq!(rig.renderer.scene().static_cell_count(), 1);
     rig.check_live(&[(cell, None)]);
+    let _ = &rig.device;
+}
+
+/// WPART-35: a payload whose header names another cell, as a cook or packaging mistake would
+/// give, fails the cell it was loaded for with `PayloadDecode`, and draws nothing; the cell
+/// beside it, with its own payload, streams as before.
+#[test]
+fn a_payload_with_another_cells_header_fails_its_cell() {
+    let (a, b) = (leaf(FIRST + 2), leaf(FIRST + 3));
+    let Some(mut rig) = Rig::cooked(&[(a, None, rocks(a, 30)), (b, None, rocks(b, 31))], |p| {
+        // Cell a's asset gets cell b's bytes.
+        let b_bytes = p.iter().find(|p| p.cell == b).unwrap().bytes.clone();
+        p.iter_mut().find(|p| p.cell == a).unwrap().bytes = b_bytes;
+    }) else {
+        return;
+    };
+    rig.run(centre(a), 15);
+    let why = rig
+        .partition
+        .streamer()
+        .failure(a)
+        .expect("cell a failed")
+        .to_string();
+    assert!(why.contains("static_meshes"), "{why}");
+    assert!(why.contains("not this cell"), "{why}");
+    assert!(rig.statics.static_cell(a, None).is_none());
+    assert_eq!(rig.partition.cell_state(b), CellState::Active);
+    rig.check_live(&[(b, None)]);
     let _ = &rig.device;
 }

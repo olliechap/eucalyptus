@@ -349,6 +349,15 @@ impl CellPayloadKind for StaticMeshesKind {
             }
             other => other,
         })?;
+        // A payload cooked for another cell would draw its meshes in this cell's frame: a
+        // cook or packaging mistake fails the cell instead (WPART-35).
+        if payload.cell != cell {
+            return Err(WorldError::PayloadDecode {
+                cell,
+                kind: STATIC_MESHES_NAME,
+                reason: format!("its header names cell {}, not this cell", payload.cell),
+            });
+        }
         let mut state = self.statics.lock();
         state.next_generation += 1;
         let generation = state.next_generation;

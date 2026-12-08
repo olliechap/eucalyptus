@@ -9,12 +9,22 @@
 //! (
 //!     world: "e0c41157",                       // the world's asset id, hex
 //!     grid: (leaf_size_m: 128.0, levels: 8, size_log2: 10, slab_height_m: 64.0),
+//!     layers: [(id: 3, kind: TimeOfDay)],      // optional; priority and replicated optional
 //!     objects: [
 //!         (guid: 1, cell: (0, 512, 512, 0), mesh: "props/box.obj",
 //!          position: (10.0, 0.0, 10.0)),     // rotation, scale, materials, impostor optional
+//!         (guid: 2, cell: (0, 512, 512, 0), mesh: "props/box.obj", layer: Some(3),
+//!          position: (20.0, 0.0, 10.0), flags: 1),
 //!     ],
 //! )
 //! ```
+//!
+//! Every object is a static mesh (WPART-35): the command writes each cell's and data layer's
+//! `static_meshes` payload ([`crate::build_static_meshes`]), drawn with the object's first
+//! material and its `flags`, the renderer's instance flags (none when left out). Only base
+//! objects feed the HLOD: a layer's objects come and go with the layer, and a proxy would draw
+//! them while it is off. With `--out` it writes the payloads and the world manifest, which
+//! lists them beside the proxies.
 //!
 //! Each cook keeps its steps in `.eucalyptus/hlod/<world>.rec` under the project, so the next
 //! one reports why each proxy it cooked again was cooked ([`rebuild_reasons`]).
@@ -25,10 +35,13 @@ use std::path::{Path, PathBuf};
 use euc_asset_db::{types, AssetDb, AssetId, DbSettings};
 use euc_asset_pipeline::{CookMode, CookTarget, Cooker};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
-use euc_world::{CellId, GridDesc};
+use euc_world::{CellId, DataLayerId, DataLayerKind, GridDesc, ManifestLayer};
 use serde::Deserialize;
 
-use crate::{rebuild_reasons, HlodCookRecord, HlodCooker, HlodRebuild, HlodSettings, HlodSource};
+use crate::{
+    build_static_meshes, rebuild_reasons, HlodCookRecord, HlodCooker, HlodRebuild, HlodSettings,
+    HlodSource, ManifestBuilder, StaticMeshObject,
+};
 
 /// Where a world's last HLOD cook record is kept, under the project.
 pub const HLOD_RECORD_DIR: &str = ".eucalyptus/hlod";
@@ -39,7 +52,21 @@ struct WorldFile {
     world: String,
     #[serde(default)]
     grid: GridFile,
+    /// The world's data layers.
+    #[serde(default)]
+    layers: Vec<LayerFile>,
     objects: Vec<ObjectFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayerFile {
+    id: u32,
+    kind: DataLayerKind,
+    #[serde(default)]
+    priority: i16,
+    #[serde(default)]
+    replicated: bool,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +112,12 @@ struct ObjectFile {
     /// A content path.
     #[serde(default)]
     impostor: Option<String>,
+    /// The data layer the object belongs to: one of the world's `layers`.
+    #[serde(default)]
+    layer: Option<u32>,
+    /// The renderer's instance flags for its static mesh.
+    #[serde(default)]
+    flags: u32,
 }
 
 fn identity() -> (f32, f32, f32, f32) {
@@ -107,19 +140,28 @@ pub struct WorldHlodReport {
     pub rebuilt: Vec<HlodRebuild>,
     /// Where the cook record went.
     pub record: PathBuf,
+    /// The `static_meshes` payloads written, one per cell and layer with meshes (WPART-35).
+    pub static_payloads: usize,
+    /// The static meshes in them.
+    pub static_meshes: usize,
+    /// Where the world manifest went, with `--out`.
+    pub manifest: Option<PathBuf>,
 }
 
 impl WorldHlodReport {
     /// Short lines for a terminal.
     pub fn lines(&self) -> Vec<String> {
         let mut out = vec![format!(
-            "world {:x} hlod: {} proxies, {} steps, cache {} hits / {} rebuilt, {} verified",
+            "world {:x} hlod: {} proxies, {} steps, cache {} hits / {} rebuilt, {} verified; \
+             {} static mesh payloads of {} meshes",
             self.world.0,
             self.proxies,
             self.steps,
             self.cached,
             self.rebuilt.len(),
-            self.verified
+            self.verified,
+            self.static_payloads,
+            self.static_meshes,
         )];
         for rebuild in &self.rebuilt {
             let which = if rebuild.impostors { "" } else { " (merged)" };
@@ -132,9 +174,10 @@ impl WorldHlodReport {
     }
 }
 
-/// Cooks the HLOD of the world `world_file` describes for the project at `project`, whose
-/// content is at `content`. With `out`, writes each proxy's mesh and descriptor there, named
-/// by asset id.
+/// Cooks the HLOD and the static meshes of the world `world_file` describes for the project
+/// at `project`, whose content is at `content`. With `out`, writes each proxy's mesh and
+/// descriptor and each `static_meshes` payload there, named by asset id, and the world
+/// manifest as `<world>.manifest`.
 pub fn cook_world_hlod(
     project: &Path,
     content: &Path,
@@ -166,10 +209,30 @@ pub fn cook_world_hlod(
     let report = cooker
         .cook(&mut db, &CookTarget::editor(), CookMode::Development, None)
         .map_err(|e| e.to_string())?;
+    let layers: Vec<ManifestLayer> = file
+        .layers
+        .iter()
+        .map(|layer| ManifestLayer {
+            id: DataLayerId(layer.id),
+            kind: layer.kind,
+            priority: layer.priority,
+            replicated: layer.replicated,
+        })
+        .collect();
     let mut meshes: BTreeMap<AssetId, Vec<u8>> = BTreeMap::new();
     let mut sources = Vec::with_capacity(file.objects.len());
+    let mut statics = Vec::with_capacity(file.objects.len());
     for object in &file.objects {
         let guid = object.guid;
+        let layer = object.layer.map(DataLayerId);
+        if let Some(layer) = layer
+            && !layers.iter().any(|l| l.id == layer)
+        {
+            return Err(format!(
+                "object {guid}: data layer {} is not in the world's layers",
+                layer.0
+            ));
+        }
         let found: Vec<_> = report
             .sources
             .iter()
@@ -214,7 +277,7 @@ pub fn cook_world_hlod(
         let (px, py, pz) = object.position;
         let (rx, ry, rz, rw) = object.rotation;
         let (sx, sy, sz) = object.scale;
-        sources.push(HlodSource {
+        let source = HlodSource {
             guid,
             cell,
             mesh: mesh.id,
@@ -233,8 +296,23 @@ pub fn cook_world_hlod(
                 .map(|path| asset(path))
                 .collect::<Result<_, _>>()?,
             impostor: object.impostor.as_deref().map(asset).transpose()?,
+        };
+        statics.push(StaticMeshObject {
+            guid,
+            cell,
+            layer,
+            mesh: source.mesh,
+            material: source.materials.first().copied().unwrap_or(AssetId::NONE),
+            position: source.position,
+            rotation: source.rotation,
+            scale: source.scale,
+            flags: object.flags,
         });
+        if layer.is_none() {
+            sources.push(source);
+        }
     }
+    let statics = build_static_meshes(&grid, world, &statics).map_err(|e| e.to_string())?;
 
     let runner = cooker.step_runner();
     let cook = HlodCooker {
@@ -269,7 +347,24 @@ pub fn cook_world_hlod(
         std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
     };
     write(&record_path, &record.encode())?;
+    let mut manifest = None;
     if let Some(out) = out {
+        for payload in &statics.payloads {
+            write(
+                &out.join(format!("{:032x}.static_meshes", payload.asset.0)),
+                &payload.bytes,
+            )?;
+        }
+        let mut builder = ManifestBuilder::new(grid);
+        for layer in &layers {
+            builder.add_layer(*layer);
+        }
+        cook.build.add_to_manifest(&mut builder);
+        statics.add_to_manifest(&mut builder);
+        let bytes = builder.finish().map_err(|e| e.to_string())?;
+        let path = out.join(format!("{:032x}.manifest", world.0));
+        write(&path, &bytes)?;
+        manifest = Some(path);
         for proxy in &cook.build.proxies {
             write(
                 &out.join(format!("{:032x}.mesh", proxy.mesh_id.0)),
@@ -289,5 +384,8 @@ pub fn cook_world_hlod(
         verified: cook.verified,
         rebuilt,
         record: record_path,
+        static_payloads: statics.payloads.len(),
+        static_meshes: statics.payloads.iter().map(|p| p.meshes).sum(),
+        manifest,
     })
 }
