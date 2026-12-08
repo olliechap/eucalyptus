@@ -338,23 +338,23 @@ pub fn open_shared_folder(
         // `file:///abs` and `file://localhost/abs`; a relative path has no place in a file URL.
         let rest = rest.strip_prefix("localhost").unwrap_or(rest);
         if !rest.starts_with('/') {
-            return Err(DdcError::SharedUrl {
-                url: url.into(),
-                reason: "a file address is file:///absolute/path".into(),
-            });
+            return Err(DdcError::shared_url(
+                url,
+                "a file address is file:///absolute/path",
+            ));
         }
         // `file:///C:/share` on Windows.
         let windows_drive = rest.as_bytes().get(2) == Some(&b':');
         PathBuf::from(if windows_drive { &rest[1..] } else { rest })
     } else if let Some((scheme, _)) = url.split_once("://") {
-        return Err(DdcError::SharedUrl {
-            url: url.into(),
-            reason: format!(
+        return Err(DdcError::shared_url(
+            url,
+            format!(
                 "{scheme} addresses are not opened here: this opener takes a folder every \
                  machine can reach (a path or file:///path), and euc_ddc_remote opens s3:// \
                  and http(s)://"
             ),
-        });
+        ));
     } else {
         project_root.join(url)
     };

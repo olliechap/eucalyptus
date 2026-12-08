@@ -40,6 +40,10 @@ pub const MAX_NET_STEP: u64 = 36_000;
 /// Wall time one stepping call may take in this process before it stops and says `truncated`.
 /// It bounds how long a call holds the server's thread; it never changes what a tick computes.
 pub const NET_CALL_BUDGET_S: f64 = 30.0;
+/// The [`CallContext`] client `replay_calls` runs every logged call as: a label for logs alone.
+/// What a replay may do follows [`CallContext::is_replay`], which no client can set, and an MCP
+/// client may not take this name.
+pub(crate) const REPLAY_CLIENT: &str = "replay";
 /// The follow-up work package for snapshots of networked sessions.
 pub const SNAPSHOT_WP: &str = "MCP-24";
 
@@ -244,6 +248,30 @@ pub(crate) struct NetSession {
     tick_times: TickTimes,
     /// Reconnects so far, so each one's token is new.
     reconnects: u64,
+    /// A reconnect the wall budget cut short, which the next `netsim_reconnect` for that client
+    /// resumes (MCP-36).
+    pending: Option<PendingReconnect>,
+}
+
+/// Ticks a reconnect waits for the server to know the client, then again for its pawn.
+const RECONNECT_PHASE_TICKS: u64 = 600;
+
+/// A reconnect under way: the client's connect is sent, and the session steps until the server
+/// knows it, then until it predicts its pawn again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingReconnect {
+    client: usize,
+    /// Whether the server knows the client and its pawn is handed back.
+    owned: bool,
+    /// Ticks spent in the current phase, against [`RECONNECT_PHASE_TICKS`].
+    phase_ticks: u64,
+}
+
+/// How far a `netsim_reconnect` call got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReconnectRun {
+    ticks: u64,
+    done: bool,
 }
 
 pub(crate) fn poisoned<T>(result: Result<T, PoisonError<T>>) -> T {
@@ -418,48 +446,110 @@ impl NetSession {
 
     /// Connects `client` again with a fresh token and steps until the server knows it, then
     /// gives it its pawn back. The steps are part of the call, so a replay takes them too.
-    fn reconnect(&mut self, client: usize) -> Result<u64, ToolError> {
-        if self.connected[client] {
-            return Err(ToolError::failed(format!("client {client} is connected")));
-        }
-        let now = harness::now(&self.scene);
-        self.reconnects += 1;
-        poisoned(self.scene.clients[client]._endpoint.lock())
-            .connect(
-                now,
-                harness::token_at(client as u64 + 1, now, self.reconnects),
-            )
-            .map_err(|err| ToolError::failed(format!("client {client} did not connect: {err}")))?;
-        let before = self.tick;
-        let mut conn = None;
-        for _ in 0..600 {
-            self.frame();
-            conn = self.scene.conn(client);
-            if conn.is_some() {
-                break;
+    ///
+    /// It steps at most `max_ticks` this call, and checks `budget_s` of wall time every 16
+    /// ticks (MCP-36). A call that stops first leaves the reconnect pending, and the next call
+    /// for the same client resumes it where it stopped; nothing else resumes or abandons it.
+    fn reconnect(
+        &mut self,
+        client: usize,
+        max_ticks: u64,
+        budget_s: f64,
+    ) -> Result<ReconnectRun, ToolError> {
+        let mut pending = match self.pending {
+            Some(p) if p.client == client => p,
+            Some(p) => {
+                return Err(ToolError::failed(format!(
+                    "client {}'s reconnect is pending: call netsim_reconnect for client {} to \
+                     finish it first",
+                    p.client, p.client
+                )))
             }
+            None => {
+                if self.connected[client] {
+                    return Err(ToolError::failed(format!("client {client} is connected")));
+                }
+                let now = harness::now(&self.scene);
+                self.reconnects += 1;
+                poisoned(self.scene.clients[client]._endpoint.lock())
+                    .connect(
+                        now,
+                        harness::token_at(client as u64 + 1, now, self.reconnects),
+                    )
+                    .map_err(|err| {
+                        ToolError::failed(format!("client {client} did not connect: {err}"))
+                    })?;
+                PendingReconnect {
+                    client,
+                    owned: false,
+                    phase_ticks: 0,
+                }
+            }
+        };
+        // Wall time only bounds the call; the ticks it ran are logged, so a replay stops at the
+        // same tick without reading the clock.
+        #[allow(clippy::disallowed_methods)]
+        let started = Instant::now();
+        let mut ran = 0u64;
+        let stop = |ran: u64| {
+            ran >= max_ticks
+                || (ran > 0
+                    && ran.is_multiple_of(16)
+                    && started.elapsed().as_secs_f64() >= budget_s)
+        };
+        if !pending.owned {
+            let mut conn = self.scene.conn(client);
+            while conn.is_none() && pending.phase_ticks < RECONNECT_PHASE_TICKS {
+                if stop(ran) {
+                    self.pending = Some(pending);
+                    return Ok(ReconnectRun {
+                        ticks: ran,
+                        done: false,
+                    });
+                }
+                self.frame();
+                ran += 1;
+                pending.phase_ticks += 1;
+                conn = self.scene.conn(client);
+            }
+            let Some(conn) = conn else {
+                self.pending = None;
+                return Err(ToolError::failed(format!(
+                    "client {client} did not reach the server in {RECONNECT_PHASE_TICKS} ticks"
+                )));
+            };
+            poisoned(self.scene.server_world.lock())
+                .insert(self.scene.pawns[client], euc_replication::Owner(conn))
+                .map_err(|err| {
+                    self.pending = None;
+                    ToolError::failed(err.to_string())
+                })?;
+            pending.owned = true;
+            pending.phase_ticks = 0;
         }
-        let conn = conn.ok_or_else(|| {
-            ToolError::failed(format!(
-                "client {client} did not reach the server in 600 ticks"
-            ))
-        })?;
-        poisoned(self.scene.server_world.lock())
-            .insert(self.scene.pawns[client], euc_replication::Owner(conn))
-            .map_err(|err| ToolError::failed(err.to_string()))?;
-        for _ in 0..600 {
-            if self.scene.own_pawn(client).is_some() {
-                break;
+        while self.scene.own_pawn(client).is_none() && pending.phase_ticks < RECONNECT_PHASE_TICKS {
+            if stop(ran) {
+                self.pending = Some(pending);
+                return Ok(ReconnectRun {
+                    ticks: ran,
+                    done: false,
+                });
             }
             self.frame();
+            ran += 1;
+            pending.phase_ticks += 1;
         }
+        self.pending = None;
         if self.scene.own_pawn(client).is_none() {
             return Err(ToolError::failed(format!(
                 "client {client} connected but does not predict its pawn"
             )));
         }
         self.connected[client] = true;
-        Ok(self.tick - before)
+        Ok(ReconnectRun {
+            ticks: ran,
+            done: true,
+        })
     }
 }
 
@@ -688,6 +778,7 @@ pub(crate) fn open(sessions: &mut Sessions, args: &Args<'_>) -> Result<Value, To
         connected: vec![true; clients],
         tick: 0,
         reconnects: 0,
+        pending: None,
         log: Vec::new(),
         tick_times: TickTimes::default(),
     };
@@ -709,18 +800,38 @@ pub(crate) fn open(sessions: &mut Sessions, args: &Args<'_>) -> Result<Value, To
     Ok(out)
 }
 
+/// The wall budget of a stepping call made in `ctx`. A replayed call has none (MCP-37): its
+/// logged `ticks` and `max_ticks` already bound it, and a slow host must not cut it short where
+/// the original ran on, or the replay would end at another tick. Only `replay_calls` makes a
+/// replay context; a client's name never does.
+fn call_budget_s(sessions: &Sessions, ctx: &CallContext) -> f64 {
+    if ctx.is_replay() {
+        f64::INFINITY
+    } else {
+        sessions.net_call_budget_s
+    }
+}
+
 /// Handles a `session_*` tool on a networked session. `None` when `tool` is not about one.
 pub(crate) fn session_tool(
     sessions: &mut Sessions,
     tool: &str,
     args: &Args<'_>,
+    ctx: &CallContext,
 ) -> Option<Result<Value, ToolError>> {
     let id = args.str("session")?;
     if !sessions.net.contains_key(id) {
         return None;
     }
+    let budget_s = call_budget_s(sessions, ctx);
     Some(match tool {
-        "session_step" => step(sessions, id, args.u64("ticks").unwrap_or(1), "session_step"),
+        "session_step" => step_within(
+            sessions,
+            id,
+            args.u64("ticks").unwrap_or(1),
+            "session_step",
+            budget_s,
+        ),
         "session_call_log" => {
             let session = &sessions.net[id];
             session.status(id).map(|mut out| {
@@ -747,8 +858,36 @@ pub(crate) fn session_tool(
     })
 }
 
-fn step(sessions: &mut Sessions, id: &str, ticks: u64, tool: &str) -> Result<Value, ToolError> {
-    step_within(sessions, id, ticks, tool, NET_CALL_BUDGET_S)
+/// The most ticks one reconnect steps: both of its phases.
+const MAX_RECONNECT_TICKS: u64 = 2 * RECONNECT_PHASE_TICKS;
+
+/// `netsim_reconnect` on `session`: at most `max_ticks` this call and `budget_s` of wall time.
+/// The log holds the ticks the call ran as its `max_ticks` when the budget cut it short, so a
+/// replay stops at the same tick and the next logged call resumes it (MCP-36).
+fn reconnect_call(
+    session: &mut NetSession,
+    id: &str,
+    client: usize,
+    max_ticks: u64,
+    budget_s: f64,
+) -> Result<Value, ToolError> {
+    let at = session.tick;
+    let run = session.reconnect(client, max_ticks, budget_s)?;
+    let mut args = json!({ "session": id, "client": client });
+    if !run.done {
+        args["max_ticks"] = run.ticks.into();
+    }
+    session.log.push(RecordedCall {
+        tick: at,
+        tool: "netsim_reconnect".into(),
+        args,
+    });
+    let mut out = session.status(id)?;
+    out["client"] = client.into();
+    out["ticks_run"] = run.ticks.into();
+    out["connected"] = run.done.into();
+    out["truncated"] = (!run.done).into();
+    Ok(out)
 }
 
 fn step_within(
@@ -859,13 +998,18 @@ impl AgentSurface for NetSimSurface {
             ToolDesc::new(
                 "netsim_reconnect",
                 "Reconnect a client",
-                "Connects a disconnected client again, steps the session until the server has it and it predicts its pawn again (at most 1,200 ticks), and returns the ticks that took.",
+                "Connects a disconnected client again, steps the session until the server has it and it predicts its pawn again (at most 1,200 ticks), and returns the ticks that took. A call stops at 30 s of wall time, or at `max_ticks`, with `truncated` true, `connected` false and the ticks it ran in the call log; the reconnect is then pending, and the next netsim_reconnect for that client resumes it (no other client can start one until it finishes).",
                 Permission::NetSimulate,
             )
+            .version(2)
             .example("Bring client 1 back", json!({"session": "n1", "client": 1}))
             .input(json!({
                 "type": "object",
-                "properties": { "session": session_arg(), "client": client },
+                "properties": {
+                    "session": session_arg(),
+                    "client": client,
+                    "max_ticks": { "type": "integer", "minimum": 1, "maximum": MAX_RECONNECT_TICKS, "description": "Ticks this call steps at most; a pending reconnect resumes on the next call. The call log records a call cut short with the ticks it ran here." }
+                },
                 "required": ["session", "client"],
                 "additionalProperties": false
             })),
@@ -910,9 +1054,10 @@ impl AgentSurface for NetSimSurface {
         &mut self,
         tool: &str,
         args: Args<'_>,
-        _: &CallContext,
+        ctx: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
         let mut sessions = lock(&self.0);
+        let budget_s = call_budget_s(&sessions, ctx);
         if tool == "netsim_open" {
             return open(&mut sessions, &args).map(Into::into);
         }
@@ -951,17 +1096,8 @@ impl AgentSurface for NetSimSurface {
             }
             "netsim_reconnect" => {
                 let client = client_arg(&args, session)?;
-                let at = session.tick;
-                let ticks = session.reconnect(client)?;
-                session.log.push(RecordedCall {
-                    tick: at,
-                    tool: tool.to_string(),
-                    args: args.0.clone(),
-                });
-                let mut out = session.status(id)?;
-                out["client"] = client.into();
-                out["ticks_run"] = ticks.into();
-                out
+                let max = args.u64("max_ticks").unwrap_or(MAX_RECONNECT_TICKS);
+                reconnect_call(session, id, client, max, budget_s)?
             }
             "netsim_run_until" => {
                 let player = args.u64("player").unwrap_or(0) as usize;
@@ -1001,7 +1137,7 @@ impl AgentSurface for NetSimSurface {
                     session.frame();
                     ran += 1;
                     value = session.pawn_axis(side, player, axis);
-                    if ran % 16 == 0 && started.elapsed().as_secs_f64() >= NET_CALL_BUDGET_S {
+                    if ran % 16 == 0 && started.elapsed().as_secs_f64() >= budget_s {
                         truncated = !met(value) && ran < max;
                         break;
                     }
@@ -1098,6 +1234,174 @@ mod tests {
         let logged = sessions.net[&id].log.last().unwrap();
         assert_eq!(logged.args["ticks"], 16);
         assert_eq!(logged.tick, 56);
+    }
+
+    /// MCP-36: a reconnect past the wall budget stops at the first check, logs the ticks it
+    /// ran, and a second call resumes it to connected.
+    #[test]
+    fn a_reconnect_past_its_wall_budget_stops_logs_and_resumes() {
+        let shared = Sessions::sandbox();
+        let mut sessions = lock(&shared);
+        let opened = open(&mut sessions, &Args(&json!({ "clients": 1 }))).unwrap();
+        let id = opened["session"].as_str().unwrap().to_string();
+        let session = sessions.net.get_mut(&id).unwrap();
+        // A slow link, so the reconnect takes longer than the first check's 16 ticks.
+        session
+            .set_link(
+                0,
+                LinkArgs {
+                    latency_ms: 200.0,
+                    ..LinkArgs::default()
+                },
+            )
+            .unwrap();
+        session.disconnect(0).unwrap();
+        session.step(2400, f64::INFINITY);
+        let cut = reconnect_call(session, &id, 0, MAX_RECONNECT_TICKS, 0.0).unwrap();
+        assert_eq!(
+            (cut["ticks_run"].as_u64(), cut["truncated"].as_bool()),
+            (Some(16), Some(true)),
+            "{cut}"
+        );
+        assert!(session.pending.is_some());
+        assert!(!session.connected[0]);
+        let logged = session.log.last().unwrap();
+        assert_eq!(logged.tool, "netsim_reconnect");
+        assert_eq!(logged.args["max_ticks"], 16);
+        let rest = reconnect_call(session, &id, 0, MAX_RECONNECT_TICKS, f64::INFINITY).unwrap();
+        assert_eq!(rest["connected"].as_bool(), Some(true), "{rest}");
+        assert!(session.pending.is_none());
+        assert!(session.connected[0]);
+        assert!(session.log.last().unwrap().args.get("max_ticks").is_none());
+    }
+
+    /// MCP-37: a replayed call runs without the wall budget. Under a budget of 0 a live step and
+    /// a live reconnect stop at the first check, but a replay of a log made under the normal
+    /// budget runs every logged tick and reaches the same hash.
+    #[test]
+    fn a_replayed_call_runs_without_the_wall_budget() {
+        use euc_agent_surface::{Grants, Registry};
+        let registry = |budget_s: f64| {
+            let shared = Sessions::sandbox();
+            lock(&shared).net_call_budget_s = budget_s;
+            let mut registry = Registry::new(Grants::all());
+            registry
+                .register(crate::SessionSurface(shared.clone()))
+                .unwrap();
+            registry.register(NetSimSurface(shared)).unwrap();
+            registry
+        };
+        let call = |registry: &mut Registry, tool: &str, args: Value| {
+            registry
+                .call(tool, &args, &CallContext::new("test"))
+                .map(|out| out.value)
+                .unwrap()
+        };
+
+        // The original, under the normal budget: steps past the first check and a reconnect.
+        let mut original = registry(NET_CALL_BUDGET_S);
+        let opened = call(
+            &mut original,
+            "netsim_open",
+            json!({ "clients": 2, "seed": 3 }),
+        );
+        let id = opened["session"].clone();
+        call(
+            &mut original,
+            "session_step",
+            json!({ "session": id, "ticks": 120 }),
+        );
+        // A slow link, so the reconnect runs past the first check's 16 ticks.
+        call(
+            &mut original,
+            "netsim_link_set",
+            json!({ "session": id, "client": 1, "link": { "latency_ms": 200 } }),
+        );
+        call(
+            &mut original,
+            "netsim_disconnect",
+            json!({ "session": id, "client": 1 }),
+        );
+        call(
+            &mut original,
+            "session_step",
+            json!({ "session": id, "ticks": 2400 }),
+        );
+        let back = call(
+            &mut original,
+            "netsim_reconnect",
+            json!({ "session": id, "client": 1 }),
+        );
+        assert_eq!(back["connected"], true, "{back}");
+        assert!(back["ticks_run"].as_u64().unwrap() > 16, "{back}");
+        let log = call(&mut original, "session_call_log", json!({ "session": id }));
+
+        // A host where every call would cross the budget: a live call keeps it...
+        let mut slow = registry(0.0);
+        let live = call(&mut slow, "netsim_open", json!({ "clients": 2, "seed": 3 }));
+        let cut = call(
+            &mut slow,
+            "session_step",
+            json!({ "session": live["session"], "ticks": 120 }),
+        );
+        assert_eq!(
+            (cut["ticks_run"].as_u64(), cut["truncated"].as_bool()),
+            (Some(16), Some(true)),
+            "{cut}"
+        );
+        call(
+            &mut slow,
+            "netsim_close",
+            json!({ "session": live["session"] }),
+        );
+
+        // ...and the replay runs every logged tick to the same hash.
+        let report = crate::replay_calls(&mut slow, &log, &log["open"]).unwrap();
+        assert_eq!(report["same_ticks"], true, "{report} {log}");
+        assert_eq!(report["same_hash"], true, "{report} {log}");
+        assert_eq!(report["tick"], log["tick"]);
+    }
+
+    /// MCP-37 review (C2): a name a client chooses grants nothing. A client that initializes as
+    /// `replay` keeps the wall budget, so under a budget of 0 its step stops at the first check.
+    #[test]
+    fn a_client_named_replay_keeps_the_wall_budget() {
+        use euc_agent_surface::{Grants, Registry};
+        let shared = Sessions::sandbox();
+        lock(&shared).net_call_budget_s = 0.0;
+        let mut registry = Registry::new(Grants::all());
+        registry
+            .register(crate::SessionSurface(shared.clone()))
+            .unwrap();
+        registry.register(NetSimSurface(shared)).unwrap();
+        let mut server = crate::McpServer::new(registry);
+        server.handle(
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": REPLAY_CLIENT }
+            }}),
+        );
+        assert_ne!(server.client(), REPLAY_CLIENT);
+        let mut call = |id: u64, tool: &str, args: Value| {
+            let reply = server
+                .handle(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": tool, "arguments": args } }))
+                .unwrap();
+            assert_ne!(reply["result"]["isError"], true, "{reply}");
+            reply["result"]["structuredContent"].clone()
+        };
+        let opened = call(2, "netsim_open", json!({ "clients": 2, "seed": 3 }));
+        let cut = call(
+            3,
+            "session_step",
+            json!({ "session": opened["session"], "ticks": 120 }),
+        );
+        assert_eq!(
+            (cut["ticks_run"].as_u64(), cut["truncated"].as_bool()),
+            (Some(16), Some(true)),
+            "{cut}"
+        );
     }
 
     #[test]

@@ -60,6 +60,46 @@ pub struct ContentText {
     pub text: String,
 }
 
+/// Code ported into a first-party crate, whose upstream notice ships with any game that links
+/// the crate (PKG-25): one entry of `engine/licence_texts/ported.ron`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PortedNotice {
+    /// The crate the code was ported into.
+    pub krate: String,
+    /// The notice's file name under `engine/licence_texts/`.
+    pub notice: String,
+    /// What was ported and why the notice ships.
+    pub why: String,
+    /// The notice's text: embedded at build time for the engine's list.
+    #[serde(skip)]
+    pub text: String,
+}
+
+/// `engine/licence_texts/ported.ron`, embedded so a pack never depends on `--licence-texts`.
+const PORTED_RON: &str = include_str!("../../../../licence_texts/ported.ron");
+
+/// Every notice file `ported.ron` names, embedded by name. A test checks the two agree.
+const PORTED_TEXTS: &[(&str, &str)] = &[(
+    "fidelityfx-fsr.txt",
+    include_str!("../../../../licence_texts/fidelityfx-fsr.txt"),
+)];
+
+/// The engine's list of code ported into first-party crates, with each notice's text
+/// (PKG-25). An entry whose file is not embedded has an empty text, which [`Notices::new`]
+/// refuses for any build that links its crate.
+pub fn ported_notices() -> Vec<PortedNotice> {
+    let mut list: Vec<PortedNotice> =
+        ron::from_str(PORTED_RON).expect("engine/licence_texts/ported.ron parses");
+    for entry in &mut list {
+        entry.text = PORTED_TEXTS
+            .iter()
+            .find(|(name, _)| *name == entry.notice)
+            .map(|(_, text)| (*text).to_string())
+            .unwrap_or_default();
+    }
+    list
+}
+
 /// Everything the notices files say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notices {
@@ -68,6 +108,9 @@ pub struct Notices {
     pub content: Vec<ContentNotice>,
     /// The content's licence texts, sorted by path.
     pub content_texts: Vec<ContentText>,
+    /// Notices for code ported into the first-party crates this build links (PKG-25), sorted
+    /// by crate and file.
+    pub ported: Vec<PortedNotice>,
 }
 
 #[derive(Serialize)]
@@ -78,6 +121,16 @@ struct JsonNotices<'a> {
     content: &'a [ContentNotice],
     #[serde(skip_serializing_if = "Vec::is_empty")]
     content_texts: Vec<JsonText<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ported: Vec<JsonPorted<'a>>,
+}
+
+#[derive(Serialize)]
+struct JsonPorted<'a> {
+    #[serde(rename = "crate")]
+    krate: &'a str,
+    notice: &'a str,
+    text_hash: String,
 }
 
 #[derive(Serialize)]
@@ -98,11 +151,22 @@ struct JsonCrate<'a> {
 
 impl Notices {
     /// Sorts the rows and checks them: every third-party crate has licence text, every content
-    /// row has a licence and an asset name.
+    /// row has a licence and an asset name, and every linked crate with ported code carries its
+    /// notice ([`ported_notices`], PKG-25).
     pub fn new(
+        product: impl Into<String>,
+        crates: Vec<CrateNotice>,
+        content: Vec<ContentNotice>,
+    ) -> Result<Self, PackageError> {
+        Self::with_ported(product, crates, content, ported_notices())
+    }
+
+    /// [`Self::new`] with a given list of ported code instead of the engine's.
+    pub fn with_ported(
         product: impl Into<String>,
         mut crates: Vec<CrateNotice>,
         mut content: Vec<ContentNotice>,
+        ported: Vec<PortedNotice>,
     ) -> Result<Self, PackageError> {
         crates.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
         crates.dedup_by(|a, b| a.name == b.name && a.version == b.version);
@@ -123,6 +187,20 @@ impl Notices {
                 ));
             }
         }
+        let mut ported: Vec<PortedNotice> = ported
+            .into_iter()
+            .filter(|entry| crates.iter().any(|krate| krate.name == entry.krate))
+            .collect();
+        ported.sort_by(|a, b| (&a.krate, &a.notice).cmp(&(&b.krate, &b.notice)));
+        ported.dedup_by(|a, b| a.krate == b.krate && a.notice == b.notice);
+        for entry in &ported {
+            if entry.text.trim().is_empty() {
+                problems.push(format!(
+                    "{} links code ported from elsewhere but its notice {} is missing",
+                    entry.krate, entry.notice
+                ));
+            }
+        }
         for row in &content {
             if row.asset.trim().is_empty() {
                 problems.push("a content row has no asset".into());
@@ -138,6 +216,7 @@ impl Notices {
             crates,
             content,
             content_texts: Vec::new(),
+            ported,
         })
     }
 
@@ -222,6 +301,15 @@ impl Notices {
                 }
             }
         }
+        if !self.ported.is_empty() {
+            out.push_str("\n== Code ported into first-party crates ==\n");
+            for entry in &self.ported {
+                out.push_str(&format!("\n---- {} ({}) ----\n", entry.krate, entry.notice));
+                out.push_str(&format!("{}\n\n", one_line(&entry.why)));
+                out.push_str(entry.text.trim_end());
+                out.push('\n');
+            }
+        }
         if !self.content_texts.is_empty() {
             out.push_str("\n== Content licence texts ==\n\n");
             out.push_str(
@@ -269,6 +357,15 @@ impl Notices {
                 .map(|text| JsonText {
                     path: &text.path,
                     text_hash: Digest::of(text.text.as_bytes()).to_hex(),
+                })
+                .collect(),
+            ported: self
+                .ported
+                .iter()
+                .map(|entry| JsonPorted {
+                    krate: &entry.krate,
+                    notice: &entry.notice,
+                    text_hash: Digest::of(entry.text.as_bytes()).to_hex(),
                 })
                 .collect(),
         };
@@ -1081,5 +1178,128 @@ pub(crate) mod tests {
             load_content_licences(&json_path).unwrap()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn first_party(name: &str) -> CrateNotice {
+        CrateNotice {
+            name: name.into(),
+            version: "0.1.0".into(),
+            licence: "MIT OR Apache-2.0".into(),
+            first_party: true,
+            authors: Vec::new(),
+            text: None,
+        }
+    }
+
+    #[test]
+    fn a_package_linking_euc_post_carries_the_fsr_notice() {
+        // PKG-25: the engine's list, as every pack reads it.
+        let notices = Notices::new("game", vec![first_party("euc_post")], Vec::new()).unwrap();
+        assert_eq!(notices.ported.len(), 1);
+        let text = notices.to_text();
+        assert!(
+            text.contains("== Code ported into first-party crates =="),
+            "{text}"
+        );
+        assert!(
+            text.contains("---- euc_post (fidelityfx-fsr.txt) ----"),
+            "{text}"
+        );
+        assert!(
+            text.contains("AMD FidelityFX Super Resolution 1"),
+            "the notice's text is written: {text}"
+        );
+        let json = notices.to_json().unwrap();
+        assert!(
+            json.contains("\"notice\": \"fidelityfx-fsr.txt\""),
+            "{json}"
+        );
+
+        // A build that does not link the crate carries no ported notice.
+        let other = Notices::new("game", vec![first_party("euc_ecs")], Vec::new()).unwrap();
+        assert!(other.ported.is_empty());
+        assert!(!other.to_text().contains("Code ported"));
+        assert!(!other.to_json().unwrap().contains("ported"));
+    }
+
+    #[test]
+    fn a_package_linking_ported_code_without_its_notice_is_refused() {
+        let mut list = ported_notices();
+        for entry in &mut list {
+            entry.text.clear();
+        }
+        let err = Notices::with_ported(
+            "game",
+            vec![first_party("euc_post")],
+            Vec::new(),
+            list.clone(),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("euc_post links code ported from elsewhere but its notice fidelityfx-fsr.txt is missing"),
+            "{err}"
+        );
+        // Not linked, not needed.
+        Notices::with_ported("game", vec![first_party("euc_ecs")], Vec::new(), list).unwrap();
+    }
+
+    #[test]
+    fn every_licence_text_is_an_override_or_a_ported_notice() {
+        // PKG-25: every file under engine/licence_texts/ is a third-party crate's override
+        // (`<crate>.txt` or `<crate>-<version>.txt`, for a crate in Cargo.lock) or a notice
+        // ported.ron names, and every notice ported.ron names is embedded.
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let lock = std::fs::read_to_string(engine.join("Cargo.lock")).unwrap();
+        let locked: BTreeSet<(String, String)> = {
+            let mut out = BTreeSet::new();
+            let mut name = None;
+            for line in lock.lines() {
+                if let Some(rest) = line.strip_prefix("name = ") {
+                    name = Some(rest.trim_matches('"').to_string());
+                } else if let (Some(rest), Some(n)) = (line.strip_prefix("version = "), &name) {
+                    out.insert((n.clone(), rest.trim_matches('"').to_string()));
+                    name = None;
+                }
+            }
+            out
+        };
+        let ported = ported_notices();
+        for entry in &ported {
+            assert!(
+                !entry.text.trim().is_empty(),
+                "ported.ron names {} for {}, but it is not embedded in PORTED_TEXTS",
+                entry.notice,
+                entry.krate
+            );
+        }
+        for (name, _) in PORTED_TEXTS {
+            assert!(
+                ported.iter().any(|entry| entry.notice == *name),
+                "PORTED_TEXTS embeds {name}, which ported.ron does not name"
+            );
+        }
+        let mut stray = Vec::new();
+        for entry in std::fs::read_dir(engine.join("licence_texts")).unwrap() {
+            let file = entry.unwrap().file_name().to_string_lossy().into_owned();
+            if file == "ported.ron" || ported.iter().any(|entry| entry.notice == file) {
+                continue;
+            }
+            let Some(stem) = file.strip_suffix(".txt") else {
+                stray.push(file);
+                continue;
+            };
+            let overrides = locked
+                .iter()
+                .any(|(name, version)| stem == name || stem == format!("{name}-{version}"));
+            if !overrides {
+                stray.push(file);
+            }
+        }
+        assert!(
+            stray.is_empty(),
+            "engine/licence_texts/ holds files that are neither a locked crate's licence \
+             override nor on ported.ron: {stray:?}"
+        );
     }
 }

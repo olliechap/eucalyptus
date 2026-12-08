@@ -548,6 +548,13 @@ impl Upscaler for FsrUpscaler {
         Some(FSR_CAPS)
     }
 
+    /// Frees the gone view's parameters buffer (REND-46).
+    fn forget_view(&mut self, device: &Device, view: ViewId) {
+        if let Some(buffer) = self.params.remove(&view) {
+            device.destroy_buffer(buffer);
+        }
+    }
+
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let frag = ShaderStages::FRAGMENT;
         let layout = ctx

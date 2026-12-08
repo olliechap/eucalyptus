@@ -40,7 +40,7 @@ fn validate_missions_finds_broken_ones() {
     let mut reg = registry(&root, Grants::only([Permission::AssetRead]), false);
     assert_eq!(
         call(&mut reg, "narrative_validate_missions", json!({})).unwrap(),
-        json!({ "checked": 1, "ok": true, "findings": [] })
+        json!({ "checked": 1, "ok": true, "findings": [], "warnings": [] })
     );
     let looped = HEIST.replace("(61, 70)", "(61, 70), (61, 50)");
     fs::write(root.join("content/missions/loop.mquest"), looped).unwrap();
@@ -58,6 +58,39 @@ fn validate_missions_finds_broken_ones() {
         "{found}"
     );
     assert_eq!(findings[1]["path"], "content/missions/torn.mquest");
+    assert_eq!(found["warnings"], json!([]));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// NARR-14: a mission with more objectives than a replicated journal carries cooks, and the
+/// validator warns about it without failing it.
+#[test]
+fn validate_missions_warns_about_too_many_objectives() {
+    let root = project("too_many");
+    let extra: String = (4..=65)
+        .map(|id| format!("        (id: {id}, text: 2003, optional: true),\n"))
+        .collect();
+    let crowded = HEIST.replace(
+        "        (id: 3, text: 2003, optional: true),\n",
+        &format!("        (id: 3, text: 2003, optional: true),\n{extra}"),
+    );
+    assert_ne!(crowded, HEIST);
+    fs::write(root.join("content/missions/crowded.mquest"), crowded).unwrap();
+    let mut reg = registry(&root, Grants::only([Permission::AssetRead]), false);
+    let found = call(&mut reg, "narrative_validate_missions", json!({})).unwrap();
+    assert_eq!(found["checked"], 2, "{found}");
+    assert_eq!(found["ok"], true, "{found}");
+    assert_eq!(found["findings"], json!([]));
+    let warnings = found["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{found}");
+    assert_eq!(warnings[0]["path"], "content/missions/crowded.mquest");
+    assert!(
+        warnings[0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("65 objectives: a replicated journal carries at most 64"),
+        "{found}"
+    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -207,10 +240,11 @@ fn the_engine_server_serves_narrative() {
         .iter()
         .find(|n| n["name"] == "narrative")
         .expect("narrative is listed");
-    // Tests build with debug assertions, so the flag tool is there.
+    // Tests build with debug assertions, so the flag tool is there; the two challenge tools are
+    // served too (NARR-18).
     assert_eq!(
         narrative["tools"],
-        if cfg!(debug_assertions) { 5 } else { 4 }
+        if cfg!(debug_assertions) { 7 } else { 6 }
     );
     let _ = fs::remove_dir_all(&root);
 }

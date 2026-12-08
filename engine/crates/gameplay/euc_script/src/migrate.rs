@@ -56,7 +56,7 @@ fn zero(type_name: &str) -> Option<Value> {
     Some(match type_name {
         "f32" => Value::F32(0.0),
         "f64" => Value::F64(0.0),
-        "i32" => Value::I32(0),
+        "i8" | "i16" | "i32" => Value::I32(0),
         "i64" | "u8" | "u16" | "u32" => Value::I64(0),
         "bool" => Value::Bool(false),
         "String" => Value::Str(String::new()),

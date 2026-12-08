@@ -27,6 +27,9 @@
   their fits' errors, the same bytes; `bench_bc7_4k` within its target by scaling.
 - APIPE-41 (review): every test passes with the importers, mesh or Opus off; pre-merge runs
   those builds' whole suites.
+- APIPE-40 (review): the cook's BC6H two-region search nudges every mode within 5/4 of the
+  best; the crossed-channel worst texel is 0.1787 stops (0.18 target);
+  `TEXTURE_PROCESSOR_VERSION` 6. Run-time captures keep LGT-34's best-only nudge.
 - APIPE-22 (done): `euc_ddc_remote` opens `s3://` and `https://` shared caches; batched
   lookups, write-back off the cook workers, credentials from the environment only.
 - APIPE-42 (review): `eucalyptus-cook ddc prune --shared` (a dry run unless `--apply`) prunes a
@@ -1910,7 +1913,7 @@ computes level sizes unchecked (`texture.rs`:65 and :208).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | KERN-18 | todo |
+| P3c | XS | KERN-18 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-18 done ruling (`reviews/done-sweep/batch9-ruling-a.md` A6) for
 `reviews/genericity-pr264-review.md`'s follow-up, which no WP and no test covers: the collider
@@ -1920,6 +1923,15 @@ fingerprint `build_id_fields` adds in a release cook.
 the collider fingerprint.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (build ids).
+
+**Built.** `cook_tests.rs`'s `release_build_ids_differ_only_by_the_collider_fingerprint` cooks the
+same two-box glTF in a release cook with `collision: "hull"` and without it, reads each
+package's build id, and checks each against the id `write_release` would make from
+`build_id_fields(level, colliders)` and the artifacts: the cook with a collider matches the
+fields with the collider format and cooker and not those without, the one without matches only
+the fields without, the two field lists differ by exactly `FORMAT_VERSION` and the cooker's
+fingerprint, and every artifact but the collider is the same in both. A wiring that passed
+`false` or `true` always fails it. Test only; no code changed.
 
 ### APIPE-27 The asset database's read tools open read-only
 
@@ -2627,7 +2639,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | LGT-33, APIPE-14 | todo |
+| P4m | S | LGT-33, APIPE-14 | review |
 
 **Goal.** Filed by the LGT-33 done ruling (`reviews/done-sweep/batch28-ruling.md` row 16; `reviews/done-sweep/retro-LGT-33.md` S1
 and N1). On the crossed-channel image in `bc6h_round_trip_error_bound` the two-region encoder's
@@ -2643,6 +2655,109 @@ and listed as a person check.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (texture compression),
 APIPE-14, LGT-33.
+
+**Built (review).** The wider search, not modes 12 to 14 (one region cannot follow channels that
+vary in two directions). `bc6h_two_region` now keeps the best fit in each of the ten two-region
+modes (over the two partitions fitted, as before) and nudges every mode whose error after the
+refits is within a quarter of the best mode's (`BC6H_NUDGE_WITHIN`, 5/4), not only the best; the
+least error after the nudges wins (then the least before them, then the lower mode), in
+`bc6h_two_region_nudge`. The worst texel was a coarse mode's: in the image's top row blue
+crosses a half-float exponent step (40 to 32) inside one region, so the region's single blue
+value has a 28-half-step window that keeps both rows within 0.18 stops; the 8-bit mode 7 won on
+the sum of squares before nudging and missed it (0.217), and the 9-bit mode 6, fourth before
+nudging, lands inside it after (0.1787). The cook encoder's error sums write `x * x` where they
+had `.powi(2)` (the estimate's off-line distance, its scale and the anchor distance); that alone
+left every byte as it was. Measured on `bc6h_round_trip_error_bound`, crossed channels: mean
+0.0278 → 0.0278 stops, worst 0.2167 → 0.1787; gradients unchanged (0.0134, 0.0695). The test now
+asserts the crossed mean ≤ 0.029 and worst ≤ 0.18 (they were < 0.036 and < 0.28). Cost, this
+container: the test takes 2.3 s → 2.7 s in a debug build and 0.06 s → 0.08 s in release; the
+crossed image's 192 blocks encode in about 0.72 s → 0.97 s in a debug build. The GPU capture
+encoder (`euc_lighting`'s `capture_encode`, LGT-34) runs the same search with the ratio as a
+constant per pipeline variant (`enc_nudge`, `enc_five_quarters`, `enc_nudge_limit`): the
+shipping `lighting.capture_encode_two_region` nudges within 1/1 (review C6, below), and a 5/4
+variant built only by the parity tests is the cook's bit for bit on lavapipe. Re-pinned, person
+checks:
+`bc6h_encode_is_deterministic`'s hash (`0xcbdfc4687ed65286` → `0xc0ab347228d967a2`);
+`TEXTURE_PROCESSOR_VERSION` 5 → 6, so every source's cook key moves and every texture re-cooks
+once: `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`'s three keys
+(and the sound's key without `opus`) and `a_png_key_is_pinned_and_sheets_key_on_their_own_input`'s
+PNG key. The `bc6h_format_golden` bytes did not move.
+
+Review conditions (`reviews/p4m-pr926-review-b.md` C1 to C4, and C6 from its addendum):
+- **Parity (C1).** `gpu_bc6h_matches_the_cpu_encoder` (`euc_lighting` `tests/runtime_captures.rs`)
+  now also encodes `bc6h_round_trip_error_bound`'s crossed channels (64 × 48, 192 blocks; the
+  generator is shared as `euc_asset_pipeline::bc6h_crossed_channels`, hidden from the docs). On
+  llvmpipe or lavapipe (by adapter name, `software_adapter`) `hold_to_the_cpu` asserts every
+  two-region block bit for bit on all three inputs; other adapters keep LGT-32's tolerance.
+  Measured on llvmpipe (`ci-logs/p4m/apipe40-c1-parity.log`): test blocks 2304 of 2304 (1318
+  two-region), two-hue blocks 576 of 576, crossed channels 192 of 192 (184 two-region). The
+  test also asks the CPU encoder how it chose each crossed block (`bc6h_encode_block_nudges`, a
+  hidden diagnostic beside `bc6h_encode_block`; the cook never calls it): 62 blocks had more than
+  one mode nudged and 6 of them were won by a mode other than the best before nudging, the case
+  APIPE-40's choice changes, and the test fails if none is. Since C6 every input runs at both
+  nudge ratios; the counts at this head are under C6 below.
+- **Bake keys (C2).** `CaptureBakeStep` and `LightmapBakeStep` (`euc_lighting_bake`) write their
+  blocks with the cook's encoders, so their versions in cache keys now carry
+  `TEXTURE_PROCESSOR_VERSION` as `ImpostorStep` carries its baker's:
+  `(TEXTURE_PROCESSOR_VERSION << 16) | CAPTURE_BAKE_STEP_VERSION` (3 → 0x60003) and
+  `(TEXTURE_PROCESSOR_VERSION << 16) | LIGHTMAP_BAKE_STEP_VERSION` (2 → 0x60002).
+  `ImpostorStep` (BC7 and BC4, the same gap since APIPE-14) carries it too:
+  `(TEXTURE_PROCESSOR_VERSION << 24) | (IMPOSTOR_BAKER_VERSION << 16) | IMPOSTOR_STEP_VERSION`
+  (0x10001 → 0x6010001), with a compile-time check that each part fits its bits. Every baked
+  capture, lightmap and impostor re-bakes once. No test pins these steps' cache keys (the pinned
+  lightmap and UV hashes are of the bytes, which do not move), so nothing is re-pinned;
+  `the_bake_steps_key_on_the_texture_cooks_version` (`euc_lighting_bake` `tests/lightmaps.rs`)
+  holds the two lighting steps' versions. Person check: the three step versions above, and that
+  a warm cache re-bakes captures, lightmaps and impostors once. `euc_lighting_bake` already
+  depends on `euc_asset_pipeline`, so no crate edge was added.
+- **The key without Opus (C3).** `cargo test -p euc_asset_pipeline --no-default-features
+  --features mesh,remote --lib cook_tests::png_scene_and_sound_keys` passes
+  (`ci-logs/p4m/apipe40-c3-nonopus-key.log`). The pre-merge step that keeps it checked is filed as
+  APIPE-47 (`engine/ci` is the qa-lead's).
+- **GPU cost (C4, re-run after C6).** Lavapipe (llvmpipe, LLVM 20.1.2, this container, 15
+  frames each; a run at this tree, repeated at the commit in `ci-logs/p4m/apipe40-c5-evidence-*.log`),
+  main acf1285b → this head:
+  `measure_capture_encode_two_region` mode 11 30.6 → 27.2 ms, two-region 168.9 → 151.1 ms
+  (5.5× → 5.6× mode 11's; main's shader, run in this tree the same afternoon, took 161.2 ms,
+  so the run-time encode is LGT-34's within this machine's noise); the `bench_capture_encode` row's median through
+  `measure_capture_costs_on_any_adapter` (High, two-region on) 219.0 → 205.0 ms. The 5/4 nudge
+  at run time, before C6, cost 303.7 and 382.9 ms. `bench_capture_encode` itself records nothing
+  on a software rasteriser. Person check (VER-20): LGT-31's (LGT-34's) reference sample of
+  `bench_capture_encode` (High) against the 0.3 ms target and 0.6 ms hard limit, without
+  APIPE-40's cost; a wider run-time nudge (5/4) is a later setting, ruled on with that sample in
+  hand (LGT-48).
+- **One search, two policies (C6).** The two-region search takes its nudge ratio as a
+  parameter (`bc6h_two_region(halves, mode11, nudge_within)`, crate-private). The cook nudges
+  within 5/4: `bc6h_encode_block`, and through it the texture cook, the capture bake, the
+  lightmap bake and VT pages, writes the bytes it wrote before C6 (`bc6h_encode_is_deterministic`
+  passes untouched; `TEXTURE_PROCESSOR_VERSION` stays 6). Run-time captures keep the best-only
+  nudge, LGT-34's cost: `bc6h_encode_block_runtime` (hidden from the docs, like the other oracle
+  functions) is the search at 1/1, and the shipping `lighting.capture_encode_two_region`
+  pipeline does the same (`CAPTURE_NUDGE_WITHIN`). One departure from the review's wording: at
+  1/1 the search nudges the best block alone, the first of equal errors in partition-then-mode
+  order, as LGT-34 chose it, and not every mode tied with it. Ties are common on run-time
+  captures: the three modes with 11-bit endpoints give the same block wherever their deltas fit,
+  and nudging every tied mode took the run-time two-region encode to 227 and 237 ms in two runs
+  on lavapipe, against 156 ms nudging the best block alone and 161 ms for main's shader in the
+  same session. The run-time policy is therefore LGT-34's encoder byte for byte:
+  `bc6h_runtime_policy_nudges_the_best_only` pins its hash to the `0xcbdfc4687ed65286` that
+  `bc6h_encode_is_deterministic` held before APIPE-40, and main's `texture.rs` run beside this
+  one gave the same block on all 20,192 of a wider random and crossed set. Baked and run-time
+  captures can differ in a few blocks, always in the cook's favour: the cook nudges a superset of
+  the modes, so its block never has more error (the test holds it on 300 random blocks and on the
+  crossed channels, where 6 of 192 blocks are better in the cook). Parity holds per policy:
+  `gpu_bc6h_matches_the_cpu_encoder` and `gpu_two_region_blocks_are_the_cooks` run the 1/1
+  pipeline against `bc6h_encode_block_runtime` and a 5/4 variant (`gpu_bc6h_encode_nudging`,
+  built only in the tests) against `bc6h_encode_block`, and
+  `bc6h_slot_is_the_cpu_encoding_of_the_halves` holds the slot to `bc6h_encode_block_runtime`
+  (every two-region block bit for bit on llvmpipe or lavapipe). Measured on llvmpipe, every
+  block bit for bit at both ratios: test blocks 2304 of 2304 at each (1313 two-region at 1/1,
+  1318 at 5/4), two-hue blocks 576 of 576 at each, crossed channels 192 of 192 at each (184
+  two-region), every slot mip. The crossed image's "won by a mode other than the first"
+  assertion stays at 5/4 (6 of 62). In the WGSL the modes to nudge are listed before any is
+  nudged, so every thread nudges at the same place in its loop (`enc_nudge`,
+  `enc_five_quarters`, `enc_nudge_limit`); `capture_encode_wgsl(two_region, nudge_within)` takes
+  the ratio as a constant per pipeline variant and allows 1/1 and 5/4 only.
 
 ### APIPE-41 The asset pipeline's tests pass with its import feature off, and CI keeps it so
 
@@ -3226,7 +3341,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | APIPE-22 | todo |
+| P4 | S | APIPE-22 | review |
 
 **Goal.** Filed by the APIPE-22 done ruling (`reviews/done-sweep/batch35-ruling-security.md`, A1 to A5), the retro security read of `euc_ddc_remote`. A1 and A4 are code; A2, A3 and A5 can be documentation.
 - **A1, a refused address echoes its credentials.** `url_error` puts the whole address into `DdcError::SharedUrl`, whose Display quotes it, so `https://user:secret@host/`, `s3://KEY:SECRET@bucket` or an `AWS_ENDPOINT_URL` with userinfo prints the secret in the error that refuses it (the endpoint case goes through `format!("endpoint {url:?}: {e}")` in address.rs). Strip userinfo (everything between `://` and `@`) before any error quotes an address.
@@ -3238,6 +3353,119 @@ Person check:
 **Tests.** A1: a refused address with userinfo, and an `AWS_ENDPOINT_URL` with userinfo, give errors that do not contain the secret. A4: a loopback server that sends one byte just inside each read timeout is cut off at the per-request deadline. A2, if built: credentials are refused for a host other than the bound one. This changes credential handling, so a security review signs it off.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md), APIPE-22.
+
+**Built (review).** By #920 (`fd875b51`, reviewed in `reviews/p4m-pr920-review.md`), before this entry reached main: all five gaps are closed, as the module spec's Implementation status paragraph on APIPE-44 says. Its follow-ups are APIPE-46.
+
+### APIPE-46 Shared-cache lookup cap counts only abandoned lookups, and tighter address redaction
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | APIPE-22 | review |
+
+**Goal.** Two follow-ups from the #920 review of APIPE-44 (the remote shared-cache hardening,
+`reviews/p4m-pr920-review.md`). First (S1): a healthy resolver never makes a request fail. The
+name-lookup cap in `euc_ddc_remote/src/deadline.rs` (`MAX_LOOKUPS`, 16) counts every lookup in
+flight, live ones included. A cold cook on a machine with many cores can start more than 16
+connections at once, because each concurrent `send` with no idle connection resolves the host
+and the pool does not cap concurrency; the 17th then fails at once with "the resolver is not
+answering", a false shared-cache miss. Second (N6): an address pasted with a secret in the wrong
+place still prints it.
+
+**Read first.** Module spec: the Implementation status paragraph on APIPE-44. `reviews/
+p4m-pr920-review.md` (B3 and S1, and B1's "Left over (nit N6)"). `euc_ddc_remote/src/
+{deadline,http,address,remote}.rs`; `euc_ddc/src/cache.rs` (`redact_address`).
+
+**Change.**
+- `deadline.rs`: the cap bounds only lookups whose request stopped waiting. A `Place` is marked
+  abandoned when `resolve_with`'s `recv_timeout` gives up, and `Place::take` caps on the number
+  abandoned and still running; a lookup that answers in time never counts against it. (The
+  alternative the review allows, waiting for a place within the time left instead of failing,
+  is acceptable if it keeps the same bound on threads.)
+- `redact_address` (N6): a query pair whose name is not `style`, `region` or `endpoint` prints
+  as `<redacted>` whole, name included; `endpoint` is kept only when it starts with `http://` or
+  `https://` (the rest of the rule as now); a `region` keeps its current check. Whether a
+  lowercase `region` may still hold a pasted token is noted in Still open, not fixed by guessing.
+
+**Tests.** `deadline` unit: more than `MAX_LOOKUPS` lookups that answer slowly but within their
+deadline all succeed; the existing hung-lookup test still bites (16 abandoned, the 17th fails at
+once, the places come back). `euc_ddc` unit: `?SECRETNAME=x` and `endpoint=SECRETVALUE` print no
+`SECRET`; a well-formed `style`, `region` and `https://` endpoint are kept.
+
+**Done when.** `cargo test -p euc_ddc -p euc_ddc_remote`; `cargo run -p xtask -- ci`; the module
+spec's Implementation status and `progress.md` say so.
+
+**Built (review).** As the Change list says. `euc_ddc_remote/src/deadline.rs`: a `Place` is
+shared by the request and its lookup thread and moves from waited-for to left behind (when
+`recv_timeout` gives up, `Place::abandon`) to ended (when the thread ends, by return, unwinding
+or a failed spawn); `Lookups` counts only places left behind whose thread still runs, and
+`Place::take` refuses a new lookup when that count has reached `MAX_LOOKUPS` (16). A lookup that
+answers in time never counts, so a healthy resolver never fails a request however many
+connections open at once. The count is raised before the state changes and given back only by
+the thread that sees "left behind", so it never goes below zero. The bound on threads left behind
+is now `MAX_LOOKUPS` plus the requests already waiting when the cap was reached (each of those
+can still be abandoned), where before it was `MAX_LOOKUPS` in all; the waiting requests are
+bounded by the cook's concurrency, so threads stay bounded. Waiting for a place instead of
+failing (the review's alternative) was not taken: it would hold a request at a hung resolver
+for its whole deadline. `euc_ddc/src/cache.rs`: `redact_address` prints a query pair whose name
+is not `style`, `region` or `endpoint` as `<redacted>` whole, and keeps `endpoint` only when it
+starts with `http://` or `https://` (any letter case) and has no `?`; a malformed value of one
+of the three settings stays `name=<redacted>`. Tests: `deadline::tests::
+more_lookups_than_the_cap_that_answer_in_time_all_succeed` (32 lookups held until all have
+started, so all are in flight at once; all succeed and none counts), the existing
+`hung_lookups_are_capped_and_a_request_past_the_cap_fails_at_once` unchanged and passing;
+`an_address_never_prints_its_password` gains `?SECRETNAME=x`, a secret name before a kept
+region, `?X-Amz-Signature=`, `endpoint=SECRETVALUE`, `endpoint=ftp://…`, `endpoint=https:…`
+(no `//`), and a well-formed `style`, `region` and `http://` endpoint kept, and checks that no
+output holds `SECRET`.
+
+Provisional on: APIPE-22 (done).
+
+**Still open.** A lowercase `region` value is still kept as long as it is `[a-z0-9-]`, so a
+lowercase hex or base32 token pasted into `region=` would print. Narrowing it (for example to
+the shape of an AWS region, letters, a dash, letters, a dash, a digit) would refuse valid
+S3-compatible regions some stores use, so it is left for a person to decide.
+
+### APIPE-47 Pre-merge runs the cook tests with meshes and without Opus
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | APIPE-41 | review |
+
+**Goal.** Filed by the #926 review of APIPE-40 (`reviews/p4m-pr926-review-b.md` C3). The
+pinned-keys test `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` is
+`#[cfg(mesh)]` and pins the sound's key twice, with Opus and, under `cfg!(not(feature = "opus"))`,
+without it. The pre-merge suites build the pipeline with the defaults (`mesh` and `opus`) and
+trimmed to `import` and to `import,opus` (APIPE-41), none of which is `mesh` without `opus`, so
+the key without Opus is never checked by ci: APIPE-40 re-pinned it from a hand run
+(`ci-logs/p4m/apipe40-c3-nonopus-key.log`). APIPE-41 said pre-merge runs "those builds' whole
+suites"; this build is outside them.
+
+**Read first.** APIPE-41 (Built paragraph, its CI choices); `engine/ci/pre-merge.ron` (`test no
+mesh cook`, `test no mesh cook with opus`); `euc_asset_pipeline`'s `Cargo.toml` features and
+`src/cook_tests.rs`; `euc_build/src/ci.rs` (`the_pre_merge_pipeline_reads`).
+
+**Change.**
+- `engine/ci/pre-merge.ron`: a step that runs the cook tests with `mesh` and without `opus`, for
+  example `(name: "test mesh cook without opus", step: Cargo(["test", "-p", "euc_asset_pipeline",
+  "--no-default-features", "--features", "mesh,remote", "--lib", "cook_tests"]))`, or the whole
+  `--tests` suite of that build if its cost is acceptable (measure both and say which).
+- `euc_build`'s `the_pre_merge_pipeline_reads` lists it.
+
+**Tests.** `cargo test -p euc_build the_pre_merge_pipeline_reads`; the new step passes.
+
+**Review.** `engine/ci` is a protected area: the step is a person check for the qa-lead, who signs
+it off before merge.
+
+**Done when.** `cargo test -p euc_asset_pipeline --no-default-features --features mesh,remote
+--lib cook_tests`; `cargo test -p euc_build the_pre_merge_pipeline_reads`; `cargo run -p xtask --
+ci`, whose run shows the new step; the qa-lead sign-off for `engine/ci/pre-merge.ron`.
+
+**Built.** `engine/ci/pre-merge.ron` has the step `test mesh cook without opus`: `cargo test -p euc_asset_pipeline --no-default-features --features mesh,remote --tests`, after `test no mesh cook with opus`. Measured in the container with the build already done: the whole `--tests` suite of that build takes 39 s (178 library tests and the integration targets), the cook tests alone 36 s, so the step runs the whole suite. `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` runs in it and passes with the key pinned without Opus. `euc_build`'s `the_pre_merge_pipeline_reads` lists the step and passes. The module spec's Implementation status and `progress.md` say so.
+
+Provisional on: APIPE-41 (review).
+
+Still open (person checks): the new step in `engine/ci/pre-merge.ron` (a protected area) for the qa-lead's sign-off; carried from APIPE-41, its own `engine/ci/pre-merge.ron` changes (`test no mesh cook` and `test no import` running every test target with no filter, `test no opus cook` folded into `test no import`, and the new `test no mesh cook with opus` and `test harness without fixtures`).
+
 
 ## Module rules for implementers
 

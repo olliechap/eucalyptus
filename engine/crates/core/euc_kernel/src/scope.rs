@@ -32,6 +32,24 @@ const PARALLEL_DESC: JobDesc = JobDesc {
     tag: MemTag::Kernel,
 };
 
+/// How many times a scope's caller looks for its jobs' end, and for queued work to run, before
+/// it parks (KERN-36), with [`SCOPE_SPIN_PAUSES`] spin-loop hints between looks: at most 8,192
+/// hints, about 0.35 ms on recent x86 cores where a hint is about 140 cycles, and less where it
+/// is shorter. Only on a pool with workers and more than one CPU ([`scope_spin_rounds`]).
+const SCOPE_SPIN_ROUNDS: usize = 256;
+const SCOPE_SPIN_PAUSES: usize = 32;
+
+/// The spin rounds a pool of `workers` on `parallelism` CPUs uses: none with no workers (the
+/// caller runs every job itself, and nothing else could finish one) or with one CPU (the spin
+/// would hold the only core the workers need to finish), [`SCOPE_SPIN_ROUNDS`] otherwise.
+pub(crate) fn scope_spin_rounds(workers: usize, parallelism: usize) -> usize {
+    if workers == 0 || parallelism <= 1 {
+        0
+    } else {
+        SCOPE_SPIN_ROUNDS
+    }
+}
+
 /// How many finished scopes' states a pool keeps for reuse (KERN-31). Each nested scope that
 /// runs at once takes one, so this is the depth a warm pool serves without allocating.
 pub(crate) const SCOPE_STATES_KEPT: usize = 64;
@@ -377,6 +395,7 @@ impl<'scope> Scope<'scope, '_> {
             work: Work::Boxed(job),
             name: desc.name,
             priority: desc.priority,
+            tag: desc.tag,
             completion: None,
         });
     }
@@ -406,6 +425,7 @@ impl<'scope> Scope<'scope, '_> {
             work: Work::Inline(job),
             name: desc.name,
             priority: desc.priority,
+            tag: desc.tag,
             completion: None,
         });
     }
@@ -429,19 +449,18 @@ impl<'scope> Scope<'scope, '_> {
         // Raised for every part before any runs: with no workers each runs as it is queued.
         *lock(&self.state.pending) += count;
         let batch = std::ptr::from_ref(batch).cast::<()>();
-        for index in 0..count {
-            self.jobs.enqueue(Job {
-                work: Work::Part(Part {
-                    call,
-                    batch,
-                    index,
-                    state: Arc::clone(&self.state),
-                }),
-                name: PARALLEL_DESC.name,
-                priority: PARALLEL_DESC.priority,
-                completion: None,
-            });
-        }
+        self.jobs.enqueue_batch(count, |index| Job {
+            work: Work::Part(Part {
+                call,
+                batch,
+                index,
+                state: Arc::clone(&self.state),
+            }),
+            name: PARALLEL_DESC.name,
+            priority: PARALLEL_DESC.priority,
+            tag: PARALLEL_DESC.tag,
+            completion: None,
+        });
     }
 }
 
@@ -580,7 +599,7 @@ impl JobSystem {
     /// Sizes the pool so that batches up to these sizes allocate nothing from the first one on
     /// (KERN-31), however the threads are scheduled: the queue lane that batches use gets room
     /// for `want.queue_depth` jobs at once, and `want.scope_states` scope states (at most
-    /// [`SCOPE_STATES_KEPT`], 64) are made and kept ready. Returns what it granted, which
+    /// `SCOPE_STATES_KEPT`, 64) are made and kept ready. Returns what it granted, which
     /// [`JobSystem::reserved`] reports too.
     ///
     /// `queue_depth` is the most jobs queued at once in the `Normal` lane: every part that
@@ -843,6 +862,18 @@ impl JobSystem {
     /// nothing. While a job is pending it runs queued jobs: with no workers (the shuffle mode)
     /// nothing else would. It cannot unwind: `help` and `lock` do not.
     fn finish_scope(&self, state: &ScopeState) {
+        // First spin: the jobs left are usually running on workers and end within microseconds,
+        // and a parked thread's wake-up costs far more than that (KERN-36).
+        for _ in 0..self.shared.spin_rounds {
+            if *lock(&state.pending) == 0 {
+                return;
+            }
+            if !self.shared.help() {
+                for _ in 0..SCOPE_SPIN_PAUSES {
+                    std::hint::spin_loop();
+                }
+            }
+        }
         loop {
             if *lock(&state.pending) == 0 {
                 return;
@@ -2017,5 +2048,56 @@ mod tests {
             "Job is {} bytes; the clamp grants {depth} jobs",
             std::mem::size_of::<Job>()
         );
+    }
+
+    /// KERN-36: the caller spins only where a worker can finish a job meanwhile: never on a
+    /// pool with no workers or on one CPU.
+    #[test]
+    fn a_scope_spins_only_with_workers_on_more_than_one_cpu() {
+        assert_eq!(scope_spin_rounds(0, 8), 0);
+        assert_eq!(scope_spin_rounds(3, 1), 0);
+        assert_eq!(scope_spin_rounds(3, 0), 0);
+        assert_eq!(scope_spin_rounds(1, 2), SCOPE_SPIN_ROUNDS);
+        assert_eq!(JobSystem::new(0).shared.spin_rounds, 0);
+        assert_eq!(
+            JobSystem::with_mode(3, JobMode::Shuffle { seed: 1 })
+                .shared
+                .spin_rounds,
+            0
+        );
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        assert_eq!(
+            JobSystem::new(2).shared.spin_rounds,
+            scope_spin_rounds(2, cpus)
+        );
+    }
+
+    /// KERN-36: batches queued under one lock and the parked-worker count, back to back on a
+    /// pool with workers, with scoped spawns between them: every part and job runs once, and
+    /// the pool parks and wakes its workers through it all (small enough for Miri).
+    #[test]
+    fn batched_parts_and_parked_wakes_run_every_job_once() {
+        use std::sync::atomic::AtomicUsize;
+        let jobs = JobSystem::new(2);
+        let hits: Vec<AtomicUsize> = (0..16).map(|_| AtomicUsize::new(0)).collect();
+        for round in 0..6 {
+            jobs.parallel_for(0..hits.len(), 1, |i| {
+                hits[i].fetch_add(1, Ordering::Relaxed);
+            });
+            jobs.scope(|scope| {
+                for hit in hits.iter().take(4) {
+                    scope.spawn(PARALLEL_DESC, move || {
+                        hit.fetch_add(1, Ordering::Relaxed);
+                    });
+                }
+            });
+            if round % 2 == 1 {
+                // Let the workers park, so the next batch wakes them from the count.
+                std::thread::yield_now();
+            }
+        }
+        let counts: Vec<usize> = hits.iter().map(|h| h.load(Ordering::Relaxed)).collect();
+        assert_eq!(&counts[..4], &[12; 4]);
+        assert!(counts[4..].iter().all(|c| *c == 6), "{counts:?}");
     }
 }

@@ -1,0 +1,2 @@
+host: Model name: Intel(R) Xeon(R) Processor @ 2.10GHz; 4 cores; 15 GB; Linux 6.18.44-fc-v1157; KVM VM (cloud container, shared)
+engine commit: ee87558db41b (the fix with the per-entity bound, rebased on fd875b51; the runs' build identity). These runs replace the earlier ones at 2b13e294.

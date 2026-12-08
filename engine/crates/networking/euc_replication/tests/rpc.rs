@@ -400,19 +400,63 @@ fn a_server_kind_from_a_client_disconnects_it() {
     }
 }
 
+/// REPL-42 ruling, condition 3 (`reviews/p4m-repl42-burst-ruling.md`): a client that bypasses
+/// its own limiter gets exactly the server's burst through at once, and no more than its rate
+/// over time. `Reload` is 4 a second.
+#[test]
+fn a_flooder_gets_the_burst_once_and_then_the_rate() {
+    let r = 4u64;
+    let w = u64::from(euc_replication::SERVER_BURST_SECONDS);
+    let mut s = session(1);
+    let events = s.channels.events;
+    let id = id_of::<Reload>(&s);
+    let reload = rpc_message(0, id, None, |w| w.write_bits(1, 2).unwrap());
+    // 4r in one tick: 3r delivered, r refused.
+    for _ in 0..4 * r {
+        raw_send(&mut s, 0, events, &reload);
+    }
+    s.step();
+    assert_eq!(server_inbox::<Reload>(&s).len() as u64, w * r);
+    let stats = s.server.core.rpc_stats();
+    assert_eq!((stats.accepted, stats.rate_limited), (w * r, r));
+
+    // Then 2r a second for 10 s, from a fresh session: at most r × 10 + 3r get through.
+    let mut s = session(1);
+    let (mut accepted, n) = (0u64, 10u64);
+    for tick in 0..60 * n {
+        // Two every 15 ticks: 8 a second.
+        if tick % 15 == 0 {
+            raw_send(&mut s, 0, events, &reload);
+            raw_send(&mut s, 0, events, &reload);
+        }
+        s.step();
+        accepted += server_inbox::<Reload>(&s).len() as u64;
+    }
+    for _ in 0..10 {
+        s.step();
+        accepted += server_inbox::<Reload>(&s).len() as u64;
+    }
+    assert!(accepted <= r * n + w * r, "{accepted} accepted");
+    assert!(
+        accepted >= r * n,
+        "{accepted} accepted: the rate itself passes"
+    );
+    assert!(s.server_conn(0).is_some(), "a flood never disconnects");
+}
+
 #[test]
 fn a_flood_and_a_validator_refusal_never_disconnect() {
     let mut s = session(2);
     let events = s.channels.events;
     let id = id_of::<Reload>(&s);
     let reload = |slot: u64| rpc_message(0, id, None, move |w| w.write_bits(slot, 2).unwrap());
-    // Forty in one tick, past the client's own limiter: the server's burst of eight passes.
-    // Of the 32 refused, the first 16 are recorded and every one is counted.
+    // Forty in one tick, past the client's own limiter: the server's burst of twelve passes.
+    // Of the 28 refused, the first 16 are recorded and every one is counted.
     for _ in 0..40 {
         raw_send(&mut s, 1, events, &reload(1));
     }
     s.step();
-    assert_eq!(server_inbox::<Reload>(&s).len(), 8);
+    assert_eq!(server_inbox::<Reload>(&s).len(), 12);
     let rejected = rejections(&s);
     assert_eq!(rejected.len(), euc_replication::MAX_RECORDED_REJECTIONS);
     assert!(rejected
@@ -441,20 +485,20 @@ fn a_flood_and_a_validator_refusal_never_disconnect() {
             stats.invalid,
             stats.disconnects
         ),
-        (8, 32, 1, 0)
+        (12, 28, 1, 0)
     );
     let reload_count = stats
         .by_rpc
         .iter()
         .find(|c| c.name.ends_with("::Reload"))
         .unwrap();
-    assert_eq!((reload_count.accepted, reload_count.rejected), (8, 33));
+    assert_eq!((reload_count.accepted, reload_count.rejected), (12, 29));
     // The per-client totals count every refusal, past the sixteen listed (ACHT-04).
     let conn = s.server_conn(1).unwrap();
     let totals = s.server.world.resource::<RpcRejections>().unwrap().totals()[&conn];
     assert_eq!(
         (totals.protocol, totals.rate_limited, totals.invalid),
-        (0, 32, 1)
+        (0, 28, 1)
     );
     // An honest client keeps sending.
     s.clients[1].core.send_rpc(Reload { slot: 0 }).unwrap();
@@ -828,4 +872,179 @@ fn the_rpc_messages_are_the_documented_bytes() {
         .collect();
     assert_eq!(got, [&want]);
     assert_eq!(want.len(), 1 + 8 + 2 + 4 + 1);
+}
+
+/// The smallest server bucket, in seconds of `per_second` (to a sixtieth), that a bucket made
+/// full at the first arrival and refilled by tick, as the server's is, accepts every arrival
+/// in `arrivals` (server ticks, in order) with (REPL-42).
+fn bucket_needed(arrivals: &[u64], per_second: u64, hz: u64) -> f64 {
+    let passes = |cap: u64| {
+        let Some(&first) = arrivals.first() else {
+            return true;
+        };
+        let (mut units, mut last) = (cap, first);
+        arrivals.iter().all(|&t| {
+            units = cap.min(units + (t - last) * per_second);
+            last = t;
+            let ok = units >= hz;
+            units = units.saturating_sub(hz);
+            ok
+        })
+    };
+    let (mut lo, mut hi) = (hz, hz * per_second * 600);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if passes(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo as f64 / (per_second * hz) as f64
+}
+
+/// A client sending `R` whenever its limiter allows, for `ticks`, over `link`: the server tick
+/// each one reached the server on, passed or refused as `RateLimited`, and how many were refused
+/// (REPL-42).
+fn arrivals_at_the_limit<R: euc_replication::Rpc + Clone>(
+    link: euc_transport::NetConditioner,
+    ticks: usize,
+    make: impl Fn() -> R,
+) -> (Vec<u64>, u64) {
+    let mut s = Session::with_builder(1, |_| Some(link.clone()), &rpc_builder());
+    s.connect_all();
+    s.run(30);
+    let mut arrivals = Vec::new();
+    for k in 0..ticks + 600 {
+        s.step();
+        let refused = rejections(&s)
+            .iter()
+            .filter(|r| r.2 == RpcRejectReason::RateLimited)
+            .count();
+        let passed = server_inbox::<R>(&s).len();
+        arrivals.extend(std::iter::repeat_n(s.tick, passed + refused));
+        if k < ticks {
+            while s.clients[0].core.send_rpc(make()).is_ok() {}
+        }
+    }
+    (arrivals, s.server.core.rpc_stats().rate_limited)
+}
+
+/// REPL-42's measurement: an honest client at its full rate (4 and 60 a second) over each named
+/// link but `lan`, and over VOX-08e's bad link (80 ms, 15 ms jitter, 20% random loss), 40 s per
+/// seed. A loss holds the reliable stream back and what queued behind it lands at once; the
+/// server's bucket must hold it. Each line gives the smallest bucket that would have refused
+/// nothing (seconds of the rate) and the longest gap between arrivals.
+/// Per link and rate: the printed line, the runs that need more than `limit` seconds or were
+/// refused, and the worst need, over `seeds`.
+fn burst_measurement(seeds: u64, limit: f64) -> (Vec<String>, Vec<String>, f64) {
+    let bad = |seed| {
+        euc_transport::NetConditioner::symmetric(
+            euc_transport::LinkModel {
+                latency_ms: 80.0,
+                jitter: euc_transport::JitterModel::Normal { sigma_ms: 15.0 },
+                loss: euc_transport::LossModel::Random { p: 0.2 },
+                ..euc_transport::LinkModel::default()
+            },
+            seed,
+        )
+    };
+    let named = |name: &str, seed| {
+        let mut link = euc_transport::NetConditioner::profile(name).unwrap();
+        link.seed = seed;
+        link
+    };
+    let measure = |name: &str, rate: u64| {
+        let mut over = Vec::new();
+        let mut all = Vec::new();
+        let mut worst = (0.0f64, 0u64, 0u64);
+        for seed in 1..=seeds {
+            let link = if name == "loss_20" {
+                bad(seed)
+            } else {
+                named(name, seed)
+            };
+            let (arrivals, refused) = if rate == 4 {
+                arrivals_at_the_limit(link, 2400, || Reload { slot: 1 })
+            } else {
+                arrivals_at_the_limit(link, 2400, || Chat { seq: 1 })
+            };
+            let need = bucket_needed(&arrivals, rate, 60);
+            let gap = arrivals.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+            if need > limit || refused > 0 {
+                over.push(format!(
+                    "{name} {rate}/s seed {seed}: needs {need:.3} s, {refused} refused"
+                ));
+            }
+            all.push(need);
+            if need > worst.0 {
+                worst = (need, seed, gap);
+            }
+        }
+        all.sort_by(f64::total_cmp);
+        let line = format!(
+            "{name} {rate}/s: bucket needed (s of the rate) worst {:.3} (seed {}, longest gap {} \
+             ticks), median {:.3}, p90 {:.3}",
+            worst.0,
+            worst.1,
+            worst.2,
+            all[all.len() / 2],
+            all[all.len() * 9 / 10]
+        );
+        (line, over, worst.0)
+    };
+    let measure = &measure;
+    let cases = [
+        "good_wifi",
+        "cross_continent",
+        "mobile_hotspot",
+        "terrible",
+        "loss_20",
+    ]
+    .into_iter()
+    .flat_map(|name| [(name, 4u64), (name, 60)]);
+    // A thread a case: every run is seeded and alone in its session.
+    let results: Vec<(String, Vec<String>, f64)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .map(|(name, rate)| scope.spawn(move || measure(name, rate)))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let (mut lines, mut over, mut worst) = (Vec::new(), Vec::new(), 0.0f64);
+    for (line, failed, need) in results {
+        lines.push(line);
+        over.extend(failed);
+        worst = worst.max(need);
+    }
+    (lines, over, worst)
+}
+
+/// REPL-42 ruling, conditions 4 and 5 (`reviews/p4m-repl42-burst-ruling.md`): on the fixed 64
+/// seeds per link and rate (640 runs), an honest client at its full rate is never refused, and
+/// the worst bucket it needed stays at least half a second under `SERVER_BURST_SECONDS`, so a
+/// transport change that lengthens stalls fails here. Measured at 2.22 s (20% loss, 4/s).
+#[test]
+fn an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links() {
+    let limit = f64::from(euc_replication::SERVER_BURST_SECONDS) - 0.5;
+    let (lines, over, worst) = burst_measurement(64, limit);
+    for line in &lines {
+        println!("{line}");
+    }
+    assert!(over.is_empty(), "{over:#?}");
+    assert!(worst <= limit, "worst need {worst:.3} s");
+}
+
+/// The measurement with four times the seeds, for when the transport or the conditioner
+/// changes: `cargo test -p euc_replication --release --test rpc -- --ignored --nocapture
+/// rpc_burst_measurement`. Reports; asserts only that nothing was refused.
+#[test]
+#[ignore = "a measurement harness (REPL-42): run by hand"]
+fn rpc_burst_measurement() {
+    let burst = f64::from(euc_replication::SERVER_BURST_SECONDS);
+    let (lines, over, worst) = burst_measurement(256, burst);
+    for line in &lines {
+        println!("{line}");
+    }
+    println!("worst bucket needed: {worst:.3} s of the rate");
+    assert!(over.is_empty(), "{over:#?}");
 }

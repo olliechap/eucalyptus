@@ -1169,7 +1169,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | PLAT-02 | todo |
+| M1 | M | PLAT-02 | review |
 
 **Goal.** PLAT-02's Windows half, split out by the Decision Maker's ruling on PR #538
 (`reviews/plat02-plat05-pr538-review.md` Q13, 2026-11-20). An access violation or abort on Windows
@@ -1190,11 +1190,68 @@ here.
 
 **Spec.** Module spec, crash handling.
 
+**Built.** On Windows `CrashHook::install` adds a vectored exception handler (first in line) and a
+C runtime `SIGABRT` handler (`euc_platform/src/crash.rs`, `mod windows`). The handler acts on 14
+fatal codes (access violation, in-page error, illegal and privileged instruction, stack overflow,
+integer divide and overflow, misalignment, array bounds, three floating-point traps, heap
+corruption and stack buffer overrun) and passes every other code on untouched, so a Rust or C++
+unwind, a breakpoint and a debugger's notice never write a report. Like the signal path it
+allocates, locks and formats nothing in the handler: the report's head, the report paths (as
+NUL-terminated UTF-16), a scratch buffer and a frame array are made at install; the handler
+copies bytes, writes digits by hand and calls only kernel32 functions that take no heap lock
+(`GetCurrentThreadId`, `RtlCaptureStackBackTrace`, warmed up at install, `GetSystemTimeAsFileTime`,
+`CreateFileW` with `CREATE_NEW`, `WriteFile`, `CloseHandle`, and `GetTickCount64`, `Sleep` and
+`TerminateProcess` for a waiting thread). The report's kind is `{"Exception": code}` (diagnostics'
+`CrashKind::Exception`) or `{"Signal": 22}` for `abort()`. The two-threads rule is the signal
+path's, now shared (`enter`, `Entry` and the `Scratch` buffers moved out of `mod unix`): the first
+thread in writes the report and passes the exception on, so the process dies of it with its code
+as the exit code; another thread waits up to `CONCURRENT_CRASH_WAIT_MS`, then ends the process
+with its own code; a fault on the writing thread inside the handler passes on at once. "A stack
+for it": `guard_current_thread` on Windows calls `SetThreadStackGuarantee` for
+`CRASH_SIGNAL_STACK_BYTES` (64 KiB), so a stack overflow leaves the handler room, and records the
+thread's name in a const thread-local the handler reads. A panic's report now has a stack on
+Windows too. Tests: `tests/crash.rs` now includes `tests/crash/unix.rs` (the old file, unchanged
+but for the panic location's file name) and `tests/crash/windows.rs`:
+`an_access_violation_writes_a_report_and_the_child_dies_of_it` (exit code `0xC0000005`, kind
+`Exception(0xC0000005)`, thread `crashing`, frames), `a_panic_writes_a_report_with_a_stack` and
+`a_c_abort_writes_a_report_and_the_child_still_aborts` (exit code 3, `Signal(22)`). Checked here:
+`cargo clippy -p euc_platform --target x86_64-pc-windows-msvc --no-default-features --features
+test-crash-gate --lib` with `-D warnings`, and the Windows test file against a stand-in for
+diagnostics' reader (the dev-dependencies' C builds need a Windows SDK); the Linux crash tests
+pass. Not run here: any Windows test, so the person check below stands.
+
+First Windows run (Ollie's Surface Pro, x86_64 Windows, 2026-12-03, at 56e57616): 5 of 6 passed.
+The access violation and the C abort wrote their reports and their children died of them.
+`a_panic_writes_a_report_with_a_stack` failed on its own assertion that the child exits with
+an error: a panic ends only the thread it is on, which the child joins, so the hook writes the
+report and the process exits 0, as on Unix, whose test never checked the status. The test now
+checks the report alone, plus the panic's location in `crash/windows.rs`, as the Unix test
+does. Second run (the same machine, at pre-rebase ddf99e4c, which is bd98c3c5f here): all 6 passed.
+
+What the handler cannot see, recorded in the module's docs: a vectored handler runs before a
+frame's own `__try`, so a foreign library that handles its own access violation would get a
+report for a crash that never happened (move these codes to an unhandled-exception filter if one
+does); `std::process::abort` and `__fastfail` end the process without raising anything an
+in-process handler sees, so a `panic = "abort"` build is reported by the panic hook only.
+
+Still open:
+- (Met: Ollie ran it on his Surface Pro, x86_64 Windows, MSVC, 2026-12-03. His first run, at pre-rebase 56e57616, passed 5 of 6, and the panic test's status check was the test's bug. His second, at pre-rebase ddf99e4c, which is this PR's bd98c3c5f, passed 6 of 6. The crate and its tests are unchanged since; the KERN-36 euc_kernel change from main is the only difference in the test binary. Evidence: `evidence/plat21-ollie-2026-12-03/crash-tests-surface-pro.txt`, from his messages cmsg_01LTfZgig7JEGHXLqUk7Vi14M61DfQmC5NqmDJfKcoCmTs and cmsg_01LTfZgig7JEGHXLqUk7Vi14J2ZEmx1J9wkuZPcvbaiYKb. Confirmed, delegated qa-lead, Decision Maker, 2026-12-03, reviews/pr916-review.md Addendum: qa-lead.) Person check: on Ollie's Windows machine, run `cargo test -p euc_platform --test crash`: the
+  access violation, the panic and the C abort in a child each write one report diagnostics'
+  reader accepts, and the child still dies of the access violation and the abort. Record the
+  machine and the result here.
+- Person check: the exception path's review: no allocation, lock or formatting in the handler.
+  Record with it (#916 review S1, `reviews/pr916-review.md`): the handler is a vectored one, so it
+  sees first-chance exceptions before any `__try` or SEH frame. A fatal code that a foreign
+  library (a GPU driver, an anti-virus hook) raises and handles itself writes a false report and
+  latches the owner; a later real crash on another thread then takes the lost path, waits
+  `CONCURRENT_CRASH_WAIT_MS` (5 s) and calls `TerminateProcess`, so a second handled first-chance
+  exception kills a healthy process. PLAT-29 is the fix.
+
 ### PLAT-22 Wire the crash hook and hang watchdog into the client and kernel
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-03 | todo |
+| P4 | S | PLAT-03 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PLAT-03 done ruling (`reviews/done-sweep/batch16-ruling-b.md` B5). Nothing calls
 `Watchdog::start`, `check_in`, `mark_zone` or `CrashHook::install`. The kernel calls `check_in` each
@@ -1206,6 +1263,34 @@ crash report's `report*.json` slot.
 zone; stalls past the cap leave a crash report's slot free.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (crash and hang reports).
+
+**Built (review).** The client starts crash handling and the kernel's loops carry a heartbeat.
+`AppDesc` reads `plat.crash_handler` (`CrashHandler::OutOfProcess`, `InProcess` or `Off`) and
+`plat.hang_timeout_s` (1 to 300 s, default 10) through `read_crash_settings`, from
+`from_settings` and, for a game, from its `config/platform.ron` in `from_game_config`; both
+settings are now `live`. `euc_client`, when it has a crash folder (not offscreen, not in a
+browser) and the handler is not `off`, installs `CrashHook` into `euc_diagnostics::crash_dir` of
+its logs folder with `EUC_BUILD_ID` (or `dev`), starts a `Watchdog` at the timeout, and checks in
+at every `end_frame`, marking `client.end_frame`; a second client in the process finds the hook
+installed and starts no watchdog. Until a separate crash process exists, `out_of_process` installs
+the same in-process handler. The kernel takes no platform types (it does not link
+`euc_platform`): `App::set_heartbeat` takes a `Heartbeat` (`check_in`, `mark_zone`), and every
+frame of `step_frames` and every networked tick (`step_net_ticks`, `run_server`) checks in, with
+each phase marking its zone first (`FramePhase::zone`: `kernel.tick` and so on);
+`App::crash_settings` hands a server binary the two values. `mark_zone` now allocates only on a
+thread's first call, so the loops stay allocation-free. Hang reports have names of their own,
+`hang.json` to `hang-4.json` (`HANG_REPORT_NAMES`); a stall past the cap is counted, not written,
+so repeated stalls never take a crash report's `report*.json` slot. Tests: `euc_platform`
+`tests/crash/unix.rs` `hang_reports_name_each_zone_and_never_take_a_crash_reports_slot` (a child
+marks two threads, stalls six times and then panics; diagnostics' reader finds four hang reports
+naming both zones and the panic at `report.json`); `euc_kernel`
+`app_desc_reads_the_crash_settings`, `frames_and_net_ticks_check_in_with_the_watchdog` and
+`a_games_platform_config_sets_the_crash_rows`.
+
+Still open:
+- Person check: the client's start-up path has no automated test, since it needs a window. Run
+  a windowed game, break in a debugger past `plat.hang_timeout_s`, and find `hang.json` in the
+  logs folder's `crashes/<session>/`.
 
 ### PLAT-23 load_or_quarantine caps the save it reads
 
@@ -1411,7 +1496,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | PLAT-05 | todo |
+| P4m | S | PLAT-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed when PLAT-05 was narrowed (`reviews/done-sweep/batch23-ruling-a.md` addendum D1). The raw
 input thread also reads the keyboard and gamepads, through the same ring, with the same
@@ -1421,6 +1506,106 @@ timestamps, and never coalesces key or button changes.
 survives a full ring; `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (input).
+
+**Built (review).** Narrowed to S by its plan ruling (`reviews/p4m-plat19-plan-ruling.md`, a
+security person check under the delegation); the raw keyboard reader moved to PLAT-31.
+- *Gamepads (Q1).* Met by PLAT-10, with no new code: pads run on `euc-pad-input`, the one thread
+  that calls SDL, and reach the game's ring in `RawInput::pump` on the same `now_ns` timeline,
+  with presses that never merge (`pad_motion_never_coalesces`, `the_pad_backlog_keeps_presses`).
+  Moving them onto the raw mouse thread would break PLAT-10's one-thread rule.
+- *Keys never coalesce.* `ring_never_coalesces_keys` (200 seeded random bursts of presses,
+  repeats and releases between motion, through the raw thread's 8-slot ring and backlog with a
+  slow consumer: every key event arrives in order, the motion's sum is kept, nothing is dropped)
+  and `a_full_ring_merges_motion_and_keeps_key_order` (the game's ring: a full ring merges
+  motion and keeps every key event in order). The rule holds for any future key reader, which
+  hands keys over the same way.
+- *Found: the game's ring can drop a key edge.* When the ring is full and holds no motion to
+  merge or drop, PLAT-D9 drops its oldest event, which can be a key or button press or release;
+  a lost release leaves a key held down. `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`
+  pins that rule as it is today, and PLAT-32 is filed to keep every edge.
+- *Windows (ruling Q2).* No raw keyboard on Windows: `RIDEV_INPUTSINK` (and
+  `RIDEV_EXINPUTSINK`) delivers keys typed into other apps, and a message-only window has no
+  foreground-only registration. The module spec's design item 5 now says so.
+- *Text and keys (Q4).* Documented as unordered relative to each other.
+
+Provisional on: PLAT-05 (done).
+
+### PLAT-31 A Linux raw keyboard, if its timing gain is measured
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | PLAT-19 | todo |
+
+**Goal.** Filed by PLAT-19's plan ruling (`reviews/p4m-plat19-plan-ruling.md`). Key times from
+the device's clock on Linux (evdev), as a player opt-in, only if they are worth a
+keylogger-class reader.
+
+**M0, a person check, first.** On real Linux hardware, under X11 and under Wayland, at 60 and
+144 fps: the error of a key event's time as the engine sees it today (the window path, stamped
+at pump) against the evdev event time, and the delivery delay to the game, as the median and the
+99th percentile. Proceed only if the median error is over 2 ms, or a named genre (rhythm,
+fighting) needs the sub-frame order; otherwise close this WP as not needed. Context, not
+evidence: with one poll a frame the window path's wait alone would be about half a frame
+(about 8 ms at 60 fps, 3.5 ms at 144), less where the event loop wakes mid-frame. The cloud
+container that built PLAT-19 has no input devices, so it could not measure.
+
+**If M0 passes**, the ruling's K1 to K8 bind:
+- K1: keyboard fds open only while the game is focused and responsive, closed at once on focus
+  loss; while gated, bytes are read and discarded undecoded, with one aggregate counter;
+  nothing about a dropped key reaches the ring, backlog, stats, logs, diagnostics, crash
+  reports, telemetry or agent tools.
+- K2: keys are admitted only while focused, the main thread has pumped within
+  `KEYBOARD_ALIVE_MS` (100 ms, at most 250) and the player opted in; `Focused(false)` clears the
+  flag first; refocus syncs held keys with `EVIOCGKEY` and sends no presses.
+- K3: `plat.keyboard_raw`, Toggle, default false, a player setting, `restart`; a game's own
+  saved true is refused or ignored; help text names the background read, the `input` group,
+  and that it bypasses OS remapping and on-screen keyboards.
+- K4: never ask a player to join `input` or run as root; unopenable devices mean `Window` with
+  a plain reason.
+- K5: only devices with `EV_KEY` and the letter keys; rejected nodes are remembered.
+- K6: off in tools builds and headless sessions; agent tools and captures see only admitted
+  keys; no device identity reaches telemetry or crash reports.
+- K7: window keys the raw thread did not see still count (on-screen keyboards, remappers,
+  Sticky Keys).
+- K8: `unfocused_keys_are_never_decoded`, `a_stalled_main_thread_closes_the_gate`,
+  `refocus_sends_no_presses_for_held_keys`, `keyboard_raw_is_off_unless_the_player_chose_it`
+  and the K7 test.
+
+No Windows raw keyboard in any case (PLAT-19's ruling).
+
+**Spec.** [platform.md](../../modules/core/platform.md) (input).
+
+**Review.** Security: a person's review of the plan and the reader (the ruling's person check).
+
+### PLAT-32 The game's input ring never drops a key or button edge
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PLAT-19 | todo |
+
+**Goal.** Found while building PLAT-19. When `RawInput`'s ring is full, `make_room_in` merges or
+drops motion first, but once only edges are left PLAT-D9 drops the oldest event, which can be a
+key or mouse or pad button press or release (`a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`
+pins it today). **A lost release leaves a key or button held down** until the player presses it
+again: a stuck key, a character that keeps walking or firing. A lost press is a missed input.
+The raw thread's own ring and backlog already keep every press (PLAT-05, PLAT-10).
+
+**Work.**
+- Keep the order of making room: merge an older motion into a later one of the same control,
+  merge the incoming motion, drop the oldest `PadMotion` (counted in `motion_dropped`).
+- When only edges remain, never drop one: grow the ring (bounded, with the growth counted in
+  `RingStats`), or coalesce a press and its later release of the same control into one tap
+  that a reader still sees as a press then a release. Pick one in the plan, and say what happens
+  at the growth bound.
+- Update PLAT-D9 and the `RingStats` docs to match.
+
+**Done when.**
+- A test fills the ring with key and button edges past its size and asserts that every release
+  arrives, in order after its press, and that `dropped` stays 0.
+- `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it` is replaced by that test, and
+  `a_full_ring_merges_motion_and_keeps_key_order` still passes.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (input, PLAT-D9).
 
 ### PLAT-26 The page: canvas size, fullscreen, pointer lock and hidden tabs
 
@@ -1776,7 +1961,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VER-29 | todo |
+| P4m | XS | VER-29 | review |
 
 **Goal.** Filed by VER-29 (`reviews/p4m-b14-plan-ruling.md`, Q3 and V4) from VER-26's inventory
 ([bench-wall-time-asserts.md](../ai-tooling/bench-wall-time-asserts.md)). Three waits in
@@ -1790,7 +1975,85 @@ datagram that never comes and never on a machine's speed.
 
 **Tests.** The same tests pass with the waits replaced; none reads `Instant` for a threshold.
 
+**Built (review).** The three waits in `net.rs`'s tests block on the socket's readiness instead of spinning against the wall clock: `wait_for`, `poll_all` and `long_datagrams_are_truncated_to_the_slot` try to receive, and while the datagrams they want have not all come, call `PlatformUdp::wait_readable` (`poll(2)` or `WSAPoll`), at most `MAX_WAITS` (64) times. A wait returns as soon as the socket is readable; its 10 s timeout (`HANG_GUARD`) only stops a datagram that never comes hanging the run, and a helper that runs out of waits fails with the count it got. No test in the file reads `Instant` any more. Provisional on: VER-29 (done). Tests: the same tests, unchanged in what they check (`cargo test -p euc_platform`).
+
 **Spec.** [platform.md](../../modules/core/platform.md) (networking sockets).
+
+### PLAT-29 The Windows crash handler sees only unhandled exceptions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | PLAT-21 | todo |
+
+**Goal.** Filed by the #916 review (`reviews/pr916-review.md` S1, C1). PLAT-21's handler is a
+vectored exception handler, first in line, so it runs on first-chance exceptions before any
+`__try` or SEH frame. A fatal code that a foreign library (a GPU driver, an anti-virus hook)
+raises and handles itself writes a false report and latches the handler's owner. A later real
+crash on another thread then takes the lost path: it waits `CONCURRENT_CRASH_WAIT_MS` (5 s) and
+calls `TerminateProcess`, so a second handled first-chance exception ends a healthy process.
+
+**Steps.**
+1. Move the 14 fatal codes to `SetUnhandledExceptionFilter`, which sees only exceptions no frame
+   handled. Keep the previous filter and call it after the report.
+2. Keep the vectored handler for `STATUS_STACK_OVERFLOW` only, with the existing
+   `SetThreadStackGuarantee`, since a filter may not get the stack to run on after an overflow.
+3. Check that a debugger attached still sees the exception first, and that the C runtime's
+   `SIGABRT` path is unchanged.
+4. Update the module spec's crash paragraph and PLAT-21's notes.
+
+**Tests.** In `tests/crash/windows.rs`, a child that raises an access violation and handles it
+itself (a small C fixture with `__try`/`__except`, built by the test's build script) writes no
+report and goes on; a real access violation on another thread after it still writes exactly one
+report, and the child dies of it. The existing three Windows tests pass unchanged.
+
+**Done when.** The tests above pass on Windows (a person runs them), and the exception-path review
+of PLAT-21 reads the new path.
+
+Still open:
+- Person check: a person runs `cargo test -p euc_platform --features test-crash-gate --test crash`
+  on Windows and records the result.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (crash handling).
+
+### PLAT-30 Crash and hang reports redact local paths and panic text
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PLAT-22 | review |
+
+**Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, L2).
+Since PLAT-22, the client writes crash reports and hang reports (`hang.json` to `hang-4.json`) on
+every crash and stall. They hold:
+- the loaded-module list, with full paths that can contain the OS user name;
+- the panic message verbatim, which can hold whatever the game formatted into it.
+
+The review found no upload path in #927. Telemetry's `CrashUpload::from_report`, though, already
+uploads under full consent. It carries the report's `message` truncated to `MAX_MESSAGE` but not
+otherwise redacted. Only `CrashUpload::minimal` (TELE-14) clears the message. Modules travel as
+build ids, not paths.
+
+**Scope.**
+- In the reports platform writes, redact home-directory prefixes to `~` in module paths and frames.
+- Reduce panic text to its shape before it leaves the device:
+  - it goes through diagnostics' DIAG-13 redaction, which replaces IP and email values by their shape;
+  - DIAG-13 keeps paths, so home prefixes get the `~` pass too;
+  - the full message is opt-in.
+- `CrashUpload::from_report` redacts the uploaded `message` before it truncates it to `MAX_MESSAGE`, never after, so a cut cannot leave part of an address showing.
+- Do the same for hang reports, under the consent telemetry already checks.
+
+**Done when.**
+- Tests show that:
+  - a report written under a home directory holds `~` and not the user name;
+  - a panic whose message holds a home path, an IPv4 address and an email at `example.test`, pushed through `from_report`, leaves none of the three in the upload;
+  - an address that straddles `MAX_MESSAGE` is redacted whole, not cut;
+  - `minimal` is unchanged.
+- `cargo test -p euc_platform`, `-p euc_diagnostics` and `-p euc_telemetry`, and `cargo run -p xtask -- ci`, pass.
+
+**Review.** Owned by security and privacy: it decides what leaves a player's machine.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (crash handling), DIAG-13, TELE-14.
+
+**Built (review).** Platform writes a panic report's message and a hang report's message and frames with the home folder as `~` (`home_dir`, `home_to_tilde`: whole folder names, ASCII case ignored on Windows). Module names were already file names, and signal and exception reports carry only addresses and fixed texts, so nothing else held a path. Diagnostics gains `redact_text` (the home pass, then DIAG-13's shape redaction) and makes `home_dir` public. Telemetry's `CrashUpload::from_report` (and `from_report_with_home`) redacts the message before cutting it to `MAX_MESSAGE`, and redacts frames that are not module offsets; `from_report_full_message` is the opt-in full message. Hang reports are `CrashReport`s and upload the same way. `minimal` is unchanged: it still clears the message and session. Tests: `tests/crash.rs` `a_panic_report_writes_the_home_folder_as_a_tilde`, the unit test `home_folders_become_a_tilde`, and telemetry's `an_upload_carries_no_home_path_address_or_email` (a home path, an IPv4 address and an `example.test` email; an address across the cut redacted whole; the full message opt-in; `minimal` as before).
 
 ## Module rules for implementers
 

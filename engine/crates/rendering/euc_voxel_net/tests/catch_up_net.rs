@@ -437,10 +437,10 @@ fn two_clients_converge_over_a_bad_link() {
 #[test]
 fn two_clients_at_the_full_request_rate_converge_over_a_bad_link() {
     // #878 review note 1 (a): the half-rate case above, at the full rate. A loss burst holds
-    // the reliable `events` stream back and lands its requests together against the server's
-    // two-second bucket, so an honest client at its limit can be refused as `RateLimited`
-    // (replication's WP on burst headroom). A refused request is a lost edit, never a
-    // divergence: the clients still converge, nothing is `Invalid`, and the refusals stay few.
+    // the reliable `events` stream back and lands its requests together. The server's bucket
+    // holds three seconds of the limit since REPL-42, sized for the longest stall measured on
+    // this link, so an honest client at its limit is not refused; at two seconds, seed 3 was.
+    // A refused request would be a lost edit, never a divergence.
     let mut rate_limited = Vec::new();
     for seed in 1..=8u64 {
         let mut s = Session::new(0);
@@ -484,8 +484,8 @@ fn two_clients_at_the_full_request_rate_converge_over_a_bad_link() {
             (0, 0),
             "seed {seed}: no Protocol or Invalid"
         );
-        assert!(
-            limited * 10 <= sent,
+        assert_eq!(
+            limited, 0,
             "seed {seed}: {limited} of {sent} refused as RateLimited"
         );
         rate_limited.push(limited);

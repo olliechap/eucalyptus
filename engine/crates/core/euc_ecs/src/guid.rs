@@ -260,6 +260,7 @@ pub(crate) static GUID_REFLECT: ReflectReg = ReflectReg {
         })?;
         world.insert(entity, guid)
     },
+    remove: |world, entity| world.remove::<EntityGuid>(entity),
     stamp: |world, entity| world.component_stamp::<EntityGuid>(entity),
 };
 

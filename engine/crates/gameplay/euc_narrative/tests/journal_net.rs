@@ -9,7 +9,7 @@ use euc_asset_db::AssetId;
 use euc_ecs::{World, WorldDesc};
 use euc_narrative::net::{
     add_journal_follow, add_journal_replication, register_replication, JournalFollow,
-    JournalReplication, JournalSync, NetJournal, ReplicatedJournal, JOURNAL_CLASS,
+    JournalReplication, JournalSync, NetJournal, NetObjectives, ReplicatedJournal, JOURNAL_CLASS,
     MAX_NET_OBJECTIVES,
 };
 use euc_narrative::quest::{
@@ -608,4 +608,80 @@ impl tracing::Subscriber for Warnings {
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// NARR-14 (N1): a client that writes its proxy `NetJournal` changes nothing on the server, and
+/// one that sends a raw `EventState` for the journal entity is refused and dropped. The other
+/// client keeps following the server's journal throughout.
+#[test]
+fn a_client_cannot_write_the_servers_journal() {
+    let mut s = Session::new(HEIST);
+    let graph = s.graph.clone();
+    let liar = s.join(Some(graph.clone()), None);
+    let honest = s.join(Some(graph), None);
+    s.settle(120);
+    s.event(coins(1));
+    s.settle(10);
+    let truth = s.truth();
+    let before = NetJournal::capture(s.journal()).unwrap();
+
+    // The liar writes its proxy: the mission succeeded, at checkpoint 9, every count maxed.
+    {
+        let c = &mut s.clients[liar];
+        let mut proxies = c.world.query::<&mut NetJournal>();
+        let mut written = 0;
+        for j in proxies.iter_mut(&mut c.world) {
+            j.state = 2;
+            j.has_checkpoint = true;
+            j.checkpoint = 9;
+            j.objectives = NetObjectives::default();
+            for _ in 0..3 {
+                assert!(j.objectives.push(ObjectiveState::Complete, u16::MAX));
+            }
+            written += 1;
+        }
+        assert_eq!(written, 1);
+    }
+    s.run(30);
+    assert_eq!(s.truth(), truth);
+    let on_server: Vec<NetJournal> = s
+        .world
+        .query::<&NetJournal>()
+        .iter(&s.world)
+        .cloned()
+        .collect();
+    assert_eq!(on_server, [before]);
+    assert_eq!(s.clients[honest].view(), Some(&truth));
+
+    // A raw `EventState` (kind 4 on `events`) from the liar: a server message kind from a client.
+    {
+        let c = &mut s.clients[liar];
+        let events = ReplicationChannels::from_layout(c.endpoint.layout())
+            .unwrap()
+            .events;
+        let conn = c.endpoint.connections_mut().next().unwrap();
+        conn.send(events, &[4, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    }
+    s.run(10);
+    assert_eq!(s.core.clients().count(), 1, "the liar was dropped");
+    assert_eq!(s.truth(), truth);
+
+    // The honest client still follows the server.
+    s.event(coins(2));
+    for _ in 0..10 {
+        if s.clients[honest].view() == Some(&s.truth()) {
+            break;
+        }
+        s.step();
+    }
+    assert_eq!(s.clients[honest].view(), Some(&s.truth()));
+    assert_eq!(
+        s.clients[honest]
+            .view()
+            .unwrap()
+            .objective(1)
+            .unwrap()
+            .count,
+        2
+    );
 }

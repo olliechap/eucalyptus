@@ -1,7 +1,7 @@
 //! `euc_renderer_vt`: virtual texturing for the renderer (REND-04).
 //!
 //! A large texture is cooked into pages of `r.vt.page_size` texels with a 4-texel border
-//! ([`cook_virtual_texture`], the `MVTX` format in [`format`]). The GPU samples it from a
+//! ([`cook_virtual_texture`], the `MVTX` format in [`format`](mod@format)). The GPU samples it from a
 //! physical atlas of page slots through a mip-chained indirection texture, the page table
 //! ([`PageTable`]). A feedback pass at `1/r.vt.feedback_scale` of the view writes the page and
 //! mip each pixel wants ([`FeedbackTarget`]); the CPU reads it back a few frames later without

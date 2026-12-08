@@ -1564,6 +1564,88 @@
       ]
     },
     {
+      "name": "diag",
+      "summary": "Diagnostics captures of the server process: start one, stop it to write its trace, metrics, log tail and manifest, and list the captures kept.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "label": "level-load"
+              },
+              "title": "Capture a level load"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "type": "object"
+          },
+          "name": "diag_capture_start",
+          "permission": "capture",
+          "summary": "Starts a diagnostics capture of this process labelled label (cut to a-z, 0-9, - and _) and returns its capture_id. One capture runs at a time; stop it with diag_capture_stop.",
+          "title": "Start a capture",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "capture_id": "capture-1"
+              },
+              "title": "Stop the first capture"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "capture_id": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "capture_id"
+            ],
+            "type": "object"
+          },
+          "name": "diag_capture_stop",
+          "permission": "capture",
+          "summary": "Stops the capture capture_id and writes its folder: trace.json, metrics.csv, log.txt, breaches.json and the capture.json manifest. Returns the folder and each file's path and bytes. The oldest captures past diag.capture_keep are removed.",
+          "title": "Stop a capture",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "diag_captures",
+          "permission": "world.read",
+          "summary": "The captures kept in this process's capture folder, newest first, each with its label, times, frames and files; and the running capture's id, if one is running.",
+          "title": "List captures",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "ecs",
       "summary": "Entities and components inside a session's world, and its system schedule.",
       "tools": [
@@ -2930,6 +3012,46 @@
           "examples": [
             {
               "args": {
+                "session": "s1",
+                "ticks": 60
+              },
+              "title": "The last second of assist"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "player": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "ticks": {
+                "description": "How many of the last ticks, up to 600 (default 60).",
+                "maximum": 600,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "input_aim_assist_trace",
+          "permission": "world.read",
+          "summary": "A player's last ticks of aim assist in this headless session, oldest first: the look source, whether they moved (their look, or the move and look axes the game named), the held target's net id, the slowdown on their own look, the rotation that follows the target and the delta (radians). The session runs the aim assist its game's plugin set each tick on every player's injected frame. `active` is false and the rows are empty when the game set none: the engine sets none itself.",
+          "title": "Trace aim assist",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
                 "a": "r1",
                 "b": "r2"
               },
@@ -4183,6 +4305,85 @@
         {
           "examples": [
             {
+              "args": {
+                "challenge_asset": "content/races/sprint.mchal",
+                "racers": [
+                  {
+                    "speed_mps": 25
+                  },
+                  {
+                    "branch": 1,
+                    "speed_mps": 20
+                  }
+                ]
+              },
+              "title": "Two racers on a course"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "challenge": {
+                "description": "A challenge's RON text, instead of a file.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "challenge_asset": {
+                "description": "A .mchal file relative to the project root.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "max_ticks": {
+                "description": "The run is ended here; default 36000.",
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "racers": {
+                "description": "One scripted racer a slot. Default: one at 20 m/s.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "branch": {
+                      "description": "Which next gate at a fork, by its place in the gate's `next`; default 0.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "speed_mps": {
+                      "description": "Metres a second; default 20.",
+                      "minimum": 0,
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              "subject": {
+                "description": "The slot the outcome is for; default 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tick_hz": {
+                "description": "Default 60.",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "narrative_run_challenge",
+          "permission": "session.manage",
+          "summary": "Runs a race or challenge headless with scripted racers that steer straight at their next gate at a set speed (taking branch `branch` at a fork) and returns the result: whether the subject won and its tier, every racer's status, place, time, laps, splits, route and score in milliseconds and points, the ticks run, the result bytes' size and blake3, and the size of the subject's ghost. The same challenge and racers give the same blake3. Keeps nothing.",
+          "title": "Run a challenge",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
               "args": {},
               "title": "No arguments"
             }
@@ -4328,9 +4529,27 @@
             "properties": {},
             "type": "object"
           },
+          "name": "narrative_validate_challenges",
+          "permission": "asset.read",
+          "summary": "Cooks every race and challenge (.mchal) under content/ and returns a finding for each that fails: a parse error, a newer version, a gate, route, pickup, tier or reward that cannot work.",
+          "title": "Validate challenges",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
           "name": "narrative_validate_missions",
           "permission": "asset.read",
-          "summary": "Cooks every mission (.mquest) under content/ and returns a finding for each that fails: a parse error, a cycle with the node on it, an unreachable node, a gate or branch that cannot work.",
+          "summary": "Cooks every mission (.mquest) under content/ and returns a finding for each that fails: a parse error, a cycle with the node on it, an unreachable node, a gate or branch that cannot work. Warns about a mission with more objectives than a replicated journal carries.",
           "title": "Validate missions",
           "version": 1
         }
@@ -5263,6 +5482,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "max_ticks": {
+                "description": "Ticks this call steps at most; a pending reconnect resumes on the next call. The call log records a call cut short with the ticks it ran here.",
+                "maximum": 1200,
+                "minimum": 1,
+                "type": "integer"
+              },
               "session": {
                 "description": "A session id from session_open, such as `s1`.",
                 "type": "string"
@@ -5276,9 +5501,9 @@
           },
           "name": "netsim_reconnect",
           "permission": "net.simulate",
-          "summary": "Connects a disconnected client again, steps the session until the server has it and it predicts its pawn again (at most 1,200 ticks), and returns the ticks that took.",
+          "summary": "Connects a disconnected client again, steps the session until the server has it and it predicts its pawn again (at most 1,200 ticks), and returns the ticks that took. A call stops at 30 s of wall time, or at `max_ticks`, with `truncated` true, `connected` false and the ticks it ran in the call log; the reconnect is then pending, and the next netsim_reconnect for that client resumes it (no other client can start one until it finishes).",
           "title": "Reconnect a client",
-          "version": 1
+          "version": 2
         },
         {
           "examples": [
@@ -6793,6 +7018,63 @@
       ]
     },
     {
+      "name": "schema",
+      "summary": "The engine's script API and reflected type schemas: reflection's schema export, read a section at a time.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "The script API's functions"
+            },
+            {
+              "args": {
+                "prefix": "euc_weather",
+                "section": "types"
+              },
+              "title": "Weather's types"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "A type's $id, euc://schema/<path>/<version>.",
+                "type": "string"
+              },
+              "limit": {
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "prefix": {
+                "description": "Only entries whose path starts with it.",
+                "type": "string"
+              },
+              "section": {
+                "enum": [
+                  "functions",
+                  "script_types",
+                  "types"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "schema_read",
+          "permission": "catalogue.read",
+          "summary": "Reflection's schema export (format euc.reflect.schema_export, version 1) of the engine's script API registry. `section` picks `functions` (each script API function's path, id, signature, parameters, stability, since, docs and deprecation), `script_types` or `types` (every reflected type's JSON Schema at its `$id`, euc://schema/<path>/<version>), in path order, filtered by a path `prefix` and paged with `offset` and `limit` (next_offset is null on the last page). `id` returns one type by its `$id` instead. A game's own items are not in it.",
+          "title": "Read the script API and type schemas",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "script",
       "summary": "Compile the project's visual-script graphs (.mgraph), list their errors by node and pin, and hot-reload a graph into the server's script host.",
       "tools": [
@@ -6823,6 +7105,48 @@
           "permission": "asset.read",
           "summary": "Type-checks a graph and lowers it. Returns every error and warning with the node, pin or variable it is about (graph-level problems name none), and the entry and block counts when it compiles. Host items a game binds are not known here.",
           "title": "Compile a graph",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "graph": "content/scripts/door.mgraph"
+              },
+              "title": "Emit a compiled graph"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "context": {
+                "default": "euc_ecs::World",
+                "description": "The host context type, as a Rust path.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "graph": {
+                "description": "A .mgraph file relative to the project root, compiled now.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "description": "The module name; the graph file's stem by default.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "program_id": {
+                "description": "The program_id script_compile returned.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "script_emit_rust",
+          "permission": "asset.read",
+          "summary": "Writes a compiled graph as the Rust module the graph back end emits for shipping: a function per block, each op naming its node, and the program fingerprint the host checks before it runs the code. Pass the program_id script_compile returned, or a graph to compile now. Host items a game binds are not known here, so none is called directly.",
+          "title": "Emit a graph as Rust",
           "version": 1
         },
         {
@@ -7415,7 +7739,7 @@
             "additionalProperties": false,
             "properties": {
               "game": {
-                "description": "A game under engine/games/. Optional when the project has one game.",
+                "description": "A game under engine/games/, or the game whose own repository the project is. Optional when the project has one game.",
                 "type": "string"
               },
               "keys": {
@@ -7602,7 +7926,7 @@
             "additionalProperties": false,
             "properties": {
               "game": {
-                "description": "A game under engine/games/. Optional when the project has one game.",
+                "description": "A game under engine/games/, or the game whose own repository the project is. Optional when the project has one game.",
                 "type": "string"
               },
               "key": {
@@ -9953,6 +10277,188 @@
           "permission": "world.write",
           "summary": "Removes a running effect from the session's effect world and frees its pages and budget.",
           "title": "Stop an effect",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "voxel",
+      "summary": "Voxel fields: inspect bake files and baked fields, preview a baked field, bake through the cook, try edits.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "path": "content/maps/island.voxbake.ron"
+              },
+              "title": "Bake one file"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "description": "The content folder the bake's images are under, relative to the project root. Default `content`.",
+                "type": "string"
+              },
+              "path": {
+                "description": "A `.voxbake.ron` file, relative to the project root.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "voxel_bake",
+          "permission": "asset.write",
+          "summary": "Bakes a `.voxbake.ron` on the cook's step runner (the `euc.voxel.bake` step), into the project's derived-data cache, and reports the baked field as voxel_inspect does, the step's key, whether it was a cache hit, and whether the baked file beside the bake file is missing, the same or stale. It writes no project file: the next cook writes the baked file, from the cache, with its provenance.",
+          "title": "Bake a voxel bake file through the cook",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "edits": [
+                  {
+                    "raise": 2,
+                    "rect": [
+                      0,
+                      0,
+                      8,
+                      8
+                    ]
+                  }
+                ],
+                "path": "content/maps/island.voxbaked"
+              },
+              "title": "Raise a rectangle"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "edits": {
+                "items": {
+                  "type": "object"
+                },
+                "maxItems": 1024,
+                "minItems": 1,
+                "type": "array"
+              },
+              "mved": {
+                "description": "An MVED edit list as hex, of at most 1024 edits.",
+                "type": "string"
+              },
+              "path": {
+                "description": "A `.voxbaked` file, relative to the project root.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "voxel_edit",
+          "permission": "asset.read",
+          "summary": "Applies edits to a baked field (`.voxbaked`) in memory and reports the pixels they changed and the chunks they dirtied (the chunks a game would rebuild). Nothing is written. Give `edits`, a JSON list where each edit names one shape (`pixel` [x, y], `rect` [x, y, w, h], or `disc` [x, y] with `radius`) and one op (`set` a height or null for a hole, `raise` by signed steps, `paint` or `blend` [r, g, b, a]), or `mved`, an MVED edit list as hex, as a game's `encode_edits` writes it. Either list holds 1 to 1024 edits.",
+          "title": "Try an edit list on a baked voxel field",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "path": "content/maps/island.voxbake.ron"
+              },
+              "title": "A bake file"
+            },
+            {
+              "args": {
+                "path": "content/maps/island.voxbaked"
+              },
+              "title": "A baked field"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "A `.voxbake.ron` or `.voxbaked` file, relative to the project root.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "voxel_inspect",
+          "permission": "asset.read",
+          "summary": "For a bake file (`.voxbake.ron`): its settings with defaults filled in, the images it reads, and whether its baked field is beside it. For a baked field (`.voxbaked`): its size, columns and holes, voxel size and step, chunk size and count, each LOD level's chunks, quads, vertices and largest error, and its atlas's images. Paths are relative to the project root.",
+          "title": "Inspect a voxel bake file or baked field",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "path": "content/maps/island.voxbaked"
+              },
+              "title": "The whole field"
+            },
+            {
+              "args": {
+                "chunk": [
+                  1,
+                  0
+                ],
+                "path": "content/maps/island.voxbaked",
+                "view": "height"
+              },
+              "title": "One chunk's heights"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "chunk": {
+                "items": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "level": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path": {
+                "description": "A `.voxbaked` file, relative to the project root.",
+                "type": "string"
+              },
+              "view": {
+                "enum": [
+                  "colour",
+                  "height"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "voxel_preview",
+          "permission": "capture",
+          "summary": "A PNG of a baked field (`.voxbaked`), seen from above. `view` `colour` (default) is the field's texels at level 0, or a coarse LOD level's averaged image at `level` 1 or more (whole field only); `height` is each column's height as grey (the tallest white) with holes clear. `chunk` [x, y] crops level 0 to one chunk. A view larger than 4 MiB of texels (1024 by 1024) is refused: preview a chunk or a coarser level.",
+          "title": "Preview a baked voxel field",
           "version": 1
         }
       ]

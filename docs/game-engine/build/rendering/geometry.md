@@ -987,7 +987,7 @@ more so farther away (0.14, 0.20, 0.25 before; the bound counts the frame).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | REND-48 | todo |
+| P4w | M | REND-48 | review |
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling
 `reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). Each pass keeps its own bindings within the 5
@@ -1006,6 +1006,31 @@ by REND-48 if the recount shows nothing is left.
 tests among them; its entries leave VER-42's allow-list.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md).
+
+**Built.** REND-48's recount left three culls over 8; each now binds the scene's 3 storage
+buffers and 5 of its own:
+- The `InstanceCulling` table (`CullDataBuffer`) is an `Rgba32Uint` texture as wide as the
+  device's `max_texture_dimension_2d` (`cull_table_shape`), read by both culls through
+  `CULL_TABLE_WGSL` (`textureLoad` at the texture's own width, the floats by `bitcast`), not a
+  storage buffer. That takes `meshlet_cull` from 9 to 8. A table past width by limit entries fails
+  the frame in `prepare` with an error that says so, rather than dropping the cull data (C1 of
+  `reviews/p4w-pr919-review.md`); `cull_data_past_the_first_row_of_the_table_is_read` narrows the
+  table to 4 entries a row (`with_cull_table_width`) so the cull reads past row 0.
+- The two-pass cull's occlusion-culled candidates live in the view's stats buffer after its 16
+  stats words (`CANDIDATE_WORDS`), instead of the `geometry.late.candidates` graph buffer. Only a
+  two-pass view's buffer has room for them, one word a scene slot; a shadow or one-pass view's is
+  the 20 words alone (C2, checked by `shadow_views_cull_without_occlusion_and_skip_non_casters`). With the table, that takes `geometry.cull` and
+  `cull_late` from 10 to 8. The stats reader still reads the first 16 words.
+- The visibility-buffer variant binds 11 (`VIS_CULL_STORAGE_BUFFERS`, was 13) and stays the
+  `Caps`-chosen fast path Q1 allows; under a page's 8 the cull takes the path without records,
+  and `culled_visbuffer_matches_culled_deferred_on_the_shared_scene` checks that path's image
+  against deferred (VER-42's D2).
+- `only_the_visbuffer_variant_binds_past_webgpus_eight_storage_buffers` and
+  `the_meshlet_cull_binds_within_webgpus_eight_storage_buffers` hold the culls' storage
+  declarations to 8. `ci/web-storage-allow.ron` is empty, and xtask's `the_allow_list_is_empty`
+  holds it so (C3).
+- Evidence (`ci-logs/p4w/geom28-*.log`): euc_geometry's tests pass natively and under
+  `EUC_RHI_WEB_PROFILE=1` without a lifted count; `xtask web-storage` finds no pipeline over 8.
 
 ## Module rules for implementers
 

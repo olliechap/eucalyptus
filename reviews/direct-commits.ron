@@ -1,0 +1,126 @@
+// Commits on main that did not come through a pull request (BUILD-32). `xtask check-provenance`
+// reads main's first-parent history after `base`: each commit must be a pull request's merge or
+// squash, a docs-only done-sweep marking commit, or be listed here. `review` names the
+// retro-review that covers the commit (a path under `reviews/`, the project's review folder);
+// `None` means it is accounted for but waits for one, so a done sweep cannot mark the work
+// package it builds. Add an entry only with the ruling that asks for its retro-review.
+(
+    // The parent of the first opencode commit (KERN-32, 2026-11-27); batch30-ruling.md Q8.
+    base: "670d157f2325376ca9077eb2544d2364b8f7a9c8",
+    commits: [
+        (
+            sha: "b55c979e3fd30c88b55733e4277d49614bd823c9",
+            subject: "KERN-32 The job pool has no workers in a browser",
+            review: Some("reviews/done-sweep/retro-KERN-32.md"),
+            note: "Harness: opencode, no PR (batch30-ruling.md Q8); retro-review for batch32-ruling.md.",
+        ),
+        (
+            sha: "976f1965eb62512e425834c71b2beedf20d66c46",
+            subject: "BUILD-30 `xtask web`: build a game for the browser",
+            review: Some("reviews/done-sweep/retro-BUILD-30.md"),
+            note: "Harness: opencode, no PR (batch30-ruling.md Q8).",
+        ),
+        (
+            sha: "9ea294f97d0afb686655a87f5f1db20711e64679",
+            subject: "VER-31 Browser smoke in headless Chromium",
+            review: Some("reviews/done-sweep/retro-VER-31.md"),
+            note: "Harness: opencode, no PR (batch30-ruling.md Q8); the pre-merge.ron sign-off is Q1.",
+        ),
+        (
+            sha: "532ba0513f38e39a6734d71794f0cce2ac13f82c",
+            subject: "MEM-18 A browser memory budget profile",
+            review: Some("reviews/done-sweep/retro-MEM-18.md"),
+            note: "Harness: opencode, no PR (batch30-ruling.md Q8); the euc_memory architect approval is in the retro-review.",
+        ),
+        (
+            sha: "6c0e73967cf96e97e7e5010c3576f31807bb1e73",
+            subject: "BUILD-31 Browser builds link no TLS and pass the async-runtime check",
+            review: None,
+            note: "Harness: opencode, no PR; batch30-ruling.md 'For a later batch' asks for a retro-review.",
+        ),
+        (
+            sha: "02d133b79dddee40e0faeb23cd0ef30e2f7eb18e",
+            subject: "IO-16 Content over HTTP for a browser build",
+            review: Some("reviews/done-sweep/retro-IO-16.md"),
+            note: "Harness: opencode, no PR (batch30-ruling.md Q8).",
+        ),
+        (
+            sha: "94f8acc5c4d02c8c3989de27a8795c2787d8f30d",
+            subject: "AUD-19 Web Audio starts on the first gesture",
+            review: Some("reviews/done-sweep/retro-AUD-19.md"),
+            note: "Harness: opencode, no PR (batch30-ruling.md Q8).",
+        ),
+        (
+            sha: "ce8a35c9f397b7f94c56ed370add8ab893e78a2e",
+            subject: "PLAT-26 The page: canvas size, fullscreen, pointer lock and hidden tabs",
+            review: Some("reviews/done-sweep/retro-PLAT-26.md"),
+            note: "Harness: opencode, no PR (batch30-ruling.md Q8); retro-review for batch32-ruling.md.",
+        ),
+        (
+            sha: "7bc6ebb4ea14941cef6e090539e0c0418a9992bd",
+            subject: "APIPE-37 A browser client links no importers",
+            review: Some("reviews/done-sweep/retro-APIPE-37.md"),
+            note: "Harness: opencode, no PR (batch30-ruling.md Q8); the pre-merge.ron sign-off is Q1.",
+        ),
+        (
+            sha: "82285123fa63ec0e4e702f213b7e5f31b86d9d97",
+            subject: "PLAT-27 Saves in IndexedDB",
+            review: None,
+            note: "Harness: opencode, no PR; batch30-ruling.md 'For a later batch' asks for a retro-review.",
+        ),
+        (
+            sha: "4f0a6188b2f0a6372058f2eb825d7489e0b93553",
+            subject: "PLAT-25 Gamepads in a browser",
+            review: None,
+            note: "Harness: opencode, no PR; batch30-ruling.md 'For a later batch' asks for a retro-review.",
+        ),
+        (
+            sha: "86e6b3347e18d57137ca54e9b7d6c19b9297ce7f",
+            subject: "RHI-33 A WebGPU device on the page",
+            review: Some("reviews/done-sweep/retro-RHI-33.md"),
+            note: "Harness: opencode, no PR (batch30-ruling.md Q8); the euc_rhi sign-off is Q1.",
+        ),
+        (
+            sha: "ede9b467d0464c372161dd76c41f847a2bd786f7",
+            subject: "Fix main: a fault inside the crash handler ends the process with its own signal",
+            review: None,
+            note: "A 'Fix main' commit, Harness: opencode, no PR; batch30-ruling.md 'For a later batch' asks for a retro-review.",
+        ),
+        (
+            sha: "d43942c8b37e8ae41290a9713828e80dfee5da7a",
+            subject: "Fix main: hot reload sees a rewrite that keeps size and modified time",
+            review: None,
+            note: "A 'Fix main' commit, Harness: opencode, no PR; batch30-ruling.md 'For a later batch' asks for a retro-review.",
+        ),
+        (
+            sha: "c183e64fef976042dba9bf3e3047fd1da559f63a",
+            subject: "Fix main: a wall-clock UDP step may run more ticks than it waits for",
+            review: None,
+            note: "A 'Fix main' commit, Harness: opencode, no PR; batch30-ruling.md 'For a later batch' asks for a retro-review.",
+        ),
+        (
+            sha: "c204d906d638051ebc980a133e8a690dc5c1769e",
+            subject: "Fix main: starter tests name a local repository by a real file URL",
+            review: None,
+            note: "A 'Fix main' commit, Harness: opencode, no PR; batch30-ruling.md 'For a later batch' asks for a retro-review.",
+        ),
+        (
+            sha: "1744ce62678979007449032eaef6c4d0101314a6",
+            subject: "MCP-34 The 2D starter's web check",
+            review: None,
+            note: "Harness: opencode, no PR; batch30-ruling.md 'For a later batch' asks for a retro-review.",
+        ),
+        (
+            sha: "869018f63df77f4fd346c129293d073ce841d0d0",
+            subject: "PKG-24 A web package for static hosts",
+            review: Some("reviews/done-sweep/retro-PKG-24.md"),
+            note: "Harness: opencode, no PR (batch30-ruling.md Q8); retro-review for batch32-ruling.md.",
+        ),
+        (
+            sha: "625d301102446ad50f0ace1b757287c98e037057",
+            subject: "Done sweep: mark batch 27 part C done; file UI-18 and SET-13",
+            review: Some("reviews/done-sweep/batch27-ruling-C.md"),
+            note: "A done-sweep marking commit that also changes verify/baselines/reference/euc_weather.json: the bench_regions metric text, approved as P24.",
+        ),
+    ],
+)

@@ -9,6 +9,8 @@ mod cross_build;
 mod debug_test;
 mod det_math;
 mod determinism;
+mod direct_commits;
+mod doc_lint;
 mod filing;
 mod fuzz;
 mod gpu;
@@ -55,6 +57,9 @@ fn main() {
         Some("mutants") => run_mutants(args.collect()),
         Some("miri") => miri(args.collect()),
         Some("check-plan") => check_plan(),
+        Some("check-provenance") => check_provenance(args.collect()),
+        Some("rustdoc") => rustdoc_cmd(args.collect()),
+        Some("fuzz-clippy") => fuzz_clippy_cmd(args.collect()),
         Some("loc-keys") => loc_keys(args.collect()),
         Some("check-hot-reload") => check_hot_reload(args.collect()),
         Some("codegen") => codegen(false),
@@ -100,6 +105,9 @@ fn main() {
             eprintln!("       {}", mutants::USAGE);
             eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
             eprintln!("       cargo run -p xtask -- check-plan");
+            eprintln!("       {}", direct_commits::USAGE);
+            eprintln!("       {}", doc_lint::RUSTDOC_USAGE);
+            eprintln!("       {}", doc_lint::FUZZ_CLIPPY_USAGE);
             eprintln!(
                 "       cargo run -p xtask -- loc-keys [--list] [--rust <dir>]... [--strings <dir>]..."
             );
@@ -623,6 +631,25 @@ fn miri(args: Vec<String>) {
         eprintln!("ci: euc_ecs's chunk storage failed under Miri");
         std::process::exit(1);
     }
+    // The browser build's whole-block ranges (placeholder base, block taken at the first
+    // commit, refused takes, drops before any commit), on the Miri heap (MEM-20).
+    let ok = miri_cargo(&[
+        "miri",
+        "test",
+        "-p",
+        "euc_memory",
+        "--lib",
+        "--",
+        "whole_block",
+        "a_web_cell",
+    ])
+    .env("RUSTFLAGS", "--cfg euc_web_memory")
+    .status()
+    .is_ok_and(|status| status.success());
+    if !ok {
+        eprintln!("ci: euc_memory's browser ranges failed under Miri");
+        std::process::exit(1);
+    }
 }
 
 /// Runs the pre-merge pipeline, `ci/pre-merge.ron`, in its order and stops at the first step
@@ -1128,6 +1155,86 @@ fn verify_provenance(args: Vec<String>) {
         }
         Err(err) => {
             eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// BUILD-32: every commit on main after the recorded base came through a pull request, is a
+/// docs-only done-sweep marking commit, or is listed in `reviews/direct-commits.ron`. With
+/// `--wp <ID>`, also fails when a commit that builds the work package waits for its
+/// retro-review, so a done sweep does not list it for marking.
+fn check_provenance(args: Vec<String>) {
+    let repo = workspace_root().join("..");
+    let mut git_ref = None;
+    let mut wp = None;
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--ref" => git_ref = it.next(),
+            "--wp" => wp = it.next(),
+            _ => {
+                eprintln!("usage: {}", direct_commits::USAGE);
+                std::process::exit(2);
+            }
+        }
+    }
+    let git_ref = git_ref.unwrap_or_else(|| direct_commits::default_ref(&repo));
+    let report = match direct_commits::check(&repo, &git_ref) {
+        Ok(report) => report,
+        Err(err) => {
+            eprintln!("check-provenance: {err}");
+            std::process::exit(1);
+        }
+    };
+    print!("{}", report.text());
+    let mut ok = report.ok();
+    if let Some(wp) = wp {
+        let building = report.building(&wp);
+        let unreviewed: Vec<_> = building.iter().filter(|c| !c.route.reviewed()).collect();
+        if unreviewed.is_empty() {
+            println!(
+                "{wp}: {} building commits after the base, each reviewed",
+                building.len()
+            );
+        } else {
+            for c in &unreviewed {
+                println!(
+                    "{wp}: {} is not reviewed ({}); do not list {wp} for marking",
+                    &c.sha[..10],
+                    c.subject
+                );
+            }
+            ok = false;
+        }
+    }
+    if !ok {
+        std::process::exit(1);
+    }
+}
+
+/// BUILD-36: the workspace's docs with rustdoc warnings as errors, and the crates whose own
+/// default features hide a broken link documented alone.
+fn rustdoc_cmd(args: Vec<String>) {
+    let result = doc_lint::manifest_arg(&args, &workspace_root().join("Cargo.toml"))
+        .and_then(|manifest| doc_lint::rustdoc(&manifest, doc_lint::DOCUMENTED_ALONE, None));
+    match result {
+        Ok(()) => println!("rustdoc ok"),
+        Err(err) => {
+            eprintln!("rustdoc: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// BUILD-36: clippy over the fuzz workspace, with the engine's toolchain.
+fn fuzz_clippy_cmd(args: Vec<String>) {
+    let result = doc_lint::manifest_arg(&args, &workspace_root().join("fuzz/Cargo.toml"))
+        .and_then(|manifest| doc_lint::fuzz_clippy(&manifest, None));
+    match result {
+        Ok(()) => println!("fuzz clippy ok"),
+        Err(err) => {
+            eprintln!("fuzz-clippy: {err}");
             std::process::exit(1);
         }
     }

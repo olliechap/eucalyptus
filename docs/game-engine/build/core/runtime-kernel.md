@@ -610,7 +610,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | IO-12 | todo |
+| P4 | S | IO-12 | review |
 
 **Scope.** After IO-12 a windowed game has the client's pool (content decode) and its `App`'s
 pool, each `kernel.workers` threads. `App` can be built over an existing `Arc<JobSystem>`, and the
@@ -621,6 +621,36 @@ those modes). Test: a windowed client with an `App` runs `kernel.workers` worker
 
 **Spec.** Module spec items 4, 8 and 16; [io-streaming](../../modules/assets/io-streaming.md),
 Threading.
+
+**Tests.** `euc_client` `the_games_app_shares_the_clients_job_pool`: a client with
+`kernel.workers` 3 and the game's `App` from `Client::app` share one pool of three workers; the
+app dropping first leaves the client's jobs running; a shuffled app has a pool of its own. The
+kernel's own tests unchanged.
+
+**Done when.** `cargo test -p euc_kernel -p euc_client`; `cargo run -p xtask -- ci`.
+
+**Built (review).** Provisional on: nothing.
+
+- `euc_kernel::App` holds its pool as `Arc<JobSystem>`. `App::with_jobs(desc, jobs)` builds an
+  app over a pool the process already runs, taken as it is (its workers and mode were its
+  maker's), and `App::shared_jobs` hands the pool out for a simulation resource. `App::new` is
+  `with_jobs` over a new pool, as before. The pool now drains when its last owner drops.
+- `euc_client::Client::app(desc)` builds the game's `App` on the client's pool, so content
+  decode, the simulation and the client's jobs share `kernel.workers` threads; a world shares it
+  too with `SimJobs(Arc::clone(client.jobs()))`, which `PhysicsPlugin` then keeps instead of
+  making its own.
+- The modes, decided: the client's pool already runs in the game's mode, with Shuffle made
+  Deterministic (IO-12), so Normal and Deterministic share it. In Deterministic mode the decode
+  jobs take their place in the one spawn order beside the simulation's, which keeps the
+  simulation's own jobs in their order. `JobMode::Shuffle` keeps a second pool for the app: a
+  shuffled pool has no workers and runs only the jobs someone waits for, and nothing waits for
+  streaming decode.
+
+Still open:
+- The new-game scaffold's program does not build an `App` beside its window yet (the window
+  and Play's Simulate are separate paths), so nothing a starter writes calls `Client::app`;
+  a game that runs both uses it.
+
 
 ### KERN-16 2D clients without the world stack
 
@@ -1144,7 +1174,8 @@ panic's unwind); `euc_replication` `tests/handshake.rs`
 `a_recording_is_finished_by_the_shutdown_hook_not_the_drop` (the file is whole while the server
 is still alive) and `a_recording_left_by_a_panic_is_finished_by_the_drop`, and
 `the_shutdown_hook_waits_at_least_the_floor_and_at_most_the_limit`. Not built: draining
-jobs against the limit and logging jobs still running (the pool drains when the app drops).
+jobs against the limit and logging jobs still running (the pool drains when its last owner drops,
+which since KERN-15 may be the client and not the app).
 
 ### KERN-28 Every standard material domain in the game client
 
@@ -1385,7 +1416,7 @@ the new paths; the deterministic and shuffle orders unchanged from main (a golde
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | KERN-10, TELE-23 | todo |
+| P4m | M | KERN-10, TELE-23 | review |
 
 **Goal.** Filed by TELE-23 (`reviews/p4m-b14-plan-ruling.md`, Q1 and T1). No engine crate runs a
 networked client loop or a dedicated server: a game's host owns the endpoint, the transport,
@@ -1413,15 +1444,32 @@ off, they send none.
 loop); [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) ("Network and session
 events").
 
+**Built (review).** Provisional on: TELE-23 (done). Both hosts own their driver and step it once a tick, after the endpoint's poll, with what that poll produced.
+- **Client, `euc_client::NetClientLoop`** (new `net` feature, on by default: the default client already links transport through `online` and physics through `world`, so it adds netcode and replication; without default features the client links no networking crate, as `xtask check-server`'s lean row requires). `NetClientLoop::connect(NetClientDesc, source)` takes a bound client endpoint and the connect token from online services, connects on transport's clock, and runs transport's plugin, replication's client, netcode's client and the client world's schedule (`CLIENT_SCHEDULE`) on a headless `App` of its own. `frame(dt, &TelemetryClient)` runs one frame, then steps its `ClientNetTelemetry` with that frame's poll, netcode's `PredictionStats` (through `NetcodeClient::inspect`) and the world's `InterpolationClock`. `quit` disconnects with `Closed`, flushes, polls once more so the driver reports `net.disconnect`, and shuts the app down; `Drop` closes an unquit connection without reporting.
+- **Dedicated server, `euc_telemetry::DedicatedServerHost`** (telemetry's `server_host` feature, which turns on `net`; `net` now also names its kernel, ECS, input and replication edges; netcode already linked them, so a server's build gains no package). `DedicatedServerHost::new(DedicatedServerDesc)` builds an `AppMode::Server` app with the game's bound server endpoint, replication's `DedicatedServer` plugin, netcode's server plugin, `local_seats` opened in its `LocalSeats`, and the world schedule (`SERVER_SCHEDULE`); `run` is `App::run_server`, `step_ticks` is `App::step_net_ticks`. Its `TelemetryClient` is opened from `ServerTelemetryDesc` (operator settings, registry, build) with `SessionId::for_this_run()`, which the desc cannot set, and a `ServerNetTelemetry` is stepped in `NetReceive` at order 5 (`SERVER_TELEMETRY`), after `transport.poll` (0) and before replication (10) and netcode (20).
+- **Where the server host lives.** In `euc_telemetry`: a host that owns a `TelemetryClient` sits at or above telemetry's layer (5); `euc_client` is a client crate that links winit and the renderer, which a dedicated server must not; and a crate of its own (for example `euc_server` at layer 6) is a new `layers.ron` row, a protected change. Telemetry with `net` is the one existing crate the layers and `check-server` allow.
+- **Security.** Neither host makes a key or reads a token's contents: the game binds the endpoint with its own key and the client passes the token it was given to `Endpoint::connect`. Only the existing transport token and crypto paths are used. The tests mint their token with `TokenMinter` from keys derived from fixed strings, as the netcode and TELE-23 tests do, on loopback only.
+- **Tests.** `euc_client/tests/net_hosts.rs` (`required-features = ["net"]`, so the workspace's tests run it): a server host with two local seats and a client loop over transport's in-memory loopback, 300 ticks at 60 Hz with telemetry on. The client sends `net.connect` (handshake measured, MTU), `net.stats` and `net.prediction` at 1 Hz with the expected props, and on quit at 4 s `net.disconnect` with reason `closed`; the server sends `net.server` five times with the expected props, `bots` 2, connections 0, 1, 1, 1, 0, one connect, one disconnect and no timeout; no address, port, client id or token is in any event. With consent off, or `telemetry.upload` off, neither keeps any. The server host also runs ten ticks on `App::run_server` with a `ManualLoopClock`, keeping one `net.server` whose session is `SessionId::for_this_run()`.
+- **Docs.** `docs/games.md` "Network telemetry" says the engine's hosts step the drivers; the runtime kernel's and telemetry's Implementation status and `progress.md` are updated. `xtask/src/server.rs`'s lean-row comment now says the client's default `net` feature turns telemetry's `net` on.
+
+Still open:
+- Person check: the networking review the module rules ask for (network-lead): the connect and quit paths, the token handed to `Endpoint::connect` unread, and the telemetry step's place between `transport.poll` and replication's receive.
+- Ruled (#932 review, M1, delegated architect, `reviews/p4m-pr932-review-sec.md`): the host stays in `euc_telemetry` for now, behind its own `server_host` feature rather than plain `net`, and KERN-38 moves it into a dedicated server-host crate with its `layers.ron` row, reviewed when it lands. `xtask check-server`'s `SERVER_BUILDS` rows check telemetry with `net` and with `server_host`, each with and without `https`, for presentation code and async runtimes (L1).
+- Person check (accepted, #932 review): `net` on by default in `euc_client`; KERN-39 adds a browser-build row for it.
+- `engine/ci/pre-merge.ron`'s comment on "clippy telemetry net" still says no workspace crate turns `net` on; it is a protected path, left as it is.
+- Neither host ticks the `TelemetryClient`'s uploader: the operator sets and ticks the server's (`telemetry()`), and the client's is the game client's as before.
+
 ### KERN-36 A small scope's wake and wait floor
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | KERN-34 | todo |
+| P4m | XS | KERN-34 | review |
 
 **Goal.** Filed by the KERN-34 review (`reviews/p4m-b14a-pr834-review.md`, N3). A scope of 32 small jobs on a 3-worker pool takes about 240 µs however little the jobs do, on main before KERN-34 as after it: the waiting thread's `finish_scope` sleeps in a 200 µs `wait_timeout` when it finds nothing to run (new queued work does not signal that condvar), and an idle worker has to be woken for each batch. Find where the floor comes from with the profiler hooks, and cut it: for example signal the scope's condvar when its last job lowers the count (it does) and wake a worker per batch rather than per job, or spin briefly before the timed wait. The deterministic and shuffle orders must not change.
 
 **Tests.** A release measurement of a 32-job scope and `parallel_for` before and after, interleaved, logged; the KERN-31 and KERN-34 order goldens and `scope_alloc.rs` unchanged; Miri on any changed wait path.
+
+**Built (review).** Measured with `tests/scope_wake.rs` (`bench_scope_wake`, ignored, release: a 32-job scope and a 32-part `parallel_for` on 3 workers, 2,000 calls back to back and after 1 ms idle). The floor was the caller's own wait: with its queue empty and a few jobs still running on workers, `finish_scope` parked on the scope's condvar, and in this container the wake-up after the last job's notify came no sooner than the 200 µs timeout. A 20 µs timeout alone took the back-to-back scope from 257 µs to 8 µs, which located it. Changes: `finish_scope` first looks for the end and for queued work 256 times, with 32 spin-loop hints between looks (at most 8,192 hints, about 0.35 ms on recent x86 cores), before it parks as before, and only on a pool with workers and more than one CPU (`scope_spin_rounds`, PR #915 review C2: with no workers nothing else finishes a job, and on one CPU the spin would hold the core the workers need); `parallel_for`, `parallel_chunks_mut` and `parallel_rows` queue all their parts under one lock and wake at most one parked worker a part (`enqueue_batch`, the `Normal` mode with workers only; the ordered modes and a pool with no workers queue each in turn as before); and the queue counts parked workers, so a job queued into an empty queue wakes one only if one is parked, a job queued behind others wakes none, and a worker that takes a job and leaves more wakes the next. The order modes are unchanged: the deterministic and shuffle paths queue and run as before, and the KERN-31 and KERN-34 tests and `scope_alloc.rs` pass unchanged; `xtask miri` passes, with two new tests in `scope.rs`: `a_scope_spins_only_with_workers_on_more_than_one_cpu` and `batched_parts_and_parked_wakes_run_every_job_once`. Medians on this container (4 cores, release, interleaved runs), before and after: 32 spawns back to back 257 and 19 to 37 µs, after 1 ms idle 60 and 34 to 39 µs (p90 304 and 42 to 58); 32-part `parallel_for` back to back 298 and 26 µs, after idle 64 and 34 to 42 µs. A back-to-back spawn p90 still reaches 300 µs in some runs, when the spin runs out before the last job ends.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
 
@@ -1429,7 +1477,7 @@ events").
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MEM-13 | todo |
+| P4 | S | MEM-13 | review |
 
 **Goal.** Filed by the MEM-13 done ruling (`reviews/done-sweep/batch31-ruling.md` F1). MEM-13's open kernel half and
 `reviews/done-sweep/conformance-ruling-2.md` C2, which MEM-13's entry says "a kernel WP should
@@ -1444,6 +1492,124 @@ KERN-34 order goldens unchanged.
 
 **Spec.** [memory.md](../../modules/core/memory.md) ("Budgets and pressure"),
 [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop, jobs).
+
+**Built (review).** `App::run_server` claims `MemorySystem::claim_frame` when it starts, calls
+`FrameOwner::end_frame` once a tick (after the tick's phases, before `on_tick`) and releases the
+frame when it returns; when another owner holds it, the run goes without and ends no frame. Every
+job runs under `euc_memory::with_tag` of its `JobDesc::tag`: the pool's `Job` carries the tag and
+`Job::run` wraps the work in it, so handle jobs, boxed and inline scoped jobs and batch parts
+(`PARALLEL_DESC`'s `Kernel`) are all charged to their tag, on a worker or run inline, and the
+caller's own tag is restored after an inline run. Neither path allocates: `server_loop_allocates_nothing_per_tick`
+and the KERN-31 and KERN-34 allocation and order tests pass unchanged. Tests: `tests/server_memory.rs`
+(alone in its binary, since the frame is one per process): five ticks end five memory frames, a
+refusal with a hold of 3 reads Hard for three ticks and then Ok, the run lets the frame go, and a
+run while another owner holds it ends none; `tests/job_tags.rs` (with `EucAllocator` installed):
+a spawned job and a scoped job tagged `MemTag::Audio` that allocate show in
+`tag_stats(MemTag::Audio)`, with 0 and 2 workers, and the caller keeps its tag after an inline run.
+
+### KERN-38 The dedicated-server host in a crate of its own
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | KERN-35 | todo |
+
+**Goal.** Filed by the #932 ruling on M1 (`reviews/p4m-pr932-review-sec.md`). KERN-35 put the
+engine's dedicated-server host (`DedicatedServerHost`) in `euc_telemetry`, behind its
+`server_host` feature. So a build-ops telemetry crate owns the server's app, replication,
+netcode, local seats and world schedule. The ruling accepts that for now, and asks for the host
+to move into a dedicated server-host crate (for example `euc_server`).
+
+**Scope.**
+- A new `server`-side crate holds the host, and it depends on telemetry's `net` for the driver.
+- Its `engine/layers.ron` row is a protected change, reviewed when it lands.
+- `euc_telemetry` drops `server_host` and the host's edges that only the host needs.
+- `xtask check-server`'s `SERVER_BUILDS` rows follow it.
+- `euc_client`'s `net_hosts` test uses the new crate.
+- `docs/games.md` and the specs name the new home.
+
+**Done when.** The host and its tests run from the new crate; `check-deps` and `check-server`
+pass; `cargo run -p xtask -- ci` passes.
+
+**Review.** The `layers.ron` row (architect). Networking code gets a person's review.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop), KERN-35.
+
+### KERN-39 A browser-build check of the client's default `net`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | KERN-35 | todo |
+
+**Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-sec.md`, L2). `xtask
+check-server`'s `WEB_BUILDS` resolve `euc_client` with `[]` and `["world", "online"]` only.
+KERN-35 put `net` in the client's defaults. So a browser game that keeps the defaults minus
+`https` and `opus` gets replication and netcode on wasm32, and no row checks that build for TLS,
+async runtimes or compiling on wasm32.
+
+**Scope.** Do one of:
+- Add `("euc_client", &["world", "online", "net"])` to `WEB_BUILDS`, plus a wasm32 `cargo check` of it in the pre-merge pipeline (`ci/pre-merge.ron` is protected: qa-lead).
+- Or say in `docs/games.md` that browser builds turn `net` off until WebTransport hosts (TRAN-34, TRAN-35) are covered.
+
+**Done when.** The row is in `check-server` and passes, or the docs say it. Either way,
+`cargo run -p xtask -- ci` passes.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (game client), KERN-35.
+
+### KERN-40 Partial telemetry consent through the networked hosts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | KERN-35 | todo |
+
+**Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-sec.md`, L3). KERN-35's
+`net_hosts.rs` covers full consent, consent off and upload off through both hosts. Partial
+consent is covered only at the driver level (TELE-23): Session allowed, Perf not.
+
+**Tests.** Through both hosts over loopback, with Session allowed and Perf not:
+- the client keeps `net.connect` and `net.disconnect`, and no `net.stats` or `net.prediction`;
+- the server keeps what its `net.server` class allows.
+
+**Done when.** The test passes; `cargo test -p euc_client` passes.
+
+**Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) ("Network and
+session events"), KERN-35.
+
+### KERN-41 An app on a shared pool gets the pool it asked for
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | KERN-15 | review |
+
+**Goal.** Filed by the #935 post-merge review (`reviews/p4-pr935-postmerge-review.md`, F1 to F3).
+`Client::app` built the game's app on the client's pool whatever `desc.job_mode` and
+`desc.workers` asked for (Shuffle aside), so an app asked to be deterministic on a Normal client
+ran Normal with no error. Nothing showed that a deterministic app's jobs keep their order now
+that decode jobs share its pool, and the KERN-27 text still said the pool drains when the app
+drops.
+
+**Built (review).** `App::with_jobs`, and so `Client::app`, refuses with
+`KernelError::JobPoolMismatch` (the mode and workers asked for, and the pool's) when
+`desc.job_mode` is not the pool's mode, or `desc.workers` is set to a count the pool does not
+run in that mode. `Client::app` still gives a Shuffle app a pool of its own. The KERN-27 entry
+and the module spec say the pool drains when its last owner drops. Tests:
+- `euc_kernel` `a_deterministic_app_on_a_shared_pool_keeps_its_order_under_decode_traffic`: a
+  Deterministic or wrong-count app is refused on a Normal pool of 3; on a shared Deterministic
+  pool of 3, the app's 96 nested jobs end in the order a pool of its own gives, run after run,
+  while another thread spawns and waits on decode jobs on the same pool, until at least 20 of
+  them have run among the app's (0 failures in 300 runs).
+- `euc_client` `the_games_app_shares_the_clients_job_pool` adds the two refusals through
+  `Client::app`.
+
+Physics (PHYS-44, #936) takes a pool and builds no app: `SimJobs::of_app` hands a world the pool
+of an app that has already passed this check, and `PhysicsPlugin::with_jobs` takes the pool it is
+given. A world given no pool still gets a Normal shared pool in a Deterministic app; PHYS-46
+is filed for that.
+
+Still open: the review's Info notes (a game that reserves the client's pool sizes `queue_depth`
+for decode bursts as well as a wave; the client-dropped-first case) are left for IO-12 and the
+game's wiring of `Client::app`.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (KERN-15).
 
 ## Module rules for implementers
 

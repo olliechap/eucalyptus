@@ -532,7 +532,8 @@ impl RelevancyPolicy for VisibilityPolicy {
             .map_or(cap, |c| ((c + (k + 2) as f64) / hz).min(cap));
         let peek = f64::from(viewer.horizontal) * t + view_side;
         let rise = f64::from(viewer.jump_apex).min(f64::from(viewer.up) * t);
-        let hearing2 = f64::from(self.tuning.hearing_m).powi(2);
+        let hearing_m = f64::from(self.tuning.hearing_m);
+        let hearing2 = hearing_m * hearing_m;
 
         let filter = QueryFilter::default()
             .layers(self.blocking_layers)
@@ -569,7 +570,8 @@ impl RelevancyPolicy for VisibilityPolicy {
             let moving = world
                 .get::<ServerMotion>(c.source)
                 .map_or(0.0, |m| f64::from(m.noise_radius_m.max(0.0)));
-            let d2 = sub(at.0, eye.0).length().powi(2);
+            let d = sub(at.0, eye.0).length();
+            let d2 = d * d;
             if d2 <= hearing2
                 || d2 <= moving * moving
                 || frame.heard_since(c.source, eye, heard_from)

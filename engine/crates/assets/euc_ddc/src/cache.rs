@@ -35,12 +35,95 @@ pub const DROP_FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum DdcError {
     #[error("{path}: {reason}")]
     Io { path: String, reason: String },
-    /// `ddc.shared_url` names something this build cannot open.
-    #[error("shared cache address {url:?}: {reason}")]
+    /// `ddc.shared_url` names something this build cannot open. Build it with
+    /// [`DdcError::shared_url`], which takes any user and password out of the address; the
+    /// message takes them out again, for a value built by hand.
+    #[error("shared cache address {:?}: {reason}", redact_address(url))]
     SharedUrl { url: String, reason: String },
 }
 
+/// `url` with whatever could be a secret taken out, so an error or a log line never prints a
+/// password or token someone wrote into `ddc.shared_url` (APIPE-44). An address with either is
+/// refused, and the refusal quotes the address.
+///
+/// - The user and password go by structure, not by which characters they hold: no part of a
+///   valid address holds an `@`, so everything after the scheme up to the last `@` goes
+///   (`https://u:p@host/x` is `https://<redacted>@host/x`), whatever `/`, `?`, `#`, `&` or
+///   space the password has. An address nested in `?endpoint=` is covered by the same cut.
+/// - A query keeps only the s3 settings that are never secret, when they are well formed (a
+///   `region` of lowercase letters, digits and dashes, a `style` of `path` or `virtual`, and an
+///   `endpoint` that starts with `http://` or `https://` and has no query of its own); a
+///   malformed value of one of those is `<redacted>`, and any other pair is `<redacted>` whole,
+///   its name included, so a `?access_token=…`, a secret pasted as a name, or a secret pasted
+///   into the wrong setting never prints (APIPE-46). A fragment is `#<redacted>`.
+///
+/// Text with no `scheme://`, a folder path, is returned as it is.
+pub fn redact_address(url: &str) -> String {
+    let Some(i) = url.find("://") else {
+        return url.to_string();
+    };
+    let (head, rest) = url.split_at(i + 3);
+    let rest = match rest.rfind('@') {
+        Some(at) => format!("<redacted>{}", &rest[at..]),
+        None => rest.to_string(),
+    };
+    let (rest, fragment) = match rest.split_once('#') {
+        Some((before, _)) => (before, "#<redacted>"),
+        None => (rest.as_str(), ""),
+    };
+    let rest = match rest.split_once('?') {
+        Some((location, query)) => {
+            let pairs: Vec<String> = query
+                .split('&')
+                .map(|pair| match pair.split_once('=') {
+                    Some(("style", value @ ("path" | "virtual"))) => format!("style={value}"),
+                    Some(("region", value))
+                        if value
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
+                    {
+                        format!("region={value}")
+                    }
+                    Some(("endpoint", value)) if is_endpoint(value) => {
+                        format!("endpoint={value}")
+                    }
+                    Some((name @ ("style" | "region" | "endpoint"), _)) => {
+                        format!("{name}=<redacted>")
+                    }
+                    // Any other name may itself be a pasted secret: the pair goes whole.
+                    Some(_) => "<redacted>".to_string(),
+                    None if pair.is_empty() => String::new(),
+                    None => "<redacted>".to_string(),
+                })
+                .collect();
+            format!("{location}?{}", pairs.join("&"))
+        }
+        None => rest.to_string(),
+    };
+    format!("{head}{rest}{fragment}")
+}
+
+/// Whether a `?endpoint=` value is shown: an `http://` or `https://` address with no query of
+/// its own. Any other value, a secret pasted into the wrong setting, is not.
+fn is_endpoint(value: &str) -> bool {
+    let scheme = |s: &str| {
+        value
+            .get(..s.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(s))
+    };
+    (scheme("http://") || scheme("https://")) && !value.contains('?')
+}
+
 impl DdcError {
+    /// A [`DdcError::SharedUrl`] for `url`, its user and password taken out
+    /// ([`redact_address`]).
+    pub fn shared_url(url: &str, reason: impl Into<String>) -> Self {
+        DdcError::SharedUrl {
+            url: redact_address(url),
+            reason: reason.into(),
+        }
+    }
+
     pub(crate) fn io(path: &Path, err: std::io::Error) -> Self {
         DdcError::Io {
             path: path.display().to_string(),
@@ -528,7 +611,7 @@ impl DerivedDataCache {
         self.shared.as_ref().map(|s| (s.cache.describe(), s.write))
     }
 
-    /// Whether the shared cache failed [`SHARED_ERROR_LIMIT`] times in a row and is being left
+    /// Whether the shared cache failed `SHARED_ERROR_LIMIT` times in a row and is being left
     /// alone until the cache is reopened.
     pub fn shared_offline(&self) -> bool {
         self.shared
@@ -768,6 +851,84 @@ impl DerivedDataCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_never_prints_its_password() {
+        let cases = [
+            ("https://user:pw@host/ddc", "https://<redacted>@host/ddc"),
+            ("https://pw@host", "https://<redacted>@host"),
+            ("https://user:p/w@host/ddc", "https://<redacted>@host/ddc"),
+            ("s3://key:pw@bucket/p", "s3://<redacted>@bucket/p"),
+            // A password with any of ? # & or a space is cut by the last @, not at them.
+            ("https://u:p?w@host/ddc", "https://<redacted>@host/ddc"),
+            ("https://u:p#w@host/ddc", "https://<redacted>@host/ddc"),
+            ("https://u:p&w@host/ddc", "https://<redacted>@host/ddc"),
+            ("https://u:p w@host/ddc", "https://<redacted>@host/ddc"),
+            ("https://u:p@w@host", "https://<redacted>@host"),
+            // A nested endpoint's user and password go with everything before them.
+            (
+                "s3://b?region=x&endpoint=https://u:pw@h:9000&style=path",
+                "s3://<redacted>@h:9000&style=path",
+            ),
+            // A query keeps only what is never secret.
+            (
+                "s3://b/p?region=eu-west-1&endpoint=https://h:9000&style=path",
+                "s3://b/p?region=eu-west-1&endpoint=https://h:9000&style=path",
+            ),
+            (
+                "https://host/ddc?access_token=pw&x",
+                "https://host/ddc?<redacted>&<redacted>",
+            ),
+            // A name that is not one of the three settings goes whole (APIPE-46, N6).
+            (
+                "https://host/ddc?SECRETNAME=x",
+                "https://host/ddc?<redacted>",
+            ),
+            (
+                "s3://b?SECRETNAME=x&region=us-east-1",
+                "s3://b?<redacted>&region=us-east-1",
+            ),
+            ("s3://b?X-Amz-Signature=pw", "s3://b?<redacted>"),
+            // An endpoint is kept only when it is an http or https address.
+            ("s3://b?endpoint=SECRETVALUE", "s3://b?endpoint=<redacted>"),
+            (
+                "s3://b?endpoint=ftp://SECRETVALUE",
+                "s3://b?endpoint=<redacted>",
+            ),
+            (
+                "s3://b?endpoint=https:SECRETVALUE",
+                "s3://b?endpoint=<redacted>",
+            ),
+            (
+                "s3://b?style=virtual&region=ap-south-2&endpoint=http://minio.local:9000",
+                "s3://b?style=virtual&region=ap-south-2&endpoint=http://minio.local:9000",
+            ),
+            (
+                "s3://b?endpoint=https://h?token=pw",
+                "s3://b?endpoint=<redacted>",
+            ),
+            ("https://host/ddc#pw", "https://host/ddc#<redacted>"),
+            (
+                "s3://b?region=PW&style=pw",
+                "s3://b?region=<redacted>&style=<redacted>",
+            ),
+            ("https://host/ddc", "https://host/ddc"),
+            ("/mnt/team@home/ddc", "/mnt/team@home/ddc"),
+            ("", ""),
+        ];
+        for (url, shown) in cases {
+            assert_eq!(redact_address(url), shown);
+            assert!(!redact_address(url).contains("SECRET"), "{url}");
+        }
+        let by_hand = DdcError::SharedUrl {
+            url: "https://user:pw@host".into(),
+            reason: "refused".into(),
+        };
+        assert!(!by_hand.to_string().contains("pw"), "{by_hand}");
+        let built = DdcError::shared_url("https://user:pw@host", "refused");
+        assert!(!format!("{built:?}").contains("pw"));
+        assert_eq!(built.to_string(), by_hand.to_string());
+    }
     use crate::shared::FolderShare;
 
     pub(crate) fn scratch(name: &str) -> PathBuf {

@@ -34,8 +34,8 @@ use euc_rhi::{
     LatencyReport, RhiSettings, StagingTelemetry, Swapchain, SwapchainDesc,
 };
 use euc_settings::{
-    device_facts, renderer_tier, FrameCap, Page, PlayerSettings, PlayerSettingsDesc,
-    RebindProgress, ScreenCommand, ScreenEffect, ScreenState,
+    device_facts, renderer_tier, start_device_facts, FrameCap, Page, PendingFacts, PlayerSettings,
+    PlayerSettingsDesc, RebindProgress, ScreenCommand, ScreenEffect, ScreenState,
 };
 use euc_telemetry::TelemetryClient;
 use euc_ui::{ReactiveCx, UiFrameOutput, UiTree};
@@ -322,14 +322,15 @@ impl OpenWindow {
             first_launch,
             window,
         } = self;
+        let mut gpu_facts = None;
         if first_launch {
             let facts = device_facts(&device);
             // Without facts there is no recommended preset; say why, never silently (#907 C2).
+            // A page cannot wait for the timed pass, so it times it over the next frames and
+            // records the preset when the timestamps land (SET-14, `Client::begin_frame`).
             if facts.is_none() {
-                if cfg!(target_arch = "wasm32") {
-                    report!(
-                        "{program}: settings: the GPU could not be ranked: a page has no timed pass and the browser reports no memory"
-                    );
+                if !device.waits_block() {
+                    gpu_facts = Some(start_device_facts(&device));
                 } else {
                     report!(
                         "{program}: settings: the GPU could not be ranked: memory unknown and the timed pass did not run"
@@ -356,6 +357,7 @@ impl OpenWindow {
         let focused = window.has_focus();
         let parts = WindowParts { window, swapchain };
         let mut client = Client::finish(desc, settings, &device, output_format, Some(parts))?;
+        client.gpu_facts = gpu_facts;
         #[cfg(feature = "world")]
         {
             client.warmup = warmup;
@@ -403,6 +405,9 @@ pub struct Client {
     pub time: f32,
     monitors: Vec<MonitorInfo>,
     quality: Option<Tier>,
+    /// A page's GPU ranking on its way (SET-14): the canned pass without waiting, started on the
+    /// first launch when the adapter info alone cannot rank the GPU, and polled each frame.
+    gpu_facts: Option<PendingFacts>,
     offscreen: bool,
     captured: bool,
     /// In a browser, the fullscreen and pointer lock the game wants, which the page grants only
@@ -433,6 +438,11 @@ pub struct Client {
     canvas: bool,
     /// Where a lost device's crash report goes: `euc_diagnostics::crash_dir` of it.
     crash_base: Option<PathBuf>,
+    /// The hang watchdog this client started with the crash hook (PLAT-22): each frame checks
+    /// in. `None` offscreen, in a browser, with `plat.crash_handler` off, or when another client
+    /// in the process installed the hook first.
+    #[cfg(not(target_arch = "wasm32"))]
+    watchdog: Option<euc_platform::Watchdog>,
     device_lost: Option<DeviceLost>,
     /// A page's recovery while its new device is on its way (RHI-34).
     #[cfg(target_arch = "wasm32")]
@@ -493,6 +503,34 @@ fn configure_memory(
 /// from 0, is the core count minus 2) in the job mode `kernel.deterministic` picks. A shuffle
 /// seed runs the window deterministically instead: the shuffle mode runs a job only when
 /// something waits for it, and nothing waits for the window's streaming jobs.
+/// Installs the platform's crash hook, its reports in `euc_diagnostics::crash_dir(base)`, and
+/// starts the hang watchdog at `plat.hang_timeout_s`, unless `plat.crash_handler` is off
+/// (PLAT-22). The hook is per process: when another client installed it first, this one starts
+/// no watchdog of its own. The build id is `EUC_BUILD_ID` at build time, as diagnostics' own.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_crash_handling(
+    kernel: &AppDesc,
+    base: &std::path::Path,
+    program: &str,
+) -> Option<euc_platform::Watchdog> {
+    if kernel.crash_handler == euc_kernel::CrashHandler::Off {
+        return None;
+    }
+    let build_id = option_env!("EUC_BUILD_ID").unwrap_or("dev");
+    match euc_platform::CrashHook::install(euc_diagnostics::crash_dir(base), build_id) {
+        Ok(_hook) => {
+            euc_platform::mark_zone("client.start");
+            Some(euc_platform::Watchdog::start(
+                kernel.hang_timeout_s.saturating_mul(1_000),
+            ))
+        }
+        Err(e) => {
+            report!("{program}: crash handler: {e}");
+            None
+        }
+    }
+}
+
 pub(crate) fn job_pool(kernel: &AppDesc) -> Arc<JobSystem> {
     let workers = kernel.workers.unwrap_or_else(|| {
         std::thread::available_parallelism()
@@ -518,9 +556,27 @@ pub struct DeviceLost {
 }
 
 impl Client {
-    /// The client's job pool, from `kernel.workers`.
+    /// The client's job pool, from `kernel.workers`. A game's simulation shares it: its `App`
+    /// through [`Client::app`], and its physics world through
+    /// `PhysicsPlugin::with_jobs(Arc::clone(client.jobs()))` (PHYS-44), so the process runs one
+    /// pool (KERN-15).
     pub fn jobs(&self) -> &Arc<JobSystem> {
         &self.jobs
+    }
+
+    /// The game's `App` on this client's job pool (KERN-15), so the window's content decode,
+    /// the simulation's systems and the client's own jobs share `kernel.workers` threads.
+    /// The pool's mode is the client's (its `kernel.job_mode`, Normal or
+    /// Deterministic). `JobMode::Shuffle` keeps a pool of its own: a shuffled pool has no
+    /// workers and runs only the jobs someone waits for, so the window's streaming decode,
+    /// which nothing waits for, would never run on it. Any other `desc.job_mode`, or a
+    /// `desc.workers` the pool does not run, is refused with `KernelError::JobPoolMismatch`
+    /// rather than run on the client's pool as it is (KERN-41).
+    pub fn app(&self, desc: AppDesc) -> Result<euc_kernel::App, euc_kernel::KernelError> {
+        match desc.job_mode {
+            JobMode::Shuffle { .. } => euc_kernel::App::new(desc),
+            _ => euc_kernel::App::with_jobs(desc, Arc::clone(&self.jobs)),
+        }
     }
 
     /// Opens the window and everything that draws to it, in this order: the player's settings,
@@ -625,6 +681,10 @@ impl Client {
         } else {
             known_dir(&program, KnownDir::Logs).ok()
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let watchdog = crash_base
+            .as_deref()
+            .and_then(|base| start_crash_handling(&desc.kernel, base, &program));
         // `math.strict` needs a restart, so it is applied once, here, before any simulation.
         euc_math::apply_settings(desc.strict_math);
         configure_memory(&program, &desc.budget_profiles, &|k| settings.value(k));
@@ -719,6 +779,7 @@ impl Client {
             time: 0.0,
             monitors: Vec::new(),
             quality: None,
+            gpu_facts: None,
             offscreen: desc.offscreen,
             captured: false,
             #[cfg(target_arch = "wasm32")]
@@ -733,6 +794,8 @@ impl Client {
             pipeline: desc.pipeline,
             canvas: desc.canvas,
             crash_base,
+            #[cfg(not(target_arch = "wasm32"))]
+            watchdog,
             device_lost: None,
             #[cfg(target_arch = "wasm32")]
             page_recovery: None,
@@ -877,6 +940,10 @@ impl Client {
         }
         if let Some(display) = self.settings.tick(dt) {
             self.apply_display(&display);
+        }
+        if let Some(facts) = self.gpu_facts.as_mut().and_then(PendingFacts::poll) {
+            self.gpu_facts = None;
+            self.rank_gpu(facts.as_ref());
         }
         let family = self.input.family();
         forward_settings(
@@ -1111,6 +1178,11 @@ impl Client {
     /// the frame left and publishes its gauges (trimming it when memory pressure rose), then
     /// ends the memory frame. The runner calls it.
     pub(crate) fn end_frame(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(watchdog) = &self.watchdog {
+            euc_platform::mark_zone("client.end_frame");
+            watchdog.check_in();
+        }
         if let (Some(dt), Some(audio)) = (self.frame_dt.take(), &mut self.audio) {
             audio.idle(dt);
         }
@@ -1190,6 +1262,40 @@ impl Client {
         for listener in &mut self.settings_listeners {
             listener(&|k| settings.value(k));
         }
+    }
+
+    /// A page's first launch once its GPU's facts have landed (SET-14): the recommended preset,
+    /// recorded and applied, or why there is none.
+    fn rank_gpu(&mut self, facts: Option<&euc_settings::AdapterFacts>) {
+        let program = &self.program;
+        if facts.is_none() {
+            report!(
+                "{program}: settings: the GPU could not be ranked: the browser reports no memory and the timed pass could not be read without waiting"
+            );
+            return;
+        }
+        match self.settings.first_launch(facts) {
+            Ok(tier) => {
+                if let Some(tier) = tier {
+                    report!("{program}: settings: the GPU on this page recommends {tier:?}");
+                }
+                self.apply_settings();
+            }
+            Err(e) => report!("{program}: settings: {e}"),
+        }
+    }
+
+    /// Whether a page's GPU ranking is still on its way (SET-14): the first launch's preset is
+    /// recorded when it lands, a few frames after the window opened.
+    pub fn ranking_gpu(&self) -> bool {
+        self.gpu_facts.is_some()
+    }
+
+    /// Ranks the GPU from `facts` as they land, polled in each [`Client::begin_frame`], then
+    /// records and applies the first launch's preset: what a page's first launch starts by itself
+    /// (SET-14). A tool or test may start one on a client it opened another way.
+    pub fn rank_gpu_later(&mut self, facts: PendingFacts) {
+        self.gpu_facts = Some(facts);
     }
 
     /// Calls `listener` with the player's settings now and at the end of every

@@ -23,6 +23,12 @@ pub struct RawServer {
     pub now: NetInstant,
 }
 
+impl Default for RawServer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RawServer {
     pub fn new() -> Self {
         Self::with(|_| {})

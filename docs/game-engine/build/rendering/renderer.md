@@ -269,7 +269,7 @@ Accepted deviations (delegated review, `reviews/done-sweep/conformance-ruling-3.
 
 **Implementer notes.** Non-blocking timings needed `Device::read_timestamps_async` in `euc_rhi`, a protected path. The graph dump lists barriers per pass, not as one top-level list. `r.debug_view` stays without `live: true`: the renderer takes `DebugView` from code and the agent tool, not from settings. While pass timing is on, frames record on one encoder and parallel recording is skipped. After review: `read_timestamps_async` takes `(pool, first, count)` like the blocking read and returns nanoseconds through `TimestampReadback`, with one tick decoder in `euc_rhi`; the renderer keeps one timestamp pool across frames and frees it on drop; the `render_*` tools cache the adapter's caps for the debug view tools and make a device per rendering call, since `Renderer` and `GpuScene` do not free their GPU resources on drop (a follow-up for a later WP).
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK WITH FILING): `euc_rhi` signed off in `reviews/rend08-async-timestamps-review.md` (:35; recheck APPROVED :44); filing: REND-50 (F1); record `reviews/done-sweep/REND-08.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK WITH FILING): `euc_rhi` signed off in `reviews/rend08-async-timestamps-review.md` (:35; recheck APPROVED :44); filing: REND-52 (F1; REND-50 was taken on main); record `reviews/done-sweep/REND-08.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### REND-04 Virtual texturing
 
@@ -4431,13 +4431,28 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ENV-29 | todo |
+| P4m | S | ENV-29 | review |
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, ENV-29). ENV-29's lavapipe test (`fog_off_and_an_undrawn_view_free_their_fog`, `euc_env_render` tests/fog.rs) draws two views and then one. The second view's fog is freed, but 5 textures and 2 buffers of the renderer's and the other features' own per-view state stay live for the rest of the run. That state is keyed by the view id: its view uniform, targets and histories. A game that makes a view per split-screen player, capture or portal, and stops drawing it, keeps those resources forever. Find each holder, and free its entry for a view id absent from the frame's views, as ENV-29 does for the fog. Consider a grace of a few frames for a view drawn round-robin, so its history survives.
 
 **Tests.** Draw two views, then one, several times on lavapipe. The device's live textures and buffers return to the one-view counts. With a grace, a view drawn every other frame keeps its history.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), ENV-29.
+
+**Built (review).** The renderer records the frame each view was last drawn in (the caller's and those features add). A view no frame has drawn for `VIEW_KEEP_FRAMES` frames is gone: at the start of the next frame, before any `prepare`, the renderer destroys its view uniform, forgets its previous camera and output, drops its graph history pairs (`ResourcePool::forget_view`), and calls the new `RenderFeature::forget_view(device, view)` on every feature, enabled or not; the default does nothing. Ids are freed in sorted order.
+- **Grace.** `VIEW_KEEP_FRAMES` = 8, a named constant beside the trait, equal to the graph pool's `POOL_KEEP_FRAMES` (now `pub`), so a gone view's own state goes in the same frame as its pooled transients and histories would have, and a view drawn at least once every 8 frames (every other frame, a cube's six faces one a frame, alternating split-screen views) keeps everything. Not a setting: no game has asked to tune it, and a value below the pool's would free state while its transients stayed.
+- **Holders found and freed.** The renderer: `view_buffers`, `previous_cameras`, `outputs`, and the pool's history pairs. `VisBufferFeature`: cluster records and classification parameters. `euc_env_render`: the sky uniform (`env.view<id>`), atmosphere view tables (2 textures), cloud targets (2 textures, 1 buffer), any fog left, and the shared `outputs`, `fog_outputs`, `cloud_outputs` entries. `euc_post`: each view's exposure, flags, params and grade buffers, grading and authored LUTs, material blocks, stage captures and their copies, `view_stack`; `Upscaler::forget_view` (new, default no-op), which FSR answers with its params buffer. A camera's own overrides stay: the game set them. `euc_vfx`: gather and sort buffers and their bind groups, queued draws, smoke and media buffers. `euc_geometry`: culling's cull and batcher params, stats, frozen lists, `VisReader` record space and the meshlet path's buffers; impostors' GPU cull params and stats. `euc_lighting`: its stage captures and the volume grid entry (its view buffers and shadow maps already went two frames after a view's last build).
+- **Measured** (lavapipe). In ENV-29's rig (renderer, environment with fog), one view settles at 19 textures and 31 buffers, two views at 26 and 37. Before this change one view after two settled at 19 and 33 for the rest of the run: the 5 textures were pool transients the pool frees after 8 frames anyway, the lasting part was `renderer.view7` and `env.view7`. Now it returns to 19 and 31. Without each feature's `forget_view`, a gone view keeps: post 6 textures and 5 buffers (FSR's alone, 1 buffer); culling with meshlets 7 buffers; VFX 4 buffers.
+- **Tests.** `tests/gone_views.rs` (euc_renderer): `a_view_no_longer_drawn_frees_its_state_after_the_grace` draws two views then one, three times, on the deferred and visbuffer pipelines with a test feature that keeps a history pair per view: through the grace the view keeps its previous camera, the frame past it calls `forget_view` once and frees its buffers, and the next frame (the pool keeps exported outputs a frame longer) the device is back to its one-view counts. `a_view_drawn_round_robin_keeps_its_state_and_history` draws the second view every 2nd and every 8th frame: never forgotten, the same history pair, the device makes no texture or buffer after the first two rounds. Per feature: `an_undrawn_view_frees_the_renderers_and_the_environments_state` (`euc_env_render` tests/fog.rs), `an_undrawn_view_frees_posts_state` (`euc_post` tests/gpu.rs, FSR on), `an_undrawn_view_frees_the_culls_state` (`euc_geometry` tests/meshlets.rs), `an_undrawn_view_frees_its_particle_buffers` (`euc_vfx` tests/particles.rs). Mutation-checked: without the renderer's sweep, with no grace, and with the environment's, post's, FSR's, culling's or VFX's `forget_view` emptied, its test fails. ENV-29's `fog_off_and_an_undrawn_view_free_their_fog` is unchanged and passes.
+- **Checks.** `cargo fmt --all`; `cargo clippy -p euc_renderer -p euc_env_render -p euc_post -p euc_geometry -p euc_vfx -p euc_lighting --all-targets -- -D warnings`: clean; `cargo test` of those six crates: all pass; `cargo run -p xtask -- check-plan`. Log: `ci-logs/p4m/batch5-rend46-tests.log`. The full `xtask ci` was not run here.
+- Provisional on: ENV-29 (done). `plan --ready --allow-review` lists no person check open on ENV-29; the VOX-08d and VOX-08e checks it prints belong to REPL-41, not to this WP.
+
+**Still open:**
+- Person check, approved (Decision Maker, delegated, `reviews/p4m-pr929-review.md`): `RenderFeature::forget_view` and `Upscaler::forget_view` are new public trait methods with defaults; `graph::POOL_KEEP_FRAMES` is now public and `VIEW_KEEP_FRAMES` is exported. No feature outside this repository breaks, but a game's feature that keys GPU state by view should answer `forget_view` (its `docs/engine-improvements.md`).
+- Ruled not blocking (`reviews/p4m-pr929-review.md` check 2), filed as REND-50: ENV-29 still frees an absent view's fog in the same frame, so a view drawn round-robin rebuilds its fog volumes and loses fog history; moving the fog onto this grace would change ENV-29's test, so it is left for a ruling. Lighting's view state, translucency's lists and VFX's smoke and media buffers keep their own two-frame grace, so a view drawn less often than every other frame still rebuilds those.
+- Ruled out of scope (`reviews/p4m-pr929-review.md` check 3; a WP only when a game needs it): a pair two frames old is still not `previous_valid` in the graph, so a view drawn every other frame keeps its history textures and previous camera but its temporal effects restart each time; whether that should change is outside this WP.
+- The impostor and lighting `forget_view` paths have no test of their own: filed as REND-51 (`reviews/p4m-pr929-review.md` F2). The environment, post, VFX, geometry and lighting module specs' Implementation status each name what their `forget_view` frees (C1).
+- Not a person check: the agent board was not updated; the `eucalyptus` MCP server does not connect here.
 
 ### REND-47 3D pipelines settle on a page
 
@@ -4566,7 +4581,7 @@ after each, and pins a palette growth's uploaded bytes at every table whole (REN
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | REND-48 | todo |
+| P4w | S | REND-48 | review |
 
 **Goal.** Filed by the REND-48 review (`reviews/p4w-pr912-review.md` C2). Since REND-48 packs the
 scene's per-instance tables into one buffer, any table that outgrows its room lays the whole buffer
@@ -4582,7 +4597,7 @@ growth's uploaded bytes drop to the palettes plus the header.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
 
-### REND-50 Renderer, GpuScene and ResourcePool free their GPU resources on drop
+### REND-52 Renderer, GpuScene and ResourcePool free their GPU resources on drop
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -4596,6 +4611,72 @@ growth's uploaded bytes drop to the palettes plus the header.
 **Tests.** Build and drop N renderers (with a scene and a pool) on one device and compare `Device::labelled_bytes` before and after: equal. A test for each of the three items. `euc_rhi` is not changed; if it must be, that part needs the architect's sign-off.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md), REND-08.
+
+**Built (review).** `GpuScene::lay_out` creates the new buffer, submits one copy of each of the
+five tables from the old buffer to its new offset (tables only grow, so each fits), then destroys
+the old buffer and writes the 16-byte header. It no longer marks every slot, the cells or the
+palettes dirty: what changed since the last upload is still dirty and is written after the copy,
+since a submit runs the uploads pending before it first. `SceneStats::copied_bytes` counts the
+copy, and `uploaded_bytes` now counts a new layout's header. In
+`every_table_grows_in_turn_and_the_gpu_follows_the_cpu`, the palette growth's upload falls from
+every table (1290 records, 257 full instances, 17 cells and the palettes, 472,048 bytes) to the
+header, the palettes and the reskinned instance's record and transforms (16 + 393,216 + 32 + 144
+bytes), the copy is every old table, and the GPU still reads back what the CPU holds after each
+growth. Still open:
+- Person check: a renderer review.
+
+### REND-50 Every per-view grace on the renderer's eight frames
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | REND-46, ENV-29 | todo |
+
+**Goal.** Filed by the #929 review (`reviews/p4m-pr929-review.md` F1, REND-46). REND-46 frees a
+view's state once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames, but some
+features still free per-view state on their own, shorter clock:
+- ENV-29 frees an absent view's fog in the same frame;
+- lighting's view state, VFX's smoke and media buffers, translucency's lists and the denoiser
+  keep a two-frame grace.
+
+A view drawn round-robin (a cube capture one face a frame, split-screen views alternating) then
+rebuilds its fog, lights or particles every few frames while it keeps its history. Move each of
+them onto `VIEW_KEEP_FRAMES` and `RenderFeature::forget_view`, so one grace governs all per-view
+state. ENV-29's `fog_off_and_an_undrawn_view_free_their_fog` changes with it.
+
+**Tests.** A view drawn every 8th frame keeps its fog, light and particle state (no new
+allocations, the same handles); two views then one still return the device to the one-view
+counts after the grace.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), ENV-29, REND-46.
+
+### REND-51 GPU tests for the impostor and lighting `forget_view`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | REND-46 | review |
+
+**Goal.** Filed by the #929 review (`reviews/p4m-pr929-review.md` F2, REND-46). REND-46's
+`forget_view` for the impostors (`euc_geometry` `impostor.rs`) and for lighting
+(`euc_lighting` `feature.rs`) has no test of its own.
+
+**Tests.** On lavapipe, with impostors and with lighting on, two views then one, three times:
+the device's live textures and buffers return to the one-view counts after the grace, and
+emptying either `forget_view` fails its test.
+
+**Built (review).** Two GPU tests, each on lavapipe with two views then one, three times, back
+to the one-view counts of live textures and buffers after the grace, with no validation error:
+- `a_view_no_longer_drawn_frees_its_impostor_buffers` (`euc_geometry` `tests/impostor.rs`):
+  impostors on the GPU cull path (`with_gpu_cull_min(0)`), so each view gets cull parameters
+  and statistics.
+- `a_view_no_longer_drawn_frees_its_lighting_state` (`euc_lighting` `tests/gone_views.rs`): a
+  floor and a block in the shared lighting rig, which captures four textures per view; two
+  views raise both counts.
+- Mutation-checked: with either `forget_view` returning at once, its test fails on the first
+  round (impostors 20 textures and 32 buffers; lighting 40 textures and 37 buffers left).
+- Checks: `cargo clippy -p euc_geometry -p euc_lighting --all-targets -- -D warnings` clean;
+  both tests pass.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), REND-46.
 
 ## Module rules for implementers
 

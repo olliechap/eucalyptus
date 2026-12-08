@@ -558,7 +558,7 @@ world.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NARR-07 | todo |
+| P4 | S | NARR-07 | review |
 
 **Scope.** The non-blocking notes from the delegated review of NARR-07 (PR #436):
 - A test that a client which writes its proxy `NetJournal`, or sends a raw `EventState` for the
@@ -573,6 +573,8 @@ world.
   indexing past the arrays (a reflected value can carry one; `reviews/done-sweep/batch15-ruling-c.md` C8).
 
 **Spec.** Data formats and schemas, the NARR-07 Resolution.
+
+**Built (review).** `register_replication` gives `mission_journal` base priority `JOURNAL_PRIORITY` (4.0, above the default 1), which `join_queue` folds into each entity's catch-up weight (N2). `NetObjectives::get` returns `None` and `push` returns `false` when the length is past `MAX_NET_OBJECTIVES`; `encode` already refused one (C8; unit test `a_reflected_length_past_the_cap_is_invalid`). `narrative_validate_missions` adds a `warnings` list, one entry for each mission that cooks but has more than 64 objectives; such a mission still counts as `ok` (N3; `euc_engine_mcp/tests/narrative.rs` `validate_missions_warns_about_too_many_objectives`). `tests/journal_net.rs` `a_client_cannot_write_the_servers_journal` writes a client's proxy `NetJournal` and checks the server's journal and its `NetJournal` are unchanged and the other client still follows the server, then sends a raw `EventState` (kind 4 on `events`) and checks the server drops that client (N1). N5 does not apply: `euc_replication` does not re-export `NetCodec`, `BitReader` or `BitWriter`, so `euc_narrative` keeps its direct `euc_transport` edge.
 
 ### NARR-15 Neutral text in the token-fill test
 
@@ -1043,7 +1045,7 @@ Choices:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NARR-16 | todo |
+| P4 | S | NARR-16 | review |
 
 **Scope.** Split from NARR-16. `euc_engine_mcp` registers the narrative surface built
 `NarrativeSurface::with_challenge_tools`, so the engine server serves
@@ -1053,7 +1055,29 @@ regenerated with the client's `REFRESH` command, and the two tools named in the 
 Agent surface table so the DocFreshness gap does not grow. Whether the opt-in stays (a
 project without races might not want the tools listed) or the default flips is that WP's call.
 
+**Tests.** `the_engine_server_serves_narrative` counts seven narrative tools in a debug build
+(six without the flag tool); the SurfaceContract gate runs both new examples in a fresh
+session; the DocFreshness gate finds both tools in the spec's table.
+
+**Done when.** `cargo test -p euc_engine_mcp -p euc_narrative`, the `euc_verify` surface
+contract and doc freshness tests, and `cargo run -p xtask -- ci`.
+
 **Spec.** Agent surface; NARR-16's Built paragraph.
+
+**Built (review).** Provisional on: nothing.
+
+- The opt-in stays and the engine server takes it: `engine_registry` registers
+  `NarrativeSurface::new(root).with_challenge_tools()`. A project without races sees the two
+  tools check no files and refuse a run for want of a `.mchal`, which costs it two catalogue
+  entries; a game's own server built on the surface can still leave them out.
+- `euc_engine_mcp`: the `narrative` namespace row names the challenge tools, the narrative
+  test counts 7 tools (6 without debug assertions), and `catalogue.json` is regenerated.
+- The module spec's Agent surface table names `narrative.validate_challenges` and
+  `narrative.run_challenge`; the DocFreshness baseline drops them from its undocumented list.
+  `narrative_run_challenge`'s example names a course a fresh project does not have, so the
+  SurfaceContract baseline accepts its `not_found` refusal, like the mission tools' examples.
+  A missing `.mchal` now points at `narrative_validate_challenges` rather than the missions tool.
+
 
 ### NARR-19 Cylinder gates catch a pass within one tick, and points standings rank pending finishers
 

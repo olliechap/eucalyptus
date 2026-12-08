@@ -169,6 +169,12 @@
             reason: "refused (not_found): instance 1 not found. It has ended or never played. Call audio_list to see the voices playing.",
         ),
         (
+            tool: "diag_capture_stop",
+            example: "Stop the first capture",
+            code: "not_found",
+            reason: "refused (not_found): capture `capture-1` not found. No capture with this id is running. Call diag_capture_start first; its answer names the capture.",
+        ),
+        (
             tool: "ecs_despawn",
             example: "Remove an entity",
             code: "not_found",
@@ -329,6 +335,12 @@
             example: "A run\'s journal",
             code: "not_found",
             reason: "fixture `narrative_run_mission` refused (invalid_input): invalid input at `/mission_asset`: give mission_asset (a .mquest path) or mission (its RON text), no...",
+        ),
+        (
+            tool: "narrative_run_challenge",
+            example: "Two racers on a course",
+            code: "not_found",
+            reason: "refused (not_found): `content/races/sprint.mchal` not found. Call narrative_validate_challenges to list the challenges.",
         ),
         (
             tool: "narrative_run_mission",
@@ -595,6 +607,12 @@
             reason: "refused (not_found): `content/scripts/door.mgraph` not found. Call script_errors to list the project\'s graphs.",
         ),
         (
+            tool: "script_emit_rust",
+            example: "Emit a compiled graph",
+            code: "not_found",
+            reason: "refused (not_found): `content/scripts/door.mgraph` not found. Call script_errors to list the project\'s graphs.",
+        ),
+        (
             tool: "script_reload",
             example: "Reload a graph",
             code: "not_found",
@@ -637,28 +655,16 @@
             reason: "the tool refuses its own example (invalid_input): invalid input at `/key`: `net.lag_ms` no module declares this setting",
         ),
         (
-            tool: "settings_get",
-            example: "No arguments",
-            code: "not_found",
-            reason: "refused (not_found): settings files in docs/game-engine/modules not found. The server\'s project root is /tmp/euc-surface-contract-23499/193. (No such file or...",
-        ),
-        (
-            tool: "settings_list",
-            example: "No arguments",
-            code: "not_found",
-            reason: "refused (not_found): settings files in docs/game-engine/modules not found. The server\'s project root is /tmp/euc-surface-contract-23499/194. (No such file or...",
-        ),
-        (
             tool: "settings_set",
             example: "Back to the default",
-            code: "not_found",
-            reason: "refused (not_found): settings files in docs/game-engine/modules not found. The server\'s project root is /tmp/euc-surface-contract-23499/198. (No such file or...",
+            code: "invalid_input",
+            reason: "the tool refuses its own example (invalid_input): invalid input at `/game`: kernel.pacing_hz is saved per game; name one of: none yet",
         ),
         (
             tool: "settings_set",
             example: "Cap frames at 120",
-            code: "not_found",
-            reason: "refused (not_found): settings files in docs/game-engine/modules not found. The server\'s project root is /tmp/euc-surface-contract-23499/197. (No such file or...",
+            code: "invalid_input",
+            reason: "the tool refuses its own example (invalid_input): invalid input at `/game`: kernel.pacing_hz is saved per game; name one of: none yet",
         ),
         (
             tool: "tasks_get",
@@ -827,6 +833,42 @@
             example: "Stop an effect",
             code: "not_found",
             reason: "refused (not_found): running effect 0 not found. vfx_list_active lists the session\'s running effects.",
+        ),
+        (
+            tool: "voxel_bake",
+            example: "Bake one file",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbake.ron` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
+        ),
+        (
+            tool: "voxel_edit",
+            example: "Raise a rectangle",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbaked` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
+        ),
+        (
+            tool: "voxel_inspect",
+            example: "A bake file",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbake.ron` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
+        ),
+        (
+            tool: "voxel_inspect",
+            example: "A baked field",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbaked` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
+        ),
+        (
+            tool: "voxel_preview",
+            example: "One chunk\'s heights",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbaked` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
+        ),
+        (
+            tool: "voxel_preview",
+            example: "The whole field",
+            code: "not_found",
+            reason: "refused (not_found): `content/maps/island.voxbaked` not found. Bake files end in `.voxbake.ron`; a cook writes the baked field (`.voxbaked`) beside its bake file.",
         ),
         (
             tool: "world_cell_at",

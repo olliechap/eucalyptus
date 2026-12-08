@@ -1787,7 +1787,7 @@ the amendment above chooses; the resource-writing case stays as filed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ECS-21 | todo |
+| P4 | S | ECS-21 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-21 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A4). A slot whose
 generation reaches `u32::MAX` is retired, not reused at generation 1 (module rule 3). Slot reuse
@@ -1802,11 +1802,23 @@ reuses a second it wraps in about fifty days of server uptime.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (entity lifecycle).
 
+**Built (review).** A slot is retired when an entity at generation `u32::MAX` is despawned:
+`remove_from_storage` leaves it off the free list, so `spawn`, `reserve_entity` and
+`EntityReserver` never see it and it stays dead for good (`is_retired` in `euc_ecs/src/lib.rs`).
+The free list is now a permutation of the dead, unretired indices. A snapshot still leaves the
+free list out when it is ascending, a restore derives it skipping retired slots (a retired slot is
+recognised by its stored generation, so the snapshot form and MSNP's version are unchanged), and
+`check_free_list` refuses a free list that names a retired slot or misses an unretired dead one.
+`reserve` needed no change of its own: it reads the free list. Tests (`euc_ecs` `src/tests.rs`):
+`a_slot_at_the_last_generation_is_retired_through_spawn`, `..._through_reserve` and
+`a_retired_slot_stays_retired_through_a_snapshot` (which also checks the restored world hands out
+the live one's ids and that a snapshot listing the retired slot as free is refused).
+
 ### ECS-28 `World::remove_value` by component path
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-13 and WPART-10 done rulings (`reviews/done-sweep/batch13-ruling-b.md` B4, B5).
 Remove a component by its reflected path, as `get_value` and `set_value` read and write by path,
@@ -1817,6 +1829,16 @@ override can add a component and take it away again (WPART-10).
 overrides may add components, and WPART-13 may record removals.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (reflection bridge).
+
+**Built (review).** `World::remove_value(entity, component)` removes a reflected component by its
+path or a unique short name, as `get_value` and `set_value` take it, and returns the value it held
+(`Ok(None)` when the entity had none, which changes nothing). `ReflectReg` gains a `remove` entry
+that calls the typed `World::remove`, so hooks (the guid index), removal records and the
+`Children` guard apply as for a typed removal. Names resolve as for `get_value`: unknown or
+ambiguous names are errors, and a dead entity is `EcsError::Dead`. Tests: `tests/reflect.rs`
+`remove_value_by_path_then_restore` and `remove_value_then_snapshot_round_trip`, and
+`tests/guid.rs` `remove_value_by_name_unindexes_the_guid`. WPART-10 and WPART-13 can now use it;
+neither was changed here.
 
 ### ECS-29 Run `euc_ecs`'s chunk tests under Miri
 
@@ -1892,13 +1914,71 @@ when all of them decode.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-34 | todo |
+| P4m | S | KERN-34 | review |
 
-**Goal.** Filed by the KERN-34 plan ruling (`reviews/p4m-b14-plan-ruling.md`, K6). Since KERN-34 a parallel wave's kernel jobs allocate nothing (`tests/wave_alloc.rs`: a warm wave on a reserved pool makes exactly the allocations the same wave makes with no pool). What is left is the ECS's own: `run_prepared` gets each system's call as a `Box<dyn FnOnce>` from `RunSystem::prepare` and pushes the calls into a fresh `Vec`, and `run_wave` builds a fresh `Vec` of slots, every wave (51 allocations a warm schedule run with four systems in one wave, 80 with eight). Keep the calls and slots in buffers the world reuses, and run a prepared system without boxing its call, so a warm wave allocates nothing.
+**Goal.** Filed by the KERN-34 plan ruling (`reviews/p4m-b14-plan-ruling.md`, K6). Since KERN-34 a parallel wave's kernel jobs allocate nothing (`tests/wave_alloc.rs`: a warm wave on a reserved pool makes exactly the allocations the same wave makes with no pool). What is left is the ECS's own. Remove the schedule's per-run waste and every allocation on the iteration path: (a) cache the plan; (b) reuse the run's lists; (c) spawn each call as it is prepared, with no list of calls; (d) query iteration allocates nothing, in every executor mode and on every path that iterates. Left to ECS-35: what is still allocated per run, the prepared call's box, the claim lists and `Pool::new`'s lists.
 
-**Tests.** `wave_alloc.rs` asserts 0 allocations a warm run on a reserved pool, in every pool mode, with `boxed_spawns` still 0.
+Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trace showed most of a warm run's allocations were the replan, the run's lists and query iteration, and the rest needs a change to how system parameters are fetched, which is ECS-35. The original Tests line ("0 allocations a warm run") moved to ECS-35.
+
+**Tests.** `wave_alloc.rs` pins a warm schedule run's count exactly, `F + P·n` at 2, 4 and 8 systems in one wave, on a reserved pool in every pool mode and with none, with `boxed_spawns` 0, and the Deterministic executor's count; a comment names ECS-35 as the WP that brings them to 0. A separate test pins 0 allocations for iteration alone (`iter`, `iter_mut`, `get`, `get_mut` of a function system's `Query`, over table and sparse components), counted inside the system body, under both executors and through the one-system path. A plan-cache test checks the cached plan against a fresh one as systems are added between runs, in both modes, with an exclusive system that runs another schedule from inside its body. `bench_schedule_500_systems` before and after.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
+
+**Built (review).**
+- **The plan is cached.** Each schedule's order and waves (and the names `last_plan` shows) are planned once per (label, mode) and kept until `schedule_version` moves; every system push bumps it. Whether a system is a function system is recorded at push, so a plan made while a system's body is out of its slot (an exclusive system running a schedule) is the same plan. A run takes its plan out and puts it back, so a nested run of the same schedule plans its own copy.
+- **The run's lists are reused.** The ran, sync and wave-slot lists live in the world between runs; the sync point drains them. The ran list is sorted with an unstable sort, which never allocates (each system runs once a run, so the keys are distinct).
+- **No list of calls.** Each wave call is prepared just before it is spawned, inside the job scope.
+- **Iteration borrows the claim.** A function system's `Query` iterates its claimed lists in place (`QueryIter` gains the claim's lifetime, `QueryIter<'w, 'c, D, F>`); `get` and `get_mut` walk only their archetype's span. The pool's and a claim's column lists are sized up front, one allocation each.
+- **Counts.** A warm run in one parallel wave makes `2 + 3·n` allocations (the wave's pool: 2; per system: its call's box and its claim's two lists), on every pool mode and with none; the Deterministic executor makes `5·n` (each system's own pool too). Iteration makes 0 once each thread's ECS-25 slot pool is warm.
+- **Bench.** `bench_schedule_500_systems` (release, cloud container): 2.6 to 3.2 µs a system before, 0.34 to 0.37 µs after.
+
+### ECS-35 A warm schedule run allocates nothing
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | ECS-33 | review |
+
+**Goal.** Filed by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`, Q3). After ECS-33 a warm schedule run still makes `2 + 3·n` allocations in a parallel wave (`5·n` one system at a time): the wave's pool lists (`Pool::new`), each system's claim lists, and the boxed call `RunSystem::prepare` returns. Remove them with no `unsafe`: (1) each system's query keeps its matched archetype and column indices (plain `usize`) in its own state, updated when the archetype count grows, instead of rebuilding its claim lists each run; (2) the `'w` references a run still needs go in buffers the system owns, reused between element types by the in-place `collect` of an empty `Vec` (ECS-25's precedent; a std implementation detail the pinned count notices if it stops holding, commented beside the code); (3) no box for the prepared call: the job captures `&mut dyn RunSystem` and its slot and calls a method that runs with the prepared parameters, keeping `spawn_inline`'s compile-time check. A short plan before code shows the `SystemParam` and `RunSystem` signature change; `SystemParam` is public API, so the PR notes it for human review. The lifetime-erased route (raw pointers, transmuting for reuse) needs a plan ruling first, the module's human review for `unsafe`, invariant 7, one module in `MIRI_PATHS`, Miri many-seeds and Tree Borrows at the committed head, and a test that moves the `World` between runs.
+
+**Tests.** `wave_alloc.rs` asserts 0 allocations a warm run on a reserved pool, in every pool mode, with `boxed_spawns` still 0. `param_iter_alloc.rs`'s job-pool case lets each thread's iteration allocate once, the per-thread slot-pool fill of ECS-25, and fails any thread that allocates twice; so it cannot tell a once-per-thread allocation bug from that fill. Once a warm run allocates nothing, that case also asserts 0 on every thread (the #924 review). The Parallel and Deterministic agreement, the order goldens and the determinism double run are unchanged.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
+
+**Built (review).** Provisional on: ECS-33 (review).
+- **Signature change (public API).** `SystemParam::fetch(state, pool: &mut Pool<'w>, info)` becomes two steps: `claim(state, pool: &mut Pool<'w>, prepared: &mut Prepared<'w>, info)` (new, default no-op), on the scheduling thread in wave order, takes the run's columns and resources from the wave's pool into the system's `Prepared`; `fetch(state, prepared: &mut Prepared<'w>, info)`, on the system's job, builds the parameter from it. `Prepared<'w>` is new and exported; `RunInfo` is now `Copy`. The crate-private `RunSystem::prepare` returns `Option<Prepared<'w>>` instead of `Option<Box<dyn FnOnce() + Send + 'a>>`, and `RunSystem::run_prepared(&mut self, Prepared<'_>)` runs the system with it.
+- **(1) Query state.** `QueryState` keeps, beside its matched archetypes, the positions of the columns its claim takes in each (plain `usize`), extended as archetypes are matched and cleared with the matches, so a claim takes only those columns and never scans a table.
+- **(2) Owned buffers, no `unsafe`.** The pool's lists live in the world (`PoolBuffers`), each query's claim lists and one sparse `&mut T` slot buffer per sparse set in its state (`ClaimBuffers`), and each system's `Prepared` lists in the system, all kept empty between runs and moved between lifetimes by `query::recycle`, an in-place `collect` of an emptied `Vec` with a compile-time layout check (ECS-25's precedent, now shared with its slot pool). The comment beside `recycle` says it relies on a std implementation detail and that the pinned counts notice if it stops holding. A `Query` and the `Pool` give their lists back when dropped. A system's sparse `&mut T` iteration fills its query's own slot buffer, not the thread's pool, so it allocates nothing on a thread that has never run it; other `QueryState` iteration keeps the per-thread pool.
+- **(3) No box.** Each wave slot gets a place for its prepared run from a list the world keeps; the job captures the slot (which holds the system) and that place, and calls `run_prepared`. The capture is two references, inside KERN-34's slot, and still goes through `spawn_inline`'s compile-time check. Each system is still prepared just before its job is spawned.
+- **Counts** (`tests/wave_alloc.rs`, debug, cloud container). Before: `2 + 3·n` a parallel wave (8, 14 and 26 at 2, 4 and 8 systems) on every pool mode and with none, and `5·n` with the Deterministic executor (10, 20, 40). After: 0 in every case, with `boxed_spawns` 0. A second wave of a sparse `&mut T` writer with `Res`, `Local` and `Commands` beside a filtered table reader with `ResMut` also makes 0, in every pool mode and both executors.
+- **Tests.** `wave_alloc.rs` asserts 0 as above. `param_iter_alloc.rs` asserts every window clean on every thread in every case (its once-per-thread allowance is gone), and adds a case warmed with no pool and counted on a fresh 3-worker pool, so a worker's first run is counted; with the query-owned slot buffer disabled it fails (3 allocations in the first window). The order goldens (`waves.rs`, `parallel.rs`), the Parallel and Deterministic agreement and the determinism double run (release, 1 and 4 workers, threaded and shuffled) are unchanged, and the fixture run still diverges.
+- **Bench.** `bench_schedule_500_systems` (release, cloud container): about 220 ns a system before, 213 ns after.
+
+Still open:
+- Person check (accepted, `reviews/p4m-pr932-review-ecs.md`): "euc_ecs public API (SystemParam claim/fetch split, Prepared export, RunInfo: Copy), ECS-35 65c14b39f: approved, architect sign-off given (delegated reviewer, per standing delegation)." The review's C1 is done here: `wave_alloc.rs` also counts the single-thread deterministic and the shuffle pools, at 0.
+- Person check: ECS-33 is at review; this WP builds on it, so it is marked done only after ECS-33 is.
+- `cargo test -p euc_ecs --all-features` fails `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run` on main 3476242e as well: `--all-features` turns on the test-only `determinism-fixture`, whose divergence the test then reports first. Not changed here; the suite passes with `--features tools` (ECS-36).
+
+### ECS-36 `cargo test -p euc_ecs --all-features` is green
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | — | todo |
+
+**Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-ecs.md`, C2). With
+`--all-features`, the test-only `determinism-fixture` feature is on. Its nondeterministic system
+diverges before the order mutation that `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run`
+expects to catch, so the test fails, on main as well. The gate is unaffected: xtask turns the
+feature on only for its own fixture run.
+
+**Scope.** Gate that test with `#[cfg(not(feature = "determinism-fixture"))]`, or make it match
+the fixture's divergence, so that `cargo test -p euc_ecs --all-features`, and any workspace
+`--all-features` run, passes. The fixture's own run in `xtask determinism` still fails as it
+should.
+
+**Done when.** `cargo test -p euc_ecs --all-features` passes, and `cargo run -p xtask -- ci`
+passes.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (determinism).
 
 ## Module rules for implementers
 

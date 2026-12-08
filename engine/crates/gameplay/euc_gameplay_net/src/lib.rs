@@ -77,6 +77,7 @@ mod outcome;
 mod plugin;
 mod projectile;
 mod record;
+mod riders;
 mod seats;
 mod sight;
 mod validation;
@@ -84,8 +85,8 @@ mod weapon;
 
 pub use anim::{
     root_motion_of, NetAnim, NetAnimGraph, NetAnimLibrary, NetAnimMotion, NetAnimPlugin,
-    NetAnimPredict, NetAnimSide, NetAnimStats, ANIM_FROM_MIRRORS, ANIM_PREDICT, ANIM_RELEASE,
-    FOLLOW_ANIM, NET_ANIM_PRIORITY, PUBLISH_ANIM,
+    NetAnimPredict, NetAnimSide, NetAnimStats, NetMotionWarp, ANIM_FROM_MIRRORS, ANIM_PREDICT,
+    ANIM_RELEASE, FOLLOW_ANIM, NET_ANIM_PRIORITY, PUBLISH_ANIM,
 };
 pub use anim_lod::{ANIM_LOD_FOCUS, ANIM_LOD_PIN};
 pub use interest::{NetViewKind, PUBLISH_INTEREST};
@@ -95,8 +96,8 @@ pub use mirror::{
 };
 pub use outcome::{PendingOutcomes, MAX_PENDING_PER_CLIENT};
 pub use plugin::{
-    make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, FOLLOW_PAWNS, HAND_OVER,
-    NO_ROOT_MOTION, PAWN_STEP, PROJECTILE_STEP, PUBLISH_RIGS, WEAPON_STEP,
+    make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, DROP_SPRINT_REQUESTS,
+    FOLLOW_PAWNS, HAND_OVER, NO_ROOT_MOTION, PAWN_STEP, PROJECTILE_STEP, PUBLISH_RIGS, WEAPON_STEP,
 };
 pub use projectile::{
     NetProjectile, NetProjectileClass, NetProjectileSpec, PROJECTILE_POSITION_RANGE,
@@ -105,6 +106,7 @@ pub use projectile::{
 pub use record::{
     mark_discontinuity, MotionDiscontinuity, RECORD_BEFORE_RESPAWN, RECORD_MOTION, RESPAWN_MIRRORS,
 };
+pub use riders::{NetRiderSeat, FOLLOW_SEATS, PUBLISH_SEATS};
 pub use seats::{
     bot_frames, hand_to_client, hand_to_seat, seat_bot, unseat_bot, BotSeatsPlugin, SeatDevice,
     BOT_FRAMES,

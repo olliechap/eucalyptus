@@ -109,8 +109,6 @@
         "core/diagnostics.md": [
             "diag_alerts",
             "diag_budgets",
-            "diag_capture_start",
-            "diag_capture_stop",
             "diag_crash_get",
             "diag_log_tail",
             "diag_metrics",
@@ -214,7 +212,6 @@
             "gameplay_spawn_pawn",
         ],
         "gameplay/input.md": [
-            "input_aim_assist_trace",
             "input_latency_stats",
             "input_push_context",
             "input_rebind",
@@ -236,7 +233,6 @@
             "script_capabilities",
             "script_compile_graph",
             "script_debug",
-            "script_emit_rust",
             "script_hot_reload",
             "script_list_modules",
             "script_load_wasm",

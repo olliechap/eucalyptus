@@ -33,10 +33,17 @@ fn object_path(base: &str, key: &CacheKey) -> String {
     format!("{base}/v1/entries/{}/{hex}", &hex[..2])
 }
 
-fn keys() -> RemoteEnv {
+/// The example keys, bound to the loopback bucket: the machine names the endpoint its keys go
+/// to, and the address names the same one (APIPE-44).
+fn keys(server: &LoopbackServer) -> RemoteEnv {
+    keys_with(server, EXAMPLE_SECRET)
+}
+
+fn keys_with(server: &LoopbackServer, secret: &str) -> RemoteEnv {
     RemoteEnv::from_pairs([
-        ("AWS_ACCESS_KEY_ID", EXAMPLE_ACCESS),
-        ("AWS_SECRET_ACCESS_KEY", EXAMPLE_SECRET),
+        ("AWS_ACCESS_KEY_ID", EXAMPLE_ACCESS.to_string()),
+        ("AWS_SECRET_ACCESS_KEY", secret.to_string()),
+        ("AWS_ENDPOINT_URL_S3", format!("http://{}", server.addr())),
     ])
 }
 
@@ -88,7 +95,7 @@ fn a_dry_run_lists_across_pages_and_deletes_nothing() {
         std::path::Path::new("."),
         false,
         &options(),
-        &keys(),
+        &keys(&server),
     )
     .unwrap();
     let scanned = cache.scan().unwrap();
@@ -136,7 +143,7 @@ fn apply_deletes_old_entries_signed_and_nothing_else() {
         std::path::Path::new("."),
         true,
         &options(),
-        &keys(),
+        &keys(&server),
     )
     .unwrap();
     server.clear_requests();
@@ -175,7 +182,7 @@ fn the_size_cap_deletes_the_oldest_writes_first() {
         std::path::Path::new("."),
         true,
         &options(),
-        &keys(),
+        &keys(&server),
     )
     .unwrap();
     let policy = RetentionPolicy {
@@ -208,10 +215,7 @@ fn deleting_needs_keys_and_wrong_keys_fail_at_open() {
     .err()
     .unwrap();
     assert!(err.to_string().contains("AWS_ACCESS_KEY_ID"), "{err}");
-    let wrong = RemoteEnv::from_pairs([
-        ("AWS_ACCESS_KEY_ID", EXAMPLE_ACCESS),
-        ("AWS_SECRET_ACCESS_KEY", "not-the-example-secret"),
-    ]);
+    let wrong = keys_with(&server, "not-the-example-secret");
     assert!(open_prunable(
         &s3_url(&server),
         std::path::Path::new("."),

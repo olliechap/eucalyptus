@@ -1,7 +1,7 @@
 //! The engine's MCP server: every agent surface, served to any harness over stdio.
 //!
 //! [`engine_registry`] collects the engine's surfaces for one project into a
-//! [`Registry`](euc_agent_surface::Registry). [`McpServer`] serves that registry over the Model
+//! [`euc_agent_surface::Registry`]. [`McpServer`] serves that registry over the Model
 //! Context Protocol, which Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code and other
 //! harnesses speak. The `eucalyptus-mcp` binary wires the two together; see
 //! `docs/agents.md` for setup.
@@ -22,7 +22,7 @@
 //! | `vfx` | effects and their emitters' bounds, effects admitted in a session against the heap and category budgets, debug-view captures of an effect on this machine's GPU | `asset.read`, `world.read`, `world.write`, `capture` |
 //! | `post` | a profile's post stack; post's exposure, pass timings and a stage capture for a built-in scene on this machine's GPU | `world.read`, `capture` |
 //! | `gameplay` | check movement params and scenario assets; run a movement scenario headless on the standard course | `asset.read`, `session.manage` |
-//! | `narrative` | check missions; play one headless with a bot, read its journal, skip to a checkpoint; raise quest events by hand in debug builds | `asset.read`, `session.manage`, `world.read`, `world.write` |
+//! | `narrative` | check missions; play one headless with a bot, read its journal, skip to a checkpoint; raise quest events by hand in debug builds; check races and challenges and run one headless with scripted racers | `asset.read`, `session.manage`, `world.read`, `world.write` |
 //! | `audio` | a headless audio engine: load banks, post and stop events, parameters, buses and voices, stats, record the mix to WAV, golden compares | `world.read`, `world.write`, `capture`, `asset.read` |
 //! | `script` | compile the project's visual-script graphs, list their errors by node and pin, hot-reload a graph into the server's script host | `asset.read`, `world.write` |
 //! | `ui` | the engine's sample menu and HUD: dump the widget tree, focus, press menu keys through the player's input path, read text | `world.read`, `world.write` |
@@ -53,6 +53,7 @@ mod net_session;
 mod net_udp;
 mod process;
 mod resources;
+mod schema_catalogue;
 mod sessions;
 pub mod studio;
 mod sync_lane;
@@ -77,7 +78,7 @@ pub use euc_asset_pipeline::AssetSurface;
 pub use euc_audio::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use euc_behavior::AiSurface;
 pub use euc_char_render::CharSurface;
-pub use euc_diagnostics::{MemorySurface, MAX_LEAK_SITES};
+pub use euc_diagnostics::{CaptureSurface, MemorySurface, MAX_LEAK_SITES};
 pub use euc_gameplay::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use euc_input::{InputSurface, SessionInput, SANDBOX_ACTIONS};
 pub use euc_io::IoSurface;
@@ -99,6 +100,7 @@ pub use euc_terrain_cook::TerrainSurface;
 pub use euc_transport::NetSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
 pub use euc_vfx::VfxSurface;
+pub use euc_voxel_bake::VoxelSurface;
 pub use euc_weather::EnvSurface;
 pub use euc_world_cook::WorldSurface;
 pub use games::{create_game, CreatedGame, GameTarget, GamesSurface, TASK_ORIGIN};
@@ -116,6 +118,7 @@ pub use process::{
     EXIT_MEMORY, MAX_CHILDREN, MAX_POOL_KEYS, MAX_UDP_SESSIONS,
 };
 pub use resources::{project_resources, ResourceSettings, ResourceSurface};
+pub use schema_catalogue::SchemaSurface;
 pub use sessions::{
     ComponentType, EcsSurface, Name, Objective, Pawn, RecordedCall, SessionSurface, SessionSystem,
     SessionTick, Sessions, SharedSessions, TickRate, Transform, Velocity, TICK_HZ,
@@ -226,11 +229,32 @@ fn with_surfaces_at(
     now: fn() -> std::time::Instant,
 ) -> Result<Registry, RegistryError> {
     if !sessions.has_catalogue() {
-        // Session settings are checked against the project's catalogue (MCP-22); a project
-        // without one has no settings to set.
-        let catalogue = euc_knowledge::settings::load_catalogue(root)
-            .map(|loaded| loaded.catalogue)
-            .unwrap_or_else(|_| euc_reflect::settings::Catalogue::new(Vec::new()));
+        // Session settings are checked against the project's catalogue (MCP-22). A root with no
+        // module specs (a game's own repository) takes the engine's settings built into this
+        // server, from the commit it was built at (MCP-20). Files that do not read are said
+        // once, here, as the catalogue is set.
+        let catalogue = if root
+            .join(euc_reflect::settings::files::MODULES_DIR)
+            .is_dir()
+        {
+            match euc_knowledge::settings::load_catalogue(root) {
+                Ok(loaded) => {
+                    for problem in &loaded.problems {
+                        eprintln!(
+                            "eucalyptus-mcp: settings: {}: {}",
+                            problem.module, problem.message
+                        );
+                    }
+                    loaded.catalogue
+                }
+                Err(err) => {
+                    eprintln!("eucalyptus-mcp: settings: the module settings files: {err}");
+                    euc_reflect::settings::Catalogue::new(Vec::new())
+                }
+            }
+        } else {
+            euc_settings::engine_catalogue::engine_catalogue()
+        };
         sessions.set_catalogue(catalogue);
     }
     let mut registry = registry.with_router(process::SessionRouter::new(
@@ -246,6 +270,11 @@ fn with_surfaces_at(
     registry.register(EcsSurface(sessions.clone()))?;
     registry.register(KernelSurface::new(sessions.clone()))?;
     registry.register(MemorySurface)?;
+    // Captures of this process, in `<root>/.eucalyptus/captures` unless `EUC_DIAG_CAPTURE_DIR`
+    // names another folder (DIAG-11).
+    registry.register(CaptureSurface::new(euc_diagnostics::capture_root(
+        &root.join(".eucalyptus"),
+    )))?;
     registry.register(PhysicsSurface::new(sessions.clone()))?;
     registry.register(EnvSurface::new(sessions.clone()))?;
     registry.register(PopSurface::new(sessions.clone()))?;
@@ -261,6 +290,7 @@ fn with_surfaces_at(
     registry.register(RenderSurface::new(sessions.clone()))?;
     registry.register(CharSurface::new(sessions.clone()))?;
     registry.register(VfxSurface::new(root, sessions.clone()))?;
+    registry.register(VoxelSurface::new(root))?;
     // The shading models the client registers (`euc_client`), so graphs naming them compile.
     registry.register(
         MaterialSurface::new(root).with_shading_models(
@@ -271,9 +301,12 @@ fn with_surfaces_at(
         ),
     )?;
     registry.register(GameplaySurface::new(root))?;
-    registry.register(NarrativeSurface::new(root))?;
+    // The challenge tools too (NARR-18): a project with no `.mchal` files sees them check none.
+    registry.register(NarrativeSurface::new(root).with_challenge_tools())?;
     registry.register(AudioSurface::new(root))?;
-    registry.register(ScriptSurface::new(root))?;
+    registry.register(ScriptSurface::new(root).with_emit_tool())?;
+    // The engine's script API and type schemas (MCP-35).
+    registry.register(SchemaSurface::engine())?;
     registry.register(UiSurface::new())?;
     registry.register(PostSurface)?;
     registry.register(NetSurface::new())?;

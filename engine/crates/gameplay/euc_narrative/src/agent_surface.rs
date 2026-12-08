@@ -8,8 +8,8 @@
 //! kept nowhere. Neither touches an open session or the project's saves.
 //!
 //! The challenge tools are offered only by a surface built
-//! [`NarrativeSurface::with_challenge_tools`]: the engine server does not serve them yet
-//! (NARR-18 turns them on there).
+//! [`NarrativeSurface::with_challenge_tools`], as the engine server builds it (NARR-18); a game's
+//! own server may leave them out.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -26,6 +26,7 @@ use crate::challenge::{
     scripted_start, scripted_step, ChallengeResult, ChallengeRun, ChallengeSource, OutReason,
     ResultStatus, RunPhase, Scoring, ScriptedRacer, MAX_RACERS,
 };
+use crate::net::MAX_NET_OBJECTIVES;
 use crate::quest::{MissionState, NodeState, QuestEffect, QuestEvent, QuestKey, QuestSource};
 use crate::runner::{BotStep, MissionRunner, RunEnd};
 
@@ -133,7 +134,11 @@ impl NarrativeSurface {
         let (Ok(real), Ok(root)) = (full.canonicalize(), self.root.canonicalize()) else {
             return Err(ToolError::not_found(
                 format!("`{relative}`"),
-                "Call narrative_validate_missions to list the missions.",
+                if relative.ends_with(CHALLENGE_EXTENSION) {
+                    "Call narrative_validate_challenges to list the challenges."
+                } else {
+                    "Call narrative_validate_missions to list the missions."
+                },
             ));
         };
         if !real.starts_with(&root) {
@@ -145,22 +150,40 @@ impl NarrativeSurface {
         fs::read_to_string(&full).map_err(|e| ToolError::failed(format!("{relative}: {e}")))
     }
 
+    /// A finding for each mission that fails to cook, and a warning for each that cooks but has
+    /// more objectives than the journal replicates (NARR-14).
     fn validate(&self) -> Value {
         let paths = self.missions();
-        let findings: Vec<Value> = paths
-            .iter()
-            .filter_map(|p| {
-                let text = match self.read(p, "/") {
-                    Ok(text) => text,
-                    Err(e) => return Some(json!({ "path": p, "message": e.to_string() })),
-                };
-                QuestSource::from_ron(&text)
-                    .and_then(|src| src.cook(AssetId::from_path(p)))
-                    .err()
-                    .map(|e| json!({ "path": p, "message": e.to_string() }))
-            })
-            .collect();
-        json!({ "checked": paths.len(), "ok": findings.is_empty(), "findings": findings })
+        let mut findings = Vec::new();
+        let mut warnings = Vec::new();
+        for p in &paths {
+            let text = match self.read(p, "/") {
+                Ok(text) => text,
+                Err(e) => {
+                    findings.push(json!({ "path": p, "message": e.to_string() }));
+                    continue;
+                }
+            };
+            match QuestSource::from_ron(&text).and_then(|src| src.cook(AssetId::from_path(p))) {
+                Err(e) => findings.push(json!({ "path": p, "message": e.to_string() })),
+                Ok(graph) if graph.objectives().len() > MAX_NET_OBJECTIVES => {
+                    warnings.push(json!({
+                        "path": p,
+                        "message": format!(
+                            "{} objectives: a replicated journal carries at most {MAX_NET_OBJECTIVES}, so this mission cannot run in a networked session",
+                            graph.objectives().len()
+                        ),
+                    }));
+                }
+                Ok(_) => {}
+            }
+        }
+        json!({
+            "checked": paths.len(),
+            "ok": findings.is_empty(),
+            "findings": findings,
+            "warnings": warnings,
+        })
     }
 
     fn validate_challenges(&self) -> Value {
@@ -584,7 +607,7 @@ impl AgentSurface for NarrativeSurface {
             ToolDesc::new(
                 "narrative_validate_missions",
                 "Validate missions",
-                "Cooks every mission (.mquest) under content/ and returns a finding for each that fails: a parse error, a cycle with the node on it, an unreachable node, a gate or branch that cannot work.",
+                "Cooks every mission (.mquest) under content/ and returns a finding for each that fails: a parse error, a cycle with the node on it, an unreachable node, a gate or branch that cannot work. Warns about a mission with more objectives than a replicated journal carries.",
                 Permission::AssetRead,
             ),
             ToolDesc::new(

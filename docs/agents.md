@@ -97,6 +97,7 @@ anyone who can reach the port can also stall it.
 |---|---|---|
 | `surface` | `surface_namespaces`, `surface_describe`, `surface_search`: find tools | `catalogue.read` |
 | `engine` | `engine_status`, `engine_modules`, `engine_module`: what each module has built and still needs, from its spec | `catalogue.read` |
+| `schema` | `schema_read`: the engine's script API functions, script types and reflected type schemas (reflection's schema export), a section at a time by path prefix and page, or one type by its `$id` | `catalogue.read` |
 | `asset` | `asset_list`, `asset_inspect`: PNG, WAV, glTF and RON facts | `asset.read` |
 | | `asset_preview`: a PNG of a mesh (CPU preview renderer) or an image, which the model can see | `capture` |
 | | `asset_cook`: cook a content folder for a target and mode; report lines, errors, cache counters and memory use | `asset.write` |
@@ -116,6 +117,7 @@ anyone who can reach the port can also stall it.
 | | `audio_golden_compare`: compare two WAVs in the project, such as a capture and its golden (bit-compare and dB error) | `asset.read` |
 | `script` | `script_compile`, `script_errors`: type-check `.mgraph` graphs, with each error's node, pin or variable | `asset.read` |
 | | `script_reload`: load or hot-swap a graph in the server's script host; what carried over | `world.write` |
+| | `script_emit_rust`: a compiled graph (a `program_id` from `script_compile`, or a graph) as the Rust module the graph back end emits for shipping | `asset.read` |
 | `ui` | `ui_dump`, `ui_text`: the open sample screen's widget tree (types, `#id`s, labels, values, focus) and the text of nodes a selector matches | `world.read` |
 | | `ui_open`, `ui_focus`, `ui_press`: open the sample menu or HUD, focus a node, press up, down, left, right, accept or back through the menu input bridge; the commands the UI sent | `world.write` |
 | `session` | `session_open`, `session_step`, `session_run_until`, `session_snapshot`, `session_restore`, `session_close`: throwaway headless worlds, in the server or in a child process; `session_call_log`: the calls that changed a session, to replay; `session_set`, `session_get`: a session's `Session` settings, also given to `session_open` as `settings` | `session.manage`, `world.read` |
@@ -146,7 +148,7 @@ anyone who can reach the port can also stall it.
 | | `ai_validate_asset`: parse and cook `.brain.ron` text against the built-in tasks | `asset.read` |
 | `package` | `package_verify`: check a sideload image folder or archive this server packed, against the dev key it made | `asset.read` |
 | | `package_pack`: pack a built game binary, with optional runtime files and cooked content, into a sideload image and zip for this machine, signed with a dev key the server makes in memory; nothing uploads | `asset.write` |
-| `input` | `input_list_actions`, `input_list_contexts`, `input_schema`, `input_action_state`, `input_overlay`, `input_diff_recordings`: a session's actions, a player's context stack with bindings, the frame schema and hash, action values at the current tick, the debug overlay page, and where two recordings first differ | `world.read` |
+| `input` | `input_list_actions`, `input_list_contexts`, `input_schema`, `input_action_state`, `input_overlay`, `input_diff_recordings`, `input_aim_assist_trace`: a session's actions, a player's context stack with bindings, the frame schema and hash, action values at the current tick, the debug overlay page, where two recordings first differ, and a player's last ticks of aim assist (target, slowdown, rotation, delta) from the runner the session's game set, which the session runs each tick | `world.read` |
 | | `input_inject`, `input_record_start`, `input_record_stop`: queue frames of action values for a player for some ticks (always flagged `SYNTHESIZED`), and record a player's frames | `world.write` |
 | `anim` | `anim_list`, `anim_get_state`, `anim_dump_pose`, `anim_debug_lines`: a session's animated entities, one graph's parameters and state machines as reflected data, the evaluated pose with its hash and palette hash, and the skeleton and foot IK goal debug lines | `world.read` |
 | | `anim_spawn_demo`, `anim_set_param`: add the animation systems and a neutral fixture biped to a session, and set a graph parameter | `world.write` |
@@ -162,6 +164,7 @@ anyone who can reach the port can also stall it.
 | `mat` | `mat_list`, `mat_get`, `mat_compile`, `mat_permutation_report`, `mat_set_parameter`, `mat_create_instance`: the standard materials and `content/materials/`, parameters, graph compiles with errors by node and pin, permutation counts; writes change instance files | `asset.read`, `asset.write` |
 | `char` | `char_list`, `char_capture`: a session's skinned characters with their mesh, pose joints and LOD, and a PNG of the built-in twisted arm skinned with linear blending beside dual quaternions, with each arm's cross-section and the characters drawn | `world.read`, `capture` |
 | `vfx` | `vfx_list_effects`, `vfx_spawn`, `vfx_stop`, `vfx_list_active`, `vfx_get_budgets`, `vfx_capture`: effects and their emitters' bounds, effects admitted in a session against the budgets, and a PNG of an effect with a `vfx.debug_view` overlay | `asset.read`, `world.read`, `world.write`, `capture` |
+| `voxel` | `voxel_inspect`, `voxel_preview`, `voxel_bake`, `voxel_edit`: a voxel bake file's settings or a baked field's sizes, levels and atlas; a PNG of a baked field's texels, a coarse level or its heights; a bake through the cook's step runner into the cache (no project file written); edits tried on a baked field in memory, with the chunks they dirty | `asset.read`, `capture`, `asset.write` |
 | `post` | `post_get_stack`, `post_pass_timings`, `post_capture`: a profile's post stack, and post's GPU pass timings, exposure and a stage as a PNG from a built-in scene on this machine | `world.read`, `capture` |
 | `resource` | `resource_list`, `resource_read`: results too large to return inline, by their `euc://` URIs, read in pages | `catalogue.read` |
 | `tasks` | `tasks_list`, `tasks_get`: the board, filtered and paged, and a task's review links | `catalogue.read` |

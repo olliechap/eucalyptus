@@ -28,7 +28,7 @@
 //! changed, and records each version in the asset database with an `Origin::Procedural` entry
 //! naming the graph, its hash, the seed, the node and the step (PROC-22).
 //!
-//! [`reference`] is the P4 reference world (PROC-11): engine test content baked and cooked end
+//! [`reference`](mod@reference) is the P4 reference world (PROC-11): engine test content baked and cooked end
 //! to end, with golden hashes, for benches and gates to load.
 //!
 //! Tools and the cook farm link this crate; a game never does.

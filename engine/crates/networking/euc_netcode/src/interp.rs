@@ -455,7 +455,7 @@ pub struct InterpolationConfig {
 
 /// Which extrapolation cap an interpolated type runs on past its newest state (NETC-46): a
 /// character's (`netcode.extrapolate_cap_ms.pawn`, the default) or a vehicle's or aircraft's
-/// (`netcode.extrapolate_cap_ms.vehicle`). Set by [`crate::Prediction::interpolation_class`].
+/// (`netcode.extrapolate_cap_ms.vehicle`). Set by `crate::Prediction::interpolation_class`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum InterpClass {

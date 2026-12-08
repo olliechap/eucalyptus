@@ -700,7 +700,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-17 | todo |
+| P4 | S | MCP-17 | review |
 
 **Scope.** `settings_list`, `settings_get` and `settings_set` (and `euc_knowledge::settings`,
 which they and the studio's Settings page use) find a game only under `engine/games/<slug>/`, so
@@ -712,11 +712,36 @@ repository, which has no module specs. Tests cover both layouts.
 
 **Spec.** The engine-mcp spec's `settings_*` tools; `docs/game-engine/settings.md`; MCP-17.
 
+**Tests.** `euc_settings` (`tools`): `a_games_own_repository_is_its_game` (a root holding only a
+`game.ron` with an `engine`: the game is found, `settings_list` lists the built-in catalogue,
+`settings_set` saves a game value in `config/` and `settings_get` reads it back; a manifest
+without `engine` is no game) and `agents_read_values_and_change_live_settings` unchanged for
+`engine/games/`; `the_built_in_catalogue_is_every_settings_file`.
+
+**Done when.** `cargo test -p euc_settings --features tools -p euc_knowledge -p euc_engine_mcp`;
+`cargo run -p xtask -- ci`.
+
+**Built (review).** Provisional on: nothing.
+
+- `euc_reflect::settings::files`: `GAME_MANIFEST`, `own_game(root)` (the `slug` of `root/game.ron`
+  when it names an `engine` that is not `None`), `games` now includes it, and
+  `game_config_dir(root, game)` is `config/` for that game and `engine/games/<game>/config/` for
+  any other. `euc_knowledge::settings` re-exports them, and its project check reads a game's
+  values from there.
+- `euc_settings::engine_catalogue`: every engine module's `.settings.ron` built in with its
+  group (`ENGINE_CATALOGUE`, `engine_catalogue()`), checked against the files on disk by a test.
+  The `settings_*` tools use it when the root has no `docs/game-engine/modules/`. Since a game's
+  server is built from the engine commit the game pins (MCP-20), these are that commit's
+  declarations; nothing is fetched.
+- In a game's own repository the project's values and the game's share `config/`; `settings_get`
+  reads the folder once.
+
+
 ### MCP-20 The engine's tools in a game's repository
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-17 | todo |
+| P4 | S | MCP-17 | review |
 
 **Scope.** A repository made by `games_create` has no `.mcp.json` and no documented way for an
 agent working in it to run the engine's MCP server. The scaffold writes a `.mcp.json` that runs
@@ -731,6 +756,37 @@ pinned commit, beside `rust-toolchain.toml`, so the determinism lists a starter'
 `disallowed_methods = "deny"` relies on hold in the game. Sessions: when `--root` has no `docs/game-engine/modules/`, session settings are checked against the engine's own settings embedded at build time plus the project's modules, and the catalogue's load problems are printed to stderr once (from the MCP-22 review).
 
 **Spec.** The engine-mcp spec's server setup; `docs/agents.md`; `docs/games.md`; MCP-17.
+
+**Tests.** `euc_knowledge` `a_game_in_its_own_repository_pins_the_engine_by_git` also checks
+the written `.mcp.json` (the server under `.eucalyptus/mcp/<rev>/`, the same `rev` as every
+engine line of `Cargo.toml`, `serve --root .`, no credential), `clippy.toml` and `rustfmt.toml`
+equal to the pinned commit's, and the README's install command at that `rev`.
+
+**Done when.** `cargo test -p euc_knowledge -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Built (review).** Provisional on: MCP-19 (review), whose settings tools this repository's
+server uses.
+
+- `create_repository` writes `.mcp.json` (`mcp_json`): `eucalyptus-mcp` at
+  `.eucalyptus/mcp/<rev>/bin/`, run as `serve --root .`. The commit is in the path, so a server
+  built from another commit is never run by mistake; `.eucalyptus/` is already ignored. It
+  also writes `clippy.toml` and `rustfmt.toml` from the pinned commit's `engine/` when that
+  commit has them (`LINT_FILES`). `REPOSITORY_FILES` and the plan's file list name the new files.
+- The README gains an Agents section: the `cargo install --locked --git <engine> --rev <rev>
+  euc_engine_mcp --bin eucalyptus-mcp --root .eucalyptus/mcp/<rev>` command, installing again
+  when the `rev` moves, Windows' `.exe`, the same git credential as the build and never a token,
+  and which tools work here (settings, the task board, headless sessions; spec readers use the
+  server's own commit).
+- Sessions: a root with no `docs/game-engine/modules/` checks session settings against the
+  engine's built-in catalogue (`euc_settings::engine_catalogue`), and the problems of a project
+  catalogue that does not fully read are printed to stderr once, as the catalogue is set.
+
+Still open:
+- A game's own settings modules are not added to the sessions' catalogue: a game repository has
+  no agreed folder for them yet (`PlayerSettingsDesc::with_module` takes them in code).
+- On Windows the `.mcp.json` command names `eucalyptus-mcp` without `.exe`; whether the harness
+  finds it there is unchecked (Person check on a Windows machine).
+
 
 ### MCP-21 Starter compatibility check and bump
 
@@ -1094,7 +1150,7 @@ includes them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | MCP-17 | todo |
+| P3c | XS | MCP-17 | review |
 
 **Goal.** The audit entry for any tool argument that parses as a URL with userinfo records it with
 the userinfo replaced, so a credential `games_create` refuses never lands in `.eucalyptus/audit.jsonl`.
@@ -1104,6 +1160,17 @@ the MCP-17 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B10).
 **Tests.** A `games_create` call refused for a credential leaves no token in `audit.jsonl`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (audit log).
+
+**Built.** `AuditEntry::new` (`euc_agent_surface/src/audit.rs`) records every string in a call's
+arguments, at any depth, with the userinfo of each `scheme://userinfo@host` URL in it replaced by
+`REDACTED` (`redact_urls`: the scheme in any case, the authority up to `/`, `?`, `#` or
+whitespace, the userinfo up to its last `@`), before the size cap; the registry passes an error's
+text through the same function, since an error may echo a URL. A URL with no userinfo, an `@`
+after the authority and scp-style `user@host:path` are unchanged. Tests:
+`url_userinfo_is_redacted_wherever_it_is` (unit) and `games::tests::a_refused_credential_is_not_audited`
+in `euc_engine_mcp`: three `games_create` calls refused for a credential in `engine_git` (a
+password, a bare token) and `template_git` leave no token in `audit.jsonl`, and each entry keeps
+the URL as `https://REDACTED@host/...`.
 
 ### MCP-26 Session access guards
 
@@ -1564,7 +1631,7 @@ the same steps as before (its folder now has the template's `config/`, as a game
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-18 | todo |
+| P4 | S | REFL-18 | review |
 
 **Scope.** A read-only tool or resource (`catalogue.read`) that serves reflection's schema
 export (REFL-18: `TypeRegistry::schema_export().to_json()`, format `euc.reflect.schema_export`
@@ -1581,11 +1648,13 @@ agent-surface owner, who is changing these crates.
 catalogue scale; reflection spec: item 11, item 16, the Agent surface table and REFL-18's Built
 paragraph; scripting spec's agent surface row `script.api`.
 
+**Built (review).** A tool, `schema_read` (namespace `schema`, permission `catalogue.read`), rather than a resource: the `euc://schema/*` URIs wait for the resource work. Decided here: it reads the server's registry, `euc_script_engine_api::engine_registry()`, the engine's script API, the same for every session (a game's items exist only in the game, and a session's world types are served by `ecs_*`); the surface lives in `euc_engine_mcp` as `SchemaSurface`, since the export is reflection's and the registry spans many crates. Arguments: `section` (`functions` by default, `script_types`, `types`), a path `prefix`, `offset` and `limit` (at most 200), or `id`, a type's `$id`. The export is taken once when the server starts. The spec's agent-surface table gains the `schema.read` row; `catalogue.json` and `docs/agents.md` are updated. Test: `schema_read_pages_the_engine_export`.
+
 ### MCP-36 `netsim_reconnect` under the wall budget
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MCP-10 | todo |
+| P4m | XS | MCP-10 | review |
 
 **Goal.** Filed by the MCP-10 done ruling (`reviews/done-sweep/batch29-ruling.md` row 17; `reviews/mcp10-pr418-review.md` N2).
 `netsim_reconnect` steps up to 1,200 ticks without the session's wall check. Cutting it short
@@ -1595,7 +1664,27 @@ resumable form first, then check the wall budget between steps.
 **Tests.** A reconnect over the wall budget stops, logs the ticks it ran, and a second call
 resumes it to connected; one within the budget behaves as now.
 
+**Built (review).** `netsim_reconnect` (version 2) runs in a resumable form: a `PendingReconnect` on the session holds the client, the phase (the server knowing the client, then the client predicting its pawn) and the ticks spent in it, against 600 a phase as before. A call steps at most its new optional `max_ticks` (1 to 1,200) and checks the 30 s wall budget every 16 ticks, as `session_step` does. Cut short, it returns `truncated: true`, `connected: false` and `ticks_run`, and logs itself with the ticks it ran as `max_ticks`, so a replay stops at the same tick without reading the clock; the next `netsim_reconnect` for that client resumes it and logs a plain call. While one is pending, a reconnect of another client is refused with the pending client named. A reconnect within the budget logs and returns as before, with `connected` and `truncated` added. Tests: `net_session::tests::a_reconnect_past_its_wall_budget_stops_logs_and_resumes` (a budget of 0 stops at the first check, 16 ticks, logs `max_ticks: 16`, and a second call connects) and `tests/netsim.rs` `a_reconnect_cut_short_resumes_and_replays` (cut at 3 ticks and resumed, the session ends at the same tick and hashes as a reconnect in one call, and its call log replays to the same hash in a fresh server). `catalogue.json` regenerated.
+
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10.
+
+
+### MCP-37 A replayed call runs without the wall budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | MCP-36 | review |
+
+**Goal.** Filed from the PR #915 review (`reviews/p4m-pr915-review.md`, N5). `replay_calls` runs each logged call through the same handlers as a live call, so a logged `session_step`, `netsim_run_until`'s logged step or a `netsim_reconnect` still checks the 30 s wall budget. A slow host could cut a replayed call short where the original ran on, and the replay would then end at another tick. The logged `ticks` and `max_ticks` already bound every replayed call, so in a replay context (`CallContext` "replay") run them with no wall budget.
+
+**Tests.** A replay whose logged step would cross the budget on the host (a budget of 0 in the test) still runs every logged tick and reaches the same hash; a live call keeps its budget.
+
+**Built (review).** A networked stepping call takes its wall budget from its `CallContext`: `replay_calls` runs every logged call in a replay context (`CallContext::replay`, read by `CallContext::is_replay`), and in that context `session_step`, `netsim_run_until` and `netsim_reconnect` run with no wall budget, bounded by their logged `ticks` and `max_ticks` alone; any other call keeps the 30 s budget (`NET_CALL_BUDGET_S`). The replay flag is a private field of `CallContext` that only `CallContext::replay` sets; `CallContext::new`, which every protocol adapter uses with the client's name, leaves it off, so no name or other value a client sends grants a replay's budget (PR #928 review, C2). The context's client is `replay` (`net_session::REPLAY_CLIENT`) only as a label for the audit log, and `mcp.rs::client_name` reserves that name as it reserves `studio`: a client that names itself `replay` (in any case) is `agent`. Nothing else keys behaviour on the name. The live budget is held on the session store (`Sessions::net_call_budget_s`, crate-private), so a test can set it to 0. No tool schema changed. Provisional on: MCP-36 (review). Tests: `net_session::tests::a_replayed_call_runs_without_the_wall_budget` (a log made under the normal budget, with a 120-tick step, a 2,400-tick step and a reconnect over a 200 ms link, replays under a budget of 0 to the same ticks and hashes, while a live `session_step` on that budget stops at 16 ticks with `truncated`); `net_session::tests::a_client_named_replay_keeps_the_wall_budget` (a client initialised through `McpServer`'s `initialize` with the name `replay`, under a budget of 0, has its 120-tick `session_step` stop at 16 ticks with `truncated`); `mcp::tests::a_client_cannot_take_a_reserved_name`.
+
+Still open:
+- A replay through `eucalyptus-mcp replay --plugin` runs its networked session in a child, which serves every call under its own context, so a call there still checks the budget. Carrying the replay context to a child needs a field on the child's call line (`euc_verify_scenes::process`); not done here.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10, MCP-36.
 
 ## Module rules for implementers
 

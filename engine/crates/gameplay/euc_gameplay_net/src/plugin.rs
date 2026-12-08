@@ -6,7 +6,7 @@ use euc_ecs::{Entity, SystemDesc, With, World};
 use euc_gameplay::{
     intent_from_frame, pawn_capsule, step_movement, AimRig, AimStance, CharacterMovement,
     ExternalStep, IntentBindings, MoveIntent, MovementParams, PawnEye, PawnInput, PawnStep,
-    SprintStamina, GAMEPLAY_ACCESS, MOVEMENT,
+    SetSprintMeter, SprintStamina, GAMEPLAY_ACCESS, MOVEMENT,
 };
 use euc_input::InputFrameAssembler;
 use euc_math::Vec3;
@@ -41,6 +41,8 @@ pub const PUBLISH_RIGS: &str = "gameplay_net.publish_rigs";
 /// The client's world system that gives replicated pawns their gameplay components and moves the
 /// ones it does not predict to their newest server state.
 pub const FOLLOW_PAWNS: &str = "gameplay_net.follow_pawns";
+/// Removes every `SetSprintMeter` on a client, unread, before `gameplay.movement` (GAME-55).
+pub const DROP_SPRINT_REQUESTS: &str = "gameplay_net.drop_sprint_requests";
 /// The prediction system that steps networked weapons, after the pawns (GAME-38).
 pub const WEAPON_STEP: &str = "gameplay_net.weapons";
 
@@ -293,6 +295,7 @@ impl GameplayNetPlugin {
                 );
             }
             NetSide::Client => {
+                world.add_system_before(MOVEMENT, desc(DROP_SPRINT_REQUESTS), drop_sprint_requests);
                 // It moves the pawns a client does not predict, so it runs before colliders are
                 // posed from them (NETC-20); the sight blockers keep the same side of the marker.
                 world.add_system_before(POSE_COLLIDERS, desc(FOLLOW_PAWNS), follow_pawns);
@@ -518,13 +521,20 @@ fn step_pawns(
 /// is written from it only when it differs, so it is sent only then. The meter is the pawn's
 /// `NetSprint`, captured from `SprintStamina` when absent: `gameplay_net.hand_over` captures it
 /// each time prediction takes the pawn over and removes it when prediction gives the pawn back,
-/// so a stale meter never survives a hand-over. A pawn that lost its `SprintStamina` loses both
-/// mirrors. On a client both mirrors at the tick being simulated are the source.
+/// so a stale meter never survives a hand-over. A [`SetSprintMeter`] the game inserted replaces
+/// the meter for this step (GAME-55); the step writes it into `NetSprint`, so the owner gets it
+/// as a correction. A pawn that lost its `SprintStamina` loses both mirrors. On a client both
+/// mirrors at the tick being simulated are the source.
 fn sprint_of(world: &mut World, e: Entity, server: bool) -> Option<SprintStamina> {
     if !server {
         let meter = world.get::<NetSprint>(e)?;
         let params = world.get::<NetSprintParams>(e)?;
         return Some(meter.sprint(params));
+    }
+    // A game's request to set the meter (GAME-55) is read once, before the step gates.
+    let set = world.get::<SetSprintMeter>(e).map(|s| s.0);
+    if set.is_some() {
+        let _ = world.remove::<SetSprintMeter>(e);
     }
     let Some(own) = world.get::<SprintStamina>(e).copied() else {
         if world.get::<NetSprint>(e).is_some() {
@@ -539,7 +549,7 @@ fn sprint_of(world: &mut World, e: Entity, server: bool) -> Option<SprintStamina
     if world.get::<NetSprintParams>(e) != Some(&params) {
         let _ = world.insert(e, params);
     }
-    let meter = world.get::<NetSprint>(e).map_or(own.meter, NetSprint::load);
+    let meter = set.unwrap_or_else(|| world.get::<NetSprint>(e).map_or(own.meter, NetSprint::load));
     Some(SprintStamina {
         params: own.params,
         meter,
@@ -716,6 +726,21 @@ fn publish_params(world: &mut World, e: Entity) {
     }
     let net = NetMovementParams::capture(params);
     let _ = world.insert(e, net);
+}
+
+/// [`DROP_SPRINT_REQUESTS`]: a client drops every [`SetSprintMeter`] unread, before
+/// `gameplay.movement` would put it in a pawn's meter: the server's meter is the owner's source.
+fn drop_sprint_requests(world: &mut World) {
+    loop {
+        let next = world
+            .query_filtered::<Entity, With<SetSprintMeter>>()
+            .iter(world)
+            .next();
+        let Some(e) = next else {
+            return;
+        };
+        let _ = world.remove::<SetSprintMeter>(e);
+    }
 }
 
 /// A client's `gameplay_net.follow_pawns`: a replicated pawn gets its gameplay components (a

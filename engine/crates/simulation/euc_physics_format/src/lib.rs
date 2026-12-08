@@ -151,7 +151,10 @@ impl std::error::Error for TriangleTooLarge {}
 pub fn longest_edge(t: [[f32; 3]; 3]) -> f32 {
     let edge = |a: [f32; 3], b: [f32; 3]| {
         (0..3)
-            .map(|i| (f64::from(a[i]) - f64::from(b[i])).powi(2))
+            .map(|i| {
+                let d = f64::from(a[i]) - f64::from(b[i]);
+                d * d
+            })
             .sum::<f64>()
             .sqrt()
     };
@@ -216,7 +219,8 @@ pub fn check_triangles(shape: &CookedShape) -> Result<(), TriangleTooLarge> {
                 .fold((u16::MAX, 0), |(l, u), &q| (l.min(q), u.max(q)));
             let dy =
                 f64::from(hi.saturating_sub(lo)) * f64::from(h.height_step) * f64::from(h.scale[1]);
-            let bound = (f64::from(dx).powi(2) + f64::from(dz).powi(2) + dy.powi(2)).sqrt();
+            let (wx, wz) = (f64::from(dx), f64::from(dz));
+            let bound = (wx * wx + wz * wz + dy * dy).sqrt();
             if bound <= f64::from(MAX_TRIANGLE_EDGE_M) {
                 return Ok(());
             }

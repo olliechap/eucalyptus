@@ -173,10 +173,10 @@ impl Component for CharacterMovement {}
 /// through [`SprintStamina::gate`] at the same point, on the server and the owner's client.
 ///
 /// While a pawn is predicted, its meter follows the server's `NetSprint` mirror: the pawn step
-/// overwrites `meter` from it every tick, on both sides. So a game that refills the meter
-/// directly (a pickup, say) has no effect on a predicted pawn until prediction hands it back;
-/// a server-side way to set the meter is GAME-55's. The params, by contrast, follow this
-/// component live.
+/// overwrites `meter` from it every tick, on both sides, so writing `meter` directly has no
+/// effect on a predicted pawn. To set the meter (a pickup's refill, say), insert
+/// [`SetSprintMeter`] on the server: it works on every pawn, predicted or not. The params
+/// follow this component live.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SprintStamina {
     pub params: StaminaParams,
@@ -210,6 +210,19 @@ impl SprintStamina {
         intent
     }
 }
+
+/// Sets a pawn's sprint meter before its next step (GAME-55): a pickup's refill, say. Insert it
+/// on the server, or offline; whatever steps the pawn reads it once, puts the meter in the
+/// pawn's [`SprintStamina`] before the step gates the intent, and removes it. `gameplay.movement`
+/// reads it for a pawn it steps, and `euc_gameplay_net`'s pawn step reads it for a predicted
+/// pawn, writing the meter into the pawn's `NetSprint` so the owner gets it as a correction like
+/// any other server state. A pawn without [`SprintStamina`] drops it. On a client it does
+/// nothing: the server's meter is the owner's source, and `euc_gameplay_net` removes it unread
+/// on the client's next tick. The params are set on [`SprintStamina`] itself.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetSprintMeter(pub Stamina);
+
+impl Component for SetSprintMeter {}
 
 /// On a pawn that something other than `gameplay.movement` steps, such as networked prediction
 /// (`euc_gameplay_net`, GAME-13): `gameplay.movement` leaves it alone, and `gameplay.controllers`

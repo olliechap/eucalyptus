@@ -4,22 +4,32 @@
 //!
 //! - Cache keys and entry bytes are those of a folder share, at the same paths
 //!   (`<base>/v1/entries/ab/<key>`); every entry is checked against its hash by the cache that
-//!   reads it, so the remote is trusted with nothing.
+//!   reads it. That catches corruption, not tampering: whoever can write the store, or the
+//!   network on `http://`, can serve an entry that is wrong and consistent with its hash. A
+//!   build that ships cooked output reads over `https://` from a store only trusted writers
+//!   fill (APIPE-44).
 //! - Requests go over a small blocking HTTP/1.1 client on std `TcpStream` and `euc_tls`
 //!   (rustls with ring); no async runtime is linked. Every read is bounded by the declared
-//!   length and [`MAX_REMOTE_ENTRY_BYTES`], and every socket times out.
-//! - [`SharedCache::contains_many`](euc_ddc::SharedCache::contains_many) pipelines HEADs over a
+//!   length and [`MAX_REMOTE_ENTRY_BYTES`], and every request, from its name lookup to the
+//!   last byte of its answer, ends at `ddc.shared_timeout_ms`.
+//! - [`SharedCache::contains_many`] pipelines HEADs over a
 //!   few connections, so a cook's batched lookup costs a few round trips.
 //! - Writes leave the cook worker: the backend asks for write-behind and
 //!   [`euc_ddc::DerivedDataCache`] queues them.
 //! - Credentials come from the machine's environment only ([`ENV_NAMES`]): S3 keys, a bearer
 //!   token for an HTTP cache, a CA file. An address with a user or password, or an unknown
-//!   setting, is refused; no error or `Debug` output prints a secret.
+//!   setting, is refused; no error or `Debug` output prints a secret, the password of a refused
+//!   address included. The address comes from a project file, so it never chooses where the
+//!   credentials go: the token goes only to the host `EUC_DDC_HTTP_HOST` names, and S3 keys only
+//!   to AWS or to the endpoint the environment names (APIPE-44).
+//! - A writer's probe at open is a HEAD: it shows the remote answers, not that the credentials
+//!   may write.
 //!
 //! Any remote failure is a shared-cache error the cache counts and survives: the cook goes on
 //! with the local cache. Only a writer that cannot reach the remote when it opens fails.
 
 mod address;
+mod deadline;
 mod http;
 mod list;
 #[cfg(feature = "loopback")]
@@ -75,10 +85,10 @@ pub fn open_prunable(
 ) -> Result<Box<dyn PrunableCache>, DdcError> {
     let url = url.trim();
     if url.is_empty() {
-        return Err(DdcError::SharedUrl {
-            url: String::new(),
-            reason: "ddc.shared_url is empty: there is no shared cache to prune".into(),
-        });
+        return Err(DdcError::shared_url(
+            "",
+            "ddc.shared_url is empty: there is no shared cache to prune",
+        ));
     }
     if url.starts_with("http://") || url.starts_with("https://") {
         return Err(remote::http_retention_error(url));
@@ -105,15 +115,12 @@ pub fn s3_lifecycle_rule(
 ) -> Result<String, DdcError> {
     let url = url.trim();
     if !url.starts_with("s3://") {
-        return Err(DdcError::SharedUrl {
-            url: url.into(),
-            reason: "a bucket lifecycle rule is for an s3:// shared cache".into(),
-        });
+        return Err(DdcError::shared_url(
+            url,
+            "a bucket lifecycle rule is for an s3:// shared cache",
+        ));
     }
-    let s3 = address::parse_s3(url, env).map_err(|reason| DdcError::SharedUrl {
-        url: url.into(),
-        reason,
-    })?;
+    let s3 = address::parse_s3(url, env).map_err(|reason| DdcError::shared_url(url, reason))?;
     let layout = euc_ddc::DDC_LAYOUT_VERSION;
     let (id, prefix) = if s3.prefix.is_empty() {
         ("eucalyptus-ddc".to_string(), format!("v{layout}/entries/"))

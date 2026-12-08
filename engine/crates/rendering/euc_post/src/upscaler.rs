@@ -100,6 +100,9 @@ pub trait Upscaler: Send {
     );
     /// Drops any history, for every view or one.
     fn reset_history(&mut self, _view: Option<ViewId>) {}
+    /// Destroys what it keeps for a view the renderer no longer draws
+    /// ([`euc_renderer::RenderFeature::forget_view`], REND-46).
+    fn forget_view(&mut self, _device: &Device, _view: ViewId) {}
 }
 
 /// One upscaler as post lists it (`post.list_upscalers`).

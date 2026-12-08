@@ -1900,7 +1900,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | POST-23 | todo |
+| P4m | S | POST-23 | review |
 
 **Goal.** Filed from the PR 906 golden diagnosis (POST-23, `reviews/p4m-pr906-review.md`
 Addendum: golden re-bless). On a static camera, TAA's output on the edges of an alpha-cut card
@@ -1919,6 +1919,140 @@ with both the Rg11b10Ufloat and the Rgba16Float history; the masked-card golden 
 bound with either history format. Existing TAA FLIP, flicker and ghost bounds hold.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA).
+
+**Built (review).**
+- Diagnosis, on lavapipe, on the masked-card scene with 24 frames drawn and every frame read
+  back. The measure is the largest variance of a pixel's channel over frames 8 to 11, in sRGB
+  codes squared, with the compact (Rg11b10Ufloat) and then the Rgba16Float history. Before:
+  1745 and 1866, p99 43.7 and 20.3, 68 and 53 pixels over 100. 469 and 323 pixels moved more
+  than 8 codes over those frames, and the worst moved 104 and 107. All of them lie on the edges
+  of the card and of its shadow. Two of the three candidates were causes, and they are
+  independent of each other:
+  - The jittered mask flips the disocclusion test. The history depth is the closest depth of the
+    3x3. For a pixel one beside the card's cut edge, the jitter moves that edge in and out of the
+    3x3. Last frame's closest depth was then the card's and this frame's is the ground's, so
+    "found" was nearer than "expected", and with no lock the history was dropped. The pixel then
+    showed its one aliased sample. The worst pixel, (84, 37), on a shadow strip beside the card,
+    read 154, 73 and 142 (sRGB red) on frames 9 to 11. Keeping the history there and nothing
+    else: 486 and 462, but still 469 and 315 pixels over 8 codes.
+  - `clip_aabb` projects steeply onto a box that is thin in chroma. The lit ground, the shadowed
+    ground and a seam between them are all grey, so the YCoCg box's chroma half-widths are the
+    1e-6 floor. A history a few codes off in hue then gives a huge `m`, and the whole of
+    `h - centre`, luma too, is scaled onto the box centre: the edge pixel's luma fell to the
+    centre on one frame and grew back on the next. The compact history's rounding (5 bits in
+    blue, 6 in red and green) is such an offset, which is why the compact history fared worse
+    and why one mantissa bit moved the golden. A chroma floor alone: 1837 and 1849 (the dropped
+    histories remain), but p99 10.2 and 8.5, and 163 and 148 pixels over 8 codes. A per-axis
+    clamp in place of the clip measured about the same (170 and 149 pixels over 8 codes).
+  - The 3x3 straddling the cut is not a cause in itself: the box spans both sides, as it
+    should.
+  - What is left is the jittered mask itself: the 8-phase jitter's sawtooth on a history of at
+    most 16 frames. For example, on the card's bottom edge at (63, 118) one phase in eight
+    lands on the ground. Left as it is.
+- The resolve change, in `TAA_WGSL`:
+  - Where last frame's closest depth was nearer and no lock holds, `nearer_beside` looks for
+    that depth (within the depth tolerance) in this frame's depth two render pixels out, the
+    ring just outside the 3x3. If it is there, the nearer surface's edge is still beside the
+    pixel, nothing was uncovered, and the history is kept and clipped. Otherwise it is dropped,
+    as before. The ring costs 16 depth loads, only in that branch.
+  - `clip_aabb` gives the box a least chroma half-width, `CLIP_CHROMA_FLOOR` (1/16) times the
+    box centre's luma. With 1/64 the worst pixel still moved 40 codes over frames 20 to 23;
+    1/32 is the knee (as good as 1/16 on the card, 13 against 2.2 on the rig below); 1/16 is
+    chosen for the margin. It is about five times a compact history's rounding of a grey in Co
+    and Cg, and a box wider than the floor is clipped as before.
+- After, on the masked card: 153 and 153, p99 8.3 and 8.2, 4 and 4 pixels over 100, and 149 and
+  135 pixels over 8 codes. The worst pixel moved 28 codes over frames 8 to 11 and 16 over
+  frames 20 to 23 (90 before). The two formats now agree to within 4 codes on every pixel.
+- `PostHandle::force_full_taa_history` keeps the colour history at Rgba16Float where the
+  device draws to the compact format, so a test runs both formats on one device.
+- Tests and the bounds this WP sets, each the measurement plus about 30%, for a person to
+  approve:
+  - `euc_client`'s `masked_cards_cut_holes_in_themselves_and_their_shadows` now runs with both
+    histories, reads frames 8 to 11, and asserts the largest variance of any pixel against
+    `MASKED_EDGE_VARIANCE`, 200 (measured 153 and 153).
+  - The new lavapipe rig `taa_settles_a_seam_beside_a_jittered_edge` (`euc_post`
+    `tests/gpu.rs`) is a grey seam on a wall at x = 32.3 with a thin grey card nearer the camera
+    whose edge falls in pixel 33, so the card comes and goes from the seam pixel's 3x3. It
+    asserts the largest variance of a seam pixel over frames 8 to 11 against `SEAM_VARIANCE`, 3
+    (measured 2.2 and 2.2; before, 1042 and 1015; with only the history kept, 74 and 2.2). It
+    also asserts that pixel 32 keeps its history, 12 frames at frame 11 (2 before).
+- Goldens. `masked_card.png` is not re-blessed: with the compact history its FLIP mean against
+  it went from 0 to 0.0069 (p99 0.114, max 0.234), within 0.01. With the Rgba16Float history it
+  went from 0.0161 to 0.0180, so it does not fit. The edges are no longer what parts the formats
+  (within 4 codes everywhere). The flat ground is: 7490 pixels differ by one code between the
+  formats, since the compact history's rounding lags auto exposure, which is still adapting on
+  frame 11. That is FLIP 0.0142 between the two settled images, more than one golden's bound.
+  So the Rgba16Float history gets its own golden, the new `masked_card_rgba16f.png` (FLIP 0;
+  blessed from that history after this change), and each format is within 0.01 of its own.
+- The existing TAA bounds hold. Measured on lavapipe, before and after:
+  - Native thin wires: FLIP 0.0186 and 0.0179, flicker 0.0013 and 0.00063, luma spread 0.0040
+    and 0.0020 (the flicker and the spread back to the Rgba16Float history's 0.00067 and
+    0.0021).
+  - Moving wire at 1: FLIP 0.0075 and 0.0076 (no TAA 0.0073: 1.04 times, inside the 1.05
+    bound), ghost 0.44% and 0.54%.
+  - Pan at 1: 0.0228 and 0.0226.
+  - TAAU thin wires: 0.0172 and 0.0159 at 0.67, 0.0307 and 0.0246 at 0.5; flicker 0.0016 and
+    0.00065, 0.0025 and 0.00067.
+  - TAAU moving wire: 0.0077 and 0.0079 at 0.67, 0.0068 and 0.0062 at 0.5.
+  - TAAU pan: 0.0293 and 0.0289 at 0.67, 0.0399 and 0.0332 at 0.5.
+  No bound moved. The moving wire at 1 and at 0.67 each lost about 1% to 3% of FLIP, and its
+  ghost share rose by 0.1 point, within 1%.
+
+Provisional on: POST-23 (review).
+
+Still open:
+- Person check (accepted, #932 review, `reviews/p4m-pr932-review.md`, delegated renderer
+  review): the resolve change and any re-blessed golden: the kept history beside a jittered
+  nearer edge, the chroma floor of 1/16, the new golden `masked_card_rgba16f.png` (under the
+  crate's `tests/goldens`) beside the unchanged `masked_card.png`, and the two bounds
+  `MASKED_EDGE_VARIANCE` and `SEAM_VARIANCE`.
+- Follow-ups filed by that review: POST-25 (a ghost test for a slowly moving solid edge, F1) and
+  POST-26 (one masked-card golden again, F2).
+- Carried from POST-23 (review), which this WP builds on: a look at thin features on hardware
+  at 4K, since lavapipe's numbers stand in for the goldens; with VER-23.
+- Not in this WP: the compact history's one-code lag on flat ground while exposure adapts,
+  which keeps the two formats from sharing one golden (POST-26).
+
+### POST-25 A ghost test for a slowly moving solid edge
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | POST-24 | todo |
+
+**Goal.** Filed by the #932 review (`reviews/p4m-pr932-review.md`, F1). POST-24's
+`nearer_beside` keeps the history (with a forced clip) beside a nearer edge it finds in the ring
+two render pixels out. That is right for a jittered alpha cut, but it is also the case of an
+opaque edge moving slowly over a contrasting wall, where the band the edge reveals could trail.
+No test pins it.
+
+**Tests.** On lavapipe, a nearer box moving 1 and then 2 render pixels a frame over a
+contrasting wall, at TAA 1 and TAAU 0.67. Bound the error of the revealed band against this
+frame's value, with the bound measured and set here. The existing TAA ghost and flicker bounds
+hold.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
+
+### POST-26 One masked-card golden for both history formats
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | POST-24 | todo |
+
+**Goal.** Filed by the #932 review (`reviews/p4m-pr932-review.md`, F2). While auto-exposure
+adapts, the compact history (Rg11b10Ufloat) lags the Rgba16Float one by one code on flat ground.
+On the masked-card scene at frame 11, that is 7,490 pixels, and FLIP 0.0142 between the two
+images, so POST-24 added `masked_card_rgba16f.png` beside `masked_card.png`. A golden for each
+format is a maintenance cost.
+
+**Scope.** Find and remove the compact history's lag, in its rounding or in how exposure scales
+it. Then `euc_client`'s `look.rs` compares both formats with one golden, and
+`masked_card_rgba16f.png` is deleted. Re-bless `masked_card.png` with the reason in the PR, and
+restore its headroom.
+
+**Done when.** One golden, within its bound with either history format; the TAA FLIP, flicker
+and ghost bounds hold; `cargo run -p xtask -- ci` passes.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
 
 ## Module rules for implementers
 

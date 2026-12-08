@@ -16,6 +16,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use euc_diagnostics::{MetricRegistry, Metrics};
+use euc_reflect::settings::SessionValues;
+#[cfg(feature = "tools")]
+use euc_reflect::settings::SettingValue;
 
 use crate::channel::ChannelLayout;
 use crate::config::{IoBackend, TransportConfig};
@@ -111,6 +114,25 @@ impl EndpointDesc {
             },
             ..Self::client(protocol_id, channels)
         }
+    }
+
+    /// Applies a running session's values to this endpoint: the session builder's step, after the
+    /// game's resolved settings are in [`Self::config`] (TRAN-29).
+    ///
+    /// `net.allow_insecure` turns on [`CryptoConfig::insecure_dev`] on a server, and only in a
+    /// build with the `tools` feature; any other build ignores it. It is read here, from the
+    /// session's own values, and never from resolved settings: a saved value, a project, remote
+    /// config or a player cannot reach a [`SessionValues`], which only Play, `session_open`, a
+    /// test or a server's launch arguments make, each checked against the catalogue.
+    pub fn apply_session(&mut self, session: &SessionValues) {
+        #[cfg(feature = "tools")]
+        if self.role == EndpointRole::Server
+            && session.get(crate::config::ALLOW_INSECURE_KEY) == Some(&SettingValue::Bool(true))
+        {
+            self.crypto.insecure_dev = true;
+        }
+        #[cfg(not(feature = "tools"))]
+        let _ = session;
     }
 }
 

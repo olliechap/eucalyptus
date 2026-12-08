@@ -308,18 +308,22 @@ fn type_info_and_access_taken_from_a_library_plugins_world_outlive_the_library()
     assert_eq!(lines[2], format!("unloaded {nested}"));
     assert_eq!(lines[3], format!("unloaded {access}"));
     assert_eq!(lines[4], format!("reloaded {}", &ty["type ".len()..]));
-    assert_unloaded(lines[5], "the v1 library unloaded again");
-    assert_eq!(lines[6], format!("unloaded again {ty}"));
-    assert_eq!(lines[7], format!("unloaded again {nested}"));
-    assert_eq!(lines[8], format!("unloaded again {access}"));
+    // SCRIPT-23: the second load registers through the host's interners, so it is handed
+    // the first load's copy rather than making its own.
+    assert_eq!(lines[5], "reloaded same copy true");
+    assert_unloaded(lines[6], "the v1 library unloaded again");
+    assert_eq!(lines[7], format!("unloaded again {ty}"));
+    assert_eq!(lines[8], format!("unloaded again {nested}"));
+    assert_eq!(lines[9], format!("unloaded again {access}"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn each_reload_leaks_only_the_copies_of_one_load() {
-    // SCRIPT-17 (review S1): the copies' dedup sets are the library's own statics, so every
-    // load makes, and leaks, one more copy of what the plugin registers. Measured here and
-    // recorded in the scripting spec; a host-side interner (SCRIPT-23) bounds it across loads.
+    // SCRIPT-17 (review S1) measured that every load of a library made, and leaked, one more
+    // copy of what the plugin registers, because the copies' sets were the library's own
+    // statics. SCRIPT-23: the library registers through the interners the host's `World::new`
+    // stored in the world, so after the first load no reload makes a new copy.
     let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("euc_plugin_leak_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -347,5 +351,15 @@ fn each_reload_leaks_only_the_copies_of_one_load() {
     // The fixture registers one reflected struct with two fields, three components and one
     // system: a few hundred bytes, the same every load.
     assert!((100..4_096).contains(&copies), "{line}");
+    let grown: usize = line
+        .split("new copies ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{line}"));
+    assert_eq!(
+        grown, 0,
+        "a reload made copies the first load had made: {line}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

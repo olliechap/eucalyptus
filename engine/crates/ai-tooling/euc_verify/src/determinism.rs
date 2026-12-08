@@ -361,7 +361,7 @@ pub struct EntityDiff {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentDiff {
     pub component: String,
-    /// Entities that differ, the first [`ENTITIES_PER_COMPONENT`].
+    /// Entities that differ, the first `ENTITIES_PER_COMPONENT`.
     pub entities: Vec<EntityDiff>,
     /// How many entities differ in all.
     pub differing: usize,

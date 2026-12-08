@@ -1,0 +1,684 @@
+# NETC-45 run 4 (2026-12-03): UDP, 10 minutes, seed 1, 0% loss, release build of eba85dd1 with temporary per-client prediction records (since removed, R7).
+# Cause: (a), downstream delay, in a whole-host stall, including the client-side gaps: the server's states stopped for about 200 ms on every client and the first state back was 16 to 20 ticks behind each client's newest predicted tick (too_old); two clients' own frames gapped 70 to 75 ms then stepped 4 ticks, and client 13's stopped 165 ms then stepped 8 ticks (27560 to 27568). Not (b): clock sync moved the lead about 1 ms a frame. Ruling: reviews/netc45-fix-ruling.md.
+
+building eucalyptus-session, then net-soak, from 7c0ff7b7e645-dirty
+NETC45 pid 30334 SNAP Entity { index: 13, generation: 1 } t 6777 newest 6793 oldest 6778 from Some(47) slot false
+NETC45 pid 30334   111599.9ms newest 6751 max_t 6743 age 8 n 2 from Some(47) lead 73.8ms target 86.6ms est 6746.6 srv Some(6743) steps 6704 resyncs 1 holds 26
+NETC45 pid 30334   111616.3ms newest 6752 max_t 0 age 6752 n 0 from Some(47) lead 74.3ms target 86.6ms est 6747.5 srv Some(6743) steps 6705 resyncs 1 holds 26
+NETC45 pid 30334   111633.4ms newest 6753 max_t 6745 age 8 n 2 from Some(47) lead 73.0ms target 87.5ms est 6748.6 srv Some(6745) steps 6706 resyncs 1 holds 26
+NETC45 pid 30334   111649.6ms newest 6754 max_t 0 age 6754 n 0 from Some(47) lead 73.5ms target 87.5ms est 6749.6 srv Some(6745) steps 6707 resyncs 1 holds 26
+NETC45 pid 30334   111666.7ms newest 6755 max_t 6747 age 8 n 2 from Some(47) lead 74.5ms target 85.9ms est 6750.5 srv Some(6747) steps 6708 resyncs 1 holds 26
+NETC45 pid 30334   111683.0ms newest 6756 max_t 0 age 6756 n 0 from Some(47) lead 74.9ms target 85.9ms est 6751.5 srv Some(6747) steps 6709 resyncs 1 holds 26
+NETC45 pid 30334   111699.8ms newest 6757 max_t 6748 age 9 n 2 from Some(47) lead 92.3ms target 84.8ms est 6751.5 srv Some(6748) steps 6710 resyncs 1 holds 26
+NETC45 pid 30334   111716.6ms newest 6758 max_t 6749 age 9 n 2 from Some(47) lead 92.3ms target 83.7ms est 6752.5 srv Some(6749) steps 6711 resyncs 1 holds 26
+NETC45 pid 30334   111733.5ms newest 6759 max_t 6751 age 8 n 2 from Some(47) lead 76.1ms target 83.3ms est 6754.4 srv Some(6751) steps 6712 resyncs 1 holds 26
+NETC45 pid 30334   111749.6ms newest 6760 max_t 0 age 6760 n 0 from Some(47) lead 76.1ms target 83.3ms est 6755.4 srv Some(6751) steps 6713 resyncs 1 holds 26
+NETC45 pid 30334   111766.5ms newest 6761 max_t 6752 age 9 n 2 from Some(47) lead 92.1ms target 84.0ms est 6755.5 srv Some(6752) steps 6714 resyncs 1 holds 26
+NETC45 pid 30334   111783.3ms newest 6762 max_t 6753 age 9 n 2 from Some(47) lead 91.5ms target 84.5ms est 6756.5 srv Some(6753) steps 6715 resyncs 1 holds 26
+NETC45 pid 30334   111799.8ms newest 6763 max_t 6754 age 9 n 2 from Some(47) lead 90.9ms target 85.2ms est 6757.5 srv Some(6754) steps 6716 resyncs 1 holds 26
+NETC45 pid 30334   111816.6ms newest 6764 max_t 6755 age 9 n 2 from Some(47) lead 90.3ms target 85.7ms est 6758.6 srv Some(6755) steps 6717 resyncs 1 holds 26
+NETC45 pid 30334   111833.1ms newest 6765 max_t 6756 age 9 n 2 from Some(47) lead 89.9ms target 86.1ms est 6759.6 srv Some(6756) steps 6718 resyncs 1 holds 26
+NETC45 pid 30334   111849.8ms newest 6766 max_t 6757 age 9 n 2 from Some(47) lead 89.6ms target 86.5ms est 6760.6 srv Some(6757) steps 6719 resyncs 1 holds 26
+NETC45 pid 30334   111866.5ms newest 6767 max_t 6758 age 9 n 2 from Some(47) lead 89.3ms target 86.7ms est 6761.6 srv Some(6758) steps 6720 resyncs 1 holds 26
+NETC45 pid 30334   111883.1ms newest 6768 max_t 6759 age 9 n 2 from Some(47) lead 90.1ms target 85.9ms est 6762.6 srv Some(6759) steps 6721 resyncs 1 holds 26
+NETC45 pid 30334   111899.9ms newest 6769 max_t 6761 age 8 n 2 from Some(47) lead 73.5ms target 85.9ms est 6764.6 srv Some(6761) steps 6722 resyncs 1 holds 26
+NETC45 pid 30334   111916.5ms newest 6770 max_t 6762 age 8 n 2 from Some(47) lead 74.0ms target 85.4ms est 6765.6 srv Some(6762) steps 6723 resyncs 1 holds 26
+NETC45 pid 30334   111933.3ms newest 6771 max_t 6763 age 8 n 2 from Some(47) lead 73.6ms target 85.8ms est 6766.6 srv Some(6763) steps 6724 resyncs 1 holds 26
+NETC45 pid 30334   111949.7ms newest 6772 max_t 0 age 6772 n 0 from Some(47) lead 73.6ms target 85.8ms est 6767.6 srv Some(6763) steps 6725 resyncs 1 holds 26
+NETC45 pid 30334   111966.6ms newest 6773 max_t 6764 age 9 n 2 from Some(47) lead 90.0ms target 86.1ms est 6767.6 srv Some(6764) steps 6726 resyncs 1 holds 26
+NETC45 pid 30334   111983.1ms newest 6774 max_t 6765 age 9 n 2 from Some(47) lead 90.8ms target 85.3ms est 6768.6 srv Some(6765) steps 6727 resyncs 1 holds 26
+NETC45 pid 30334   111999.9ms newest 6775 max_t 6766 age 9 n 2 from Some(47) lead 91.3ms target 84.8ms est 6769.5 srv Some(6766) steps 6728 resyncs 1 holds 26
+NETC45 pid 30334   112016.5ms newest 6776 max_t 6767 age 9 n 2 from Some(47) lead 91.7ms target 84.4ms est 6770.5 srv Some(6767) steps 6729 resyncs 1 holds 26
+NETC45 pid 30334   112033.2ms newest 6777 max_t 6768 age 9 n 2 from Some(47) lead 91.7ms target 84.4ms est 6771.5 srv Some(6768) steps 6730 resyncs 1 holds 26
+NETC45 pid 30334   112049.9ms newest 6778 max_t 6770 age 8 n 2 from Some(47) lead 74.5ms target 84.9ms est 6773.5 srv Some(6770) steps 6731 resyncs 1 holds 26
+NETC45 pid 30334   112066.3ms newest 6779 max_t 0 age 6779 n 0 from Some(47) lead 74.2ms target 84.9ms est 6774.5 srv Some(6770) steps 6732 resyncs 1 holds 26
+NETC45 pid 30334   112137.8ms newest 6780 max_t 6774 age 6 n 2 from Some(47) lead 41.7ms target 84.3ms est 6777.5 srv Some(6774) steps 6733 resyncs 1 holds 26
+NETC45 pid 30334   112149.6ms newest 6784 max_t 0 age 6784 n 0 from Some(47) lead 40.4ms target 84.3ms est 6781.6 srv Some(6774) steps 6737 resyncs 1 holds 26
+NETC45 pid 30334   112166.3ms newest 6785 max_t 0 age 6785 n 0 from Some(47) lead 40.0ms target 84.3ms est 6782.6 srv Some(6774) steps 6738 resyncs 1 holds 26
+NETC45 pid 30334   112182.9ms newest 6786 max_t 0 age 6786 n 0 from Some(47) lead 39.6ms target 84.3ms est 6783.6 srv Some(6774) steps 6739 resyncs 1 holds 26
+NETC45 pid 30334   112199.6ms newest 6787 max_t 0 age 6787 n 0 from Some(47) lead 39.2ms target 84.3ms est 6784.6 srv Some(6774) steps 6740 resyncs 1 holds 26
+NETC45 pid 30334   112216.3ms newest 6788 max_t 0 age 6788 n 0 from Some(47) lead 38.8ms target 84.3ms est 6785.7 srv Some(6774) steps 6741 resyncs 1 holds 26
+NETC45 pid 30334   112232.9ms newest 6788 max_t 0 age 6788 n 0 from Some(47) lead 38.8ms target 84.3ms est 6785.7 srv Some(6774) steps 6741 resyncs 1 holds 26
+NETC45 pid 30334   112249.7ms newest 6789 max_t 0 age 6789 n 0 from Some(47) lead 38.5ms target 84.3ms est 6786.7 srv Some(6774) steps 6742 resyncs 1 holds 26
+NETC45 pid 30334   112266.3ms newest 6790 max_t 0 age 6790 n 0 from Some(47) lead 38.1ms target 84.3ms est 6787.7 srv Some(6774) steps 6743 resyncs 1 holds 26
+NETC45 pid 30334   112283.0ms newest 6791 max_t 0 age 6791 n 0 from Some(47) lead 37.7ms target 84.3ms est 6788.7 srv Some(6774) steps 6744 resyncs 1 holds 26
+NETC45 pid 30334   112299.6ms newest 6792 max_t 0 age 6792 n 0 from Some(47) lead 37.3ms target 84.3ms est 6789.8 srv Some(6774) steps 6745 resyncs 1 holds 26
+NETC45 pid 30334 SNAP Entity { index: 14, generation: 1 } t 6777 newest 6793 oldest 6778 from Some(47) slot false
+NETC45 pid 30334   111599.9ms newest 6751 max_t 6743 age 8 n 2 from Some(47) lead 73.8ms target 86.6ms est 6746.6 srv Some(6743) steps 6704 resyncs 1 holds 26
+NETC45 pid 30334   111616.3ms newest 6752 max_t 0 age 6752 n 0 from Some(47) lead 74.3ms target 86.6ms est 6747.5 srv Some(6743) steps 6705 resyncs 1 holds 26
+NETC45 pid 30334   111633.4ms newest 6753 max_t 6745 age 8 n 2 from Some(47) lead 73.0ms target 87.5ms est 6748.6 srv Some(6745) steps 6706 resyncs 1 holds 26
+NETC45 pid 30334   111649.6ms newest 6754 max_t 0 age 6754 n 0 from Some(47) lead 73.5ms target 87.5ms est 6749.6 srv Some(6745) steps 6707 resyncs 1 holds 26
+NETC45 pid 30334   111666.7ms newest 6755 max_t 6747 age 8 n 2 from Some(47) lead 74.5ms target 85.9ms est 6750.5 srv Some(6747) steps 6708 resyncs 1 holds 26
+NETC45 pid 30334   111683.0ms newest 6756 max_t 0 age 6756 n 0 from Some(47) lead 74.9ms target 85.9ms est 6751.5 srv Some(6747) steps 6709 resyncs 1 holds 26
+NETC45 pid 30334   111699.8ms newest 6757 max_t 6748 age 9 n 2 from Some(47) lead 92.3ms target 84.8ms est 6751.5 srv Some(6748) steps 6710 resyncs 1 holds 26
+NETC45 pid 30334   111716.6ms newest 6758 max_t 6749 age 9 n 2 from Some(47) lead 92.3ms target 83.7ms est 6752.5 srv Some(6749) steps 6711 resyncs 1 holds 26
+NETC45 pid 30334   111733.5ms newest 6759 max_t 6751 age 8 n 2 from Some(47) lead 76.1ms target 83.3ms est 6754.4 srv Some(6751) steps 6712 resyncs 1 holds 26
+NETC45 pid 30334   111749.6ms newest 6760 max_t 0 age 6760 n 0 from Some(47) lead 76.1ms target 83.3ms est 6755.4 srv Some(6751) steps 6713 resyncs 1 holds 26
+NETC45 pid 30334   111766.5ms newest 6761 max_t 6752 age 9 n 2 from Some(47) lead 92.1ms target 84.0ms est 6755.5 srv Some(6752) steps 6714 resyncs 1 holds 26
+NETC45 pid 30334   111783.3ms newest 6762 max_t 6753 age 9 n 2 from Some(47) lead 91.5ms target 84.5ms est 6756.5 srv Some(6753) steps 6715 resyncs 1 holds 26
+NETC45 pid 30334   111799.8ms newest 6763 max_t 6754 age 9 n 2 from Some(47) lead 90.9ms target 85.2ms est 6757.5 srv Some(6754) steps 6716 resyncs 1 holds 26
+NETC45 pid 30334   111816.6ms newest 6764 max_t 6755 age 9 n 2 from Some(47) lead 90.3ms target 85.7ms est 6758.6 srv Some(6755) steps 6717 resyncs 1 holds 26
+NETC45 pid 30334   111833.1ms newest 6765 max_t 6756 age 9 n 2 from Some(47) lead 89.9ms target 86.1ms est 6759.6 srv Some(6756) steps 6718 resyncs 1 holds 26
+NETC45 pid 30334   111849.8ms newest 6766 max_t 6757 age 9 n 2 from Some(47) lead 89.6ms target 86.5ms est 6760.6 srv Some(6757) steps 6719 resyncs 1 holds 26
+NETC45 pid 30334   111866.5ms newest 6767 max_t 6758 age 9 n 2 from Some(47) lead 89.3ms target 86.7ms est 6761.6 srv Some(6758) steps 6720 resyncs 1 holds 26
+NETC45 pid 30334   111883.1ms newest 6768 max_t 6759 age 9 n 2 from Some(47) lead 90.1ms target 85.9ms est 6762.6 srv Some(6759) steps 6721 resyncs 1 holds 26
+NETC45 pid 30334   111899.9ms newest 6769 max_t 6761 age 8 n 2 from Some(47) lead 73.5ms target 85.9ms est 6764.6 srv Some(6761) steps 6722 resyncs 1 holds 26
+NETC45 pid 30334   111916.5ms newest 6770 max_t 6762 age 8 n 2 from Some(47) lead 74.0ms target 85.4ms est 6765.6 srv Some(6762) steps 6723 resyncs 1 holds 26
+NETC45 pid 30334   111933.3ms newest 6771 max_t 6763 age 8 n 2 from Some(47) lead 73.6ms target 85.8ms est 6766.6 srv Some(6763) steps 6724 resyncs 1 holds 26
+NETC45 pid 30334   111949.7ms newest 6772 max_t 0 age 6772 n 0 from Some(47) lead 73.6ms target 85.8ms est 6767.6 srv Some(6763) steps 6725 resyncs 1 holds 26
+NETC45 pid 30334   111966.6ms newest 6773 max_t 6764 age 9 n 2 from Some(47) lead 90.0ms target 86.1ms est 6767.6 srv Some(6764) steps 6726 resyncs 1 holds 26
+NETC45 pid 30334   111983.1ms newest 6774 max_t 6765 age 9 n 2 from Some(47) lead 90.8ms target 85.3ms est 6768.6 srv Some(6765) steps 6727 resyncs 1 holds 26
+NETC45 pid 30334   111999.9ms newest 6775 max_t 6766 age 9 n 2 from Some(47) lead 91.3ms target 84.8ms est 6769.5 srv Some(6766) steps 6728 resyncs 1 holds 26
+NETC45 pid 30334   112016.5ms newest 6776 max_t 6767 age 9 n 2 from Some(47) lead 91.7ms target 84.4ms est 6770.5 srv Some(6767) steps 6729 resyncs 1 holds 26
+NETC45 pid 30334   112033.2ms newest 6777 max_t 6768 age 9 n 2 from Some(47) lead 91.7ms target 84.4ms est 6771.5 srv Some(6768) steps 6730 resyncs 1 holds 26
+NETC45 pid 30334   112049.9ms newest 6778 max_t 6770 age 8 n 2 from Some(47) lead 74.5ms target 84.9ms est 6773.5 srv Some(6770) steps 6731 resyncs 1 holds 26
+NETC45 pid 30334   112066.3ms newest 6779 max_t 0 age 6779 n 0 from Some(47) lead 74.2ms target 84.9ms est 6774.5 srv Some(6770) steps 6732 resyncs 1 holds 26
+NETC45 pid 30334   112137.8ms newest 6780 max_t 6774 age 6 n 2 from Some(47) lead 41.7ms target 84.3ms est 6777.5 srv Some(6774) steps 6733 resyncs 1 holds 26
+NETC45 pid 30334   112149.6ms newest 6784 max_t 0 age 6784 n 0 from Some(47) lead 40.4ms target 84.3ms est 6781.6 srv Some(6774) steps 6737 resyncs 1 holds 26
+NETC45 pid 30334   112166.3ms newest 6785 max_t 0 age 6785 n 0 from Some(47) lead 40.0ms target 84.3ms est 6782.6 srv Some(6774) steps 6738 resyncs 1 holds 26
+NETC45 pid 30334   112182.9ms newest 6786 max_t 0 age 6786 n 0 from Some(47) lead 39.6ms target 84.3ms est 6783.6 srv Some(6774) steps 6739 resyncs 1 holds 26
+NETC45 pid 30334   112199.6ms newest 6787 max_t 0 age 6787 n 0 from Some(47) lead 39.2ms target 84.3ms est 6784.6 srv Some(6774) steps 6740 resyncs 1 holds 26
+NETC45 pid 30334   112216.3ms newest 6788 max_t 0 age 6788 n 0 from Some(47) lead 38.8ms target 84.3ms est 6785.7 srv Some(6774) steps 6741 resyncs 1 holds 26
+NETC45 pid 30334   112232.9ms newest 6788 max_t 0 age 6788 n 0 from Some(47) lead 38.8ms target 84.3ms est 6785.7 srv Some(6774) steps 6741 resyncs 1 holds 26
+NETC45 pid 30334   112249.7ms newest 6789 max_t 0 age 6789 n 0 from Some(47) lead 38.5ms target 84.3ms est 6786.7 srv Some(6774) steps 6742 resyncs 1 holds 26
+NETC45 pid 30334   112266.3ms newest 6790 max_t 0 age 6790 n 0 from Some(47) lead 38.1ms target 84.3ms est 6787.7 srv Some(6774) steps 6743 resyncs 1 holds 26
+NETC45 pid 30334   112283.0ms newest 6791 max_t 0 age 6791 n 0 from Some(47) lead 37.7ms target 84.3ms est 6788.7 srv Some(6774) steps 6744 resyncs 1 holds 26
+NETC45 pid 30334   112299.6ms newest 6792 max_t 0 age 6792 n 0 from Some(47) lead 37.3ms target 84.3ms est 6789.8 srv Some(6774) steps 6745 resyncs 1 holds 26
+NETC45 pid 30328 SNAP Entity { index: 13, generation: 1 } t 6776 newest 6794 oldest 6779 from Some(42) slot false
+NETC45 pid 30328   111733.6ms newest 6755 max_t 6745 age 10 n 2 from Some(42) lead 101.4ms target 88.1ms est 6748.9 srv Some(6745) steps 6713 resyncs 1 holds 25
+NETC45 pid 30328   111750.8ms newest 6756 max_t 6746 age 10 n 2 from Some(42) lead 101.3ms target 88.3ms est 6749.9 srv Some(6746) steps 6714 resyncs 1 holds 25
+NETC45 pid 30328   111766.8ms newest 6757 max_t 6747 age 10 n 2 from Some(42) lead 101.3ms target 88.3ms est 6750.9 srv Some(6747) steps 6715 resyncs 1 holds 25
+NETC45 pid 30328   111783.6ms newest 6758 max_t 6748 age 10 n 2 from Some(42) lead 100.9ms target 88.7ms est 6751.9 srv Some(6748) steps 6716 resyncs 1 holds 25
+NETC45 pid 30328   111800.2ms newest 6759 max_t 6749 age 10 n 2 from Some(42) lead 100.9ms target 88.7ms est 6752.9 srv Some(6749) steps 6717 resyncs 1 holds 25
+NETC45 pid 30328   111817.0ms newest 6760 max_t 6751 age 9 n 2 from Some(42) lead 84.0ms target 88.9ms est 6755.0 srv Some(6751) steps 6718 resyncs 1 holds 25
+NETC45 pid 30328   111833.4ms newest 6761 max_t 0 age 6761 n 0 from Some(42) lead 83.7ms target 88.9ms est 6756.0 srv Some(6751) steps 6719 resyncs 1 holds 25
+NETC45 pid 30328   111850.2ms newest 6762 max_t 6752 age 10 n 2 from Some(42) lead 100.6ms target 89.0ms est 6756.0 srv Some(6752) steps 6720 resyncs 1 holds 25
+NETC45 pid 30328   111866.9ms newest 6763 max_t 6753 age 10 n 2 from Some(42) lead 101.2ms target 88.4ms est 6756.9 srv Some(6753) steps 6721 resyncs 1 holds 25
+NETC45 pid 30328   111883.5ms newest 6763 max_t 6754 age 9 n 2 from Some(42) lead 84.5ms target 88.4ms est 6757.9 srv Some(6754) steps 6721 resyncs 1 holds 25
+NETC45 pid 30328   111900.2ms newest 6764 max_t 6755 age 9 n 2 from Some(42) lead 84.4ms target 88.5ms est 6758.9 srv Some(6755) steps 6722 resyncs 1 holds 25
+NETC45 pid 30328   111916.9ms newest 6765 max_t 6756 age 9 n 2 from Some(42) lead 84.0ms target 88.9ms est 6760.0 srv Some(6756) steps 6723 resyncs 1 holds 25
+NETC45 pid 30328   111933.5ms newest 6766 max_t 6757 age 9 n 2 from Some(42) lead 83.8ms target 89.1ms est 6761.0 srv Some(6757) steps 6724 resyncs 1 holds 25
+NETC45 pid 30328   111950.6ms newest 6767 max_t 6758 age 9 n 2 from Some(42) lead 83.8ms target 89.1ms est 6762.0 srv Some(6758) steps 6725 resyncs 1 holds 25
+NETC45 pid 30328   111967.2ms newest 6768 max_t 6760 age 8 n 2 from Some(42) lead 67.1ms target 89.2ms est 6764.0 srv Some(6760) steps 6726 resyncs 1 holds 25
+NETC45 pid 30328   111983.4ms newest 6769 max_t 0 age 6769 n 0 from Some(42) lead 66.7ms target 89.2ms est 6765.0 srv Some(6760) steps 6727 resyncs 1 holds 25
+NETC45 pid 30328   112000.2ms newest 6770 max_t 6761 age 9 n 2 from Some(42) lead 84.7ms target 88.2ms est 6764.9 srv Some(6761) steps 6728 resyncs 1 holds 25
+NETC45 pid 30328   112016.9ms newest 6771 max_t 6762 age 9 n 2 from Some(42) lead 84.4ms target 88.5ms est 6765.9 srv Some(6762) steps 6729 resyncs 1 holds 25
+NETC45 pid 30328   112034.1ms newest 6772 max_t 6764 age 8 n 2 from Some(42) lead 67.6ms target 88.6ms est 6767.9 srv Some(6764) steps 6730 resyncs 1 holds 25
+NETC45 pid 30328   112050.0ms newest 6773 max_t 0 age 6773 n 0 from Some(42) lead 67.3ms target 88.6ms est 6769.0 srv Some(6764) steps 6731 resyncs 1 holds 25
+NETC45 pid 30328   112066.9ms newest 6774 max_t 6765 age 9 n 2 from Some(42) lead 85.3ms target 87.6ms est 6768.9 srv Some(6765) steps 6732 resyncs 1 holds 25
+NETC45 pid 30328   112083.6ms newest 6775 max_t 6766 age 9 n 2 from Some(42) lead 85.3ms target 87.6ms est 6769.9 srv Some(6766) steps 6733 resyncs 1 holds 25
+NETC45 pid 30328   112100.2ms newest 6776 max_t 6767 age 9 n 2 from Some(42) lead 86.0ms target 86.9ms est 6770.8 srv Some(6767) steps 6734 resyncs 1 holds 25
+NETC45 pid 30328   112117.1ms newest 6777 max_t 6768 age 9 n 2 from Some(42) lead 85.7ms target 87.2ms est 6771.9 srv Some(6768) steps 6735 resyncs 1 holds 25
+NETC45 pid 30328   112133.6ms newest 6778 max_t 6769 age 9 n 2 from Some(42) lead 85.7ms target 87.2ms est 6772.9 srv Some(6769) steps 6736 resyncs 1 holds 25
+NETC45 pid 30328   112150.3ms newest 6779 max_t 6770 age 9 n 2 from Some(42) lead 85.4ms target 87.5ms est 6773.9 srv Some(6770) steps 6737 resyncs 1 holds 25
+NETC45 pid 30328   112166.8ms newest 6780 max_t 6771 age 9 n 2 from Some(42) lead 85.1ms target 87.8ms est 6774.9 srv Some(6771) steps 6738 resyncs 1 holds 25
+NETC45 pid 30328   112183.5ms newest 6781 max_t 6772 age 9 n 2 from Some(42) lead 84.7ms target 88.2ms est 6775.9 srv Some(6772) steps 6739 resyncs 1 holds 25
+NETC45 pid 30328   112200.3ms newest 6782 max_t 6773 age 9 n 2 from Some(42) lead 84.7ms target 88.2ms est 6776.9 srv Some(6773) steps 6740 resyncs 1 holds 25
+NETC45 pid 30328   112219.2ms newest 6783 max_t 6774 age 9 n 2 from Some(42) lead 85.5ms target 87.4ms est 6777.9 srv Some(6774) steps 6741 resyncs 1 holds 25
+NETC45 pid 30328   112233.4ms newest 6784 max_t 0 age 6784 n 0 from Some(42) lead 85.5ms target 87.4ms est 6778.9 srv Some(6774) steps 6742 resyncs 1 holds 25
+NETC45 pid 30328   112250.0ms newest 6785 max_t 0 age 6785 n 0 from Some(42) lead 85.5ms target 87.4ms est 6779.9 srv Some(6774) steps 6743 resyncs 1 holds 25
+NETC45 pid 30328   112266.7ms newest 6786 max_t 0 age 6786 n 0 from Some(42) lead 85.5ms target 87.4ms est 6780.9 srv Some(6774) steps 6744 resyncs 1 holds 25
+NETC45 pid 30328   112283.4ms newest 6787 max_t 0 age 6787 n 0 from Some(42) lead 85.5ms target 87.4ms est 6781.9 srv Some(6774) steps 6745 resyncs 1 holds 25
+NETC45 pid 30328   112300.1ms newest 6788 max_t 0 age 6788 n 0 from Some(42) lead 85.5ms target 87.4ms est 6782.9 srv Some(6774) steps 6746 resyncs 1 holds 25
+NETC45 pid 30328   112316.7ms newest 6789 max_t 0 age 6789 n 0 from Some(42) lead 85.5ms target 87.4ms est 6783.9 srv Some(6774) steps 6747 resyncs 1 holds 25
+NETC45 pid 30328   112336.5ms newest 6790 max_t 0 age 6790 n 0 from Some(42) lead 85.5ms target 87.4ms est 6784.9 srv Some(6774) steps 6748 resyncs 1 holds 25
+NETC45 pid 30328   112350.1ms newest 6791 max_t 0 age 6791 n 0 from Some(42) lead 85.5ms target 87.4ms est 6785.9 srv Some(6774) steps 6749 resyncs 1 holds 25
+NETC45 pid 30328   112366.7ms newest 6792 max_t 0 age 6792 n 0 from Some(42) lead 85.5ms target 87.4ms est 6786.9 srv Some(6774) steps 6750 resyncs 1 holds 25
+NETC45 pid 30328   112383.4ms newest 6793 max_t 0 age 6793 n 0 from Some(42) lead 85.5ms target 87.4ms est 6787.9 srv Some(6774) steps 6751 resyncs 1 holds 25
+NETC45 pid 30328 SNAP Entity { index: 14, generation: 1 } t 6776 newest 6794 oldest 6779 from Some(42) slot false
+NETC45 pid 30328   111733.6ms newest 6755 max_t 6745 age 10 n 2 from Some(42) lead 101.4ms target 88.1ms est 6748.9 srv Some(6745) steps 6713 resyncs 1 holds 25
+NETC45 pid 30328   111750.8ms newest 6756 max_t 6746 age 10 n 2 from Some(42) lead 101.3ms target 88.3ms est 6749.9 srv Some(6746) steps 6714 resyncs 1 holds 25
+NETC45 pid 30328   111766.8ms newest 6757 max_t 6747 age 10 n 2 from Some(42) lead 101.3ms target 88.3ms est 6750.9 srv Some(6747) steps 6715 resyncs 1 holds 25
+NETC45 pid 30328   111783.6ms newest 6758 max_t 6748 age 10 n 2 from Some(42) lead 100.9ms target 88.7ms est 6751.9 srv Some(6748) steps 6716 resyncs 1 holds 25
+NETC45 pid 30328   111800.2ms newest 6759 max_t 6749 age 10 n 2 from Some(42) lead 100.9ms target 88.7ms est 6752.9 srv Some(6749) steps 6717 resyncs 1 holds 25
+NETC45 pid 30328   111817.0ms newest 6760 max_t 6751 age 9 n 2 from Some(42) lead 84.0ms target 88.9ms est 6755.0 srv Some(6751) steps 6718 resyncs 1 holds 25
+NETC45 pid 30328   111833.4ms newest 6761 max_t 0 age 6761 n 0 from Some(42) lead 83.7ms target 88.9ms est 6756.0 srv Some(6751) steps 6719 resyncs 1 holds 25
+NETC45 pid 30328   111850.2ms newest 6762 max_t 6752 age 10 n 2 from Some(42) lead 100.6ms target 89.0ms est 6756.0 srv Some(6752) steps 6720 resyncs 1 holds 25
+NETC45 pid 30328   111866.9ms newest 6763 max_t 6753 age 10 n 2 from Some(42) lead 101.2ms target 88.4ms est 6756.9 srv Some(6753) steps 6721 resyncs 1 holds 25
+NETC45 pid 30328   111883.5ms newest 6763 max_t 6754 age 9 n 2 from Some(42) lead 84.5ms target 88.4ms est 6757.9 srv Some(6754) steps 6721 resyncs 1 holds 25
+NETC45 pid 30328   111900.2ms newest 6764 max_t 6755 age 9 n 2 from Some(42) lead 84.4ms target 88.5ms est 6758.9 srv Some(6755) steps 6722 resyncs 1 holds 25
+NETC45 pid 30328   111916.9ms newest 6765 max_t 6756 age 9 n 2 from Some(42) lead 84.0ms target 88.9ms est 6760.0 srv Some(6756) steps 6723 resyncs 1 holds 25
+NETC45 pid 30328   111933.5ms newest 6766 max_t 6757 age 9 n 2 from Some(42) lead 83.8ms target 89.1ms est 6761.0 srv Some(6757) steps 6724 resyncs 1 holds 25
+NETC45 pid 30328   111950.6ms newest 6767 max_t 6758 age 9 n 2 from Some(42) lead 83.8ms target 89.1ms est 6762.0 srv Some(6758) steps 6725 resyncs 1 holds 25
+NETC45 pid 30328   111967.2ms newest 6768 max_t 6760 age 8 n 2 from Some(42) lead 67.1ms target 89.2ms est 6764.0 srv Some(6760) steps 6726 resyncs 1 holds 25
+NETC45 pid 30328   111983.4ms newest 6769 max_t 0 age 6769 n 0 from Some(42) lead 66.7ms target 89.2ms est 6765.0 srv Some(6760) steps 6727 resyncs 1 holds 25
+NETC45 pid 30328   112000.2ms newest 6770 max_t 6761 age 9 n 2 from Some(42) lead 84.7ms target 88.2ms est 6764.9 srv Some(6761) steps 6728 resyncs 1 holds 25
+NETC45 pid 30328   112016.9ms newest 6771 max_t 6762 age 9 n 2 from Some(42) lead 84.4ms target 88.5ms est 6765.9 srv Some(6762) steps 6729 resyncs 1 holds 25
+NETC45 pid 30328   112034.1ms newest 6772 max_t 6764 age 8 n 2 from Some(42) lead 67.6ms target 88.6ms est 6767.9 srv Some(6764) steps 6730 resyncs 1 holds 25
+NETC45 pid 30328   112050.0ms newest 6773 max_t 0 age 6773 n 0 from Some(42) lead 67.3ms target 88.6ms est 6769.0 srv Some(6764) steps 6731 resyncs 1 holds 25
+NETC45 pid 30328   112066.9ms newest 6774 max_t 6765 age 9 n 2 from Some(42) lead 85.3ms target 87.6ms est 6768.9 srv Some(6765) steps 6732 resyncs 1 holds 25
+NETC45 pid 30328   112083.6ms newest 6775 max_t 6766 age 9 n 2 from Some(42) lead 85.3ms target 87.6ms est 6769.9 srv Some(6766) steps 6733 resyncs 1 holds 25
+NETC45 pid 30328   112100.2ms newest 6776 max_t 6767 age 9 n 2 from Some(42) lead 86.0ms target 86.9ms est 6770.8 srv Some(6767) steps 6734 resyncs 1 holds 25
+NETC45 pid 30328   112117.1ms newest 6777 max_t 6768 age 9 n 2 from Some(42) lead 85.7ms target 87.2ms est 6771.9 srv Some(6768) steps 6735 resyncs 1 holds 25
+NETC45 pid 30328   112133.6ms newest 6778 max_t 6769 age 9 n 2 from Some(42) lead 85.7ms target 87.2ms est 6772.9 srv Some(6769) steps 6736 resyncs 1 holds 25
+NETC45 pid 30328   112150.3ms newest 6779 max_t 6770 age 9 n 2 from Some(42) lead 85.4ms target 87.5ms est 6773.9 srv Some(6770) steps 6737 resyncs 1 holds 25
+NETC45 pid 30328   112166.8ms newest 6780 max_t 6771 age 9 n 2 from Some(42) lead 85.1ms target 87.8ms est 6774.9 srv Some(6771) steps 6738 resyncs 1 holds 25
+NETC45 pid 30328   112183.5ms newest 6781 max_t 6772 age 9 n 2 from Some(42) lead 84.7ms target 88.2ms est 6775.9 srv Some(6772) steps 6739 resyncs 1 holds 25
+NETC45 pid 30328   112200.3ms newest 6782 max_t 6773 age 9 n 2 from Some(42) lead 84.7ms target 88.2ms est 6776.9 srv Some(6773) steps 6740 resyncs 1 holds 25
+NETC45 pid 30328   112219.2ms newest 6783 max_t 6774 age 9 n 2 from Some(42) lead 85.5ms target 87.4ms est 6777.9 srv Some(6774) steps 6741 resyncs 1 holds 25
+NETC45 pid 30328   112233.4ms newest 6784 max_t 0 age 6784 n 0 from Some(42) lead 85.5ms target 87.4ms est 6778.9 srv Some(6774) steps 6742 resyncs 1 holds 25
+NETC45 pid 30328   112250.0ms newest 6785 max_t 0 age 6785 n 0 from Some(42) lead 85.5ms target 87.4ms est 6779.9 srv Some(6774) steps 6743 resyncs 1 holds 25
+NETC45 pid 30328   112266.7ms newest 6786 max_t 0 age 6786 n 0 from Some(42) lead 85.5ms target 87.4ms est 6780.9 srv Some(6774) steps 6744 resyncs 1 holds 25
+NETC45 pid 30328   112283.4ms newest 6787 max_t 0 age 6787 n 0 from Some(42) lead 85.5ms target 87.4ms est 6781.9 srv Some(6774) steps 6745 resyncs 1 holds 25
+NETC45 pid 30328   112300.1ms newest 6788 max_t 0 age 6788 n 0 from Some(42) lead 85.5ms target 87.4ms est 6782.9 srv Some(6774) steps 6746 resyncs 1 holds 25
+NETC45 pid 30328   112316.7ms newest 6789 max_t 0 age 6789 n 0 from Some(42) lead 85.5ms target 87.4ms est 6783.9 srv Some(6774) steps 6747 resyncs 1 holds 25
+NETC45 pid 30328   112336.5ms newest 6790 max_t 0 age 6790 n 0 from Some(42) lead 85.5ms target 87.4ms est 6784.9 srv Some(6774) steps 6748 resyncs 1 holds 25
+NETC45 pid 30328   112350.1ms newest 6791 max_t 0 age 6791 n 0 from Some(42) lead 85.5ms target 87.4ms est 6785.9 srv Some(6774) steps 6749 resyncs 1 holds 25
+NETC45 pid 30328   112366.7ms newest 6792 max_t 0 age 6792 n 0 from Some(42) lead 85.5ms target 87.4ms est 6786.9 srv Some(6774) steps 6750 resyncs 1 holds 25
+NETC45 pid 30328   112383.4ms newest 6793 max_t 0 age 6793 n 0 from Some(42) lead 85.5ms target 87.4ms est 6787.9 srv Some(6774) steps 6751 resyncs 1 holds 25
+NETC45 pid 30326 SNAP Entity { index: 13, generation: 1 } t 6774 newest 6794 oldest 6779 from Some(56) slot false
+NETC45 pid 30326   111649.9ms newest 6754 max_t 6744 age 10 n 2 from Some(56) lead 100.4ms target 90.2ms est 6748.0 srv Some(6744) steps 6698 resyncs 1 holds 27
+NETC45 pid 30326   111666.5ms newest 6755 max_t 6745 age 10 n 2 from Some(56) lead 100.3ms target 90.3ms est 6749.0 srv Some(6745) steps 6699 resyncs 1 holds 27
+NETC45 pid 30326   111683.3ms newest 6756 max_t 6746 age 10 n 2 from Some(56) lead 100.3ms target 89.3ms est 6750.0 srv Some(6746) steps 6700 resyncs 1 holds 27
+NETC45 pid 30326   111699.9ms newest 6757 max_t 6747 age 10 n 2 from Some(56) lead 100.9ms target 88.7ms est 6750.9 srv Some(6747) steps 6701 resyncs 1 holds 27
+NETC45 pid 30326   111716.4ms newest 6758 max_t 0 age 6758 n 0 from Some(56) lead 100.5ms target 88.7ms est 6752.0 srv Some(6747) steps 6702 resyncs 1 holds 27
+NETC45 pid 30326   111733.2ms newest 6759 max_t 6749 age 10 n 2 from Some(56) lead 100.7ms target 88.9ms est 6753.0 srv Some(6749) steps 6703 resyncs 1 holds 27
+NETC45 pid 30326   111750.0ms newest 6760 max_t 6751 age 9 n 2 from Some(56) lead 83.8ms target 89.2ms est 6755.0 srv Some(6751) steps 6704 resyncs 1 holds 27
+NETC45 pid 30326   111766.3ms newest 6761 max_t 0 age 6761 n 0 from Some(56) lead 83.4ms target 89.2ms est 6756.0 srv Some(6751) steps 6705 resyncs 1 holds 27
+NETC45 pid 30326   111783.2ms newest 6762 max_t 6752 age 10 n 2 from Some(56) lead 99.8ms target 89.8ms est 6756.0 srv Some(6752) steps 6706 resyncs 1 holds 27
+NETC45 pid 30326   111799.8ms newest 6763 max_t 6753 age 10 n 2 from Some(56) lead 100.8ms target 88.8ms est 6757.0 srv Some(6753) steps 6707 resyncs 1 holds 27
+NETC45 pid 30326   111816.6ms newest 6764 max_t 6755 age 9 n 2 from Some(56) lead 84.1ms target 88.8ms est 6759.0 srv Some(6755) steps 6708 resyncs 1 holds 27
+NETC45 pid 30326   111833.0ms newest 6765 max_t 0 age 6765 n 0 from Some(56) lead 83.8ms target 88.8ms est 6760.0 srv Some(6755) steps 6709 resyncs 1 holds 27
+NETC45 pid 30326   111849.8ms newest 6766 max_t 6757 age 9 n 2 from Some(56) lead 85.8ms target 87.1ms est 6760.9 srv Some(6757) steps 6710 resyncs 1 holds 27
+NETC45 pid 30326   111866.3ms newest 6767 max_t 0 age 6767 n 0 from Some(56) lead 85.6ms target 87.1ms est 6761.9 srv Some(6757) steps 6711 resyncs 1 holds 27
+NETC45 pid 30326   111883.3ms newest 6768 max_t 6759 age 9 n 2 from Some(56) lead 85.4ms target 88.5ms est 6762.9 srv Some(6759) steps 6712 resyncs 1 holds 27
+NETC45 pid 30326   111899.7ms newest 6769 max_t 0 age 6769 n 0 from Some(56) lead 85.4ms target 88.5ms est 6763.9 srv Some(6759) steps 6713 resyncs 1 holds 27
+NETC45 pid 30326   111916.8ms newest 6770 max_t 6760 age 10 n 2 from Some(56) lead 101.2ms target 89.4ms est 6763.9 srv Some(6760) steps 6714 resyncs 1 holds 27
+NETC45 pid 30326   111933.1ms newest 6771 max_t 6761 age 10 n 2 from Some(56) lead 101.9ms target 88.8ms est 6764.9 srv Some(6761) steps 6715 resyncs 1 holds 27
+NETC45 pid 30326   111949.9ms newest 6772 max_t 6763 age 9 n 2 from Some(56) lead 85.2ms target 88.8ms est 6766.9 srv Some(6763) steps 6716 resyncs 1 holds 27
+NETC45 pid 30326   111966.4ms newest 6773 max_t 0 age 6773 n 0 from Some(56) lead 85.2ms target 88.8ms est 6767.9 srv Some(6763) steps 6717 resyncs 1 holds 27
+NETC45 pid 30326   111983.2ms newest 6774 max_t 6765 age 9 n 2 from Some(56) lead 84.6ms target 89.4ms est 6768.9 srv Some(6765) steps 6718 resyncs 1 holds 27
+NETC45 pid 30326   111999.7ms newest 6775 max_t 0 age 6775 n 0 from Some(56) lead 84.7ms target 89.4ms est 6769.9 srv Some(6765) steps 6719 resyncs 1 holds 27
+NETC45 pid 30326   112016.5ms newest 6776 max_t 6766 age 10 n 2 from Some(56) lead 101.5ms target 89.1ms est 6769.9 srv Some(6766) steps 6720 resyncs 1 holds 27
+NETC45 pid 30326   112033.2ms newest 6777 max_t 6767 age 10 n 2 from Some(56) lead 101.2ms target 89.4ms est 6770.9 srv Some(6767) steps 6721 resyncs 1 holds 27
+NETC45 pid 30326   112049.9ms newest 6778 max_t 6768 age 10 n 2 from Some(56) lead 101.0ms target 89.7ms est 6771.9 srv Some(6768) steps 6722 resyncs 1 holds 27
+NETC45 pid 30326   112066.6ms newest 6779 max_t 6770 age 9 n 2 from Some(56) lead 84.1ms target 89.9ms est 6774.0 srv Some(6770) steps 6723 resyncs 1 holds 27
+NETC45 pid 30326   112083.2ms newest 6780 max_t 6772 age 8 n 2 from Some(56) lead 68.0ms target 89.3ms est 6775.9 srv Some(6772) steps 6724 resyncs 1 holds 27
+NETC45 pid 30326   112099.6ms newest 6781 max_t 0 age 6781 n 0 from Some(56) lead 68.2ms target 89.3ms est 6776.9 srv Some(6772) steps 6725 resyncs 1 holds 27
+NETC45 pid 30326   112116.3ms newest 6782 max_t 0 age 6782 n 0 from Some(56) lead 68.4ms target 89.3ms est 6777.9 srv Some(6772) steps 6726 resyncs 1 holds 27
+NETC45 pid 30326   112133.2ms newest 6783 max_t 6773 age 10 n 2 from Some(56) lead 102.1ms target 88.5ms est 6776.9 srv Some(6773) steps 6727 resyncs 1 holds 27
+NETC45 pid 30326   112149.7ms newest 6784 max_t 0 age 6784 n 0 from Some(56) lead 102.3ms target 88.5ms est 6777.9 srv Some(6773) steps 6728 resyncs 1 holds 27
+NETC45 pid 30326   112166.4ms newest 6785 max_t 0 age 6785 n 0 from Some(56) lead 102.6ms target 88.5ms est 6778.8 srv Some(6773) steps 6729 resyncs 1 holds 27
+NETC45 pid 30326   112183.0ms newest 6786 max_t 0 age 6786 n 0 from Some(56) lead 102.8ms target 88.5ms est 6779.8 srv Some(6773) steps 6730 resyncs 1 holds 27
+NETC45 pid 30326   112199.7ms newest 6787 max_t 0 age 6787 n 0 from Some(56) lead 103.0ms target 88.5ms est 6780.8 srv Some(6773) steps 6731 resyncs 1 holds 27
+NETC45 pid 30326   112216.5ms newest 6788 max_t 0 age 6788 n 0 from Some(56) lead 103.3ms target 88.5ms est 6781.8 srv Some(6773) steps 6732 resyncs 1 holds 27
+NETC45 pid 30326   112233.0ms newest 6789 max_t 0 age 6789 n 0 from Some(56) lead 103.5ms target 88.5ms est 6782.8 srv Some(6773) steps 6733 resyncs 1 holds 27
+NETC45 pid 30326   112249.8ms newest 6790 max_t 0 age 6790 n 0 from Some(56) lead 103.7ms target 88.5ms est 6783.8 srv Some(6773) steps 6734 resyncs 1 holds 27
+NETC45 pid 30326   112266.4ms newest 6791 max_t 0 age 6791 n 0 from Some(56) lead 104.0ms target 88.5ms est 6784.8 srv Some(6773) steps 6735 resyncs 1 holds 27
+NETC45 pid 30326   112283.1ms newest 6792 max_t 0 age 6792 n 0 from Some(56) lead 104.2ms target 88.5ms est 6785.7 srv Some(6773) steps 6736 resyncs 1 holds 27
+NETC45 pid 30326   112299.7ms newest 6793 max_t 0 age 6793 n 0 from Some(56) lead 104.5ms target 88.5ms est 6786.7 srv Some(6773) steps 6737 resyncs 1 holds 27
+NETC45 pid 30326 SNAP Entity { index: 14, generation: 1 } t 6774 newest 6794 oldest 6779 from Some(56) slot false
+NETC45 pid 30326   111649.9ms newest 6754 max_t 6744 age 10 n 2 from Some(56) lead 100.4ms target 90.2ms est 6748.0 srv Some(6744) steps 6698 resyncs 1 holds 27
+NETC45 pid 30326   111666.5ms newest 6755 max_t 6745 age 10 n 2 from Some(56) lead 100.3ms target 90.3ms est 6749.0 srv Some(6745) steps 6699 resyncs 1 holds 27
+NETC45 pid 30326   111683.3ms newest 6756 max_t 6746 age 10 n 2 from Some(56) lead 100.3ms target 89.3ms est 6750.0 srv Some(6746) steps 6700 resyncs 1 holds 27
+NETC45 pid 30326   111699.9ms newest 6757 max_t 6747 age 10 n 2 from Some(56) lead 100.9ms target 88.7ms est 6750.9 srv Some(6747) steps 6701 resyncs 1 holds 27
+NETC45 pid 30326   111716.4ms newest 6758 max_t 0 age 6758 n 0 from Some(56) lead 100.5ms target 88.7ms est 6752.0 srv Some(6747) steps 6702 resyncs 1 holds 27
+NETC45 pid 30326   111733.2ms newest 6759 max_t 6749 age 10 n 2 from Some(56) lead 100.7ms target 88.9ms est 6753.0 srv Some(6749) steps 6703 resyncs 1 holds 27
+NETC45 pid 30326   111750.0ms newest 6760 max_t 6751 age 9 n 2 from Some(56) lead 83.8ms target 89.2ms est 6755.0 srv Some(6751) steps 6704 resyncs 1 holds 27
+NETC45 pid 30326   111766.3ms newest 6761 max_t 0 age 6761 n 0 from Some(56) lead 83.4ms target 89.2ms est 6756.0 srv Some(6751) steps 6705 resyncs 1 holds 27
+NETC45 pid 30326   111783.2ms newest 6762 max_t 6752 age 10 n 2 from Some(56) lead 99.8ms target 89.8ms est 6756.0 srv Some(6752) steps 6706 resyncs 1 holds 27
+NETC45 pid 30326   111799.8ms newest 6763 max_t 6753 age 10 n 2 from Some(56) lead 100.8ms target 88.8ms est 6757.0 srv Some(6753) steps 6707 resyncs 1 holds 27
+NETC45 pid 30326   111816.6ms newest 6764 max_t 6755 age 9 n 2 from Some(56) lead 84.1ms target 88.8ms est 6759.0 srv Some(6755) steps 6708 resyncs 1 holds 27
+NETC45 pid 30326   111833.0ms newest 6765 max_t 0 age 6765 n 0 from Some(56) lead 83.8ms target 88.8ms est 6760.0 srv Some(6755) steps 6709 resyncs 1 holds 27
+NETC45 pid 30326   111849.8ms newest 6766 max_t 6757 age 9 n 2 from Some(56) lead 85.8ms target 87.1ms est 6760.9 srv Some(6757) steps 6710 resyncs 1 holds 27
+NETC45 pid 30326   111866.3ms newest 6767 max_t 0 age 6767 n 0 from Some(56) lead 85.6ms target 87.1ms est 6761.9 srv Some(6757) steps 6711 resyncs 1 holds 27
+NETC45 pid 30326   111883.3ms newest 6768 max_t 6759 age 9 n 2 from Some(56) lead 85.4ms target 88.5ms est 6762.9 srv Some(6759) steps 6712 resyncs 1 holds 27
+NETC45 pid 30326   111899.7ms newest 6769 max_t 0 age 6769 n 0 from Some(56) lead 85.4ms target 88.5ms est 6763.9 srv Some(6759) steps 6713 resyncs 1 holds 27
+NETC45 pid 30326   111916.8ms newest 6770 max_t 6760 age 10 n 2 from Some(56) lead 101.2ms target 89.4ms est 6763.9 srv Some(6760) steps 6714 resyncs 1 holds 27
+NETC45 pid 30326   111933.1ms newest 6771 max_t 6761 age 10 n 2 from Some(56) lead 101.9ms target 88.8ms est 6764.9 srv Some(6761) steps 6715 resyncs 1 holds 27
+NETC45 pid 30326   111949.9ms newest 6772 max_t 6763 age 9 n 2 from Some(56) lead 85.2ms target 88.8ms est 6766.9 srv Some(6763) steps 6716 resyncs 1 holds 27
+NETC45 pid 30326   111966.4ms newest 6773 max_t 0 age 6773 n 0 from Some(56) lead 85.2ms target 88.8ms est 6767.9 srv Some(6763) steps 6717 resyncs 1 holds 27
+NETC45 pid 30326   111983.2ms newest 6774 max_t 6765 age 9 n 2 from Some(56) lead 84.6ms target 89.4ms est 6768.9 srv Some(6765) steps 6718 resyncs 1 holds 27
+NETC45 pid 30326   111999.7ms newest 6775 max_t 0 age 6775 n 0 from Some(56) lead 84.7ms target 89.4ms est 6769.9 srv Some(6765) steps 6719 resyncs 1 holds 27
+NETC45 pid 30326   112016.5ms newest 6776 max_t 6766 age 10 n 2 from Some(56) lead 101.5ms target 89.1ms est 6769.9 srv Some(6766) steps 6720 resyncs 1 holds 27
+NETC45 pid 30326   112033.2ms newest 6777 max_t 6767 age 10 n 2 from Some(56) lead 101.2ms target 89.4ms est 6770.9 srv Some(6767) steps 6721 resyncs 1 holds 27
+NETC45 pid 30326   112049.9ms newest 6778 max_t 6768 age 10 n 2 from Some(56) lead 101.0ms target 89.7ms est 6771.9 srv Some(6768) steps 6722 resyncs 1 holds 27
+NETC45 pid 30326   112066.6ms newest 6779 max_t 6770 age 9 n 2 from Some(56) lead 84.1ms target 89.9ms est 6774.0 srv Some(6770) steps 6723 resyncs 1 holds 27
+NETC45 pid 30326   112083.2ms newest 6780 max_t 6772 age 8 n 2 from Some(56) lead 68.0ms target 89.3ms est 6775.9 srv Some(6772) steps 6724 resyncs 1 holds 27
+NETC45 pid 30326   112099.6ms newest 6781 max_t 0 age 6781 n 0 from Some(56) lead 68.2ms target 89.3ms est 6776.9 srv Some(6772) steps 6725 resyncs 1 holds 27
+NETC45 pid 30326   112116.3ms newest 6782 max_t 0 age 6782 n 0 from Some(56) lead 68.4ms target 89.3ms est 6777.9 srv Some(6772) steps 6726 resyncs 1 holds 27
+NETC45 pid 30326   112133.2ms newest 6783 max_t 6773 age 10 n 2 from Some(56) lead 102.1ms target 88.5ms est 6776.9 srv Some(6773) steps 6727 resyncs 1 holds 27
+NETC45 pid 30326   112149.7ms newest 6784 max_t 0 age 6784 n 0 from Some(56) lead 102.3ms target 88.5ms est 6777.9 srv Some(6773) steps 6728 resyncs 1 holds 27
+NETC45 pid 30326   112166.4ms newest 6785 max_t 0 age 6785 n 0 from Some(56) lead 102.6ms target 88.5ms est 6778.8 srv Some(6773) steps 6729 resyncs 1 holds 27
+NETC45 pid 30326   112183.0ms newest 6786 max_t 0 age 6786 n 0 from Some(56) lead 102.8ms target 88.5ms est 6779.8 srv Some(6773) steps 6730 resyncs 1 holds 27
+NETC45 pid 30326   112199.7ms newest 6787 max_t 0 age 6787 n 0 from Some(56) lead 103.0ms target 88.5ms est 6780.8 srv Some(6773) steps 6731 resyncs 1 holds 27
+NETC45 pid 30326   112216.5ms newest 6788 max_t 0 age 6788 n 0 from Some(56) lead 103.3ms target 88.5ms est 6781.8 srv Some(6773) steps 6732 resyncs 1 holds 27
+NETC45 pid 30326   112233.0ms newest 6789 max_t 0 age 6789 n 0 from Some(56) lead 103.5ms target 88.5ms est 6782.8 srv Some(6773) steps 6733 resyncs 1 holds 27
+NETC45 pid 30326   112249.8ms newest 6790 max_t 0 age 6790 n 0 from Some(56) lead 103.7ms target 88.5ms est 6783.8 srv Some(6773) steps 6734 resyncs 1 holds 27
+NETC45 pid 30326   112266.4ms newest 6791 max_t 0 age 6791 n 0 from Some(56) lead 104.0ms target 88.5ms est 6784.8 srv Some(6773) steps 6735 resyncs 1 holds 27
+NETC45 pid 30326   112283.1ms newest 6792 max_t 0 age 6792 n 0 from Some(56) lead 104.2ms target 88.5ms est 6785.7 srv Some(6773) steps 6736 resyncs 1 holds 27
+NETC45 pid 30326   112299.7ms newest 6793 max_t 0 age 6793 n 0 from Some(56) lead 104.5ms target 88.5ms est 6786.7 srv Some(6773) steps 6737 resyncs 1 holds 27
+NETC45 pid 30322 SNAP Entity { index: 13, generation: 1 } t 6779 newest 6795 oldest 6780 from Some(61) slot false
+NETC45 pid 30322   111649.8ms newest 6752 max_t 6743 age 9 n 2 from Some(61) lead 90.6ms target 86.4ms est 6746.6 srv Some(6743) steps 6708 resyncs 1 holds 27
+NETC45 pid 30322   111666.5ms newest 6753 max_t 6744 age 9 n 2 from Some(61) lead 90.3ms target 86.8ms est 6747.6 srv Some(6744) steps 6709 resyncs 1 holds 27
+NETC45 pid 30322   111683.1ms newest 6754 max_t 6745 age 9 n 2 from Some(61) lead 90.0ms target 87.1ms est 6748.6 srv Some(6745) steps 6710 resyncs 1 holds 27
+NETC45 pid 30322   111700.0ms newest 6755 max_t 6747 age 8 n 2 from Some(61) lead 74.3ms target 86.1ms est 6750.5 srv Some(6747) steps 6711 resyncs 1 holds 27
+NETC45 pid 30322   111716.3ms newest 6756 max_t 0 age 6756 n 0 from Some(61) lead 74.3ms target 86.1ms est 6751.5 srv Some(6747) steps 6712 resyncs 1 holds 27
+NETC45 pid 30322   111733.3ms newest 6757 max_t 6748 age 9 n 2 from Some(61) lead 91.6ms target 85.5ms est 6751.5 srv Some(6748) steps 6713 resyncs 1 holds 27
+NETC45 pid 30322   111749.8ms newest 6758 max_t 6749 age 9 n 2 from Some(61) lead 91.1ms target 85.9ms est 6752.5 srv Some(6749) steps 6714 resyncs 1 holds 27
+NETC45 pid 30322   111766.8ms newest 6759 max_t 6751 age 8 n 2 from Some(61) lead 74.0ms target 86.4ms est 6754.6 srv Some(6751) steps 6715 resyncs 1 holds 27
+NETC45 pid 30322   111783.0ms newest 6760 max_t 0 age 6760 n 0 from Some(61) lead 74.0ms target 86.4ms est 6755.6 srv Some(6751) steps 6716 resyncs 1 holds 27
+NETC45 pid 30322   111799.9ms newest 6761 max_t 6752 age 9 n 2 from Some(61) lead 92.2ms target 84.9ms est 6755.5 srv Some(6752) steps 6717 resyncs 1 holds 27
+NETC45 pid 30322   111816.6ms newest 6762 max_t 6754 age 8 n 2 from Some(61) lead 75.5ms target 83.9ms est 6757.5 srv Some(6754) steps 6718 resyncs 1 holds 27
+NETC45 pid 30322   111832.9ms newest 6763 max_t 0 age 6763 n 0 from Some(61) lead 75.5ms target 83.9ms est 6758.5 srv Some(6754) steps 6719 resyncs 1 holds 27
+NETC45 pid 30322   111849.9ms newest 6764 max_t 6755 age 9 n 2 from Some(61) lead 92.7ms target 83.3ms est 6758.4 srv Some(6755) steps 6720 resyncs 1 holds 27
+NETC45 pid 30322   111866.6ms newest 6765 max_t 6756 age 9 n 2 from Some(61) lead 93.2ms target 82.9ms est 6759.4 srv Some(6756) steps 6721 resyncs 1 holds 27
+NETC45 pid 30322   111883.2ms newest 6766 max_t 6757 age 9 n 2 from Some(61) lead 93.2ms target 83.9ms est 6760.4 srv Some(6757) steps 6722 resyncs 1 holds 27
+NETC45 pid 30322   111900.0ms newest 6767 max_t 6759 age 8 n 2 from Some(61) lead 75.9ms target 84.5ms est 6762.4 srv Some(6759) steps 6723 resyncs 1 holds 27
+NETC45 pid 30322   111916.6ms newest 6768 max_t 6760 age 8 n 2 from Some(61) lead 76.3ms target 85.2ms est 6763.4 srv Some(6760) steps 6724 resyncs 1 holds 27
+NETC45 pid 30322   111932.9ms newest 6769 max_t 0 age 6769 n 0 from Some(61) lead 75.9ms target 85.2ms est 6764.4 srv Some(6760) steps 6725 resyncs 1 holds 27
+NETC45 pid 30322   111949.9ms newest 6770 max_t 6761 age 9 n 2 from Some(61) lead 92.4ms target 85.7ms est 6764.5 srv Some(6761) steps 6726 resyncs 1 holds 27
+NETC45 pid 30322   111966.7ms newest 6771 max_t 6763 age 8 n 2 from Some(61) lead 75.3ms target 86.2ms est 6766.5 srv Some(6763) steps 6727 resyncs 1 holds 27
+NETC45 pid 30322   111983.0ms newest 6772 max_t 0 age 6772 n 0 from Some(61) lead 75.1ms target 86.2ms est 6767.5 srv Some(6763) steps 6728 resyncs 1 holds 27
+NETC45 pid 30322   111999.8ms newest 6773 max_t 6764 age 9 n 2 from Some(61) lead 92.6ms target 85.5ms est 6767.4 srv Some(6764) steps 6729 resyncs 1 holds 27
+NETC45 pid 30322   112016.4ms newest 6774 max_t 6765 age 9 n 2 from Some(61) lead 93.1ms target 85.0ms est 6768.4 srv Some(6765) steps 6730 resyncs 1 holds 27
+NETC45 pid 30322   112033.1ms newest 6775 max_t 6766 age 9 n 2 from Some(61) lead 93.1ms target 86.1ms est 6769.4 srv Some(6766) steps 6731 resyncs 1 holds 27
+NETC45 pid 30322   112049.8ms newest 6776 max_t 6767 age 9 n 2 from Some(61) lead 92.5ms target 86.7ms est 6770.4 srv Some(6767) steps 6732 resyncs 1 holds 27
+NETC45 pid 30322   112066.8ms newest 6777 max_t 6768 age 9 n 2 from Some(61) lead 91.9ms target 87.3ms est 6771.5 srv Some(6768) steps 6733 resyncs 1 holds 27
+NETC45 pid 30322   112083.2ms newest 6778 max_t 6770 age 8 n 2 from Some(61) lead 74.8ms target 87.7ms est 6773.5 srv Some(6770) steps 6734 resyncs 1 holds 27
+NETC45 pid 30322   112099.8ms newest 6779 max_t 6771 age 8 n 2 from Some(61) lead 74.1ms target 88.4ms est 6774.6 srv Some(6771) steps 6735 resyncs 1 holds 27
+NETC45 pid 30322   112175.1ms newest 6780 max_t 6774 age 6 n 2 from Some(61) lead 40.5ms target 88.6ms est 6777.6 srv Some(6774) steps 6736 resyncs 1 holds 27
+NETC45 pid 30322   112183.0ms newest 6784 max_t 0 age 6784 n 0 from Some(61) lead 40.5ms target 88.6ms est 6781.6 srv Some(6774) steps 6740 resyncs 1 holds 27
+NETC45 pid 30322   112199.6ms newest 6785 max_t 0 age 6785 n 0 from Some(61) lead 40.5ms target 88.6ms est 6782.6 srv Some(6774) steps 6741 resyncs 1 holds 27
+NETC45 pid 30322   112216.3ms newest 6786 max_t 0 age 6786 n 0 from Some(61) lead 40.5ms target 88.6ms est 6783.6 srv Some(6774) steps 6742 resyncs 1 holds 27
+NETC45 pid 30322   112233.0ms newest 6787 max_t 0 age 6787 n 0 from Some(61) lead 40.5ms target 88.6ms est 6784.6 srv Some(6774) steps 6743 resyncs 1 holds 27
+NETC45 pid 30322   112249.7ms newest 6788 max_t 0 age 6788 n 0 from Some(61) lead 40.5ms target 88.6ms est 6785.6 srv Some(6774) steps 6744 resyncs 1 holds 27
+NETC45 pid 30322   112266.4ms newest 6789 max_t 0 age 6789 n 0 from Some(61) lead 40.5ms target 88.6ms est 6786.6 srv Some(6774) steps 6745 resyncs 1 holds 27
+NETC45 pid 30322   112283.0ms newest 6790 max_t 0 age 6790 n 0 from Some(61) lead 40.5ms target 88.6ms est 6787.6 srv Some(6774) steps 6746 resyncs 1 holds 27
+NETC45 pid 30322   112299.6ms newest 6791 max_t 0 age 6791 n 0 from Some(61) lead 40.5ms target 88.6ms est 6788.6 srv Some(6774) steps 6747 resyncs 1 holds 27
+NETC45 pid 30322   112316.3ms newest 6792 max_t 0 age 6792 n 0 from Some(61) lead 40.5ms target 88.6ms est 6789.6 srv Some(6774) steps 6748 resyncs 1 holds 27
+NETC45 pid 30322   112333.0ms newest 6793 max_t 0 age 6793 n 0 from Some(61) lead 40.5ms target 88.6ms est 6790.6 srv Some(6774) steps 6749 resyncs 1 holds 27
+NETC45 pid 30322   112349.7ms newest 6794 max_t 0 age 6794 n 0 from Some(61) lead 40.5ms target 88.6ms est 6791.6 srv Some(6774) steps 6750 resyncs 1 holds 27
+NETC45 pid 30322 SNAP Entity { index: 14, generation: 1 } t 6779 newest 6795 oldest 6780 from Some(61) slot false
+NETC45 pid 30322   111649.8ms newest 6752 max_t 6743 age 9 n 2 from Some(61) lead 90.6ms target 86.4ms est 6746.6 srv Some(6743) steps 6708 resyncs 1 holds 27
+NETC45 pid 30322   111666.5ms newest 6753 max_t 6744 age 9 n 2 from Some(61) lead 90.3ms target 86.8ms est 6747.6 srv Some(6744) steps 6709 resyncs 1 holds 27
+NETC45 pid 30322   111683.1ms newest 6754 max_t 6745 age 9 n 2 from Some(61) lead 90.0ms target 87.1ms est 6748.6 srv Some(6745) steps 6710 resyncs 1 holds 27
+NETC45 pid 30322   111700.0ms newest 6755 max_t 6747 age 8 n 2 from Some(61) lead 74.3ms target 86.1ms est 6750.5 srv Some(6747) steps 6711 resyncs 1 holds 27
+NETC45 pid 30322   111716.3ms newest 6756 max_t 0 age 6756 n 0 from Some(61) lead 74.3ms target 86.1ms est 6751.5 srv Some(6747) steps 6712 resyncs 1 holds 27
+NETC45 pid 30322   111733.3ms newest 6757 max_t 6748 age 9 n 2 from Some(61) lead 91.6ms target 85.5ms est 6751.5 srv Some(6748) steps 6713 resyncs 1 holds 27
+NETC45 pid 30322   111749.8ms newest 6758 max_t 6749 age 9 n 2 from Some(61) lead 91.1ms target 85.9ms est 6752.5 srv Some(6749) steps 6714 resyncs 1 holds 27
+NETC45 pid 30322   111766.8ms newest 6759 max_t 6751 age 8 n 2 from Some(61) lead 74.0ms target 86.4ms est 6754.6 srv Some(6751) steps 6715 resyncs 1 holds 27
+NETC45 pid 30322   111783.0ms newest 6760 max_t 0 age 6760 n 0 from Some(61) lead 74.0ms target 86.4ms est 6755.6 srv Some(6751) steps 6716 resyncs 1 holds 27
+NETC45 pid 30322   111799.9ms newest 6761 max_t 6752 age 9 n 2 from Some(61) lead 92.2ms target 84.9ms est 6755.5 srv Some(6752) steps 6717 resyncs 1 holds 27
+NETC45 pid 30322   111816.6ms newest 6762 max_t 6754 age 8 n 2 from Some(61) lead 75.5ms target 83.9ms est 6757.5 srv Some(6754) steps 6718 resyncs 1 holds 27
+NETC45 pid 30322   111832.9ms newest 6763 max_t 0 age 6763 n 0 from Some(61) lead 75.5ms target 83.9ms est 6758.5 srv Some(6754) steps 6719 resyncs 1 holds 27
+NETC45 pid 30322   111849.9ms newest 6764 max_t 6755 age 9 n 2 from Some(61) lead 92.7ms target 83.3ms est 6758.4 srv Some(6755) steps 6720 resyncs 1 holds 27
+NETC45 pid 30322   111866.6ms newest 6765 max_t 6756 age 9 n 2 from Some(61) lead 93.2ms target 82.9ms est 6759.4 srv Some(6756) steps 6721 resyncs 1 holds 27
+NETC45 pid 30322   111883.2ms newest 6766 max_t 6757 age 9 n 2 from Some(61) lead 93.2ms target 83.9ms est 6760.4 srv Some(6757) steps 6722 resyncs 1 holds 27
+NETC45 pid 30322   111900.0ms newest 6767 max_t 6759 age 8 n 2 from Some(61) lead 75.9ms target 84.5ms est 6762.4 srv Some(6759) steps 6723 resyncs 1 holds 27
+NETC45 pid 30322   111916.6ms newest 6768 max_t 6760 age 8 n 2 from Some(61) lead 76.3ms target 85.2ms est 6763.4 srv Some(6760) steps 6724 resyncs 1 holds 27
+NETC45 pid 30322   111932.9ms newest 6769 max_t 0 age 6769 n 0 from Some(61) lead 75.9ms target 85.2ms est 6764.4 srv Some(6760) steps 6725 resyncs 1 holds 27
+NETC45 pid 30322   111949.9ms newest 6770 max_t 6761 age 9 n 2 from Some(61) lead 92.4ms target 85.7ms est 6764.5 srv Some(6761) steps 6726 resyncs 1 holds 27
+NETC45 pid 30322   111966.7ms newest 6771 max_t 6763 age 8 n 2 from Some(61) lead 75.3ms target 86.2ms est 6766.5 srv Some(6763) steps 6727 resyncs 1 holds 27
+NETC45 pid 30322   111983.0ms newest 6772 max_t 0 age 6772 n 0 from Some(61) lead 75.1ms target 86.2ms est 6767.5 srv Some(6763) steps 6728 resyncs 1 holds 27
+NETC45 pid 30322   111999.8ms newest 6773 max_t 6764 age 9 n 2 from Some(61) lead 92.6ms target 85.5ms est 6767.4 srv Some(6764) steps 6729 resyncs 1 holds 27
+NETC45 pid 30322   112016.4ms newest 6774 max_t 6765 age 9 n 2 from Some(61) lead 93.1ms target 85.0ms est 6768.4 srv Some(6765) steps 6730 resyncs 1 holds 27
+NETC45 pid 30322   112033.1ms newest 6775 max_t 6766 age 9 n 2 from Some(61) lead 93.1ms target 86.1ms est 6769.4 srv Some(6766) steps 6731 resyncs 1 holds 27
+NETC45 pid 30322   112049.8ms newest 6776 max_t 6767 age 9 n 2 from Some(61) lead 92.5ms target 86.7ms est 6770.4 srv Some(6767) steps 6732 resyncs 1 holds 27
+NETC45 pid 30322   112066.8ms newest 6777 max_t 6768 age 9 n 2 from Some(61) lead 91.9ms target 87.3ms est 6771.5 srv Some(6768) steps 6733 resyncs 1 holds 27
+NETC45 pid 30322   112083.2ms newest 6778 max_t 6770 age 8 n 2 from Some(61) lead 74.8ms target 87.7ms est 6773.5 srv Some(6770) steps 6734 resyncs 1 holds 27
+NETC45 pid 30322   112099.8ms newest 6779 max_t 6771 age 8 n 2 from Some(61) lead 74.1ms target 88.4ms est 6774.6 srv Some(6771) steps 6735 resyncs 1 holds 27
+NETC45 pid 30322   112175.1ms newest 6780 max_t 6774 age 6 n 2 from Some(61) lead 40.5ms target 88.6ms est 6777.6 srv Some(6774) steps 6736 resyncs 1 holds 27
+NETC45 pid 30322   112183.0ms newest 6784 max_t 0 age 6784 n 0 from Some(61) lead 40.5ms target 88.6ms est 6781.6 srv Some(6774) steps 6740 resyncs 1 holds 27
+NETC45 pid 30322   112199.6ms newest 6785 max_t 0 age 6785 n 0 from Some(61) lead 40.5ms target 88.6ms est 6782.6 srv Some(6774) steps 6741 resyncs 1 holds 27
+NETC45 pid 30322   112216.3ms newest 6786 max_t 0 age 6786 n 0 from Some(61) lead 40.5ms target 88.6ms est 6783.6 srv Some(6774) steps 6742 resyncs 1 holds 27
+NETC45 pid 30322   112233.0ms newest 6787 max_t 0 age 6787 n 0 from Some(61) lead 40.5ms target 88.6ms est 6784.6 srv Some(6774) steps 6743 resyncs 1 holds 27
+NETC45 pid 30322   112249.7ms newest 6788 max_t 0 age 6788 n 0 from Some(61) lead 40.5ms target 88.6ms est 6785.6 srv Some(6774) steps 6744 resyncs 1 holds 27
+NETC45 pid 30322   112266.4ms newest 6789 max_t 0 age 6789 n 0 from Some(61) lead 40.5ms target 88.6ms est 6786.6 srv Some(6774) steps 6745 resyncs 1 holds 27
+NETC45 pid 30322   112283.0ms newest 6790 max_t 0 age 6790 n 0 from Some(61) lead 40.5ms target 88.6ms est 6787.6 srv Some(6774) steps 6746 resyncs 1 holds 27
+NETC45 pid 30322   112299.6ms newest 6791 max_t 0 age 6791 n 0 from Some(61) lead 40.5ms target 88.6ms est 6788.6 srv Some(6774) steps 6747 resyncs 1 holds 27
+NETC45 pid 30322   112316.3ms newest 6792 max_t 0 age 6792 n 0 from Some(61) lead 40.5ms target 88.6ms est 6789.6 srv Some(6774) steps 6748 resyncs 1 holds 27
+NETC45 pid 30322   112333.0ms newest 6793 max_t 0 age 6793 n 0 from Some(61) lead 40.5ms target 88.6ms est 6790.6 srv Some(6774) steps 6749 resyncs 1 holds 27
+NETC45 pid 30322   112349.7ms newest 6794 max_t 0 age 6794 n 0 from Some(61) lead 40.5ms target 88.6ms est 6791.6 srv Some(6774) steps 6750 resyncs 1 holds 27
+NETC45 pid 30330 SNAP Entity { index: 13, generation: 1 } t 6778 newest 6795 oldest 6780 from Some(61) slot false
+NETC45 pid 30330   111716.1ms newest 6755 max_t 6746 age 9 n 2 from Some(61) lead 89.4ms target 86.6ms est 6749.6 srv Some(6746) steps 6712 resyncs 1 holds 27
+NETC45 pid 30330   111732.8ms newest 6756 max_t 6747 age 9 n 2 from Some(61) lead 90.3ms target 85.8ms est 6750.6 srv Some(6747) steps 6713 resyncs 1 holds 27
+NETC45 pid 30330   111749.5ms newest 6757 max_t 6748 age 9 n 2 from Some(61) lead 90.3ms target 85.8ms est 6751.6 srv Some(6748) steps 6714 resyncs 1 holds 27
+NETC45 pid 30330   111766.3ms newest 6758 max_t 6749 age 9 n 2 from Some(61) lead 90.0ms target 86.1ms est 6752.6 srv Some(6749) steps 6715 resyncs 1 holds 27
+NETC45 pid 30330   111783.0ms newest 6759 max_t 6750 age 9 n 2 from Some(61) lead 89.7ms target 86.4ms est 6753.6 srv Some(6750) steps 6716 resyncs 1 holds 27
+NETC45 pid 30330   111799.5ms newest 6760 max_t 6751 age 9 n 2 from Some(61) lead 89.2ms target 86.9ms est 6754.6 srv Some(6751) steps 6717 resyncs 1 holds 27
+NETC45 pid 30330   111816.2ms newest 6761 max_t 6752 age 9 n 2 from Some(61) lead 89.0ms target 87.0ms est 6755.7 srv Some(6752) steps 6718 resyncs 1 holds 27
+NETC45 pid 30330   111832.9ms newest 6762 max_t 6753 age 9 n 2 from Some(61) lead 88.8ms target 87.3ms est 6756.7 srv Some(6753) steps 6719 resyncs 1 holds 27
+NETC45 pid 30330   111849.5ms newest 6763 max_t 6754 age 9 n 2 from Some(61) lead 88.7ms target 87.4ms est 6757.7 srv Some(6754) steps 6720 resyncs 1 holds 27
+NETC45 pid 30330   111866.3ms newest 6764 max_t 6756 age 8 n 2 from Some(61) lead 71.7ms target 87.7ms est 6759.7 srv Some(6756) steps 6721 resyncs 1 holds 27
+NETC45 pid 30330   111882.9ms newest 6765 max_t 6757 age 8 n 2 from Some(61) lead 72.6ms target 86.7ms est 6760.6 srv Some(6757) steps 6722 resyncs 1 holds 27
+NETC45 pid 30330   111899.3ms newest 6766 max_t 0 age 6766 n 0 from Some(61) lead 72.6ms target 86.7ms est 6761.6 srv Some(6757) steps 6723 resyncs 1 holds 27
+NETC45 pid 30330   111916.2ms newest 6767 max_t 6758 age 9 n 2 from Some(61) lead 89.1ms target 86.9ms est 6761.7 srv Some(6758) steps 6724 resyncs 1 holds 27
+NETC45 pid 30330   111932.8ms newest 6768 max_t 6759 age 9 n 2 from Some(61) lead 90.0ms target 86.1ms est 6762.6 srv Some(6759) steps 6725 resyncs 1 holds 27
+NETC45 pid 30330   111949.5ms newest 6769 max_t 6760 age 9 n 2 from Some(61) lead 90.0ms target 86.1ms est 6763.6 srv Some(6760) steps 6726 resyncs 1 holds 27
+NETC45 pid 30330   111966.1ms newest 6770 max_t 6761 age 9 n 2 from Some(61) lead 89.5ms target 86.5ms est 6764.6 srv Some(6761) steps 6727 resyncs 1 holds 27
+NETC45 pid 30330   111983.0ms newest 6771 max_t 6762 age 9 n 2 from Some(61) lead 90.4ms target 85.7ms est 6765.6 srv Some(6762) steps 6728 resyncs 1 holds 27
+NETC45 pid 30330   111999.5ms newest 6772 max_t 6764 age 8 n 2 from Some(61) lead 73.7ms target 84.6ms est 6767.6 srv Some(6764) steps 6729 resyncs 1 holds 27
+NETC45 pid 30330   112016.2ms newest 6773 max_t 6765 age 8 n 2 from Some(61) lead 73.1ms target 85.2ms est 6768.6 srv Some(6765) steps 6730 resyncs 1 holds 27
+NETC45 pid 30330   112032.7ms newest 6774 max_t 0 age 6774 n 0 from Some(61) lead 72.9ms target 85.2ms est 6769.6 srv Some(6765) steps 6731 resyncs 1 holds 27
+NETC45 pid 30330   112049.5ms newest 6775 max_t 6766 age 9 n 2 from Some(61) lead 89.6ms target 85.4ms est 6769.6 srv Some(6766) steps 6732 resyncs 1 holds 27
+NETC45 pid 30330   112066.2ms newest 6776 max_t 6767 age 9 n 2 from Some(61) lead 89.1ms target 85.9ms est 6770.7 srv Some(6767) steps 6733 resyncs 1 holds 27
+NETC45 pid 30330   112083.0ms newest 6777 max_t 6768 age 9 n 2 from Some(61) lead 90.0ms target 85.0ms est 6771.6 srv Some(6768) steps 6734 resyncs 1 holds 27
+NETC45 pid 30330   112099.4ms newest 6778 max_t 6769 age 9 n 2 from Some(61) lead 90.0ms target 85.0ms est 6772.6 srv Some(6769) steps 6735 resyncs 1 holds 27
+NETC45 pid 30330   112116.1ms newest 6779 max_t 6770 age 9 n 2 from Some(61) lead 89.6ms target 85.4ms est 6773.6 srv Some(6770) steps 6736 resyncs 1 holds 27
+NETC45 pid 30330   112132.8ms newest 6780 max_t 6771 age 9 n 2 from Some(61) lead 89.3ms target 85.7ms est 6774.6 srv Some(6771) steps 6737 resyncs 1 holds 27
+NETC45 pid 30330   112149.5ms newest 6781 max_t 6772 age 9 n 2 from Some(61) lead 89.1ms target 85.9ms est 6775.7 srv Some(6772) steps 6738 resyncs 1 holds 27
+NETC45 pid 30330   112166.3ms newest 6782 max_t 6774 age 8 n 2 from Some(61) lead 72.3ms target 86.0ms est 6777.7 srv Some(6774) steps 6739 resyncs 1 holds 27
+NETC45 pid 30330   112182.8ms newest 6783 max_t 0 age 6783 n 0 from Some(61) lead 72.3ms target 86.0ms est 6778.7 srv Some(6774) steps 6740 resyncs 1 holds 27
+NETC45 pid 30330   112199.3ms newest 6784 max_t 0 age 6784 n 0 from Some(61) lead 72.3ms target 86.0ms est 6779.7 srv Some(6774) steps 6741 resyncs 1 holds 27
+NETC45 pid 30330   112216.0ms newest 6785 max_t 0 age 6785 n 0 from Some(61) lead 72.3ms target 86.0ms est 6780.7 srv Some(6774) steps 6742 resyncs 1 holds 27
+NETC45 pid 30330   112232.6ms newest 6786 max_t 0 age 6786 n 0 from Some(61) lead 72.3ms target 86.0ms est 6781.7 srv Some(6774) steps 6743 resyncs 1 holds 27
+NETC45 pid 30330   112249.3ms newest 6787 max_t 0 age 6787 n 0 from Some(61) lead 72.3ms target 86.0ms est 6782.7 srv Some(6774) steps 6744 resyncs 1 holds 27
+NETC45 pid 30330   112266.1ms newest 6788 max_t 0 age 6788 n 0 from Some(61) lead 72.3ms target 86.0ms est 6783.7 srv Some(6774) steps 6745 resyncs 1 holds 27
+NETC45 pid 30330   112282.7ms newest 6789 max_t 0 age 6789 n 0 from Some(61) lead 72.3ms target 86.0ms est 6784.7 srv Some(6774) steps 6746 resyncs 1 holds 27
+NETC45 pid 30330   112299.3ms newest 6790 max_t 0 age 6790 n 0 from Some(61) lead 72.3ms target 86.0ms est 6785.7 srv Some(6774) steps 6747 resyncs 1 holds 27
+NETC45 pid 30330   112316.0ms newest 6791 max_t 0 age 6791 n 0 from Some(61) lead 72.3ms target 86.0ms est 6786.7 srv Some(6774) steps 6748 resyncs 1 holds 27
+NETC45 pid 30330   112332.7ms newest 6792 max_t 0 age 6792 n 0 from Some(61) lead 72.3ms target 86.0ms est 6787.7 srv Some(6774) steps 6749 resyncs 1 holds 27
+NETC45 pid 30330   112349.3ms newest 6793 max_t 0 age 6793 n 0 from Some(61) lead 72.3ms target 86.0ms est 6788.7 srv Some(6774) steps 6750 resyncs 1 holds 27
+NETC45 pid 30330   112366.0ms newest 6794 max_t 0 age 6794 n 0 from Some(61) lead 72.3ms target 86.0ms est 6789.7 srv Some(6774) steps 6751 resyncs 1 holds 27
+NETC45 pid 30330 SNAP Entity { index: 14, generation: 1 } t 6778 newest 6795 oldest 6780 from Some(61) slot false
+NETC45 pid 30330   111716.1ms newest 6755 max_t 6746 age 9 n 2 from Some(61) lead 89.4ms target 86.6ms est 6749.6 srv Some(6746) steps 6712 resyncs 1 holds 27
+NETC45 pid 30330   111732.8ms newest 6756 max_t 6747 age 9 n 2 from Some(61) lead 90.3ms target 85.8ms est 6750.6 srv Some(6747) steps 6713 resyncs 1 holds 27
+NETC45 pid 30330   111749.5ms newest 6757 max_t 6748 age 9 n 2 from Some(61) lead 90.3ms target 85.8ms est 6751.6 srv Some(6748) steps 6714 resyncs 1 holds 27
+NETC45 pid 30330   111766.3ms newest 6758 max_t 6749 age 9 n 2 from Some(61) lead 90.0ms target 86.1ms est 6752.6 srv Some(6749) steps 6715 resyncs 1 holds 27
+NETC45 pid 30330   111783.0ms newest 6759 max_t 6750 age 9 n 2 from Some(61) lead 89.7ms target 86.4ms est 6753.6 srv Some(6750) steps 6716 resyncs 1 holds 27
+NETC45 pid 30330   111799.5ms newest 6760 max_t 6751 age 9 n 2 from Some(61) lead 89.2ms target 86.9ms est 6754.6 srv Some(6751) steps 6717 resyncs 1 holds 27
+NETC45 pid 30330   111816.2ms newest 6761 max_t 6752 age 9 n 2 from Some(61) lead 89.0ms target 87.0ms est 6755.7 srv Some(6752) steps 6718 resyncs 1 holds 27
+NETC45 pid 30330   111832.9ms newest 6762 max_t 6753 age 9 n 2 from Some(61) lead 88.8ms target 87.3ms est 6756.7 srv Some(6753) steps 6719 resyncs 1 holds 27
+NETC45 pid 30330   111849.5ms newest 6763 max_t 6754 age 9 n 2 from Some(61) lead 88.7ms target 87.4ms est 6757.7 srv Some(6754) steps 6720 resyncs 1 holds 27
+NETC45 pid 30330   111866.3ms newest 6764 max_t 6756 age 8 n 2 from Some(61) lead 71.7ms target 87.7ms est 6759.7 srv Some(6756) steps 6721 resyncs 1 holds 27
+NETC45 pid 30330   111882.9ms newest 6765 max_t 6757 age 8 n 2 from Some(61) lead 72.6ms target 86.7ms est 6760.6 srv Some(6757) steps 6722 resyncs 1 holds 27
+NETC45 pid 30330   111899.3ms newest 6766 max_t 0 age 6766 n 0 from Some(61) lead 72.6ms target 86.7ms est 6761.6 srv Some(6757) steps 6723 resyncs 1 holds 27
+NETC45 pid 30330   111916.2ms newest 6767 max_t 6758 age 9 n 2 from Some(61) lead 89.1ms target 86.9ms est 6761.7 srv Some(6758) steps 6724 resyncs 1 holds 27
+NETC45 pid 30330   111932.8ms newest 6768 max_t 6759 age 9 n 2 from Some(61) lead 90.0ms target 86.1ms est 6762.6 srv Some(6759) steps 6725 resyncs 1 holds 27
+NETC45 pid 30330   111949.5ms newest 6769 max_t 6760 age 9 n 2 from Some(61) lead 90.0ms target 86.1ms est 6763.6 srv Some(6760) steps 6726 resyncs 1 holds 27
+NETC45 pid 30330   111966.1ms newest 6770 max_t 6761 age 9 n 2 from Some(61) lead 89.5ms target 86.5ms est 6764.6 srv Some(6761) steps 6727 resyncs 1 holds 27
+NETC45 pid 30330   111983.0ms newest 6771 max_t 6762 age 9 n 2 from Some(61) lead 90.4ms target 85.7ms est 6765.6 srv Some(6762) steps 6728 resyncs 1 holds 27
+NETC45 pid 30330   111999.5ms newest 6772 max_t 6764 age 8 n 2 from Some(61) lead 73.7ms target 84.6ms est 6767.6 srv Some(6764) steps 6729 resyncs 1 holds 27
+NETC45 pid 30330   112016.2ms newest 6773 max_t 6765 age 8 n 2 from Some(61) lead 73.1ms target 85.2ms est 6768.6 srv Some(6765) steps 6730 resyncs 1 holds 27
+NETC45 pid 30330   112032.7ms newest 6774 max_t 0 age 6774 n 0 from Some(61) lead 72.9ms target 85.2ms est 6769.6 srv Some(6765) steps 6731 resyncs 1 holds 27
+NETC45 pid 30330   112049.5ms newest 6775 max_t 6766 age 9 n 2 from Some(61) lead 89.6ms target 85.4ms est 6769.6 srv Some(6766) steps 6732 resyncs 1 holds 27
+NETC45 pid 30330   112066.2ms newest 6776 max_t 6767 age 9 n 2 from Some(61) lead 89.1ms target 85.9ms est 6770.7 srv Some(6767) steps 6733 resyncs 1 holds 27
+NETC45 pid 30330   112083.0ms newest 6777 max_t 6768 age 9 n 2 from Some(61) lead 90.0ms target 85.0ms est 6771.6 srv Some(6768) steps 6734 resyncs 1 holds 27
+NETC45 pid 30330   112099.4ms newest 6778 max_t 6769 age 9 n 2 from Some(61) lead 90.0ms target 85.0ms est 6772.6 srv Some(6769) steps 6735 resyncs 1 holds 27
+NETC45 pid 30330   112116.1ms newest 6779 max_t 6770 age 9 n 2 from Some(61) lead 89.6ms target 85.4ms est 6773.6 srv Some(6770) steps 6736 resyncs 1 holds 27
+NETC45 pid 30330   112132.8ms newest 6780 max_t 6771 age 9 n 2 from Some(61) lead 89.3ms target 85.7ms est 6774.6 srv Some(6771) steps 6737 resyncs 1 holds 27
+NETC45 pid 30330   112149.5ms newest 6781 max_t 6772 age 9 n 2 from Some(61) lead 89.1ms target 85.9ms est 6775.7 srv Some(6772) steps 6738 resyncs 1 holds 27
+NETC45 pid 30330   112166.3ms newest 6782 max_t 6774 age 8 n 2 from Some(61) lead 72.3ms target 86.0ms est 6777.7 srv Some(6774) steps 6739 resyncs 1 holds 27
+NETC45 pid 30330   112182.8ms newest 6783 max_t 0 age 6783 n 0 from Some(61) lead 72.3ms target 86.0ms est 6778.7 srv Some(6774) steps 6740 resyncs 1 holds 27
+NETC45 pid 30330   112199.3ms newest 6784 max_t 0 age 6784 n 0 from Some(61) lead 72.3ms target 86.0ms est 6779.7 srv Some(6774) steps 6741 resyncs 1 holds 27
+NETC45 pid 30330   112216.0ms newest 6785 max_t 0 age 6785 n 0 from Some(61) lead 72.3ms target 86.0ms est 6780.7 srv Some(6774) steps 6742 resyncs 1 holds 27
+NETC45 pid 30330   112232.6ms newest 6786 max_t 0 age 6786 n 0 from Some(61) lead 72.3ms target 86.0ms est 6781.7 srv Some(6774) steps 6743 resyncs 1 holds 27
+NETC45 pid 30330   112249.3ms newest 6787 max_t 0 age 6787 n 0 from Some(61) lead 72.3ms target 86.0ms est 6782.7 srv Some(6774) steps 6744 resyncs 1 holds 27
+NETC45 pid 30330   112266.1ms newest 6788 max_t 0 age 6788 n 0 from Some(61) lead 72.3ms target 86.0ms est 6783.7 srv Some(6774) steps 6745 resyncs 1 holds 27
+NETC45 pid 30330   112282.7ms newest 6789 max_t 0 age 6789 n 0 from Some(61) lead 72.3ms target 86.0ms est 6784.7 srv Some(6774) steps 6746 resyncs 1 holds 27
+NETC45 pid 30330   112299.3ms newest 6790 max_t 0 age 6790 n 0 from Some(61) lead 72.3ms target 86.0ms est 6785.7 srv Some(6774) steps 6747 resyncs 1 holds 27
+NETC45 pid 30330   112316.0ms newest 6791 max_t 0 age 6791 n 0 from Some(61) lead 72.3ms target 86.0ms est 6786.7 srv Some(6774) steps 6748 resyncs 1 holds 27
+NETC45 pid 30330   112332.7ms newest 6792 max_t 0 age 6792 n 0 from Some(61) lead 72.3ms target 86.0ms est 6787.7 srv Some(6774) steps 6749 resyncs 1 holds 27
+NETC45 pid 30330   112349.3ms newest 6793 max_t 0 age 6793 n 0 from Some(61) lead 72.3ms target 86.0ms est 6788.7 srv Some(6774) steps 6750 resyncs 1 holds 27
+NETC45 pid 30330   112366.0ms newest 6794 max_t 0 age 6794 n 0 from Some(61) lead 72.3ms target 86.0ms est 6789.7 srv Some(6774) steps 6751 resyncs 1 holds 27
+NETC45 pid 30348 SNAP Entity { index: 13, generation: 1 } t 6779 newest 6795 oldest 6780 from Some(67) slot false
+NETC45 pid 30348   111333.7ms newest 6755 max_t 6747 age 8 n 2 from Some(67) lead 73.6ms target 82.6ms est 6750.6 srv Some(6747) steps 6688 resyncs 1 holds 45
+NETC45 pid 30348   111350.0ms newest 6756 max_t 0 age 6756 n 0 from Some(67) lead 73.2ms target 82.6ms est 6751.6 srv Some(6747) steps 6689 resyncs 1 holds 45
+NETC45 pid 30348   111367.1ms newest 6757 max_t 6749 age 8 n 2 from Some(67) lead 74.1ms target 82.2ms est 6752.6 srv Some(6749) steps 6690 resyncs 1 holds 45
+NETC45 pid 30348   111383.5ms newest 6757 max_t 0 age 6757 n 0 from Some(67) lead 74.1ms target 82.2ms est 6752.6 srv Some(6749) steps 6690 resyncs 1 holds 45
+NETC45 pid 30348   111400.5ms newest 6758 max_t 6751 age 7 n 2 from Some(67) lead 57.0ms target 82.6ms est 6754.6 srv Some(6751) steps 6691 resyncs 1 holds 45
+NETC45 pid 30348   111416.8ms newest 6759 max_t 0 age 6759 n 0 from Some(67) lead 56.6ms target 82.6ms est 6755.6 srv Some(6751) steps 6692 resyncs 1 holds 45
+NETC45 pid 30348   111433.5ms newest 6760 max_t 6752 age 8 n 2 from Some(67) lead 74.1ms target 82.2ms est 6755.6 srv Some(6752) steps 6693 resyncs 1 holds 45
+NETC45 pid 30348   111450.4ms newest 6761 max_t 6753 age 8 n 2 from Some(67) lead 74.1ms target 83.2ms est 6756.6 srv Some(6753) steps 6694 resyncs 1 holds 45
+NETC45 pid 30348   111466.9ms newest 6762 max_t 6754 age 8 n 2 from Some(67) lead 73.7ms target 83.6ms est 6757.6 srv Some(6754) steps 6695 resyncs 1 holds 45
+NETC45 pid 30348   111483.6ms newest 6763 max_t 6756 age 7 n 2 from Some(67) lead 57.7ms target 83.0ms est 6759.5 srv Some(6756) steps 6696 resyncs 1 holds 45
+NETC45 pid 30348   111500.1ms newest 6764 max_t 0 age 6764 n 0 from Some(67) lead 57.3ms target 83.0ms est 6760.6 srv Some(6756) steps 6697 resyncs 1 holds 45
+NETC45 pid 30348   111517.1ms newest 6765 max_t 6758 age 7 n 2 from Some(67) lead 58.8ms target 83.9ms est 6761.5 srv Some(6758) steps 6698 resyncs 1 holds 45
+NETC45 pid 30348   111533.7ms newest 6766 max_t 6759 age 7 n 2 from Some(67) lead 58.2ms target 84.5ms est 6762.5 srv Some(6759) steps 6699 resyncs 1 holds 45
+NETC45 pid 30348   111550.1ms newest 6767 max_t 0 age 6767 n 0 from Some(67) lead 57.9ms target 84.5ms est 6763.5 srv Some(6759) steps 6700 resyncs 1 holds 45
+NETC45 pid 30348   111567.0ms newest 6768 max_t 6760 age 8 n 2 from Some(67) lead 74.4ms target 85.0ms est 6763.5 srv Some(6760) steps 6701 resyncs 1 holds 45
+NETC45 pid 30348   111583.7ms newest 6769 max_t 6761 age 8 n 2 from Some(67) lead 75.0ms target 84.4ms est 6764.5 srv Some(6761) steps 6702 resyncs 1 holds 45
+NETC45 pid 30348   111600.5ms newest 6770 max_t 6763 age 7 n 2 from Some(67) lead 58.8ms target 83.9ms est 6766.5 srv Some(6763) steps 6703 resyncs 1 holds 45
+NETC45 pid 30348   111616.7ms newest 6771 max_t 0 age 6771 n 0 from Some(67) lead 58.8ms target 83.9ms est 6767.5 srv Some(6763) steps 6704 resyncs 1 holds 45
+NETC45 pid 30348   111633.5ms newest 6772 max_t 6764 age 8 n 2 from Some(67) lead 74.9ms target 84.5ms est 6767.5 srv Some(6764) steps 6705 resyncs 1 holds 45
+NETC45 pid 30348   111650.2ms newest 6773 max_t 6765 age 8 n 2 from Some(67) lead 74.2ms target 85.2ms est 6768.5 srv Some(6765) steps 6706 resyncs 1 holds 45
+NETC45 pid 30348   111667.0ms newest 6774 max_t 6767 age 7 n 2 from Some(67) lead 57.1ms target 85.6ms est 6770.6 srv Some(6767) steps 6707 resyncs 1 holds 45
+NETC45 pid 30348   111683.6ms newest 6775 max_t 6768 age 7 n 2 from Some(67) lead 57.3ms target 85.4ms est 6771.6 srv Some(6768) steps 6708 resyncs 1 holds 45
+NETC45 pid 30348   111700.0ms newest 6776 max_t 0 age 6776 n 0 from Some(67) lead 57.6ms target 85.4ms est 6772.5 srv Some(6768) steps 6709 resyncs 1 holds 45
+NETC45 pid 30348   111716.9ms newest 6777 max_t 6769 age 8 n 2 from Some(67) lead 74.0ms target 85.4ms est 6772.6 srv Some(6769) steps 6710 resyncs 1 holds 45
+NETC45 pid 30348   111733.5ms newest 6778 max_t 6770 age 8 n 2 from Some(67) lead 73.6ms target 85.8ms est 6773.6 srv Some(6770) steps 6711 resyncs 1 holds 45
+NETC45 pid 30348   111750.3ms newest 6779 max_t 6771 age 8 n 2 from Some(67) lead 73.3ms target 86.1ms est 6774.6 srv Some(6771) steps 6712 resyncs 1 holds 45
+NETC45 pid 30348   111767.1ms newest 6780 max_t 6773 age 7 n 2 from Some(67) lead 57.3ms target 85.4ms est 6776.6 srv Some(6773) steps 6713 resyncs 1 holds 45
+NETC45 pid 30348   111783.6ms newest 6781 max_t 6774 age 7 n 2 from Some(67) lead 57.9ms target 84.8ms est 6777.5 srv Some(6774) steps 6714 resyncs 1 holds 45
+NETC45 pid 30348   111800.0ms newest 6782 max_t 0 age 6782 n 0 from Some(67) lead 58.3ms target 84.8ms est 6778.5 srv Some(6774) steps 6715 resyncs 1 holds 45
+NETC45 pid 30348   111816.7ms newest 6783 max_t 0 age 6783 n 0 from Some(67) lead 58.8ms target 84.8ms est 6779.5 srv Some(6774) steps 6716 resyncs 1 holds 45
+NETC45 pid 30348   111833.4ms newest 6785 max_t 0 age 6785 n 0 from Some(67) lead 59.8ms target 84.8ms est 6781.4 srv Some(6774) steps 6718 resyncs 1 holds 45
+NETC45 pid 30348   111850.1ms newest 6786 max_t 0 age 6786 n 0 from Some(67) lead 60.2ms target 84.8ms est 6782.4 srv Some(6774) steps 6719 resyncs 1 holds 45
+NETC45 pid 30348   111866.7ms newest 6787 max_t 0 age 6787 n 0 from Some(67) lead 60.7ms target 84.8ms est 6783.4 srv Some(6774) steps 6720 resyncs 1 holds 45
+NETC45 pid 30348   111883.5ms newest 6788 max_t 0 age 6788 n 0 from Some(67) lead 61.2ms target 84.8ms est 6784.3 srv Some(6774) steps 6721 resyncs 1 holds 45
+NETC45 pid 30348   111900.1ms newest 6789 max_t 0 age 6789 n 0 from Some(67) lead 61.7ms target 84.8ms est 6785.3 srv Some(6774) steps 6722 resyncs 1 holds 45
+NETC45 pid 30348   111916.7ms newest 6790 max_t 0 age 6790 n 0 from Some(67) lead 62.2ms target 84.8ms est 6786.3 srv Some(6774) steps 6723 resyncs 1 holds 45
+NETC45 pid 30348   111933.4ms newest 6791 max_t 0 age 6791 n 0 from Some(67) lead 62.6ms target 84.8ms est 6787.2 srv Some(6774) steps 6724 resyncs 1 holds 45
+NETC45 pid 30348   111950.1ms newest 6792 max_t 0 age 6792 n 0 from Some(67) lead 63.1ms target 84.8ms est 6788.2 srv Some(6774) steps 6725 resyncs 1 holds 45
+NETC45 pid 30348   111966.8ms newest 6793 max_t 0 age 6793 n 0 from Some(67) lead 63.6ms target 84.8ms est 6789.2 srv Some(6774) steps 6726 resyncs 1 holds 45
+NETC45 pid 30348   111983.4ms newest 6794 max_t 0 age 6794 n 0 from Some(67) lead 64.1ms target 84.8ms est 6790.2 srv Some(6774) steps 6727 resyncs 1 holds 45
+NETC45 pid 30348 SNAP Entity { index: 14, generation: 1 } t 6779 newest 6795 oldest 6780 from Some(67) slot false
+NETC45 pid 30348   111333.7ms newest 6755 max_t 6747 age 8 n 2 from Some(67) lead 73.6ms target 82.6ms est 6750.6 srv Some(6747) steps 6688 resyncs 1 holds 45
+NETC45 pid 30348   111350.0ms newest 6756 max_t 0 age 6756 n 0 from Some(67) lead 73.2ms target 82.6ms est 6751.6 srv Some(6747) steps 6689 resyncs 1 holds 45
+NETC45 pid 30348   111367.1ms newest 6757 max_t 6749 age 8 n 2 from Some(67) lead 74.1ms target 82.2ms est 6752.6 srv Some(6749) steps 6690 resyncs 1 holds 45
+NETC45 pid 30348   111383.5ms newest 6757 max_t 0 age 6757 n 0 from Some(67) lead 74.1ms target 82.2ms est 6752.6 srv Some(6749) steps 6690 resyncs 1 holds 45
+NETC45 pid 30348   111400.5ms newest 6758 max_t 6751 age 7 n 2 from Some(67) lead 57.0ms target 82.6ms est 6754.6 srv Some(6751) steps 6691 resyncs 1 holds 45
+NETC45 pid 30348   111416.8ms newest 6759 max_t 0 age 6759 n 0 from Some(67) lead 56.6ms target 82.6ms est 6755.6 srv Some(6751) steps 6692 resyncs 1 holds 45
+NETC45 pid 30348   111433.5ms newest 6760 max_t 6752 age 8 n 2 from Some(67) lead 74.1ms target 82.2ms est 6755.6 srv Some(6752) steps 6693 resyncs 1 holds 45
+NETC45 pid 30348   111450.4ms newest 6761 max_t 6753 age 8 n 2 from Some(67) lead 74.1ms target 83.2ms est 6756.6 srv Some(6753) steps 6694 resyncs 1 holds 45
+NETC45 pid 30348   111466.9ms newest 6762 max_t 6754 age 8 n 2 from Some(67) lead 73.7ms target 83.6ms est 6757.6 srv Some(6754) steps 6695 resyncs 1 holds 45
+NETC45 pid 30348   111483.6ms newest 6763 max_t 6756 age 7 n 2 from Some(67) lead 57.7ms target 83.0ms est 6759.5 srv Some(6756) steps 6696 resyncs 1 holds 45
+NETC45 pid 30348   111500.1ms newest 6764 max_t 0 age 6764 n 0 from Some(67) lead 57.3ms target 83.0ms est 6760.6 srv Some(6756) steps 6697 resyncs 1 holds 45
+NETC45 pid 30348   111517.1ms newest 6765 max_t 6758 age 7 n 2 from Some(67) lead 58.8ms target 83.9ms est 6761.5 srv Some(6758) steps 6698 resyncs 1 holds 45
+NETC45 pid 30348   111533.7ms newest 6766 max_t 6759 age 7 n 2 from Some(67) lead 58.2ms target 84.5ms est 6762.5 srv Some(6759) steps 6699 resyncs 1 holds 45
+NETC45 pid 30348   111550.1ms newest 6767 max_t 0 age 6767 n 0 from Some(67) lead 57.9ms target 84.5ms est 6763.5 srv Some(6759) steps 6700 resyncs 1 holds 45
+NETC45 pid 30348   111567.0ms newest 6768 max_t 6760 age 8 n 2 from Some(67) lead 74.4ms target 85.0ms est 6763.5 srv Some(6760) steps 6701 resyncs 1 holds 45
+NETC45 pid 30348   111583.7ms newest 6769 max_t 6761 age 8 n 2 from Some(67) lead 75.0ms target 84.4ms est 6764.5 srv Some(6761) steps 6702 resyncs 1 holds 45
+NETC45 pid 30348   111600.5ms newest 6770 max_t 6763 age 7 n 2 from Some(67) lead 58.8ms target 83.9ms est 6766.5 srv Some(6763) steps 6703 resyncs 1 holds 45
+NETC45 pid 30348   111616.7ms newest 6771 max_t 0 age 6771 n 0 from Some(67) lead 58.8ms target 83.9ms est 6767.5 srv Some(6763) steps 6704 resyncs 1 holds 45
+NETC45 pid 30348   111633.5ms newest 6772 max_t 6764 age 8 n 2 from Some(67) lead 74.9ms target 84.5ms est 6767.5 srv Some(6764) steps 6705 resyncs 1 holds 45
+NETC45 pid 30348   111650.2ms newest 6773 max_t 6765 age 8 n 2 from Some(67) lead 74.2ms target 85.2ms est 6768.5 srv Some(6765) steps 6706 resyncs 1 holds 45
+NETC45 pid 30348   111667.0ms newest 6774 max_t 6767 age 7 n 2 from Some(67) lead 57.1ms target 85.6ms est 6770.6 srv Some(6767) steps 6707 resyncs 1 holds 45
+NETC45 pid 30348   111683.6ms newest 6775 max_t 6768 age 7 n 2 from Some(67) lead 57.3ms target 85.4ms est 6771.6 srv Some(6768) steps 6708 resyncs 1 holds 45
+NETC45 pid 30348   111700.0ms newest 6776 max_t 0 age 6776 n 0 from Some(67) lead 57.6ms target 85.4ms est 6772.5 srv Some(6768) steps 6709 resyncs 1 holds 45
+NETC45 pid 30348   111716.9ms newest 6777 max_t 6769 age 8 n 2 from Some(67) lead 74.0ms target 85.4ms est 6772.6 srv Some(6769) steps 6710 resyncs 1 holds 45
+NETC45 pid 30348   111733.5ms newest 6778 max_t 6770 age 8 n 2 from Some(67) lead 73.6ms target 85.8ms est 6773.6 srv Some(6770) steps 6711 resyncs 1 holds 45
+NETC45 pid 30348   111750.3ms newest 6779 max_t 6771 age 8 n 2 from Some(67) lead 73.3ms target 86.1ms est 6774.6 srv Some(6771) steps 6712 resyncs 1 holds 45
+NETC45 pid 30348   111767.1ms newest 6780 max_t 6773 age 7 n 2 from Some(67) lead 57.3ms target 85.4ms est 6776.6 srv Some(6773) steps 6713 resyncs 1 holds 45
+NETC45 pid 30348   111783.6ms newest 6781 max_t 6774 age 7 n 2 from Some(67) lead 57.9ms target 84.8ms est 6777.5 srv Some(6774) steps 6714 resyncs 1 holds 45
+NETC45 pid 30348   111800.0ms newest 6782 max_t 0 age 6782 n 0 from Some(67) lead 58.3ms target 84.8ms est 6778.5 srv Some(6774) steps 6715 resyncs 1 holds 45
+NETC45 pid 30348   111816.7ms newest 6783 max_t 0 age 6783 n 0 from Some(67) lead 58.8ms target 84.8ms est 6779.5 srv Some(6774) steps 6716 resyncs 1 holds 45
+NETC45 pid 30348   111833.4ms newest 6785 max_t 0 age 6785 n 0 from Some(67) lead 59.8ms target 84.8ms est 6781.4 srv Some(6774) steps 6718 resyncs 1 holds 45
+NETC45 pid 30348   111850.1ms newest 6786 max_t 0 age 6786 n 0 from Some(67) lead 60.2ms target 84.8ms est 6782.4 srv Some(6774) steps 6719 resyncs 1 holds 45
+NETC45 pid 30348   111866.7ms newest 6787 max_t 0 age 6787 n 0 from Some(67) lead 60.7ms target 84.8ms est 6783.4 srv Some(6774) steps 6720 resyncs 1 holds 45
+NETC45 pid 30348   111883.5ms newest 6788 max_t 0 age 6788 n 0 from Some(67) lead 61.2ms target 84.8ms est 6784.3 srv Some(6774) steps 6721 resyncs 1 holds 45
+NETC45 pid 30348   111900.1ms newest 6789 max_t 0 age 6789 n 0 from Some(67) lead 61.7ms target 84.8ms est 6785.3 srv Some(6774) steps 6722 resyncs 1 holds 45
+NETC45 pid 30348   111916.7ms newest 6790 max_t 0 age 6790 n 0 from Some(67) lead 62.2ms target 84.8ms est 6786.3 srv Some(6774) steps 6723 resyncs 1 holds 45
+NETC45 pid 30348   111933.4ms newest 6791 max_t 0 age 6791 n 0 from Some(67) lead 62.6ms target 84.8ms est 6787.2 srv Some(6774) steps 6724 resyncs 1 holds 45
+NETC45 pid 30348   111950.1ms newest 6792 max_t 0 age 6792 n 0 from Some(67) lead 63.1ms target 84.8ms est 6788.2 srv Some(6774) steps 6725 resyncs 1 holds 45
+NETC45 pid 30348   111966.8ms newest 6793 max_t 0 age 6793 n 0 from Some(67) lead 63.6ms target 84.8ms est 6789.2 srv Some(6774) steps 6726 resyncs 1 holds 45
+NETC45 pid 30348   111983.4ms newest 6794 max_t 0 age 6794 n 0 from Some(67) lead 64.1ms target 84.8ms est 6790.2 srv Some(6774) steps 6727 resyncs 1 holds 45
+NETC45 pid 30346 SNAP Entity { index: 13, generation: 1 } t 27556 newest 27572 oldest 27557 from Some(63) slot false
+NETC45 pid 30346   457883.0ms newest 27525 max_t 27516 age 9 n 2 from Some(63) lead 89.0ms target 87.0ms est 27519.7 srv Some(27516) steps 27482 resyncs 1 holds 24
+NETC45 pid 30346   457899.7ms newest 27526 max_t 27517 age 9 n 2 from Some(63) lead 89.7ms target 86.4ms est 27520.6 srv Some(27517) steps 27483 resyncs 1 holds 24
+NETC45 pid 30346   457916.4ms newest 27527 max_t 27518 age 9 n 2 from Some(63) lead 89.7ms target 86.4ms est 27521.6 srv Some(27518) steps 27484 resyncs 1 holds 24
+NETC45 pid 30346   457933.3ms newest 27528 max_t 27520 age 8 n 2 from Some(63) lead 73.6ms target 85.8ms est 27523.6 srv Some(27520) steps 27485 resyncs 1 holds 24
+NETC45 pid 30346   457949.6ms newest 27529 max_t 0 age 27529 n 0 from Some(63) lead 73.6ms target 85.8ms est 27524.6 srv Some(27520) steps 27486 resyncs 1 holds 24
+NETC45 pid 30346   457966.4ms newest 27530 max_t 27521 age 9 n 2 from Some(63) lead 89.9ms target 86.1ms est 27524.6 srv Some(27521) steps 27487 resyncs 1 holds 24
+NETC45 pid 30346   457983.0ms newest 27531 max_t 27522 age 9 n 2 from Some(63) lead 90.5ms target 85.5ms est 27525.6 srv Some(27522) steps 27488 resyncs 1 holds 24
+NETC45 pid 30346   457999.8ms newest 27532 max_t 27523 age 9 n 2 from Some(63) lead 91.1ms target 85.0ms est 27526.5 srv Some(27523) steps 27489 resyncs 1 holds 24
+NETC45 pid 30346   458016.4ms newest 27533 max_t 27524 age 9 n 2 from Some(63) lead 91.1ms target 85.0ms est 27527.5 srv Some(27524) steps 27490 resyncs 1 holds 24
+NETC45 pid 30346   458033.2ms newest 27534 max_t 27526 age 8 n 2 from Some(63) lead 74.0ms target 85.4ms est 27529.6 srv Some(27526) steps 27491 resyncs 1 holds 24
+NETC45 pid 30346   458049.5ms newest 27535 max_t 0 age 27535 n 0 from Some(63) lead 73.6ms target 85.4ms est 27530.6 srv Some(27526) steps 27492 resyncs 1 holds 24
+NETC45 pid 30346   458067.0ms newest 27536 max_t 27527 age 9 n 2 from Some(63) lead 89.9ms target 86.2ms est 27530.6 srv Some(27527) steps 27493 resyncs 1 holds 24
+NETC45 pid 30346   458083.0ms newest 27537 max_t 27528 age 9 n 2 from Some(63) lead 89.6ms target 86.5ms est 27531.6 srv Some(27528) steps 27494 resyncs 1 holds 24
+NETC45 pid 30346   458099.8ms newest 27538 max_t 27530 age 8 n 2 from Some(63) lead 72.4ms target 87.0ms est 27533.7 srv Some(27530) steps 27495 resyncs 1 holds 24
+NETC45 pid 30346   458116.2ms newest 27539 max_t 0 age 27539 n 0 from Some(63) lead 72.2ms target 87.0ms est 27534.7 srv Some(27530) steps 27496 resyncs 1 holds 24
+NETC45 pid 30346   458133.1ms newest 27540 max_t 27531 age 9 n 2 from Some(63) lead 88.6ms target 87.4ms est 27534.7 srv Some(27531) steps 27497 resyncs 1 holds 24
+NETC45 pid 30346   458149.7ms newest 27541 max_t 27532 age 9 n 2 from Some(63) lead 88.5ms target 87.6ms est 27535.7 srv Some(27532) steps 27498 resyncs 1 holds 24
+NETC45 pid 30346   458166.6ms newest 27542 max_t 27534 age 8 n 2 from Some(63) lead 71.6ms target 87.8ms est 27537.7 srv Some(27534) steps 27499 resyncs 1 holds 24
+NETC45 pid 30346   458183.1ms newest 27543 max_t 27535 age 8 n 2 from Some(63) lead 71.3ms target 88.1ms est 27538.7 srv Some(27535) steps 27500 resyncs 1 holds 24
+NETC45 pid 30346   458199.5ms newest 27544 max_t 0 age 27544 n 0 from Some(63) lead 71.3ms target 88.1ms est 27539.7 srv Some(27535) steps 27501 resyncs 1 holds 24
+NETC45 pid 30346   458216.3ms newest 27545 max_t 27536 age 9 n 2 from Some(63) lead 87.9ms target 88.1ms est 27539.7 srv Some(27536) steps 27502 resyncs 1 holds 24
+NETC45 pid 30346   458233.0ms newest 27546 max_t 27537 age 9 n 2 from Some(63) lead 88.7ms target 87.3ms est 27540.7 srv Some(27537) steps 27503 resyncs 1 holds 24
+NETC45 pid 30346   458249.8ms newest 27547 max_t 27538 age 9 n 2 from Some(63) lead 89.6ms target 85.4ms est 27541.6 srv Some(27538) steps 27504 resyncs 1 holds 24
+NETC45 pid 30346   458266.3ms newest 27548 max_t 27539 age 9 n 2 from Some(63) lead 90.1ms target 84.9ms est 27542.6 srv Some(27539) steps 27505 resyncs 1 holds 24
+NETC45 pid 30346   458283.0ms newest 27549 max_t 27540 age 9 n 2 from Some(63) lead 90.1ms target 84.9ms est 27543.6 srv Some(27540) steps 27506 resyncs 1 holds 24
+NETC45 pid 30346   458299.7ms newest 27550 max_t 27541 age 9 n 2 from Some(63) lead 90.8ms target 84.2ms est 27544.6 srv Some(27541) steps 27507 resyncs 1 holds 24
+NETC45 pid 30346   458316.6ms newest 27551 max_t 27543 age 8 n 2 from Some(63) lead 74.1ms target 84.2ms est 27546.6 srv Some(27543) steps 27508 resyncs 1 holds 24
+NETC45 pid 30346   458332.8ms newest 27552 max_t 0 age 27552 n 0 from Some(63) lead 73.7ms target 84.2ms est 27547.6 srv Some(27543) steps 27509 resyncs 1 holds 24
+NETC45 pid 30346   458349.8ms newest 27553 max_t 27545 age 8 n 2 from Some(63) lead 73.3ms target 85.1ms est 27548.6 srv Some(27545) steps 27510 resyncs 1 holds 24
+NETC45 pid 30346   458366.2ms newest 27554 max_t 0 age 27554 n 0 from Some(63) lead 72.8ms target 85.1ms est 27549.6 srv Some(27545) steps 27511 resyncs 1 holds 24
+NETC45 pid 30346   458383.1ms newest 27554 max_t 27547 age 7 n 2 from Some(63) lead 56.0ms target 85.7ms est 27550.6 srv Some(27547) steps 27511 resyncs 1 holds 24
+NETC45 pid 30346   458399.5ms newest 27555 max_t 0 age 27555 n 0 from Some(63) lead 55.7ms target 85.7ms est 27551.7 srv Some(27547) steps 27512 resyncs 1 holds 24
+NETC45 pid 30346   458416.5ms newest 27556 max_t 27548 age 8 n 2 from Some(63) lead 72.1ms target 86.2ms est 27551.7 srv Some(27548) steps 27513 resyncs 1 holds 24
+NETC45 pid 30346   458433.0ms newest 27557 max_t 27549 age 8 n 2 from Some(63) lead 71.9ms target 86.4ms est 27552.7 srv Some(27549) steps 27514 resyncs 1 holds 24
+NETC45 pid 30346   458449.8ms newest 27558 max_t 27550 age 8 n 2 from Some(63) lead 72.7ms target 85.7ms est 27553.6 srv Some(27550) steps 27515 resyncs 1 holds 24
+NETC45 pid 30346   458468.3ms newest 27559 max_t 27552 age 7 n 2 from Some(63) lead 56.0ms target 85.7ms est 27555.6 srv Some(27552) steps 27516 resyncs 1 holds 24
+NETC45 pid 30346   458633.6ms newest 27560 max_t 27555 age 5 n 2 from Some(63) lead 22.1ms target 86.3ms est 27558.7 srv Some(27555) steps 27517 resyncs 1 holds 24
+NETC45 pid 30346   458647.4ms newest 27568 max_t 0 age 27568 n 0 from Some(63) lead 22.1ms target 86.3ms est 27566.7 srv Some(27555) steps 27525 resyncs 1 holds 24
+NETC45 pid 30346   458649.5ms newest 27570 max_t 0 age 27570 n 0 from Some(63) lead 22.1ms target 86.3ms est 27568.7 srv Some(27555) steps 27527 resyncs 1 holds 24
+NETC45 pid 30346   458666.2ms newest 27571 max_t 0 age 27571 n 0 from Some(63) lead 22.1ms target 86.3ms est 27569.7 srv Some(27555) steps 27528 resyncs 1 holds 24
+NETC45 pid 30346 SNAP Entity { index: 14, generation: 1 } t 27556 newest 27572 oldest 27557 from Some(63) slot false
+NETC45 pid 30346   457883.0ms newest 27525 max_t 27516 age 9 n 2 from Some(63) lead 89.0ms target 87.0ms est 27519.7 srv Some(27516) steps 27482 resyncs 1 holds 24
+NETC45 pid 30346   457899.7ms newest 27526 max_t 27517 age 9 n 2 from Some(63) lead 89.7ms target 86.4ms est 27520.6 srv Some(27517) steps 27483 resyncs 1 holds 24
+NETC45 pid 30346   457916.4ms newest 27527 max_t 27518 age 9 n 2 from Some(63) lead 89.7ms target 86.4ms est 27521.6 srv Some(27518) steps 27484 resyncs 1 holds 24
+NETC45 pid 30346   457933.3ms newest 27528 max_t 27520 age 8 n 2 from Some(63) lead 73.6ms target 85.8ms est 27523.6 srv Some(27520) steps 27485 resyncs 1 holds 24
+NETC45 pid 30346   457949.6ms newest 27529 max_t 0 age 27529 n 0 from Some(63) lead 73.6ms target 85.8ms est 27524.6 srv Some(27520) steps 27486 resyncs 1 holds 24
+NETC45 pid 30346   457966.4ms newest 27530 max_t 27521 age 9 n 2 from Some(63) lead 89.9ms target 86.1ms est 27524.6 srv Some(27521) steps 27487 resyncs 1 holds 24
+NETC45 pid 30346   457983.0ms newest 27531 max_t 27522 age 9 n 2 from Some(63) lead 90.5ms target 85.5ms est 27525.6 srv Some(27522) steps 27488 resyncs 1 holds 24
+NETC45 pid 30346   457999.8ms newest 27532 max_t 27523 age 9 n 2 from Some(63) lead 91.1ms target 85.0ms est 27526.5 srv Some(27523) steps 27489 resyncs 1 holds 24
+NETC45 pid 30346   458016.4ms newest 27533 max_t 27524 age 9 n 2 from Some(63) lead 91.1ms target 85.0ms est 27527.5 srv Some(27524) steps 27490 resyncs 1 holds 24
+NETC45 pid 30346   458033.2ms newest 27534 max_t 27526 age 8 n 2 from Some(63) lead 74.0ms target 85.4ms est 27529.6 srv Some(27526) steps 27491 resyncs 1 holds 24
+NETC45 pid 30346   458049.5ms newest 27535 max_t 0 age 27535 n 0 from Some(63) lead 73.6ms target 85.4ms est 27530.6 srv Some(27526) steps 27492 resyncs 1 holds 24
+NETC45 pid 30346   458067.0ms newest 27536 max_t 27527 age 9 n 2 from Some(63) lead 89.9ms target 86.2ms est 27530.6 srv Some(27527) steps 27493 resyncs 1 holds 24
+NETC45 pid 30346   458083.0ms newest 27537 max_t 27528 age 9 n 2 from Some(63) lead 89.6ms target 86.5ms est 27531.6 srv Some(27528) steps 27494 resyncs 1 holds 24
+NETC45 pid 30346   458099.8ms newest 27538 max_t 27530 age 8 n 2 from Some(63) lead 72.4ms target 87.0ms est 27533.7 srv Some(27530) steps 27495 resyncs 1 holds 24
+NETC45 pid 30346   458116.2ms newest 27539 max_t 0 age 27539 n 0 from Some(63) lead 72.2ms target 87.0ms est 27534.7 srv Some(27530) steps 27496 resyncs 1 holds 24
+NETC45 pid 30346   458133.1ms newest 27540 max_t 27531 age 9 n 2 from Some(63) lead 88.6ms target 87.4ms est 27534.7 srv Some(27531) steps 27497 resyncs 1 holds 24
+NETC45 pid 30346   458149.7ms newest 27541 max_t 27532 age 9 n 2 from Some(63) lead 88.5ms target 87.6ms est 27535.7 srv Some(27532) steps 27498 resyncs 1 holds 24
+NETC45 pid 30346   458166.6ms newest 27542 max_t 27534 age 8 n 2 from Some(63) lead 71.6ms target 87.8ms est 27537.7 srv Some(27534) steps 27499 resyncs 1 holds 24
+NETC45 pid 30346   458183.1ms newest 27543 max_t 27535 age 8 n 2 from Some(63) lead 71.3ms target 88.1ms est 27538.7 srv Some(27535) steps 27500 resyncs 1 holds 24
+NETC45 pid 30346   458199.5ms newest 27544 max_t 0 age 27544 n 0 from Some(63) lead 71.3ms target 88.1ms est 27539.7 srv Some(27535) steps 27501 resyncs 1 holds 24
+NETC45 pid 30346   458216.3ms newest 27545 max_t 27536 age 9 n 2 from Some(63) lead 87.9ms target 88.1ms est 27539.7 srv Some(27536) steps 27502 resyncs 1 holds 24
+NETC45 pid 30346   458233.0ms newest 27546 max_t 27537 age 9 n 2 from Some(63) lead 88.7ms target 87.3ms est 27540.7 srv Some(27537) steps 27503 resyncs 1 holds 24
+NETC45 pid 30346   458249.8ms newest 27547 max_t 27538 age 9 n 2 from Some(63) lead 89.6ms target 85.4ms est 27541.6 srv Some(27538) steps 27504 resyncs 1 holds 24
+NETC45 pid 30346   458266.3ms newest 27548 max_t 27539 age 9 n 2 from Some(63) lead 90.1ms target 84.9ms est 27542.6 srv Some(27539) steps 27505 resyncs 1 holds 24
+NETC45 pid 30346   458283.0ms newest 27549 max_t 27540 age 9 n 2 from Some(63) lead 90.1ms target 84.9ms est 27543.6 srv Some(27540) steps 27506 resyncs 1 holds 24
+NETC45 pid 30346   458299.7ms newest 27550 max_t 27541 age 9 n 2 from Some(63) lead 90.8ms target 84.2ms est 27544.6 srv Some(27541) steps 27507 resyncs 1 holds 24
+NETC45 pid 30346   458316.6ms newest 27551 max_t 27543 age 8 n 2 from Some(63) lead 74.1ms target 84.2ms est 27546.6 srv Some(27543) steps 27508 resyncs 1 holds 24
+NETC45 pid 30346   458332.8ms newest 27552 max_t 0 age 27552 n 0 from Some(63) lead 73.7ms target 84.2ms est 27547.6 srv Some(27543) steps 27509 resyncs 1 holds 24
+NETC45 pid 30346   458349.8ms newest 27553 max_t 27545 age 8 n 2 from Some(63) lead 73.3ms target 85.1ms est 27548.6 srv Some(27545) steps 27510 resyncs 1 holds 24
+NETC45 pid 30346   458366.2ms newest 27554 max_t 0 age 27554 n 0 from Some(63) lead 72.8ms target 85.1ms est 27549.6 srv Some(27545) steps 27511 resyncs 1 holds 24
+NETC45 pid 30346   458383.1ms newest 27554 max_t 27547 age 7 n 2 from Some(63) lead 56.0ms target 85.7ms est 27550.6 srv Some(27547) steps 27511 resyncs 1 holds 24
+NETC45 pid 30346   458399.5ms newest 27555 max_t 0 age 27555 n 0 from Some(63) lead 55.7ms target 85.7ms est 27551.7 srv Some(27547) steps 27512 resyncs 1 holds 24
+NETC45 pid 30346   458416.5ms newest 27556 max_t 27548 age 8 n 2 from Some(63) lead 72.1ms target 86.2ms est 27551.7 srv Some(27548) steps 27513 resyncs 1 holds 24
+NETC45 pid 30346   458433.0ms newest 27557 max_t 27549 age 8 n 2 from Some(63) lead 71.9ms target 86.4ms est 27552.7 srv Some(27549) steps 27514 resyncs 1 holds 24
+NETC45 pid 30346   458449.8ms newest 27558 max_t 27550 age 8 n 2 from Some(63) lead 72.7ms target 85.7ms est 27553.6 srv Some(27550) steps 27515 resyncs 1 holds 24
+NETC45 pid 30346   458468.3ms newest 27559 max_t 27552 age 7 n 2 from Some(63) lead 56.0ms target 85.7ms est 27555.6 srv Some(27552) steps 27516 resyncs 1 holds 24
+NETC45 pid 30346   458633.6ms newest 27560 max_t 27555 age 5 n 2 from Some(63) lead 22.1ms target 86.3ms est 27558.7 srv Some(27555) steps 27517 resyncs 1 holds 24
+NETC45 pid 30346   458647.4ms newest 27568 max_t 0 age 27568 n 0 from Some(63) lead 22.1ms target 86.3ms est 27566.7 srv Some(27555) steps 27525 resyncs 1 holds 24
+NETC45 pid 30346   458649.5ms newest 27570 max_t 0 age 27570 n 0 from Some(63) lead 22.1ms target 86.3ms est 27568.7 srv Some(27555) steps 27527 resyncs 1 holds 24
+NETC45 pid 30346   458666.2ms newest 27571 max_t 0 age 27571 n 0 from Some(63) lead 22.1ms target 86.3ms est 27569.7 srv Some(27555) steps 27528 resyncs 1 holds 24
+net soak over UDP FAILED: 16 clients, 600 wall s, seed 1, 100 ms round trip, 0% loss (harness:soak, real sockets on one host's loopback, not deterministic; build 7c0ff7b7e645-dirty, scratch)
+  down per client (payload): worst average 22147 B/s, worst 60-tick window 24257 B, worst wall second 24609 B (reported)
+  corrections 47759, visible snaps 0, largest 1.482 m, p99 0.529 m
+  prediction (from connect): compared 916434, inside the history 916362, skipped from before the history 90 (4 at start), snaps after the 120-tick warm-up 14; start-up snaps by client ["1: 6", "2: 8", "5: 8", "6: 6", "8: 6", "9: 8", "10: 6", "11: 6", "13: 4"] (reported)
+  shots 26869, judged by the server 26862, no verdict by the give-up 7 (2 unexplained); hit confirms (NETC-32) 26862, fire to confirm p50 10 p99 13 max 22 ticks (reported on UDP), judged and unconfirmed 0
+  shot paths (NETC-25, reported): 26869 shots, 26862 heard in time; never fired 0, fired late 0, fired on a synthesised frame 2, fired on a real frame with no claim 0, mismatched claim 0, verdict late 0, phantom 3, first fired in re-simulation 2, unexplained 0; claims in time 26854, late only 8, dropped past the newest three 0, never received 7, mismatched 0; server phantoms 3 (0 confirmed by a sent release); fire tick less predicted [(-1, 3), (0, 26866)]
+  input causes (NETC-25): synthesised ticks: one interval late 0, two or more intervals late 0, unaccounted gap 2, client late 103, margin drift 57, in host before take 0, during take frame 15, flood cap 81, unknown 0; late frames (late-bump steps): one interval late 0, two or more intervals late 0, unaccounted gap 0, client late 96, margin drift 57, in host before take 0, during take frame 15, flood cap 9, unknown 0; beside unheard shots within 1 tick: one interval late 0, two or more intervals late 0, unaccounted gap 0, client late 4, margin drift 0, in host before take 0, during take frame 0, flood cap 1, unknown 0; further: one interval late 0, two or more intervals late 0, unaccounted gap 1, client late 0, margin drift 0, in host before take 0, during take frame 0, flood cap 1, unknown 0; distances [("client_late", 0, 2), ("client_late", 1, 2), ("flood_cap", 0, 1), ("flood_cap", 15, 1), ("unaccounted_gap", 16, 1)]; synthesised ticks by (run length, place) [(2, 1, 4), (3, 1, 2), (3, 2, 1), (3, 3, 1), (4, 1, 4), (4, 2, 4), (4, 3, 1), (4, 4, 1), (5, 1, 1), (5, 2, 1), (5, 3, 1), (6, 1, 1), (6, 2, 1), (6, 3, 1), (6, 4, 1), (7, 1, 6), (7, 2, 6), (7, 3, 6), (7, 4, 6), (7, 5, 6), (8, 1, 3), (8, 2, 3), (8, 3, 3), (8, 4, 3), (8, 5, 3), (8, 6, 3), (8, 7, 1), (9, 1, 1), (9, 2, 1), (9, 3, 1), (9, 4, 1), (9, 5, 1), (9, 6, 1), (9, 7, 1), (9, 8, 1), (9, 9, 1)]; lost messages 127 in runs [(1, 7), (2, 6), (3, 2), (4, 4), (5, 1), (6, 1), (7, 6), (8, 3), (9, 1)] (conditioner's upstream drops Some(0), its drop log 0 dropped and 0 maybe); burst E 0.00 from the conditioner's drop log, bound 1
+  input timing, client 0: target 1.644 (p50 1.754, p99 3.000, p99 after the first 60 s 2.983; at the 3-tick clamp 578 takes, longest 380 ticks), J 0.276, late bump 0.000, margin p5 0.902 p50 1.924 (ticks), recovered 396, ahead of the window 0
+  input timing, client 1: target 1.644 (p50 1.661, p99 3.000, p99 after the first 60 s 2.733; at the 3-tick clamp 410 takes, longest 378 ticks), J 0.352, late bump 0.001, margin p5 0.646 p50 1.649 (ticks), recovered 403, ahead of the window 0
+  input timing, client 2: target 1.638 (p50 1.645, p99 3.000, p99 after the first 60 s 2.890; at the 3-tick clamp 459 takes, longest 381 ticks), J 0.457, late bump 0.000, margin p5 1.027 p50 1.989 (ticks), recovered 412, ahead of the window 0
+  input timing, client 3: target 1.575 (p50 1.638, p99 2.477, p99 after the first 60 s 2.515; at the 3-tick clamp 4 takes, longest 4 ticks), J 0.349, late bump 0.000, margin p5 0.903 p50 1.912 (ticks), recovered 418, ahead of the window 0
+  input timing, client 4: target 1.638 (p50 1.647, p99 3.000, p99 after the first 60 s 2.460; at the 3-tick clamp 399 takes, longest 376 ticks), J 0.493, late bump 0.000, margin p5 0.955 p50 1.941 (ticks), recovered 405, ahead of the window 0
+  input timing, client 5: target 2.012 (p50 1.608, p99 3.000, p99 after the first 60 s 2.344; at the 3-tick clamp 402 takes, longest 377 ticks), J 0.539, late bump 0.250, margin p5 0.576 p50 1.578 (ticks), recovered 388, ahead of the window 0
+  input timing, client 6: target 1.564 (p50 1.626, p99 3.000, p99 after the first 60 s 2.877; at the 3-tick clamp 485 takes, longest 379 ticks), J 0.460, late bump 0.000, margin p5 1.078 p50 1.133 (ticks), recovered 373, ahead of the window 0
+  input timing, client 7: target 1.741 (p50 1.659, p99 3.000, p99 after the first 60 s 3.000; at the 3-tick clamp 824 takes, longest 381 ticks), J 0.493, late bump 0.000, margin p5 0.521 p50 1.522 (ticks), recovered 320, ahead of the window 0
+  input timing, client 8: target 1.716 (p50 1.659, p99 3.000, p99 after the first 60 s 2.928; at the 3-tick clamp 479 takes, longest 383 ticks), J 0.355, late bump 0.000, margin p5 1.141 p50 1.172 (ticks), recovered 317, ahead of the window 0
+  input timing, client 9: target 1.615 (p50 1.717, p99 3.000, p99 after the first 60 s 2.900; at the 3-tick clamp 486 takes, longest 395 ticks), J 0.354, late bump 0.000, margin p5 0.836 p50 1.838 (ticks), recovered 444, ahead of the window 0
+  input timing, client 10: target 1.693 (p50 1.596, p99 3.000, p99 after the first 60 s 2.381; at the 3-tick clamp 393 takes, longest 379 ticks), J 0.574, late bump 0.000, margin p5 0.377 p50 1.377 (ticks), recovered 251, ahead of the window 0
+  input timing, client 11: target 1.685 (p50 1.618, p99 3.000, p99 after the first 60 s 2.333; at the 3-tick clamp 411 takes, longest 376 ticks), J 0.304, late bump 0.000, margin p5 1.127 p50 1.137 (ticks), recovered 304, ahead of the window 0
+  input timing, client 12: target 1.781 (p50 1.612, p99 3.000, p99 after the first 60 s 2.448; at the 3-tick clamp 432 takes, longest 394 ticks), J 0.589, late bump 0.000, margin p5 1.002 p50 1.057 (ticks), recovered 393, ahead of the window 0
+  input timing, client 13: target 1.567 (p50 1.649, p99 3.000, p99 after the first 60 s 2.906; at the 3-tick clamp 459 takes, longest 378 ticks), J 0.470, late bump 0.000, margin p5 0.495 p50 1.497 (ticks), recovered 310, ahead of the window 0
+  input timing, client 14: target 1.505 (p50 1.674, p99 3.000, p99 after the first 60 s 2.354; at the 3-tick clamp 445 takes, longest 401 ticks), J 0.378, late bump 0.000, margin p5 0.525 p50 1.526 (ticks), recovered 307, ahead of the window 0
+  input timing, client 15: target 2.059 (p50 1.647, p99 3.000, p99 after the first 60 s 2.643; at the 3-tick clamp 390 takes, longest 380 ticks), J 0.418, late bump 0.250, margin p5 0.759 p50 1.761 (ticks), recovered 471, ahead of the window 0
+  late claims (NETC-25 PR 2, L14): unheard with the claim at the server within h = 16 ticks 0 (bar 0); remainder: claim never received 2, past the newest three 0, expired by delay 0; late verdicts 8 (by delay [(1, 3), (2, 1), (4, 2), (5, 1), (6, 1)], max 6 ticks)
+  claims around corrections (NETC-44): first fired in re-simulation 2 (0 after no correction within h, bar 0; 0 on loopback at 0% loss); claims re-sent for a shot the server fired earlier 0 (bar 0); first-time claims held back as replays 2
+  late-claim classes at the server (reported): matched 8 (agreed 7, fire rate 0), expired 0, unmatched 0 (also in ACHT-01's unmatched), duplicate 0, let go by a full queue 0
+  stale aim (P2-13, reported): shots fired on a synthesised frame or late: both hit 2, the server's trace hit and the client's missed 0, the client's hit and the server's missed 0, both missed 0, no trace found 0; phantoms the server's trace hit 2, missed 1
+  after its take, client 0 tick 6789: margin_drift, received 5794 us after the take's poll, 3839 us after its frame's end
+  after its take, client 0 tick 11751: during_take_frame, received 2546 us after the take's poll, -5783 us after its frame's end
+  after its take, client 0 tick 27557: margin_drift, received 147561 us after the take's poll, 145476 us after its frame's end
+  after its take, client 0 tick 27558: margin_drift, received 130875 us after the take's poll, 128941 us after its frame's end
+  after its take, client 0 tick 27559: margin_drift, received 114214 us after the take's poll, 111550 us after its frame's end
+  after its take, client 0 tick 27560: margin_drift, received 97544 us after the take's poll, 95349 us after its frame's end
+  after its take, client 0 tick 27568: client_late, received 24072 us after the take's poll, 22283 us after its frame's end
+  after its take, client 0 tick 30541: during_take_frame, received 504 us after the take's poll, -905 us after its frame's end
+  after its take, client 1 tick 21118: margin_drift, received 3005 us after the take's poll, 689 us after its frame's end
+  after its take, client 1 tick 26083: margin_drift, received 4138 us after the take's poll, 1738 us after its frame's end
+  after its take, client 1 tick 31577: margin_drift, received 1991 us after the take's poll, 450 us after its frame's end
+  after its take, client 2 tick 27558: margin_drift, received 130782 us after the take's poll, 128848 us after its frame's end
+  after its take, client 2 tick 27559: margin_drift, received 114121 us after the take's poll, 111457 us after its frame's end
+  after its take, client 2 tick 27560: margin_drift, received 97451 us after the take's poll, 95256 us after its frame's end
+  after its take, client 2 tick 27568: client_late, received 20380 us after the take's poll, 18591 us after its frame's end
+  after its take, client 2 tick 30174: margin_drift, received 2886 us after the take's poll, 705 us after its frame's end
+  after its take, client 3 tick 9754: margin_drift, received 4953 us after the take's poll, 2824 us after its frame's end
+  after its take, client 3 tick 11750: margin_drift, received 3959 us after the take's poll, 2569 us after its frame's end
+  after its take, client 3 tick 11751: during_take_frame, received 2546 us after the take's poll, -5783 us after its frame's end
+  after its take, client 3 tick 23022: margin_drift, received 4468 us after the take's poll, 2264 us after its frame's end
+  after its take, client 4 tick 9411: margin_drift, received 1806 us after the take's poll, 165 us after its frame's end
+  after its take, client 4 tick 11751: during_take_frame, received 2546 us after the take's poll, -5783 us after its frame's end
+  after its take, client 4 tick 26082: margin_drift, received 20205 us after the take's poll, 18807 us after its frame's end
+  after its take, client 4 tick 26083: margin_drift, received 3496 us after the take's poll, 1096 us after its frame's end
+  after its take, client 6 tick 5942: margin_drift, received 109693 us after the take's poll, 107665 us after its frame's end
+  after its take, client 6 tick 5943: margin_drift, received 93093 us after the take's poll, 91317 us after its frame's end
+  after its take, client 6 tick 5944: margin_drift, received 76430 us after the take's poll, 74908 us after its frame's end
+  after its take, client 6 tick 11751: during_take_frame, received 6553 us after the take's poll, -1776 us after its frame's end
+  after its take, client 6 tick 28955: margin_drift, received 2047 us after the take's poll, 675 us after its frame's end
+  after its take, client 7 tick 11751: during_take_frame, received 4893 us after the take's poll, -3436 us after its frame's end
+  after its take, client 7 tick 15797: margin_drift, received 4185 us after the take's poll, 2894 us after its frame's end
+  after its take, client 7 tick 15798: margin_drift, received 2881 us after the take's poll, 1646 us after its frame's end
+  after its take, client 7 tick 15804: margin_drift, received 7953 us after the take's poll, 6183 us after its frame's end
+  after its take, client 7 tick 21559: during_take_frame, received 12 us after the take's poll, -1780 us after its frame's end
+  after its take, client 7 tick 27665: margin_drift, received 2666 us after the take's poll, 1194 us after its frame's end
+  after its take, client 8 tick 9753: margin_drift, received 19082 us after the take's poll, 17030 us after its frame's end
+  after its take, client 8 tick 9754: margin_drift, received 2403 us after the take's poll, 274 us after its frame's end
+  after its take, client 8 tick 11751: during_take_frame, received 2546 us after the take's poll, -5783 us after its frame's end
+  after its take, client 8 tick 27558: margin_drift, received 126810 us after the take's poll, 124876 us after its frame's end
+  after its take, client 8 tick 27559: margin_drift, received 110149 us after the take's poll, 107485 us after its frame's end
+  after its take, client 8 tick 27560: margin_drift, received 93479 us after the take's poll, 91284 us after its frame's end
+  after its take, client 8 tick 27561: margin_drift, received 76810 us after the take's poll, 73031 us after its frame's end
+  after its take, client 9 tick 2658: margin_drift, received 7489 us after the take's poll, 40 us after its frame's end
+  after its take, client 9 tick 9754: margin_drift, received 8159 us after the take's poll, 6030 us after its frame's end
+  after its take, client 9 tick 11751: during_take_frame, received 2546 us after the take's poll, -5783 us after its frame's end
+  after its take, client 9 tick 16661: margin_drift, received 10240 us after the take's poll, 7959 us after its frame's end
+  after its take, client 9 tick 26082: margin_drift, received 22605 us after the take's poll, 21207 us after its frame's end
+  after its take, client 9 tick 26083: margin_drift, received 5896 us after the take's poll, 3496 us after its frame's end
+  after its take, client 9 tick 27558: margin_drift, received 126810 us after the take's poll, 124876 us after its frame's end
+  after its take, client 9 tick 27559: margin_drift, received 110149 us after the take's poll, 107485 us after its frame's end
+  after its take, client 9 tick 27560: margin_drift, received 93479 us after the take's poll, 91284 us after its frame's end
+  after its take, client 9 tick 27561: margin_drift, received 76816 us after the take's poll, 73037 us after its frame's end
+  after its take, client 9 tick 27569: client_late, received 1372 us after the take's poll, -885 us after its frame's end
+  after its take, client 10 tick 11751: during_take_frame, received 2546 us after the take's poll, -5783 us after its frame's end
+  after its take, client 11 tick 2404: margin_drift, received 94489 us after the take's poll, 92845 us after its frame's end
+  after its take, client 11 tick 2405: margin_drift, received 76331 us after the take's poll, 74889 us after its frame's end
+  after its take, client 11 tick 2406: margin_drift, received 60624 us after the take's poll, 59182 us after its frame's end
+  after its take, client 11 tick 2407: margin_drift, received 43896 us after the take's poll, 42199 us after its frame's end
+  after its take, client 11 tick 26083: margin_drift, received 4138 us after the take's poll, 1738 us after its frame's end
+  after its take, client 12 tick 2658: margin_drift, received 7489 us after the take's poll, 40 us after its frame's end
+  after its take, client 13 tick 11751: during_take_frame, received 4876 us after the take's poll, -3453 us after its frame's end
+  after its take, client 13 tick 27558: margin_drift, received 125055 us after the take's poll, 123121 us after its frame's end
+  after its take, client 13 tick 27559: margin_drift, received 108394 us after the take's poll, 105730 us after its frame's end
+  after its take, client 13 tick 27560: client_late, received 91724 us after the take's poll, 89529 us after its frame's end
+  ticks: server 36005, fewest of any client 35981, fewest shots of any client 1678
+  convergence: within 0.001 m after 240 settle ticks (tolerance 0.05 m)
+  server kernel drops: Some(0) over 3 IO threads (judged); 574750 datagrams received, 0 malformed, 0 foreign; IO refused 0 (inbox full), 0 (source budget), 0 (unconfirmed budget), 0 (unconfirmed share) (reported)
+  anti-cheat: 6 validators, info 1445, review 0, restrict 0, cases 0; Review and above by kind []; detector rows dropped on 0 ticks
+  host probe: overshoot p99 1.17 ms, max 54.89 ms over 533200 samples; steal Some(1.0383835324963042)%; session CPU share Some(0.3058649145106727); children peak RSS 997 MB
+  server tick p99 3209 us, late ticks 25, skipped 0 (reported); run took 609.4 s
+  FAIL prediction: client 1 snapped to 2 states older than its history and 0 ahead of it after the 120-tick warm-up, the first at predicted tick 6796 (seed 1)
+  FAIL prediction: client 3 snapped to 2 states older than its history and 0 ahead of it after the 120-tick warm-up, the first at predicted tick 6795 (seed 1)
+  FAIL prediction: client 4 snapped to 2 states older than its history and 0 ahead of it after the 120-tick warm-up, the first at predicted tick 6795 (seed 1)
+  FAIL prediction: client 5 snapped to 2 states older than its history and 0 ahead of it after the 120-tick warm-up, the first at predicted tick 6796 (seed 1)
+  FAIL prediction: client 7 snapped to 2 states older than its history and 0 ahead of it after the 120-tick warm-up, the first at predicted tick 6794 (seed 1)
+  FAIL prediction: client 13 snapped to 2 states older than its history and 0 ahead of it after the 120-tick warm-up, the first at predicted tick 27573 (seed 1)
+  FAIL prediction: client 14 snapped to 2 states older than its history and 0 ahead of it after the 120-tick warm-up, the first at predicted tick 6796 (seed 1)
+  FAIL unfired_shots (known red, NETC-43): 2 shots had no verdict with no late input beside them (seed 1)
+report: /tmp/claude-0/netc45/run4.json

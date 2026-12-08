@@ -35,6 +35,11 @@
 - Note (no WP; `reviews/p4m-b14b-pr836-review.md` N1): `net_soak` does not `put` the GAME-53
   mirrors `NetSprint` and `NetSprintParams`. That is harmless while no soak pawn carries
   `SprintStamina`; the soak must `put` both before any soak pawn sprints with stamina.
+- Note (no WP; `reviews/netc45-pr921-review.md` C3): `euc_verify_bots`' host-stall fixture
+  (`a_whole_host_stall_skips_the_old_states_and_the_prediction_row_passes`, run 4's 216 ms
+  whole-host stall, unexcused) fails `hit_confirms` with one confirm over its hard limit, and
+  `unfired_shots` (NETC-43). Reported, not fixed: whether a confirm's latency limit should excuse
+  a whole-host stall is open. The test pins exactly those two failing rows.
 - VER-35 (review): `euc_verify_harness::scratch_dir`, a folder per test, and `xtask check-deps`'
   scratch path check against tests that share one.
 - VER-07 (done): `euc_verify_harness::fuzz`, a deterministic stable fuzzer; 116 targets in 36
@@ -264,7 +269,7 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `done`).
   sat 9 or 10 ticks from their late frame).
 - **Report-only.** Server tick time (p50, p95, p99 of the server `App`'s tick only,
   `judged: false`; the verdict is a person check on reference hardware with MCP-23's real-UDP
-  run and TRAN-19, carried to VER-18 (Decision Maker, 2026-11-28, reviews/done-sweep/batch29-ruling.md P6)), interpolation starvation, re-simulated tick share, upstream bytes, bytes
+  run and TRAN-19, carried to VER-18 (Decision Maker, 2026-11-28, reviews/done-sweep/batch29-ruling.md P6); verdict (VER-18, `reviews/ver18-host-rule-ruling.md` Q3): met on loopback (p99 2.06 to 2.23 ms against `kernel.server_tick_budget_ms` 3.0); not met over UDP on the gate host (p99 2.51 to 3.42 ms, over in three of six runs); cause not established, carried to VER-20), interpolation starvation, re-simulated tick share, upstream bytes, bytes
   by component and by relevant entity (from `ReplicationServer::client_stats`).
 - **The short form** (C5): `tests/net_soak.rs`,
   `sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same`: 16 clients, the gate's
@@ -1973,9 +1978,9 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
-**Scope.** Run the net soaks (VER-05's loopback and MCP-23's real-UDP run) on the host the
+**Goal.** Run the net soaks (VER-05's loopback and MCP-23's real-UDP run) on the host the
 P3b → P4 gate runs on, and from those runs set the four provisional host-rule settings of
 MCP-23's C8 (`verify.soak_udp.probe_p99_ms`, `probe_max_ms`, `steal_pct` and
 `session_cpu_share`), or record why their defaults stand. The recorded runs on the shared 4-core
@@ -1983,11 +1988,89 @@ VM do not settle them (the probe's worst overshoot reached 82 ms against a 100 m
 NETC-25 PR 1 recorded host stalls of 23 to 45 ms), and no nightly host exists yet. The same WP
 gives VER-05's report-only server tick time its verdict, the person check on reference hardware
 with MCP-23's real-UDP run and TRAN-19, since it needs the same host. That verdict is VER-05's
-own and does not hold MCP-23 at review. Person check: a person sets the four values, and
-approves the tick-time verdict, from these runs. It is done when the four values are set, or
-the reason their defaults stand is recorded, and VER-05's tick-time verdict is recorded. It adds
-no row to the P3b → P4 gate, but must be closed before P3b is called complete. Filed by the
-MCP-23 done ruling (`reviews/wp-done-and-netc31-ruling.md`, D3).
+own and does not hold MCP-23 at review. It adds no row to the P3b → P4 gate, but must be closed
+before P3b is called complete. Filed by the MCP-23 done ruling
+(`reviews/wp-done-and-netc31-ruling.md`, D3).
+
+**Before it starts.** A person names the gate host: choosing the gate hosts is an Open question
+of the verification spec (hidden variants), and no nightly host exists. This WP does not choose
+it. It records the machine it ran on: CPU model and cores, memory, OS and kernel, whether it is
+a VM and shared, and the bench header's host line.
+
+**Steps.**
+1. On the gate host, from one engine commit: `cargo run -p xtask -- soak net --transport udp
+   --minutes 10 --clients 16 --seed S --loss L` for seeds 1, 2 and 3 at 0% and 1% loss, and the
+   loopback soak (`--transport loopback`) at the same seeds, keeping each run's log and JSON
+   under `ci-logs/ver18/`.
+2. Two runs with the host idle but for the soak, and one with a known load beside it (a
+   `stress-ng --cpu <cores/2>` or a cargo build), so the host rule is seen to judge the first and
+   call the second inconclusive.
+3. From the probe's p99 and worst overshoot, the steal share and the session's CPU share across
+   the idle runs, propose each value with its margin (for example the worst idle run's figure
+   times 1.5, rounded), or say why the default stands. A value goes into
+   `verification.settings.ron` only after the person check below; until then the proposal is a
+   table in the PR.
+4. From the same runs, VER-05's server tick time (p50, p95, p99 of the server `App`'s tick) at 16
+   clients against `kernel.server_tick_budget_ms`, with TRAN-19's figures beside it, for the
+   verdict.
+
+**Tests.** None new: the soaks and their judges are VER-05's and MCP-23's. The runs are the
+evidence.
+
+**Done when.** The runs above are recorded; the four values are set, or the reason their defaults
+stand is recorded; VER-05's tick-time verdict is recorded in its entry; `cargo run -p xtask --
+check-settings`.
+
+**Runs (2026-12-02).** The first six rows had nothing beside the session; five passed and the
+seed 1, 0% run failed its prediction row (NETC-45's snap), so its figures are host figures only.
+The gate host is a cloud container like the ones agents work in, as Ollie
+chose in the project thread on 2026-12-02: an Intel Xeon at 2.30 GHz, 4 cores, 15 GB, Linux
+6.18 under KVM, a shared VM (`ci-logs/ver18/host.txt`). Every run is from e6fc627e, built
+`--release` (`cargo run --release -p xtask -- soak net ...`: a debug xtask builds the session
+debug, and a debug session cannot hold 60 Hz with 16 clients on this host). Logs under
+`ci-logs/ver18/`.
+
+| Run | Verdict | Probe p99 | Probe max | Steal | Session CPU share | Server tick p99 |
+|---|---|---|---|---|---|---|
+| UDP seed 1, 0% | FAIL: prediction row, clients 4 and 11 (NETC-45); not a passing idle run | 1.03 ms | 16.2 ms | 0.69% | 0.31 | 3.42 ms |
+| UDP seed 1, 1% | pass | 0.82 ms | 51.3 ms | 0.74% | 0.32 | 3.15 ms |
+| UDP seed 2, 0% | pass | 0.98 ms | 20.9 ms | 0.72% | 0.30 | 2.71 ms |
+| UDP seed 2, 1% | pass | 0.81 ms | 11.8 ms | 0.59% | 0.30 | 2.51 ms |
+| UDP seed 3, 0% | pass | 0.68 ms | 44.4 ms | 0.73% | 0.30 | 3.02 ms |
+| UDP seed 3, 1% | pass | 0.95 ms | 37.2 ms | 0.70% | 0.30 | 2.99 ms |
+| UDP seed 1, 1%, 2 busy loops beside it | pass (judged) | 1.93 ms | 38.4 ms | 0.65% | 0.27 | 6.56 ms |
+| UDP seed 1, 1%, 4 busy loops beside it | pass (judged) | 0.83 ms | 16.3 ms | 0.23% | 0.22 | 5.65 ms |
+
+The loopback soak (its own profile: 100 ms, 1%) passed at seeds 1, 2 and 3, with the server
+tick at p50 1.07, 1.15 and 1.08 ms, p95 1.72, 1.69 and 1.62 ms, and p99 2.23, 2.20 and 2.06 ms.
+
+**Ruling (2026-12-03).** Given by the Decision Maker as delegated qa-lead under Ollie's standing
+instruction, in `reviews/ver18-host-rule-ruling.md`, which is also the qa-lead sign-off for the
+setting change:
+- **Q1, the values.** Approved with changes: `probe_p99_ms` 3.0, `probe_max_ms` 100,
+  `steal_pct` 2.0, `session_cpu_share` 0.5. Six runs were too few to set them: 108 earlier
+  logged UDP soaks reached a probe p99 of 2.17 ms, a worst probe of 82 and 96 ms and steal of
+  1.31%, so the values first proposed here (1.5, 80, 1.5) would trip on about one run in
+  seven. Set in `verification.settings.ron` and `euc_verify_bots::HostRule`'s defaults.
+- **Q2, CPU-bound load.** The server tick time as a host-rule input is rejected, because it is
+  circular: a slow server would make its run inconclusive instead of failing. So CPU-bound load
+  that the session still meets its budgets under stays judged, and step 2's expectation that a
+  busy-loop run is called inconclusive does not hold with this probe. VER-44 adds an
+  independent host signal, the CPU used outside the session.
+- **Q3, VER-05's tick-time verdict.** Met on loopback; not met over UDP on the gate host (p99
+  over the 3.0 ms budget in three of the six UDP runs: 3.02, 3.15 and 3.42 ms); cause not
+  established. Steal stayed under 0.75% and the overrun follows the seed, so putting it on the
+  host is not supported. Carried to VER-20: a run with the server pinned apart from the clients.
+  Recorded in VER-05's entry.
+
+Still open:
+- (Met: Ollie named a cloud container as the gate host, 2026-12-02.) Person check: a person
+  names the gate host before the runs.
+- (Decided: `reviews/ver18-host-rule-ruling.md` Q1 and Q3.) Person check: a person sets the
+  four values, and approves the tick-time verdict, from these runs.
+- (Decided: `reviews/ver18-host-rule-ruling.md` Q2, VER-44 filed.) Person check: a person
+  decides whether the host rule should also read the server tick time, since the probe did not
+  flag CPU-bound load (step 2).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
 settings `verify.soak_udp.*` in `verification.settings.ron`, VER-05 and MCP-23 in the engine-mcp
@@ -2054,6 +2137,7 @@ Still open:
 - Person check: GEOM-14: the FLIP numbers are lavapipe's; check them on a real GPU.
 - Person check: REND-10: a run on real GPU hardware (the tests ran on lavapipe only), including a backend where the expansion's nine storage buffers a stage are not available.
 - Person check: VER-06: run the full-length cases on reference hardware and read the planner's time per tick (see VER-06's measurement). Since VER-28 (review) `gate.streaming_full` logs the partition update's time per tick; on a 4-core container 88% of it is the HLOD runtime (WPART-32), not the planner.
+- Person check: VER-18: the 10-minute UDP net soak (16 clients, seeds 1 to 3, 0% and 1%) with the server pinned to cores apart from the clients', reading VER-05's server tick p50, p95 and p99 against `kernel.server_tick_budget_ms` (3.0 ms). On the shared 4-core gate host its p99 was over the budget in three of six runs with the cause not established (`reviews/ver18-host-rule-ruling.md` Q3).
 - Person check: TRAN-02: run `cargo test -p euc_platform -p euc_transport` on macOS (one IO thread, `poll(2)`); every `test result:` line ok, no `FAILED` or `panicked`.
 - Person check: KERN-24: run `server_tick_soak` (`cargo test -p euc_kernel --release --test server_soak -- --ignored --nocapture`, 60 s) on the reference machine against the fixed-step jitter row (tick start spacing at 128 Hz, ≤ 0.2 ms p99, hard limit 0.5 ms). A miss with plain sleep files the spin margin and its setting.
 - Person check: DIAG-09: run `cargo test --release -p euc_diagnostics --test bench -- --ignored bench_` on the reference machine and record the samples of `bench_counter_inc`, `bench_histogram` and `bench_aggregate` in `verify/baselines/reference/euc_diagnostics.json` (≤ 8 ns, ≤ 40 ns, ≤ 0.08 ms; hard limits 20 ns, 80 ns, 0.15 ms). A miss on the record benches points at `Metrics::record`'s per-call shard lookup.
@@ -2112,6 +2196,8 @@ Still open:
 - Person check: LGT-02: on the reference GPU, run `cargo test --release -p euc_lighting --test bench -- --ignored bench_city --nocapture` and record `bench_city_day`, `bench_city_night_rain`, `bench_city_night_rain_competitive` and `bench_city_night_signs` against the module's budget rows (city day 5.0 ms target, 6.0 ms limit; city night rain 5.5 ms, 6.5 ms).
 - Person check: TRAN-12: on the reference VM, rerun `cargo test --release -p euc_transport -- --ignored bench_` and bring TRAN-11's row proposal with the figures (container figures: `ci-logs/sweep2/extra-b35.log` L48 to L66; reviews/done-sweep/batch35-ruling-security.md).
 - Person check: APIPE-22: run `bench_ddc_remote_batch` against a real S3-compatible store in the same region and record it against the budget row's 20 ms target and 60 ms hard limit (loopback: 4.26 ms, `ci-logs/sweep2/extra-b34.log` L814; reviews/done-sweep/batch35-ruling-security.md).
+
+- Person check: APIPE-40: run `cargo test --release -p euc_lighting --test bench -- --ignored --exact bench_capture_encode --nocapture` on the reference GPU and record LGT-31's (LGT-34's) reference sample of `bench_capture_encode` (High, two-region on) against the "Capture BC6H encode (128², 8,190 blocks)" row (≤ 0.3 ms target, hard limit 0.6 ms). It is the run-time encoder's cost without APIPE-40's: run-time captures keep LGT-34's best-only nudge (`lighting.capture_encode_two_region`, ratio 1/1), and only the cook nudges every mode within 5/4 (`reviews/p4m-pr926-review-b.md` C6; on lavapipe the two-region encode is 151.1 ms at APIPE-40's head against 168.9 ms on main, `ci-logs/p4m/apipe40-c5-evidence-*.log`). A wider run-time nudge (5/4) is a later setting, ruled on with that sample in hand (LGT-48).
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -3141,8 +3227,9 @@ buffers in a stage with a checked-in allow-list, starting from REND-48's recount
 `geometry.*` computes, at `cull.vis`, `cull_late.vis` and `vis_late_begin` 13, `cull` and
 `cull_late` 10 and `meshlet_cull` 9 (`ci-logs/p4w/rend48-recount-counts.log`). It fails on a
 pipeline not on the list or a listed one whose count rose, and prints what shrank; each fix WP
-removes its entries. When the list is empty the step becomes the full profile run of the 3D crates'
-tests.
+removes its entries. When the list is empty (since GEOM-28) the step keeps running the targets
+file's subset: `--full` took 54 minutes at GEOM-28 (`ci-logs/p4w/geom28-full-profile.log`), so it
+runs at the done-sweep milestones and before VER-32, never in ci (`reviews/p4w-pr919-review.md` C4).
 
 Which tests it runs (`reviews/p4w-ver42-budget-ruling.md`): `xtask web-storage --full` runs every
 test of the 19 crates whose tests make renderers, one process a test, and derives the cheapest set of tests
@@ -3279,6 +3366,43 @@ at the pinned size, mean 0 (`ci-logs/p4w/rend48-ci-f5962730.log`). Left:
 - A person's Windows and macOS runs.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, VER-40.
+
+### VER-44 The UDP soak's host rule reads CPU used outside the session
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | VER-18 | todo |
+
+**Goal.** Filed by the VER-18 ruling (`reviews/ver18-host-rule-ruling.md` Q2). The host rule of
+MCP-23's C8 did not see CPU-bound load beside the session: two VER-18 runs with two and four busy
+loops on the 4-core gate host were judged, because busy loops barely delay a probe thread that
+sleeps 1 ms, and steal does not count them. The server's own tick time showed the load, but it
+cannot be a host-rule input, because a slow server would then be inconclusive instead of failing.
+Add an independent signal: the CPU the host spent outside the session's processes over the run.
+
+**Steps.**
+1. Read `/proc/stat` (the host's busy time) at the start and end of the run, as the steal figure
+   is read now, and subtract the session's own CPU time (the server and client children and
+   `net-soak`, as `session_cpu_share` already sums it). Report the rest as a share of the host's
+   CPU, `other_cpu_share`, beside the probe and steal figures. Where `/proc/stat` is not there,
+   the figure is `None` and the rule ignores it, as for steal.
+2. A new setting, `verify.soak_udp.other_cpu_share`, in `verification.settings.ron`: the run is
+   inconclusive when the CPU used outside the session is over it. Its value is proposed from
+   VER-18's idle runs and its loaded runs (rerun with the new report), and set by a person.
+3. The report's host line and JSON carry the figure.
+
+**Tests.** In `euc_verify_bots`, a unit test of the rule: a run whose other CPU share is over the
+setting is inconclusive whatever the probe reads, and one under it is judged. A test of the
+`/proc/stat` reading against a fixture file.
+
+**Done when.** The figure is in the report; a rerun of VER-18's loaded run with four busy loops is
+called inconclusive and an idle run is judged; `cargo run -p xtask -- check-settings`.
+
+Still open:
+- Person check: a person sets `verify.soak_udp.other_cpu_share` from the runs.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), MCP-23's C8
+in the engine-mcp build spec, VER-18.
 
 ## Module rules for implementers
 

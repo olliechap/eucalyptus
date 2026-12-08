@@ -1963,7 +1963,7 @@ review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-22, TRAN-04 | todo |
+| P4 | S | MCP-22, TRAN-04 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-22 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C1). No crate reads a
 session value yet, and none of the `Session` settings is `live`, so `session_open` refuses every
@@ -1978,6 +1978,22 @@ token; any other build, a saved value or a remote config cannot turn it on.
 builder can turn it on, and no saved value, remote config or player can.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (insecure dev tokens).
+
+**Built (review).** `EndpointDesc::apply_session(&SessionValues)` is the session builder's step:
+on a server in a build with the `tools` feature, `net.allow_insecure = true` sets
+`CryptoConfig::insecure_dev`. Any other build compiles the read out and ignores the value, and a
+client endpoint is left as it was. It takes only a `SessionValues`, which Play, `session_open`, a
+test or a server's launch arguments make, each checked against the catalogue;
+`TransportConfig::from_settings` still never reads the key, so a saved value, a project, remote
+config or a player cannot reach it. `net.allow_insecure` is now `live: true`, so `session_open`
+accepts it. `TRANSPORT_SETTINGS` holds the transport's settings file for catalogue checks. Tests in
+`tests/transport.rs`: `a_tools_session_with_allow_insecure_accepts_a_dev_token` (connects with
+`tools`, refused without it, refused when off or absent, a client untouched) and
+`resolved_values_never_reach_allow_insecure`; `settings_cannot_enable_insecure_tokens` still
+passes. Still open:
+- Person check: the security read this WP names (only a `tools` build's session builder can turn
+  it on; no saved value, remote config or player can).
+
 
 ### TRAN-30 Allocation-counting tests count only the measuring thread
 
@@ -2228,7 +2244,7 @@ the server's game code does not change.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-41 | todo |
+| P4m | S | VER-41 | review |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` counts one `powf` in `euc_transport/src/sim.rs`
 (the conditioner's Pareto jitter, which seeded soaks replay) as pending in
@@ -2241,6 +2257,44 @@ entry. With strict mode off the delays are unchanged.
 
 **Spec.** [transport.md](../../modules/networking/transport.md); VER-41 in
 [verification](../ai-tooling/verification.md).
+
+**Built.** `euc_math::det` gains `pow_f64` (beside `exp_f64`) and `soft::pow64`, the `f64` form of the soft `pow` with the same IEEE special cases. The conditioner's Pareto jitter calls `det::pow_f64`, so a seeded soak's link has the same delays on every platform in strict mode, and with strict mode off it is `f64::powf`, the delays unchanged. `det`'s tests check the switch gives the platform bits off and the soft bits on, the special cases against `powf`, and the Pareto range (u in [1e-9, 1), exponent -1/shape) within 1e-12 relative. `pow64_edges_follow_ieee_and_are_pinned` checks 22 edge vectors (subnormal inputs and results, (-1, 2^53 - 1) and (-1, 2^53), negative bases with odd and even powers, near overflow and underflow, the Pareto extreme) for class, sign and value against `f64::powf`, and pins `soft::pow64`'s bits over them, a Pareto sweep and two generic sweeps with an FNV golden (`GOLDEN_POW64`). `engine/ci/det-math/allow.ron` has no `euc_transport` entry; `xtask check-det-math`, `cargo test -p euc_math` and `cargo test -p euc_transport` pass.
+
+Provisional on: VER-41 (review).
+
+Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
+
+### TRAN-37 `net.allow_insecure` is live only once a caller reads it
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TRAN-29 | review |
+
+**Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, L1).
+TRAN-29's `EndpointDesc::apply_session` maps `net.allow_insecure` to `crypto.insecure_dev`, and
+only in a tools build, for a server, from the session's own values. Nothing calls it outside its
+tests. Yet `transport.settings.ron` marks the setting `live: true`, which AGENTS.md reserves for
+a setting the engine reads. `session_open` accepts the value, and it does nothing.
+
+**Scope.** Do one of these:
+- Drop `live: true` from `net.allow_insecure` until a caller exists.
+- Wire the caller, where a tools session's server builds its endpoint, in the same change as:
+  - an end-to-end test: `session_open` with `net.allow_insecure = true`, then the server endpoint accepts a dev token;
+  - a negative test: a non-tools server binary ignores the value.
+
+**Done when.**
+- The setting is not `live` while nothing reads it. If it is live, both tests pass.
+- `cargo test -p euc_transport` and `cargo run -p xtask -- ci` pass.
+
+Still open:
+- Person check: since TRAN-29, `ALLOW_INSECURE_KEY`'s doc no longer lists an agent among those who cannot enable it. An MCP agent running a tools session can now ask for dev tokens. TRAN-04's ruling allowed only a person's explicit opt-in for tools sessions, so a person confirms that agents may opt in before the caller is wired.
+
+**Review.** Owned by security (the dev-token path). Networking code gets a person's review
+(module rule 4).
+
+**Spec.** [transport.md](../../modules/networking/transport.md), TRAN-04, TRAN-29.
+
+**Built (review).** In #936 (1dfb1325). The first option: `transport.settings.ron` no longer marks `net.allow_insecure` `live`, so `session_open` refuses the key, as it refuses every `Session` setting nothing reads. `EndpointDesc::apply_session` and its tests stay; wiring a caller (a tools session's server endpoint) is the step that makes the setting live again, with the two tests this WP names.
 
 ## Module rules for implementers
 

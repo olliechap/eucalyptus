@@ -110,6 +110,8 @@ pub struct ReplicationClient {
     slot_in: Vec<u8>,
     // Netcode sinks (REPL-22).
     sinks: Sinks,
+    /// Replay keyframe sinks, `(id, name, sink)` in ascending id order (REPL-41).
+    keyframe_sinks: Vec<(u64, String, crate::KeyframeSink)>,
     /// A value read from an `events` message, re-encoded for a sink's record.
     value_buf: Vec<u8>,
     // RPCs (REPL-05).
@@ -272,6 +274,7 @@ impl ReplicationClient {
             slot_handed: None,
             slot_in: Vec::new(),
             sinks,
+            keyframe_sinks: Vec::new(),
             value_buf: Vec::new(),
             tick: None,
             receives: 0,
@@ -311,7 +314,7 @@ impl ReplicationClient {
     /// with a burst of the same, refilled by the client's tick ([`Self::set_tick`], which the
     /// plugin calls with the kernel's tick), so it runs at the simulation's pace whatever the
     /// frame rate. The server's bucket for
-    /// this connection holds twice the burst (see [`Rpc::MAX_PER_SECOND`]). Over it, nothing is
+    /// this connection holds three times the burst (see [`Rpc::MAX_PER_SECOND`]). Over it, nothing is
     /// queued and the call returns `RpcRateLimited`, so an honest client learns of the limit
     /// instead of having the server drop the RPC. Also refused: an unregistered RPC
     /// (`RpcNotRegistered`), one that is not `ToServer` (`RpcWrongDirection`), one over
@@ -436,6 +439,50 @@ impl ReplicationClient {
     pub fn add_sink(&mut self, sink: Box<dyn ReplicationSink>) -> Result<SinkId, ReplicationError> {
         let registry = Arc::clone(&self.registry);
         self.sinks.add(registry.components(), sink)
+    }
+
+    /// Adds a replay keyframe sink (REPL-41): on a seek that starts at a keyframe, `read` is
+    /// handed each record the keyframe source of the same `name` wrote there
+    /// ([`crate::ReplicationServer::add_keyframe_source`]), after the keyframe's entities are
+    /// applied; never on sequential play. An `Err` from it refuses the file
+    /// (`ReplayFormat`, naming the source). A record with no sink is skipped and counted in
+    /// [`ApplyReport::keyframe_unhandled`].
+    ///
+    /// Refused with [`ReplicationError::KeyframeHooksClosed`] after the first `receive` or once
+    /// playback has started, and with [`ReplicationError::KeyframeHook`] for a name that is
+    /// empty or over 255 bytes or whose id another sink already has. A plugin that adds one may
+    /// not be unloaded while this client lives.
+    pub fn add_keyframe_sink(
+        &mut self,
+        name: &str,
+        read: crate::KeyframeSink,
+    ) -> Result<(), ReplicationError> {
+        if self.receives > 0 || self.sinks.closed {
+            return Err(ReplicationError::KeyframeHooksClosed);
+        }
+        crate::replay::keyframe::check_name(name)?;
+        let id = crate::keyframe_hook_id(name);
+        let at = match self.keyframe_sinks.binary_search_by_key(&id, |s| s.0) {
+            Ok(k) => {
+                return Err(ReplicationError::KeyframeHook(format!(
+                    "`{name}` has the id of `{}` ({id:#018x})",
+                    self.keyframe_sinks[k].1
+                )))
+            }
+            Err(at) => at,
+        };
+        self.keyframe_sinks.insert(at, (id, name.to_string(), read));
+        Ok(())
+    }
+
+    /// The keyframe sink with `id`: its name and function.
+    pub(crate) fn keyframe_sink(&self, id: u64) -> Option<(&str, crate::KeyframeSink)> {
+        let k = self
+            .keyframe_sinks
+            .binary_search_by_key(&id, |s| s.0)
+            .ok()?;
+        let (_, name, sink) = &self.keyframe_sinks[k];
+        Some((name.as_str(), *sink))
     }
 
     /// Turns on [`crate::NetReplicated`]`<T>` change events, and [`NetRemoved`] for `T`. With
@@ -703,6 +750,10 @@ impl ReplicationClient {
         self.registry.check_world(world)?;
         self.sinks.closed = true;
         self.reset(world, report);
+        // RPCs delivered at the position before a seek must not reach the game after it: a
+        // seek made before the plugin's next `NetReceive` clears them would hand on batches from
+        // the earlier position (REPL-41 ruling R5).
+        self.clear_rpc_inboxes(world);
         self.connection = None;
         self.slot.clear();
         self.on_event(world, &hello.encode(), report)?;

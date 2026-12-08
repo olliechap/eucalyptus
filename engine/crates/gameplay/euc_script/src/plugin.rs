@@ -10,7 +10,13 @@
 //! `fn() -> Box<dyn GamePlugin>`, and a `fn() -> &'static str` naming the type it returns. The
 //! header carries [`PLUGIN_ABI`] and the [`BUILD_FINGERPRINT`] of the `euc_script` it was built
 //! against; the host calls the entry point only when both equal its own and the type name is
-//! its own, so Rust types have one layout on both sides.
+//! its own. The fingerprint also hashes the source of every engine crate the workspace places
+//! (SCRIPT-29, SCRIPT-30), those a plugin links beside `euc_script` included, so a library built
+//! against another checkout of the engine, with the same `Cargo.lock`, is refused as a toolchain
+//! mismatch is: Rust types have one layout on both sides only when both are built from the same
+//! engine source. Not covered: files outside a crate's `src/` that it includes, and hidden
+//! files and editor leftovers under `src/` (skipped, so a Finder or
+//! editor dropping does not split a host from its plugins).
 //!
 //! A swap runs between ticks with no system running. It loads and checks the new library
 //! first, so a library that fails to load leaves the old plugin running untouched. Then it
@@ -59,9 +65,9 @@ include!(concat!(env!("OUT_DIR"), "/fingerprint.rs"));
 /// `register`/`unregister` on an `euc_ecs::World`; 2 adds [`PLUGIN_TYPE_NAME_SYMBOL`],
 /// `fn() -> &'static str` (SCRIPT-13).
 pub const PLUGIN_ABI: u32 = 2;
-/// Name of the header static [`export_plugin!`] writes.
+/// Name of the header static `export_plugin!` writes.
 pub const PLUGIN_HEADER_SYMBOL: &[u8] = b"EUC_PLUGIN_HEADER";
-/// Name of the entry point [`export_plugin!`] writes.
+/// Name of the entry point `export_plugin!` writes.
 pub const PLUGIN_CREATE_SYMBOL: &[u8] = b"euc_plugin_create";
 /// The `fn() -> &'static str` naming the type the entry point returns (SCRIPT-13).
 pub const PLUGIN_TYPE_NAME_SYMBOL: &[u8] = b"euc_plugin_type_name";

@@ -458,7 +458,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | DIAG-07 | todo |
+| P4 | S | DIAG-07 | review |
 
 **Goal.** Filed by DIAG-07. The spec's agent surface has `diag.capture_start` (`{label}` to
 `{capture_id}`) and `diag.capture_stop` (`{capture_id}` to the file paths), behind the `capture`
@@ -468,6 +468,25 @@ metrics and profiler; `euc_engine_mcp` registers them as it does `MemorySurface`
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (Agent surface; What to build
 item 18).
+
+**Built (review).** `CaptureSurface` (the `tools` feature, namespace `diag`) over
+`CaptureSession`, `list_captures` and `prune_captures`: `diag_capture_start` (`{label}` to
+`{capture_id}`, `capture-<n>`; refused while one runs), `diag_capture_stop` (`{capture_id}` to the
+folder, each file's name, path and bytes, the frames, and the captures pruned past
+`diag.capture_keep`; an id that is not running is refused at `/capture_id`), both under
+`Permission::Capture`, and the read-only `diag_captures` (`WorldRead`: the kept captures newest
+first and the running id). The registry's audit log records every call. The surface is `Clone`
+over shared state, so a host keeps a clone and calls `CaptureSurface::sample` once a frame;
+`euc_engine_mcp` registers it over `capture_root(<root>/.eucalyptus)` with the default bounds.
+The engine tools' headless sessions have no metric registry or frame loop that samples, so a
+capture there holds the log tail and the manifest with no metric rows: sampling a headless
+session's metrics waits for a session registry. `catalogue.json` is regenerated. Test:
+`a_capture_starts_samples_stops_and_is_listed` (start, a second start refused, three frames
+sampled from the host's clone, a wrong id refused, stop writes the folder and frees the process's
+capture flag, the list names it). Still open:
+- Sampling a headless session's metrics, once sessions have a metric registry.
+- DIAG-14 carries the post-merge security read's L1 and L2 (`reviews/p4-pr930-postmerge-sec.md`).
+
 
 ### DIAG-12 The capture log redacts more private field names
 
@@ -512,7 +531,7 @@ The module spec now says that message text is not redacted (`retro-DIAG-07.md` N
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | DIAG-12 | todo |
+| P4m | S | DIAG-12 | review |
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, D2). DIAG-12 redacts a field by its name and by private member names inside its value. A value that is itself an IP address or an email address passes when nothing names it: `%from` under an ordinary name, or an address formatted into a value's text. Detect those values by their shape, in a capture's log tail: IPv4 and IPv6 addresses (with or without a port) and email addresses, replaced in place as `<redacted>`, without redacting version strings (`1.2.3`), times (`12:30:05`) or `a::b` paths. Also audit the engine's own `tracing` fields for addresses and ids logged under ordinary names, as D2 did for `euc_transport`'s `peer_addr`.
 
@@ -521,6 +540,96 @@ Also (F-D1, reviews/done-sweep/batch35-ruling-security.md): since #896's D1 fix,
 **Tests.** Addresses and emails in values are redacted in a capture's log tail; versions, times, paths and hashes are not. A value of 64 KiB of `\"` is scanned in linear time.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture sessions), DIAG-12.
+
+**Built (review).** `euc_diagnostics/src/session.rs`: `log_line` writes a field that is not
+private by name or by a member's name through `redact_shapes`, which replaces each address found
+in the value with `<redacted>` and keeps the rest. Three passes run in order, IPv6, IPv4, email.
+- IPv6: a run of hex digits, `:` and `.` with no letter, digit or `_` touching it, trailing `.`
+  and `:` trimmed (not a closing `::`), that `std::net::Ipv6Addr` parses, holds a digit and is
+  not followed by a letter, digit or `_`; a `%zone` after it goes too, and in brackets a
+  `:port`. When a word byte touches the run's start (`src:2001:db8::1`,
+  `Peer{addr:2001:db8::1}`), the pass retries from just after each `:` in the run whose next
+  byte is a hex digit, with the same parse, digit and word-after checks (review M1). A
+  candidate longer than 45 bytes, the longest IPv6 text, is refused before it is parsed, so
+  the retries stay linear. So `::1`, `fe80::1%eth0`, `[2001:db8::1]:443`, `::ffff:10.0.0.1`
+  and `peer:fe80::1%eth0` go; `12:30:05` (too few groups), `a::b` and `::` (no digit),
+  `euc_net::Peer`, `f32::EPSILON` and `std::fmt::Debug` (nothing after a `:` parses) and
+  hashes (no `:`) stay.
+- IPv4: four dotted numbers of one to three digits, each 255 or less, not touching a letter,
+  digit, `_` or `.` before, nor a letter, digit, `_` or `.digit` after, with an optional
+  `:port` of up to five digits. `1.2.3`, `1.2.3.4.5`, `v1.2.3.4` and `256.1.1.1` stay.
+- Email (review M2): a local part of RFC 5322 atext (letters, digits and
+  ``!#$%&'*+/=?^_`{|}~.-``) and any byte of 0x80 or above, an `@`, and a domain of letters,
+  digits, `.`, `-` and bytes of 0x80 or above that holds a dot, starts with neither, has no
+  `..` and ends in a label of two letters or more, an `xn--` label, or a label holding
+  non-ASCII. `local@[address literal]` (an address the IP passes already redacted, or hex,
+  digits, `.` and `:`, after an optional `IPv6:` tag) is redacted whole, local part included.
+  Every scan stops at an ASCII byte or an end, so no span cuts a character. `user@localhost`,
+  `a@b.c`, `a@[derive]` and `@handle` stay.
+
+Provisional on: DIAG-12 (done).
+
+Tests: `addresses_and_emails_are_redacted_by_their_shape` (27 values redacted in place, 27
+kept: versions, times, an ISO timestamp, paths, a SHA-256 hash with and without a `sha256:`
+prefix, a MAC address, a hex pair and email-like text that is not an address; then non-ASCII
+next to each delimiter, which must not panic). The review's inputs are among them:
+`src:2001:db8::1`, `peer:fe80::1%eth0` and `Peer{addr:2001:db8::1}` (M1); `jöe@example.com`,
+`o'brien@example.com`, `a&b@example.com`, `jo@[192.0.2.1]`, `jo@exämple.test` and
+`jo@example.xn--zckzah`, each to a bare `<redacted>` (M2). Test emails use reserved names only
+(`example.com`, `b.example`, `b.test`, `exämple.test`, and IANA's reserved IDN test TLDs
+`xn--zckzah` and `испытание`; M3, M3b).
+`a_capture_log_redacts_addresses_and_emails_in_values` (a real capture's `log.txt`: `from`,
+`to`, `reply` and a Debug `link` lose their addresses in place; `version`, `at`, `system` and a
+hash are written as they are).
+
+Audit of the engine's own `tracing` fields (every `trace!`, `debug!`, `info!`, `warn!` and
+`error!` call in `engine/` outside `tests/` folders, 147 sites). No address, email or player id is logged under an
+ordinary name. `euc_transport`'s layout-mismatch line already names its client address
+`peer_addr` (DIAG-12, D2), which the name rule catches and this rule would now catch under any
+name. The online services' audit lines log an account as `account`, caught by name. The other
+ids are engine-internal and not personal: `connection`, `client` and `owner` (connection
+indices), `entity`, `net`, `field`, `weapon`, `mission`, `class`, a fleet server's `name`, and
+the TLS certificate's public `sha256` fingerprint. The `%err` fields print error enums whose
+text quotes no address (`FleetError` and the accept and TLS-file errors). One message text
+formatted an address: `euc_online_svc`'s `dev sign-in is on` warning printed the gRPC
+listener's address in its text. It now logs it as the field `local = %local` (review M4),
+which this rule redacts in a capture; no other message text formats an address.
+
+**Still open.**
+- A four-part version whose parts are all 255 or less (`1.0.0.0`) is redacted as an IPv4
+  address; telling the two apart needs a name, which the shape rule does not have.
+- A bare compressed IPv6 address made only of hex letters and colons (`fe::ab`) is kept, and a
+  path whose segments are short hex with digits (`a1::b2`) is redacted; both are rare.
+- Message text is still not scanned (the spec's rule that secrets go in fields); an address
+  formatted into a message prints. Whether to scan messages too is for a person to decide.
+- The email pass keeps a quoted local part (`"jo doe"@example.com`) and an address written
+  with "at" and "dot" (`jo at example dot com`).
+- URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
+  `pw@host` only when the host has a dot and a letter label.
+
+### DIAG-14 Capture tools need write permission and honour the project's capture settings
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | DIAG-11 | todo |
+
+**Goal.** Filed by the #930 post-merge security read (`reviews/p4-pr930-postmerge-sec.md`, L1
+and L2). `diag_capture_start` and `diag_capture_stop` sit under `Permission::Capture`, which
+`Permission::is_read` counts as read, so a `--read-only` agent (`Grants::read_only()`) can write a
+capture of up to `diag.capture_max_mb` into `.eucalyptus/captures`, and its stop prunes capture
+folders past `keep`, a person's included; MCP sends `readOnlyHint: true` for both. And
+`euc_engine_mcp` registers `CaptureSurface` with the default `CaptureSettings`, so a project's
+`diag.capture_keep` and `diag.capture_max_mb` are ignored. Give start and stop a write-class
+permission (a new `DiagWrite`, or one `changes_project` counts), so `--read-only` refuses them and
+their hint is not read-only; register the surface with the project's resolved `diag.capture_*`
+settings (`CaptureSettings::from_lookup`); and charge a stopped capture's bytes on disk to the
+token's capture quota (`mcp.quota_capture_mb`).
+
+**Tests.** `Grants::read_only()` refuses `diag_capture_start` and `diag_capture_stop`; a stop
+prunes to the project's `diag.capture_keep`, not 20; a capture's bytes count toward the quota and
+a capture past it is refused; a hostile label (`../x`) stays inside the capture root.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (Agent surface).
 
 ## Module rules for implementers
 

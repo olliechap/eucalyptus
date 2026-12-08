@@ -1460,3 +1460,302 @@ fn registered_names_are_the_worlds_own_copies() {
         Some(listed.as_ptr())
     );
 }
+
+#[test]
+fn registration_copies_through_the_worlds_interners() {
+    // SCRIPT-23: a plugin library's registration code is its own copy of this crate, whose
+    // sets start empty on every load. It must make its copies through the interners of the
+    // world it registers into, which `World::new` filled with the host's functions. Counting
+    // interners stand in for the host's: every copy registration makes goes through them.
+    use std::cell::Cell;
+    thread_local! {
+        static NAMES: Cell<usize> = const { Cell::new(0) };
+        static LISTS: Cell<usize> = const { Cell::new(0) };
+        static TYPES: Cell<usize> = const { Cell::new(0) };
+    }
+    fn name(text: &'static str) -> &'static str {
+        NAMES.with(|n| n.set(n.get() + 1));
+        intern(text)
+    }
+    fn list(names: &'static [&'static str]) -> &'static [&'static str] {
+        LISTS.with(|n| n.set(n.get() + 1));
+        intern_list(names)
+    }
+    fn type_info(info: &'static euc_reflect::TypeInfo) -> &'static euc_reflect::TypeInfo {
+        TYPES.with(|n| n.set(n.get() + 1));
+        euc_reflect::detached(info)
+    }
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    struct Copied {
+        count: i64,
+    }
+    impl Component for Copied {}
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    struct Shared {
+        level: i32,
+    }
+    impl Resource for Shared {}
+
+    let mut world = World::new(WorldDesc::default());
+    world.interners = Interners {
+        name,
+        list,
+        type_info,
+    };
+    world.register_reflect::<Copied>();
+    world.register_reflected::<Hit>("Hit");
+    world.register_reflect_resource::<Shared>();
+    world.add_system_with(
+        SystemDesc {
+            name: "copied.read",
+            reads: &["Hit"],
+            writes: &[],
+        },
+        |_: &mut World| {},
+    );
+    world.add_system_between("copied.read", "copied.last", plain_desc(), |_| {});
+    world.add_fn_system(plan_pos).unwrap();
+    let names = NAMES.with(Cell::get);
+    let lists = LISTS.with(Cell::get);
+    let types = TYPES.with(Cell::get);
+    // Copied's path, Hit twice (register_reflected and register_component), Shared's path,
+    // three system names, two anchors and plan_pos's one written type, at least.
+    assert!(names >= 9, "names copied through the world: {names}");
+    // Two lists per system desc.
+    assert_eq!(lists, 6, "access lists copied through the world");
+    // Copied and Shared.
+    assert_eq!(types, 2, "type descriptions copied through the world");
+    // A world from `World::new` uses this copy of the crate's own interners.
+    let fresh = World::new(WorldDesc::default());
+    assert!(std::ptr::fn_addr_eq(
+        fresh.interners.name,
+        intern as fn(&'static str) -> &'static str
+    ));
+}
+
+fn plain_desc() -> SystemDesc {
+    SystemDesc {
+        name: "copied.between",
+        reads: &[],
+        writes: &[],
+    }
+}
+
+// ---------- ECS-33: the cached schedule plan ----------
+
+fn plan_pos(mut q: Query<&mut Position>) {
+    for p in q.iter_mut() {
+        p.0 += 1.0;
+    }
+}
+fn plan_vel(mut q: Query<&mut Velocity>) {
+    for v in q.iter_mut() {
+        v.0 += 1.0;
+    }
+}
+fn plan_read_pos(q: Query<&Position>) {
+    for p in q.iter() {
+        std::hint::black_box(p);
+    }
+}
+fn plan_frame(mut q: Query<&mut Mark>) {
+    for m in q.iter_mut() {
+        m.0 += 1;
+    }
+}
+
+/// Every run's cached plan equals a fresh plan, as systems are added (with anchors, in two
+/// labels) between runs in both modes, and when an exclusive system runs another schedule from
+/// inside its body.
+#[test]
+fn a_cached_plan_equals_a_fresh_replan() {
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+    let mut world = World::new(WorldDesc::default());
+    for _ in 0..4 {
+        let e = world.spawn();
+        world.insert(e, Position(0.0)).unwrap();
+        world.insert(e, Velocity(0.0)).unwrap();
+        world.insert(e, Mark(0)).unwrap();
+    }
+    let check = |world: &mut World| {
+        for mode in [ExecutorMode::Parallel, ExecutorMode::Deterministic] {
+            world.set_executor(mode);
+            world.run_schedule();
+            world.run_label(ScheduleLabel::Frame);
+            for label in [ScheduleLabel::Tick, ScheduleLabel::Frame] {
+                assert_eq!(
+                    world.plans_held(label, mode),
+                    1,
+                    "{label:?} {mode:?}: one plan"
+                );
+                let [cached, fresh] = world.plan_against_fresh(label, mode);
+                assert_eq!(cached, fresh, "{label:?} {mode:?}");
+            }
+            let shown: Vec<Vec<&str>> = world.last_plan().to_vec();
+            let fresh = world.plan(ScheduleLabel::Frame, mode);
+            assert_eq!(shown, fresh.names, "last_plan shows the last run's plan");
+        }
+    };
+    world.add_fn_system(plan_pos).unwrap();
+    world.add_fn_system(plan_vel).unwrap();
+    check(&mut world);
+    world.add_fn_system(plan_read_pos).unwrap();
+    world
+        .add_fn_system_to(ScheduleLabel::Frame, plan_frame)
+        .unwrap();
+    check(&mut world);
+    world.add_system_before(
+        "plan_vel",
+        SystemDesc {
+            name: "first",
+            reads: &[],
+            writes: &[],
+        },
+        |_| {},
+    );
+    world.add_system_after(
+        "plan_pos",
+        SystemDesc {
+            name: "after_pos",
+            reads: &["Position"],
+            writes: &[],
+        },
+        |_| {},
+    );
+    check(&mut world);
+    // An exclusive system that runs the Frame schedule from inside its body, while its own
+    // body is out of its slot: the plans it makes and keeps match fresh ones.
+    world
+        .add_fn_system(|world: &mut World| world.run_label(ScheduleLabel::Frame))
+        .unwrap();
+    check(&mut world);
+    check(&mut world);
+    // A nested run of the schedule the outer run holds: the Tick run's exclusive system runs
+    // Tick once more from inside its body. The nested run plans its own copy and puts it back
+    // first; the outer run's copy is then dropped, so the cache holds one plan.
+    static NEST: AtomicBool = AtomicBool::new(false);
+    static NESTED: AtomicU32 = AtomicU32::new(0);
+    world
+        .add_fn_system(|world: &mut World| {
+            if NEST.swap(false, Ordering::Relaxed) {
+                NESTED.fetch_add(1, Ordering::Relaxed);
+                world.run_schedule();
+            }
+        })
+        .unwrap();
+    for mode in [ExecutorMode::Parallel, ExecutorMode::Deterministic] {
+        world.set_executor(mode);
+        NEST.store(true, Ordering::Relaxed);
+        world.run_schedule();
+        assert_eq!(world.plans_held(ScheduleLabel::Tick, mode), 1, "{mode:?}");
+        let [cached, fresh] = world.plan_against_fresh(ScheduleLabel::Tick, mode);
+        assert_eq!(cached, fresh, "{mode:?}: the nested run's kept plan");
+    }
+    assert_eq!(NESTED.load(Ordering::Relaxed), 2, "each mode nested once");
+    check(&mut world);
+    // A run that panics keeps its plan: the next run's plan equals a fresh one, and so does
+    // what `last_plan` shows.
+    static PANIC: AtomicBool = AtomicBool::new(false);
+    world.add_fn_system(plan_panics).unwrap();
+    check(&mut world);
+    for mode in [ExecutorMode::Parallel, ExecutorMode::Deterministic] {
+        world.set_executor(mode);
+        PANIC.store(true, Ordering::Relaxed);
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.run_schedule()));
+        assert!(ran.is_err(), "{mode:?}: the run panicked");
+        assert_eq!(world.plans_held(ScheduleLabel::Tick, mode), 1, "{mode:?}");
+        let [cached, fresh] = world.plan_against_fresh(ScheduleLabel::Tick, mode);
+        assert_eq!(cached, fresh, "{mode:?}: the plan a panicking run kept");
+        let shown: Vec<Vec<&str>> = world.last_plan().to_vec();
+        assert_eq!(
+            shown,
+            world.plan(ScheduleLabel::Tick, mode).names,
+            "{mode:?}"
+        );
+    }
+    check(&mut world);
+
+    fn plan_panics(q: Query<&Mark>) {
+        if PANIC.swap(false, Ordering::Relaxed) {
+            panic!("plan_panics: once");
+        }
+        assert!(q.iter().count() > 0);
+    }
+}
+
+/// A world whose slot 0 is dead one generation before the last, so its next spawn takes the
+/// last generation (ECS-27).
+fn world_one_before_last_generation() -> World {
+    let mut world = World::new(WorldDesc::default());
+    let first = world.spawn();
+    let _second = world.spawn();
+    world.despawn(first).unwrap();
+    world.generations[first.index() as usize] = u32::MAX - 1;
+    world
+}
+
+#[test]
+fn a_slot_at_the_last_generation_is_retired_through_spawn() {
+    let mut world = world_one_before_last_generation();
+    let last = world.spawn();
+    assert_eq!((last.index(), last.generation()), (0, u32::MAX));
+    world.despawn(last).unwrap();
+    assert!(!world.is_alive(last));
+    // Never handed out again: not at generation 1, not at any generation.
+    for _ in 0..4 {
+        let next = world.spawn();
+        assert_ne!(next.index(), 0, "the retired slot was reused: {next:?}");
+    }
+    assert!(!world.is_alive(last));
+}
+
+#[test]
+fn a_slot_at_the_last_generation_is_retired_through_reserve() {
+    let mut world = world_one_before_last_generation();
+    let last = world.reserve_entity();
+    assert_eq!((last.index(), last.generation()), (0, u32::MAX));
+    world.flush_reserved();
+    assert!(world.is_alive(last));
+    world.despawn(last).unwrap();
+    let reserved: Vec<Entity> = (0..3).map(|_| world.reserve_entity()).collect();
+    assert!(
+        reserved.iter().all(|entity| entity.index() != 0),
+        "{reserved:?}"
+    );
+    world.flush_reserved();
+    for entity in reserved {
+        assert!(world.is_alive(entity), "the reservation was what spawned");
+    }
+}
+
+#[test]
+fn a_retired_slot_stays_retired_through_a_snapshot() {
+    let mut world = world_one_before_last_generation();
+    let last = world.spawn();
+    let other = world.spawn();
+    world.despawn(last).unwrap();
+    world.despawn(other).unwrap();
+    // The free list (just `other`) is ascending, so the snapshot leaves it out and the restore
+    // derives it, skipping the retired slot.
+    let text = world.snapshot_ron().unwrap();
+    assert!(!text.contains("free:"), "{text}");
+    let mut restored = World::new(WorldDesc::default());
+    restored.restore_ron(&text).unwrap();
+    let a = restored.spawn();
+    let b = restored.spawn();
+    let c = restored.spawn();
+    for entity in [a, b, c] {
+        assert_ne!(entity.index(), 0, "the retired slot was reused: {entity:?}");
+    }
+    assert_eq!(
+        a,
+        world.spawn(),
+        "the restored world hands out the live one's ids"
+    );
+
+    // A snapshot that lists the retired slot as free is refused, and changes nothing.
+    let bad = text.replacen("columns:", "free:Some([0]),columns:", 1);
+    let mut fresh = World::new(WorldDesc::default());
+    let err = fresh.restore_ron(&bad).unwrap_err();
+    assert!(err.to_string().contains("index 0 is retired"), "{err}");
+}

@@ -35,6 +35,9 @@ pub enum Mode {
     HugeChunked,
     /// Closes every connection without reading it.
     Hangup,
+    /// Answers a GET with a 1 KiB length and sends its body a byte every 20 ms, so no single
+    /// read waits long (APIPE-44's deadline).
+    Dribble,
 }
 
 /// One request the server read.
@@ -424,6 +427,19 @@ fn serve<S: Read + Write>(state: &State, mut io: BufReader<S>) {
             Mode::HugeLength if req.method == "GET" => {
                 headers.push(("Content-Length", "99999999999".into()));
                 let _ = respond(out, 200, &headers, b"MDDC");
+                return;
+            }
+            Mode::Dribble if req.method == "GET" => {
+                headers.push(("Content-Length", "1024".into()));
+                if !respond(out, 200, &headers, b"") {
+                    return;
+                }
+                for _ in 0..1024 {
+                    if out.write_all(b"x").and_then(|()| out.flush()).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
                 return;
             }
             Mode::HugeChunked if req.method == "GET" => {

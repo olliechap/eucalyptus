@@ -156,3 +156,56 @@ fn the_sprint_mirrors_move_the_schema_hash() {
         other => panic!("a build from before GAME-53 was not refused: {other:?}"),
     }
 }
+
+/// The gameplay registry with networked animation's types, as a game that networks animation
+/// registers it: `GameplayNetPlugin`'s, then `NetAnimPlugin`'s.
+fn anim_registry_hash(before_anim_26: bool) -> (u64, u64) {
+    let mut builder = ReplicationRegistryBuilder::default();
+    GameplayNetPlugin::register_replication(&mut builder).unwrap();
+    if before_anim_26 {
+        builder.register::<euc_gameplay_net::NetAnim>().unwrap();
+        builder
+            .register::<euc_gameplay_net::NetAnimMotion>()
+            .unwrap();
+        builder
+            .register::<euc_gameplay_net::NetAnimGraph>()
+            .unwrap();
+    } else {
+        euc_gameplay_net::NetAnimPlugin::register_replication(&mut builder).unwrap();
+    }
+    let mut world = World::new(WorldDesc::default());
+    let registry = builder.finish(&mut world).unwrap();
+    (registry.schema_hash(), registry.class_table_hash())
+}
+
+/// ANIM-26 adds `NetMotionWarp` and `NetRiderSeat` to `NetAnimPlugin`'s types, which moves the
+/// animation registry's `schema_hash` (the gameplay registry without animation does not move):
+/// a build from before ANIM-26 and one after it refuse each other with `SchemaMismatch`.
+#[test]
+fn the_mount_and_warp_mirrors_move_the_anim_schema_hash() {
+    /// `schema_hash` of this registry at 50869615 (before ANIM-26).
+    const BEFORE_ANIM_26: u64 = 0x504d_5543_e78f_f7a5;
+    let (old, _) = anim_registry_hash(true);
+    let (new, classes) = anim_registry_hash(false);
+    println!("before {old:#018x}, after {new:#018x}");
+    assert_eq!(old, BEFORE_ANIM_26, "the registry before ANIM-26 moved");
+    assert_ne!(new, old);
+    // ANIM-26's registry (`NetMotionWarp` and `NetRiderSeat`): any later change to the animation
+    // wire is a deliberate edit of this value.
+    assert_eq!(
+        new, 0xfded_86c9_d4f1_7b2b,
+        "the registry after ANIM-26 moved"
+    );
+    let mut builder = ReplicationRegistryBuilder::default();
+    GameplayNetPlugin::register_replication(&mut builder).unwrap();
+    euc_gameplay_net::NetAnimPlugin::register_replication(&mut builder).unwrap();
+    let mut world = World::new(WorldDesc::default());
+    let registry = builder.finish(&mut world).unwrap();
+    assert_eq!(registry.class_table_hash(), classes);
+    match registry.check_remote(BEFORE_ANIM_26, classes) {
+        Err(euc_replication::ReplicationError::SchemaMismatch { local, remote }) => {
+            assert_eq!((local, remote), (new, BEFORE_ANIM_26));
+        }
+        other => panic!("a build from before ANIM-26 was not refused: {other:?}"),
+    }
+}

@@ -312,11 +312,22 @@ pub struct RecordedCall {
 }
 
 impl Session {
+    /// Runs the aim assist the game set on the session's input, if any, on this tick's frames
+    /// (INPUT-17), so `input_aim_assist_trace` reads what the session played.
+    fn run_input_assist(&mut self) {
+        let hz = self.kernel.app.clock().tick_rate().max(1);
+        let tick = self.tick;
+        if let Some(input) = self.world.resource_mut::<SessionInput>() {
+            input.run_assist(tick, 1.0 / hz as f32);
+        }
+    }
+
     /// Runs the world's systems for `ticks` fixed ticks, and the kernel's `Tick` phase with them.
     pub(crate) fn step_ticks(&mut self, ticks: u64) {
         for _ in 0..ticks {
             self.kernel.app.step_ticks(1);
             self.world.insert_resource(SessionTick(self.tick));
+            self.run_input_assist();
             self.world.run_schedule();
             self.tick += 1;
         }
@@ -333,6 +344,11 @@ pub struct Sessions {
     /// Networked sessions (MCP-10), beside the plain ones and under their own ids.
     pub(crate) net: crate::net_session::NetSessions,
     pub(crate) next_net_id: u32,
+    /// The wall budget of a live networked stepping call, in seconds: [`NET_CALL_BUDGET_S`],
+    /// or less in a test. A replayed call has none (MCP-37).
+    ///
+    /// [`NET_CALL_BUDGET_S`]: crate::net_session::NET_CALL_BUDGET_S
+    pub(crate) net_call_budget_s: f64,
     /// A game plugin library every new session's world registers (process sessions).
     plugin: Option<PathBuf>,
     /// Deterministic workers each new session's world runs its jobs on; 0 is the calling thread.
@@ -440,6 +456,7 @@ impl Sessions {
             next_id: 1,
             net: BTreeMap::new(),
             next_net_id: 1,
+            net_call_budget_s: crate::net_session::NET_CALL_BUDGET_S,
             plugin: None,
             workers: 0,
             catalogue: None,
@@ -628,6 +645,7 @@ impl SessionMut for Session {
         let ticks = self.kernel.app.clock().tick().0 - before;
         for _ in 0..ticks {
             self.world.insert_resource(SessionTick(self.tick));
+            self.run_input_assist();
             self.world.run_schedule();
             self.tick += 1;
         }
@@ -888,10 +906,10 @@ impl AgentSurface for SessionSurface {
         &mut self,
         tool: &str,
         args: Args<'_>,
-        _: &CallContext,
+        ctx: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
         let mut sessions = lock(&self.0);
-        if let Some(result) = crate::net_session::session_tool(&mut sessions, tool, &args) {
+        if let Some(result) = crate::net_session::session_tool(&mut sessions, tool, &args, ctx) {
             return result.map(Into::into);
         }
         let value = match tool {

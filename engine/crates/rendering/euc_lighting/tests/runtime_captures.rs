@@ -12,7 +12,10 @@
 use std::sync::Arc;
 
 use euc_asset_format::bc6h_decode_block;
-use euc_asset_pipeline::{bc6h_encode_block, bc6h_encode_block_mode11};
+use euc_asset_pipeline::{
+    bc6h_crossed_channels, bc6h_encode_block, bc6h_encode_block_mode11, bc6h_encode_block_nudges,
+    bc6h_encode_block_runtime,
+};
 use euc_lighting::captures::block_texels;
 use euc_lighting::captures::{capture_specular, cube_texel_dir, prefilter_ggx, CAPTURE_FACES};
 use euc_lighting::settings::{
@@ -22,8 +25,8 @@ use euc_lighting::settings::{
 use euc_lighting::units::luminance;
 use euc_lighting::CaptureEncoding;
 use euc_lighting::{
-    gpu_bc6h_encode, CaptureBox, CaptureDesc, CaptureId, CaptureRefresh, LightingSettings,
-    ReflectionCapture,
+    gpu_bc6h_encode, gpu_bc6h_encode_nudging, CaptureBox, CaptureDesc, CaptureId, CaptureRefresh,
+    LightingSettings, ReflectionCapture,
 };
 use euc_math::Vec3;
 use euc_reflect::settings::SettingValue;
@@ -609,17 +612,91 @@ fn bc6h_block_error(block: &[u8; 16], texels: &[[f32; 3]; 16]) -> u64 {
     e
 }
 
+/// Whether `device` is a software rasteriser the encoder is held bit for bit on (APIPE-40):
+/// llvmpipe or lavapipe, by adapter name, as ci runs.
+fn software_adapter(device: &euc_rhi::Device) -> bool {
+    let name = device.info().name.to_lowercase();
+    name.contains("llvmpipe") || name.contains("lavapipe")
+}
+
+/// Which encoder a GPU run is held to (APIPE-40 review C6): mode 11 only (LGT-32), the two-region
+/// modes nudging the best block alone (run-time captures' 1/1, LGT-34's choice and cost) or every
+/// mode within 5/4 of the best (the cook's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Policy {
+    Mode11,
+    Runtime,
+    Cook,
+}
+
+impl Policy {
+    const ALL: [Policy; 3] = [Policy::Mode11, Policy::Runtime, Policy::Cook];
+
+    fn two_region(self) -> bool {
+        self != Policy::Mode11
+    }
+
+    /// The GPU pipeline variant's nudge ratio.
+    fn nudge_within(self) -> (u32, u32) {
+        match self {
+            Policy::Cook => (5, 4),
+            _ => (1, 1),
+        }
+    }
+
+    /// The CPU oracle the GPU blocks are held to.
+    fn cpu(self, block: &[[f32; 3]; 16]) -> [u8; 16] {
+        match self {
+            Policy::Mode11 => bc6h_encode_block_mode11(block),
+            Policy::Runtime => bc6h_encode_block_runtime(block),
+            Policy::Cook => bc6h_encode_block(block),
+        }
+    }
+
+    /// The policy with the two-region modes on or off as run-time captures ship it.
+    fn shipping(two_region: bool) -> Policy {
+        if two_region {
+            Policy::Runtime
+        } else {
+            Policy::Mode11
+        }
+    }
+}
+
+/// `texels` (`width` × `height`) encoded on the GPU by `policy`'s pipeline variant.
+fn gpu_encode(
+    device: &euc_rhi::Device,
+    shaders: &euc_rhi::ShaderLibrary,
+    width: u32,
+    height: u32,
+    texels: &[[f32; 3]],
+    policy: Policy,
+) -> Vec<[u8; 16]> {
+    gpu_bc6h_encode_nudging(
+        device,
+        shaders,
+        width,
+        height,
+        texels,
+        policy.two_region(),
+        policy.nudge_within(),
+    )
+    .expect("encode")
+}
+
 /// The GPU encoder's blocks for `texels` (`width` wide) against the texture cook's on the same
-/// halves: `bc6h_encode_block` with `two_region` (LGT-34), else `bc6h_encode_block_mode11`
-/// (LGT-32). LGT-32's test: every block's error within 5% of the CPU block's plus a half step a
+/// halves, by `policy`: `bc6h_encode_block_runtime` (1/1) or `bc6h_encode_block` (5/4) with the
+/// two-region modes (LGT-34, APIPE-40), else `bc6h_encode_block_mode11` (LGT-32). LGT-32's test: every block's error within 5% of the CPU block's plus a half step a
 /// channel, the total within 1%, and at least 90% of blocks bit for bit (other GPUs may round a
-/// division or a `sqrt` differently, or fuse a multiply-add). Returns the blocks bit for bit
-/// and the blocks the GPU wrote in a two-region mode.
+/// division or a `sqrt` differently, or fuse a multiply-add). With `exact_on` (the two-region
+/// encoder on llvmpipe or lavapipe, APIPE-40) every block is bit for bit. Returns the blocks bit
+/// for bit and the blocks the GPU wrote in a two-region mode.
 fn hold_to_the_cpu(
     gpu: &[[u8; 16]],
     texels: &[[f32; 3]],
     width: u32,
-    two_region: bool,
+    policy: Policy,
+    exact_on: bool,
     what: &str,
 ) -> (usize, usize) {
     let across = width / 4;
@@ -632,11 +709,7 @@ fn hold_to_the_cpu(
         let block: [[f32; 3]; 16] = std::array::from_fn(|t| {
             texels[((by * 4 + t as u32 / 4) * width + bx * 4 + t as u32 % 4) as usize]
         });
-        let cpu = if two_region {
-            bc6h_encode_block(&block)
-        } else {
-            bc6h_encode_block_mode11(&block)
-        };
+        let cpu = policy.cpu(&block);
         let (ec, eg) = (bc6h_block_error(&cpu, &block), bc6h_block_error(g, &block));
         cpu_total += ec;
         gpu_total += eg;
@@ -653,12 +726,19 @@ fn hold_to_the_cpu(
         );
     }
     eprintln!(
-        "{what} (two-region {two_region}): {exact} of {blocks} blocks bit for bit, {split} \
+        "{what} ({policy:?}): {exact} of {blocks} blocks bit for bit, {split} \
          two-region; worst other block's error {worst:.3}x the CPU's; total error {gpu_total} \
          against {cpu_total}"
     );
     assert!(gpu_total as f64 <= 1.01 * cpu_total as f64 + 48.0);
-    assert!(exact * 10 >= blocks * 9, "{what}: {exact} of {blocks}");
+    if exact_on {
+        assert_eq!(
+            exact, blocks,
+            "{what}: {exact} of {blocks} blocks bit for bit"
+        );
+    } else {
+        assert!(exact * 10 >= blocks * 9, "{what}: {exact} of {blocks}");
+    }
     (exact, split)
 }
 
@@ -675,9 +755,14 @@ fn blocks_as_rows(texels: &[[f32; 3]], width: u32) -> Vec<[f32; 3]> {
     out
 }
 
-/// LGT-32, LGT-34: the GPU encoder against the texture cook's on LGT-32's test blocks, both
-/// ways: mode 11 only against `bc6h_encode_block_mode11`, and with the two-region modes against
-/// `bc6h_encode_block` (measured on lavapipe: every block bit for bit, both ways).
+/// LGT-32, LGT-34, APIPE-40: the GPU encoder against the texture cook's, three ways: mode 11
+/// only against `bc6h_encode_block_mode11`, and with the two-region modes at both nudge ratios
+/// (review C6): 1/1, the shipping pipeline, against `bc6h_encode_block_runtime`, and 5/4, a
+/// variant built only here, against `bc6h_encode_block`. On LGT-32's test blocks, and on
+/// `bc6h_round_trip_error_bound`'s crossed channels (64 x 48, 192 blocks), where at 5/4 more
+/// than one mode is nudged and a mode other than the best before nudging wins, the only case
+/// APIPE-40's choice changes. On llvmpipe or lavapipe the two-region encoder is held to every
+/// block bit for bit at both ratios.
 #[test]
 fn gpu_bc6h_matches_the_cpu_encoder() {
     let Some(device) = euc_rhi::Device::headless_for_test() else {
@@ -685,18 +770,60 @@ fn gpu_bc6h_matches_the_cpu_encoder() {
     };
     let r = euc_renderer::Renderer::new(&device, euc_renderer::RendererDesc::default())
         .expect("renderer");
-    let size = 192;
-    let texels = bc6h_test_texels(size);
-    for two_region in [false, true] {
-        let gpu =
-            gpu_bc6h_encode(&device, r.shaders(), size, size, &texels, two_region).expect("encode");
-        assert!(device.take_validation_errors().is_empty());
-        assert_eq!(gpu.len(), ((size / 4) * (size / 4)) as usize);
-        let (_, split) = hold_to_the_cpu(&gpu, &texels, size, two_region, "test blocks");
-        if !two_region {
-            assert_eq!(split, 0);
+    let software = software_adapter(&device);
+    eprintln!(
+        "adapter: {} (bit for bit asserted: {software})",
+        device.info().name
+    );
+    let crossed: Vec<[f32; 3]> = bc6h_crossed_channels(64, 48)
+        .into_iter()
+        .map(|t| t.map(|v| f16_to_f32(f32_to_f16(v))))
+        .collect();
+    let inputs = [
+        ("test blocks", 192, 192, bc6h_test_texels(192)),
+        ("crossed channels", 64, 48, crossed),
+    ];
+    for (what, width, height, texels) in &inputs {
+        for policy in Policy::ALL {
+            let gpu = gpu_encode(&device, r.shaders(), *width, *height, texels, policy);
+            assert!(device.take_validation_errors().is_empty());
+            assert_eq!(gpu.len(), ((width / 4) * (height / 4)) as usize);
+            let (_, split) = hold_to_the_cpu(
+                &gpu,
+                texels,
+                *width,
+                policy,
+                policy.two_region() && software,
+                what,
+            );
+            if !policy.two_region() {
+                assert_eq!(split, 0);
+            }
         }
     }
+    // The crossed channels exercise APIPE-40's choice at 5/4: blocks where the cook nudged more
+    // than one mode and one other than the best before nudging won.
+    let (_, _, _, crossed) = &inputs[1];
+    let across = 64 / 4;
+    let (mut two_region, mut many, mut later) = (0, 0, 0);
+    for b in 0..(64 / 4) * (48 / 4) {
+        let (bx, by) = (b % across, b / across);
+        let block: [[f32; 3]; 16] =
+            std::array::from_fn(|t| crossed[(by * 4 + t / 4) * 64 + bx * 4 + t % 4]);
+        if let (_, Some(n)) = bc6h_encode_block_nudges(&block) {
+            two_region += 1;
+            many += usize::from(n.nudged > 1);
+            later += usize::from(n.nudged > 1 && n.winner_rank > 0);
+        }
+    }
+    eprintln!(
+        "crossed channels (CPU): {two_region} of 192 blocks two-region, {many} with more than \
+         one mode nudged, {later} of them won by a mode other than the first"
+    );
+    assert!(
+        later > 0,
+        "no crossed block exercises the nudged modes' order"
+    );
 }
 
 /// LGT-34: texels built to go two-region: two hues a block (a warm and a cold shade beside each
@@ -747,8 +874,10 @@ fn two_region_texels(size: u32) -> Vec<[f32; 3]> {
     out
 }
 
-/// LGT-34: blocks of two hues go two-region on the GPU as in the cook, held to
-/// `bc6h_encode_block` by LGT-32's test, with a fraction of mode 11's error.
+/// LGT-34: blocks of two hues go two-region on the GPU as in the cook, with a fraction of mode
+/// 11's error, at both nudge ratios (APIPE-40 review C6): the shipping 1/1 pipeline held to
+/// `bc6h_encode_block_runtime`, the 5/4 variant to `bc6h_encode_block`, by LGT-32's test (every
+/// block bit for bit on llvmpipe or lavapipe).
 #[test]
 fn gpu_two_region_blocks_are_the_cooks() {
     let Some(device) = euc_rhi::Device::headless_for_test() else {
@@ -771,16 +900,31 @@ fn gpu_two_region_blocks_are_the_cooks() {
             })
             .sum()
     };
-    let mode11 = gpu_bc6h_encode(&device, r.shaders(), size, size, &texels, false).expect("encode");
-    let two = gpu_bc6h_encode(&device, r.shaders(), size, size, &texels, true).expect("encode");
-    assert!(device.take_validation_errors().is_empty());
-    let (_, split) = hold_to_the_cpu(&two, &texels, size, true, "two-hue blocks");
-    let blocks = two.len();
-    let (e11, e2) = (error(&mode11), error(&two));
-    eprintln!("two-hue blocks: {split} of {blocks} two-region; error {e2} against mode 11's {e11}");
-    // Measured on lavapipe: see the WP's Built paragraph.
-    assert!(split * 4 >= blocks * 3, "{split} of {blocks}");
-    assert!(e2 * 4 < e11, "{e2} against {e11}");
+    let software = software_adapter(&device);
+    eprintln!(
+        "adapter: {} (bit for bit asserted: {software})",
+        device.info().name
+    );
+    let mode11 = gpu_encode(&device, r.shaders(), size, size, &texels, Policy::Mode11);
+    let e11 = error(&mode11);
+    let mut errors = Vec::new();
+    for policy in [Policy::Runtime, Policy::Cook] {
+        let two = gpu_encode(&device, r.shaders(), size, size, &texels, policy);
+        assert!(device.take_validation_errors().is_empty());
+        let (_, split) = hold_to_the_cpu(&two, &texels, size, policy, software, "two-hue blocks");
+        let blocks = two.len();
+        let e2 = error(&two);
+        eprintln!(
+            "two-hue blocks ({policy:?}): {split} of {blocks} two-region; error {e2} against \
+             mode 11's {e11}"
+        );
+        // Measured on lavapipe: see the WP's Built paragraph.
+        assert!(split * 4 >= blocks * 3, "{split} of {blocks}");
+        assert!(e2 * 4 < e11, "{e2} against {e11}");
+        errors.push(e2);
+    }
+    // The cook nudges a superset of the run-time policy's modes: never more error.
+    assert!(errors[1] <= errors[0], "{errors:?}");
 }
 
 /// LGT-34: the same texels give the same blocks, run after run, on one device.
@@ -853,7 +997,8 @@ fn painted_capture_on_the_gpu_keeps_both_hues() {
                 &gpu,
                 &halves,
                 size,
-                two_region,
+                Policy::shipping(two_region),
+                false,
                 &format!("painted mip {mip}"),
             );
             let across = (size / 4) as usize;
@@ -917,9 +1062,11 @@ fn rendered_capture(
 }
 
 /// LGT-32, LGT-34: the slot of a BC6H pool holds the texture cook's encoding of the capture the
-/// halves path writes: every mip's blocks against `bc6h_encode_block` of the half slot's texels
-/// with `r.gi.capture_bc6h_two_region` on (the default), and against `bc6h_encode_block_mode11`
-/// with it off, rendered the same way. And on a device without BC the pool stays halves.
+/// halves path writes: every mip's blocks against `bc6h_encode_block_runtime` (run-time
+/// captures' 1/1 nudge, APIPE-40 review C6) of the half slot's texels with
+/// `r.gi.capture_bc6h_two_region` on (the default; every block bit for bit on llvmpipe or
+/// lavapipe), and against `bc6h_encode_block_mode11` with it off, rendered the same way. And on
+/// a device without BC the pool stays halves.
 #[test]
 fn bc6h_slot_is_the_cpu_encoding_of_the_halves() {
     let Some(device) = Device::headless_for_test() else {
@@ -931,6 +1078,13 @@ fn bc6h_slot_is_the_cpu_encoding_of_the_halves() {
     for two_region in [true, false] {
         let device = Device::headless_for_test().expect("a second device");
         let has_bc = device.caps().texture_compression_bc;
+        let software = software_adapter(&device);
+        if two_region {
+            eprintln!(
+                "adapter: {} (bit for bit asserted: {software})",
+                device.info().name
+            );
+        }
         let encoded = rendered_capture(device, face, true, two_region);
         if !has_bc {
             assert_eq!(encoded.encoding(), CaptureEncoding::Half);
@@ -953,7 +1107,14 @@ fn bc6h_slot_is_the_cpu_encoding_of_the_halves() {
                 .flat_map(|b| block_texels(&level, size, b))
                 .collect();
             let rows = blocks_as_rows(&texels, size);
-            hold_to_the_cpu(&got, &rows, size, two_region, &format!("slot mip {mip}"));
+            hold_to_the_cpu(
+                &got,
+                &rows,
+                size,
+                Policy::shipping(two_region),
+                two_region && software,
+                &format!("slot mip {mip}"),
+            );
         }
     }
 

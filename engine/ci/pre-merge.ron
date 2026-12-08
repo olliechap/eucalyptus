@@ -60,6 +60,10 @@
         // each build runs all the rest (AUD-12, APIPE-17, APIPE-37, APIPE-41).
         (name: "test no mesh cook", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--features", "import", "--tests"])),
         (name: "test no mesh cook with opus", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--features", "import,opus", "--tests"])),
+        // The cook with mesh and without Opus, so the pinned keys' sound key without Opus is
+        // checked (APIPE-47): the whole suite runs in 39 s here, the cook tests alone in 36 s.
+        // Approved: reviews/p4m-pr929-review-qa.md, qa-lead (delegated, 2026-12-05)
+        (name: "test mesh cook without opus", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--features", "mesh,remote", "--tests"])),
         // Every workspace crate with default features, found from `cargo metadata`, has its tests
         // built and run without them, one crate at a time: among them the cook with no importer
         // or Opus (a browser build) and the test harness without its ECS fixtures (as the crates
@@ -101,6 +105,19 @@
         (name: "proto check", step: Xtask(["proto", "--check"])),
         (name: "settings check", step: Xtask(["check-settings"])),
         (name: "build plan check", step: Xtask(["check-plan"])),
+        // Every commit on main after the recorded base came through a pull request, is a docs-only
+        // done-sweep marking commit, or is listed in reviews/direct-commits.ron (BUILD-32). It
+        // reads git history, so a shallow clone must fetch back to the base first.
+        // Approved: reviews/pr916-review.md, Addendum: qa-lead (delegated, 2026-12-03)
+        (name: "provenance check", step: Xtask(["check-provenance"])),
+        // The workspace's docs with every rustdoc warning an error, and euc_reflect alone, whose
+        // default features hide a link the workspace build resolves (BUILD-36).
+        // Approved: reviews/pr916-review.md, Addendum: qa-lead (delegated, 2026-12-03)
+        (name: "rustdoc", step: Xtask(["rustdoc"])),
+        // Clippy over the fuzz workspace (RHI-20, REPL-28), run from engine/ with the engine's
+        // toolchain: the fuzz workspace's pinned nightly has no clippy (BUILD-36).
+        // Approved: reviews/pr916-review.md, Addendum: qa-lead (delegated, 2026-12-03)
+        (name: "fuzz clippy", step: Xtask(["fuzz-clippy"])),
         // Every budget row a bench can enforce has its baseline in verify/baselines.
         (name: "budgets check", step: Xtask(["budgets-sync", "--check"])),
         // The engine's 2D fixture built for the browser and played in headless Chromium on

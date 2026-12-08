@@ -407,10 +407,20 @@ fn camera_motion(uv: vec2<f32>, depth: f32) -> vec2<f32> {
     return uv - uv_of(prev.xy / prev.w);
 }
 
+// The least half-width of the clip box in chroma (Co and Cg), as a share of the box's luma
+// (POST-24). Where the 3x3 is all grey, or two colours that differ only in luma, the box is thin
+// in chroma, and a history a few codes off in hue (a compact history's rounding, the Catmull-Rom
+// lobes) scaled the whole of `h - centre`, luma too, down onto it: an edge pixel's luma fell to
+// the box centre on one frame and grew back on the next. 1/16 is twice the floor that settled
+// the masked card on lavapipe (1/32) and about five times a compact history's rounding of a grey.
+const CLIP_CHROMA_FLOOR: f32 = 0.0625;
+
 // Clips `h` toward the box centre until it is inside the box.
 fn clip_aabb(h: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
     let centre = 0.5 * (hi + lo);
-    let extent = 0.5 * (hi - lo) + vec3<f32>(1e-6);
+    var extent = 0.5 * (hi - lo) + vec3<f32>(1e-6);
+    let least = CLIP_CHROMA_FLOOR * max(centre.x, 0.0);
+    extent = vec3<f32>(extent.x, max(extent.yz, vec2<f32>(least)));
     let v = h - centre;
     let unit = abs(v / extent);
     let m = max(unit.x, max(unit.y, unit.z));
@@ -472,6 +482,26 @@ fn is_ridge(p: vec2<i32>, last: vec2<i32>) -> bool {
 // Weight of a sample `d` pixels from where it is wanted: a Gaussian close to Blackman-Harris.
 fn sample_weight(d: vec2<f32>) -> f32 {
     return exp(-2.29 * dot(d, d));
+}
+
+// Whether a surface at view distance `found` (last frame's closest depth here) is in this frame's
+// depth two render pixels from `p`, just outside the 3x3 (POST-24). The closest depth of a 3x3
+// steps between two surfaces as the jitter moves a nearer surface's edge in and out of it; with
+// the nearer surface still beside the 3x3 the history is not uncovered, and is kept and clipped.
+fn nearer_beside(p: vec2<i32>, last: vec2<i32>, found: f32) -> bool {
+    for (var dy = -2; dy <= 2; dy = dy + 1) {
+        for (var dx = -2; dx <= 2; dx = dx + 1) {
+            if (abs(dx) < 2 && abs(dy) < 2) {
+                continue;
+            }
+            let q = clamp(p + vec2<i32>(dx, dy), vec2<i32>(0), last);
+            let distance = history_distance(textureLoad(depth_tex, q, 0));
+            if (distance > 0.0 && abs(distance - found) <= params.taa.z * found + 0.01) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 struct Resolved {
@@ -599,6 +629,12 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
                     // A locked thin feature in front that this frame's samples missed is not a
                     // disocclusion.
                     visible = true;
+                } else if (found < expected && nearer_beside(p, last, found)) {
+                    // A nearer surface's jittered edge (an alpha-cut card's, POST-24) left the
+                    // 3x3 but is still beside it: not a disocclusion. Dropping the history here
+                    // showed the edge pixel's one aliased sample whenever the jitter moved it.
+                    visible = true;
+                    force_clip = true;
                 } else if (found > expected) {
                     // Last frame saw something farther here: a surface moved in front, or a
                     // jittered sample hit a thin feature it missed last frame. Keep the history

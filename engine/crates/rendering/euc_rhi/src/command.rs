@@ -783,7 +783,7 @@ impl CommandEncoder {
     ///
     /// Records without allocating in the RHI (RHI-32): each attachment's view is the one kept
     /// with its texture ([`crate::Device`] makes it the first time a pass targets that mip and
-    /// layer), and the attachment lists live on the stack, up to [`MAX_COLOR_ATTACHMENTS`].
+    /// layer), and the attachment lists live on the stack, up to `MAX_COLOR_ATTACHMENTS`.
     pub fn begin_render_pass(&mut self, desc: &RenderPassDesc) {
         if !self.require_no_pass("begin_render_pass") {
             return;

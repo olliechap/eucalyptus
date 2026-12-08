@@ -22,6 +22,7 @@
 //! The file format is `container`'s; the recorder is `server::record`.
 
 pub(crate) mod container;
+pub(crate) mod keyframe;
 
 use std::sync::Arc;
 
@@ -38,7 +39,8 @@ use container::{ChunkAt, Cursor, Layout};
 
 pub use container::{
     ReplayHeader, ReplayManifest, BLOCK_BYTES, MAX_BLOCK_BYTES, MAX_BUILD_ID_BYTES,
-    MAX_CHUNK_TICKS, MAX_REPLAY_MESSAGE_BYTES, MAX_TICK_MESSAGES, REPLAY_FORMAT_VERSION,
+    MAX_CHUNK_TICKS, MAX_POOL_BUFFERS, MAX_REPLAY_MESSAGE_BYTES, MAX_TICK_MESSAGES,
+    REPLAY_FORMAT_VERSION, REPLAY_HEADROOM_S, REPLAY_HEADROOM_S_RANGE,
 };
 
 /// Seconds between keyframes unless [`ReplayDesc::chunk_ticks`] says otherwise.
@@ -53,6 +55,9 @@ pub(crate) const TAG_SEQUENTIAL: u8 = 2;
 pub(crate) const CH_EVENTS: u8 = 0 << 2;
 pub(crate) const CH_SNAPSHOT: u8 = 1 << 2;
 pub(crate) const CH_RPC_UNRELIABLE: u8 = 2 << 2;
+/// A keyframe source's record (REPL-41): the source id, then its bytes. Version 2 files only,
+/// always tagged [`TAG_KEYFRAME`].
+pub(crate) const CH_KEYFRAME_EXT: u8 = 3 << 2;
 
 /// Words that read as personal data in a component's or RPC's name. Mirrors `euc_telemetry`'s
 /// `PII_NAMES` (a change to one list is a change to the other), with the words a replicated
@@ -150,6 +155,9 @@ pub struct ReplayDesc {
     /// Names whose words read as personal data and which the game records on purpose.
     pub public: Vec<String>,
     pub when_behind: WhenBehind,
+    /// How long a stalled sink may hold the writer before a Stop-mode recording stops, in
+    /// seconds; `None` is the server's `repl.replay.headroom_s` (REPL-36).
+    pub headroom_s: Option<u16>,
 }
 
 impl ReplayDesc {
@@ -167,9 +175,13 @@ impl ReplayDesc {
 /// type, nested types included (REPL-29), or a multicast RPC whose fields are not described.
 /// The refusal names the type alone when its name reads as personal, and `Type.field` (dotted
 /// through nested types) for each field that does.
+///
+/// `sources` are the server's keyframe source names (REPL-41 R9): `exclude` may name one, and
+/// one that reads as personal and is in neither list is refused as a component would be.
 pub(crate) fn filter(
     registry: &ReplicationRegistry,
     desc: &ReplayDesc,
+    sources: &[&str],
 ) -> Result<(Vec<bool>, Vec<bool>), ReplicationError> {
     let listed = |list: &[String], name: &str| list.iter().any(|n| n == name);
     let unknown: Vec<String> = desc
@@ -178,6 +190,7 @@ pub(crate) fn filter(
         .filter(|n| {
             !registry.components().any(|c| c.name == n.as_str())
                 && !registry.rpcs().any(|r| r.name == n.as_str())
+                && !sources.contains(&n.as_str())
         })
         .cloned()
         .collect();
@@ -226,6 +239,11 @@ pub(crate) fn filter(
             }
         }
         skip_rpc[i] = excluded;
+    }
+    for name in sources {
+        if !listed(&desc.exclude, name) && !listed(&desc.public, name) && reads_as_personal(name) {
+            personal.push((*name).to_string());
+        }
     }
     if !personal.is_empty() {
         personal.sort();
@@ -371,6 +389,8 @@ pub struct ReplayReader {
     /// The last tick applied.
     at: Option<u64>,
     started: bool,
+    /// What the last seek applied (REPL-41: its keyframe records, handled and not).
+    seek_report: ApplyReport,
 }
 
 impl std::fmt::Debug for ReplayReader {
@@ -432,6 +452,7 @@ impl ReplayReader {
             open: None,
             at: None,
             started: false,
+            seek_report: ApplyReport::default(),
         })
     }
 
@@ -546,7 +567,14 @@ impl ReplayReader {
         };
         while let Some((tag, range)) = self.cursor.next_message(&self.file, &mut self.decoder)? {
             let (who, channel) = (tag & 3, tag & !3);
-            if who == 3 || !matches!(channel, CH_EVENTS | CH_SNAPSHOT | CH_RPC_UNRELIABLE) {
+            let hooked = !self.layout.header.keyframe_sources.is_empty();
+            if who == 3
+                || !matches!(
+                    channel,
+                    CH_EVENTS | CH_SNAPSHOT | CH_RPC_UNRELIABLE | CH_KEYFRAME_EXT
+                )
+                || (channel == CH_KEYFRAME_EXT && (!hooked || who != TAG_KEYFRAME))
+            {
                 return Err(ReplicationError::ReplayFormat(
                     "a message with an unknown tag".into(),
                 ));
@@ -554,10 +582,85 @@ impl ReplayReader {
             if (who == TAG_KEYFRAME && !from_keyframe) || (who == TAG_SEQUENTIAL && from_keyframe) {
                 continue;
             }
+            if channel == CH_KEYFRAME_EXT {
+                self.keyframe_record(client, world, tick, range, report)?;
+                continue;
+            }
             client.playback_message(world, channel, self.cursor.bytes(range), report)?;
         }
         client.playback_end_tick(world, report);
         self.at = Some(tick);
+        Ok(())
+    }
+
+    /// Hands one keyframe source record to its sink, or counts it when the client has none.
+    fn keyframe_record(
+        &self,
+        client: &ReplicationClient,
+        world: &mut World,
+        tick: u64,
+        range: std::ops::Range<usize>,
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        let bytes = self.cursor.bytes(range);
+        let Some((id, record)) = bytes.split_first_chunk::<8>() else {
+            return Err(ReplicationError::ReplayFormat(
+                "a keyframe record without its source".into(),
+            ));
+        };
+        let id = u64::from_le_bytes(*id);
+        let named = &self.layout.header.keyframe_sources;
+        if named.binary_search_by_key(&id, |s| s.0).is_err() {
+            return Err(ReplicationError::ReplayFormat(
+                "a keyframe record of a source the header does not name".into(),
+            ));
+        }
+        match client.keyframe_sink(id) {
+            Some((name, sink)) => {
+                sink(world, tick, record).map_err(|why| {
+                    ReplicationError::ReplayFormat(format!("keyframe source `{name}`: {why}"))
+                })?;
+                report.keyframe_records += 1;
+            }
+            None => match report.keyframe_unhandled.iter_mut().find(|(i, _)| *i == id) {
+                Some((_, count)) => *count += 1,
+                None => report.keyframe_unhandled.push((id, 1)),
+            },
+        }
+        Ok(())
+    }
+
+    /// The keyframe sources the file names that `client` holds no sink for, by name: their
+    /// records are skipped on a seek (REPL-41 R2).
+    pub fn unhandled_sources<'a>(&'a self, client: &ReplicationClient) -> Vec<&'a str> {
+        self.layout
+            .header
+            .keyframe_sources
+            .iter()
+            .filter(|(id, _)| client.keyframe_sink(*id).is_none())
+            .map(|(_, name)| name.as_str())
+            .collect()
+    }
+
+    /// Refuses a client sink whose id the file gives another source's name (R6), and at the
+    /// first seek warns once for each source with no sink (R2).
+    fn check_sinks(&self, client: &ReplicationClient) -> Result<(), ReplicationError> {
+        for (id, name) in &self.layout.header.keyframe_sources {
+            match client.keyframe_sink(*id) {
+                Some((sink, _)) if sink != name => {
+                    return Err(ReplicationError::ReplayFormat(format!(
+                        "keyframe source id collision: the file's `{name}` and the sink `{sink}`"
+                    )))
+                }
+                Some(_) => {}
+                None if !self.started => tracing::warn!(
+                    source = %name,
+                    "replay: the file holds keyframe state of a source this client has no sink \
+                     for; a seek shows that state as it was before the recording"
+                ),
+                None => {}
+            }
+        }
         Ok(())
     }
 
@@ -590,6 +693,7 @@ impl ReplayReader {
             ring_ticks: h.ring_ticks,
         };
         let mut report = ApplyReport::default();
+        self.check_sinks(client)?;
         self.open = None;
         self.at = None;
         self.started = true;
@@ -603,7 +707,14 @@ impl ReplayReader {
                 break;
             }
         }
+        self.seek_report = report;
         self.at.ok_or(ReplicationError::ReplaySeek { tick })
+    }
+
+    /// What the last [`Self::seek`] applied, its keyframe records among it: those handed to a
+    /// sink and, per source id, those skipped for want of one.
+    pub fn seek_report(&self) -> &ApplyReport {
+        &self.seek_report
     }
 
     /// Applies the next `ticks` tick records to the client through its normal apply path and

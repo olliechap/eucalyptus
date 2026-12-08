@@ -974,7 +974,7 @@ is unchanged, and `cargo run -p xtask -- ci`. Detection changes get a person's r
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-41 | todo |
+| P4m | S | VER-41 | review |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` counts two `powi(2)` in
 `euc_anticheat/src/visibility.rs` (the server's hearing and sight ranges, on the tick) as pending
@@ -986,15 +986,61 @@ in `engine/ci/det-math/allow.ron`. Write them as `x * x`, the same bits, and rem
 **Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md); VER-41 in
 [verification](../ai-tooling/verification.md).
 
+**Built.** `visibility.rs` squares the hearing range and each source's distance as `x * x` (the bits `powi(2)` gave), and `engine/ci/det-math/allow.ron` has no `euc_anticheat` entry. `xtask check-det-math` and `cargo test -p euc_anticheat` pass.
+
+Provisional on: VER-41 (review).
+
+Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
+
 ### ACHT-17 A policy for hits judged through a degraded rewind
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-52, ACHT-01 | todo |
+| P4m | S | NETC-52, ACHT-01 | review |
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, NETC-52). A removed static, such as a destroyed wall or door, that was dropped from physics' rewind window is missing from a view taken before its removal. A shot the victim saw as blocked can then be accepted through it. A player who removes many statics quickly can push older ones past `physics.rewind_max_colliders`. NETC-52 counts such views server-wide in `LagCompensationStats::degraded`, but a server-wide count cannot discount one verdict. Decide the policy per hit through `RewindBuffer::misses_dropped_static(view_time)`: reject the hit, re-check it against the present-time statics, or only discount it in the verdict signals. Have the ACHT soak report `degraded` beside its hit counts.
 
 **Done when.** A hit judged through a degraded view follows the chosen policy, an honest hit with no dropped static is unchanged, the soak reports `degraded`, and `cargo run -p xtask -- ci`. Detection changes get a person's review.
+
+**Built.** The policy is a live re-trace. `LagCompensator::view_at` and `view_back` refuse a view at a time `RewindBuffer::misses_dropped_static` answers true for, with the new `NetcodeError::DegradedView`, and count it in `LagCompensationStats::degraded` (in neither `views` nor `view_failures` now). The server's hitscan view (`euc_gameplay_net` `server_hitscan_view`) then traces the shot in the live world, a live fallback, and returns the shot with the new `ViewCheck::Degraded` (`ShotView::degraded`; `rewinds()` is false for it). Its claim is counted in the new `VerdictCounts::degraded`, outside agreement as `warmup` is, with no rewind and no `HitTrace`, so ACHT-05's re-trace does not run in a view it cannot trust; a late claim carries the same check. A projectile's degraded `view_back` falls back to the live world through the existing path. Cover views are still built and counted, since they only refuse hits. Why this policy: refusing the hit would cost every honest hit for a window after mass destruction; only discounting it would still apply damage through the missing wall; tracing live gives damage from where things are now, which is never through a wall that still stands. Tests: `euc_netcode` `views_taken_while_the_window_has_dropped_a_static_are_degraded` (the shot's view refused, the cover views still built), `a_lag_past_the_window_rewinds_to_its_oldest_tick` (`degraded()` stops a rewind) and the verdict-count test (degraded claims out of agreement); `euc_gameplay_net` `a_shot_through_a_window_that_dropped_a_static_traces_the_live_world` (6,001 statics removed in one tick mid-run: the window drops statics, the shots in it are degraded, judged live with no trace, and the rest agree at 0.99 or better); `hitreg.rs`'s `check` asserts no degraded claim on an honest run; the two- and ten-minute bot soaks print views built, `degraded`, live fallbacks and degraded claims beside their hit counts and assert none (the two-minute soak: 8,889 claims, 8,894 views, 0 degraded).
+
+Provisional on: NETC-52 (done).
+
+Person check (ACHT-17, module rule 3): the live re-trace policy for hits through a degraded rewind is accepted. The residual, that mass static removal denies lag compensation for one rewind window, is recorded under Still open. (Decision Maker, delegated under Ollie's standing instruction, 2026-12-05: `reviews/p4m-pr929-review-sec.md` C2.)
+
+Still open: mass static destruction denies lag compensation to lagging clients for one rewind window (`reviews/p4m-pr929-review-sec.md` S2). A player who removes more statics at once than `physics.rewind_max_colliders` leaves room for makes every connection's views degraded until the window passes, so every lagging client's shots trace live, without lag compensation; repeated destruction keeps that going and favours low-ping players. It is not a hit or wall exploit. The levers are `physics.rewind_max_colliders` and the game's destruction rate: a game with destructible props may bound destruction per tick or raise the cap. NETC-52 carries no person check of its own.
+
+### ACHT-18 A server audit of clients' aim assist
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | INPUT-17, ACHT-04 | todo |
+
+**Goal.** Filed by the #937 review (`reviews/p4-pr937-review.md`, F1). Since INPUT-17 a client
+computes aim assist and sends it as the frame's `AimAssistDelta`, but nothing on a server calls
+`euc_input::audit_check`. Until something does, a modified client can send any delta up to
+`AIM_ASSIST_MAX_RAD` a tick, or mark mouse frames `DeviceKind::Gamepad` to get assist mouse look
+never gets. Audit a sample of each connection's assist on the server before any competitive mode
+ships with assist.
+
+**Scope.** A sampled server check, in netcode's server receive or as an anti-cheat
+`ServerValidator`, that recomputes a frame's assist with `audit_check` against the server's own
+rewound targets and the mode's `max_tier` from the server, never the client's. It rebuilds the
+tick's `AssistInput` from the frames themselves, with `moving` from `euc_input::assist_moving` over
+the move and look axes the game names, so an honest client is never `Differs`. `MouseAssist`,
+`OutOfBounds` and `Differs` become anti-cheat signals (`Review` at most, never `Restrict`, until a
+person reviews them). The sample rate and the per-tick cap are settings in
+`anti-cheat.settings.ron`, without `live: true` until a validator reads them. The device kind stays
+a client claim: telling a mouse from a pad is ACHT-07's heuristics, not this WP's.
+
+**Tests.** An honest pad client's sampled frames pass; a client sending a delta on mouse frames, a
+delta past the bound, or a delta that differs from the recompute is reported with the matching
+signal; the sampled check fits the server tick's budget.
+
+**Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md); [input.md](../../modules/gameplay/input.md) (aim assist); INPUT-05 and INPUT-17 in [input](../gameplay/input.md).
+
+**Done when.** The tests above, `cargo test -p euc_anticheat`, and `cargo run -p xtask -- ci`.
+Detection changes get a person's review.
 
 ## Module rules for implementers
 

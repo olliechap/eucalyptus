@@ -20,15 +20,16 @@ static ZONES: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
 /// Records that this thread is now in `zone`, for the next hang report. The kernel or the
 /// profiler calls it at coarse points (a frame phase, a job's name); it takes a lock, so it is
 /// not for tight loops.
+///
+/// Only a thread's first call allocates (its name's copy); later calls find it and store the
+/// zone, so the kernel can mark each frame phase without allocating per frame (PLAT-22).
 pub fn mark_zone(zone: &'static str) {
-    let name = std::thread::current()
-        .name()
-        .unwrap_or("unnamed")
-        .to_string();
+    let current = std::thread::current();
+    let name = current.name().unwrap_or("unnamed");
     let mut zones = ZONES.lock().unwrap_or_else(|p| p.into_inner());
-    match zones.iter_mut().find(|(thread, _)| *thread == name) {
+    match zones.iter_mut().find(|(thread, _)| thread == name) {
         Some(entry) => entry.1 = zone,
-        None => zones.push((name, zone)),
+        None => zones.push((name.to_string(), zone)),
     }
 }
 

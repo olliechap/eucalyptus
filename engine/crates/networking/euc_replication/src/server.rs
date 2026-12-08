@@ -546,6 +546,14 @@ pub struct ReplicationServer {
     /// Per component, by net id.
     meta: Vec<(StreamKind, ReplicationCondition)>,
     tick_rate: u16,
+    /// `repl.replay.headroom_s`: a recording's default headroom (REPL-36).
+    replay_headroom_s: u16,
+    /// `repl.replay.keyframe_ext_max_bytes`: each keyframe source's cap per keyframe (REPL-41).
+    replay_keyframe_ext_max_bytes: u32,
+    /// Keyframe sources, `(id, name, source)` in ascending id order (REPL-41).
+    keyframe_sources: Vec<(u64, String, crate::KeyframeSource)>,
+    /// Set when a recording starts: no source is added after.
+    keyframe_hooks_closed: bool,
     table: Table<Record>,
     by_entity: ByEntity,
     /// Per index, the generation of the latest NetEntity there.
@@ -720,6 +728,10 @@ impl ReplicationServer {
             ring_ticks,
             meta,
             tick_rate: DEFAULT_TICK_RATE,
+            replay_headroom_s: config.replay_headroom_s,
+            replay_keyframe_ext_max_bytes: config.replay_keyframe_ext_max_bytes,
+            keyframe_sources: Vec::new(),
+            keyframe_hooks_closed: false,
             table: Table::default(),
             by_entity: ByEntity::default(),
             generations: Vec::new(),
@@ -1684,7 +1696,7 @@ impl ReplicationServer {
         // The replay log (REPL-09): after every client's send, so recording cannot change one,
         // and before the multicast queue is emptied.
         if self.mode == SendMode::Delta {
-            self.record_tick(tick);
+            self.record_tick(world, tick);
         }
         self.flush_rpcs(endpoint, &mut report);
         for view in self.clients.values_mut() {
@@ -1957,7 +1969,7 @@ impl ReplicationServer {
 
     /// Queues a `Multicast` RPC about `about`, sent in the next [`Self::send`] to every client
     /// for which `about` is relevant then: one whose view has it spawned, checked after that
-    /// send's relevancy pass, `Spawn`s and `Despawn`s ([`multicast_relevant`]), so a client the
+    /// send's relevancy pass, `Spawn`s and `Despawn`s (`multicast_relevant`), so a client the
     /// entity is not relevant to never gets it. Refused as [`Self::send_rpc_to`] is, the queue
     /// being [`MAX_QUEUED_RPCS`] for all clients together. A reliable copy transport refuses for
     /// backpressure waits in that client's queue, in order, as a `ToClient` RPC does, and is

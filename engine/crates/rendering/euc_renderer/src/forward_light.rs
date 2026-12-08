@@ -1387,7 +1387,7 @@ pub mod twin {
 
     /// `fwd_probe_sun` (LGT-23): directional light 0's static visibility at `p`, coefficient
     /// 1's `w` blended as [`probe_sh`] blends the probes, a point up to half a spacing outside
-    /// the grid taking the nearest probes; 1 when [`FORWARD_FLAG_PROBE_SUN_SHADOW`] is clear
+    /// the grid taking the nearest probes; 1 when `FORWARD_FLAG_PROBE_SUN_SHADOW` is clear
     /// or no valid probe covers `p`. `fwd_direct`
     /// multiplies light 0 by it: pass the product as [`ForwardInputs::sun_visibility`].
     pub fn probe_sun(view: &ForwardViewLight, probes: &[[f32; 4]], p: Vec3) -> f32 {

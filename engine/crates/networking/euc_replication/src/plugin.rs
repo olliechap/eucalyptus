@@ -146,6 +146,16 @@ impl ReplayPlayer {
         &self.client
     }
 
+    /// Adds a keyframe sink to the client the file plays into (REPL-41):
+    /// [`ReplicationClient::add_keyframe_sink`]. Before the first file plays.
+    pub fn add_keyframe_sink(
+        &mut self,
+        name: &str,
+        read: crate::KeyframeSink,
+    ) -> Result<(), ReplicationError> {
+        self.client.add_keyframe_sink(name, read)
+    }
+
     /// The last refusal: a file that did not open, a seek before the file, or a damaged tick.
     pub fn last_error(&self) -> Option<&str> {
         self.error.as_deref()

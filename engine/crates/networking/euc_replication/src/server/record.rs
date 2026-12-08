@@ -36,10 +36,12 @@
 
 use super::*;
 use crate::replay::container::{ChunkWriter, ReplayHeader, ReplayManifest};
+use crate::replay::keyframe::{check_name, keyframe_hook_id, KeyframeOut, KeyframeSourceStatus};
 use crate::replay::{
-    ReplayDesc, ReplayOut, WhenBehind, CH_EVENTS, CH_RPC_UNRELIABLE, CH_SNAPSHOT, TAG_ALWAYS,
-    TAG_KEYFRAME, TAG_SEQUENTIAL,
+    ReplayDesc, ReplayOut, WhenBehind, CH_EVENTS, CH_KEYFRAME_EXT, CH_RPC_UNRELIABLE, CH_SNAPSHOT,
+    TAG_ALWAYS, TAG_KEYFRAME, TAG_SEQUENTIAL,
 };
+use crate::KeyframeSource;
 
 /// The bytes the recorder fills a `SnapshotMsg` to, as a live one fills a packet. An entity
 /// whose body is larger goes alone in a message of its own.
@@ -63,7 +65,7 @@ struct RecEnt {
 
 pub(super) struct Recorder {
     /// Until the first recorded tick, which the header names.
-    pending: Option<(ReplayHeader, ReplayOut, bool)>,
+    pending: Option<(ReplayHeader, ReplayOut, bool, u16)>,
     writer: Option<ChunkWriter>,
     /// Why the recording could not start writing.
     failed: Option<String>,
@@ -92,6 +94,14 @@ pub(super) struct Recorder {
     dropped: u64,
     /// A benchmark records each tick itself ([`ReplicationServer::bench_record_tick`]).
     held: bool,
+    /// The keyframe sources recorded, in ascending id order, `exclude`d ones left out (REPL-41).
+    sources: Vec<(u64, KeyframeSource)>,
+    /// One source's records at a keyframe, reused.
+    ext: KeyframeOut,
+    /// Each source's cap per keyframe: `repl.replay.keyframe_ext_max_bytes`.
+    ext_cap: usize,
+    /// Per source in `sources`, what it wrote.
+    ext_status: Vec<KeyframeSourceStatus>,
 }
 
 impl std::fmt::Debug for Recorder {
@@ -303,6 +313,36 @@ impl Recorder {
         }
     }
 
+    /// Runs each keyframe source and writes its records, each as one message: the source's id,
+    /// then the record.
+    fn keyframe_sources(&mut self, world: &World, tick: u64) {
+        let mut ext = std::mem::take(&mut self.ext);
+        for k in 0..self.sources.len() {
+            let (id, source) = self.sources[k];
+            ext.reset(self.ext_cap);
+            // A diagnostic for `ReplayStatus`, never read by the simulation (ruling R8).
+            #[allow(clippy::disallowed_methods)]
+            let started = std::time::Instant::now();
+            source(world, tick, &mut ext);
+            #[allow(clippy::disallowed_methods)]
+            let took = started.elapsed().as_micros() as u64;
+            for record in ext.records() {
+                self.msg.clear();
+                self.msg.extend_from_slice(&id.to_le_bytes());
+                self.msg.extend_from_slice(record);
+                let len = self.msg.len();
+                self.put(TAG_KEYFRAME | CH_KEYFRAME_EXT, Some(len), true);
+            }
+            let status = &mut self.ext_status[k];
+            status.last_bytes = ext.len() as u64;
+            status.most_bytes = status.most_bytes.max(status.last_bytes);
+            status.refused += u64::from(ext.refused());
+            status.last_us = took;
+            status.most_us = status.most_us.max(took);
+        }
+        self.ext = ext;
+    }
+
     fn put(&mut self, tag: u8, len: Option<usize>, keyframe: bool) -> bool {
         let Some(writer) = &mut self.writer else {
             return false;
@@ -315,15 +355,15 @@ impl Recorder {
     }
 
     /// Records `tick` from the server's state after its gather.
-    fn tick(&mut self, s: &ReplicationServer, tick: u64) {
-        if let Some((mut header, sink, wait)) = self.pending.take() {
+    fn tick(&mut self, s: &ReplicationServer, world: &World, tick: u64) {
+        if let Some((mut header, sink, wait, headroom_s)) = self.pending.take() {
             header.start_tick = tick;
             header.tick_rate = s.tick_rate;
             if self.chunk_ticks == 0 {
                 self.chunk_ticks = u32::from(s.tick_rate) * crate::replay::KEYFRAME_SECONDS;
             }
             header.chunk_ticks = self.chunk_ticks;
-            match ChunkWriter::start(&header, sink, wait) {
+            match ChunkWriter::start(&header, sink, wait, headroom_s) {
                 Ok(w) => self.writer = Some(w),
                 Err(e) => {
                     tracing::error!(error = %e, "replication could not start recording the replay");
@@ -693,6 +733,11 @@ impl Recorder {
             self.put(TAG_ALWAYS | CH_SNAPSHOT, len, key);
             k = end;
         }
+        // 5. Keyframe sources (REPL-41), after the spawns and snapshots so a reader's sinks run
+        // once the proxies exist; in ascending id order, never registration order.
+        if key {
+            self.keyframe_sources(world, tick);
+        }
         if let Some(writer) = &mut self.writer {
             writer.end_tick();
         }
@@ -721,6 +766,22 @@ pub struct ReplayStatus {
     /// dangling reference re-recorded on many sends counts many times. Not a count of distinct
     /// references.
     pub unmapped_refs: u64,
+    /// The headroom asked for, in seconds (`repl.replay.headroom_s`, REPL-36).
+    pub headroom_s: u16,
+    /// How long a stalled sink can hold the writer before the recording stops, at the raw rate
+    /// measured so far, in milliseconds; `None` before a second of stream, or before the first
+    /// tick. Stop mode only grows the pool to the headroom; Wait mode waits instead.
+    pub headroom_ms: Option<u64>,
+    /// Buffers in the writer's pool now.
+    pub pool_buffers: u64,
+    /// The most buffers the writer held at once: how close the recording came to stopping.
+    pub pool_high_water: u64,
+    /// The capacity of the buffers waiting in the writer's pool, in bytes: at most
+    /// `pool_buffers` × 64 KiB, whatever the largest tick (REPL-43).
+    pub pool_bytes: u64,
+    /// Each keyframe source the recording writes: its bytes, refusals and time per keyframe
+    /// (REPL-41).
+    pub keyframe_sources: Vec<KeyframeSourceStatus>,
 }
 
 /// How long a server dropped with a recording running waits for the replay writer to write
@@ -810,7 +871,25 @@ impl ReplicationServer {
         if desc.build_id.len() > crate::MAX_BUILD_ID_BYTES {
             return Err(ReplicationError::ReplayStart("a build id over 64 bytes"));
         }
-        let (mut skip, skip_rpc) = crate::replay::filter(&self.registry, &desc)?;
+        let headroom_s = desc.headroom_s.unwrap_or(self.replay_headroom_s);
+        if !crate::REPLAY_HEADROOM_S_RANGE.contains(&headroom_s) {
+            return Err(ReplicationError::ReplayStart(
+                "a replay headroom outside 1 to 60 seconds",
+            ));
+        }
+        let names: Vec<&str> = self
+            .keyframe_sources
+            .iter()
+            .map(|(_, name, _)| name.as_str())
+            .collect();
+        let (mut skip, skip_rpc) = crate::replay::filter(&self.registry, &desc, &names)?;
+        // Registration closes here, whether or not the recording writes a tick (ruling R4).
+        self.keyframe_hooks_closed = true;
+        let recorded: Vec<&(u64, String, KeyframeSource)> = self
+            .keyframe_sources
+            .iter()
+            .filter(|(_, name, _)| !desc.exclude.iter().any(|n| n == name))
+            .collect();
         for (i, (_, condition)) in self.meta.iter().enumerate() {
             // The recorder owns nothing and has no team.
             if !passes(*condition, 0) {
@@ -828,9 +907,27 @@ impl ReplicationServer {
             start_tick: 0,
             replay_id: desc.replay_id,
             build_id: desc.build_id,
+            keyframe_sources: recorded
+                .iter()
+                .map(|(id, name, _)| (*id, name.clone()))
+                .collect(),
         };
+        let sources = recorded.iter().map(|(id, _, f)| (*id, *f)).collect();
+        let ext_status = recorded
+            .iter()
+            .map(|(id, name, _)| KeyframeSourceStatus {
+                id: *id,
+                name: name.clone(),
+                ..KeyframeSourceStatus::default()
+            })
+            .collect();
         self.recorder = Some(Box::new(Recorder {
-            pending: Some((header, sink, desc.when_behind == WhenBehind::Wait)),
+            pending: Some((
+                header,
+                sink,
+                desc.when_behind == WhenBehind::Wait,
+                headroom_s,
+            )),
             writer: None,
             failed: None,
             chunk_ticks: desc.chunk_ticks.unwrap_or(0),
@@ -851,7 +948,47 @@ impl ReplicationServer {
             nets: Vec::new(),
             dropped: 0,
             held: false,
+            sources,
+            ext: KeyframeOut::default(),
+            ext_cap: self.replay_keyframe_ext_max_bytes as usize,
+            ext_status,
         }));
+        Ok(())
+    }
+
+    /// Adds a keyframe source (REPL-41): `write` runs in every replay keyframe tick, after the
+    /// entities, and its records are handed to the matching sink of a client that seeks to that
+    /// keyframe ([`crate::ReplicationClient::add_keyframe_sink`]). Sources run in ascending id
+    /// order ([`crate::keyframe_hook_id`] of `name`, which follows the `module::Name` rule of
+    /// [`crate::Rpc::NAME`]), each within `repl.replay.keyframe_ext_max_bytes` per keyframe.
+    /// `name` is checked by the replay privacy rule at `start_replay`, and
+    /// [`ReplayDesc::exclude`] and [`ReplayDesc::public`] may list it.
+    ///
+    /// Refused with [`ReplicationError::KeyframeHooksClosed`] once a recording has started, and
+    /// with [`ReplicationError::KeyframeHook`] for a name that is empty or over 255 bytes or
+    /// whose id another source already has. A plugin that adds one may not be unloaded while
+    /// this server lives.
+    pub fn add_keyframe_source(
+        &mut self,
+        name: &str,
+        write: KeyframeSource,
+    ) -> Result<(), ReplicationError> {
+        if self.keyframe_hooks_closed {
+            return Err(ReplicationError::KeyframeHooksClosed);
+        }
+        check_name(name)?;
+        let id = keyframe_hook_id(name);
+        let at = match self.keyframe_sources.binary_search_by_key(&id, |s| s.0) {
+            Ok(k) => {
+                return Err(ReplicationError::KeyframeHook(format!(
+                    "`{name}` has the id of `{}` ({id:#018x})",
+                    self.keyframe_sources[k].1
+                )))
+            }
+            Err(at) => at,
+        };
+        self.keyframe_sources
+            .insert(at, (id, name.to_string(), write));
         Ok(())
     }
 
@@ -870,6 +1007,17 @@ impl ReplicationServer {
             pending: r.writer.as_ref().map_or(0, ChunkWriter::pending),
             waits: r.writer.as_ref().map_or(0, ChunkWriter::waits),
             unmapped_refs: r.unmapped,
+            headroom_s: r
+                .writer
+                .as_ref()
+                .map(ChunkWriter::headroom_s)
+                .or(r.pending.as_ref().map(|p| p.3))
+                .unwrap_or(0),
+            headroom_ms: r.writer.as_ref().and_then(ChunkWriter::headroom_ms),
+            pool_buffers: r.writer.as_ref().map_or(0, ChunkWriter::pool_buffers),
+            pool_high_water: r.writer.as_ref().map_or(0, ChunkWriter::pool_high_water),
+            pool_bytes: r.writer.as_ref().map_or(0, ChunkWriter::pool_capacity),
+            keyframe_sources: r.ext_status.clone(),
         })
     }
 
@@ -896,13 +1044,14 @@ impl ReplicationServer {
             Some(w) => w.finish_within(limit),
             // No tick was sent: the header alone.
             None => match r.pending.take() {
-                Some((mut header, sink, wait)) => {
+                Some((mut header, sink, wait, headroom_s)) => {
                     header.tick_rate = self.tick_rate;
                     if header.chunk_ticks == 0 {
                         header.chunk_ticks =
                             u32::from(self.tick_rate) * crate::replay::KEYFRAME_SECONDS;
                     }
-                    ChunkWriter::start(&header, sink, wait).and_then(|w| w.finish_within(limit))
+                    ChunkWriter::start(&header, sink, wait, headroom_s)
+                        .and_then(|w| w.finish_within(limit))
                 }
                 None => Err(ReplicationError::ReplayIo("nothing was recorded".into())),
             },
@@ -911,12 +1060,12 @@ impl ReplicationServer {
 
     /// Records `tick`, when a recording runs. Called by `send` after the gather and before the
     /// multicast queue is flushed.
-    pub(super) fn record_tick(&mut self, tick: u64) {
+    pub(super) fn record_tick(&mut self, world: &World, tick: u64) {
         if self.recorder.as_ref().is_some_and(|r| r.held) {
             return;
         }
         if let Some(mut r) = self.recorder.take() {
-            r.tick(self, tick);
+            r.tick(self, world, tick);
             self.recorder = Some(r);
         }
     }
@@ -933,9 +1082,9 @@ impl ReplicationServer {
     /// For benchmarks: records the tick the last `send` gathered, once, after that `send`. Any
     /// multicast of the tick is not recorded: `send` has flushed them.
     #[doc(hidden)]
-    pub fn bench_record_tick(&mut self) {
+    pub fn bench_record_tick(&mut self, world: &World) {
         if let (Some(tick), Some(mut r)) = (self.last_sent, self.recorder.take()) {
-            r.tick(self, tick);
+            r.tick(self, world, tick);
             self.recorder = Some(r);
         }
     }

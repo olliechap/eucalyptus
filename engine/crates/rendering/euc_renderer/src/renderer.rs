@@ -16,7 +16,7 @@ use euc_rhi::{
 use crate::deferred::{DebugView, DeferredFeature, DirectDrawFeature, SpriteFeature, OUTPUT};
 use crate::feature::{
     order_features, BuildContext, GpuFrameTime, PrepareContext, QualityTier, RenderFeature,
-    ResourceUse, UseKind,
+    ResourceUse, UseKind, VIEW_KEEP_FRAMES,
 };
 use crate::graph::{
     AliasReport, CompileOptions, GraphCache, GraphCacheStats, GraphTextureDesc, PassTimer,
@@ -221,6 +221,9 @@ pub struct Renderer {
     view_buffers: HashMap<ViewId, Buffer>,
     previous_cameras: HashMap<ViewId, Camera>,
     outputs: HashMap<ViewId, Texture>,
+    /// The frame each view was last drawn in; a view not drawn for [`VIEW_KEEP_FRAMES`] frames
+    /// is forgotten (REND-46).
+    view_frames: HashMap<ViewId, u64>,
     settings: RendererSettings,
     output_format: Format,
     frame: u64,
@@ -266,6 +269,8 @@ struct FrameScratch {
     name: String,
     /// The frame's views: those features add, then the caller's (LGT-24).
     input: Vec<View>,
+    /// Views gone this frame (REND-46).
+    gone: Vec<ViewId>,
 }
 
 /// Frames of pass timings in flight at most; an older frame's are dropped unread.
@@ -307,6 +312,7 @@ impl Renderer {
             view_buffers: HashMap::new(),
             previous_cameras: HashMap::new(),
             outputs: HashMap::new(),
+            view_frames: HashMap::new(),
             settings: desc.settings,
             output_format: desc.output_format,
             frame: 0,
@@ -872,6 +878,7 @@ impl Renderer {
         }
         frame_views.extend_from_slice(input.views);
         let input_views = frame_views.as_slice();
+        self.forget_gone_views(input_views);
         // Keep GPU positions near the main camera: at the origin its owner chose, else by
         // the renderer's own rule.
         if let Some(origin) = self.external_origin {
@@ -1323,6 +1330,43 @@ impl Renderer {
     /// The graph's transient and history pool: how many textures and buffers it has made.
     pub fn pool(&self) -> &ResourcePool {
         &self.pool
+    }
+
+    /// Marks this frame's views drawn, and frees what the renderer and every feature keep for a
+    /// view no frame has drawn for [`VIEW_KEEP_FRAMES`] frames (REND-46): its view uniform,
+    /// previous camera and graph histories here, and each feature's own through
+    /// [`RenderFeature::forget_view`]. The grace keeps a view drawn round-robin.
+    fn forget_gone_views(&mut self, views: &[View]) {
+        let frame = self.frame;
+        for view in views {
+            self.view_frames.insert(view.id, frame);
+        }
+        let mut gone = std::mem::take(&mut self.scratch.gone);
+        gone.clear();
+        gone.extend(
+            self.view_frames
+                .iter()
+                .filter(|(_, last)| *last + VIEW_KEEP_FRAMES < frame)
+                .map(|(id, _)| *id),
+        );
+        if !gone.is_empty() {
+            // In id order, so the destroys queue the same way every run.
+            gone.sort_unstable();
+            let device = self.device.clone();
+            for &id in &gone {
+                self.view_frames.remove(&id);
+                if let Some(buffer) = self.view_buffers.remove(&id) {
+                    device.destroy_buffer(buffer);
+                }
+                self.previous_cameras.remove(&id);
+                self.outputs.remove(&id);
+                self.pool.forget_view(&device, id);
+                for slot in &mut self.features {
+                    slot.feature.forget_view(&device, id);
+                }
+            }
+        }
+        self.scratch.gone = gone;
     }
 
     /// Drops history textures (camera cut).

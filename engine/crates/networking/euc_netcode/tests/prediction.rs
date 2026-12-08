@@ -522,6 +522,20 @@ struct Client {
     hold_until: u64,
     /// NETC-28: the next predicted tick goes through a clock sync `Resync`.
     resync_next: bool,
+    /// NETC-45: steps left with the client's frame stalled: it neither sends, receives,
+    /// reconciles nor predicts, and then predicts every tick it missed at once.
+    frozen: u64,
+    /// The newest tick the client predicted.
+    predicted_to: Option<u64>,
+    /// NETC-45: a tick the client steps past without predicting it, so its history has no slot
+    /// for it.
+    unpredicted: Option<u64>,
+    /// NETC-45, with the scene's `count`: the reconciles that only skipped states older than
+    /// the ring and the most one allocated, and the fewest allocations of a reconcile that
+    /// compared inside the history and corrected nothing.
+    skip_reconciles: u64,
+    skip_allocations: u64,
+    plain_allocations: u64,
 }
 
 /// A frame between two ticks on which a reconcile corrected the own pawn (REND-17).
@@ -582,6 +596,14 @@ struct Scene {
     script: Script,
     /// The server's state of each pawn after each tick.
     server_log: BTreeMap<u64, [PawnState; 2]>,
+    /// The server's newest tick: `tick` unless the server stalled and has not caught up.
+    server_tick: u64,
+    /// NETC-45: steps left with the server stalled: it neither receives, ticks nor sends.
+    server_silent: u64,
+    /// The most server ticks a step runs while the server catches up after a stall.
+    catch_up: u64,
+    /// The process's allocation count, when `tests/alloc.rs` runs the scene (NETC-45).
+    count: Option<fn() -> u64>,
 }
 
 fn link(seed: u64, loss: f32, latency_ms: f32) -> NetConditioner {
@@ -667,6 +689,12 @@ impl Scene {
                 corrected_frames: Vec::new(),
                 hold_until,
                 resync_next: false,
+                frozen: 0,
+                predicted_to: None,
+                unpredicted: None,
+                skip_reconciles: 0,
+                skip_allocations: 0,
+                plain_allocations: u64::MAX,
             });
         }
         let class = reg.class("pawn").unwrap();
@@ -722,6 +750,10 @@ impl Scene {
             timing: None,
             script,
             server_log: BTreeMap::new(),
+            server_tick: 0,
+            server_silent: 0,
+            catch_up: 1,
+            count: None,
         };
         scene.connect();
         scene
@@ -767,9 +799,27 @@ impl Scene {
         self.tick += 1;
         let (now, tick) = (self.now, self.tick);
         for c in &mut self.clients {
-            c.endpoint.flush(now).unwrap();
+            if c.frozen == 0 {
+                c.endpoint.flush(now).unwrap();
+            }
         }
-        // Server.
+        // Server: one tick a step, none while it is stalled, and up to `catch_up` after.
+        let runs = if self.server_silent > 0 {
+            self.server_silent -= 1;
+            0
+        } else {
+            (tick - self.server_tick).min(self.catch_up.max(1))
+        };
+        for _ in 0..runs {
+            self.server_tick += 1;
+            self.server_step(now, tick, self.server_tick);
+        }
+        self.client_step(now, tick);
+    }
+
+    /// One server tick `tick` at the scene's step `step`: the server receives, takes the tick's
+    /// input, runs the prediction systems around its physics step and sends.
+    fn server_step(&mut self, now: NetInstant, step: u64, tick: u64) {
         self.server_endpoint
             .poll(now, &mut self.server_events)
             .unwrap();
@@ -787,7 +837,7 @@ impl Scene {
             let arrived = self
                 .queue
                 .iter()
-                .position(|(at, c, f)| *c == i && f.tick == tick && *at <= tick);
+                .position(|(at, c, f)| *c == i && f.tick == tick && *at <= step);
             match arrived {
                 Some(k) => {
                     let (_, _, f) = self.queue.swap_remove(k);
@@ -831,7 +881,11 @@ impl Scene {
             .send(w, &mut self.server_endpoint, tick)
             .unwrap();
         self.server_endpoint.flush(now).unwrap();
-        // Clients.
+    }
+
+    /// The clients' part of step `tick`: each receives, reconciles and predicts `tick + LEAD`.
+    fn client_step(&mut self, now: NetInstant, tick: u64) {
+        let count = self.count;
         let vehicle_net = self.server.net_entity(self.vehicle);
         let pawn_nets: Vec<_> = self
             .pawns
@@ -839,6 +893,10 @@ impl Scene {
             .map(|&p| self.server.net_entity(p))
             .collect();
         for (i, c) in self.clients.iter_mut().enumerate() {
+            if c.frozen > 0 {
+                c.frozen -= 1;
+                continue;
+            }
             c.endpoint.poll(now, &mut c.events).unwrap();
             c.core
                 .receive(&mut c.world, &mut c.endpoint, &c.events)
@@ -857,7 +915,22 @@ impl Scene {
                     plain_pose(&c.world, e),
                 )
             });
+            let counted = count.map(|f| f());
             let report = c.predict.reconcile(&mut c.world, &c.history);
+            if let (Some(f), Some(before)) = (count, counted) {
+                let allocated = f() - before;
+                let r = &report;
+                if r.too_old_skipped > 0 && r.compared == 0 {
+                    c.skip_allocations = c.skip_allocations.max(allocated);
+                    c.skip_reconciles += 1;
+                } else if r.too_old_skipped == 0
+                    && r.compared > r.too_old + r.ahead
+                    && r.rollbacks == 0
+                    && r.max_position_error_m == 0.0
+                {
+                    c.plain_allocations = c.plain_allocations.min(allocated);
+                }
+            }
             if let Some((e, drawn0, plain0)) = between {
                 // The game's re-simulation leaves the pawn's transform at its corrected state.
                 mirror_pose(&mut c.world, e);
@@ -912,47 +985,58 @@ impl Scene {
                     add_body(&mut c.world, e);
                 }
             }
-            let p = tick + LEAD;
-            let frame = frame((self.script)(i, p), p, &self.schema);
-            c.history.push(frame.clone()).unwrap();
-            let at = tick + 2 + (self.input_delay)(p);
-            self.queue.push((at, i, frame.clone()));
-            let sim_before = own.and_then(|e| c.world.get::<PawnState>(e).copied());
-            let drawn_prev = own.and_then(|e| drawn(&c.world, e));
-            if let Some(recorder) = &mut c.tick_interp {
-                recorder.record(&mut c.world);
+            // Every tick since the last predicted one: one, or the ticks a stalled frame missed.
+            let to = tick + LEAD;
+            let from = match c.predicted_to {
+                Some(last) if last < to => last + 1,
+                _ => to,
+            };
+            c.predicted_to = Some(to);
+            for p in from..=to {
+                let frame = frame((self.script)(i, p), p, &self.schema);
+                c.history.push(frame.clone()).unwrap();
+                let at = tick + 2 + (self.input_delay)(p);
+                self.queue.push((at, i, frame.clone()));
+                let sim_before = own.and_then(|e| c.world.get::<PawnState>(e).copied());
+                let drawn_prev = own.and_then(|e| drawn(&c.world, e));
+                if let Some(recorder) = &mut c.tick_interp {
+                    recorder.record(&mut c.world);
+                }
+                if c.unpredicted == Some(p) {
+                    continue;
+                }
+                if std::mem::take(&mut c.resync_next) {
+                    c.predict.advance(
+                        &mut c.world,
+                        &mut c.core,
+                        PredictedStep::Resync { tick: p },
+                        Some(&frame),
+                    );
+                } else {
+                    c.predict.predict(&mut c.world, &c.core, p, Some(&frame));
+                }
+                if let (Some(e), true) = (own, c.tick_interp.is_some()) {
+                    mirror_pose(&mut c.world, e);
+                }
+                // One render frame a tick: the offsets ease.
+                decay_visual_offsets(&mut c.world, DT as f32);
+                if let Some(e) = own
+                    && let (Some(s0), Some(s1)) = (sim_before, c.world.get::<PawnState>(e).copied())
+                    && let (Some(d0), Some(d1)) = (drawn_prev, drawn(&c.world, e))
+                {
+                    let ex = (d1.0 - d0.0) - (s1.x - s0.x);
+                    let ez = (d1.1 - d0.1) - (s1.z - s0.z);
+                    c.drawn_easing.push((ex * ex + ez * ez).sqrt());
+                    c.sim_log.push(s1);
+                }
+                let vehicle = vehicle_net.and_then(|n| c.core.map().entity(n));
+                let on = vehicle.is_some_and(|v| c.world.get::<Predicted>(v).is_some());
+                c.vehicle_log.push((p, on));
+                c.vehicle_states.push((
+                    p,
+                    vehicle.and_then(|v| c.world.get::<PawnState>(v).copied()),
+                ));
             }
-            if std::mem::take(&mut c.resync_next) {
-                c.predict.advance(
-                    &mut c.world,
-                    &mut c.core,
-                    PredictedStep::Resync { tick: p },
-                    Some(&frame),
-                );
-            } else {
-                c.predict.predict(&mut c.world, &c.core, p, Some(&frame));
-            }
-            if let (Some(e), true) = (own, c.tick_interp.is_some()) {
-                mirror_pose(&mut c.world, e);
-            }
-            // One render frame a tick: the offsets ease.
-            decay_visual_offsets(&mut c.world, DT as f32);
-            if let Some(e) = own
-                && let (Some(s0), Some(s1)) = (sim_before, c.world.get::<PawnState>(e).copied())
-                && let (Some(d0), Some(d1)) = (drawn_prev, drawn(&c.world, e))
-            {
-                let ex = (d1.0 - d0.0) - (s1.x - s0.x);
-                let ez = (d1.1 - d0.1) - (s1.z - s0.z);
-                c.drawn_easing.push((ex * ex + ez * ez).sqrt());
-                c.sim_log.push(s1);
-            }
-            let vehicle = vehicle_net.and_then(|n| c.core.map().entity(n));
-            let on = vehicle.is_some_and(|v| c.world.get::<Predicted>(v).is_some());
-            c.vehicle_log.push((p, on));
-            c.vehicle_states.push((
-                p,
-                vehicle.and_then(|v| c.world.get::<PawnState>(v).copied()),
-            ));
         }
     }
 
@@ -969,7 +1053,7 @@ impl Scene {
         (
             self.clients[i]
                 .predict
-                .predicted_at::<PawnState>(proxy, self.tick)
+                .predicted_at::<PawnState>(proxy, self.server_tick)
                 .expect("the server's tick is in the ring"),
             *self.server_world.get::<PawnState>(e).unwrap(),
         )
@@ -2678,21 +2762,43 @@ struct Seen {
     state_tick: Option<u64>,
     label: Option<ServerStateTick>,
     history_from: Option<u64>,
+    /// The newest predicted tick.
+    newest: Option<u64>,
+}
+
+impl Seen {
+    fn of(s: &Scene, i: usize) -> Self {
+        let own = s.proxy(i, s.pawns[i]).unwrap();
+        let c = &s.clients[i];
+        Self {
+            report: c.predict.last_report().clone(),
+            state_tick: own_state_tick(s, i),
+            label: c.world.get::<ServerStateTick>(own).copied(),
+            history_from: c.predict.history_from(),
+            newest: c.predict.newest_tick(),
+        }
+    }
 }
 
 fn watch(s: &mut Scene, steps: u64) -> Vec<Seen> {
-    let own = s.proxy(0, s.pawns[0]).unwrap();
     (0..steps)
         .map(|_| {
             s.step();
-            Seen {
-                report: s.clients[0].predict.last_report().clone(),
-                state_tick: own_state_tick(s, 0),
-                label: s.clients[0].world.get::<ServerStateTick>(own).copied(),
-                history_from: s.clients[0].predict.history_from(),
-            }
+            Seen::of(s, 0)
         })
         .collect()
+}
+
+/// [`watch`] for both clients.
+fn watch_both(s: &mut Scene, steps: u64) -> [Vec<Seen>; 2] {
+    let mut seen = [Vec::new(), Vec::new()];
+    for _ in 0..steps {
+        s.step();
+        for (i, v) in seen.iter_mut().enumerate() {
+            v.push(Seen::of(s, i));
+        }
+    }
+    seen
 }
 
 /// The lag in ticks between the newest predicted tick and the newest state: `LEAD` plus the
@@ -2799,11 +2905,21 @@ fn recovers(seen: &[Seen]) -> Option<usize> {
     (resumed as u64 <= 2 * LAG).then_some(last_snap)
 }
 
-/// NETC-28 (b): a 400 ms spike delivers a burst of states older than the ring. They snap; the
-/// states after them, inside the window but before the new history, are skipped; compares
-/// resume and the client converges. The other client is untouched.
+/// After a skip window opens: its first step, and whether compares inside the history went on
+/// within two lags of it.
+fn recovers_from_skip(seen: &[Seen]) -> Option<usize> {
+    let opened = seen.iter().position(|v| v.report.too_old_skipped > 0)?;
+    let resumed = seen[opened..]
+        .iter()
+        .position(|v| v.report.compared > v.report.too_old + v.report.ahead)?;
+    (resumed as u64 <= 2 * LAG).then_some(opened)
+}
+
+/// NETC-28 (b), NETC-45: a 400 ms spike delivers a burst of states older than the ring. After
+/// the compares inside the history before it, they are skipped, not snapped to; compares go on
+/// and the client converges. The other client is untouched.
 #[test]
-fn a_latency_spike_snaps_once_and_the_client_compares_again() {
+fn a_latency_spike_skips_the_old_states_and_the_client_compares_again() {
     let mut s = Scene::new(clean, PredictionConfig::default());
     s.run(60);
     let before = s.clients[0].predict.stats().clone();
@@ -2811,13 +2927,20 @@ fn a_latency_spike_snaps_once_and_the_client_compares_again() {
     let seen = watch(&mut s, 360);
     let st = s.clients[0].predict.stats().clone();
     let snaps = (st.too_old - before.too_old) + (st.ahead - before.ahead);
-    // The burst's states older than the window snap: a handful, not one a tick.
-    assert!((1..=4).contains(&snaps), "{snaps}: {st:?}");
-    assert_eq!(st.snaps - before.snaps, snaps, "{st:?}");
-    assert!(st.before_history > before.before_history, "{st:?}");
-    let last_snap = recovers(&seen).unwrap_or_else(|| panic!("{seen:?}"));
-    assert!(last_snap as u64 <= 2 * 400 / 16 + 2 * LAG, "{last_snap}");
-    // The rest of the run compares inside the history and never snaps again.
+    assert_eq!(snaps, 0, "{st:?}");
+    // No state ahead, as on main.
+    assert_eq!(st.ahead, before.ahead, "{st:?}");
+    assert_eq!(st.snaps, before.snaps, "{st:?}");
+    assert!(st.too_old_skipped > before.too_old_skipped, "{st:?}");
+    let opened = recovers_from_skip(&seen).unwrap_or_else(|| panic!("{seen:?}"));
+    assert!(opened as u64 <= 2 * 400 / 16 + 2 * LAG, "{opened}");
+    assert_eq!(st.skip_windows - before.skip_windows, 1, "{st:?}");
+    assert_eq!(
+        st.skip_windows_recovered - before.skip_windows_recovered,
+        1,
+        "{st:?}"
+    );
+    // The rest of the run compares inside the history and never snaps.
     assert!(
         in_history(&st) - in_history(&before) >= 250,
         "{before:?} {st:?}"
@@ -2829,15 +2952,20 @@ fn a_latency_spike_snaps_once_and_the_client_compares_again() {
     );
     let other = s.clients[1].predict.stats();
     assert_eq!(
-        (other.too_old, other.ahead, other.before_history),
-        (0, 0, 0),
+        (
+            other.too_old,
+            other.ahead,
+            other.before_history,
+            other.too_old_skipped
+        ),
+        (0, 0, 0, 0),
         "{other:?}"
     );
 }
 
-/// NETC-28 (d): two spikes 120 ticks apart; each recovers.
+/// NETC-28 (d), NETC-45: two spikes 120 ticks apart; each is skipped, and each recovers.
 #[test]
-fn two_latency_spikes_each_recover() {
+fn two_latency_spikes_each_skip_and_recover() {
     let mut s = Scene::new(clean, PredictionConfig::default());
     s.run(60);
     for n in 0..2 {
@@ -2845,16 +2973,455 @@ fn two_latency_spikes_each_recover() {
         spike(&mut s, 400.0);
         let seen = watch(&mut s, 118);
         let st = s.clients[0].predict.stats().clone();
-        assert!(
-            st.too_old + st.ahead > before.too_old + before.ahead,
+        assert_eq!(
+            (st.too_old, st.ahead),
+            (before.too_old, before.ahead),
             "spike {n}: {st:?}"
         );
-        recovers(&seen).unwrap_or_else(|| panic!("spike {n}: {seen:?}"));
+        assert!(
+            st.too_old_skipped > before.too_old_skipped,
+            "spike {n}: {st:?}"
+        );
+        recovers_from_skip(&seen).unwrap_or_else(|| panic!("spike {n}: {seen:?}"));
         assert!(
             in_history(&st) - in_history(&before) >= 60,
             "spike {n}: {before:?} {st:?}"
         );
     }
+}
+
+/// NETC-45: a spike held past the skip window's deadline: no state inside the ring came within
+/// `ring_ticks` of the first skip, so the next too-old state snaps, as before NETC-45, and the
+/// client recovers from the snap.
+#[test]
+fn a_latency_spike_held_past_the_window_snaps_and_the_client_compares_again() {
+    let ring = PredictionConfig::default().ring_ticks() as u64;
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let before = s.clients[0].predict.stats().clone();
+    s.clients[0].endpoint.set_conditioner(&link(9, 0.0, 400.0));
+    s.run(2 * ring + 25);
+    s.clients[0].endpoint.set_conditioner(&clean(0));
+    let seen = watch(&mut s, 240);
+    let st = s.clients[0].predict.stats().clone();
+    assert!(st.too_old > before.too_old, "{st:?}");
+    assert_eq!(st.skip_windows - before.skip_windows, 1, "{st:?}");
+    assert_eq!(
+        st.skip_windows_recovered, before.skip_windows_recovered,
+        "{st:?}"
+    );
+    recovers(&seen).unwrap_or_else(|| panic!("{seen:?}"));
+    let (predicted, server) = s.pair(0, s.pawns[0]);
+    assert!(
+        PawnState::matches(&predicted, &server),
+        "{predicted:?} {server:?}"
+    );
+}
+
+/// NETC-45: the server stalls for `steps` steps, sending nothing while the clients predict on,
+/// then catches up `catch_up` ticks a step.
+fn stall_server(s: &mut Scene, steps: u64, catch_up: u64) {
+    s.server_silent = steps;
+    s.catch_up = catch_up;
+}
+
+/// NETC-45, R3: across a second 200 ms server stall (the first warms every buffer), on both
+/// clients, by `count`: the reconciles that only skipped states older than the ring, the most
+/// one of them allocated, and the fewest a reconcile that compared inside the history and
+/// corrected nothing allocated. `tests/alloc.rs` runs it with the counting allocator.
+pub(crate) fn skip_allocations(count: fn() -> u64) -> (u64, u64, u64) {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    stall_server(&mut s, 12, 2);
+    s.run(72);
+    s.count = Some(count);
+    stall_server(&mut s, 12, 2);
+    s.run(72);
+    s.clients.iter().fold((0, 0, u64::MAX), |(r, a, p), c| {
+        (
+            r + c.skip_reconciles,
+            a.max(c.skip_allocations),
+            p.min(c.plain_allocations),
+        )
+    })
+}
+
+/// NETC-45 review, C1: a client predicts its pawn and a vehicle, and only the vehicle's states
+/// stay older than the ring. The pawn's compares inside the history close the client's skip
+/// window on every reconcile, but the bound is per entity: the vehicle snaps within
+/// `ring_ticks` of its first skip, while the pawn compared inside the history all along. Once
+/// the vehicle's states arrive in time again, the client compares without snapping.
+#[test]
+fn a_vehicle_whose_states_stay_older_than_the_ring_snaps_within_a_ring_of_its_first_skip() {
+    let ring = PredictionConfig::default().ring_ticks() as u64;
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    let conn = s.conn(0).unwrap();
+    let enter = s.tick + 10;
+    s.server_world.set_owner(s.vehicle, Some(conn), Some(enter));
+    s.run(60);
+    let vehicle = s.proxy(0, s.vehicle).unwrap();
+    assert!(s.clients[0].world.get::<Predicted>(vehicle).is_some());
+    let before = s.clients[0].predict.stats().clone();
+    assert_eq!(
+        (before.too_old, before.too_old_skipped),
+        (0, 0),
+        "{before:?}"
+    );
+    s.clients[0].predict.lag_states(vehicle, ring);
+    let mut first_skip = None;
+    let mut snapped = None;
+    // Reconciles in which the pawn compared inside the history while the vehicle skipped.
+    let mut pawn_compares = 0;
+    for _ in 0..4 * ring {
+        s.step();
+        let c = &s.clients[0];
+        let r = c.predict.last_report();
+        let newest = c.predict.newest_tick().unwrap();
+        if r.too_old > 0 {
+            snapped = Some(newest);
+            break;
+        }
+        if r.too_old_skipped > 0 {
+            first_skip.get_or_insert(newest);
+            if r.compared > 0 {
+                pawn_compares += 1;
+            }
+        }
+    }
+    let st = s.clients[0].predict.stats().clone();
+    let first_skip = first_skip.unwrap_or_else(|| panic!("nothing skipped: {st:?}"));
+    let snapped = snapped.unwrap_or_else(|| panic!("the vehicle never snapped: {st:?}"));
+    assert!(
+        snapped - first_skip <= ring,
+        "{first_skip} {snapped} {st:?}"
+    );
+    assert_eq!(
+        s.clients[0]
+            .world
+            .get::<ServerStateTick>(vehicle)
+            .map(|l| l.outcome),
+        Some(ServerStateOutcome::Snapped)
+    );
+    // The pawn's compares closed the client's window: more than one opened, each recovered.
+    assert!(pawn_compares >= ring / 2, "{pawn_compares} {st:?}");
+    assert!(st.skip_windows - before.skip_windows > 1, "{st:?}");
+    assert_eq!(st.ahead, before.ahead, "{st:?}");
+    s.clients[0].predict.lag_states(vehicle, 0);
+    s.run(60);
+    let settled = s.clients[0].predict.stats().clone();
+    s.run(60);
+    let st = s.clients[0].predict.stats();
+    assert_eq!(
+        (st.too_old, st.ahead, st.too_old_skipped),
+        (settled.too_old, settled.ahead, settled.too_old_skipped),
+        "{st:?}"
+    );
+    assert!(in_history(st) - in_history(&settled) >= 60, "{st:?}");
+    let (predicted, server) = s.pair(0, s.pawns[0]);
+    assert!(
+        PawnState::matches(&predicted, &server),
+        "{predicted:?} {server:?}"
+    );
+}
+
+/// The scene `tests/alloc.rs` counts: a skip-only reconcile on each client.
+#[test]
+fn the_allocation_scene_skips_on_each_client() {
+    let (reconciles, ..) = skip_allocations(|| 0);
+    assert!(reconciles >= 2, "{reconciles}");
+}
+
+/// NETC-45: what one client saw across a stall that started at step 0 and ended at `resumed`:
+/// no snap, a skip, compares inside the history again within two lags of `resumed`, the ring
+/// never dropped, and the pawn matching the server.
+fn skipped_the_stall(
+    s: &Scene,
+    i: usize,
+    before: &euc_netcode::PredictionStats,
+    from: Option<u64>,
+    seen: &[Seen],
+    resumed: usize,
+) {
+    let st = s.clients[i].predict.stats();
+    let ring = s.clients[i].predict.config().ring_ticks() as u64;
+    assert_eq!(
+        (st.too_old - before.too_old, st.ahead - before.ahead),
+        (0, 0),
+        "client {i}: {st:?}"
+    );
+    assert!(
+        st.too_old_skipped > before.too_old_skipped,
+        "client {i}: {st:?}"
+    );
+    assert_eq!(
+        st.skip_windows - before.skip_windows,
+        1,
+        "client {i}: {st:?}"
+    );
+    assert_eq!(
+        st.skip_windows_recovered - before.skip_windows_recovered,
+        1,
+        "client {i}: {st:?}"
+    );
+    assert!(st.longest_skip_window_ticks <= ring, "client {i}: {st:?}");
+    let back = seen[resumed..]
+        .iter()
+        .position(|v| v.report.compared > 0)
+        .unwrap_or_else(|| panic!("client {i}: {seen:?}"));
+    assert!(back as u64 <= 2 * LAG, "client {i}: {back}");
+    for (k, v) in seen.iter().enumerate() {
+        assert_eq!(v.history_from, from, "client {i} step {k}: {v:?}");
+    }
+    let (predicted, server) = s.pair(i, s.pawns[i]);
+    assert!(
+        PawnState::matches(&predicted, &server),
+        "client {i}: {predicted:?} {server:?}"
+    );
+}
+
+/// The ticks the first state skipped was behind the newest predicted tick.
+fn first_skip_lag(seen: &[Seen]) -> u64 {
+    let v = seen
+        .iter()
+        .find(|v| v.report.too_old_skipped > 0)
+        .unwrap_or_else(|| panic!("nothing skipped: {seen:?}"));
+    v.newest.unwrap() - v.state_tick.unwrap()
+}
+
+/// NETC-45 (run 4's shape): the server stalls for 12 steps, so 13 ticks, about 200 ms, pass
+/// between two of its sends while both clients predict on; it then catches up two ticks a step. The first states back are 16 to 20
+/// ticks behind each client's newest, older than the ring: each client skips them, compares
+/// again inside its history, and never snaps or drops its ring.
+#[test]
+fn a_server_stall_past_the_ring_skips_the_old_states_and_compares_again() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let before = [0, 1].map(|i| s.clients[i].predict.stats().clone());
+    let from = [0, 1].map(|i| s.clients[i].predict.history_from());
+    stall_server(&mut s, 12, 2);
+    let seen = watch_both(&mut s, 12 + 60);
+    for i in 0..2 {
+        let lag = first_skip_lag(&seen[i]);
+        assert!((16..=20).contains(&lag), "client {i}: {lag}");
+        skipped_the_stall(&s, i, &before[i], from[i], &seen[i], 12);
+    }
+}
+
+/// NETC-45 (run 4's ticks 27560 to 27568): the whole host stalls. The server sends nothing for
+/// 10 ticks, and client 0's frame stalls for the last 8 of them; the client then steps the 8
+/// ticks it missed at once, with the states from before the stall still to come. It skips the
+/// ones older than the ring and compares again.
+#[test]
+fn a_client_frame_stall_skips_the_states_in_flight() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let before = s.clients[0].predict.stats().clone();
+    let from = s.clients[0].predict.history_from();
+    stall_server(&mut s, 10, 2);
+    let mut seen = watch(&mut s, 2);
+    s.clients[0].frozen = 8;
+    seen.extend(watch(&mut s, 70));
+    // The step the client came back on predicted the 8 ticks it missed and its own.
+    let stepped: Vec<u64> = seen
+        .windows(2)
+        .map(|w| w[1].newest.unwrap() - w[0].newest.unwrap())
+        .collect();
+    assert_eq!(stepped.iter().max(), Some(&9), "{stepped:?}");
+    skipped_the_stall(&s, 0, &before, from, &seen, 10);
+}
+
+/// NETC-45: server stalls of 500 ms and of 1 s, each caught up eight ticks a step. Raising the
+/// ring could not cover these; the skip window does, with no snap.
+#[test]
+fn a_stall_longer_than_the_window_still_does_not_snap() {
+    for ticks in [30, 60] {
+        let mut s = Scene::new(clean, PredictionConfig::default());
+        s.run(60);
+        let before = [0, 1].map(|i| s.clients[i].predict.stats().clone());
+        let from = [0, 1].map(|i| s.clients[i].predict.history_from());
+        stall_server(&mut s, ticks, 8);
+        let seen = watch_both(&mut s, ticks + 60);
+        for i in 0..2 {
+            assert!(
+                first_skip_lag(&seen[i]) > ticks,
+                "{ticks} ticks, client {i}"
+            );
+            skipped_the_stall(&s, i, &before[i], from[i], &seen[i], ticks as usize);
+        }
+    }
+}
+
+/// NETC-45: the latency steps up past the ring and stays there. One skip window opens, holds for
+/// at most `ring_ticks`, finds no state inside the ring and ends in a snap; from then on the
+/// client is unarmed and snaps as before NETC-45, with no skip, until a compare inside the
+/// history arms it again.
+#[test]
+fn a_skip_window_that_finds_no_state_inside_the_ring_snaps_once() {
+    let ring = PredictionConfig::default().ring_ticks() as u64;
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let before = s.clients[0].predict.stats().clone();
+    s.clients[0].endpoint.set_conditioner(&link(9, 0.0, 400.0));
+    let seen = watch(&mut s, 120);
+    let st = s.clients[0].predict.stats().clone();
+    assert_eq!(st.skip_windows - before.skip_windows, 1, "{st:?}");
+    assert_eq!(
+        st.skip_windows_recovered, before.skip_windows_recovered,
+        "{st:?}"
+    );
+    let opened = seen
+        .iter()
+        .position(|v| v.report.too_old_skipped > 0)
+        .unwrap_or_else(|| panic!("{seen:?}"));
+    let snapped = seen
+        .iter()
+        .position(|v| v.report.too_old > 0)
+        .unwrap_or_else(|| panic!("{seen:?}"));
+    assert!(opened < snapped, "{opened} {snapped}");
+    let deadline = seen[opened].newest.unwrap() + ring;
+    // Every skip inside the window; the snap is the first too-old state at its deadline.
+    for v in &seen[..snapped] {
+        assert_eq!((v.report.too_old, v.report.ahead), (0, 0), "{v:?}");
+        if v.report.too_old_skipped > 0 {
+            assert!(v.newest.unwrap() < deadline, "{v:?}");
+        }
+    }
+    assert!(
+        seen[snapped].newest.unwrap() >= deadline,
+        "{:?}",
+        seen[snapped]
+    );
+    assert_eq!(
+        seen[snapped].report.too_old_skipped, 0,
+        "{:?}",
+        seen[snapped]
+    );
+    // Unarmed: the states after it snap, as before NETC-45.
+    for v in &seen[snapped..] {
+        assert_eq!(v.report.too_old_skipped, 0, "{v:?}");
+    }
+    assert!(st.too_old - before.too_old > 1, "{st:?}");
+    // Back on the clean link the client compares inside its history, which arms it again: a
+    // server stall is then skipped.
+    s.clients[0].endpoint.set_conditioner(&clean(0));
+    let seen = watch(&mut s, 120);
+    recovers(&seen).unwrap_or_else(|| panic!("{seen:?}"));
+    let armed = s.clients[0].predict.stats().clone();
+    stall_server(&mut s, 12, 2);
+    s.run(60);
+    let st = s.clients[0].predict.stats();
+    assert_eq!(st.too_old, armed.too_old, "{st:?}");
+    assert!(st.too_old_skipped > armed.too_old_skipped, "{st:?}");
+}
+
+/// NETC-45, as NETC-28's N2: a skipped state older than the ring has no side effects. It labels
+/// nothing (so decides no GAME-38 key), writes nothing, overrules no predicted despawn, keeps
+/// nothing for later and drops no ring slot. A change the server makes after the first skip
+/// comes through on the first state inside the ring.
+#[test]
+fn a_skipped_old_state_has_no_side_effects() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.shots(true, false);
+    s.run(60);
+    let own = s.proxy(0, s.pawns[0]).unwrap();
+    let from = s.clients[0].predict.history_from();
+    stall_server(&mut s, 12, 2);
+    let (mut skips, mut shoved) = (0, false);
+    let mut first_compare = None;
+    for k in 0..80 {
+        let c = &s.clients[0];
+        let label = c.world.get::<ServerStateTick>(own).copied();
+        let overruled = c.predict.stats().despawns_overruled;
+        s.step();
+        let c = &s.clients[0];
+        let r = c.predict.last_report().clone();
+        if r.too_old_skipped > 0 && r.compared == 0 {
+            skips += 1;
+            let now = c.world.get::<ServerStateTick>(own).copied();
+            assert_eq!(now, label, "step {k}: {r:?}");
+            assert_eq!(
+                (r.rollbacks, r.max_position_error_m, r.before_history),
+                (0, 0.0, 0),
+                "step {k}: {r:?}"
+            );
+            assert!(r.components_mismatched.is_empty(), "step {k}: {r:?}");
+            assert_eq!(c.predict.kept_entities(), 0, "step {k}");
+            assert_eq!(c.predict.history_from(), from, "step {k}");
+            assert_eq!(c.predict.stats().despawns_overruled, overruled, "step {k}");
+            if !shoved {
+                shove(&mut s, 0, 3.0);
+                shoved = true;
+            }
+        } else if shoved && r.compared > 0 && first_compare.is_none() {
+            first_compare = Some((k, r));
+        }
+    }
+    assert!(skips > 0, "{:?}", s.clients[0].predict.stats());
+    let (k, r) = first_compare.unwrap_or_else(|| panic!("{:?}", s.clients[0].predict.stats()));
+    // The shove came through on the first state inside the ring.
+    assert!(r.max_position_error_m > 2.0, "step {k}: {r:?}");
+    assert_eq!((r.too_old, r.ahead), (0, 0), "step {k}: {r:?}");
+    let label = s.clients[0].world.get::<ServerStateTick>(own).copied();
+    assert!(label.is_some_and(|l| Some(l.tick) >= from), "{label:?}");
+    s.run(30);
+    let (predicted, server) = s.pair(0, s.pawns[0]);
+    assert!(
+        PawnState::matches(&predicted, &server),
+        "{predicted:?} {server:?}"
+    );
+}
+
+/// NETC-45: the skip is for states older than the ring only. A state inside the ring whose slot
+/// is missing (the client stepped past its tick without predicting it) still snaps at once,
+/// armed or not; so does a too-old state forced down that branch while a skip window is open.
+#[test]
+fn a_missing_slot_inside_the_window_and_a_forced_too_old_still_snap_at_once() {
+    let ring = PredictionConfig::default().ring_ticks() as u64;
+    // A missing slot, on an armed client.
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let before = s.clients[0].predict.stats().clone();
+    let missing = s.tick + 3 + LEAD;
+    s.clients[0].unpredicted = Some(missing);
+    let seen = watch(&mut s, 30);
+    let k = seen
+        .iter()
+        .position(|v| v.report.too_old > 0)
+        .unwrap_or_else(|| panic!("{seen:?}"));
+    let v = &seen[k];
+    assert_eq!(v.state_tick, Some(missing), "{v:?}");
+    assert!(v.newest.unwrap() - missing < ring, "{v:?}");
+    assert_eq!(
+        v.label.map(|l| l.outcome),
+        Some(ServerStateOutcome::Snapped),
+        "{v:?}"
+    );
+    let st = s.clients[0].predict.stats();
+    assert_eq!(st.too_old_skipped, before.too_old_skipped, "{st:?}");
+    // A forced too-old state while a skip window is open.
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let own = s.proxy(0, s.pawns[0]).unwrap();
+    stall_server(&mut s, 12, 2);
+    for _ in 0..40 {
+        s.step();
+        if s.clients[0].predict.skip_window().is_some() {
+            break;
+        }
+    }
+    assert!(s.clients[0].predict.skip_window().is_some());
+    let before = s.clients[0].predict.stats().clone();
+    s.clients[0].predict.force_too_old(own);
+    let r = loop {
+        s.step();
+        let r = s.clients[0].predict.last_report().clone();
+        if r.too_old + r.too_old_skipped + r.compared > 0 {
+            break r;
+        }
+    };
+    assert_eq!((r.too_old, r.too_old_skipped), (1, 0), "{r:?}");
+    assert_eq!(s.clients[0].predict.skip_window(), None);
+    assert_eq!(s.clients[0].predict.stats().too_old, before.too_old + 1);
 }
 
 /// NETC-28 (c): a forward resync mid-session drops the history, and the states in flight are

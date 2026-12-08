@@ -1089,7 +1089,9 @@ fn hostile_nacks_are_bounded() {
         cut.truncate(cut.len() - 3);
         raw.send(s.channels.snapshot, &cut);
         raw.send(s.channels.snapshot, &nack(round, &[], 0));
-        let noise: Vec<u8> = (0..(rng.below(60) + 1)).map(|_| rng.next() as u8).collect();
+        let noise: Vec<u8> = (0..(rng.below(60) + 1))
+            .map(|_| rng.next_u64() as u8)
+            .collect();
         raw.send(s.channels.snapshot, &noise);
         raw.run(&mut s, 1);
         assert!(s.last_send.nacks <= 64, "{:?}", s.last_send);

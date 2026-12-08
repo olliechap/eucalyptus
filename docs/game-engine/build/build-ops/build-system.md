@@ -1449,7 +1449,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
 **Goal.** Filed by the batch 30 done ruling (`reviews/done-sweep/batch30-ruling.md` Q8 and F3). Eighteen commits reached main with
 no PR (`Harness: opencode`), so they skipped `xtask ci`, the only gate, and their protected paths
@@ -1467,6 +1467,34 @@ for `main` is an owner action, not this WP's.
 **Tests.** A fixture history with a bare commit fails; listing it with a review passes.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md).
+
+**Built.** `cargo run -p xtask -- check-provenance [--ref <ref>] [--wp <ID>]`
+(`xtask/src/direct_commits.rs`) reads `git log --first-parent` of `origin/main` (or `HEAD` where
+there is none) after the base recorded in the new `reviews/direct-commits.ron`, so a branch's own
+commits are never read. Each commit is a pull request's (a merge parent or a subject ending
+`(#N)`), a done-sweep marking commit (a subject starting `Done sweep` that changes only `docs/`,
+`progress.md` and `reviews/`), or listed in the file with the retro-review that covers it;
+anything else is bare and fails, and so does a listed commit that is not on the range. The base
+is 670d157f, the parent of the first opencode commit; the 18 opencode commits and 625d3011 (a
+done-sweep commit that changed `verify/baselines/reference/euc_weather.json`, approved as
+batch27-ruling-C P24) are listed. Eleven name their retro-review; eight (BUILD-31, PLAT-25,
+PLAT-27, MCP-34 and the four "Fix main" commits) have none yet, as `batch30-ruling.md` "For a
+later batch" says, so they are listed with `review: None`: accounted for, so `xtask ci` passes,
+and named in the report as waiting. `--wp <ID>` is the done-sweep record generator's question: it
+finds the commits after the base whose subject or `Task:` trailer names the WP and fails when one
+is bare or still waits for its retro-review, so `check-provenance --wp PLAT-25` fails today and
+`--wp KERN-32` passes. On main at 370b914: 162 commits, 138 by pull request, 5 done-sweep, 11
+listed and reviewed, 8 waiting, 0 bare. A new `provenance check` step in `engine/ci/pre-merge.ron`
+after the build plan check runs it; it reads history, so a shallow clone must fetch back to the
+base first (`CONTRIBUTING.md`). Tests in `direct_commits.rs`:
+`a_bare_commit_fails_and_listing_it_with_a_review_passes` (a fixture history with a PR squash, a
+merged branch, a done-sweep commit, a bare commit, then the bare commit listed waiting and listed
+reviewed, a done-sweep commit that changes code, a stale entry and a base off the history),
+`subjects_and_ids` and `the_repository_list_reads`; `the_pre_merge_pipeline_reads` names the new
+step. The done-sweep record generator is a thread's procedure, not code in this repository: it
+should run `check-provenance --wp <ID>` for each WP before listing it. Protected paths:
+`engine/ci/pre-merge.ron` (qa-lead). Not done here: branch protection for `main` (an owner
+action).
 
 ### BUILD-33 ci runs the wasm-only tests
 
@@ -1651,7 +1679,7 @@ Snapshots shared across machines need the system C toolchain in the key: `cc --v
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | BUILD-08 | todo |
+| P3b | S | BUILD-08 | review |
 
 **Goal.** Filed from the VOX-08b review (`reviews/p4m-b16b-pr859-review.md` S5). rustdoc with
 `-D warnings` and the fuzz workspace's clippy fail on main, and `xtask ci` runs neither, so both
@@ -1695,7 +1723,7 @@ Both failures, confirmed on main c8bd78c8 with Rust 1.99:
   - `crates/networking/euc_replication/tests/common/mod.rs:606`: `should_implement_trait`, a
     method named `next`.
 
-**Scope.**
+**Steps.**
 - Fix every rustdoc failure in place: fix or drop the link, or write the private name as code.
   Allow no lint, and change no public API.
 - Fix the two clippy lints in the fixtures without changing what the replication tests and the
@@ -1738,6 +1766,60 @@ an unrun feature-gated test and passes once a step names it. `engine/ci` is a qa
 qa-lead approves the step change at the WP's review.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md), TELE-23.
+
+**Built.** Every rustdoc failure is fixed in place, with no lint allowed and no public API
+changed: links to private items and links that did not resolve became code (`` `NAME` ``), or
+were pointed at the item (`AudioEngine::set_mix_settings`); the four names that are two kinds of
+item (`bench`, `reference`, `crate::compile`, `format`) link with `mod@`; the explicit targets
+rustdoc called redundant were dropped; and `hlod_cache.rs`'s `[32]` is escaped. Main at
+370b914 had about 75 errors, a few more than the 65 counted at c8bd78c8. The fuzz
+fixtures: `RawServer` gets `Default` (it calls `new`), and the fixtures' `Rng::next` is
+`Rng::next_u64`, with its 20 callers in the replication tests renamed; neither changes a value
+or a seed. Two new ci steps after the provenance check, both `Xtask` steps since
+`CiStep::Cargo` cannot set an environment variable (`xtask/src/doc_lint.rs`): `rustdoc` (`xtask
+rustdoc`: `cargo doc --no-deps --workspace` with `RUSTDOCFLAGS=-D warnings`, then each crate of
+`DOCUMENTED_ALONE`, now `euc_reflect`, with `-p`) and `fuzz clippy` (`xtask fuzz-clippy`:
+`cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings` from `engine/`).
+Both pass on the branch. Tests: `rustdoc_fails_on_a_broken_intra_doc_link` and
+`fuzz_clippy_fails_on_a_lint` (scratch one-crate workspaces, each failing first and passing once
+fixed), `the_manifest_argument`, and `the_pre_merge_pipeline_reads` names both steps. Protected
+path: `engine/ci/pre-merge.ron` (qa-lead), approved in `reviews/pr916-review.md` (Addendum:
+qa-lead). Coverage limit: rustdoc runs for the host target only and `DOCUMENTED_ALONE` is a fixed
+list, so `cfg(windows)` and `wasm32` docs (PLAT-21's Windows module among them) are not
+link-checked. The fuzz workspace's lock is not committed, so the fuzz step can drift (BUILD-39).
+
+### BUILD-39 The fuzz workspace builds from a committed lock
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | BUILD-36 | todo |
+
+**Goal.** Filed by the #916 review (`reviews/pr916-review.md`, Addendum: qa-lead, F1).
+`engine/fuzz/Cargo.lock` is not committed (`engine/fuzz/.gitignore`, under BUILD-17's rule), so
+the `fuzz clippy` step resolves registry crates from whatever lock the machine has, or freshly
+from crates.io in a new clone. A later semver-compatible release can fail it on a tree that did
+not change. The failure is loud and names the crate, so this is a drift risk, not a silent one.
+
+**Steps.**
+1. Commit `engine/fuzz/Cargo.lock`: drop it from `engine/fuzz/.gitignore` and amend BUILD-17's
+   "only the workspace's own lock" rule for this one dev-only workspace. The agent-orchestration
+   plan validator already treats `engine/fuzz/Cargo.lock` as a lock root.
+2. `xtask fuzz-clippy` passes `--locked`.
+3. Extend `check-lockfile`, or the fuzz step, to refuse a fuzz lock that disagrees with
+   `engine/Cargo.lock` on a crate both use.
+4. A change to `pre-merge.ron` or to the lock rule needs qa-lead approval at its review.
+
+Until it lands: if `fuzz clippy` fails on a dependency the tree did not change, rerun it after
+`cargo update --manifest-path fuzz/Cargo.toml --precise` back to the last good version, and
+record the failure here.
+
+**Tests.** A fixture workspace with no lock fails `fuzz_clippy` under `--locked`.
+
+**Done when.** The lock is committed, the step runs `--locked`, the agreement check refuses a
+disagreeing fixture, and `cargo run -p xtask -- ci` passes.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the ci steps), BUILD-17,
+BUILD-36.
 
 ## Module rules for implementers
 

@@ -421,7 +421,7 @@ hash for valid names does not move. Off the P3b → P4 gate. Filed by the INPUT-
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | INPUT-05 | todo |
+| P4 | S | INPUT-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the INPUT-05 done ruling (`reviews/done-sweep/batch7-ruling-a.md` A10): the pipeline and audit
 hooks are built and tested, but nothing calls `aim_assist` or `audit_check` outside `assist.rs`.
@@ -431,8 +431,19 @@ hooks are built and tested, but nothing calls `aim_assist` or `audit_check` outs
 
 Still open:
 - Person check: INPUT-05: the tier strengths (Off 0, Low 0.5, Standard 1, High 1.25) are fairness defaults for a person to review.
+- The server still trusts the device kind a client claims on its frames (now the player's real last device, where it was always keyboard before #937) until ACHT-18's server audit lands (#937 re-review N1).
 
 **Spec.** [input.md](../../modules/gameplay/input.md) (aim assist).
+
+**Built (review).** `AimAssistRunner` (the game's `AimAssist`, the settings, each player's held target and last view, and a 600-tick trace per player) runs on every frame `InputRuntime::assemble_frames` builds, when `InputRuntime::assist` is set: that is the tick's frame step, so assist runs once a tick with the frame's own look rather than in a phase of its own. `aim_assist_step` gives the pipeline's parts for the trace; `aim_assist` is unchanged. `input_aim_assist_trace {session, player?, ticks?}` reads `SessionInput::assist`'s trace (`active: false` and no rows when the game set none).
+
+After the Decision Maker's review (`reviews/p4-pr937-review.md`):
+- C2: the player moves only when their look turned the view or an axis of the move and look actions is non-zero. The game names those actions with `AimAssistRunner::with_motion_actions` (or `set_motion_axes`); any other axis, such as a trigger or aim-down-sights, never counts. `assist_moving` is the rule, documented on `AssistInput::moving`, for the server audit to share.
+- C3: a headless session now runs `SessionInput::assist` on every player's frame (injected, or the held one) each tick it steps (`SessionInput::run_assist`, called by the session before its systems), so the trace tool reads what the session played. The engine sets no runner itself; a game's plugin sets `SessionInput::assist` for sessions and `InputRuntime::assist` on its client, and the tool's description says so.
+- C4: `assemble_frames` now gives each frame the device kind the player last used (it was always keyboard, so assist never ran on a pad through it). `a_gamepad_frame_gets_assist_only_while_moving_or_looking` drives a pad through `assemble_frames`: an aim trigger alone holds the target with no rotation, the move stick gives a non-zero delta with the target held, and tier Off gives zero.
+- F1: the server-side audit is filed as ACHT-18 (P4m). Assist is client-side until it lands.
+
+The gyro flag (`LookSource::mark`) is still the game's to set when it fills a frame's view from the gyro; `assemble_frames` does not set it. `tests/bench.rs` `bench_aim_assist` (16 candidates, a held target, stick look while moving; one tick a sample) measured a 0.5 µs median in a release build on a cloud host, against the 8 µs target. Tests: `assembled_frames_run_aim_assist_each_tick` (mouse frames get none, a trace row a tick), `a_gamepad_frame_gets_assist_only_while_moving_or_looking`, `the_aim_assist_trace_reads_each_tick`, `euc_engine_mcp` `a_session_runs_the_games_aim_assist_each_tick`. The tier strengths stay a person check.
 
 ### INPUT-18 Bound an input recording
 

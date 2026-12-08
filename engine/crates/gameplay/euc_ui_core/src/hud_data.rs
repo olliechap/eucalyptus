@@ -7,7 +7,7 @@ use crate::draw::{ImageId, Occluder};
 use crate::geom::Color;
 use crate::widget::TextSource;
 
-/// List data for the mission HUD widgets, carried by [`PropValue::Hud`].
+/// List data for the mission HUD widgets, carried by `PropValue::Hud`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HudData {
     Kills(Vec<KillEntry>),

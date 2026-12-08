@@ -1,5 +1,5 @@
 //! The material graph: typed nodes joined by edges between named pins, with parameters and
-//! static switches. [`MaterialGraph::compile`] turns it into WGSL ([`crate::compile`]).
+//! static switches. [`MaterialGraph::compile`] turns it into WGSL ([`crate::compile`](mod@crate::compile)).
 //!
 //! Stored as `.mgraph` RON with graph-tools' common header (`graph_version`, `nodes` with `id`,
 //! `pos` and `comment`, and links, here `edges`), plus the material sections (`domain`,

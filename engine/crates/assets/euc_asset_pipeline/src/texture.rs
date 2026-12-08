@@ -25,7 +25,8 @@ use crate::AssetError;
 /// The texture processor's version. Bump it on any change to cooked texture bytes.
 ///
 /// 5: BC7 in every mode, chosen per block (APIPE-14).
-pub const TEXTURE_PROCESSOR_VERSION: u32 = 5;
+/// 6: BC6H nudges every two-region mode near the best, not only the best (APIPE-40).
+pub const TEXTURE_PROCESSOR_VERSION: u32 = 6;
 
 /// Whether a cook target wants block compression.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -546,9 +547,25 @@ fn bc6h_indices(halves: &[[u16; 3]; 16], a: [u32; 3], b: [u32; 3]) -> ([u8; 16],
 /// or, where it fits the block with less error, one of the ten two-region modes (LGT-33). The
 /// same texels always give the same bytes, on any machine.
 pub fn bc6h_encode_block(texels: &[[f32; 3]; 16]) -> [u8; 16] {
+    bc6h_encode_block_within(texels, BC6H_NUDGE_WITHIN)
+}
+
+/// `bc6h_encode_block` with run-time captures' nudge policy: only the best two-region block is
+/// nudged (`BC6H_RUNTIME_NUDGE_WITHIN`, 1/1), not every mode within 5/4 of it: LGT-34's encoder,
+/// byte for byte. The oracle `euc_lighting`'s shipping GPU encoder
+/// (`lighting.capture_encode_two_region`) is held to; the cook never calls it. A block can
+/// differ from the cook's, never with less error.
+#[doc(hidden)]
+pub fn bc6h_encode_block_runtime(texels: &[[f32; 3]; 16]) -> [u8; 16] {
+    bc6h_encode_block_within(texels, BC6H_RUNTIME_NUDGE_WITHIN)
+}
+
+/// `bc6h_encode_block` with the two-region search nudging the modes within `nudge_within` of
+/// the best (at 1/1 the best block alone).
+fn bc6h_encode_block_within(texels: &[[f32; 3]; 16], nudge_within: (u64, u64)) -> [u8; 16] {
     let halves: [[u16; 3]; 16] = texels.map(|t| t.map(bc6h_half));
     let (block, error) = bc6h_mode11(&halves);
-    match bc6h_two_region(&halves, error) {
+    match bc6h_two_region(&halves, error, nudge_within) {
         Some(two) if two.error < error => two.pack(),
         _ => block,
     }
@@ -696,13 +713,27 @@ fn bc6h_mode11(halves: &[[u16; 3]; 16]) -> ([u8; 16], u64) {
 // 6 bits per channel, or (mode 10) all four at 6 bits. The search: every partition is scored by
 // a line through each region without quantisation; the best few, when they promise less error
 // than mode 11's block, are fitted in every mode (quantised, refitted by least squares, the
-// first endpoint pairs oriented for the anchors), and the best block has its endpoints nudged.
+// first endpoint pairs oriented for the anchors), and every mode whose best block comes within
+// a ratio of the best mode's error has its endpoints nudged (APIPE-40): a mode a step coarser
+// can win on the sum of squares before nudging and lose after, as at a half-float exponent step.
+// The ratio is a policy: the cook nudges within 5/4 (`BC6H_NUDGE_WITHIN`); run-time captures'
+// GPU encoder nudges the best block alone (`BC6H_RUNTIME_NUDGE_WITHIN`, 1/1: LGT-34's choice and
+// cost), which `bc6h_encode_block_runtime` follows.
 
 /// How many partitions, best first by the estimate, are fitted in every mode.
 const BC6H_PARTITIONS_FITTED: usize = 2;
 
-/// How many rounds of endpoint nudges the chosen two-region block gets.
+/// How many rounds of endpoint nudges each nudged two-region block gets.
 const BC6H_NUDGE_ROUNDS: usize = 2;
+
+/// Which modes the cook nudges: those whose error after the refits is within this ratio
+/// (numerator, denominator) of the best mode's (APIPE-40).
+const BC6H_NUDGE_WITHIN: (u64, u64) = (5, 4);
+
+/// Which modes run-time captures' encoder nudges: at 1/1 the best block alone, the first of
+/// equal errors in partition-then-mode order, as LGT-34's encoder chose it, at LGT-34's cost
+/// (APIPE-40 review C6).
+const BC6H_RUNTIME_NUDGE_WITHIN: (u64, u64) = (1, 1);
 
 /// A two-region block: the mode (index into `BC6H_MODES`), the partition, the four endpoints
 /// at the mode's base precision (absolute, not deltas), the indices and the error.
@@ -842,12 +873,15 @@ impl RegionLine {
             .map(|p| {
                 let s = along(p);
                 (0..3)
-                    .map(|c| (p[c] - mean[c] - axis[c] * s).powi(2))
+                    .map(|c| {
+                        let d = p[c] - mean[c] - axis[c] * s;
+                        d * d
+                    })
                     .sum::<f32>()
             })
             .sum();
         let step = (hi - lo) / 7.0;
-        let scale = (31.0f32 / 64.0).powi(2);
+        let scale = (31.0f32 / 64.0) * (31.0 / 64.0);
         RegionLine {
             mean,
             axis,
@@ -863,7 +897,11 @@ impl RegionLine {
             std::array::from_fn(|c| (self.mean[c] + self.axis[c] * s).clamp(0.0, 65535.0))
         };
         let ends = [at(self.lo), at(self.hi)];
-        let distance = |e: &[f32; 3]| (0..3).map(|c| (anchor[c] - e[c]).powi(2)).sum::<f32>();
+        let distance = |e: &[f32; 3]| {
+            (0..3)
+                .map(|c| (anchor[c] - e[c]) * (anchor[c] - e[c]))
+                .sum::<f32>()
+        };
         if distance(&ends[1]) < distance(&ends[0]) {
             [ends[1], ends[0]]
         } else {
@@ -927,9 +965,62 @@ fn bc6h_two_region_refit(
     out
 }
 
-/// The best two-region block for `halves`, or `None` when no partition's estimate beats
-/// mode 11's error `mode11` (or nothing fits).
-fn bc6h_two_region(halves: &[[u16; 3]; 16], mode11: u64) -> Option<TwoRegion> {
+/// The best two-region block for `halves`, nudging every mode within `nudge_within` of the best
+/// mode's error (at 1/1 the best block alone, ties to the first), or `None` when no partition's estimate beats mode 11's error `mode11` (or
+/// nothing fits).
+fn bc6h_two_region(
+    halves: &[[u16; 3]; 16],
+    mode11: u64,
+    nudge_within: (u64, u64),
+) -> Option<TwoRegion> {
+    bc6h_two_region_ranked(halves, mode11, nudge_within).map(|(two, _)| two)
+}
+
+/// How the two-region search chose a block (APIPE-40): how many modes it nudged, and the rank
+/// of the winner among them by its error before the nudges (0: the best before nudging).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bc6hNudges {
+    /// The modes whose endpoints were nudged: those within the policy's ratio of the best.
+    pub nudged: usize,
+    /// The winner's place among the nudged modes, best before nudging first.
+    pub winner_rank: usize,
+}
+
+/// `bc6h_encode_block`'s block for `texels` and, when it is a two-region block, how the search
+/// chose it (the cook's policy, 5/4). A diagnostic for the GPU encoder's parity tests (APIPE-40), which need blocks where
+/// more than one mode is nudged and a mode other than the first wins; the cook never calls it.
+#[doc(hidden)]
+pub fn bc6h_encode_block_nudges(texels: &[[f32; 3]; 16]) -> ([u8; 16], Option<Bc6hNudges>) {
+    let halves: [[u16; 3]; 16] = texels.map(|t| t.map(bc6h_half));
+    let (block, error) = bc6h_mode11(&halves);
+    match bc6h_two_region_ranked(&halves, error, BC6H_NUDGE_WITHIN) {
+        Some((two, nudges)) if two.error < error => (two.pack(), Some(nudges)),
+        _ => (block, None),
+    }
+}
+
+/// `bc6h_round_trip_error_bound`'s crossed channels, `w` by `h`, row-major RGB: red and green
+/// climb along x (green's share along y) and blue falls along y, so the channels vary in two
+/// directions, the one-line worst case APIPE-40 fixed. Shared with `euc_lighting`'s GPU parity
+/// test, which holds the GPU encoder to `bc6h_encode_block` (5/4) and `bc6h_encode_block_runtime`
+/// (1/1) on it.
+#[doc(hidden)]
+pub fn bc6h_crossed_channels(w: u32, h: u32) -> Vec<[f32; 3]> {
+    (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            let level = 0.02 * 2f32.powf(x * 0.2);
+            [level, level * (0.3 + y * 0.01), 40.0 / (1.0 + y * 0.25)]
+        })
+        .collect()
+}
+
+/// `bc6h_two_region` with how it chose its block.
+fn bc6h_two_region_ranked(
+    halves: &[[u16; 3]; 16],
+    mode11: u64,
+    nudge_within: (u64, u64),
+) -> Option<(TwoRegion, Bc6hNudges)> {
     let points: [[f32; 3]; 16] = halves.map(|h| h.map(|v| f32::from(v) * 64.0 / 31.0));
     let products: [[f32; 10]; 16] = points.map(|p| {
         [
@@ -972,15 +1063,10 @@ fn bc6h_two_region(halves: &[[u16; 3]; 16], mode11: u64) -> Option<TwoRegion> {
     if lines[0].2 >= mode11 as f32 {
         return None;
     }
-    let mut best: Option<TwoRegion> = None;
-    let keep = |fit: Option<TwoRegion>, best: &mut Option<TwoRegion>| {
-        if let Some(fit) = fit
-            && best.is_none_or(|b| fit.error < b.error)
-        {
-            *best = Some(fit);
-        }
-    };
-    for (partition, regions, _) in lines.iter().take(BC6H_PARTITIONS_FITTED) {
+    // The best fit in each mode, over the partitions fitted, with the partition's rank by the
+    // estimate.
+    let mut per_mode: [Option<(usize, TwoRegion)>; 10] = [None; 10];
+    for (rank, (partition, regions, _)) in lines.iter().take(BC6H_PARTITIONS_FITTED).enumerate() {
         let anchor = usize::from(BC6H_ANCHORS[*partition as usize]);
         let [a, b] = regions[0].ends(&points[0]);
         let [c, d] = regions[1].ends(&points[anchor]);
@@ -1000,11 +1086,47 @@ fn bc6h_two_region(halves: &[[u16; 3]; 16], mode11: u64) -> Option<TwoRegion> {
                     _ => break,
                 }
             }
-            keep(fit, &mut best);
+            if let Some(fit) = fit
+                && per_mode[mode].is_none_or(|(_, b)| fit.error < b.error)
+            {
+                per_mode[mode] = Some((rank, fit));
+            }
         }
     }
-    let mut best = best?;
-    // Nudge each endpoint channel a step or two, at the mode's precision, while it helps.
+    let mut ranked: Vec<(usize, TwoRegion)> = per_mode.into_iter().flatten().collect();
+    let nudged = if nudge_within.0 == nudge_within.1 {
+        // 1/1: the best block alone, chosen as LGT-34 chose it, the first of equal errors in
+        // partition-then-mode order. Not its ties too: the modes with 11-bit endpoints give the
+        // same block wherever their deltas fit, so on smooth capture content ties are common,
+        // and nudging each costs run-time captures about 1.4x LGT-34's encode (review C6).
+        ranked.sort_by_key(|(rank, f)| (f.error, *rank, f.mode));
+        1
+    } else {
+        // Best first; equal errors keep the lower mode (a stable sort).
+        ranked.sort_by_key(|(_, f)| f.error);
+        let limit = ranked.first()?.1.error.saturating_mul(nudge_within.0) / nudge_within.1;
+        ranked.iter().take_while(|(_, f)| f.error <= limit).count()
+    };
+    let fits = ranked.into_iter().map(|(_, f)| f);
+    let (winner_rank, two) = fits
+        .into_iter()
+        .take(nudged)
+        .map(|f| bc6h_two_region_nudge(halves, f))
+        .enumerate()
+        // Equal errors keep the block that was better before its nudges.
+        .reduce(|best, f| if f.1.error < best.1.error { f } else { best })?;
+    Some((
+        two,
+        Bc6hNudges {
+            nudged,
+            winner_rank,
+        },
+    ))
+}
+
+/// Nudges each endpoint channel of `best` a step or two, at its mode's precision, while that
+/// lowers the error.
+fn bc6h_two_region_nudge(halves: &[[u16; 3]; 16], mut best: TwoRegion) -> TwoRegion {
     let m = &BC6H_MODES[best.mode];
     let max = (1i32 << m.base_bits) - 1;
     for _ in 0..BC6H_NUDGE_ROUNDS {
@@ -1031,7 +1153,7 @@ fn bc6h_two_region(halves: &[[u16; 3]; 16], mode11: u64) -> Option<TwoRegion> {
             break;
         }
     }
-    Some(best)
+    best
 }
 
 // --- BC4 (and BC5 = two BC4 blocks) ---
@@ -1432,17 +1554,9 @@ mod tests {
         assert!(worst < 0.09, "worst log2 error {worst}");
         // Channels that vary independently in two directions are the worst case for one line a
         // block, which the two-region modes fit as two.
-        let crossed: Vec<f32> = (0..w * h)
-            .flat_map(|i| {
-                let (x, y) = ((i % w) as f32, (i / w) as f32);
-                let level = 0.02 * 2f32.powf(x * 0.2);
-                [
-                    level,
-                    level * (0.3 + y * 0.01),
-                    40.0 / (1.0 + y * 0.25),
-                    1.0,
-                ]
-            })
+        let crossed: Vec<f32> = bc6h_crossed_channels(w, h)
+            .into_iter()
+            .flat_map(|[r, g, b]| [r, g, b, 1.0])
             .collect();
         let back: Vec<f32> = cook_hdr(crossed.clone(), w, h, false)
             .level_rgba16f(0)
@@ -1462,15 +1576,17 @@ mod tests {
         let crossed_mean = errors.iter().sum::<f32>() / errors.len() as f32;
         let crossed_worst = errors.iter().copied().fold(0.0, f32::max);
         eprintln!("crossed: mean {crossed_mean:.4}, worst {crossed_worst:.4} stops");
-        // Measured here: a mean of 0.0278 and a worst of 0.217 stops (LGT-33); mode 11 alone
-        // gave 0.042 and 0.51. APIPE-14's target from `intel_tex_2`'s basic profile is a mean of
-        // 0.029 and a worst of 0.18.
+        // Measured here: a mean of 0.0278 and a worst of 0.1787 stops (APIPE-40; LGT-33's
+        // encoder, which nudged only the best mode, gave a worst of 0.217); mode 11 alone gave
+        // 0.042 and 0.51. APIPE-14's target from `intel_tex_2`'s basic profile is a mean of
+        // 0.029 and a worst of 0.18. The worst texels are blue across a half-float exponent
+        // step (32 to 40 in one region), where a 9-bit endpoint lands just inside 0.18.
         assert!(
-            crossed_mean < 0.036,
+            crossed_mean <= 0.029,
             "mean log2 error {crossed_mean} on crossed channels"
         );
         assert!(
-            crossed_worst < 0.28,
+            crossed_worst <= 0.18,
             "worst log2 error {crossed_worst} on crossed channels"
         );
         // BC6H has no alpha; it decodes as 1.
@@ -1645,9 +1761,60 @@ mod tests {
             (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
         });
         assert_eq!(
-            hash, 0xcbdfc4687ed65286,
+            hash, 0xc0ab347228d967a2,
             "BC6H encoder bytes changed; bump TEXTURE_PROCESSOR_VERSION"
         );
+    }
+
+    /// APIPE-40 review C6: run-time captures' policy (`bc6h_encode_block_runtime`, the best block
+    /// alone nudged) against the cook's (every mode within 5/4): the cook nudges a superset of
+    /// the modes, so its block never has more error, and on the crossed channels it is better in
+    /// a few blocks. The run-time policy is LGT-34's encoder byte for byte: its hash is the one
+    /// `bc6h_encode_is_deterministic` pinned before APIPE-40. Its bytes move no cooked byte and
+    /// no key.
+    #[test]
+    fn bc6h_runtime_policy_nudges_the_best_only() {
+        let blocks = random_hdr_blocks(300);
+        let runtime: Vec<[u8; 16]> = blocks.iter().map(bc6h_encode_block_runtime).collect();
+        for (texels, r) in blocks.iter().zip(&runtime) {
+            let cook = bc6h_encode_block(texels);
+            assert!(bc6h_block_error(texels, &cook) <= bc6h_block_error(texels, r));
+        }
+        let hash = runtime
+            .iter()
+            .flatten()
+            .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+            });
+        assert_eq!(
+            hash, 0xcbdfc4687ed65286,
+            "the run-time policy is no longer LGT-34's encoder; the GPU capture encoder follows it"
+        );
+        let (w, h) = (64, 48);
+        let crossed = bc6h_crossed_channels(w, h);
+        let (mut better, mut equal) = (0, 0);
+        for b in 0..(w / 4) * (h / 4) {
+            let (bx, by) = (b % (w / 4), b / (w / 4));
+            let texels: [[f32; 3]; 16] = std::array::from_fn(|t| {
+                crossed[((by * 4 + t as u32 / 4) * w + bx * 4 + t as u32 % 4) as usize]
+            });
+            let (cook, run) = (
+                bc6h_encode_block(&texels),
+                bc6h_encode_block_runtime(&texels),
+            );
+            let (ec, er) = (
+                bc6h_block_error(&texels, &cook),
+                bc6h_block_error(&texels, &run),
+            );
+            assert!(ec <= er, "crossed block {b}: cook {ec}, run time {er}");
+            if cook == run {
+                equal += 1;
+            } else {
+                better += usize::from(ec < er);
+            }
+        }
+        eprintln!("crossed channels: {equal} blocks the same, {better} better in the cook");
+        assert!(better > 0 && equal + better == 192, "{equal} and {better}");
     }
 
     #[test]

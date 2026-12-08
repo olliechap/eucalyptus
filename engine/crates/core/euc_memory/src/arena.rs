@@ -16,7 +16,7 @@ use crate::{MemTag, MemoryError, MemorySystem};
 #[cfg(debug_assertions)]
 pub const CANARY: [u8; 8] = [0xCA, 0xFE, 0xD0, 0x0D, 0xCA, 0xFE, 0xD0, 0x0D];
 
-/// [`CANARY`]'s length: the bytes after each allocation an arena keeps for it.
+/// `CANARY`'s length: the bytes after each allocation an arena keeps for it.
 #[cfg(debug_assertions)]
 pub const CANARY_BYTES: usize = CANARY.len();
 #[cfg(not(debug_assertions))]

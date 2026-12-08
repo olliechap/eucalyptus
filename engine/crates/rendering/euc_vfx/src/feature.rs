@@ -1909,6 +1909,31 @@ impl RenderFeature for VfxFeature {
         Self::NAME
     }
 
+    /// Frees a gone view's gather and sort buffers and their groups, and drops its queued
+    /// draws (REND-46). Its smoke and media buffers go after two frames already (VFX-22).
+    fn forget_view(&mut self, device: &Device, view: ViewId) {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        if let Some(bufs) = state.views.remove(&view) {
+            for buffer in [bufs.entries, bufs.args, bufs.uniforms, bufs.job_slots] {
+                device.destroy_buffer(buffer);
+            }
+            for group in bufs.groups {
+                device.destroy_bind_group(group);
+            }
+        }
+        state.queued.remove(&view);
+        state.view_draws.remove(&view);
+        state.smoke_draws.remove(&view);
+        if let Some((buffer, _, _)) = state.smoke_buffers.remove(&view) {
+            device.destroy_buffer(buffer);
+        }
+        if let Some((jobs, _, head, _)) = state.media_buffers.remove(&view) {
+            device.destroy_buffer(jobs);
+            device.destroy_buffer(head);
+        }
+    }
+
     /// Blends particles over the lit HDR, through the renderer's translucency queue (VFX-26),
     /// so it builds before the queue is drawn.
     fn uses(&self) -> Vec<ResourceUse> {

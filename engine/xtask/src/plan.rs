@@ -214,35 +214,97 @@ fn fences(spec: &str, lines: &[&str]) -> Result<Vec<bool>, String> {
     }
 }
 
-/// The person-only checks in a `Still open:` list: the `- Person check: ` bullets, with their
-/// indented continuation lines, and without the prefix. Nothing else counts, whatever its words.
+/// The person-only checks in a package's body, without their prefix, each with its indented
+/// continuation lines. Three forms count (AGENT-23):
+/// - the `- Person check: ` bullets of a `Still open:` list, which may start after a blank line
+///   (`Still open:`, a blank line, then the bullets) or be a `- Still open:` bullet whose sibling
+///   bullets carry on the list;
+/// - every bullet of a bare `Person check:` list, up to the next blank line or heading.
+///
+/// A bullet whose leading parenthetical marks it met, decided or carried (`(Delegated, Decision
+/// Maker, 2026-11-28: carried to VER-23, …)`) is closed and does not count. Nothing else counts,
+/// whatever its words.
 fn person_checks(body: &[&str]) -> Vec<String> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum List {
+        None,
+        /// A `Still open:` list: only its `- Person check:` bullets count.
+        StillOpen,
+        /// A bare `Person check:` list: every bullet counts.
+        Checks,
+    }
     let mut items: Vec<String> = Vec::new();
-    let mut in_list = false;
+    let mut list = List::None;
+    // Whether the list has had a bullet yet: blank lines before the first one keep it open.
+    let mut started = false;
     let mut in_check = false;
     for line in body {
-        if line.starts_with("Still open:") {
-            in_list = true;
+        if let Some(rest) = line.strip_prefix("Still open:") {
+            list = List::StillOpen;
+            started = !rest.trim().is_empty();
             in_check = false;
-        } else if in_list {
-            if let Some(item) = line.strip_prefix("- ") {
-                in_check = false;
-                if let Some(check) = item.strip_prefix(PERSON_CHECK) {
-                    items.push(check.trim().to_string());
-                    in_check = true;
-                }
-            } else if line.starts_with("  ") {
-                if let Some(last) = items.last_mut().filter(|_| in_check) {
-                    last.push(' ');
-                    last.push_str(line.trim());
-                }
-            } else {
-                in_list = false;
-                in_check = false;
+        } else if line.trim_end() == PERSON_CHECK {
+            list = List::Checks;
+            started = false;
+            in_check = false;
+        } else if let Some(item) = line.strip_prefix("- ") {
+            in_check = false;
+            if item.starts_with("Still open:") {
+                list = List::StillOpen;
+                started = true;
+                continue;
             }
+            let check = match list {
+                List::None => None,
+                List::StillOpen => item.strip_prefix(PERSON_CHECK),
+                List::Checks => Some(item),
+            };
+            started |= list != List::None;
+            if let Some(check) = check {
+                items.push(check.trim().to_string());
+                in_check = true;
+            }
+        } else if line.starts_with("  ") && list != List::None {
+            if let Some(last) = items.last_mut().filter(|_| in_check) {
+                last.push(' ');
+                last.push_str(line.trim());
+            }
+        } else if line.trim().is_empty() && list != List::None && !started {
+            // `Still open:` or `Person check:`, then a blank line, then the bullets.
+        } else {
+            list = List::None;
+            in_check = false;
         }
     }
+    items.retain(|check| !is_closed(check));
     items
+}
+
+/// Whether a check's leading parenthetical marks it met, decided or carried, as a done ruling
+/// writes it: `(Delegated, Decision Maker, 2026-11-28: met, …)`.
+fn is_closed(check: &str) -> bool {
+    let Some(rest) = check.strip_prefix('(') else {
+        return false;
+    };
+    // The parenthetical, to its matching close.
+    let mut depth = 1;
+    let end = rest
+        .char_indices()
+        .find(|&(_, c)| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .map_or(rest.len(), |(i, _)| i);
+    let Some((_, verdict)) = rest[..end].split_once(':') else {
+        return false;
+    };
+    verdict
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| ["met", "decided", "carried"].contains(&word.to_lowercase().as_str()))
 }
 
 /// The marker that starts a person-only check's bullet in a `Still open:` list.
@@ -1094,6 +1156,66 @@ mod tests {
             vec!["the 1 kHz check on a Windows machine;", "the IPv6 tests."]
         );
         assert!(wps[1].person_checks.is_empty());
+    }
+
+    /// The package heading and table the person-check fixtures share.
+    fn review_wp(body: &str) -> Vec<WorkPackage> {
+        let text = format!(
+            "### PROC-10 Bake\n\n| Milestone | Size | Depends on | Status |\n|---|---|---|---|\n| P3b | M | — | review |\n\n{body}"
+        );
+        parse("world/procedural-generation.md", &text).unwrap()
+    }
+
+    #[test]
+    fn a_bare_person_check_list_counts_each_open_bullet() {
+        // PROC-10's, GEOM-25's and LGT-08's shape: a `Still open:` list without checks, then a bare
+        // `Person check:` heading whose bullets are all checks; met, decided or carried ones are closed.
+        let wps = review_wp(
+            "Still open:\n- PROC-21 (below).\n- Overrides on fields.\n\nPerson check:\n- (Delegated, Decision Maker, 2026-11-28: met, architect sign-off below.) `engine/layers.ron`\n  (protected).\n- (Delegated, Decision Maker, 2026-11-28: carried to VER-23, P1.) A run on real GPU\n  hardware.\n- (Delegated, Decision Maker, 2026-11-28: decided as built, P9.) The file formats.\n- The size budget: whether 2% stands\n  over content.\n- `cargo-deny` was not run.\n\n**Done.** Not a check.\n- Not a check either.\n",
+        );
+        assert_eq!(
+            wps[0].person_checks,
+            vec![
+                "The size budget: whether 2% stands over content.",
+                "`cargo-deny` was not run."
+            ]
+        );
+        // Every bullet carried or met: none show.
+        let wps = review_wp(
+            "Person check:\n- (Delegated, Decision Maker, 2026-11-29: the look Carried to VER-23; the cost Carried to VER-20.) The look.\n",
+        );
+        assert!(wps[0].person_checks.is_empty());
+        // A heading ends the list.
+        let wps = review_wp("Person check:\n- One.\n## Next\n- Two.\n");
+        assert_eq!(wps[0].person_checks, vec!["One."]);
+    }
+
+    #[test]
+    fn a_still_open_list_after_a_blank_line_counts() {
+        // LGT-22's shape: `Still open:`, a blank line, then `- Person check:` bullets.
+        let wps = review_wp(
+            "Still open:\n\n- Run-time blending\n  between keys.\n- Person check: the new peer edge in\n  `engine/layers.ron`.\n- Person check: the payload layout.\n\nArchitect sign-off: elsewhere.\n- Person check: not in the list.\n",
+        );
+        assert_eq!(
+            wps[0].person_checks,
+            vec![
+                "the new peer edge in `engine/layers.ron`.",
+                "the payload layout."
+            ]
+        );
+    }
+
+    #[test]
+    fn still_open_bullets_under_a_bulleted_built_paragraph_count() {
+        // NARR-16's shape: a bulleted Built paragraph with `- Still open:` and `- Person check:`
+        // siblings.
+        let wps = review_wp(
+            "**Built.**\n- `euc_narrative` gains ghosts.\n- Person check: not yet in a list.\n- Still open: a cylinder gate\n  misses a racer.\n- Still open: ghost orientation.\n- Person check: the result golden\n  written again.\n- Person check: the versions go to 2.\n- (Delegated, Decision Maker, 2026-11-29: moot.) The board.\n\n**Done.** Later.\n",
+        );
+        assert_eq!(
+            wps[0].person_checks,
+            vec!["the result golden written again.", "the versions go to 2."]
+        );
     }
 
     #[test]

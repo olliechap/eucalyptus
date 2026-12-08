@@ -2499,7 +2499,7 @@ pub struct HistoryView {
 }
 
 /// Frames a pooled resource may sit unused before it is destroyed.
-const POOL_KEEP_FRAMES: u64 = 8;
+pub const POOL_KEEP_FRAMES: u64 = 8;
 
 impl ResourcePool {
     pub fn new() -> Self {
@@ -2685,6 +2685,18 @@ impl ResourcePool {
             current,
             previous_valid,
         })
+    }
+
+    /// Drops `view`'s history pairs: the view is gone (REND-46).
+    pub fn forget_view(&mut self, device: &Device, view: ViewId) {
+        self.history.retain(|(id, _), pair| {
+            let keep = *id != view;
+            if !keep {
+                device.destroy_texture(pair.a);
+                device.destroy_texture(pair.b);
+            }
+            keep
+        });
     }
 
     /// Drops all history (camera cut, resize).

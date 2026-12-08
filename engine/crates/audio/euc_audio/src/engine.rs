@@ -111,7 +111,7 @@ pub struct VoiceInfo {
     pub looping: bool,
 }
 
-/// Mixer-side settings the engine applies. See [`AudioEngine::apply_settings`].
+/// Mixer-side settings the engine applies. See [`AudioEngine::set_mix_settings`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct MixSettings {
     /// Settings volume per standard bus, in dB, in [`STANDARD_BUSES`] order.

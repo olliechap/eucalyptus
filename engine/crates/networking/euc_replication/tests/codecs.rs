@@ -29,7 +29,7 @@ fn reencodes<T: NetCodec + std::fmt::Debug>(mut make: impl FnMut(&mut Rng) -> T)
 fn quantised_codecs_reencode_identically() {
     reencodes(|r| Position {
         x: r.unit() * 600.0,
-        y: (r.next() as f32 / u64::MAX as f32) * 1024.0 - 512.0,
+        y: (r.next_u64() as f32 / u64::MAX as f32) * 1024.0 - 512.0,
     });
     reencodes(|r| Ammo {
         rounds: r.below(1000) as u16,
@@ -37,13 +37,13 @@ fn quantised_codecs_reencode_identically() {
     reencodes(|r| Pose {
         lean: r.unit() * 1.2,
     });
-    reencodes(|r| Label(r.next() as u32));
+    reencodes(|r| Label(r.next_u64() as u32));
     reencodes(|r| Secret {
-        code: r.next() as u32,
+        code: r.next_u64() as u32,
     });
     reencodes(|r| Emote {
         id: r.below(16) as u8,
     });
-    reencodes(|r| Plan(r.next() as u8));
-    reencodes(|r| Bulk0::filled(r.next() as i64));
+    reencodes(|r| Plan(r.next_u64() as u8));
+    reencodes(|r| Bulk0::filled(r.next_u64() as i64));
 }

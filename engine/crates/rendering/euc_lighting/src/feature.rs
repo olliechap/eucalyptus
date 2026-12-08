@@ -2518,6 +2518,26 @@ impl RenderFeature for LightingFeature {
         Self::NAME
     }
 
+    /// Frees what a gone view still holds (REND-46): its stage captures and lighting volume
+    /// grid. Its buffers and shadow maps go two frames after it was last built already.
+    fn forget_view(&mut self, device: &Device, view: ViewId) {
+        if let Some(state) = self.views.remove(&view) {
+            state.destroy(device);
+        }
+        let mut s = self.shared.lock();
+        s.captured.retain(|(id, _), (texture, _)| {
+            let keep = *id != view;
+            if !keep {
+                device.destroy_texture(*texture);
+            }
+            keep
+        });
+        s.froxels.remove(&view);
+        s.forward_views.remove(&view);
+        s.volumes.remove(&view);
+        s.view_captures.remove(&view);
+    }
+
     fn rebuilding(&self) -> bool {
         self.replacing.is_some()
     }

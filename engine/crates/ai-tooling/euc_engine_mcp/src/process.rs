@@ -48,7 +48,7 @@ const WARM_HEADROOM: usize =
     crate::sessions::MAX_SESSIONS + 1 + crate::net_session::MAX_NET_CLIENTS as usize;
 
 /// The server-wide count of session children (MCP-30). Clones share the count. Each child holds
-/// a [`ChildPermit`] that gives its place back when the child is dropped.
+/// a `ChildPermit` that gives its place back when the child is dropped.
 #[derive(Clone)]
 pub struct ChildBudget {
     used: Arc<AtomicUsize>,
@@ -800,7 +800,8 @@ pub fn replay_grants(log: &Value) -> euc_agent_surface::Grants {
 /// opened with the `session_open` arguments `open`, and says whether it ends at the same tick
 /// with the same state hash.
 pub fn replay_calls(registry: &mut Registry, log: &Value, open: &Value) -> Result<Value, String> {
-    let ctx = CallContext::new("replay");
+    // A replayed call runs without the wall budget (MCP-37).
+    let ctx = CallContext::replay(crate::net_session::REPLAY_CLIENT);
     if log["transport"] == "udp" || log["open"]["transport"] == "udp" || open["transport"] == "udp"
     {
         return Err(crate::udp_session::NO_REPLAY.to_string());

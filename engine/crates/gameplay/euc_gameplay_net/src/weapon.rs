@@ -1127,7 +1127,8 @@ fn count_unmatched(
 /// view time its input carried, as the lag compensator checked it (clamped, estimated, or held
 /// at the window's oldest tick), with that check. `None` (the live world) for a pawn no client
 /// owns (the host's, a bot's, a server seat's), and, counted as a live fallback, before the connection's view
-/// times have warmed up or when no rewound view could be built.
+/// times have warmed up or when no rewound view could be built. A view refused as degraded
+/// (ACHT-17) returns the shot with `ViewCheck::Degraded`.
 fn server_hitscan_view(
     world: &mut World,
     pawn: Entity,
@@ -1150,17 +1151,29 @@ fn server_hitscan_view(
     let timed = world
         .resource::<crate::hitreg::RewindTimings>()
         .map(|_| std::time::Instant::now());
-    let view = shot
-        .filter(ShotView::rewinds)
-        .and_then(|shot| {
-            let physics = world.resource::<PhysicsWorld>()?;
-            lag.view_at(physics, cx.tick, shot.view).ok()
-        })
-        .map(|v| HitscanView {
-            owner: pawn,
-            query: Some(SceneQuery::clone(&v)),
-            cover: None,
-        });
+    let mut shot = shot;
+    let view = match shot.filter(ShotView::rewinds) {
+        Some(s) => match world.resource::<PhysicsWorld>() {
+            Some(physics) => match lag.view_at(physics, cx.tick, s.view) {
+                Ok(v) => Some(v),
+                // ACHT-17: a view that would miss a static dropped from physics' window is not
+                // judged through: the shot traces the live world, and its claim is counted as
+                // degraded, out of agreement.
+                Err(euc_netcode::NetcodeError::DegradedView { .. }) => {
+                    shot = Some(s.degraded());
+                    None
+                }
+                Err(_) => None,
+            },
+            None => None,
+        },
+        None => None,
+    };
+    let view = view.map(|v| HitscanView {
+        owner: pawn,
+        query: Some(SceneQuery::clone(&v)),
+        cover: None,
+    });
     if view.is_none() {
         lag.note_live_fallback();
     }

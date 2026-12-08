@@ -1408,19 +1408,18 @@ pub fn open_prunable_cache(
         let _ = apply;
         let url = settings.ddc_shared_url.trim();
         if url.contains("://") && !url.starts_with("file://") {
-            return Err(DdcError::SharedUrl {
-                url: url.into(),
-                reason: "pruning a remote shared cache needs euc_asset_pipeline's `remote` \
-                         feature on a native build"
-                    .into(),
-            });
+            return Err(DdcError::shared_url(
+                url,
+                "pruning a remote shared cache needs euc_asset_pipeline's `remote` feature on a \
+                 native build",
+            ));
         }
         match crate::ddc::open_shared_folder(url, project_root, false)? {
             Some(share) => Ok(Box::new(share)),
-            None => Err(DdcError::SharedUrl {
-                url: String::new(),
-                reason: "ddc.shared_url is empty: there is no shared cache to prune".into(),
-            }),
+            None => Err(DdcError::shared_url(
+                "",
+                "ddc.shared_url is empty: there is no shared cache to prune",
+            )),
         }
     }
 }
@@ -1439,10 +1438,10 @@ pub fn shared_lifecycle_rule(settings: &PipelineSettings) -> Result<String, DdcE
     }
     #[cfg(not(remote))]
     {
-        Err(DdcError::SharedUrl {
-            url: settings.ddc_shared_url.clone(),
-            reason: "a bucket lifecycle rule needs euc_asset_pipeline's `remote` feature".into(),
-        })
+        Err(DdcError::shared_url(
+            &settings.ddc_shared_url,
+            "a bucket lifecycle rule needs euc_asset_pipeline's `remote` feature",
+        ))
     }
 }
 
@@ -1480,12 +1479,11 @@ fn open_shared_cache(
             Err(DdcError::SharedUrl { url, .. })
                 if url.contains("://") && !url.starts_with("file://") =>
             {
-                Err(DdcError::SharedUrl {
-                    url,
-                    reason: "a remote shared cache needs euc_asset_pipeline's `remote` feature \
-                             on a native build"
-                        .into(),
-                })
+                Err(DdcError::shared_url(
+                    &url,
+                    "a remote shared cache needs euc_asset_pipeline's `remote` feature on a \
+                     native build",
+                ))
             }
             other => other,
         }

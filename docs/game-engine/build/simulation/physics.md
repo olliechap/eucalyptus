@@ -1159,7 +1159,7 @@ mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-24 | todo |
+| P4 | S | PHYS-24 | review |
 
 **Goal.** A capsule overlapping a level upright cylinder past the capsule's radius, with the
 cylinder's axis inside the capsule's core, is pushed out the shorter way. PHYS-24 measured both
@@ -1188,6 +1188,25 @@ most fail to cancel credit for a push into the cylinder, and can never add credi
 contact it can zero credit, which is conservative. The wrong-way pop is judged as the pawn's
 own motion, so the risk is a false Review, never credit. The reviewer reads this note at
 PHYS-24's PR review.
+
+**Built (review).** `core_contact` takes a closed form when the capsule overlaps a cylinder
+whose axis is parallel to its segment (within 1e-6 of the cosine): their Minkowski difference
+is the cylinder, lengthened by the segment's half-length and grown by the capsule's radius, so
+inside the lengthened cylinder the push is sideways (along the line between the two axes) or
+along the axis, whichever is shallower, and in the rounded rim it is from the nearest point of
+the lengthened cylinder. It is exact at any overlap, so it runs whenever the segment is within
+the radius (`c.dist < r`), not only past it: measured, the segment query was also off in some
+yaws between 0 and the radius. On the axis itself it pushes along the cylinder's own +X. A tilted
+cylinder and every other shape are unchanged. `a_level_cylinder_with_the_segment_inside_pushes_the_shorter_way`
+(the pin renamed and moved) now counts 0 wrong of 72 on the core at 0.35, 0.5 and 0.8 m, with
+parry's general path still 14, 9 and 11; `a_parallel_cylinder_is_exact_through_its_side_top_and_rim`
+checks seven offsets through the side, top, bottom, rim and axis by hand within 1e-5 m and
+0.01°, under 12 yaws and a 0.3 rad tilt of both. The core hash moved (the seeded set has a
+cylinder); the `test-faults` switch `set_parallel_cylinder_off` (`EUC_PHYSICS_BEFORE=phys26`,
+also implied by `phys24`) gives the PHYS-30 hash back. The security note above is unchanged in
+direction: the push now points the shorter way, so a wrong-way pop no longer happens. Still open:
+- Person check: a physics review of the closed form.
+
 
 ### PHYS-27 A projectile's hit on a large surface is exact
 
@@ -1226,7 +1245,7 @@ than about 1 cm. The reviewer judges at the WP's review whether that touches ant
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** `SceneQuery::overlap` reports a capsule, box, hull or cylinder overlapping a height
 field. parry's `intersection_test` has no such pair: it returns `Err(Unsupported)` for every
@@ -1258,6 +1277,31 @@ count an error as well.
 `tests/entry_points.rs`. A capsule within 1e-5 to 1e-2 m clear of a box or hull wall can be
 reported as touching (in 1 or 2 of 3 yaws). That is accepted as conservative and is not in
 scope.
+
+**Tests.** `a_probe_overlapping_a_height_field_is_reported` (`tests/entry_points.rs`, in place of
+the canary): a capsule, box, hull and cylinder over the 800 m height-field floor at three yaws,
+from 1e-5 to 0.2 m into it, are reported, a probe 1 cm clear is not, and `query_errors` does not
+move. The other overlap and contact tests unchanged.
+
+**Done when.** `cargo test -p euc_physics -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
+**Built (review).** Provisional on: nothing.
+
+- `query.rs` `overlaps`: a height field is tested triangle by triangle under the probe's bounds
+  in the field's frame (`HeightField::map_elements_in_local_aabb`), each through parry's
+  convex-convex `intersection_test`; every other pair goes to parry as before.
+- `counted` and `query_errors()`: an error from parry is counted process-wide and logged at the
+  first and every power of two. A refused overlap test now counts as an overlap, so
+  `euc_gameplay`'s `clear_at` reads it as blocked with no change of its own. The three other
+  sites (`core_contact` and its whole-capsule hand-over, `contact_pair`'s general path and
+  `cast_pair`) count and log an error too, and keep reading it as no contact or no hit: no
+  measured pair errs there, and calling an unknown contact a hit would push a pawn along a
+  normal nobody computed. The counter is a diagnostic only, in no state hash.
+
+Still open:
+- Contacts, casts and sweeps against a height field were already supported by parry and are
+  unchanged; their accuracy on a large field is PHYS-27's and PHYS-29's.
+
 
 ### PHYS-29 Contacts against meshes, height fields and compounds far from their origin
 
@@ -1931,7 +1975,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-43, KERN-15 | todo |
+| P4m | S | PHYS-43, KERN-15 | review |
 
 **Goal.** Filed by the PHYS-43 review (`reviews/p4m-b9-pr731-review.md`, S5).
 `PhysicsPlugin::install` now spawns up to 8 OS threads per world (`SimJobs::new`) when the world
@@ -1947,11 +1991,14 @@ identical at any worker count (`city_batches_match_on_jobs`).
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, budgets);
 [runtime-kernel.md](../../modules/core/runtime-kernel.md).
 
+**Built (review).** `PhysicsPlugin` gains `jobs` and `with_jobs(Arc<JobSystem>)`; `install` gives a world without `SimJobs` that pool, or else `SimJobs::shared(sim_job_workers())`, one pool for each worker count in the process, kept in a static list of weak handles so the pool goes with the last world that holds it. `SimJobs::of_app(&App)` takes the app's pool (KERN-15), and `Client::jobs`'s doc points a game's physics at `with_jobs`. Test: `tests/projectiles.rs` `physics_worlds_share_the_process_pool` (two worlds on one pool, another count on its own, the pool let go with its last world, a world on the app's pool); `city_batches_match_on_jobs` still holds. Not built: a windowed-client test that counts OS threads, since a client test has no window here; the pool identity with `App::shared_jobs` stands in for it, and KERN-15's `the_games_app_shares_the_clients_job_pool` shows the app's pool is the client's.
+
+
 ### PHYS-45 Physics calls `euc_math::det` for its transcendentals
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VER-41 | todo |
+| P4 | S | VER-41 | review |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` refuses platform `f32`/`f64` transcendentals in
 shared crates, and physics' are counted as pending in `engine/ci/det-math/allow.ron` because
@@ -1969,6 +2016,39 @@ with a note. Remove the three files' entries from the allow file.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md); VER-41 in
 [verification](../ai-tooling/verification.md).
+
+**Built (review).** The character controller's `cos_max_slope` calls `euc_math::det::cos`, a
+mover's `yaw` calls `euc_math::det::atan2`, and `euc_physics_format`'s two edge checks write each
+`powi(2)` as `d * d` (the same bits). The three files' `pending` entries are gone from
+`engine/ci/det-math/allow.ron`. With strict mode off the results are bit-identical, so no golden
+moved, GAME-48's strict movement hash included. Tests: `check-det-math` passes with no physics
+entry; `cargo test -p euc_physics -p euc_physics_format -p euc_gameplay` pass.
+
+### PHYS-46 A deterministic app's physics runs on a pool in the app's mode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-44, KERN-41 | todo |
+
+**Goal.** Filed by KERN-41 (#938), from PHYS-44 (#936, 1dfb1325). `PhysicsPlugin::new()`
+in an app that supplies no `SimJobs` gives the world `SimJobs::shared(physics.sim_workers)`, a
+process pool in Normal mode, whatever the app's `job_mode`. A Deterministic app's physics then
+runs on a Normal pool with no error, which is a determinism hazard. And when
+`PhysicsPlugin::with_jobs` or `SimJobs::of_app` supplies the pool, `physics.sim_workers` is
+ignored without a word.
+
+**Scope.**
+- `PhysicsPlugin::new()` in a Deterministic app either takes the app's pool
+  (`SimJobs::of_app`) or refuses. The implementer chooses which one, and the test pins it.
+- A `physics.sim_workers` that a supplied pool does not run is logged once, or refused.
+
+**Done when.**
+- A test installs `PhysicsPlugin::new()` in a Deterministic app and asserts that the world's
+  physics runs in the app's job mode, or that the install is refused, whichever was chosen.
+- A test covers the `physics.sim_workers` case as chosen.
+- `cargo test -p euc_physics` and `cargo run -p xtask -- ci` pass.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md), PHYS-43, PHYS-44, KERN-15.
 
 ## Module rules for implementers
 

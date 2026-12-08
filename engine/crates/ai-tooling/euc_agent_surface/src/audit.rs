@@ -76,12 +76,16 @@ const MAX_NAME_BYTES: usize = 256;
 const TAIL_WINDOW: u64 = 16 * 1024;
 
 impl AuditEntry {
+    /// The entry for a call. Every URL in a string argument is recorded with its userinfo
+    /// replaced by `REDACTED`, so a credential a tool refuses never lands in the log (MCP-25).
     pub fn new(client: &str, tool: &str, args: &Value) -> Self {
+        let mut args = args.clone();
+        redact_value(&mut args);
         let size = args.to_string().len();
         let args = if size > MAX_ARGS_BYTES {
             serde_json::json!({ "truncated": size })
         } else {
-            args.clone()
+            args
         };
         Self {
             at_ms: unix_ms(),
@@ -96,6 +100,67 @@ impl AuditEntry {
             prev: None,
         }
     }
+}
+
+/// What replaces a URL's userinfo in the log.
+pub const REDACTED: &str = "REDACTED";
+
+/// Every string in `value`, at any depth, with [`redact_urls`] applied.
+fn redact_value(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Some(clean) = redact_urls(text) {
+                *text = clean;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_value),
+        Value::Object(map) => map.values_mut().for_each(redact_value),
+        _ => {}
+    }
+}
+
+/// `text` with the userinfo of every `scheme://userinfo@host` URL in it replaced by
+/// [`REDACTED`], or `None` when it has none. The scheme is matched in any case; the authority
+/// runs to the first `/`, `?`, `#` or whitespace, and the userinfo to its last `@`, as in
+/// RFC 3986.
+pub fn redact_urls(text: &str) -> Option<String> {
+    let mut out = String::new();
+    // The end of the text already copied to `out`.
+    let mut copied = 0;
+    let mut search = 0;
+    while let Some(found) = text[search..].find("://") {
+        let at = search + found;
+        let authority_start = at + 3;
+        search = authority_start;
+        // A scheme: a letter, then letters, digits, `+`, `-` or `.`, right before `://`.
+        let scheme_start = text[..at]
+            .char_indices()
+            .rev()
+            .take_while(|&(_, c)| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            .last()
+            .map(|(i, _)| i);
+        let Some(scheme_start) = scheme_start else {
+            continue;
+        };
+        if !text[scheme_start..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let rest = &text[authority_start..];
+        let authority_len = rest
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .unwrap_or(rest.len());
+        let Some(userinfo_len) = rest[..authority_len].rfind('@') else {
+            continue;
+        };
+        out.push_str(&text[copied..authority_start]);
+        out.push_str(REDACTED);
+        copied = authority_start + userinfo_len;
+        search = copied;
+    }
+    (copied > 0).then(|| {
+        out.push_str(&text[copied..]);
+        out
+    })
 }
 
 /// A segment's first line.
@@ -118,7 +183,7 @@ pub struct SegmentSeal {
     pub last_seq: Option<u64>,
     /// blake3 of every byte of the segment before this line, as hex.
     pub content_hash: String,
-    /// ed25519 over [`SEAL_DOMAIN`] and the content hash's 32 bytes, as hex.
+    /// ed25519 over `SEAL_DOMAIN` and the content hash's 32 bytes, as hex.
     #[serde(default)]
     pub signature: Option<String>,
     /// The public key of the server that sealed the segment, as hex.
@@ -727,6 +792,42 @@ pub(crate) fn unix_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_userinfo_is_redacted_wherever_it_is() {
+        assert_eq!(
+            redact_urls("HTTPS://user:tok@example.com/e").as_deref(),
+            Some("HTTPS://REDACTED@example.com/e")
+        );
+        assert_eq!(
+            redact_urls("git+ssh://a@b@host:22?x#y").as_deref(),
+            Some("git+ssh://REDACTED@host:22?x#y")
+        );
+        assert_eq!(
+            redact_urls("clone https://t@h/a then file:///tmp/x and http://u:p@h2").as_deref(),
+            Some("clone https://REDACTED@h/a then file:///tmp/x and http://REDACTED@h2")
+        );
+        // No userinfo, an `@` past the authority, no scheme: unchanged.
+        for clean in [
+            "https://example.com/e",
+            "https://example.com/a@b",
+            "user@host:path",
+            "://x@y",
+            "1http://x@y",
+            "",
+        ] {
+            assert_eq!(redact_urls(clean), None, "{clean}");
+        }
+        let entry = AuditEntry::new(
+            "c",
+            "t",
+            &serde_json::json!({ "a": ["https://k@h/x", 1], "b": { "c": "ssh://u:p@h" }, "d": "plain" }),
+        );
+        assert_eq!(
+            entry.args,
+            serde_json::json!({ "a": ["https://REDACTED@h/x", 1], "b": { "c": "ssh://REDACTED@h" }, "d": "plain" })
+        );
+    }
 
     #[test]
     fn the_last_line_is_found_however_long_it_is() {

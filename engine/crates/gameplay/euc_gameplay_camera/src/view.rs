@@ -17,7 +17,7 @@
 //!   same inputs make the same choices and blends at the same times, bit for bit.
 //! - **The view, when drawn** ([`ViewArbiter::resolve`], from [`resolve_views`]). The blend's
 //!   weight is evaluated at the drawn time (the tick's time, or between the last two ticks at
-//!   physics' [`TickAlpha`]), so a blend moves every frame and at alpha 1 is the tick's. The
+//!   physics' `TickAlpha`), so a blend moves every frame and at alpha 1 is the tick's. The
 //!   outgoing camera keeps moving while it blends out; a blend that interrupts a blend starts from
 //!   the mixed view it interrupted, frozen. Positions are mixed in `f64`, rotations by a
 //!   normalised lerp along the short way (arithmetic and a square root only, so the mix is the

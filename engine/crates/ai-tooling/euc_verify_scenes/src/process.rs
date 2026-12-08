@@ -10,7 +10,7 @@
 //! - **The protocol.** One JSON line in for each call, one answer line out: `{"ok": ...}` or
 //!   `{"error": ...}`. Any other line a child prints, such as a game's `println!`, goes to the
 //!   host's stderr.
-//! - **Limits and cleanup.** [`Child::receive`] stops a child past its deadline or its memory
+//! - **Limits and cleanup.** `Child::receive` stops a child past its deadline or its memory
 //!   limit. The thread reading a child's stdout bounds what it holds unread itself (a line at
 //!   most [`MAX_LINE_BYTES`], at most [`MAX_UNREAD_LINES`] lines and [`MAX_UNREAD_BYTES`]
 //!   bytes): past either it stops reading, and the next call kills the child naming the bound. [`Child::kill`] kills and reaps; a child whose stdin closes exits by itself, so none

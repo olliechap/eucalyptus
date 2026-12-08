@@ -1061,7 +1061,7 @@ impl RawInput {
 
     /// Sends haptics to a pad. Unknown devices fail; a device without rumble ignores the
     /// command. An SDL pad's command goes to the pad thread through a ring of
-    /// [`HAPTICS_RING`](crate::pad_map::HAPTICS_RING) commands; when it is full the command is
+    /// `HAPTICS_RING` commands; when it is full the command is
     /// refused. Every accepted command is also kept in [`RawInput::sent_haptics`].
     pub fn send_haptics(
         &mut self,
@@ -1717,6 +1717,96 @@ pub(crate) mod tests {
         ]);
         input.push(click(14, true));
         assert_eq!(input.stats().dropped, 1);
+    }
+
+    /// PLAT-19: in the game's ring too, a full ring merges motion to make room and keeps every
+    /// key press, release and repeat, in order.
+    #[test]
+    fn a_full_ring_merges_motion_and_keeps_key_order() {
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 4,
+            gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
+        });
+        let key = |t, key, pressed, repeat| {
+            ev(
+                DeviceId::KEYBOARD,
+                t,
+                RawInputKind::Key {
+                    key,
+                    pressed,
+                    repeat,
+                },
+            )
+        };
+        let mv = |t| {
+            ev(
+                DeviceId::MOUSE,
+                t,
+                RawInputKind::MouseMove { dx: 1.0, dy: 0.0 },
+            )
+        };
+        // Three keys and a merged motion fill the four slots; a fifth kind of event would
+        // have to drop the oldest, which the ring counts in `dropped` (PLAT-D9).
+        let sent = [
+            key(2, KeyCode::W, true, false),
+            key(5, KeyCode::W, true, true),
+            key(8, KeyCode::W, false, false),
+        ];
+        input.inject(&[mv(1), sent[0], mv(3), mv(4)]);
+        input.inject(&[sent[1], mv(6), mv(7), sent[2], mv(9)]);
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        let keys: Vec<_> = out
+            .iter()
+            .filter(|e| matches!(e.kind, RawInputKind::Key { .. }))
+            .copied()
+            .collect();
+        assert_eq!(keys, sent);
+        let dx: f32 = out
+            .iter()
+            .map(|e| match e.kind {
+                RawInputKind::MouseMove { dx, .. } => dx,
+                _ => 0.0,
+            })
+            .sum();
+        assert_eq!(dx, 6.0, "the motion merged, none lost");
+        assert_eq!(input.stats().dropped, 0);
+    }
+
+    /// Today's PLAT-D9 rule, pinned as it is: a ring with only key edges left and no room drops
+    /// its oldest event, an edge, and counts it. A lost release leaves a key held down; PLAT-32
+    /// is to keep every edge.
+    #[test]
+    fn a_full_ring_of_key_edges_drops_the_oldest_and_counts_it() {
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 4,
+            gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
+        });
+        let key = |t, key, pressed| {
+            ev(
+                DeviceId::KEYBOARD,
+                t,
+                RawInputKind::Key {
+                    key,
+                    pressed,
+                    repeat: false,
+                },
+            )
+        };
+        let sent = [
+            key(1, KeyCode::W, true),
+            key(2, KeyCode::W, false),
+            key(3, KeyCode::A, true),
+            key(4, KeyCode::A, false),
+            key(5, KeyCode::S, true),
+        ];
+        input.inject(&sent);
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out, sent[1..], "the oldest edge, W's press, is gone");
+        assert_eq!(input.stats().dropped, 1, "and counted");
     }
 
     #[test]

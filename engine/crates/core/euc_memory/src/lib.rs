@@ -28,8 +28,9 @@ pub use budget::{
     PressureScope, SubscriptionId, TagReport, PRESSURE_HYSTERESIS_PCT, REFUSAL_HOLD_FRAMES,
 };
 pub use cells::{
-    ArenaSlice, ArenaView, CellArena, CellArenaConfig, CellArenas, CellMemory,
-    CELL_ARENA_COMMIT_SETTING, CELL_ARENA_RESERVE_SETTING,
+    cell_arena_reserve, ArenaSlice, ArenaView, CellArena, CellArenaConfig, CellArenas, CellMemory,
+    CELL_ARENA_COMMIT_SETTING, CELL_ARENA_RESERVE_SETTING, WEB_CELL_ARENA_RESERVE,
+    WEB_CELL_ARENA_RESERVE_SETTING,
 };
 pub use global::{
     current_tag, flush_thread_counters, tag_stats, with_tag, AllocReport, CountingAllocator,

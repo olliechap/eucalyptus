@@ -1,15 +1,16 @@
 //! GAME-53: prediction steps sprint stamina. A pawn that carries `SprintStamina` has its meter
 //! in its predicted mirrors (`NetSprint`, its params in `NetSprintParams`), gated in the pawn
 //! step on the server and on its owner's client as `gameplay.movement` gates it offline; a bot's
-//! meter carries on when a player takes the pawn over, and back again.
+//! meter carries on when a player takes the pawn over, and back again. A game sets a pawn's
+//! meter on the server with `SetSprintMeter` (GAME-55), predicted or not.
 
 mod common;
 
 use common::*;
 use euc_ecs::{Entity, World};
 use euc_gameplay::{
-    CharacterMovement, ControllerInput, MoveIntent, MovementMode, PlayerController, SprintStamina,
-    Stamina, StaminaParams,
+    CharacterMovement, ControllerInput, MoveIntent, MovementMode, PlayerController, SetSprintMeter,
+    SprintStamina, Stamina, StaminaParams,
 };
 use euc_gameplay_net::{NetMode, NetSprint, NetSprintParams};
 use euc_math::Vec2;
@@ -366,4 +367,145 @@ fn a_pawn_without_sprint_stamina_carries_no_meter() {
     let w = scene.clients[0].world.lock().unwrap();
     assert!(w.get::<NetSprint>(own).is_none());
     assert!(w.get::<SprintStamina>(own).is_none());
+}
+
+/// A client does nothing with a refill request: one inserted on the owner's pawn is removed
+/// unread on the next frame, and the owner's meter stays the server's.
+#[test]
+fn a_client_refill_request_is_dropped_unread() {
+    let mut scene = Scene::with(
+        1,
+        CLEAN,
+        false,
+        Setup {
+            script: sprint_then_rest,
+            server: no_regen,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    scene.frames(150);
+    let own = scene.own_pawn(0).unwrap();
+    let low = meter(&scene.clients[0].world.lock().unwrap(), own);
+    assert!(low.value() < 0.5, "the sprint drained the meter: {low:?}");
+    scene.clients[0]
+        .world
+        .lock()
+        .unwrap()
+        .insert(own, SetSprintMeter(Stamina::full(&NO_REGEN)))
+        .unwrap();
+    scene.frame();
+    let w = scene.clients[0].world.lock().unwrap();
+    assert!(w.get::<SetSprintMeter>(own).is_none(), "the request stayed");
+    assert_eq!(
+        meter(&w, own).value(),
+        low.value(),
+        "the client set its own meter"
+    );
+    drop(w);
+    assert_eq!(scene.rollbacks(0), 0);
+}
+
+#[test]
+fn a_server_refill_reaches_the_owner_as_one_correction() {
+    // The script sprints for 90 ticks and rests; the meter never refills on its own.
+    let mut scene = Scene::with(
+        1,
+        CLEAN,
+        false,
+        Setup {
+            script: sprint_then_rest,
+            server: no_regen,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    scene.frames(150);
+    let pawn = scene.pawns[0];
+    let own = scene.own_pawn(0).unwrap();
+    let low = meter(&scene.server_world.lock().unwrap(), pawn);
+    assert!(low.value() < 0.5, "the sprint drained the meter: {low:?}");
+    assert_eq!(scene.rollbacks(0), 0, "a clean link mispredicts nothing");
+    // A pickup on the server fills the owned pawn's meter.
+    let full = Stamina::full(&NO_REGEN);
+    let from = server_tick(&scene);
+    scene
+        .server_world
+        .lock()
+        .unwrap()
+        .insert(pawn, SetSprintMeter(full))
+        .unwrap();
+    // One round trip at 30 ms each way is under 4 ticks at 60 Hz; the snapshot carrying the
+    // refill leaves on the server's next tick.
+    let round_trip = (2.0 * f64::from(CLEAN.latency_ms) * f64::from(HZ) / 1000.0).ceil() as u64;
+    let mut frames = 0;
+    while meter(&scene.clients[0].world.lock().unwrap(), own).value() != full.value() {
+        assert!(
+            frames <= round_trip + 1,
+            "the refill did not reach the owner within a round trip"
+        );
+        scene.frame();
+        frames += 1;
+    }
+    {
+        let w = scene.server_world.lock().unwrap();
+        assert!(w.get::<SetSprintMeter>(pawn).is_none(), "read once");
+        assert_eq!(meter(&w, pawn).value(), full.value());
+    }
+    scene.frames(60);
+    // The owner cannot predict a refill, so reaching the full meter took exactly one.
+    assert_eq!(scene.rollbacks(0), 1, "corrections for one refill");
+    // The tick the server refilled at. The correction loads the server's state at a snapshot's
+    // tick and re-simulates the ticks after it, so every tick after the refill agrees.
+    let refilled = scene
+        .server_sprint
+        .lock()
+        .unwrap()
+        .range(from..)
+        .find(|(_, rows)| rows.first().copied().flatten().map(|m| m.value) == Some(full.value()))
+        .map(|(tick, _)| *tick)
+        .expect("the server refilled");
+    let shared: Vec<_> = scene
+        .shared_sprint(0)
+        .into_iter()
+        .filter(|(tick, _, _)| *tick > refilled)
+        .collect();
+    assert!(shared.len() >= 50, "{} shared ticks", shared.len());
+    for (tick, c, s) in shared {
+        assert!(c.is_some(), "tick {tick}");
+        assert_eq!(c, s, "tick {tick}: the meters differ after the refill");
+    }
+}
+
+#[test]
+fn a_bots_refill_sets_its_meter() {
+    let mut scene = Scene::with(
+        1,
+        CLEAN,
+        false,
+        Setup {
+            server: no_regen,
+            ..Setup::pawn()
+        },
+    );
+    let pawn = scene.pawns[0];
+    settle(&mut scene, pawn);
+    bot_sprints(&mut scene.server_world.lock().unwrap(), pawn, true);
+    scene.frames(20);
+    bot_sprints(&mut scene.server_world.lock().unwrap(), pawn, false);
+    scene.frames(2);
+    let low = meter(&scene.server_world.lock().unwrap(), pawn);
+    assert!(low.value() < 0.95, "the bot did not sprint: {low:?}");
+    let full = Stamina::full(&NO_REGEN);
+    scene
+        .server_world
+        .lock()
+        .unwrap()
+        .insert(pawn, SetSprintMeter(full))
+        .unwrap();
+    scene.frames(2);
+    let w = scene.server_world.lock().unwrap();
+    assert!(w.get::<SetSprintMeter>(pawn).is_none(), "read once");
+    assert!(w.get::<NetSprint>(pawn).is_none(), "a bot's meter was sent");
+    assert_eq!(meter(&w, pawn).value(), full.value());
 }

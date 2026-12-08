@@ -2038,6 +2038,98 @@ fn collider_budget_failure_names_rule() {
     assert!(errors.iter().any(|e| e.contains("collision")), "{errors:?}");
 }
 
+/// APIPE-26: `write_release` feeds `build_id_fields` whether the report holds a cooked collider.
+/// A release cook of the same mesh with and without a collider gives build ids that are each the
+/// hash of `build_id_fields(level, colliders)` and the artifacts, so they differ only by the
+/// collider fingerprint (and the collider artifact itself); a wiring that passed `false`, or
+/// `true` always, fails here.
+#[cfg(mesh)]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn release_build_ids_differ_only_by_the_collider_fingerprint() {
+    use euc_io::package::PackageReader;
+    let level = 3;
+    // The build id as `write_release` makes it, with the collider fields on or off.
+    let expected = |report: &crate::CookReport, colliders: bool| {
+        let mut build = ContentHash::hasher();
+        for field in crate::cook::build_id_fields(level, colliders) {
+            build.field(&field);
+        }
+        for artifact in report.artifacts() {
+            build.field(&artifact.hash.0);
+            build.field(&artifact.id.to_bytes());
+            build.field(artifact.type_id.as_bytes());
+        }
+        u128::from_le_bytes(build.finish().0[..16].try_into().unwrap())
+    };
+    let cook = |name: &str, collision: Option<&str>| {
+        let project = Project::new(name);
+        project.write("props/crate.glb", &two_boxes());
+        let settings: Vec<_> = collision
+            .map(|mode| ("collision", text(mode)))
+            .into_iter()
+            .collect();
+        scene_meta(
+            &project,
+            "props/crate.glb",
+            Some(AssetId(0x0190_0000_0000_7000_8000_0000_0000_0043)),
+            &settings,
+        );
+        let mut cooker = project.cooker();
+        cooker.set_zstd_level(level);
+        let out = project.0.join("ship");
+        let target = CookTarget::pc_client();
+        let mut db = project.db();
+        cooker
+            .cook(&mut db, &target, CookMode::Development, None)
+            .unwrap();
+        license_everything(&mut db, &project.content());
+        let report = cooker
+            .cook(&mut db, &target, CookMode::Release, Some(&out))
+            .unwrap();
+        let package = report
+            .package
+            .clone()
+            .expect("a release cook writes a package");
+        let build_id = PackageReader::open(&package, VerifyMode::Always)
+            .unwrap()
+            .header()
+            .build_id;
+        (report, build_id)
+    };
+    let (with, with_id) = cook("release-collider", Some("hull"));
+    let (without, without_id) = cook("release-no-collider", None);
+    assert!(with.artifacts().any(|a| a.type_id == types::COLLIDER));
+    assert!(without.artifacts().all(|a| a.type_id != types::COLLIDER));
+    // Each id is its artifacts under the fields its collider count calls for, and not the other.
+    assert_eq!(with_id, expected(&with, true));
+    assert_ne!(
+        with_id,
+        expected(&with, false),
+        "the collider fingerprint is in the id"
+    );
+    assert_eq!(without_id, expected(&without, false));
+    assert_ne!(
+        without_id,
+        expected(&without, true),
+        "no collider, no fingerprint"
+    );
+    // The two field lists differ by exactly the collider format and cooker.
+    let mut fields = crate::cook::build_id_fields(level, false);
+    fields.push(euc_physics_format::FORMAT_VERSION.to_le_bytes().to_vec());
+    fields.push(euc_physics_cook::fingerprint().to_vec());
+    assert_eq!(fields, crate::cook::build_id_fields(level, true));
+    // Every artifact but the collider is the same in both cooks.
+    let others = |report: &crate::CookReport| {
+        report
+            .artifacts()
+            .filter(|a| a.type_id != types::COLLIDER)
+            .map(|a| (a.id, a.hash))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(others(&with), others(&without));
+}
+
 #[cfg(mesh)]
 #[test]
 fn build_id_names_collider_cooker() {
@@ -2978,9 +3070,10 @@ fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
     let target = CookTarget::editor();
     let png = cooker.source_key_hex(&db, &target, "chars/hero.png");
     let sheet = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
+    // Re-pinned with TEXTURE_PROCESSOR_VERSION 6 (APIPE-40): every source keys on it.
     assert_eq!(
         png,
-        "951b459bd2925ed6c470a80f6e87b2bf347bf262a0d3309da018a46416208dd3"
+        "d5e45397269444aec30be098e76d4d496b06077b195632f03b25566e7ec785a8"
     );
     assert_ne!(
         sheet,
@@ -3478,16 +3571,17 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
     assert_eq!(
         keys,
         [
-            "81b72cba6e341bd78ac95ab49c05ebb5a3224db36025074252a4c15e3cedf9a4",
-            "6fccb01aaae7e788c0e55f5588b246879bdae03ab3e6be3e62a2191d8aa87a6c",
+            "648d766c81751f9e3731b04cd58083686ccda9b550a85ad66aa3937daa9232ac",
+            "ecf61be94ae7a346eab339de7186f230a1e3854bf5c07ddf50629e3950f9174f",
             // The sound's key moved once with the codec fingerprint's PCM16 scale (APIPE-34).
             // All three moved with TEXTURE_PROCESSOR_VERSION 4 (LGT-33): every source keys on
-            // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7).
+            // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7)
+            // and version 6 (APIPE-40, BC6H nudges more modes).
             // A build without `opus` keys sounds on no Opus maths fingerprint (APIPE-41).
             if cfg!(feature = "opus") {
-                "c70fc9a0541ca57a20f45ea52d4e7873e728fe4d1f30f6e9cb86663e742dc1e7"
+                "f982db619526ad6f6e2e43001636b1390d7ec63c87555109893737054bac1a39"
             } else {
-                "7467365cf27b3a4ee28b7080a6f8827e2533e605af72351a01fbb45c7d702b34"
+                "69d70290e9f617cd242e304a4e2719bf12c85231babb456af5a186d246cc2910"
             },
         ]
     );

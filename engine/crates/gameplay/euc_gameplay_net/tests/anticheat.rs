@@ -486,12 +486,40 @@ fn assert_clean(watch: &Watch, ticks: u64, hz: u32, bots: usize) {
     }
 }
 
+/// The soak's hit counts and, beside them, the views refused as degraded (ACHT-17): a view a
+/// static dropped from physics' rewind window would have changed. The soak removes no static,
+/// so none is degraded and no claim is judged live for it.
+fn report_hits(scene: &Scene) {
+    let w = scene.server_world.lock().unwrap();
+    let Some(lag) = w.resource::<LagCompensator>() else {
+        return;
+    };
+    let s = lag.stats();
+    let v = s.verdicts;
+    println!(
+        "hits: {} claims ({} confirmed, {} adjusted, {} misses), {} projectile hits, {} unclaimed; \
+         views {} built, {} degraded, {} live fallbacks; degraded claims {}",
+        v.claims(),
+        v.confirmed,
+        v.adjusted,
+        v.misses,
+        v.projectile_hits,
+        v.unclaimed,
+        s.views,
+        s.degraded,
+        s.live_fallbacks,
+        v.degraded
+    );
+    assert_eq!((s.degraded, v.degraded), (0, 0), "{s:?}");
+}
+
 #[test]
 fn a_two_minute_soak_of_eight_bots_is_clean() {
     let mut scene = soak_scene(8);
     let watch = Watch::attach(&mut scene);
     let stamps = soak(&mut scene, 2 * 60 * u64::from(HZ));
     assert_clean(&watch, 2 * 60 * u64::from(HZ), HZ, 8);
+    report_hits(&scene);
     let rollbacks: Vec<u64> = (0..scene.clients.len())
         .map(|i| scene.rollbacks(i))
         .collect();
@@ -558,6 +586,7 @@ fn a_ten_minute_soak_of_eight_bots_is_clean() {
     let watch = Watch::attach(&mut scene);
     let stamps = soak(&mut scene, 10 * 60 * u64::from(HZ));
     assert_clean(&watch, 10 * 60 * u64::from(HZ), HZ, 8);
+    report_hits(&scene);
     let rollbacks: Vec<u64> = (0..scene.clients.len())
         .map(|i| scene.rollbacks(i))
         .collect();

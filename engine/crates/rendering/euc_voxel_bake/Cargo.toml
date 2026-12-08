@@ -11,7 +11,13 @@ publish.workspace = true
 side = "tool"
 ships = false
 
+[features]
+# The `voxel_*` agent tools (VOX-10), which the engine MCP server registers.
+tools = ["dep:euc_agent_surface", "dep:serde_json"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 # Provenance entries for the baked file (Origin::Procedural); L1.
 euc_asset_db = { workspace = true }
 # A bake runs in the ordinary cook as a source generator (PROC-22), and its images decode with
@@ -26,6 +32,8 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+euc_agent_surface = { workspace = true, features = ["host"] }
+serde_json = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -346,3 +346,53 @@ fn offscreen_emitter_not_drawn() {
     assert_eq!(vfx.stats().offscreen, 1);
     assert!(device.take_validation_errors().is_empty());
 }
+
+/// REND-46: a view no longer drawn frees the VFX feature's buffers for it (its gather and sort
+/// buffers and their groups) once the renderer says it is gone, so two views then one returns
+/// the device to its one-view counts.
+#[test]
+fn an_undrawn_view_frees_its_particle_buffers() {
+    let Some((mut r, vfx, _)) = setup() else {
+        return;
+    };
+    let system = load(
+        &vfx,
+        "SpawnBurst(at_s: 0.0, count: 200), Lifetime(min_s: 1000.0, max_s: 1000.0), \
+         ShapeSphere(radius_m: 0.25), InitSize(min_m: 0.1, max_m: 0.1), \
+         Sprite(blend: Alpha, soft_m: 0.0)",
+        1024,
+    );
+    vfx.spawn(SpawnVfx::new(system, WorldPos::ORIGIN, VfxSeed(5)))
+        .unwrap();
+    let first = camera();
+    let second = View::perspective(ViewId(7), at(4.0, 0.0, 0.0), 1.0, SIZE, SIZE)
+        .looking_at(WorldPos::ORIGIN);
+    let mut time = 0.0;
+    let mut frame = |r: &mut Renderer, views: &[View]| {
+        time += 1.0 / 60.0;
+        r.render(&FrameInput { views, time }).expect("frame");
+    };
+    let live = |r: &Renderer| {
+        let device = r.device();
+        device.wait_idle().expect("idle");
+        device.collect_garbage();
+        let m = device.memory_report();
+        (m.textures, m.buffers)
+    };
+    let one = std::slice::from_ref(&first);
+    for _ in 0..=euc_renderer::VIEW_KEEP_FRAMES + 1 {
+        frame(&mut r, one);
+    }
+    let alone = live(&r);
+    for _ in 0..3 {
+        frame(&mut r, &[first.clone(), second.clone()]);
+        assert!(r.last_report().passes.iter().any(|p| p == "view7/vfx.draw"));
+        let both = live(&r);
+        assert!(both.1 > alone.1, "{both:?} against {alone:?}");
+        for _ in 0..euc_renderer::VIEW_KEEP_FRAMES + 2 {
+            frame(&mut r, one);
+        }
+        assert_eq!(live(&r), alone, "back to the one-view counts");
+    }
+    assert!(r.device().take_validation_errors().is_empty());
+}

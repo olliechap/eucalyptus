@@ -9,7 +9,8 @@
 //! query, so a steady tick or frame allocates nothing.
 //!
 //! Only a world with a [`CameraLodViewer`] gets a viewer. [`GameplayPlugin`](crate::GameplayPlugin)
-//! puts one in every world, so an offline world has one too (ANIM-22); there is no setting.
+//! puts one in every world not already marked [`NetworkedAnimLod`], so an offline world has one
+//! too (ANIM-22); there is no setting.
 //! A game that wants no viewer removes the `CameraLodViewer` (and the `AnimLodViewer` too once
 //! a tick has written one), as on a client, and every character then runs at Full. `anim.lod_distances_m.*` tune where the rates change.
 //!
@@ -31,7 +32,8 @@
 //!
 //! A networked world is different. `euc_gameplay_net` inserts [`NetworkedAnimLod`] on both
 //! sides, and the offline pins then stand down: a server removes the `CameraLodViewer` (it
-//! evaluates every character at Full, dedicated or listen), and on a client
+//! evaluates every character at Full, dedicated or listen), or never gets one when
+//! `GameplayNetPlugin` was installed first (GAME-56), and on a client
 //! `gameplay_net.anim_lod_pin` owns the pins (the predicted pawns; remote pawns make no root
 //! motion and follow the server).
 //!

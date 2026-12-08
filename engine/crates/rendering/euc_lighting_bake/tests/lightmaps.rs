@@ -726,6 +726,26 @@ fn the_lightmap_bytes_are_pinned() {
     );
 }
 
+/// APIPE-40: the lightmap and capture bake steps write their blocks with the texture cook's
+/// encoders, so their versions in cache keys carry `TEXTURE_PROCESSOR_VERSION`: an encoder
+/// change re-keys them and a warm cache never serves the old encoder's bytes.
+#[test]
+fn the_bake_steps_key_on_the_texture_cooks_version() {
+    use euc_asset_pipeline::TEXTURE_PROCESSOR_VERSION;
+    use euc_ddc::CookStep;
+    use euc_lighting_bake::{
+        CaptureBakeStep, CAPTURE_BAKE_STEP_VERSION, LIGHTMAP_BAKE_STEP_VERSION,
+    };
+    assert_eq!(
+        LightmapBakeStep.version(),
+        (TEXTURE_PROCESSOR_VERSION << 16) | LIGHTMAP_BAKE_STEP_VERSION
+    );
+    assert_eq!(
+        CaptureBakeStep.version(),
+        (TEXTURE_PROCESSOR_VERSION << 16) | CAPTURE_BAKE_STEP_VERSION
+    );
+}
+
 fn assert_robust<T: PartialEq + std::fmt::Debug>(
     name: &str,
     value: &T,
@@ -912,4 +932,103 @@ fn authored_uvs_are_used_as_they_are() {
         "no texel right of the UVs is traced"
     );
     let _ = std::fs::remove_dir_all(&baker_dir);
+}
+
+/// A folded card: two unit quads meeting at a right angle along x, with one submesh, so the
+/// lightmap layout splits the shared edge's vertices into two charts.
+fn folded_card() -> euc_asset_pipeline::MeshIr {
+    use euc_asset_pipeline::ir::Submesh;
+    let mut mesh = euc_asset_pipeline::MeshIr {
+        name: "folded_card".into(),
+        positions: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ],
+        normals: vec![
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ],
+        indices: vec![0, 2, 1, 0, 3, 2, 0, 1, 4, 0, 4, 5],
+        ..Default::default()
+    };
+    mesh.submeshes = vec![Submesh {
+        first_index: 0,
+        index_count: 12,
+        material: Some(0),
+    }];
+    mesh
+}
+
+/// LGT-38: the lightmapped mesh step through the cook runner. The second run is a cache hit
+/// with the same bytes, a change to the mesh or to its UVs is a miss, and with verification on
+/// a hit is cooked again and agrees.
+#[test]
+fn the_lightmap_mesh_step_is_cached_and_strict() {
+    use euc_asset_pipeline::{decode_cooked_mesh, encode_cooked_mesh};
+    use euc_lighting_bake::lightmap_cooked_mesh;
+
+    let dir = scratch("mesh-step");
+    let source = folded_card();
+    let cooked = encode_cooked_mesh(&source).unwrap();
+    let layout = |mesh: &euc_asset_pipeline::MeshIr, texels: f32| {
+        generate_lightmap_uvs(&LightmapMesh::from_mesh(mesh, 0), &UvSettings::new(texels)).unwrap()
+    };
+    let uvs = layout(&source, 8.0);
+
+    let runner = runner_at(&dir, 2, 0);
+    let baker = LightmapBaker { runner: &runner };
+    let first = baker.mesh(&cooked, &uvs).unwrap();
+    assert!(!first.cache_hit);
+    assert_eq!(first.verified, None);
+    assert_eq!(first.bytes, lightmap_cooked_mesh(&cooked, &uvs).unwrap());
+    let lit = decode_cooked_mesh(&first.bytes).unwrap();
+    assert_eq!(lit.uv1, uvs.uvs);
+    assert_eq!(lit.indices.len(), source.indices.len());
+
+    let second = baker.mesh(&cooked, &uvs).unwrap();
+    assert!(second.cache_hit);
+    assert_eq!(second.key, first.key);
+    assert_eq!(second.bytes, first.bytes);
+
+    // Another mesh with the same triangles (one corner moved) misses.
+    let mut moved = source.clone();
+    moved.positions[2][1] = 0.25;
+    let moved_cooked = encode_cooked_mesh(&moved).unwrap();
+    let other_mesh = baker.mesh(&moved_cooked, &uvs).unwrap();
+    assert!(!other_mesh.cache_hit);
+    assert_ne!(other_mesh.key, first.key);
+    assert_ne!(other_mesh.bytes, first.bytes);
+
+    // Other UVs for the same mesh miss.
+    let finer = layout(&source, 32.0);
+    assert_ne!(finer.encode(), uvs.encode());
+    let other_uvs = baker.mesh(&cooked, &finer).unwrap();
+    assert!(!other_uvs.cache_hit);
+    assert_ne!(other_uvs.key, first.key);
+    assert_eq!(decode_cooked_mesh(&other_uvs.bytes).unwrap().uv1, finer.uvs);
+
+    // UVs laid out for another mesh are refused, not cooked into a stale entry.
+    let mut fewer = source.clone();
+    fewer.indices.truncate(6);
+    fewer.submeshes[0].index_count = 6;
+    let wrong = layout(&fewer, 8.0);
+    assert!(baker.mesh(&cooked, &wrong).is_err());
+
+    // With verification on, a hit is cooked again and agrees.
+    let checking = runner_at(&dir, 1, 100);
+    let verified = LightmapBaker { runner: &checking }
+        .mesh(&cooked, &uvs)
+        .unwrap();
+    assert!(verified.cache_hit);
+    assert_eq!(verified.verified, Some(true));
+    assert_eq!(verified.bytes, first.bytes);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -20,8 +20,8 @@
 //!   dropped release is a phantom, listed as such (NETC-39's).
 
 use euc_verify_bots::net_soak::{
-    judge, project_root, run, DownDrop, Fault, LateConfirm, ScriptedDrop, SoakBudgets, SoakConfig,
-    SoakReport, Spike, ENGINE_VALIDATORS, SCENE,
+    judge, project_root, run, DownDrop, Fault, HostStall, LateConfirm, ScriptedDrop, SoakBudgets,
+    SoakConfig, SoakReport, Spike, ENGINE_VALIDATORS, SCENE,
 };
 
 /// Simulated seconds of the short form (reviews/mcp10-ver05-plan-review.md, C5: 30 s when one
@@ -394,14 +394,16 @@ fn a_client_on_another_link_fails() {
     assert!(link[0].detail.contains("client 1 measured"));
 }
 
-/// NETC-28's scenario: client 0's link stalls at 400 ms for 2 ticks, 10 s in. The burst of
-/// states older than the window snaps, the states after it are skipped as from before the new
-/// history, and the client compares inside its history again. The whole run passes: the
-/// spiked client's snaps, skips, one resync and the shots it predicted before it compared
+/// NETC-28's scenario: client 0's link stalls at 400 ms for 2 ticks, 10 s in. Since NETC-45 the
+/// burst of states older than the ring is skipped, not snapped to, and the client compares
+/// inside its history again. Clock sync's resync after the spike still snaps the states ahead
+/// of the client's newest tick, which the skip does not cover. The whole run passes: the
+/// spiked client's skips, those snaps, one resync and the shots it predicted before it compared
 /// inside its history again are excused only inside the window, and everything else is judged.
-/// Before NETC-28 the client snapped on every state after it.
+/// Before NETC-28 the client snapped on every state after it; before NETC-45 it also snapped to
+/// the states older than the ring.
 #[test]
-fn a_latency_spike_snaps_once_and_the_client_recovers() {
+fn a_latency_spike_skips_the_old_states_and_the_client_recovers() {
     let mut config = SoakConfig::gate(4, 20, 1);
     let spike = Spike::netc28();
     config.spike = Some(spike);
@@ -409,8 +411,11 @@ fn a_latency_spike_snaps_once_and_the_client_recovers() {
     assert!(report.passed, "{}", report.summary());
     let c = &report.clients[0];
     let p = &c.prediction;
-    assert!(p.excused_snaps > 0, "{p:?}");
-    assert!(p.excused_before_history > 0, "{p:?}");
+    assert_eq!(p.too_old, 0, "{p:?}");
+    assert!(p.excused_too_old_skipped > 0, "{p:?}");
+    // The resync's snaps ahead, as on main (54 with the skip disabled; NETC-45's ruling,
+    // Addendum 1, A2; NETC-30).
+    assert_eq!(p.ahead, 54, "{p:?}");
     assert!(p.excused_resyncs <= 1, "{p:?}");
     assert_eq!(
         (p.late_too_old, p.late_ahead, p.late_stale_skips),
@@ -448,6 +453,79 @@ fn a_latency_spike_snaps_once_and_the_client_recovers() {
         );
         assert_eq!(c.shots_unfired_excused, 0, "client {}", c.client);
     }
+}
+
+/// NETC-45's fixture: run 4's whole-host stall. The server runs no frame for 13 frames, so all
+/// 16 clients hear nothing, then catches up 8 ticks a frame; client 0's frames pause for 165 ms
+/// inside that, then it runs one long frame. The first states back are older than every
+/// client's ring. Each client skips
+/// them, compares inside its history again, and the `prediction` row passes with nothing
+/// excused. Before NETC-45 the clients snapped after the warm-up and the row failed.
+#[test]
+fn a_whole_host_stall_skips_the_old_states_and_the_prediction_row_passes() {
+    let mut config = SoakConfig::gate(16, 15, 1);
+    let stall = HostStall::netc45();
+    config.stall = Some(stall);
+    let report = run(&config, &budgets());
+    let summary = report.summary();
+    // The prediction row passes. The stall still fails two other rows, neither NETC-45's and
+    // both reported, not fixed, here: one hit confirm over its limit during the unexcused stall
+    // (verification's open items) and unfired shots (NETC-43). The loopback soak is
+    // deterministic, so any other row failing is a new regression.
+    let mut failed = criteria(&report);
+    failed.sort_unstable();
+    failed.dedup();
+    assert_eq!(
+        failed,
+        ["hit_confirms", "unfired_shots"],
+        "{:?}\n{summary}",
+        report.failures
+    );
+    let mut skipped = 0;
+    for c in &report.clients {
+        let p = &c.prediction;
+        assert_eq!(
+            (p.late_too_old, p.late_ahead, p.late_skips_past_deadline),
+            (0, 0, 0),
+            "client {}: {p:?}",
+            c.client
+        );
+        assert_eq!(
+            p.skip_windows, p.skip_windows_recovered,
+            "client {}: {p:?}",
+            c.client
+        );
+        assert!(
+            p.longest_skip_window_ticks <= p.ring_ticks,
+            "client {}: {p:?}",
+            c.client
+        );
+        skipped += usize::from(p.too_old_skipped > 0);
+    }
+    // The stall reached most clients past their ring. Client 0's own pause dropped ticks of its
+    // prediction, so its states came back inside its ring.
+    assert!(skipped >= report.clients.len() / 2, "{skipped}: {summary}");
+    println!("{summary}");
+}
+
+/// NETC-54: the same stall with the server's 14 ticks run in one long frame, as `App::run_server`
+/// does: it runs the kernel's catch-up of 8 and drops 6, so every state arrives 6 ticks older
+/// until clock sync takes the lead down, longer than a skip window, and the clients snap.
+#[test]
+#[ignore = "NETC-54"]
+fn a_host_stall_that_drops_server_ticks_does_not_snap() {
+    let mut config = SoakConfig::gate(16, 15, 1);
+    config.stall = Some(HostStall {
+        server_catch_up: false,
+        ..HostStall::netc45()
+    });
+    let report = run(&config, &budgets());
+    assert!(
+        !criteria(&report).contains(&"prediction"),
+        "{:?}\n{}",
+        report.failures,
+        report.summary()
+    );
 }
 
 #[test]

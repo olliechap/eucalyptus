@@ -183,11 +183,17 @@ pub use relevancy::{
     RelevancyExplanation, RelevancyMode, RelevancyPolicy, RelevancyVerdict, RelevancyVerdicts,
     ViewPoint, CELL_SIZE_M, MAX_PARENT_DEPTH,
 };
+pub use replay::keyframe::{
+    keyframe_hook_id, KeyframeOut, KeyframeSink, KeyframeSource, KeyframeSourceStatus,
+    KEYFRAME_EXT_MAX_BYTES, KEYFRAME_EXT_MAX_BYTES_RANGE, MAX_KEYFRAME_HOOK_NAME_BYTES,
+    MAX_KEYFRAME_RECORD_BYTES,
+};
 pub use replay::{
     reads_as_personal, ReplayDesc, ReplayHeader, ReplayManifest, ReplayOut, ReplayReader,
     ReplayRequest, ReplaySource, WhenBehind, BLOCK_BYTES, KEYFRAME_SECONDS, MAX_BLOCK_BYTES,
-    MAX_BUILD_ID_BYTES, MAX_CHUNK_TICKS, MAX_REPLAY_MESSAGE_BYTES, MAX_TICK_MESSAGES,
-    PERSONAL_WORDS, REPLAY_FORMAT_VERSION,
+    MAX_BUILD_ID_BYTES, MAX_CHUNK_TICKS, MAX_POOL_BUFFERS, MAX_REPLAY_MESSAGE_BYTES,
+    MAX_TICK_MESSAGES, PERSONAL_WORDS, REPLAY_FORMAT_VERSION, REPLAY_HEADROOM_S,
+    REPLAY_HEADROOM_S_RANGE,
 };
 #[doc(hidden)]
 pub use rpc::{ProbeOpaque, ProbeReflected, TypeProbe};
@@ -291,6 +297,12 @@ pub enum ReplicationError {
     /// [`ReplicationClient::add_sink`] after the first `receive`, or past 255 sinks.
     #[error("replication sinks are added before the first receive, at most 255")]
     SinksClosed,
+    /// A keyframe source or sink registered after recording or playback started (REPL-41).
+    #[error("keyframe hooks are registered before recording or playback starts")]
+    KeyframeHooksClosed,
+    /// A keyframe hook whose id another already has, or whose name is empty or too long.
+    #[error("keyframe hook: {0}")]
+    KeyframeHook(String),
     /// [`ReplicationClient::notify`] after the first `receive`.
     #[error("replication change events are turned on before the first receive")]
     NotifyClosed,

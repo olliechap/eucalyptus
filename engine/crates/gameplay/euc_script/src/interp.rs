@@ -253,7 +253,7 @@ impl<C> Frame<'_, C> {
         }
     }
 
-    /// A register read in place with one of [`rt`](crate::compiled::rt)'s value readers, which
+    /// A register read in place with one of [`rt`]'s value readers, which
     /// give the type's zero for a value of another type; `Bool(false)` past the end.
     #[inline]
     fn read<T>(&self, reg: Reg, of: impl Fn(&Value) -> T) -> T {
@@ -524,7 +524,7 @@ impl<C> Frame<'_, C> {
         self.env.game_seconds
     }
 
-    /// Graph variable `var` read in place with one of [`rt`](crate::compiled::rt)'s value
+    /// Graph variable `var` read in place with one of [`rt`]'s value
     /// readers (SCRIPT-28): [`Self::var`] without copying the value.
     #[inline]
     pub fn var_as<T>(&self, var: u32, of: fn(&Value) -> T) -> Result<T, String> {

@@ -1656,7 +1656,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-17 | todo |
+| P4m | S | SCRIPT-17 | review |
 
 **Scope.** Filed by the review of PR #804 (`reviews/p4m-b13a-pr804-review.md` S1). SCRIPT-15's
 names and SCRIPT-17's type info copies and access lists are deduplicated by sets that are statics
@@ -1669,6 +1669,29 @@ already grew by goes (the loader, thread-locals or the host's own per-load state
 record it. Test: `plugin_host --leak` reports no growth of the copies after the first load.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
+**Built (review).** Measured with `plugin_host --leak 2000` on the fixture (debug, Linux x86-64), and with valgrind memcheck (`--keep-debuginfo=yes`, so an unloaded library's frames keep their names) over 10 and 60 reloads.
+
+| Per reload | Before (main acf1285b) | After |
+|---|---|---|
+| New copies of what the plugin registers | 774 bytes (2,505 heap bytes with the library's set nodes) | 0 bytes over 2,010 reloads |
+| Heap lost (valgrind, definitely lost) | 13,001 bytes | 0 bytes (16 bytes once, not per reload) |
+| Resident growth | 17,807 bytes | 4,098 bytes |
+
+- **The copies' interners are the world's.** `euc_ecs`'s `World` holds an `Interners` (private): function pointers to `intern`, `intern_list` and `euc_reflect::detached`, filled by `World::new` with the functions of the copy of `euc_ecs` that ran it. Every registration path calls through them: `register_component`, `register_reflected`, `register_reflect`, `register_reflect_resource`, `add_system_between` and `push_system` (the system's name, access lists, anchors and its query access's type names; `query::Access::interned` takes the interner). The host makes the worlds a plugin registers into (`load_plugin`, `swap_plugin` and the world setup), so a library's registration, compiled into its own copy of `euc_ecs`, makes its copies in the host's sets: a reload is handed the first load's copies, and copies are bounded by the distinct descriptions the process has seen. `intern` is no longer `pub(crate)`; nothing calls the sets directly. The pointers are read only at registration, never on a tick, so the hot path is unchanged and allocates nothing. A world a library makes with its own `World::new` would use the library's sets; no host path does that.
+- **Where the 15.1 KB went** (valgrind; resident figures from `/proc/self/statm`):
+  - 10,496 bytes: `euc_memory`'s budget state. `MemorySystem::state` built it on the heap on first use, in a `OnceLock` static (`reserved`, `subtree`, `refused` and `tag_levels`, 256 entries each). The library's copy of `euc_memory` built its own the first time the fixture's system allocated a chunk (`AlignedBlock::new_zeroed` reserves against it), and the unload dropped the static that pointed to it. **Fixed:** the state is a `Mutex` static with fixed arrays, built at compile time, so a library's copy is part of its image and is unmapped with it; behaviour and API are unchanged.
+  - 4,096 bytes, one page: mimalloc's C code, which `euc_memory` links into every library. Its process constructor (`mi_process_attach` → `_mi_page_map_init`) runs at each `dlopen` and maps a 2,359,296-byte `MAP_NORESERVE` page map that nothing unmaps at `dlclose` (strace: one such mapping left per load, 412 after 411 loads with the host's own; `strace -k` names the stack). The page it touches stays resident, and 2.25 MB of address space is reserved per reload. **Recorded, not fixed:** it is third-party initialisation of a library the plugin does not allocate with (a plugin library uses the system allocator, SCRIPT-14). Not linking mimalloc into a plugin library needs a feature on `euc_memory` that the game's `cdylib` build turns off, which is a build-shape decision for the memory and scripting owners.
+  - The rest of the old figure is the allocator's overhead for those blocks. The loader, thread-locals and the host's own per-load state leave nothing per reload: valgrind finds no other block lost or still reachable that grows with the reload count, and the loader's mappings other than mimalloc's are all unmapped.
+- **ABI and goldens.** `PLUGIN_ABI` (2) and `BUILD_FINGERPRINT` are unchanged: the entry point's signature does not change, and `World`'s layout, which gains one field, is covered by the existing rule that host and library are built from the same source by the same compiler (SCRIPT-14). No golden moves. The fingerprint hashes the toolchain, flags, features and `Cargo.lock`, not the engine's source, so a library built from an older engine checkout with the same lock would still be accepted with a different `World` layout; that was already true for any change to `World` and is not changed here.
+- **Tests.**
+  - `euc_script` `tests/plugin_reload.rs` `each_reload_leaks_only_the_copies_of_one_load` now asserts that `plugin_host --leak 200` reports `new copies 0 bytes` (each name, access list and description it reads from the world, counted by address, over 210 reloads), as well as the copies' size; before this change the same count was 774 bytes a reload. `type_info_and_access_taken_from_a_library_plugins_world_outlive_the_library` also checks that the second load is handed the first load's `TypeInfo` copy (`reloaded same copy true`).
+  - `euc_ecs` `registration_copies_through_the_worlds_interners`: a world whose interners count their calls registers a reflected component, a named component, a reflected resource and three systems (one with anchors, one a function system), and every copy goes through them (two type descriptions, six access lists, the names); a world from `World::new` names this crate's own `intern`.
+  - `euc_memory`'s tests pass with the static state.
+
+Still open:
+- mimalloc's page map, 4 KB resident and 2.25 MB of address space per reload, as above.
+- Person check: memory owner, `euc_memory`'s budget state moved from a heap `OnceLock` to a static (`budget.rs`); no behaviour change.
 
 ### SCRIPT-24 Graph Rust at cook time
 
@@ -1876,7 +1899,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | SCRIPT-24 | todo |
+| P4 | S | SCRIPT-24 | review |
 
 **Scope.** Filed by SCRIPT-24, which built `script_emit_rust` behind
 `ScriptSurface::with_emit_tool`. `euc_engine_mcp` builds its script surface with the tool on;
@@ -1887,6 +1910,9 @@ the tool `script.emit_rust` with `{program_id}`; the built tool also takes `grap
 `context`.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) Agent surface.
+
+**Built (review).** `euc_engine_mcp` registers `ScriptSurface::new(root).with_emit_tool()`, so the engine server lists `script_emit_rust`. `catalogue.json` is regenerated, `docs/agents.md`'s `script` rows gain the tool, VER-27's DocFreshness baseline drops `script_emit_rust` from the scripting spec's unbuilt names (blessed; the baseline change is a person check), and the spec's tool table names `{graph}`, `name` and `context` beside `{program_id}`.
+
 
 ### SCRIPT-25 Compiled-only graphs in shipping
 
@@ -2541,6 +2567,129 @@ Still open:
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting", Performance
 budgets.
+
+### SCRIPT-29 A plugin's build fingerprint covers the engine source
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | SCRIPT-23 | review |
+
+**Scope.** Filed by the review of PR #926 (`reviews/p4m-pr926-review-a.md` C3). `BUILD_FINGERPRINT`
+hashes the toolchain, target, profile, flags, features and `Cargo.lock`, but not the engine's
+own source. A plugin built against an older path checkout of the `euc_*` crates, with the same
+lock, passes the header check while its `World` (or any engine type it shares with the host)
+has a different layout; since SCRIPT-23 the library calls the host's interners through
+pointers it reads from that `World`, so a layout change reaches an indirect call. Fold a hash of
+the engine source the host was built from (the `euc_*` crates a plugin links) into the
+fingerprint, computed at build time without reading the network, or, if that cannot be made
+stable across checkouts of the same commit, state the limit where `PLUGIN_ABI` and the
+fingerprint are documented. Test: a library built from a changed `euc_ecs` source is refused
+with the same error as a toolchain mismatch.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins), SCRIPT-14, SCRIPT-23.
+
+**Built (review).**
+- *What is hashed.* `euc_script`'s build script (fingerprint scheme 2) adds the engine source to
+  `BUILD_FINGERPRINT`: `src/engine_source.rs`, included by the build script with `#[path]` and
+  compiled into the crate only for its tests, follows every `euc_*` key in `euc_script`'s
+  dependency tables other than `[dev-dependencies]` (target tables and `[dependencies.euc_x]`
+  included, optional ones too), resolved through `[workspace.dependencies]` `path` entries,
+  transitively, and hashes each crate's `Cargo.toml`, `build.rs` and every file under `src/`, by
+  workspace-relative path and length-framed bytes, with `\r\n` read as `\n`. Hidden files and
+  editor leftovers (names ending `~`, `.orig`, `.rej`, `.bak` or `.swp`) are skipped, so a
+  `.DS_Store` or a backup does not make a host and plugin of one commit refuse each other
+  (review S2; `include_str!` of such a file would need it renamed). No network, no new
+  dependency (blake3 was already the build script's), and the same bytes for any checkout of one
+  commit. Each crate's `Cargo.toml`, `build.rs` and `src/` are `rerun-if-changed`, so the
+  fingerprint follows an edit; a failed walk reruns on the workspace manifest and the crate's
+  own folder, so a repaired checkout is read again (L1). The build script also emits the walk's
+  own digest as `ENGINE_SOURCE_DIGEST`, which a test recomputes (L3).
+- *Refusal.* A library built against another engine checkout with the same lock carries another
+  fingerprint, and `DynLib::create_plugin` refuses it with the same `fingerprint mismatch` as a
+  toolchain change, whose message now names engine source (L2) (`library_with_wrong_fingerprint_is_refused_and_nothing_changes`).
+- *Limits, documented in `plugin.rs`:* the closure is `euc_script`'s, not the plugin's, so an
+  engine crate a plugin links that `euc_script` does not is not covered (SCRIPT-30, since built, covers the whole engine); a file outside a crate's `src/` that the crate includes is
+  not hashed; a `euc_*` dependency the workspace manifest gives no path for is hashed by name,
+  with a build warning; a walk that fails is hashed as a failure, so such a build's plugins are
+  refused rather than trusted.
+
+Tests: `the_walk_follows_linked_engine_crates_and_skips_test_only_ones`,
+`a_changed_linked_source_changes_the_fingerprint_input_and_nothing_else_does` (a linked crate's
+layout change and an added file change it; a test-only crate, a test file, `\r\n`, hidden files
+and editor leftovers do not),
+`a_dependency_the_workspace_cannot_place_is_named`,
+`the_built_fingerprint_holds_this_walk_s_digest`, and
+`this_crate_s_fingerprint_covers_the_engine_crates_it_links` (`euc_ecs`, `euc_kernel`,
+`euc_memory` and `euc_platform` in, `euc_verify_harness` out). By hand: a comment appended to
+`euc_ecs/src/lib.rs` changed the built `BUILD_FINGERPRINT`, and reverting it restored it. The
+plugin reload tests still pass, since the fixture and host are built from one source. Checks:
+`cargo test -p euc_script`; clippy with and without default features; `cargo run -p xtask --
+ci`. Not done: an end-to-end test that builds a plugin library from a modified copy of the
+engine, which would build the engine twice.
+
+### SCRIPT-30 A plugin's fingerprint covers every engine crate it links
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | SCRIPT-29 | review |
+
+**Scope.** Filed by the review of PR #942 (`reviews/p4m-pr942-review.md` S1). SCRIPT-29 hashes
+the source of `euc_script`'s own `euc_*` closure (12 crates), but a plugin also links engine
+crates `euc_script` does not, such as `euc_gameplay` or `euc_physics`. rustc's `TypeId` depends
+on the crate name and Cargo's metadata, not its source, so a plugin built against another
+checkout of such a crate can register a component under the host's `TypeId` with another
+layout. Cover them: either hash every `euc_*` `path` entry of the workspace manifest (about
+1,500 files and 29 MiB at the time of the review), or have the plugin crate's own build helper
+emit a fingerprint over the crates it links. Measure the build-time cost of the chosen way
+(`euc_script` and what depends on it rerun their build script on any engine edit if the whole
+engine is hashed). Test: a library built against a changed source of an engine crate outside
+`euc_script`'s closure is refused with the fingerprint mismatch.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins), SCRIPT-29.
+
+**Built (review).**
+- *The way chosen: the whole engine.* `engine_source` now seeds its walk with every `euc_*`
+  crate the workspace manifest's `[workspace.dependencies]` places by `path`, then the root, and
+  follows the `euc_*` crates any of them link as before, so a linked crate with no path is still
+  named in `missing`; a placed crate with no `Cargo.toml` is named there too. A plugin's own
+  build helper was not chosen: the host cannot know, at its build, which crates a plugin will
+  link, so it would need a fingerprint per crate set.
+- *Cost, measured.* 108 crates, about 30 MB of `Cargo.toml`, `build.rs` and `src/`, hashed by the
+  build script in about 1.4 s (an unoptimised build script, as Cargo builds them in every
+  profile). Only four crates depend on `euc_script` (`euc_script`, `euc_script_bindgen`,
+  `euc_script_engine_api`, `euc_engine_mcp`), so an edit to any engine crate now also reruns the
+  build script and rebuilds those: `cargo build -p euc_script` after an edit to `euc_physics`,
+  which it does not link, took 2.2 s; with nothing changed, 0.18 s (no always-dirty rerun).
+- *Docs.* `plugin.rs`, the build script and `engine_source.rs` say the whole engine is covered.
+
+Tests: `the_walk_covers_every_engine_crate_the_workspace_places` (a crate the root only
+dev-depends on is covered), `a_changed_engine_source_changes_the_fingerprint_input_and_nothing_else_does`
+(now also: a change to a crate outside the root's closure changes it),
+`a_placed_crate_with_no_manifest_is_named`, and `this_crate_s_fingerprint_covers_the_whole_engine`
+(`euc_gameplay`, `euc_physics` and `euc_verify_harness` in, and as many crates as the workspace
+places). `the_built_fingerprint_holds_this_walk_s_digest` still ties the build script to the
+walk. Not done, as for SCRIPT-29: an end-to-end test that builds a plugin library against a
+modified copy of the engine.
+
+### SCRIPT-31 The plugin host keeps a plugin that holds a replay keyframe hook
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | REPL-41 | todo |
+
+**Scope.** Filed by the review of REPL-41's draft (`reviews/p4m-repl41-draft-review.md` F2).
+A replay keyframe source or sink (`ReplicationServer::add_keyframe_source`,
+`ReplicationClient::add_keyframe_sink`) is a plain `fn`, which a native plugin can register.
+REPL-41's ruling R4 says a plugin that registered one is not unloaded while the replication
+server or client that holds it lives, but that is only documented: nothing in the plugin host
+enforces it, so an unload would leave a hook pointing into an unmapped library. Have
+`ScriptHost::unload_plugin` refuse, with an error naming the hook, while a replication server or
+client holds a keyframe hook whose `fn` lies in the plugin's library, or have the replication
+hooks hold a guard the host checks. Test: a plugin that registered a keyframe source is refused
+an unload until the server is dropped, and unloads after.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins);
+[replication.md](../../modules/networking/replication.md) (keyframe hooks).
 
 ## Module rules for implementers
 

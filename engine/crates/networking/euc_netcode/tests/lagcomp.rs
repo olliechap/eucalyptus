@@ -604,7 +604,8 @@ fn the_rewound_time_of_a_clamped_shot_is_the_view_it_used() {
 }
 
 /// NETC-52: a view, or a cover check, taken at a time a static dropped from physics' window
-/// would have changed counts in `degraded`; with no static dropped it stays 0.
+/// would have changed counts in `degraded`; with no static dropped it stays 0. ACHT-17: such a
+/// shot's view is refused with `DegradedView`.
 #[test]
 fn views_taken_while_the_window_has_dropped_a_static_are_degraded() {
     let jobs = JobSystem::new(0);
@@ -655,7 +656,12 @@ fn views_taken_while_the_window_has_dropped_a_static_are_degraded() {
         0,
         "the newest view is after the removal"
     );
-    lag.view_back(&physics, 5.0).unwrap();
+    // ACHT-17: a shot's view before the removal is refused, not judged through.
+    let refused = lag.view_back(&physics, 5.0);
+    assert!(
+        matches!(refused, Err(NetcodeError::DegradedView { .. })),
+        "{refused:?}"
+    );
     assert_eq!(lag.stats().degraded, 1, "a view before the removal");
     let before = (0..=6u64)
         .filter(|k| rewind.misses_dropped_static(TickTime::new(newest - k, 0.0)))
@@ -663,6 +669,7 @@ fn views_taken_while_the_window_has_dropped_a_static_are_degraded() {
     assert_eq!(before, 6, "every cover view but the newest");
     lag.cover_views(&physics).unwrap();
     assert_eq!(lag.stats().degraded, 1 + before);
-    assert_eq!(lag.stats().views, 8 + 2 + 7);
+    // The cover views are still built: they only ever refuse a hit.
+    assert_eq!(lag.stats().views, 8 + 1 + 7);
     assert_eq!(lag.stats().view_failures, 0);
 }

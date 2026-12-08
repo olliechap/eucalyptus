@@ -35,8 +35,8 @@ pub use query::{
 pub use removals::Removal;
 pub use rollback::{ColumnRestore, ColumnSnapshot, RollbackSet, RollbackSetBuilder};
 pub use system::{
-    Commands, EventReader, EventWriter, IntoSystem, Local, Pool, Query, Res, ResMut, RunInfo,
-    SpawnCommands, System, SystemParam,
+    Commands, EventReader, EventWriter, IntoSystem, Local, Pool, Prepared, Query, Res, ResMut,
+    RunInfo, SpawnCommands, System, SystemParam,
 };
 
 use std::any::{Any, TypeId};
@@ -412,9 +412,10 @@ pub enum EcsError {
 /// hands them back as `&'static str`. Names a plugin library passes point into that library,
 /// which is unmapped when it unloads, so the world stores this copy instead: it is on the heap,
 /// which a library's unload does not touch. Names are registered once per type or system, so
-/// the copies are bounded by the distinct names the process has seen (and, in development,
-/// once more per library load, since a library carries its own copy of this function's set).
-pub(crate) fn intern(name: &'static str) -> &'static str {
+/// the copies are bounded by the distinct names the process has seen. A world reaches this
+/// function through [`Interners`], which [`World::new`] fills, so a plugin library that
+/// registers into the host's world uses the host's set, not its own copy of it (SCRIPT-23).
+fn intern(name: &'static str) -> &'static str {
     static NAMES: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
     let mut names = NAMES
@@ -449,12 +450,42 @@ fn intern_list(names: &'static [&'static str]) -> &'static [&'static str] {
     copy
 }
 
-/// A copy of `desc` that holds only interned names (SCRIPT-15, SCRIPT-17).
-fn interned_desc(desc: SystemDesc) -> SystemDesc {
-    SystemDesc {
-        name: intern(desc.name),
-        reads: intern_list(desc.reads),
-        writes: intern_list(desc.writes),
+/// Where a world makes its copies of the names, access lists and type descriptions it is given
+/// (SCRIPT-15, SCRIPT-17): [`intern`], [`intern_list`] and [`euc_reflect::detached`], as the
+/// copy of this crate that ran [`World::new`] compiled them (SCRIPT-23).
+///
+/// Each of those keeps its copies in a set that is a static of the crate that holds it. A plugin
+/// library links its own copy of `euc_ecs` and `euc_reflect`, so had its registration called
+/// them directly, every load of the library would start from an empty set and leak one more
+/// copy of everything it registers. Registration calls through the world's pointers instead,
+/// which name the host's functions when the host made the world, so copies are shared across
+/// loads and bounded by the distinct descriptions the process has seen. Only registration reads
+/// them; no tick does.
+///
+/// A world a library makes with its own `World::new` holds that library's functions, like its
+/// systems' closures and vtables, so it must not outlive the library.
+#[derive(Clone, Copy)]
+struct Interners {
+    name: fn(&'static str) -> &'static str,
+    list: fn(&'static [&'static str]) -> &'static [&'static str],
+    type_info: fn(&'static euc_reflect::TypeInfo) -> &'static euc_reflect::TypeInfo,
+}
+
+impl Interners {
+    /// This copy of the crate's own functions.
+    const OWN: Self = Self {
+        name: intern,
+        list: intern_list,
+        type_info: euc_reflect::detached,
+    };
+
+    /// A copy of `desc` that holds only interned names (SCRIPT-15, SCRIPT-17).
+    fn desc(self, desc: SystemDesc) -> SystemDesc {
+        SystemDesc {
+            name: (self.name)(desc.name),
+            reads: (self.list)(desc.reads),
+            writes: (self.list)(desc.writes),
+        }
     }
 }
 
@@ -527,6 +558,9 @@ pub(crate) struct ReflectReg {
     info: euc_reflect::TypeRef,
     get: fn(&World, Entity) -> Option<euc_reflect::Value>,
     set: fn(&mut World, Entity, &euc_reflect::Value) -> Result<(), EcsError>,
+    /// Removes the component through [`World::remove`], so hooks, removal records and the
+    /// `Children` guard apply as for a typed removal (ECS-28).
+    remove: fn(&mut World, Entity) -> Result<(), EcsError>,
     stamp: fn(&World, Entity) -> Option<u32>,
 }
 
@@ -616,58 +650,61 @@ struct WaveSlot {
     done: bool,
 }
 
-/// Claims every slot's parameters from one pool split off `world`, then runs the calls at once
-/// on `jobs` (or in order without a pool) and waits for them all. Each call is a kernel job
-/// named after its system, so the kernel's profiler hooks time every system.
+/// Claims each slot's parameters from one pool split off `world` and runs the system at once on
+/// `jobs` (or in order without a pool), then waits for them all. Each run is a kernel job named
+/// after its system, so the kernel's profiler hooks time every system.
 fn run_prepared<'a>(
     world: &'a mut World,
     slots: &'a mut [WaveSlot],
     jobs: Option<&euc_kernel::JobSystem>,
 ) {
     let mut pool = system::Pool::new(world);
-    let mut calls = Vec::with_capacity(slots.len());
-    for slot in slots.iter_mut() {
-        let WaveSlot {
-            name,
-            tick,
-            body,
-            nanos,
-            done,
-            ..
-        } = slot;
-        let call = body
-            .prepare(&mut pool, *tick)
-            .expect("a parallel wave holds only function systems");
-        calls.push((*name, nanos, done, call));
-    }
-    let timed = |name: &'static str,
-                 nanos: &mut u128,
-                 done: &mut bool,
-                 call: Box<dyn FnOnce() + Send + 'a>| {
-        let start = euc_kernel::Stopwatch::start();
-        named_panic(name, call);
-        *nanos = start.elapsed().as_nanos();
-        *done = true;
-    };
+    // One slot per system for its prepared run, from a list the world keeps (ECS-35).
+    let mut prepared = pool.prepared_slots(slots.len());
+    // Each system is prepared just before its job is spawned (ECS-33). The claims are disjoint
+    // (the planner put only non-conflicting systems in the wave), so a system that already runs
+    // never sees a later system's claim.
+    let mut runs = slots
+        .iter_mut()
+        .zip(prepared.iter_mut())
+        .map(|(slot, place)| {
+            *place = Some(
+                slot.body
+                    .prepare(&mut pool, slot.tick)
+                    .expect("a parallel wave holds only function systems"),
+            );
+            (slot, place)
+        });
     match jobs {
         Some(jobs) => jobs.scope(|scope| {
-            for (name, nanos, done, call) in calls {
+            for (slot, place) in runs.by_ref() {
                 let desc = euc_kernel::JobDesc {
-                    name,
+                    name: slot.name,
                     priority: euc_kernel::TaskPriority::Normal,
                     tag: MemTag::Ecs,
                 };
-                // Never boxed: the capture (the name, two `&mut`, the system's box and
-                // `&timed`) fits the kernel's inline job slot, checked at compile time (KERN-34).
-                scope.spawn_inline(desc, move || timed(name, nanos, done, call));
+                // Never boxed, and nothing in it is: the capture (the slot, which holds the
+                // system, and its prepared run's place) fits the kernel's inline job slot,
+                // checked at compile time (KERN-34, ECS-35).
+                scope.spawn_inline(desc, move || run_timed(slot, place));
             }
         }),
         None => {
-            for (name, nanos, done, call) in calls {
-                timed(name, nanos, done, call);
+            for (slot, place) in runs {
+                run_timed(slot, place);
             }
         }
     }
+    pool.keep_prepared_slots(prepared);
+}
+
+/// Runs a wave slot's system with its prepared parameters, timing it.
+fn run_timed(slot: &mut WaveSlot, place: &mut Option<system::Prepared<'_>>) {
+    let prepared = place.take().expect("prepared before its job was spawned");
+    let start = euc_kernel::Stopwatch::start();
+    named_panic(slot.name, || slot.body.run_prepared(prepared));
+    slot.nanos = start.elapsed().as_nanos();
+    slot.done = true;
 }
 
 /// Runs `f`; a panic inside it panics again with the system's name in front.
@@ -683,6 +720,29 @@ fn named_panic<R>(name: &str, f: impl FnOnce() -> R) -> R {
             panic!("system {name} panicked: {message}");
         }
     }
+}
+
+/// A schedule's systems in order and packed into waves, for one executor mode (ECS-33). The
+/// order and waves depend only on each system's label, name, anchors, access and kind, all set
+/// when it is pushed, so a plan stands until the schedule version moves.
+struct Plan {
+    label: ScheduleLabel,
+    mode: ExecutorMode,
+    /// [`World::schedule_version`] when it was planned.
+    version: u64,
+    order: Vec<usize>,
+    waves: Vec<Vec<usize>>,
+    /// The waves by system name, for [`World::last_plan`].
+    names: Vec<Vec<&'static str>>,
+}
+
+/// The lists one schedule run fills and empties, kept in the world between runs so a warm run
+/// reuses their capacity (ECS-33). A run that panics leaves fresh ones behind.
+#[derive(Default)]
+struct RunLists {
+    ran: Vec<(usize, SyncItem)>,
+    sync: Vec<SyncItem>,
+    slots: Vec<WaveSlot>,
 }
 
 /// What a schedule run applies at its sync point, in system order.
@@ -708,6 +768,9 @@ struct SystemEntry {
     body: Body,
     /// A function system's parameter access; `None` for systems that take the world.
     access: Option<query::Access>,
+    /// Added with `add_fn_system*` (`Body::Boxed`), recorded at push: the planner reads this,
+    /// not `body`, which a run swaps out while the system runs (ECS-33).
+    boxed: bool,
     nanos: u128,
 }
 
@@ -781,7 +844,18 @@ pub struct World {
     executor: ExecutorMode,
     /// The pool parallel waves run on; without one they run on the calling thread.
     jobs: Option<Arc<euc_kernel::JobSystem>>,
-    last_waves: Vec<Vec<&'static str>>,
+    /// Each schedule's order and waves (ECS-33), planned once and kept until a system is added.
+    plans: Vec<Plan>,
+    /// The plan [`Self::last_plan`] shows: the last schedule run's label and mode.
+    last_run: Option<(ScheduleLabel, ExecutorMode)>,
+    /// Bumped by every change to the systems a plan reads: each push, and any future remove,
+    /// replace or relabel. A cached plan stands while it is unchanged (ECS-33).
+    schedule_version: u64,
+    /// Lists a schedule run fills and empties, kept so a warm run reuses them (ECS-33).
+    run_lists: RunLists,
+    /// The lists a function system's run splits the world into, kept so a warm run reuses
+    /// them (ECS-35).
+    pool_buffers: system::PoolBuffers,
     tag: MemTag,
     /// Bumped when the table list is rebuilt, so cached query matches start again.
     archetype_epoch: u64,
@@ -797,6 +871,8 @@ pub struct World {
     /// Reused by [`World::restore_columns`], so a steady-state restore allocates nothing.
     rollback_scratch: rollback::Scratch,
     removal_capacity: usize,
+    /// The copies' interners, the host's when the host made this world (SCRIPT-23).
+    interners: Interners,
 }
 
 impl World {
@@ -826,7 +902,11 @@ impl World {
             change_tick: AtomicU64::new(1),
             executor: ExecutorMode::Deterministic,
             jobs: None,
-            last_waves: Vec::new(),
+            plans: Vec::new(),
+            last_run: None,
+            schedule_version: 0,
+            run_lists: RunLists::default(),
+            pool_buffers: system::PoolBuffers::default(),
             tag: MemTag::Ecs,
             archetype_epoch: 0,
             guids: BTreeMap::new(),
@@ -834,6 +914,7 @@ impl World {
             removals: None,
             rollback_scratch: rollback::Scratch::default(),
             removal_capacity: removals::clamp_capacity(desc.removal_log_capacity),
+            interners: Interners::OWN,
         };
         // By `TypeId`, so no `ComponentId` is allocated and no world's ids shift.
         world.hook::<EntityGuid>(guid::GUID_HOOKS);
@@ -895,8 +976,13 @@ impl World {
         self.jobs = Some(jobs);
     }
 
+    /// The waves of the last schedule run, by system name, read from that run's cached plan.
+    /// After a system is added the plan no longer stands, so this is empty until the next run.
+    /// After an exclusive system runs a schedule from inside another, it shows the outer run's.
     pub fn last_plan(&self) -> &[Vec<&'static str>] {
-        &self.last_waves
+        self.last_run
+            .and_then(|(label, mode)| self.cached_plan(label, mode))
+            .map_or(&[], |plan| &plan.names)
     }
 
     /// Register a component. Storage is fixed the first time a type is registered or stored:
@@ -930,7 +1016,7 @@ impl World {
         }
         self.registry.push(CompReg {
             id,
-            name: intern(name),
+            name: (self.interners.name)(name),
             type_id: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
             sparse,
@@ -1454,14 +1540,16 @@ impl World {
         desc: SystemDesc,
         system: impl FnMut(&mut World) + Send + 'static,
     ) {
+        self.schedule_version += 1;
         self.systems.push(SystemEntry {
-            desc: interned_desc(desc),
+            desc: self.interners.desc(desc),
             label: ScheduleLabel::Tick,
-            before: Some(intern(before)),
-            after: Some(intern(after)),
+            before: Some((self.interners.name)(before)),
+            after: Some((self.interners.name)(after)),
             run_if: None,
             body: Body::Legacy(Box::new(system)),
             access: None,
+            boxed: false,
             nanos: 0,
         });
     }
@@ -1582,6 +1670,26 @@ impl World {
         }
     }
 
+    /// Removes `entity`'s `component` by name, as [`Self::set_value`] writes it, and returns
+    /// the value it held: `Ok(None)` when the entity had none, which changes nothing. An error
+    /// when the name is unknown or ambiguous, as for [`Self::reflected_info`], or when the
+    /// entity is dead. The removal goes through [`Self::remove`], so hooks and removal records
+    /// see it as a typed removal (ECS-28).
+    pub fn remove_value(
+        &mut self,
+        entity: Entity,
+        component: &str,
+    ) -> Result<Option<euc_reflect::Value>, EcsError> {
+        let reg = self.reflected_reg(component)?;
+        let (get, remove) = (reg.get, reg.remove);
+        self.ensure_alive(entity)?;
+        let Some(value) = get(self, entity) else {
+            return Ok(None);
+        };
+        remove(self, entity)?;
+        Ok(Some(value))
+    }
+
     /// A snapshot is the world as of the last flush: reservations not yet flushed, deferred
     /// operations and queued events are not in it, so take it at a sync point. It keeps entity
     /// ids exactly (an `Entity` inside a component is stored as its id and never remapped) and
@@ -1629,7 +1737,7 @@ impl World {
             debug_assert!(false, "the component name `{name}` is reserved");
             return;
         }
-        let name = intern(name);
+        let name = (self.interners.name)(name);
         self.register_component::<T>(name, self.is_sparse::<T>());
         if self.codecs.iter().any(|codec| codec.name == name) {
             return;
@@ -1651,7 +1759,7 @@ impl World {
     /// snapshot codec and the reflected entry.
     pub fn register_reflect<T: Component + euc_reflect::FromReflect>(&mut self) {
         let info = T::type_info();
-        let name = intern(info.path);
+        let name = (self.interners.name)(info.path);
         // `EntityGuid` is built in: every world reads it by name and snapshots it as a fixed
         // column, so registering it changes nothing. Its short name is reserved for it, and
         // `ChildOf`'s for the hierarchy.
@@ -1672,7 +1780,7 @@ impl World {
         }
         self.reflected.push(ReflectReg {
             name,
-            info: euc_reflect::TypeRef::to(euc_reflect::detached(T::type_info())),
+            info: euc_reflect::TypeRef::to((self.interners.type_info)(T::type_info())),
             get: |world, entity| world.get::<T>(entity).map(euc_reflect::Reflect::to_value),
             set: |world, entity, value| {
                 let component = T::from_value(value).map_err(|err| EcsError::Reflect {
@@ -1681,6 +1789,7 @@ impl World {
                 })?;
                 world.insert(entity, component)
             },
+            remove: |world, entity| world.remove::<T>(entity),
             stamp: |world, entity| world.component_stamp::<T>(entity),
         });
         if self.codecs.iter().any(|codec| codec.name == name) {
@@ -1811,10 +1920,10 @@ impl World {
         if self.reflected_resources.iter().any(|reg| reg.name == name) {
             return;
         }
-        let name = intern(name);
+        let name = (self.interners.name)(name);
         self.reflected_resources.push(ResourceReg {
             name,
-            info: euc_reflect::TypeRef::to(euc_reflect::detached(R::type_info())),
+            info: euc_reflect::TypeRef::to((self.interners.type_info)(R::type_info())),
             get: |world| world.resource::<R>().map(euc_reflect::Reflect::to_value),
         });
     }
@@ -2097,27 +2206,54 @@ impl World {
     ) {
         // The anchors and the access's type names are the world's own copies too: a library
         // plugin's system names them from the library (SCRIPT-17).
+        let interners = self.interners;
         let (before, after) = match anchor {
-            Some(Anchor::Before(name)) => (Some(intern(name)), None),
-            Some(Anchor::After(name)) => (None, Some(intern(name))),
+            Some(Anchor::Before(name)) => (Some((interners.name)(name)), None),
+            Some(Anchor::After(name)) => (None, Some((interners.name)(name))),
             None => (None, None),
         };
+        self.schedule_version += 1;
         self.systems.push(SystemEntry {
-            desc: interned_desc(desc),
+            desc: interners.desc(desc),
             label,
             before,
             after,
             run_if,
+            boxed: matches!(body, Body::Boxed(_)),
             body,
-            access: access.map(query::Access::interned),
+            access: access.map(|access| access.interned(interners.name)),
             nanos: 0,
         });
     }
 
-    fn execute(&mut self, label: ScheduleLabel, mode: ExecutorMode) {
+    /// The plan for `label` in `mode` while it still stands.
+    fn cached_plan(&self, label: ScheduleLabel, mode: ExecutorMode) -> Option<&Plan> {
+        self.plans.iter().find(|plan| {
+            plan.label == label && plan.mode == mode && plan.version == self.schedule_version
+        })
+    }
+
+    /// Takes `label`'s plan in `mode` out of the cache, or plans it if none stands. A run inside
+    /// a system's run (an exclusive system running a schedule) whose plan the outer run holds
+    /// plans its own copy.
+    fn take_plan(&mut self, label: ScheduleLabel, mode: ExecutorMode) -> Plan {
+        let version = self.schedule_version;
+        self.plans.retain(|plan| plan.version == version);
+        if let Some(at) = self
+            .plans
+            .iter()
+            .position(|plan| plan.label == label && plan.mode == mode)
+        {
+            return self.plans.swap_remove(at);
+        }
+        self.plan(label, mode)
+    }
+
+    /// `label`'s order and waves in `mode`, planned from the systems as they stand.
+    fn plan(&self, label: ScheduleLabel, mode: ExecutorMode) -> Plan {
         let order = self.ordered(label);
         let waves = self.pack(&order, mode);
-        self.last_waves = waves
+        let names = waves
             .iter()
             .map(|wave| {
                 wave.iter()
@@ -2125,15 +2261,75 @@ impl World {
                     .collect()
             })
             .collect();
+        Plan {
+            label,
+            mode,
+            version: self.schedule_version,
+            order,
+            waves,
+            names,
+        }
+    }
+
+    /// Puts a plan taken by [`Self::take_plan`] back, unless a system was added since or a run
+    /// inside this one put the same schedule's plan back first.
+    fn keep_plan(&mut self, plan: Plan) {
+        if plan.version == self.schedule_version
+            && self.cached_plan(plan.label, plan.mode).is_none()
+        {
+            self.plans.push(plan);
+        }
+    }
+
+    /// How many plans the cache holds for `label` in `mode`, current or not.
+    #[cfg(test)]
+    fn plans_held(&self, label: ScheduleLabel, mode: ExecutorMode) -> usize {
+        self.plans
+            .iter()
+            .filter(|plan| plan.label == label && plan.mode == mode)
+            .count()
+    }
+
+    /// The order and waves the next run of `label` in `mode` uses, then a fresh plan's, for the
+    /// plan-cache test.
+    #[cfg(test)]
+    fn plan_against_fresh(
+        &mut self,
+        label: ScheduleLabel,
+        mode: ExecutorMode,
+    ) -> [(Vec<usize>, Vec<Vec<usize>>); 2] {
+        let cached = self.take_plan(label, mode);
+        let fresh = self.plan(label, mode);
+        let out = [
+            (cached.order.clone(), cached.waves.clone()),
+            (fresh.order, fresh.waves),
+        ];
+        self.keep_plan(cached);
+        out
+    }
+
+    fn execute(&mut self, label: ScheduleLabel, mode: ExecutorMode) {
+        let plan = self.take_plan(label, mode);
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.execute_plan(&plan, mode)));
+        self.keep_plan(plan);
+        self.last_run = Some((label, mode));
+        if let Err(payload) = outcome {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    fn execute_plan(&mut self, plan: &Plan, mode: ExecutorMode) {
+        let Plan { order, waves, .. } = plan;
         let head = SyncItem::Ops(std::mem::take(&mut self.deferred));
-        let mut ran: Vec<(usize, SyncItem)> = Vec::new();
+        let mut lists = std::mem::take(&mut self.run_lists);
+        let ran = &mut lists.ran;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            for wave in &waves {
+            for wave in waves {
                 let together = mode == ExecutorMode::Parallel
                     && wave.len() > 1
                     && wave.iter().all(|index| self.is_function_system(*index));
                 if together {
-                    self.run_wave(wave, &mut ran);
+                    self.run_wave(wave, ran, &mut lists.slots);
                     continue;
                 }
                 for &index in wave {
@@ -2149,10 +2345,15 @@ impl World {
         }));
         // The sync point applies in schedule order, however the waves packed and whatever ran
         // at once, so both executor modes leave the same world.
+        // Each system runs at most once a run, so the keys are distinct and an unstable sort
+        // (which never allocates) gives the same order.
         let position = |index: usize| order.iter().position(|o| *o == index);
-        ran.sort_by_key(|(index, _)| position(*index));
-        let mut sync = vec![head];
-        sync.extend(ran.into_iter().map(|(_, item)| item));
+        lists
+            .ran
+            .sort_unstable_by_key(|(index, _)| position(*index));
+        let mut sync = std::mem::take(&mut lists.sync);
+        sync.push(head);
+        sync.extend(lists.ran.drain(..).map(|(_, item)| item));
         if let Err(payload) = outcome {
             // A system panicked (ECS-26): every body is back in its slot, and the panicking
             // run's own buffer is dropped. What the systems that finished buffered stays
@@ -2161,7 +2362,9 @@ impl World {
             self.keep_pending(sync);
             std::panic::resume_unwind(payload);
         }
-        self.apply_sync(sync);
+        self.apply_sync(&mut sync);
+        lists.sync = sync;
+        self.run_lists = lists;
         self.flip_events();
     }
 
@@ -2207,7 +2410,7 @@ impl World {
     /// A function system with declared access: one a parallel wave may run on a job.
     fn is_function_system(&self, index: usize) -> bool {
         let system = &self.systems[index];
-        matches!(system.body, Body::Boxed(_)) && system.access.is_some()
+        system.boxed && system.access.is_some()
     }
 
     /// Runs a wave of function systems at once on the job pool (ECS-04). The planner put them
@@ -2216,8 +2419,13 @@ impl World {
     ///
     /// Every body taken out for the wave goes back before a panic leaves it (ECS-26), whichever
     /// system or run condition panicked, so no system is left a no-op.
-    fn run_wave(&mut self, wave: &[usize], ran: &mut Vec<(usize, SyncItem)>) {
-        let mut slots = Vec::with_capacity(wave.len());
+    fn run_wave(
+        &mut self,
+        wave: &[usize],
+        ran: &mut Vec<(usize, SyncItem)>,
+        slots: &mut Vec<WaveSlot>,
+    ) {
+        slots.clear();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             for &index in wave {
                 if !self.allowed(index) {
@@ -2242,13 +2450,13 @@ impl World {
                     done: false,
                 });
             }
-            for slot in &mut slots {
+            for slot in slots.iter_mut() {
                 slot.body.update(self);
             }
             let jobs = self.jobs.clone();
-            run_prepared(self, &mut slots, jobs.as_deref());
+            run_prepared(self, slots, jobs.as_deref());
         }));
-        for mut slot in slots {
+        for mut slot in slots.drain(..) {
             // A system whose run did not return drops what it buffered; one that finished
             // keeps it for the sync point, even when a wave-mate panicked.
             if slot.done {
@@ -2283,10 +2491,10 @@ impl World {
     /// When a command panics, its system's body is back in place first (ECS-26), and what had
     /// not applied stays pending for the next sync point: the rest of an exclusive system's
     /// changes and the later systems' (see [`World::keep_pending`]).
-    fn apply_sync(&mut self, sync: Vec<SyncItem>) {
+    fn apply_sync(&mut self, sync: &mut Vec<SyncItem>) {
         // Entities reserved during the run come alive before any command names them.
         self.flush_reserved();
-        let mut items = sync.into_iter();
+        let mut items = sync.drain(..);
         while let Some(item) = items.next() {
             let outcome = match item {
                 // An item that panics part-way drops the rest of itself (one system's changes
@@ -2486,9 +2694,10 @@ impl World {
 
     fn pair_conflict(&self, left: usize, right: usize) -> bool {
         let (l, r) = (&self.systems[left], &self.systems[right]);
-        match (&l.body, &r.body) {
+        // By the kind recorded at push, not `body`, which a run swaps out (ECS-33).
+        match (l.boxed, r.boxed) {
             // Two function systems conflict where their parameters do.
-            (Body::Boxed(_), Body::Boxed(_)) => {
+            (true, true) => {
                 return match (&l.access, &r.access) {
                     (Some(a), Some(b)) => a.conflict_with(b).is_some(),
                     // An exclusive system conflicts with everything.
@@ -2496,8 +2705,8 @@ impl World {
                 };
             }
             // A system that takes the world conflicts with every function system.
-            (Body::Boxed(_), Body::Legacy(_)) | (Body::Legacy(_), Body::Boxed(_)) => return true,
-            (Body::Legacy(_), Body::Legacy(_)) => {}
+            (true, false) | (false, true) => return true,
+            (false, false) => {}
         }
         let a = &l.desc;
         let b = &r.desc;
@@ -2645,7 +2854,11 @@ impl World {
                 self.location[swapped.index as usize] = Some(loc);
             }
         }
-        self.free.push(entity.index);
+        // A slot at the last generation is retired, never reused, so no id is ever handed out
+        // twice (module rule 3, ECS-27). It stays dead and off the free list for good.
+        if !is_retired(self.generations[entity.index as usize]) {
+            self.free.push(entity.index);
+        }
     }
 
     fn has_table<T: Component>(&self, entity: Entity) -> bool {
@@ -2785,9 +2998,10 @@ impl World {
         rows
     }
 
-    /// The free list a snapshot writes: `None` when it is the dead indices in ascending order,
-    /// which is what a restore derives, so worlds that never needed it keep their bytes (ECS-21).
-    /// The free list is always a permutation of the dead indices, so ascending is the test.
+    /// The free list a snapshot writes: `None` when it is the dead, unretired indices in
+    /// ascending order, which is what a restore derives, so worlds that never needed it keep
+    /// their bytes (ECS-21). The free list is always a permutation of the dead indices whose
+    /// slots are not retired (ECS-27), so ascending is the test.
     fn free_for_snapshot(&self) -> Option<Vec<u32>> {
         (!self.free.windows(2).all(|pair| pair[0] < pair[1])).then(|| self.free.clone())
     }
@@ -2795,7 +3009,7 @@ impl World {
     /// Every restore's first change. It checks first, so a refusal leaves the world as it was:
     /// no reservations may be pending here, because the commands holding them would write into
     /// whichever entity the restored world later gives those ids; and a snapshot's free list
-    /// must be a permutation of its dead indices.
+    /// must be a permutation of its dead indices whose slots are not retired (ECS-27).
     fn restore_entity_state(
         &mut self,
         generations: Vec<u32>,
@@ -2811,7 +3025,7 @@ impl World {
             return Err(EcsError::Snapshot("entity header mismatch".into()));
         }
         if let Some(free) = &free {
-            check_free_list(free, &alive)?;
+            check_free_list(free, &alive, &generations)?;
         }
         // The checks passed: removal records from before the restore describe another world.
         self.reset_removals();
@@ -2828,8 +3042,11 @@ impl World {
         self.free = free.unwrap_or_else(|| {
             self.alive
                 .iter()
+                .zip(&self.generations)
                 .enumerate()
-                .filter_map(|(index, alive)| if *alive { None } else { Some(index as u32) })
+                .filter_map(|(index, (alive, generation))| {
+                    (!*alive && !is_retired(*generation)).then_some(index as u32)
+                })
                 .collect()
         });
         self.archetypes.clear();
@@ -2918,13 +3135,24 @@ struct EntitySnap {
     free: Option<Vec<u32>>,
 }
 
-/// A snapshot's free list must hold each of its dead indices exactly once (ECS-21).
-fn check_free_list(free: &[u32], alive: &[bool]) -> Result<(), EcsError> {
+/// Whether a slot at `generation` is retired: it reached the last generation, so it is never
+/// reused (ECS-27).
+fn is_retired(generation: u32) -> bool {
+    generation == u32::MAX
+}
+
+/// A snapshot's free list must hold each of its dead, unretired indices exactly once (ECS-21,
+/// ECS-27). `generations` has `alive`'s length, checked before.
+fn check_free_list(free: &[u32], alive: &[bool], generations: &[u32]) -> Result<(), EcsError> {
     let bad = |what: String| EcsError::Snapshot(format!("free list: {what}"));
-    let dead = alive.iter().filter(|alive| !**alive).count();
+    let dead = alive
+        .iter()
+        .zip(generations)
+        .filter(|(alive, generation)| !**alive && !is_retired(**generation))
+        .count();
     if free.len() != dead {
         return Err(bad(format!(
-            "{} entries for {dead} dead entities",
+            "{} entries for {dead} dead, unretired entities",
             free.len()
         )));
     }
@@ -2933,6 +3161,9 @@ fn check_free_list(free: &[u32], alive: &[bool]) -> Result<(), EcsError> {
         match alive.get(index as usize) {
             None => return Err(bad(format!("index {index} past the entities"))),
             Some(true) => return Err(bad(format!("index {index} is alive"))),
+            Some(false) if is_retired(generations[index as usize]) => {
+                return Err(bad(format!("index {index} is retired")));
+            }
             Some(false) if seen[index as usize] => return Err(bad(format!("index {index} twice"))),
             Some(false) => seen[index as usize] = true,
         }

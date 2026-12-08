@@ -34,6 +34,10 @@ wasm-bindgen-test = { workspace = true }
 
 [lints.rust]
 unsafe_code = "allow"
+# `--cfg euc_web_memory`: the browser build's whole-block ranges on any host, so `xtask miri`
+# runs the `whole_block` and `a_web_cell` tests under it (MEM-20); the rest of the crate's tests
+# assume virtual-memory commits.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(euc_web_memory)"] }
 
 [lints.clippy]
 # Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
