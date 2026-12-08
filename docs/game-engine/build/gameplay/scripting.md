@@ -2361,7 +2361,7 @@ budgets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-27 | review |
+| P4 | M | SCRIPT-27 | done |
 
 **Scope.** Filed by SCRIPT-27, which measured compiled graphs at 1.3× the interpreter over the
 corpus (where generated code is 7% of a compiled tick; the host's event dispatch, allocation
@@ -2481,7 +2481,7 @@ never shadowed; starts include every sequence target and delay continuation; an 
 has exactly one way in; dispatch order is load order then entry order; a name raised before
 its graph loads still runs; the emitted text is the same twice.
 
-**Built (review).** As above, with three more changes found by profiling: a charge group runs
+**Built.** As above, with three more changes found by profiling: a charge group runs
 on over an inlined goto into the next block (`Frame::charge_over`, which on a short budget
 checks the breakpoint of every block whose ops the interpreter would have finished, then gives
 the same fault); a sequence runs on at its first target and queues the rest
@@ -2517,7 +2517,7 @@ graphs the remaining cost per block is the budget charge through the frame (a lo
 store each group), the breakpoint check, the match's jump at each arm and variable access
 through the frame's `Vec<Value>`.
 
-Provisional on: SCRIPT-27 (review) and through it SCRIPT-25, SCRIPT-06 and SCRIPT-24 (review).
+Provisional on: SCRIPT-27 (done) and through it SCRIPT-25, SCRIPT-06 and SCRIPT-24 (done).
 
 Choices:
 - **One `run` function with inlined arms**, not block functions with a struct of locals: the
@@ -2552,17 +2552,12 @@ Still open:
   filed: the next steps on op-bound graphs (a budget counter kept in a local across a run and
   written back at its end, variable reads cached across a run) change the frame contract and
   would need their own measurement first.
-- Person check: the module spec's 10–30× against these numbers.
-- Person check: `EMIT_VERSION` 4 and the generated file shape (one `run` with arms and inlined
-  blocks, `let mut r<n>` declarations, `charge_over`, `sequence_first`, `var_as`); every
-  checked-in generated module changed.
-- Person check: the public API above (three new `Frame` methods), and `ModuleStats::cpu_us_*`
-  now counting from one module switch to the next.
-- Person check: the `eucalyptus` MCP server did not connect in this container, so the board was
-  not updated.
+- Person checks (delegated, Decision Maker, 2026-12-08, architect and qa-lead): met; the 10–30× reading (the module spec now gives the measured figures), `EMIT_VERSION` 4 and the generated shape, the `Frame` methods and `cpu_us_*` (batch51-ruling B3).
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting", Performance
 budgets.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch51-ruling.md` B3: MARK; record `reviews/done-sweep/SCRIPT-28.md`, built in #884 (`acb7b231`), merged tree = #884's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### SCRIPT-29 A plugin's build fingerprint covers the engine source
 

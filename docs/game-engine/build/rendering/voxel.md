@@ -1338,7 +1338,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VOX-08b, VOX-08c, REPL-05, REPL-06, REPL-10 | review |
+| P4m | M | VOX-08b, VOX-08c, REPL-05, REPL-06, REPL-10 | done |
 
 **Goal.** Split from VOX-08 (`reviews/p4m-b16-vox08-plan-ruling.md` V1). Its expansion
 (`plans/p4m-b16-vox08d-expansion.md`) was past M, so the delegated review
@@ -1483,6 +1483,8 @@ as the expansion's 3.14 lists them:
 
 Replication's `tests/rpc.rs` covers the two accessors.
 
+Two of these were replaced by design in later WPs: the seek's base by REPL-41's keyframe state, the edited region's wait by VOX-08e's catch-up.
+
 **Person checks (R10).**
 - P1: `"euc_voxel_net": 4` in `engine/layers.ron`, with no peer edge; architect, at the PR.
 - P2: `schema_hash` gains the four RPCs, and `class_table_hash` gains `voxel_region` and
@@ -1492,6 +1494,7 @@ Replication's `tests/rpc.rs` covers the two accessors.
   - `euc_gameplay_net`'s pins.
 - The two replication accessors are additive and read-only. `euc_voxel_net` is not under
   `engine/crates/*/euc_net_*/**`.
+- Met (delegated, Decision Maker, 2026-12-08): P1 and P2 approved at PR 864's review, standing for the row and pins as merged (batch51-ruling A1).
 
 **Gate.** The full `cargo run -p xtask -- ci`, with the log in the PR.
 
@@ -1500,7 +1503,7 @@ replication spec (events, relevance, RPCs); `reviews/p4m-b16-vox08-plan-ruling.m
 P1 and P2; `reviews/p4m-b16d-vox08d-plan-ruling.md` R1 to R7, R9 and R10;
 `plans/p4m-b16-vox08d-expansion.md` sections 2 and 3.
 
-**Built (review).** `euc_voxel_net` in `engine/crates/rendering/euc_voxel_net`, L4, `side =
+**Built.** `euc_voxel_net` in `engine/crates/rendering/euc_voxel_net`, L4, `side =
 "shared"`, `"euc_voxel_net": 4` in `engine/layers.ron` with no peer edge, and a `LEAN` row in
 `engine/xtask/src/server.rs` (no `euc_voxel`, renderer, RHI, materials or wgpu). Edits replicate;
 catch-up and resync are VOX-08e's, which removed the gate below.
@@ -1555,6 +1558,8 @@ Not verified here: the full `cargo run -p xtask -- ci` (run by the coordinator),
 determinism double run, cargo-deny, `check-server` with the feature on (the tests build it on;
 no non-test build may), and instrumented `cargo fuzz` runs (the `client_rpc` target built and
 ran its seeds and 40 s of uninstrumented inputs). Person checks P1 and P2 stand.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch51-ruling.md` A1: MARK; record `reviews/done-sweep/VOX-08d.md`, built in #864 (`ab120d1d`), merged tree = #864's head, approved at `reviews/p4m-b16d-pr864-review.md` (P1, P2; C2 and C4 met, C3 moot), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### VOX-08e Voxel catch-up and resync
 

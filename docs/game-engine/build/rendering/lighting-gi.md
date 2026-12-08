@@ -1788,7 +1788,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-41 | review |
+| P4 | M | LGT-41 | done |
 
 **Goal.** The step-9 gate over the integrated SDF GI (module spec, "Task slicing" step 9):
 goldens of the lit image at Medium and High against the path-traced reference (LGT-03),
@@ -1876,11 +1876,11 @@ bounds follow POST-03's rule with the measured values beside them; every fix kee
 the WGSL doing the same arithmetic (the GPU-against-twin tests pass); no material hash changes;
 the radiance cache stays within its 64 MB budget.
 
-**Built (review).** As above. **Shaders and pipelines: lighting's own only (`RESOLVE_WGSL`, the
+**Built.** As above. **Shaders and pipelines: lighting's own only (`RESOLVE_WGSL`, the
 screen probes' trace and gather, the surface cache's trace include, the radiance cache's update).
 No material's source, hash or PSO changes; no PSO re-cook.** No new crate, dependency, layer edge
 or setting.
-Provisional on: LGT-41, LGT-40, LGT-39 and LGT-09 (review; this builds on and fixes their code as
+Provisional on: LGT-41, LGT-40, LGT-39 and LGT-09 (done; this builds on and fixes their code as
 merged on `main`), and carries forward their Person checks.
 Measured on lavapipe (llvmpipe, LLVM 20.1):
 - Goldens: FLIP against the reference Medium 0.1637, High 0.1504 (screen-space GI 0.7506); mean
@@ -1949,11 +1949,9 @@ Still open:
 - The white furnace is 2.1% (Medium) and 2.9% (High) under its expected radiance, against the
   spec's 2% energy row, which is not a test yet. LGT-44.
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
-- Person check: the golden bounds (0.213 Medium, 0.196 High) over the spec's ceilings, and the
-  response gate at the hard limit with the target unmet, until LGT-44.
-- Person check: the screen-space GI's FLIP (0.75) in this interior, by which the gate holds SDF GI
-  to half: SSGI with a sky fallback lights a closed room with the sky.
-- Person check: LGT-41's, LGT-40's, LGT-39's and LGT-09's Person checks, carried forward.
+- Person checks (delegated, Decision Maker, 2026-12-08, qa-lead): met; the bounds and the response gate approved as interim, with the spec's values held by LGT-44; SSGI's 0.75 accepted; the carried checks settled at those WPs' markings (batch51-ruling B2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch51-ruling.md` B2: MARK; record `reviews/done-sweep/LGT-42.md`, built in #885 (`a092d3e4`), merged tree = #885's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### LGT-43 Card capture through the material graph on the GPU
 

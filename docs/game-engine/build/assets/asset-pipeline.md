@@ -3165,7 +3165,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-40, APIPE-14 | review |
+| P4 | M | REND-40, APIPE-14 | done |
 
 **Goal.** A texture asset marked virtual cooks to a streamed virtual texture: `MVTX` version 2
 pages in the block format its usage asks for (sRGB colour to BC7 sRGB, linear data to BC7,
@@ -3307,7 +3307,7 @@ reads.
 **Spec.** [Cook graph and cache keys](../../modules/assets/asset-pipeline.md#cook-graph-and-cache-keys);
 renderer "Virtual texturing".
 
-**Built (review).** As the steps above. `euc_asset_format`: new `src/vt.rs` (the layout, `MVTX`
+**Built.** As the steps above. `euc_asset_format`: new `src/vt.rs` (the layout, `MVTX`
 version 2, `decode_page`, `srgb_to_linear` and `SRGB_TO_LINEAR16`, `VtFormatError`; the moved
 unit tests). `euc_asset_pipeline`: new `src/vt_cook.rs` (the moved page cook and its unit tests;
 `VT_COOK_VERSION`, `VIRTUAL_TEXTURE_SUB_PATH`, `virtual_texture_id`, `virtual_address`,
@@ -3328,7 +3328,7 @@ cooked page's bytes and decodable; BC7 sRGB and BC5; the icon refused; the fallb
 texture's path). Every existing `euc_renderer_vt` and `euc_materials` test passes unchanged in
 behaviour. `check-deps`, `check-server`, `check-settings` and `check-plan` pass.
 
-Provisional on: REND-04 and REND-40 (review). No new crate, no `layers.ron` edge (the moved code
+Provisional on: REND-04 and REND-40 (done). No new crate, no `layers.ron` edge (the moved code
 sits in crates `euc_renderer_vt` already depended on), no third-party crate, no shader or
 material change: **no material hash moves**, and no cooked byte of an existing asset changes.
 
@@ -3373,12 +3373,9 @@ Still open:
 - Not measured: the cook time of a large virtual texture through the cooker (REND-40 measured the
   page encode: BC7 1.4 to 1.9 ms a page on 4 workers, BC6H 36 ms).
 
-Person check:
-- Moving the `MVTX` format and the page cook out of `euc_renderer_vt` (re-exported there), and
-  the cook reading the renderer's `r.vt.page_size` from `config/renderer.ron`.
-- The `.meta` keys `virtual` and `virtual_address`, the sub-asset path `virtual` and the type
-  `euc.virtual_texture`.
-- `cook.vt_fallback_px` and its default of 256.
+Person checks (delegated, Decision Maker, 2026-12-08, architect): met; the format and cook move, `r.vt.page_size` from `config/renderer.ron`, the `.meta` keys, sub-asset path and type, and `cook.vt_fallback_px` 256 (batch51-ruling B1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch51-ruling.md` B1: MARK; record `reviews/done-sweep/APIPE-43.md`, built in #886 (`8cf27d58`), merged tree = #886's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### APIPE-44 Remote shared-cache hardening
 
