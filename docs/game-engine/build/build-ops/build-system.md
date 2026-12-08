@@ -1130,7 +1130,7 @@ the repository itself passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PKG-02 | review |
+| P4 | XS | PKG-02 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PKG-02 done ruling (`reviews/done-sweep/batch16-ruling-c.md`, sign-offs). `xtask ci
 --pipeline <file>` runs another pipeline but ends with the same `ci ok`, so a log's evidence is its
@@ -1168,7 +1168,7 @@ impl CiReport {
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (ci).
 
-**Built (review).** `CiReport::ok_line` (`euc_build`'s `ci.rs`) names the pipeline when the report's id is not `euc_build::PRE_MERGE_ID` (`ci.pre-merge`, the id in `ci/pre-merge.ron`): `ci ok (pipeline ci.nightly)`. When steps were also skipped, both notices share one parenthesis, the pipeline first: `ci ok (pipeline ci.nightly; skipped: cargo deny, not installed)`. The default pipeline's line is unchanged: `ci ok`, or `ci ok (skipped: ...)`. `xtask ci` still prints `report.ok_line()`, so it needed no change. `CONTRIBUTING.md` shows the new line. Nothing in the repository parses the line: the only code that builds or matches it is `ok_line` and its tests; `CONTRIBUTING.md`, `AGENTS.md` and the review records quote it as prose, and `docs/agents.md` does not mention it. Tests: `euc_build`'s `ci::tests::a_non_default_pipeline_run_ends_with_its_id` (`ci/pre-merge.ron`'s id is `PRE_MERGE_ID` and its run ends `ci ok`; `ci/nightly.ron`'s run ends `ci ok (pipeline ci.nightly)`; a custom pipeline with two skips ends with both notices) and `the_ok_line_names_every_skipped_step` (now on the default id, so it pins the default line with and without skips).
+**Built.** `CiReport::ok_line` (`euc_build`'s `ci.rs`) names the pipeline when the report's id is not `euc_build::PRE_MERGE_ID` (`ci.pre-merge`, the id in `ci/pre-merge.ron`): `ci ok (pipeline ci.nightly)`. When steps were also skipped, both notices share one parenthesis, the pipeline first: `ci ok (pipeline ci.nightly; skipped: cargo deny, not installed)`. The default pipeline's line is unchanged: `ci ok`, or `ci ok (skipped: ...)`. `xtask ci` still prints `report.ok_line()`, so it needed no change. `CONTRIBUTING.md` shows the new line. Nothing in the repository parses the line: the only code that builds or matches it is `ok_line` and its tests; `CONTRIBUTING.md`, `AGENTS.md` and the review records quote it as prose, and `docs/agents.md` does not mention it. Tests: `euc_build`'s `ci::tests::a_non_default_pipeline_run_ends_with_its_id` (`ci/pre-merge.ron`'s id is `PRE_MERGE_ID` and its run ends `ci ok`; `ci/nightly.ron`'s run ends `ci ok (pipeline ci.nightly)`; a custom pipeline with two skips ends with both notices) and `the_ok_line_names_every_skipped_step` (now on the default id, so it pins the default line with and without skips).
 
 Provisional on: the default pipeline being `ci.pre-merge`, the one `xtask ci` runs without `--pipeline`.
 
@@ -1181,7 +1181,9 @@ Still open:
 - None.
 
 Person check:
-- That `ci ok (pipeline ci.nightly; skipped: ...)` reads well in a log; a script that looked for the exact line `ci ok` after a nightly run would now need to accept the suffix (none exists in this repository).
+- (Delegated, Decision Maker, 2026-12-08: decided, reviews/done-sweep/batch37-ruling.md P6.) That `ci ok (pipeline ci.nightly; skipped: ...)` reads well in a log; a script that looked for the exact line `ci ok` after a nightly run would now need to accept the suffix (none exists in this repository).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 1; record `reviews/done-sweep/BUILD-27.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
 
 ### BUILD-28 A client crate never depends on a server crate
 

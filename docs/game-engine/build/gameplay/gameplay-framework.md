@@ -286,7 +286,7 @@ Provisional on: GAME-12 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GAME-12 | review |
+| P4 | M | GAME-12 | done |
 
 **Goal.** One active view in `euc_gameplay_camera`, chosen and blended between gameplay rigs,
 narrative's `CinematicCamera`, photo, spectator and replay cameras. A narrative → camera edge needs
@@ -296,7 +296,7 @@ its own `layers.ron` review when it is proposed.
 
 **Review.** Blends are data; no game names in the engine.
 
-**Built (review).** `euc_gameplay_camera/src/view.rs`, with three one-line hooks in `euc_gameplay`
+**Built.** `euc_gameplay_camera/src/view.rs`, with three one-line hooks in `euc_gameplay`
 (`gameplay.view` after `gameplay.camera`, `resolve_views` at the end of `present_rigs`,
 `note_followed` in `frame_rig`) and `ViewCandidate` registered as `euc_gameplay::ViewCandidate`.
 Types: `ViewKind`, `ViewCandidate`, `ViewBlend`, `BlendCurve`, `BlendRule`, `ViewBlends`,
@@ -346,11 +346,13 @@ Still open:
   runs the kernel's frame loop with the gameplay world (GAME-29's note).
 
 Person check:
-- Default priorities (gameplay 0, spectator 100, replay 200, cinematic 300, photo 400) and the
+- (Delegated, Decision Maker, 2026-12-08: decided, reviews/done-sweep/batch37-ruling.md P7.) Default priorities (gameplay 0, spectator 100, replay 200, cinematic 300, photo 400) and the
   default table (0.5 s smooth step; photo cuts both ways).
-- That the first view a world draws counts as a cut (the drawer has no history then anyway).
-- `CameraRig::cuts` is serialized (serde default 0), so it is in `snapshot_ron` with the rest of
+- (Delegated, Decision Maker, 2026-12-08: decided, reviews/done-sweep/batch37-ruling.md P7.) That the first view a world draws counts as a cut (the drawer has no history then anyway).
+- (Delegated, Decision Maker, 2026-12-08: decided, reviews/done-sweep/batch37-ruling.md P7.) `CameraRig::cuts` is serialized (serde default 0), so it is in `snapshot_ron` with the rest of
   the rig's cosmetic state; ECS-24 would leave it out of a state hash with the rig.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 10; record `reviews/done-sweep/GAME-23.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
 
 ### GAME-24 Per-frame camera presentation with late latch
 
@@ -2384,7 +2386,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GAME-06 | review |
+| P4 | S | GAME-06 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-06 done ruling (`reviews/done-sweep/batch9-ruling-b.md` B3). A periodic or instant
 effect on a damageable attribute sends a `DamageRequest` with `DamageSource::Effect`, not a base
@@ -2394,7 +2396,7 @@ change, so resistance, armour, `Damaged`, `Killed` and the `DamageLog` apply to 
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (damage).
 
-**Built (review).** `GameplayEffect` has an optional `damage_type` (a tag name, `#[serde(default)]`, so existing `.effect.ron` assets load unchanged), resolved by `EffectLibrary::add`, which refuses a name that is not a tag. In `effects.rs`, `execute` (an instant effect, or one period) skips an `Add` modifier that would lower the health attribute named by the target's `DamageTaker` and `send_effect_damage` queues a `DamageRequest` for its amount instead: `DamageSource::Effect`, the `EffectContext`'s instigator, `HitZone::Body`, no impulse, one request per such modifier. Untyped effect damage carries the new `TagId::NONE` (`u16::MAX`, never a registered id), which no resistance matches. Tests in `tests/damage.rs`: `a_burning_effect_is_halved_by_fire_resistance_and_logged` (the WP's test: 10 per period against 0.5 fire resistance applies 5, logs `Damaged` with the instigator, the type and `DamageSource::Effect`), `an_instant_effect_damages_through_armour_and_kills`, `an_untyped_effect_ignores_resistances`, `heals_and_targets_without_a_damage_taker_change_the_base`, `an_effect_with_an_unknown_damage_type_is_refused`; the GAME-06 test comment at `effects_and_damage_share_the_tick` now points at them.
+**Built.** `GameplayEffect` has an optional `damage_type` (a tag name, `#[serde(default)]`, so existing `.effect.ron` assets load unchanged), resolved by `EffectLibrary::add`, which refuses a name that is not a tag. In `effects.rs`, `execute` (an instant effect, or one period) skips an `Add` modifier that would lower the health attribute named by the target's `DamageTaker` and `send_effect_damage` queues a `DamageRequest` for its amount instead: `DamageSource::Effect`, the `EffectContext`'s instigator, `HitZone::Body`, no impulse, one request per such modifier. Untyped effect damage carries the new `TagId::NONE` (`u16::MAX`, never a registered id), which no resistance matches. Tests in `tests/damage.rs`: `a_burning_effect_is_halved_by_fire_resistance_and_logged` (the WP's test: 10 per period against 0.5 fire resistance applies 5, logs `Damaged` with the instigator, the type and `DamageSource::Effect`), `an_instant_effect_damages_through_armour_and_kills`, `an_untyped_effect_ignores_resistances`, `heals_and_targets_without_a_damage_taker_change_the_base`, `an_effect_with_an_unknown_damage_type_is_refused`; the GAME-06 test comment at `effects_and_damage_share_the_tick` now points at them.
 
 Provisional on: GAME-06's pipeline order and `DamageSource::Effect` as they are; no change to saved or replicated bytes (effects and the damage log are neither saved nor replicated, and `GameplayEffect` is an asset, not save data).
 
@@ -2410,8 +2412,10 @@ Still open:
 - A per-modifier damage type, if a game needs one effect to deal two kinds.
 
 Person check:
-- `TagId::NONE` as the untyped damage type, visible in `Damaged` and the `DamageLog`.
-- A game whose effects lowered a damage taker's health now sees resistances, armour, the `Body` zone multiplier and death events apply to them (the intended change, but it changes balance).
+- (Delegated, Decision Maker, 2026-12-08: decided, reviews/done-sweep/batch37-ruling.md P8.) `TagId::NONE` as the untyped damage type, visible in `Damaged` and the `DamageLog`.
+- (Delegated, Decision Maker, 2026-12-08: decided, reviews/done-sweep/batch37-ruling.md P8.) A game whose effects lowered a damage taker's health now sees resistances, armour, the `Body` zone multiplier and death events apply to them (the intended change, but it changes balance).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 11; record `reviews/done-sweep/GAME-46.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
 
 ### GAME-47 Smoke spawns share VFX's validity rule; the blocking depth through `det::ln`
 
@@ -2442,7 +2446,7 @@ in `perceive`, the EQS test or `sight_blocked`, and `smoke_volumes_at` gives it 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GAME-03 | review |
+| P4 | S | GAME-03 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-03 done ruling (`reviews/done-sweep/batch16-ruling-c.md` C10). Movement is
 predicted on the client and simulated on the server, but uses platform transcendentals:
@@ -2454,7 +2458,7 @@ the `gameplay_run_scenario` description can drop "on this machine".
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
 
-**Built (review).** `MoveIntent::forward` and `right` use `det::sin` and `det::cos`; `look_angles`
+**Built.** `MoveIntent::forward` and `right` use `det::sin` and `det::cos`; `look_angles`
 and movement's `yaw_of` use `det::atan2`; the ledge check's slope cosine uses `det::cos`; and
 interaction's view direction is `look_dir` (already on `det`), the same formula. Rotations the tick
 writes from a yaw (the pawn's `WorldTransform` after each step and on respawn and spawn, the
@@ -2479,7 +2483,9 @@ strict mode and pins its trace hash (`0x66a669934b5a0fb2`); `movement_trig_equal
 checks `forward`, `right`, `look_dir` and `look_angles` bit for bit against the `det::` formulas
 over 20,001 yaws and pitches; `no_platform_transcendentals_in_the_crate` fails on any platform
 `sin`, `cos`, `atan2`, `exp`, `ln`, `powf`, `powi` (and the rest) or `Quat::from_axis_angle` in
-`euc_gameplay/src`.
+`euc_gameplay/src` (since VER-41, #899, `xtask check-det-math` checks this for every shared crate,
+`euc_gameplay` among them, and the crate's own scan was removed; since MATH-14,
+`from_axis_angle` is on `det` and `rotation_about` is gone; batch37-ruling.md D1).
 
 Provisional on: nothing (GAME-03 is `done`).
 
@@ -2496,9 +2502,11 @@ Still open:
 - `euc_gameplay_camera`'s rotation lag (`exp`) and its rig rotation (`from_axis_angle`), and
   `euc_gameplay_topdown`'s follow camera (`exp`), are cosmetic and run on the frame clock, not the
   tick.
-- Person check: the pinned hash also depends on physics' queries being the same bits across
+- (Carried to VER-23, batch37-ruling.md P1.) Person check: the pinned hash also depends on physics' queries being the same bits across
   platforms, and was pinned on x86-64 Linux; run `cargo test -p euc_gameplay --test movement_strict`
   on an ARM machine and on Windows (VER-23's cross-platform run) and see the same hash.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 12; record `reviews/done-sweep/GAME-48.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### GAME-49 Check the checkpoint save before a mission retry loads it
 

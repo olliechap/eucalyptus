@@ -1477,7 +1477,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-15, ENV-17 | review |
+| P4 | M | ENV-15, ENV-17 | done |
 
 **Goal.** Particles' smoke becomes part of the fog: a smoke plume drifting through a sunlit
 courtyard catches light shafts, casts the sun's shadow onto the fog behind it, and dims the
@@ -1593,7 +1593,7 @@ bounds the summed extinction. Nothing in the simulation reads the fog.
 
 **Spec.** "Volumetric fog" (inject); Integration points (vfx).
 
-**Built (review).** As above. `euc_renderer`: `media.rs` (`MEDIA_GRID`, `MEDIA_TARGET`,
+**Built.** As above. `euc_renderer`: `media.rs` (`MEDIA_GRID`, `MEDIA_TARGET`,
 `MEDIA_FIXED_PER_M`, `MEDIA_FROXEL_BYTES`, `MediaGrid` with `froxel_point`, `media_fixed`,
 `media_from_fixed`, `media_layout_entries`, `MediaWrites`) and `shaders::MEDIA_WGSL`.
 `euc_env_render`: `fog::smoke_medium` and `add_smoke`; the per-view target and grid, the clear
@@ -1671,14 +1671,20 @@ Still open:
   spec's API sketch (an Open section is not changed here).
 - Occluding smoke (VFX-11) can carry `FogMedium` too; its fairness floor is the composite's,
   and the fog's competitive extinction cap still bounds what the medium adds.
+- The media target adds with plain `u32` atomics in fixed point (1/65,536 per metre), so a
+  froxel whose summed extinction passes 65,536 m⁻¹ wraps (about 656 overlapping particles at
+  `MAX_FOG_MEDIUM_DENSITY` and full alpha). A saturating add, or a lower cap on the summed
+  density, would close it (batch37-ruling.md N2).
 
 Person checks:
-- A real-GPU run: the writer's cost with a few thousand smoke particles near the camera, and the
+- (Carried to VER-23, batch37-ruling.md P1, and VER-20, batch37-ruling.md P2.) A real-GPU run: the writer's cost with a few thousand smoke particles near the camera, and the
   fog budget (0.6 ms, hard 0.9 ms) with the clear and the extra load a froxel. Tests ran on
   lavapipe only; no golden was added.
-- The VFX owner: the `FogMedium` module (its name, its fields, density from alpha) and the
+- (Delegated, Decision Maker, 2026-12-08: given, reviews/done-sweep/batch37-ruling.md P5.) The VFX owner: the `FogMedium` module (its name, its fields, density from alpha) and the
   writer in `euc_vfx`.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 5; record `reviews/done-sweep/ENV-18.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`. Carried to VER-23 and VER-20: see its Person-check lines.
 
 ### ENV-19 Fog on translucent surfaces, water and particles
 
@@ -2845,7 +2851,7 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-16, ENV-22 | review |
+| P4 | M | ENV-16, ENV-22 | done |
 
 **Goal.** Split from ENV-16. `r.env.cloud_mode = flat`, the competitive tier the spec names for
 120 fps ("Risks and open questions": "competitive tier uses 2D cloud layer + cached 3D clouds
@@ -2941,7 +2947,7 @@ reads the clouds, so the modes differ in the image only.
 
 **Spec.** "Risks and open questions" (cloud cost); "Performance budgets"; What to build 14.
 
-**Built (review).** As above. `clouds.rs`: `CLOUD_FLAT_BLOCK`, `cloud_update_texel_in`,
+**Built.** As above. `clouds.rs`: `CLOUD_FLAT_BLOCK`, `cloud_update_texel_in`,
 `CLOUD_FLAT_LIGHT_COS`, `CloudShadowFrame::holds`; `settings.rs`: `CloudMode`, `CLOUD_MODE`;
 `clouds_gpu.rs`: the layer output of `cs_cloud_sky`, the shadow pass's pick uniform
 (`run_shadow`'s `pick`), `env.clouds_flat` (`fs_clouds_flat`); `feature.rs`: `CLOUDS_FLAT_PASS`,
@@ -2999,11 +3005,13 @@ Still open:
   march every 4 km travelled.
 
 Person checks:
-- The competitive budget (`bench_150_pocket`: clouds 2D + fog Low ≤ 0.8 ms, hard 1.0 ms) on the
+- (Carried to VER-20, batch37-ruling.md P2.) The competitive budget (`bench_150_pocket`: clouds 2D + fog Low ≤ 0.8 ms, hard 1.0 ms) on the
   reference GPU; the timings above are lavapipe's.
-- The look of the flat layer beside the volumetric clouds, and whether losing clouds in front of
+- (Delegated, Decision Maker, 2026-12-08: losing clouds in front of distant terrain decided acceptable, reviews/done-sweep/batch37-ruling.md P9; the look and the real-GPU run carried to VER-23, batch37-ruling.md P1.) The look of the flat layer beside the volumetric clouds, and whether losing clouds in front of
   distant terrain is acceptable for competitive maps; a run on real GPU hardware. No golden.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 6; record `reviews/done-sweep/ENV-23.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`. Carried to VER-23 and VER-20: see its Person-check lines.
 
 ### ENV-24 Flying through clouds
 
@@ -3022,7 +3030,7 @@ the shadow of the clouds above it alone, not the whole column's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ENV-16 | review |
+| P4 | S | ENV-16 | done |
 
 **Goal.** Split from ENV-16. The clouds get what the sky got in ENV-03: goldens that hold their
 look on one GPU class (cumulus and cirrus over a day, an overcast, a front, a night under a
@@ -3093,7 +3101,7 @@ on real hardware. The debug view replaces the frame, as the other environment vi
 
 **Spec.** "Volumetric clouds"; the test table; "Definition of done (v1)"; What to build 15.
 
-**Built (review).** As above. `settings.rs`: `EnvDebugView::CloudDensity` (code 4);
+**Built.** As above. `settings.rs`: `EnvDebugView::CloudDensity` (code 4);
 `clouds.rs`: `CLOUD_DENSITY_SPAN_M`, `cloud_density_point`; `clouds_gpu.rs`: `env.cloud_density`
 (`fs_cloud_density`, from the march's own `cloud_density`); `feature.rs`: `CLOUD_DENSITY_PASS`,
 the view's gate and pass; `atmosphere_gpu.rs`: the sky pass draws black under it;
@@ -3133,9 +3141,11 @@ Still open:
   numbers tests.
 
 Person checks:
-- Approve each of the six goldens (`tests/goldens/clouds_*.png`): they hold lavapipe's image
+- Person check (delegated, Decision Maker, 2026-12-08): the six `tests/goldens/clouds_*.png`: approved on inspection, reviews/done-sweep/batch37-ruling.md Q2; the real-GPU run is carried to VER-23 (P1). Approve each of the six goldens (`tests/goldens/clouds_*.png`): they hold lavapipe's image
   only. A run on real GPU hardware.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 7; record `reviews/done-sweep/ENV-25.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### ENV-26 Cloud shadows on translucent surfaces
 
@@ -3383,7 +3393,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-12 | review |
+| P4 | M | ENV-12 | done |
 
 **Goal.** A game that follows the world's wind gets the specified 128 × 16 × 128 volume every
 frame without the CPU paying for it: a compute pass evaluates `WindField::sample` (the
@@ -3457,7 +3467,7 @@ CPU volume within the stated bound (module rule 3).
 
 **Spec.** [environment.md](../../modules/rendering/environment.md) (What to build 16).
 
-**Built (review).** As above: `WindField::frame`, `sample_in`, `WindFrame`, `WindFlow` and
+**Built.** As above: `WindField::frame`, `sample_in`, `WindFrame`, `WindFlow` and
 `WindRegions` in `euc_weather`; `src/wind_gpu.rs` (`env.wind`, `WIND_PASS`),
 `WindTexture::storage`, and `EnvironmentHandle::set_wind_on_gpu`, `wind_on_gpu` and
 `gpu_wind_frames` in `euc_env_render`. Provisional on: ENV-12 (review). Choices made here:
@@ -3485,15 +3495,17 @@ bit for bit.
 
 Still open:
 - `env_wind()` for shaders (foliage reads the texture) waits for its readers.
-- Person check: a run on real GPU hardware, and the pass's GPU time at 128 × 16 × 128 (not
+- (Carried to VER-23, batch37-ruling.md P1; the pass time carried to VER-20, batch37-ruling.md P2.) Person check: a run on real GPU hardware, and the pass's GPU time at 128 × 16 × 128 (not
   measured: lavapipe only). The CPU frame cost is now `frame` plus three small buffer writes.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 4; record `reviews/done-sweep/ENV-13.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`. Carried to VER-23 and VER-20: see its Person-check lines.
 
 ### ENV-27 A gradient for the analytic sky
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** Filed from a game's engine request (a golden-hour look). The analytic sky's shape was
 fixed: the `sky_rgb` ramp, whiter toward the horizon, a tight glow (`((cos + 1) / 2)^32`). A
@@ -3511,7 +3523,7 @@ the golden `sky_sunset_gradient` in `sunset_and_haze_goldens`.
 
 **Spec.** [environment.md](../../modules/rendering/environment.md) (Implementation status).
 
-**Built (review).** `SkyGradient { zenith, horizon, horizon_sun, sun_side_power, falloff, glow,
+**Built.** `SkyGradient { zenith, horizon, horizon_sun, sun_side_power, falloff, glow,
 glow_power }` (`Default` is a plain clear-day ramp; the tests and golden use their own dusk
 colours, and a game sets its own) and `AnalyticSky::gradient: Option<SkyGradient>`,
 default `None`. With it the shape is `mix(zenith, mix(horizon, horizon_sun, side), weight)`,
@@ -3522,13 +3534,15 @@ luma, so a strong glow reads as warm haze, not a white blob. `EnvParams` grows f
 bytes (the gradient and ENV-28's fog terms); the atmosphere sky ignores the gradient.
 
 Still open:
-- Person check: the sunset golden's look, and a run on real GPU hardware (lavapipe only).
+- Person check (delegated, Decision Maker, 2026-12-08): the sunset golden: approved on inspection, reviews/done-sweep/batch37-ruling.md Q2; the real-GPU run is carried to VER-23 (P1). Was: the sunset golden's look, and a run on real GPU hardware (lavapipe only).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 8; record `reviews/done-sweep/ENV-27.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### ENV-28 Camera-relative height fog and distance haze
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** Filed from a game's engine request. `HeightFog`'s height is a world altitude, so haze
 tuned for a plain thins over ranges and thickens in basins. Add a reference (`World` as today,
@@ -3546,7 +3560,7 @@ of `composite`, the zenith within 3% of the clear sky) and the goldens `fog_haze
 
 **Spec.** [environment.md](../../modules/rendering/environment.md) (Implementation status).
 
-**Built (review).** `FogSettings::reference: FogReference` (`World`, default, or `Camera`: the
+**Built.** `FogSettings::reference: FogReference` (`World`, default, or `Camera`: the
 layer is at `eye_y + height_fog.height`) and `FogSettings::distance: Option<DistanceFog
 { start_m, density, sky_fade_deg }>` (`Default`: from 200 m at 0.0005 per metre, fading over the
 sky by 15°), whose optical depth `density * max(d - start_m, 0)` adds to the height fog's and
@@ -3563,7 +3577,9 @@ Still open:
 - The analytic fog and the haze run before translucent surfaces are drawn, so they do not fog a
   translucent surface or what is seen through one (as before this WP).
 - The froxel fog drops the distance haze; a game using volumetric fog gets none.
-- Person check: the haze goldens' look, and a run on real GPU hardware.
+- Person check (delegated, Decision Maker, 2026-12-08): the haze goldens: approved on inspection, reviews/done-sweep/batch37-ruling.md Q2; the real-GPU run is carried to VER-23 (P1). Was: the haze goldens' look, and a run on real GPU hardware.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 9; record `reviews/done-sweep/ENV-28.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### ENV-29 Turning fog off frees every view's fog resources
 
