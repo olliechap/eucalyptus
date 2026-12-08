@@ -1159,7 +1159,7 @@ mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-24 | review |
+| P4 | S | PHYS-24 | done |
 
 **Goal.** A capsule overlapping a level upright cylinder past the capsule's radius, with the
 cylinder's axis inside the capsule's core, is pushed out the shorter way. PHYS-24 measured both
@@ -1189,7 +1189,7 @@ contact it can zero credit, which is conservative. The wrong-way pop is judged a
 own motion, so the risk is a false Review, never credit. The reviewer reads this note at
 PHYS-24's PR review.
 
-**Built (review).** `core_contact` takes a closed form when the capsule overlaps a cylinder
+**Built.** `core_contact` takes a closed form when the capsule overlaps a cylinder
 whose axis is parallel to its segment (within 1e-6 of the cosine): their Minkowski difference
 is the cylinder, lengthened by the segment's half-length and grown by the capsule's radius, so
 inside the lengthened cylinder the push is sideways (along the line between the two axes) or
@@ -1205,8 +1205,9 @@ checks seven offsets through the side, top, bottom, rim and axis by hand within 
 cylinder); the `test-faults` switch `set_parallel_cylinder_off` (`EUC_PHYSICS_BEFORE=phys26`,
 also implied by `phys24`) gives the PHYS-30 hash back. The security note above is unchanged in
 direction: the push now points the shorter way, so a wrong-way pop no longer happens. Still open:
-- Person check: a physics review of the closed form.
+- Physics review of the closed form (delegated, 2026-12-08): approved, `reviews/done-sweep/batch42-ruling-b.md` PHYS-26; the parallel test accepts about 1.4 mrad.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` PHYS-26, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/PHYS-26.md`.
 
 ### PHYS-27 A projectile's hit on a large surface is exact
 
@@ -1245,7 +1246,7 @@ than about 1 cm. The reviewer judges at the WP's review whether that touches ant
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** `SceneQuery::overlap` reports a capsule, box, hull or cylinder overlapping a height
 field. parry's `intersection_test` has no such pair: it returns `Err(Unsupported)` for every
@@ -1302,6 +1303,7 @@ Still open:
 - Contacts, casts and sweeps against a height field were already supported by parry and are
   unchanged; their accuracy on a large field is PHYS-27's and PHYS-29's.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-a.md` "PHYS-28: MARK"; record `reviews/done-sweep/PHYS-28.md`.
 
 ### PHYS-29 Contacts against meshes, height fields and compounds far from their origin
 
@@ -1835,7 +1837,7 @@ and `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PHYS-05 | review |
+| P4m | XS | PHYS-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PHYS-05 done ruling (`reviews/done-sweep/batch20-ruling-b.md` B7).
 `euc_animation/src/ragdoll.rs` computes `sin.atan2(d.w)` with the platform function, and that value
@@ -1846,7 +1848,9 @@ must match across OSes. Use `euc_math::det::atan2`.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (ragdolls).
 
-**Built (review).** The ragdoll's drive angle is `2 · det::atan2(sin, w)`, so strict mode gives the same bits on every platform. Test: `euc_animation/tests/ragdoll_strict.rs` hashes the drive velocities of fixed poses in strict mode against a golden (the platform path gives another hash, so it discriminates).
+**Built.** The ragdoll's drive angle is `2 · det::atan2(sin, w)`, so strict mode gives the same bits on every platform. Test: `euc_animation/tests/ragdoll_strict.rs` hashes the drive velocities of fixed poses in strict mode against a golden (the platform path gives another hash, so it discriminates).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row PHYS-40; record `reviews/done-sweep/PHYS-40.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PHYS-41 Precise query: the ball's cost and a production-path golden
 
@@ -1895,7 +1899,7 @@ digest is pinned.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-41 | review |
+| P4m | S | PHYS-41 | done |
 
 **Goal.** Filed by PHYS-41. A ball part's precise query measures 173 to 205 ns at PHYS-41's head
 against 144 to 147 ns on main before PHYS-34, interleaved on one 4-vCPU cloud host
@@ -1911,7 +1915,7 @@ main's cost without moving either golden.
 **Tests.** The ball's time per query against main's before PHYS-34, logged from a production
 build; both goldens unchanged.
 
-**Built (review).** One change, kept after three were measured; every log is in `ci-logs/p4m/`.
+**Built.** One change, kept after three were measured; every log is in `ci-logs/p4m/`.
 - **The production timing.** `faults::precise_time` (behind `test-faults`, which no shipped build
   turns on) times PHYS-34's ten classes, the cases moved into `local_frame/precise_time.rs` and
   shared with the lib test `phys34_time`. `tests/phys42_time.rs` calls it, so the lib is built
@@ -1946,6 +1950,8 @@ build; both goldens unchanged.
   unchanged (`phys42-goldens-try-b.log`), as do their quick forms and `precise_alloc` in the suite.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (queries).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row PHYS-42; record `reviews/done-sweep/PHYS-42.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PHYS-43 Projectile sweeps within the hard limit by default
 
@@ -2032,7 +2038,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-43, KERN-15 | review |
+| P4m | S | PHYS-43, KERN-15 | done |
 
 **Goal.** Filed by the PHYS-43 review (`reviews/p4m-b9-pr731-review.md`, S5).
 `PhysicsPlugin::install` now spawns up to 8 OS threads per world (`SimJobs::new`) when the world
@@ -2048,14 +2054,15 @@ identical at any worker count (`city_batches_match_on_jobs`).
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, budgets);
 [runtime-kernel.md](../../modules/core/runtime-kernel.md).
 
-**Built (review).** `PhysicsPlugin` gains `jobs` and `with_jobs(Arc<JobSystem>)`; `install` gives a world without `SimJobs` that pool, or else `SimJobs::shared(sim_job_workers())`, one pool for each worker count in the process, kept in a static list of weak handles so the pool goes with the last world that holds it. `SimJobs::of_app(&App)` takes the app's pool (KERN-15), and `Client::jobs`'s doc points a game's physics at `with_jobs`. Test: `tests/projectiles.rs` `physics_worlds_share_the_process_pool` (two worlds on one pool, another count on its own, the pool let go with its last world, a world on the app's pool); `city_batches_match_on_jobs` still holds. Not built: a windowed-client test that counts OS threads, since a client test has no window here; the pool identity with `App::shared_jobs` stands in for it, and KERN-15's `the_games_app_shares_the_clients_job_pool` shows the app's pool is the client's.
+**Built.** `PhysicsPlugin` gains `jobs` and `with_jobs(Arc<JobSystem>)`; `install` gives a world without `SimJobs` that pool, or else `SimJobs::shared(sim_job_workers())`, one pool for each worker count in the process, kept in a static list of weak handles so the pool goes with the last world that holds it. `SimJobs::of_app(&App)` takes the app's pool (KERN-15), and `Client::jobs`'s doc points a game's physics at `with_jobs`. Test: `tests/projectiles.rs` `physics_worlds_share_the_process_pool` (two worlds on one pool, another count on its own, the pool let go with its last world, a world on the app's pool); `city_batches_match_on_jobs` still holds. Not built: a windowed-client test that counts OS threads, since a client test has no window here; the pool identity with `App::shared_jobs` stands in for it, and KERN-15's `the_games_app_shares_the_clients_job_pool` shows the app's pool is the client's.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B10; record `reviews/done-sweep/PHYS-44.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; #936 retro-read in B10; L8669, L8672; KERN-15 done in #952). Every dependency is `done`.
 
 ### PHYS-45 Physics calls `euc_math::det` for its transcendentals
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VER-41 | review |
+| P4 | S | VER-41 | done |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` refuses platform `f32`/`f64` transcendentals in
 shared crates, and physics' are counted as pending in `engine/ci/det-math/allow.ron` because
@@ -2074,12 +2081,16 @@ with a note. Remove the three files' entries from the allow file.
 **Spec.** [physics.md](../../modules/simulation/physics.md); VER-41 in
 [verification](../ai-tooling/verification.md).
 
-**Built (review).** The character controller's `cos_max_slope` calls `euc_math::det::cos`, a
+**Built.** The character controller's `cos_max_slope` calls `euc_math::det::cos`, a
 mover's `yaw` calls `euc_math::det::atan2`, and `euc_physics_format`'s two edge checks write each
 `powi(2)` as `d * d` (the same bits). The three files' `pending` entries are gone from
 `engine/ci/det-math/allow.ron`. With strict mode off the results are bit-identical, so no golden
 moved, GAME-48's strict movement hash included. Tests: `check-det-math` passes with no physics
 entry; `cargo test -p euc_physics -p euc_physics_format -p euc_gameplay` pass.
+
+allow.ron approval (p4-pr927) stands; its condition is met by the base ci (L23380).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` PHYS-45, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/PHYS-45.md`.
 
 ### PHYS-46 A deterministic app's physics runs on a pool in the app's mode
 
@@ -2097,6 +2108,7 @@ ignored without a word.
 **Scope.**
 - `PhysicsPlugin::new()` in a Deterministic app either takes the app's pool
   (`SimJobs::of_app`) or refuses. The implementer chooses which one, and the test pins it.
+- (batch46-ruling-b.md B10) Where `install` can see the app, `PhysicsPlugin::new()` in a Normal app takes the app's pool too, so a client that does not call `with_jobs` still runs one pool (PHYS-44's first test, which PHYS-44 met only through `with_jobs`).
 - A `physics.sim_workers` that a supplied pool does not run is logged once, or refused.
 
 **Done when.**
@@ -2119,7 +2131,7 @@ ignored without a word.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** `cook_convex` never returns a hull over `max_hull_vertices`. `check_budgets` accepts the
 budget from 4 (`euc_physics_cook/src/lib.rs`:307), but `limit_vertices` (`convex.rs`:375) always
@@ -2136,7 +2148,9 @@ caller of the API can. Off the P3b → P4 gate. Filed by the PHYS-04 done ruling
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (collider cooking, PHYS-04).
 
-**Built (review).** `check_budgets` refuses `max_hull_vertices` below 8 ("is not 8 to 255"), matching the setting's floor, since `limit_vertices` seeds up to six axis extremes. Test: `tests/cook.rs::a_vertex_budget_below_eight_is_refused_and_eight_holds` (a 3,000-vertex torus: limits 4 to 7 are `CookError::Input`, 8 gives at most 8 vertices).
+**Built.** `check_budgets` refuses `max_hull_vertices` below 8 ("is not 8 to 255"), matching the setting's floor, since `limit_vertices` seeds up to six axis extremes. Test: `tests/cook.rs::a_vertex_budget_below_eight_is_refused_and_eight_holds` (a 3,000-vertex torus: limits 4 to 7 are `CookError::Input`, 8 gives at most 8 vertices).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row PHYS-38; record `reviews/done-sweep/PHYS-38.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PHYS-39 The mover's cost in crowds and at far origin
 

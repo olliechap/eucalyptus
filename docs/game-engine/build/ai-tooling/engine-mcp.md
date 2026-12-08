@@ -700,7 +700,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-17 | review |
+| P4 | S | MCP-17 | done |
 
 **Scope.** `settings_list`, `settings_get` and `settings_set` (and `euc_knowledge::settings`,
 which they and the studio's Settings page use) find a game only under `engine/games/<slug>/`, so
@@ -721,7 +721,7 @@ without `engine` is no game) and `agents_read_values_and_change_live_settings` u
 **Done when.** `cargo test -p euc_settings --features tools -p euc_knowledge -p euc_engine_mcp`;
 `cargo run -p xtask -- ci`.
 
-**Built (review).** Provisional on: nothing.
+**Built.** Provisional on: nothing.
 
 - `euc_reflect::settings::files`: `GAME_MANIFEST`, `own_game(root)` (the `slug` of `root/game.ron`
   when it names an `engine` that is not `None`), `games` now includes it, and
@@ -736,12 +736,13 @@ without `engine` is no game) and `agents_read_values_and_change_live_settings` u
 - In a game's own repository the project's values and the game's share `config/`; `settings_get`
   reads the folder once.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B4; record `reviews/done-sweep/MCP-19.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; post-merge read `p4-pr935-postmerge-review.md`; its Done-when tests in `ci-logs/sweep2/extra-b46.log` (exit 0)). Every dependency is `done`.
 
 ### MCP-20 The engine's tools in a game's repository
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-17 | review |
+| P4 | S | MCP-17 | done |
 
 **Scope.** A repository made by `games_create` has no `.mcp.json` and no documented way for an
 agent working in it to run the engine's MCP server. The scaffold writes a `.mcp.json` that runs
@@ -764,7 +765,7 @@ equal to the pinned commit's, and the README's install command at that `rev`.
 
 **Done when.** `cargo test -p euc_knowledge -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
-**Built (review).** Provisional on: MCP-19 (review), whose settings tools this repository's
+**Built.** Provisional on: MCP-19 (done), whose settings tools this repository's
 server uses.
 
 - `create_repository` writes `.mcp.json` (`mcp_json`): `eucalyptus-mcp` at
@@ -787,6 +788,7 @@ Still open:
 - On Windows the `.mcp.json` command names `eucalyptus-mcp` without `.exe`; whether the harness
   finds it there is unchecked (Person check on a Windows machine).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B3; record `reviews/done-sweep/MCP-20.md`. Carried to VER-23: whether the harness finds `eucalyptus-mcp` on Windows.
 
 ### MCP-21 Starter compatibility check and bump
 
@@ -1150,7 +1152,7 @@ includes them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | MCP-17 | review |
+| P3c | XS | MCP-17 | done |
 
 **Goal.** The audit entry for any tool argument that parses as a URL with userinfo records it with
 the userinfo replaced, so a credential `games_create` refuses never lands in `.eucalyptus/audit.jsonl`.
@@ -1172,11 +1174,13 @@ in `euc_engine_mcp`: three `games_create` calls refused for a credential in `eng
 password, a bare token) and `template_git` leave no token in `audit.jsonl`, and each entry keeps
 the URL as `https://REDACTED@host/...`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R7, #916 (`eba85dd1`) read on main; record `reviews/done-sweep/MCP-25.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
+
 ### MCP-26 Session access guards
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Session access cannot hang or panic on a misuse, and a part's drop on `session_close` has a
 regression test. Off the P3b → P4 gate. Filed by the MCP-15 done ruling
@@ -1192,7 +1196,9 @@ regression test. Off the P3b → P4 gate. Filed by the MCP-15 done ruling
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sessions).
 
-**Built (review).** `SessionAccess::ids` asserts it is not called inside `with_session` ("read the ids before the closure"), and a session part fetched read-only panics with a message naming the part if `get_or_insert_with` is asked to insert. Tests: `sessions::tests::a_part_drops_with_its_session`, `ids_inside_with_session_fails_fast`.
+**Built.** `SessionAccess::ids` asserts it is not called inside `with_session` ("read the ids before the closure"), and a session part fetched read-only panics with a message naming the part if `get_or_insert_with` is asked to insert. Tests: `sessions::tests::a_part_drops_with_its_session`, `ids_inside_with_session_fails_fast`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row MCP-26; record `reviews/done-sweep/MCP-26.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MCP-27 Token quota use shared across HTTP sessions
 
@@ -1266,7 +1272,7 @@ timed-out calls with no frame running leave the queue bounded.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | MCP-04 | review |
+| P4m | M | MCP-04 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-04 with MCP-27 plan ruling
 (`reviews/mcp04-mcp27-plan-review.md` P7). `HttpServer::serve` handles one connection at a time on
@@ -1293,7 +1299,7 @@ fake listener, a connection error leaves `serve` serving and a listener error st
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (transports).
 
-**Built (review).** `HttpServer::serve` keeps every session on its own thread and runs each call there, one at a time, so the session table, `TokenLedger` and the session caps see one request at a time as before; nothing about quotas changes. A thread of its own accepts connections, and each connection gets a reader thread (`mcp-http-read`): it reads the head under the 30 s deadline, sends it to the serving thread to decide (a `Job::Decide`), reads the body, sends the whole request (`Job::Handle`) and writes the reply under the reply deadline. Time a request waits on the serving thread moves its request deadline out by as much, so another client's slow call is not charged to it. A `Gate` admits at most 64 connections (`MAX_CONNECTIONS`) and 16 from one IP address (`MAX_CONNECTIONS_PER_PEER`); a connection beyond either gets 503 with `Retry-After: 1`, written without blocking, and is closed. Behind an SSH tunnel every client shares the tunnel's address and its 16. An `initialize` checks the session limits again when it is served, since other requests may have opened sessions after its head was decided. `serve` goes on accepting after `ConnectionAborted`, `ConnectionReset` and `Interrupted`, and returns any other `accept` error. `serve_one` still answers one connection on the calling thread. Tests in `http.rs`: `trickling_connections_do_not_delay_a_whole_request` (32 connections trickling a byte every 100 ms; a whole `initialize` from a 33rd is answered 200 in under 5 s; the per-address limit is raised in the test because every connection comes from 127.0.0.1), `one_address_holds_at_most_its_share_of_readers` (a limit of 2: the third gets 503 at once, and a place comes back when a connection closes) and `a_connection_error_keeps_serving_and_a_listener_error_stops` (a fake `accept` that returns `ConnectionAborted`, `ConnectionReset`, a real connection, then a listener error: the connection is answered and `serve` returns the last error). The module docs in `http.rs` and the module spec say how many connections are read at once.
+**Built.** `HttpServer::serve` keeps every session on its own thread and runs each call there, one at a time, so the session table, `TokenLedger` and the session caps see one request at a time as before; nothing about quotas changes. A thread of its own accepts connections, and each connection gets a reader thread (`mcp-http-read`): it reads the head under the 30 s deadline, sends it to the serving thread to decide (a `Job::Decide`), reads the body, sends the whole request (`Job::Handle`) and writes the reply under the reply deadline. Time a request waits on the serving thread moves its request deadline out by as much, so another client's slow call is not charged to it. A `Gate` admits at most 64 connections (`MAX_CONNECTIONS`) and 16 from one IP address (`MAX_CONNECTIONS_PER_PEER`); a connection beyond either gets 503 with `Retry-After: 1`, written without blocking, and is closed. Behind an SSH tunnel every client shares the tunnel's address and its 16. An `initialize` checks the session limits again when it is served, since other requests may have opened sessions after its head was decided. `serve` goes on accepting after `ConnectionAborted`, `ConnectionReset` and `Interrupted`, and returns any other `accept` error. `serve_one` still answers one connection on the calling thread. Tests in `http.rs`: `trickling_connections_do_not_delay_a_whole_request` (32 connections trickling a byte every 100 ms; a whole `initialize` from a 33rd is answered 200 in under 5 s; the per-address limit is raised in the test because every connection comes from 127.0.0.1), `one_address_holds_at_most_its_share_of_readers` (a limit of 2: the third gets 503 at once, and a place comes back when a connection closes) and `a_connection_error_keeps_serving_and_a_listener_error_stops` (a fake `accept` that returns `ConnectionAborted`, `ConnectionReset`, a real connection, then a listener error: the connection is answered and `serve` returns the last error). The module docs in `http.rs` and the module spec say how many connections are read at once.
 
 **Review fixes (#661 review, `reviews/mcp29-pr661-review.md`).**
 - S1: a connection past the gate goes to one refusing thread (a queue of 16; beyond it the connection is closed with no reply). That thread writes the 503, ends the reply, and takes up to 64 KiB of the request within 2 s before closing, so a client that has sent its request reads the 503 instead of a reset. `one_address_holds_at_most_its_share_of_readers` and `the_total_connection_limit_holds` send a whole `initialize` and read the 503 with `Retry-After`.
@@ -1305,11 +1311,13 @@ fake listener, a connection error leaves `serve` serving and a listener error st
 - N4, a deviation from the Goal: the readers hand the serving thread the head before the body. The serving thread does the head's authentication (the token's signature check), which is short and bounded, so that all session state stays on one thread.
 - The limits stay constants: only this file's tests change the two fields.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row MCP-29; record `reviews/done-sweep/MCP-29.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ### MCP-30 A server-wide child budget across HTTP sessions
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MCP-04, MCP-06 | review |
+| P4m | S | MCP-04, MCP-06 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the review of #528 (`reviews/mcp06-nav12-pr528-review.md`
 Y7 and Y5). MCP-06 capped process sessions at 8 per registry, but `serve --http` builds one
@@ -1329,7 +1337,9 @@ properties), so the test passes under `Grants::all()`.
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sessions, transports). Read
 alongside MCP-04's M2 by its reviewer.
 
-**Built (review).** Built the budget, not only the doc. `ProcessConfig` carries a `ChildBudget` (a shared count with a maximum, `MAX_CHILDREN` = 64) that every registry made from the config or its clones shares. Every session child holds a `ChildPermit` that gives its place back when the child is dropped, after the child is stopped: a live session's child takes one place or the open is refused with the count; a warm child takes one only while 41 places stay free (8 live sessions and a UDP session's server and 32 clients), so warm pools cannot starve live sessions; a UDP session takes 1 + clients places before any child starts. `serve --http`'s `Maker` makes the config once and passes it to each MCP session's registry through the new `serve_registry_with`, so the server as a whole runs at most 64 session children. `MAX_SESSIONS` (8) stays per registry, and its doc and the module spec now say so: over HTTP it is per MCP session. Tests in `tests/process.rs`: `registries_from_one_config_share_the_child_budget` (two registries, a budget of 3: the fourth process session is refused, an in-process one still opens, a close frees a place, and dropping both registries returns every place) and `warm_children_leave_room_for_live_sessions` (a pool size of 64 leaves room for 8 live sessions and a UDP session). `a_replayed_log_runs_only_session_tools` now asserts that the refused call names the missing permission.
+**Built.** Built the budget, not only the doc. `ProcessConfig` carries a `ChildBudget` (a shared count with a maximum, `MAX_CHILDREN` = 64) that every registry made from the config or its clones shares. Every session child holds a `ChildPermit` that gives its place back when the child is dropped, after the child is stopped: a live session's child takes one place or the open is refused with the count; a warm child takes one only while 41 places stay free (8 live sessions and a UDP session's server and 32 clients), so warm pools cannot starve live sessions; a UDP session takes 1 + clients places before any child starts. `serve --http`'s `Maker` makes the config once and passes it to each MCP session's registry through the new `serve_registry_with`, so the server as a whole runs at most 64 session children. `MAX_SESSIONS` (8) stays per registry, and its doc and the module spec now say so: over HTTP it is per MCP session. Tests in `tests/process.rs`: `registries_from_one_config_share_the_child_budget` (two registries, a budget of 3: the fourth process session is refused, an in-process one still opens, a close frees a place, and dropping both registries returns every place) and `warm_children_leave_room_for_live_sessions` (a pool size of 64 leaves room for 8 live sessions and a UDP session). `a_replayed_log_runs_only_session_tools` now asserts that the refused call names the missing permission.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row MCP-30; record `reviews/done-sweep/MCP-30.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MCP-31 Resource store reads by range and robust paging
 
@@ -1356,7 +1366,7 @@ directory survive each other's sweep; a page cut inside a UTF-8 sequence still a
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-08 done ruling (`reviews/done-sweep/batch19-ruling-a.md` A3, F1).
 `euc_engine_mcp_client`'s `send` uses `read_to_string` and `Stdio::request` uses `read_line`; both
@@ -1368,13 +1378,15 @@ through `Read::take`) and use `connect_timeout`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (typed client).
 
-**Built (review).** `euc_engine_mcp_client` caps every reply at `MAX_REPLY_BYTES` (64 MiB): `Stdio` reads a line through `read_line_capped`, and `Http` reads its response in chunks under one deadline for the whole reply (`TIMEOUT`), so a server that trickles bytes cannot hold a call open. `TcpStream::connect_timeout` replaces `connect`. Tests: `tests::a_pipe_line_past_the_cap_is_a_protocol_error`, `a_server_that_streams_past_the_cap_gets_a_protocol_error`, `a_trickling_server_runs_into_the_whole_reply_deadline`.
+**Built.** `euc_engine_mcp_client` caps every reply at `MAX_REPLY_BYTES` (64 MiB): `Stdio` reads a line through `read_line_capped`, and `Http` reads its response in chunks under one deadline for the whole reply (`TIMEOUT`), so a server that trickles bytes cannot hold a call open. `TcpStream::connect_timeout` replaces `connect`. Tests: `tests::a_pipe_line_past_the_cap_is_a_protocol_error`, `a_server_that_streams_past_the_cap_gets_a_protocol_error`, `a_trickling_server_runs_into_the_whole_reply_deadline`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row MCP-32; record `reviews/done-sweep/MCP-32.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MCP-33 Follow-ups from the batch 4a review
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MCP-28, MCP-31 | review |
+| P4m | S | MCP-28, MCP-31 | done |
 
 **Goal.** Filed by the #608 review (`reviews/p4m-b4a-pr608-review.md`, N1 and N3).
 - **N1 (MCP-28).** Once a drain has claimed a call, `wait` blocks with no bound, so a world hung
@@ -1388,7 +1400,7 @@ the second timeout; the catalogue's `offset` minimum is `0`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md).
 
-**Built (review).** Batch 8.
+**Built.** Batch 8.
 - **N1.** The long second timeout, the recommended option of the design question put to the
   person (pending; switching to "wait forever" is one line). `SyncTicket::wait` waits for a call
   a drain has claimed up to the lane's claimed timeout, the new setting
@@ -1412,11 +1424,13 @@ the second timeout; the catalogue's `offset` minimum is `0`.
   `integer_arguments_have_integer_bounds`, which checks every integer bound in the served
   catalogue.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row MCP-33; N1, the long second timeout with `ToolError::OutcomeUnknown`, decided as built (P6); record `reviews/done-sweep/MCP-33.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ### MCP-34 The 2D starter's web check
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-31, IO-16 | review |
+| P4w | S | VER-31, IO-16 | done |
 
 **Scope.** `xtask starter-check 2d_top_down --web` builds the starter with `xtask web` and runs
 the browser smoke on it, and the starter's README gains a "Play it in a browser" section, so every
@@ -1574,7 +1588,7 @@ the same steps as before (its folder now has the template's `config/`, as a game
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (starters).
 
-**Built (review).**
+**Built.**
 - **No engine change.** The starter's 404 in a browser is IO-16's design: a browser build always
   fetches `content.mpak`, and a page without it must fail (`xtask web --smoke` requires that). An
   empty `content/` cooks to a valid package (a release cook for `pc-client` of the empty folder:
@@ -1616,22 +1630,24 @@ the same steps as before (its folder now has the template's `config/`, as a game
 - Provisional on: VER-31, IO-16 (and theirs: BUILD-30, PLAT-24).
 
 **Still open:**
-- Person check: publish the "Play it in a browser" section above to the starter's README
+- Person check (delegated, Decision Maker, 2026-12-08): not a gate for marking, reviews/done-sweep/opencode-ruling.md Q5; the starter's owner publishes it with a bump. Person check: publish the "Play it in a browser" section above to the starter's README
   (`olliechap/eucalyptus-2d-starter`, after "Checks"), then move `new-game.ron`'s `rev` (and
   `engine`, if the starter is bumped with it) by the bump procedure in `docs/starters.md`. No
   project process lets an engine change edit a starter, and this WP does not push to it.
-- Person check: follow that README section on a game made from the starter and play it in
-  desktop Chrome (carried from IO-16: it shows the loading line, then plays with its content).
-- Person check: whether `ci/nightly.ron`'s `starter-check 2d_top_down --skip-offline` entry gains
+- Person check (delegated, Decision Maker, 2026-12-08): carried, opencode-ruling.md P5. Person check: follow that README section on a game made from the starter and play it in
+  desktop Chrome (carried from IO-16: it shows the loading line, then plays with its content). (Carried to VER-23, opencode-ruling.md P5.)
+- Person check (delegated, Decision Maker, 2026-12-08): decided, opencode-ruling.md P4: no change for now. Person check: whether `ci/nightly.ron`'s `starter-check 2d_top_down --skip-offline` entry gains
   `--web` (a protected path; the nightly machine then needs Chromium, the wasm32 target, clang and
   `wasm-bindgen-cli`).
-- Person check (carried from VER-31): the fixture's golden and the `browser smoke` step's approval.
+- Person check (carried from VER-31): the fixture's golden and the `browser smoke` step's approval. (Moot: the `browser smoke` step was approved in batch30-ruling.md P3; the fixture's golden is VER-36.)
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/opencode-ruling.md` row 4, on the retro-review `reviews/retro-opencode-MCP-34.md` of the opencode commit 1744ce626 (no PR; listed in `reviews/direct-commits.ron`); on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips) and the logged starter run `ci-logs/sweep2/extra-mcp34.log` at 6f5de82b. Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### MCP-35 The script API and type schemas in the agent catalogue
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-18 | review |
+| P4 | S | REFL-18 | done |
 
 **Scope.** A read-only tool or resource (`catalogue.read`) that serves reflection's schema
 export (REFL-18: `TypeRegistry::schema_export().to_json()`, format `euc.reflect.schema_export`
@@ -1648,13 +1664,15 @@ agent-surface owner, who is changing these crates.
 catalogue scale; reflection spec: item 11, item 16, the Agent surface table and REFL-18's Built
 paragraph; scripting spec's agent surface row `script.api`.
 
-**Built (review).** A tool, `schema_read` (namespace `schema`, permission `catalogue.read`), rather than a resource: the `euc://schema/*` URIs wait for the resource work. Decided here: it reads the server's registry, `euc_script_engine_api::engine_registry()`, the engine's script API, the same for every session (a game's items exist only in the game, and a session's world types are served by `ecs_*`); the surface lives in `euc_engine_mcp` as `SchemaSurface`, since the export is reflection's and the registry spans many crates. Arguments: `section` (`functions` by default, `script_types`, `types`), a path `prefix`, `offset` and `limit` (at most 200), or `id`, a type's `$id`. The export is taken once when the server starts. The spec's agent-surface table gains the `schema.read` row; `catalogue.json` and `docs/agents.md` are updated. Test: `schema_read_pages_the_engine_export`.
+**Built.** A tool, `schema_read` (namespace `schema`, permission `catalogue.read`), rather than a resource: the `euc://schema/*` URIs wait for the resource work. Chosen here: it reads the server's registry, `euc_script_engine_api::engine_registry()`, the engine's script API, the same for every session (a game's items exist only in the game, and a session's world types are served by `ecs_*`); the surface lives in `euc_engine_mcp` as `SchemaSurface`, since the export is reflection's and the registry spans many crates. Arguments: `section` (`functions` by default, `script_types`, `types`), a path `prefix`, `offset` and `limit` (at most 200), or `id`, a type's `$id`. The export is taken once when the server starts. The spec's agent-surface table gains the `schema.read` row; `catalogue.json` and `docs/agents.md` are updated. Test: `schema_read_pages_the_engine_export`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B2: MARK WITH FILING (MCP-41); record `reviews/done-sweep/MCP-35.md`, built in #937 (`d4950a0c`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Reviewed in `reviews/p4-pr937-review.md`; its L5 and F3 are filed as MCP-41. Every dependency is `done`.
 
 ### MCP-36 `netsim_reconnect` under the wall budget
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MCP-10 | review |
+| P4m | XS | MCP-10 | done |
 
 **Goal.** Filed by the MCP-10 done ruling (`reviews/done-sweep/batch29-ruling.md` row 17; `reviews/mcp10-pr418-review.md` N2).
 `netsim_reconnect` steps up to 1,200 ticks without the session's wall check. Cutting it short
@@ -1664,27 +1682,120 @@ resumable form first, then check the wall budget between steps.
 **Tests.** A reconnect over the wall budget stops, logs the ticks it ran, and a second call
 resumes it to connected; one within the budget behaves as now.
 
-**Built (review).** `netsim_reconnect` (version 2) runs in a resumable form: a `PendingReconnect` on the session holds the client, the phase (the server knowing the client, then the client predicting its pawn) and the ticks spent in it, against 600 a phase as before. A call steps at most its new optional `max_ticks` (1 to 1,200) and checks the 30 s wall budget every 16 ticks, as `session_step` does. Cut short, it returns `truncated: true`, `connected: false` and `ticks_run`, and logs itself with the ticks it ran as `max_ticks`, so a replay stops at the same tick without reading the clock; the next `netsim_reconnect` for that client resumes it and logs a plain call. While one is pending, a reconnect of another client is refused with the pending client named. A reconnect within the budget logs and returns as before, with `connected` and `truncated` added. Tests: `net_session::tests::a_reconnect_past_its_wall_budget_stops_logs_and_resumes` (a budget of 0 stops at the first check, 16 ticks, logs `max_ticks: 16`, and a second call connects) and `tests/netsim.rs` `a_reconnect_cut_short_resumes_and_replays` (cut at 3 ticks and resumed, the session ends at the same tick and hashes as a reconnect in one call, and its call log replays to the same hash in a fresh server). `catalogue.json` regenerated.
+**Built.** `netsim_reconnect` (version 2) runs in a resumable form: a `PendingReconnect` on the session holds the client, the phase (the server knowing the client, then the client predicting its pawn) and the ticks spent in it, against 600 a phase as before. A call steps at most its new optional `max_ticks` (1 to 1,200) and checks the 30 s wall budget every 16 ticks, as `session_step` does. Cut short, it returns `truncated: true`, `connected: false` and `ticks_run`, and logs itself with the ticks it ran as `max_ticks`, so a replay stops at the same tick without reading the clock; the next `netsim_reconnect` for that client resumes it and logs a plain call. While one is pending, a reconnect of another client is refused with the pending client named. A reconnect within the budget logs and returns as before, with `connected` and `truncated` added. Tests: `net_session::tests::a_reconnect_past_its_wall_budget_stops_logs_and_resumes` (a budget of 0 stops at the first check, 16 ticks, logs `max_ticks: 16`, and a second call connects) and `tests/netsim.rs` `a_reconnect_cut_short_resumes_and_replays` (cut at 3 ticks and resumed, the session ends at the same tick and hashes as a reconnect in one call, and its call log replays to the same hash in a fresh server). `catalogue.json` regenerated.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B5; record `reviews/done-sweep/MCP-36.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; reviewed in `p4m-pr915-review.md`; L3082, L3260; N5 is MCP-37). Every dependency is `done`.
 
 ### MCP-37 A replayed call runs without the wall budget
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MCP-36 | review |
+| P4m | XS | MCP-36 | done |
 
 **Goal.** Filed from the PR #915 review (`reviews/p4m-pr915-review.md`, N5). `replay_calls` runs each logged call through the same handlers as a live call, so a logged `session_step`, `netsim_run_until`'s logged step or a `netsim_reconnect` still checks the 30 s wall budget. A slow host could cut a replayed call short where the original ran on, and the replay would then end at another tick. The logged `ticks` and `max_ticks` already bound every replayed call, so in a replay context (`CallContext` "replay") run them with no wall budget.
 
 **Tests.** A replay whose logged step would cross the budget on the host (a budget of 0 in the test) still runs every logged tick and reaches the same hash; a live call keeps its budget.
 
-**Built (review).** A networked stepping call takes its wall budget from its `CallContext`: `replay_calls` runs every logged call in a replay context (`CallContext::replay`, read by `CallContext::is_replay`), and in that context `session_step`, `netsim_run_until` and `netsim_reconnect` run with no wall budget, bounded by their logged `ticks` and `max_ticks` alone; any other call keeps the 30 s budget (`NET_CALL_BUDGET_S`). The replay flag is a private field of `CallContext` that only `CallContext::replay` sets; `CallContext::new`, which every protocol adapter uses with the client's name, leaves it off, so no name or other value a client sends grants a replay's budget (PR #928 review, C2). The context's client is `replay` (`net_session::REPLAY_CLIENT`) only as a label for the audit log, and `mcp.rs::client_name` reserves that name as it reserves `studio`: a client that names itself `replay` (in any case) is `agent`. Nothing else keys behaviour on the name. The live budget is held on the session store (`Sessions::net_call_budget_s`, crate-private), so a test can set it to 0. No tool schema changed. Provisional on: MCP-36 (review). Tests: `net_session::tests::a_replayed_call_runs_without_the_wall_budget` (a log made under the normal budget, with a 120-tick step, a 2,400-tick step and a reconnect over a 200 ms link, replays under a budget of 0 to the same ticks and hashes, while a live `session_step` on that budget stops at 16 ticks with `truncated`); `net_session::tests::a_client_named_replay_keeps_the_wall_budget` (a client initialised through `McpServer`'s `initialize` with the name `replay`, under a budget of 0, has its 120-tick `session_step` stop at 16 ticks with `truncated`); `mcp::tests::a_client_cannot_take_a_reserved_name`.
+**Built.** A networked stepping call takes its wall budget from its `CallContext`: `replay_calls` runs every logged call in a replay context (`CallContext::replay`, read by `CallContext::is_replay`), and in that context `session_step`, `netsim_run_until` and `netsim_reconnect` run with no wall budget, bounded by their logged `ticks` and `max_ticks` alone; any other call keeps the 30 s budget (`NET_CALL_BUDGET_S`). The replay flag is a private field of `CallContext` that only `CallContext::replay` sets; `CallContext::new`, which every protocol adapter uses with the client's name, leaves it off, so no name or other value a client sends grants a replay's budget (PR #928 review, C2). The context's client is `replay` (`net_session::REPLAY_CLIENT`) only as a label for the audit log, and `mcp.rs::client_name` reserves that name as it reserves `studio`: a client that names itself `replay` (in any case) is `agent`. Nothing else keys behaviour on the name. The live budget is held on the session store (`Sessions::net_call_budget_s`, crate-private), so a test can set it to 0. No tool schema changed. Provisional on: MCP-36 (done). Tests: `net_session::tests::a_replayed_call_runs_without_the_wall_budget` (a log made under the normal budget, with a 120-tick step, a 2,400-tick step and a reconnect over a 200 ms link, replays under a budget of 0 to the same ticks and hashes, while a live `session_step` on that budget stops at 16 ticks with `truncated`); `net_session::tests::a_client_named_replay_keeps_the_wall_budget` (a client initialised through `McpServer`'s `initialize` with the name `replay`, under a budget of 0, has its 120-tick `session_step` stop at 16 ticks with `truncated`); `mcp::tests::a_client_cannot_take_a_reserved_name`.
 
 Still open:
-- A replay through `eucalyptus-mcp replay --plugin` runs its networked session in a child, which serves every call under its own context, so a call there still checks the budget. Carrying the replay context to a child needs a field on the child's call line (`euc_verify_scenes::process`); not done here.
+- A replay through `eucalyptus-mcp replay --plugin` runs its networked session in a child, which serves every call under its own context, so a call there still checks the budget. Carrying the replay context to a child needs a field on the child's call line (`euc_verify_scenes::process`); not done here. Filed as MCP-40.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10, MCP-36.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-a.md` A4: MARK WITH FILING (MCP-40); record `reviews/done-sweep/MCP-37.md`, built in #928 (`01d3b665`), merged tree = #928's head (`reviews/p4m-pr928-review.md`, C2 met at 3d6d45be; `ci-logs/p4m/batch4-31e2b4e3-ci.log`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
+
+### MCP-38 Output schemas in the catalogue, and examples their tools accept
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VER-27 | todo |
+
+**Goal.** Filed by the VER-27 done ruling (`reviews/done-sweep/batch43-ruling-a.md` A7, F2), from
+VER-27's Still open. `gate.surface_contract` runs every tool example and checks each output
+against the tool's output schema from the catalogue export, but `ToolDesc` has no output schema
+(the spec's `mcp.validate_output`), so today it checks none ("0 outputs checked against an output
+schema, 105 ran with no output schema to check"). Six examples are refused by their own tools
+and held in `verify/surface_contract.ron`. After this WP the export carries output schemas, the
+gate checks the outputs of the examples that run, and the six entries are gone.
+
+**Read first.** engine-mcp spec: item 15 (catalogue export), item 16 (contract tests), Data
+formats (`catalogue.json`), `mcp.validate_output`; MCP-09; VER-27's Built paragraph;
+`euc_agent_surface` `ToolDesc`, `validate`, `Registry::export_catalogue`;
+`euc_verify` `surface::catalogue_output_schemas`; `verify/surface_contract.ron`.
+
+**Change.**
+- `ToolDesc` gains an optional output schema, exported as each tool entry's `output` in
+  `catalogue.json`; the export and `euc_engine_mcp_client`'s copy regenerated. A schema change
+  follows engine-mcp's versioning (invariant 5; `schema_hash` covers input and output).
+- Output schemas for every tool whose example runs in a fresh session today (the 105).
+- The six self-refused examples fixed in their surfaces: `ai_spawn_brain` "A brain from a
+  behaviour asset" (a missing asset is `not_found`, not `invalid_input`); `input_inject` "Jump and
+  move right" (`sandbox.jump`); `session_set` "Add lag to a session" (a setting an empty project
+  has); and an example for `gameplay_run_scenario`, `mat_compile` and `narrative_run_mission`,
+  whose empty call is refused.
+- Their entries removed from `verify/surface_contract.ron` (the ratchet requires it).
+
+**Tests.** The surface gate's log counts the checked outputs (above 0); an output that breaks its
+declared schema fails it (as VER-27's fake-surface test does, now on a real tool); the catalogue
+test keeps the client's copy equal to the server.
+
+**Done when.** `cargo test -p euc_agent_surface -p euc_engine_mcp -p euc_engine_mcp_client -p
+euc_verify`; `cargo run -p xtask -- ci`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (items 15 and 16),
+[verification.md](../../modules/ai-tooling/verification.md) (gate kinds).
+
+### MCP-39 The MCP server's threads guard their signal stacks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PLAT-20 | todo |
+
+**Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1). The
+threads `euc_engine_mcp` starts (`http.rs`, `mcp.rs`, `net_udp.rs`, `studio.rs`, `sync_lane.rs`)
+call no `euc_platform::guard_current_thread`, so a stack overflow there ends the server with no
+crash report. Start them through `euc_platform::spawn_guarded`.
+
+**Done when.** `cargo test -p euc_engine_mcp` and `cargo run -p xtask -- ci`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md); platform.md crash handling.
+
+### MCP-40 A plugin replay's child runs logged calls in the replay context
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | MCP-37 | todo |
+
+**Goal.** Filed by the MCP-37 done ruling (`reviews/done-sweep/batch49-ruling-a.md` A4).
+`eucalyptus-mcp replay --plugin` runs its networked session in a child, which serves every call
+under its own context, so a replayed `session_step`, `netsim_run_until` or `netsim_reconnect`
+there still checks the 30 s wall budget and a slow host can end the replay at another tick.
+Carry the replay context to the child with a field on its call line
+(`euc_verify_scenes::process`) that only the replaying parent sets; a child launched any other
+way, and any client, keeps the budget.
+
+**Done when.** A `--plugin` replay with a budget of 0 runs every logged tick to the same hash; a
+live call through the child keeps its budget; `cargo run -p xtask -- ci`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-37.
+
+### MCP-41 The largest `schema_read` page fits the inline result cap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | MCP-35 | todo |
+
+**Goal.** Filed by the MCP-35 done ruling (`reviews/done-sweep/batch49-ruling-b.md` B2), from
+the PR #937 review (`reviews/p4-pr937-review.md`, L5 and F3). Add a test that the largest
+`schema_read` page at `limit = 200`, in each section (`types` above all), serialises under the
+default `mcp.inline_result_max_bytes`. Otherwise lower `MAX_LIMIT` until it does.
+
+**Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md), MCP-35.
 
 ## Module rules for implementers
 

@@ -20,7 +20,7 @@
   §7.1 rule 5 forbids this; nothing checks it yet (BUILD-02 adds the check).
 - PLAT-04 (review): `Char`, `ImePreedit` and `ImeCommit` raw input with an IME string side ring,
   `push_text_from_window_event` and `set_text_input`.
-- PLAT-05 (review): `RawMouseThread`, the mouse on its own thread through a lock-free ring
+- PLAT-05 (done): `RawMouseThread`, the mouse on its own thread through a lock-free ring
   (`raw_mouse.rs`), with Linux evdev and Windows Raw Input backends and a winit fallback.
 - PLAT-06 (done): batched `submit_datagrams`/`poll_datagrams` (`sendmmsg`/`recvmmsg` on Linux,
   one call per datagram elsewhere) and dual stack, buffer sizes and DSCP in `UdpOptions`, through
@@ -31,11 +31,11 @@
   count as readable), `UdpOptions::reuse_port` (a `SO_REUSEPORT` load-balancing group on Linux and
   Android, `Unsupported` elsewhere; `reuse_port_balances()`), `PlatformUdp::buffer_sizes` and
   `DatagramBuf::fill`.
-- PLAT-20 (review): `guard_current_thread` and `spawn_guarded` in `crash.rs` give a thread a
+- PLAT-20 (done): `guard_current_thread` and `spawn_guarded` in `crash.rs` give a thread a
   guarded 64 KiB alternate signal stack, so a stack overflow there writes a crash report.
 - PLAT-17 (done): on Linux a crash report lists every loaded shared library with a build-id
   as a module; `refresh_crash_modules` (called by `DynLib`) gathers the list again.
-- For IO-07 (review): `ReadQueue` (`reads.rs`, `reads_uring.rs`), batched file reads on io_uring
+- For IO-07 (done): `ReadQueue` (`reads.rs`, `reads_uring.rs`), batched file reads on io_uring
   on Linux or positional reads elsewhere, with `submit_reads`, `poll_completions`,
   `wait_completions` and `cancel`; IOCP is IO-18.
 - **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring` datagrams, RIO,
@@ -194,7 +194,7 @@ event points into by id.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | PLAT-01 | review |
+| P3a | L | PLAT-01 | done |
 
 **Goal** (narrowed by delegated review, Decision Maker, 2026-11-22, `reviews/done-sweep/batch23-ruling-a.md` addendum D1). A dedicated input thread reads raw mouse input at device rate (up to 8 kHz) on
 Linux (evdev) and Windows (Raw Input), timestamped on the same clock as `now_ns`, so aim feels the
@@ -243,6 +243,8 @@ Still open:
     max 20.465 ms; Left, Right, Middle, Back and Forward 1 press and 1 release each; ring 0
     coalesced, 0 dropped.
 - Moved out (narrowed by delegated review, Decision Maker, 2026-11-22, `reviews/done-sweep/batch23-ruling-a.md` addendum D1): macOS IOHID is PLAT-18; raw keyboard and gamepads on the thread are PLAT-19.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 2 and Q1: Ollie's two Windows `raw_input` runs (#909) close its last check; record `reviews/done-sweep/PLAT-05-b34.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### PLAT-06 Batched UDP and socket options
 
@@ -331,7 +333,7 @@ OS has it; crash dumps the platform SDKs accept.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PLAT-05, INPUT-06 | review |
+| P3b | L | PLAT-05, INPUT-06 | done |
 
 **Goal.** Desktop gamepads come from SDL3. One `euc_platform` backend owns each pad end to end:
 buttons, sticks, triggers, rumble and motion. DualSense/DS4, Switch Pro/Joy-Con and Steam Deck
@@ -639,7 +641,7 @@ check.
 - `cargo deny check` (installed, not skipped), `cargo run -p xtask -- check-server`,
   `cargo run -p xtask -- check-deps`;
 - `cargo run -p xtask -- ci`;
-- the PR and `Built` carry `Provisional on: PLAT-05 (review), INPUT-06 (review)` and these
+- the PR and `Built` carry `Provisional on: PLAT-05 (done), INPUT-06 (review)` and these
   Still open bullets:
   - Person check: a DualSense or Switch Pro gyro on Windows and on Linux (motion turns the view,
     buttons and rumble work, unplug and replug keep the device id), next to PLAT-05's 1 kHz check
@@ -663,7 +665,7 @@ check.
 - PLAT-D9 holds: presses and releases are never lost while any `PadMotion` remains.
 - The PR claims nothing about Windows or macOS beyond what was built.
 
-**Built.** Provisional on: PLAT-05 (review), INPUT-06 (review).
+**Built.** Provisional on: PLAT-05 (done), INPUT-06 (done).
 - `sdl3-sys` 0.7.2 (SDL 3.4.18) with the ruling's features, under
   `cfg(any(target_os = "linux", windows))`; the ruling's `deny.toml` wrapper and feature rules;
   `sdl3-sys` in `FORBIDDEN`, with `a_shared_crate_with_sdl3_is_refused`.
@@ -694,22 +696,24 @@ check.
   the raw input thread once (`RawInput::start_raw_mouse`); text nits.
 
 Still open:
-- Person check: a DualSense or Switch Pro gyro on Windows and on Linux (motion turns the view,
+- Carried to VER-23 (batch48-ruling-b.md B2). A DualSense or Switch Pro gyro on Windows and on Linux (motion turns the view,
   buttons and rumble work, unplug and replug keep the device id), next to PLAT-05's 1 kHz check so
   both run in one sitting.
-- Person check: Steam Deck built-in controls report motion and `handheld`, recording whether
+- Carried to VER-23 (batch48-ruling-b.md B2). Steam Deck built-in controls report motion and `handheld`, recording whether
   Steam Input was off for the game or the game ran outside Steam.
-- Person check: unplugging a pad while a button is held sends the release (Linux and Windows), in
+- Carried to VER-23 (batch48-ruling-b.md B2). Unplugging a pad while a button is held sends the release (Linux and Windows), in
   the same sitting.
-- Person check (inherited from PLAT-05): the manual 1 kHz check on Ollie's Windows machine.
+- Met: PLAT-05's 1 kHz check (Ollie, 2026-12-01, evidence/plat05-ollie-2026-12-01; batch34-ruling.md row 2).
 - macOS stays on gilrs (PLAT-13).
 - Adaptive trigger effects (PLAT-12).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-b.md` B2; record `reviews/done-sweep/PLAT-10.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; reviewed in `plat10-pr284-review.md`; feature runs in `ci-logs/sweep2/extra-b48.log`; pad checks carried to VER-23). Every dependency is `done`.
 
 ### PLAT-11 Remove gilrs on Windows and Linux
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PLAT-10 | review |
+| P3b | S | PLAT-10 | done |
 
 **Scope.** Runs after PLAT-10's manual pad check passes on Windows and Linux. Removes gilrs and
 `gamepads-gilrs` from Windows and Linux builds and `libudev-dev` from CONTRIBUTING, keeps gilrs as a
@@ -718,7 +722,7 @@ macOS-only dependency until PLAT-13, and sets `live: true` on the five gyro rows
 
 **Spec.** `reviews/plat10-expansion-review.md` ruling 6.
 
-**Built.** Provisional on: PLAT-10 (review). gilrs is a dependency of `euc_platform` under
+**Built.** Provisional on: PLAT-10 (done). gilrs is a dependency of `euc_platform` under
 `cfg(target_os = "macos")` only, so no Linux or Windows build links it; the `gamepads-gilrs`
 feature keeps its name and turns on nothing there, and `src/gamepad.rs` is built only on macOS.
 `GamepadBackend::Gilrs` on Linux or Windows runs nothing and `backend_error` says gilrs is macOS
@@ -729,13 +733,15 @@ gilrs is a dependency of any crate but `euc_platform`, or outside the macOS targ
 - **The manual pad check did not run.** Ollie, 2026-11-13: "I don't have a gamepad so assume it
   is fine." This WP goes ahead on that decision, not on a passed hardware test. PLAT-10's three
   Person check bullets (a DualSense or Switch Pro gyro on Windows and Linux, the Steam Deck, the
-  unplug release) stay open for whoever next has a pad.
+  unplug release) stay open for whoever next has a pad; they are carried to VER-23 (batch48-ruling-b C3, batch49-ruling-b B4).
 - **`libudev-dev` stays in CONTRIBUTING, with a new reason.** SDL3's build turns on its udev
   support only when `libudev.h` is present (`SDL_LIBUDEV`, `HAVE_LIBUDEV_H` in this build's
   `SDL_build_config.h`), and it finds and hot-plugs pads through it. Dropping the package would
   build SDL without it, silently. This departs from the scope line above and from ruling 6.
 - The macOS path is not compiled by this change's checks: no macOS target is installed here.
-  The code under the new `cfg` is unchanged.
+  The code under the new `cfg` is unchanged. The macOS compile is carried to VER-23 (batch49-ruling-b B4).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B4: MARK WITH CARRY (VER-23); record `reviews/done-sweep/PLAT-11.md`, built in #417 (`43aebde2`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Reviewed in `reviews/plat11-pr417-review.md`; its two departures from the Scope confirmed (delegated architect); the real-pad checks, now with the five gyro rows, and the macOS compile are carried to VER-23. Every dependency is `done`.
 
 ### PLAT-12 DualSense adaptive trigger effects
 
@@ -997,7 +1003,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-02 | review |
+| P4 | S | PLAT-02 | done |
 
 **Goal.** A stack overflow on any thread the engine starts writes a crash report, as one on the
 thread that installed the hook does. The crash hook registers its 64 KiB alternate signal stack
@@ -1101,7 +1107,7 @@ threads get; `cargo run -p xtask -- ci`.
 **Review.** A person reads the `unsafe` in the stack set-up and teardown (`mmap`, `mprotect`,
 `sigaltstack`, `munmap`), and the order against std's own teardown in step 4.
 
-**Built (review).** `guard_current_thread()`, `spawn_guarded(builder, f)` and
+**Built.** `guard_current_thread()`, `spawn_guarded(builder, f)` and
 `CRASH_SIGNAL_STACK_BYTES` (64 KiB) in `euc_platform/src/crash.rs`, exported from the crate root.
 The stack is one anonymous `mmap` of a page plus 64 KiB with the low page `PROT_NONE`, owned by
 a thread-local whose `Drop` disables it if it is still the thread's current alternate stack (and
@@ -1145,29 +1151,21 @@ needs a macOS compiler), and `xtask ci`. Miri: not run on the new `unsafe`; it i
 Provisional on: nothing (PLAT-02 is `done`).
 
 Still open:
-- Threads in crates another agent owns call nothing yet, and should call
-  `euc_platform::guard_current_thread()` first (or start through `spawn_guarded`): the kernel's
-  job workers (`euc_kernel/src/lib.rs`, `euc-worker-N`) and play in editor's threads
-  (`euc_kernel/src/pie.rs`, `pie/game.rs`); transport's server IO thread
-  (`euc_transport/src/server_io.rs`); the MCP server's threads (`euc_engine_mcp`: `http.rs`,
-  `mcp.rs`, `net_udp.rs`, `studio.rs`, `sync_lane.rs`). The job workers matter most: game code
-  runs there.
+- Threads in crates another agent owns: filed as KERN-42 (job workers, play in editor), TRAN-39 (server IO) and MCP-39 (the MCP server's threads) (batch 47 ruling A1).
 - Tools and services that do not link platform (`euc_telemetry`'s local ingest, `xtask`, the
   cook's scoped threads in `euc_ddc`, `euc_world_cook`, `euc_terrain_cook`) are not guarded; a
   stack overflow there ends the tool without a report, which is no worse than a tool's panic.
-- Windows: both calls do nothing; a stack overflow there is `EXCEPTION_STACK_OVERFLOW`, which
-  needs `SetThreadStackGuarantee` per thread. PLAT-21 can put that behind the same call.
-- macOS: the new tests have not run there (as for PLAT-02); the code is checked for the target.
-- Person check: read the `unsafe` in `SignalStack::map`, its `Drop` and `guard_current_thread`
-  (`mmap`, `mprotect`, `sigaltstack`, `munmap`), and the order against std's own teardown
-  (std disables the current alternate stack as its thread start returns, before thread-local
-  destructors run; ours disables it itself if not).
+- Windows: PLAT-21 (done) puts `SetThreadStackGuarantee` behind the same call.
+- macOS: carried to VER-23 (`cargo check --all-targets` and the crash tests on a Mac).
+- Person check (delegated, Decision Maker, 2026-12-08, security and architect): met; the `unsafe` in `SignalStack::map`, its `Drop` and `guard_current_thread`, and the order against std's teardown, read and approved, with the two `euc_rhi/src/pipeline.rs` lines (`reviews/done-sweep/batch47-ruling-a.md` A1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-a.md` A1: MARK WITH CARRY (VER-23) and FILING (KERN-42, TRAN-39, MCP-39); record `reviews/done-sweep/PLAT-20.md`, built in #788 (`95a3ff9f`), merged tree = #788's head 56eba1b3, retro-read; on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### PLAT-21 Crash handler on Windows
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | PLAT-02 | review |
+| M1 | M | PLAT-02 | done |
 
 **Goal.** PLAT-02's Windows half, split out by the Decision Maker's ruling on PR #538
 (`reviews/plat02-plat05-pr538-review.md` Q13, 2026-11-20). An access violation or abort on Windows
@@ -1233,11 +1231,11 @@ does); `std::process::abort` and `__fastfail` end the process without raising an
 in-process handler sees, so a `panic = "abort"` build is reported by the panic hook only.
 
 Still open:
-- (Met: Ollie ran it on his Surface Pro, x86_64 Windows, MSVC, 2026-12-03. His first run, at pre-rebase 56e57616, passed 5 of 6, and the panic test's status check was the test's bug. His second, at pre-rebase ddf99e4c, which is this PR's bd98c3c5f, passed 6 of 6. The crate and its tests are unchanged since; the KERN-36 euc_kernel change from main is the only difference in the test binary. Evidence: `evidence/plat21-ollie-2026-12-03/crash-tests-surface-pro.txt`, from his messages cmsg_01LTfZgig7JEGHXLqUk7Vi14M61DfQmC5NqmDJfKcoCmTs and cmsg_01LTfZgig7JEGHXLqUk7Vi14J2ZEmx1J9wkuZPcvbaiYKb. Confirmed, delegated qa-lead, Decision Maker, 2026-12-03, reviews/pr916-review.md Addendum: qa-lead.) Person check: on Ollie's Windows machine, run `cargo test -p euc_platform --test crash`: the
+- (Met: Ollie ran it on his Surface Pro, x86_64 Windows, MSVC, 2026-12-03. His first run, at pre-rebase 56e57616, passed 5 of 6, and the panic test's status check was the test's bug. His second, at pre-rebase ddf99e4c, which is this PR's bd98c3c5f, passed 6 of 6. The crate and its tests are unchanged since; the KERN-36 euc_kernel change from main is the only difference in the test binary. Evidence: `evidence/plat21-ollie-2026-12-03/crash-tests-surface-pro.txt`, from his messages cmsg_01LTfZgig7JEGHXLqUk7Vi14M61DfQmC5NqmDJfKcoCmTs and cmsg_01LTfZgig7JEGHXLqUk7Vi14J2ZEmx1J9wkuZPcvbaiYKb. Confirmed, delegated qa-lead, Decision Maker, 2026-12-03, reviews/pr916-review.md Addendum: qa-lead. This line was written into the file by the implementer in #916 (first in 5334e21f, then in the qa-lead's words), not by Ollie; the run output was re-read from his own message, delegated review, Decision Maker, 2026-12-08, batch38-ruling-b R8.) Person check: on Ollie's Windows machine, run `cargo test -p euc_platform --test crash`: the
   access violation, the panic and the C abort in a child each write one report diagnostics'
   reader accepts, and the child still dies of the access violation and the abort. Record the
   machine and the result here.
-- Person check: the exception path's review: no allocation, lock or formatting in the handler.
+- (Delegated, Decision Maker, 2026-12-08: met, batch38-ruling-b R8; E1, `CreateFileW` allocates from the process heap, filed into PLAT-29 step 5.) Person check: the exception path's review: no allocation, lock or formatting in the handler.
   Record with it (#916 review S1, `reviews/pr916-review.md`): the handler is a vectored one, so it
   sees first-chance exceptions before any `__try` or SEH frame. A fatal code that a foreign
   library (a GPU driver, an anti-virus hook) raises and handles itself writes a false report and
@@ -1245,11 +1243,13 @@ Still open:
   `CONCURRENT_CRASH_WAIT_MS` (5 s) and calls `TerminateProcess`, so a second handled first-chance
   exception kills a healthy process. PLAT-29 is the fix.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R8, #916 (`eba85dd1`) read on main; Ollie's Windows run (evidence/plat21-ollie-2026-12-03/) confirmed; the exception-path review met here, with E1 filed into PLAT-29; a Windows cross-clippy of `euc_platform` clean at 356e91b5; record `reviews/done-sweep/PLAT-21.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
+
 ### PLAT-22 Wire the crash hook and hang watchdog into the client and kernel
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-03 | review |
+| P4 | S | PLAT-03 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PLAT-03 done ruling (`reviews/done-sweep/batch16-ruling-b.md` B5). Nothing calls
 `Watchdog::start`, `check_in`, `mark_zone` or `CrashHook::install`. The kernel calls `check_in` each
@@ -1286,15 +1286,18 @@ naming both zones and the panic at `report.json`); `euc_kernel`
 `a_games_platform_config_sets_the_crash_rows`.
 
 Still open:
-- Person check: the client's start-up path has no automated test, since it needs a window. Run
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-23, batch38-ruling-b R2.) Person check: the client's start-up path has no automated test, since it needs a window. Run
   a windowed game, break in a debugger past `plat.hang_timeout_s`, and find `hang.json` in the
   logs folder's `crashes/<session>/`.
+- Filed as PLAT-33 (batch38-ruling-b R2, N2): the default `out_of_process` is not a live option.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R2, #927 (`b524dbd6`) read on main against the #927 post-merge review (L2 filed as PLAT-30, #931); the windowed check carried to VER-23; PLAT-33 filed; record `reviews/done-sweep/PLAT-22.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### PLAT-23 load_or_quarantine caps the save it reads
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PLAT-14 | review |
+| P4m | XS | PLAT-14 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PLAT-14 done ruling (`reviews/done-sweep/batch21-ruling-a.md` A4, F2). `fs::read(path)`
 reads a save of any size whole, so a corrupt or huge file in the save folder exhausts memory on
@@ -1306,7 +1309,9 @@ reason.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
 
-**Built (review).** `load_or_quarantine` opens the save and reads at most `MAX_SAVE_BYTES` (16 MiB) plus one byte through `Read::take`; a larger file is set aside as `.bad` with the reason "the save is larger than 16777216 bytes", never read whole and never parsed. Test: `storage::tests::an_oversized_save_is_set_aside_unread` (a 64-byte cap in the test; at the cap it still reads).
+**Built.** `load_or_quarantine` opens the save and reads at most `MAX_SAVE_BYTES` (16 MiB) plus one byte through `Read::take`; a larger file is set aside as `.bad` with the reason "the save is larger than 16777216 bytes", never read whole and never parsed. Test: `storage::tests::an_oversized_save_is_set_aside_unread` (a 64-byte cap in the test; at the cap it still reads).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row PLAT-23; record `reviews/done-sweep/PLAT-23.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PLAT-24 A browser build of the 2D client
 
@@ -1347,7 +1352,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | review |
+| P4w | S | PLAT-24 | done |
 
 Moved from P4 to P4w on 2026-11-27 ([web-play.md](../../web-play.md)).
 
@@ -1446,7 +1451,7 @@ promise; releases come before `Removed`; event times stay on the `now_ns` timeli
 
 **Spec.** [platform.md](../../modules/core/platform.md) (input).
 
-**Built (review).** On wasm32 with `gamepads`, `RawInput::new` with `GamepadBackend::Native`
+**Built.** On wasm32 with `gamepads`, `RawInput::new` with `GamepadBackend::Native`
 starts `WebPads` (`pad_web.rs`) instead of SDL, failing headless with the reason when the page
 may not call `navigator.getGamepads()`; `pump` polls it once a frame and applies its messages
 (`apply_web_pad`, beside the untouched `pump_pads`), and `send_haptics` plays `dual-rumble` or
@@ -1466,10 +1471,12 @@ real pad (no pad on this machine, and no wasm test runner in the workspace). Pro
 PLAT-24.
 
 Still open:
-- Person check: in desktop Chrome and Firefox, a standard pad (Xbox or DualSense) in a game's
+- Person check (delegated, Decision Maker, 2026-12-08): carried, reviews/done-sweep/opencode-ruling.md P1. Person check: in desktop Chrome and Firefox, a standard pad (Xbox or DualSense) in a game's
   web build appears after its first button press, moves and presses as on desktop (sticks up is
   up, triggers 0 to 1), rumbles in Chrome, and unplugging it while a button is held releases the
-  button before the pad is removed.
+  button before the pad is removed. (Carried to VER-23, opencode-ruling.md P1.)
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/opencode-ruling.md` row 2, on the retro-review `reviews/retro-opencode-PLAT-25.md` of the opencode commit 4f0a6188b (no PR; listed in `reviews/direct-commits.ron`); on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### PLAT-18 Raw mouse on macOS (IOHID)
 
@@ -1494,7 +1501,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | PLAT-05 | todo |
+| P4m | S | PLAT-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed when PLAT-05 was narrowed (`reviews/done-sweep/batch23-ruling-a.md` addendum D1). The raw
 input thread also reads the keyboard and gamepads, through the same ring, with the same
@@ -1504,6 +1511,210 @@ timestamps, and never coalesces key or button changes.
 survives a full ring; `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (input).
+
+**Built.** Narrowed to S by its plan ruling (`reviews/p4m-plat19-plan-ruling.md`, a
+security person check under the delegation); the raw keyboard reader moved to PLAT-31.
+- *Gamepads (Q1).* Met by PLAT-10, with no new code: pads run on `euc-pad-input`, the one thread
+  that calls SDL, and reach the game's ring in `RawInput::pump` on the same `now_ns` timeline,
+  with presses that never merge (`pad_motion_never_coalesces`, `the_pad_backlog_keeps_presses`).
+  Moving them onto the raw mouse thread would break PLAT-10's one-thread rule.
+- *Keys never coalesce.* `ring_never_coalesces_keys` (200 seeded random bursts of presses,
+  repeats and releases between motion, through the raw thread's 8-slot ring and backlog with a
+  slow consumer: every key event arrives in order, the motion's sum is kept, nothing is dropped)
+  and `a_full_ring_merges_motion_and_keeps_key_order` (the game's ring: a full ring merges
+  motion and keeps every key event in order). The rule holds for any future key reader, which
+  hands keys over the same way.
+- *Found: the game's ring can drop a key edge.* When the ring is full and holds no motion to
+  merge or drop, PLAT-D9 drops its oldest event, which can be a key or button press or release;
+  a lost release leaves a key held down. `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`
+  pinned that rule, and PLAT-32 (review) now keeps every edge.
+- *Windows (ruling Q2).* No raw keyboard on Windows: `RIDEV_INPUTSINK` (and
+  `RIDEV_EXINPUTSINK`) delivers keys typed into other apps, and a message-only window has no
+  foreground-only registration. The module spec's design item 5 now says so.
+- *Text and keys (Q4).* Documented as unordered relative to each other.
+
+Provisional on: PLAT-05 (done).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B4; record `reviews/done-sweep/PLAT-19.md`.
+
+### PLAT-31 A Linux raw keyboard, if its timing gain is measured
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | PLAT-19 | todo |
+
+**Goal.** Filed by PLAT-19's plan ruling (`reviews/p4m-plat19-plan-ruling.md`). Key times from
+the device's clock on Linux (evdev), as a player opt-in, only if they are worth a
+keylogger-class reader.
+
+**M0, a person check, first.** On real Linux hardware, under X11 and under Wayland, at 60 and
+144 fps: the error of a key event's time as the engine sees it today (the window path, stamped
+at pump) against the evdev event time, and the delivery delay to the game, as the median and the
+99th percentile. Proceed only if the median error is over 2 ms, or a named genre (rhythm,
+fighting) needs the sub-frame order; otherwise close this WP as not needed. Context, not
+evidence: with one poll a frame the window path's wait alone would be about half a frame
+(about 8 ms at 60 fps, 3.5 ms at 144), less where the event loop wakes mid-frame. The cloud
+container that built PLAT-19 has no input devices, so it could not measure.
+
+**If M0 passes**, the ruling's K1 to K8 bind:
+- K1: keyboard fds open only while the game is focused and responsive, closed at once on focus
+  loss; while gated, bytes are read and discarded undecoded, with one aggregate counter;
+  nothing about a dropped key reaches the ring, backlog, stats, logs, diagnostics, crash
+  reports, telemetry or agent tools.
+- K2: keys are admitted only while focused, the main thread has pumped within
+  `KEYBOARD_ALIVE_MS` (100 ms, at most 250) and the player opted in; `Focused(false)` clears the
+  flag first; refocus syncs held keys with `EVIOCGKEY` and sends no presses.
+- K3: `plat.keyboard_raw`, Toggle, default false, a player setting, `restart`; a game's own
+  saved true is refused or ignored; help text names the background read, the `input` group,
+  and that it bypasses OS remapping and on-screen keyboards.
+- K4: never ask a player to join `input` or run as root; unopenable devices mean `Window` with
+  a plain reason.
+- K5: only devices with `EV_KEY` and the letter keys; rejected nodes are remembered.
+- K6: off in tools builds and headless sessions; agent tools and captures see only admitted
+  keys; no device identity reaches telemetry or crash reports.
+- K7: window keys the raw thread did not see still count (on-screen keyboards, remappers,
+  Sticky Keys).
+- K8: `unfocused_keys_are_never_decoded`, `a_stalled_main_thread_closes_the_gate`,
+  `refocus_sends_no_presses_for_held_keys`, `keyboard_raw_is_off_unless_the_player_chose_it`
+  and the K7 test.
+
+No Windows raw keyboard in any case (PLAT-19's ruling).
+
+**Spec.** [platform.md](../../modules/core/platform.md) (input).
+
+**Review.** Security: a person's review of the plan and the reader (the ruling's person check).
+
+### PLAT-32 The game's input ring never drops a key or button edge
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PLAT-19 | review |
+
+**Goal.** Found while building PLAT-19. When `RawInput`'s ring is full, `make_room_in` merges or
+drops motion first, but once only edges are left PLAT-D9 drops the oldest event, which can be a
+key or mouse or pad button press or release (`a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`
+pins it today). **A lost release leaves a key or button held down** until the player presses it
+again: a stuck key, a character that keeps walking or firing. A lost press is a missed input.
+The raw thread's own ring and backlog already keep every press (PLAT-05, PLAT-10).
+
+**Work.**
+- Keep the order of making room: merge an older motion into a later one of the same control,
+  merge the incoming motion, drop the oldest `PadMotion` (counted in `motion_dropped`).
+- When only edges remain, never drop one: grow the ring (bounded, with the growth counted in
+  `RingStats`), or coalesce a press and its later release of the same control into one tap
+  that a reader still sees as a press then a release. Pick one in the plan, and say what happens
+  at the growth bound.
+- Update PLAT-D9 and the `RingStats` docs to match.
+
+**Done when.**
+- A test fills the ring with key and button edges past its size and asserts that every release
+  arrives, in order after its press, and that `dropped` stays 0.
+- `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it` is replaced by that test, and
+  `a_full_ring_merges_motion_and_keeps_key_order` still passes.
+
+**Built (review).** Growth, not taps: a tap would still lose the time between press and
+release, and growth loses nothing.
+- `make_room_in` takes `Edges`: the pad thread's backlog passes `Drop` (unchanged, PLAT-10); the
+  game's ring passes `Keep`, and step 4 then removes nothing and returns `Room::OnlyEdges`.
+- `RawInput::make_room` then drops the oldest **key repeat** (`repeat: true`, which changes no
+  held state; counted in `coalesced`), else lets the ring grow past its size, counted in the new
+  `RingStats::grown`; `drain_until` shrinks it back.
+- The bound: `RING_GROWTH` (4) times the ring's size (`plat.input_ring`, 16,384 by default).
+  Only there is the oldest event dropped and counted in `dropped`. A ring that far past its size
+  is input the game has not drained for many frames; the bound keeps a stalled game's memory
+  finite.
+- PLAT-D9's rule ("lost clicks are bugs") is kept, and now holds for edges too.
+- Allocation: growth allocates. It happens on the thread that owns `RawInput` (the main thread,
+  in `push` from window events and `pump`), never on the raw input or pad threads, whose rings
+  and backlogs are unchanged. `drain_until` now drains in place (`retain`), so a ring that never
+  overflows allocates nothing in steady state, and a ring that grew shrinks back to its size
+  once the burst drains (`a_ring_that_never_overflows_allocates_nothing`, Linux, with the
+  crate's counting allocator).
+- Seen by a game: `RawInput::stats()` returns `grown` and `dropped` (with `coalesced` and
+  `motion_dropped`), and the client's `Input::raw` is public, so a game or a diagnostics page
+  reads them there.
+- Tests:
+  - `a_full_ring_of_edges_keeps_every_release` (8 slots, 20 key and button presses and releases:
+    all arrive in order, `dropped` 0, `grown` 12) replaces
+    `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`;
+  - `a_full_ring_drops_repeats_then_grows_to_its_bound`;
+  - `a_ring_that_never_overflows_allocates_nothing`;
+  - `overflow_coalesces_motion_and_keeps_buttons` and the pad-sample test now assert growth
+    where they asserted a drop;
+  - `a_full_ring_merges_motion_and_keeps_key_order` passes unchanged.
+
+Provisional on: PLAT-19 (review).
+
+**Spec.** [platform.md](../../modules/core/platform.md) (input, PLAT-D9).
+
+### PLAT-33 `plat.crash_handler`'s default is an option the engine has
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PLAT-22 | todo |
+
+**Goal.** Filed by the PLAT-22 done ruling (`reviews/done-sweep/batch38-ruling-b.md` R2, N2). Since
+PLAT-22, `plat.crash_handler` is live. Its default, `out_of_process`, is a phase 2 option with no
+`live: true` of its own, which settings.md §6 greys out and `settings_set` refuses. The engine
+accepts it and installs the in-process handler, and its help text says a separate process still
+writes a dump when the heap is corrupt, which no build does yet.
+
+**Scope.**
+- Until a separate crash process exists, make what a game ships with true. Either the default
+  becomes `in_process`, or `out_of_process` stays the default and its help says that it runs
+  in process for now. A person picks at review, since players see it.
+- `xtask check-settings` refuses a live setting whose default is a choice option that is not
+  live, unless the entry says why in a comment the check reads.
+
+**Tests.** A check-settings fixture with a live setting whose default option is not live fails;
+the engine's settings files pass.
+
+**Done when.** `cargo run -p xtask -- check-settings`, `cargo test -p xtask`, and
+`cargo run -p xtask -- ci`.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (crash handling), settings.md §6.
+
+### PLAT-34 A browser's IndexedDB that never answers, is upgraded or is closed does not stop the game
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | PLAT-27 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/opencode-ruling.md` F1, from PLAT-27's retro-review
+(`reviews/retro-opencode-PLAT-27.md` N1, N2, N3 and N5). A browser build always starts its
+game, and keeps its saves, whatever the page's IndexedDB does.
+
+**Work.**
+- `open_web_storage` waits on `indexedDB.open` with no bound, and the game starts only from
+  `done`. Add a bounded wait, set with a timer and not a loop. When it runs out, call
+  `done(LocalStorage { reason })`. A late `success` closes the database and changes nothing.
+- Handle `blocked` on the open request as an error, with its reason. Close the database on
+  `versionchange`. On the database's `close` event, send the remaining writes to local storage
+  with one warning, not one warning per write.
+- At start, warn once and name the local-storage `euc:` entries that do not decode. Leave them
+  in place.
+- Decide in the plan, then build: when a journal entry is older than a later transaction that
+  committed just before a crash, either store a generation with each value and journal entry
+  so that the start reads the newer one, or state this window in `storage.rs`'s promise.
+
+**Done when.** `cargo test -p euc_platform`; `cargo clippy -p euc_platform --target
+wasm32-unknown-unknown -- -D warnings`; `cargo run -p xtask -- ci`. A test for each item where
+the logic can be pure Rust; for the glue, a wasm test if ci's `wasm tests` runner has
+IndexedDB, otherwise a person check carried to VER-23.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (storage).
+
+### PLAT-35 One home-folder rule for platform and diagnostics, with both Windows forms
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PLAT-30 | todo |
+
+**Goal.** Filed by the batch 47 done-sweep ruling (`reviews/done-sweep/batch47-ruling-b.md` B5), from #937's review (F2 and L1). Platform and diagnostics each have a `home_to_tilde` and a `home_dir`. Make one of each the source for both. On Windows read both `USERPROFILE` and `HOME`, so an MSYS `HOME` of the `/c/Users/<name>` form does not miss `C:\Users\<name>`.
+
+**Done when.** A test covers both forms on Windows (carried to VER-23 if no Windows runner has it); `cargo test -p euc_platform -p euc_diagnostics -p euc_telemetry`; `cargo run -p xtask -- ci`.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (crash handling), [diagnostics.md](../../modules/core/diagnostics.md).
 
 ### PLAT-26 The page: canvas size, fullscreen, pointer lock and hidden tabs
 
@@ -1707,7 +1918,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | review |
+| P4w | S | PLAT-24 | done |
 
 **Scope.** Local storage holds about 5 MB a site and stores bytes as base64. Keep files in
 IndexedDB, written through on `write_atomic`, with an in-memory copy loaded before the game starts
@@ -1822,7 +2033,7 @@ not only in the tests; the promise stated in the docs matches what the code does
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
 
-**Built (review).** On wasm32, `open_web_storage` opens IndexedDB (`euc`, store `files`) through
+**Built.** On wasm32, `open_web_storage` opens IndexedDB (`euc`, store `files`) through
 request and transaction events, reads every file with `getAllKeys` and `getAll` in one readonly
 transaction, lays local storage's `euc:` entries on top, switches `read_file`, `write_atomic` and
 `load_or_quarantine` to the copy in memory (`WebFiles`, `storage_web_files.rs`), issues the
@@ -1850,16 +2061,19 @@ left native-only (`storage.rs`'s file tests, `lib.rs`'s `DynLib` test, `time.rs`
 PLAT-24.
 
 Still open:
-- Person check: in desktop Chrome, Firefox and Safari, a game's web build saves, reloads straight
+- Person check (delegated, Decision Maker, 2026-12-08): carried, reviews/done-sweep/opencode-ruling.md P1. Person check: in desktop Chrome, Firefox and Safari, a game's web build saves, reloads straight
   after (F5) and keeps the save; a build from before PLAT-27 that left saves in local storage keeps them after the update
   (DevTools shows them in IndexedDB `euc`/`files` and gone from local storage); with IndexedDB
-  blocked (site data blocked in settings), the console warns and saves fall back to local storage.
+  blocked (site data blocked in settings), the console warns and saves fall back to local storage. (Carried to VER-23, opencode-ruling.md P1.)
+- Filed PLAT-34 (opencode-ruling.md F1): an IndexedDB that never answers, is upgraded or is closed does not stop the game.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/opencode-ruling.md` row 3, on the retro-review `reviews/retro-opencode-PLAT-27.md` of the opencode commit 82285123f (no PR; listed in `reviews/direct-commits.ron`); on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d). Every dependency is `done`. Filed PLAT-34 (F1). Carried to VER-23: see its Person-check lines.
 
 ### PLAT-28 The UDP tests wait on readiness, not the wall clock
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VER-29 | review |
+| P4m | XS | VER-29 | done |
 
 **Goal.** Filed by VER-29 (`reviews/p4m-b14-plan-ruling.md`, Q3 and V4) from VER-26's inventory
 ([bench-wall-time-asserts.md](../ai-tooling/bench-wall-time-asserts.md)). Three waits in
@@ -1873,9 +2087,11 @@ datagram that never comes and never on a machine's speed.
 
 **Tests.** The same tests pass with the waits replaced; none reads `Instant` for a threshold.
 
-**Built (review).** The three waits in `net.rs`'s tests block on the socket's readiness instead of spinning against the wall clock: `wait_for`, `poll_all` and `long_datagrams_are_truncated_to_the_slot` try to receive, and while the datagrams they want have not all come, call `PlatformUdp::wait_readable` (`poll(2)` or `WSAPoll`), at most `MAX_WAITS` (64) times. A wait returns as soon as the socket is readable; its 10 s timeout (`HANG_GUARD`) only stops a datagram that never comes hanging the run, and a helper that runs out of waits fails with the count it got. No test in the file reads `Instant` any more. Provisional on: VER-29 (review). Tests: the same tests, unchanged in what they check (`cargo test -p euc_platform`).
+**Built.** The three waits in `net.rs`'s tests block on the socket's readiness instead of spinning against the wall clock: `wait_for`, `poll_all` and `long_datagrams_are_truncated_to_the_slot` try to receive, and while the datagrams they want have not all come, call `PlatformUdp::wait_readable` (`poll(2)` or `WSAPoll`), at most `MAX_WAITS` (64) times. A wait returns as soon as the socket is readable; its 10 s timeout (`HANG_GUARD`) only stops a datagram that never comes hanging the run, and a helper that runs out of waits fails with the count it got. No test in the file reads `Instant` any more. Provisional on: VER-29 (done). Tests: the same tests, unchanged in what they check (`cargo test -p euc_platform`).
 
 **Spec.** [platform.md](../../modules/core/platform.md) (networking sockets).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-a.md` A4: MARK; record `reviews/done-sweep/PLAT-28.md`, built in #928 (`01d3b665`), approved in `reviews/p4m-pr928-review.md` (4c12b1be), merged tree = final head 31e2b4e3 (`ci-logs/p4m/batch4-31e2b4e3-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### PLAT-29 The Windows crash handler sees only unhandled exceptions
 
@@ -1898,6 +2114,16 @@ calls `TerminateProcess`, so a second handled first-chance exception ends a heal
 3. Check that a debugger attached still sees the exception first, and that the C runtime's
    `SIGABRT` path is unchanged.
 4. Update the module spec's crash paragraph and PLAT-21's notes.
+5. Open the report without the process heap (`reviews/done-sweep/batch38-ruling-b.md` R8, E1).
+   `CreateFileW` converts the DOS path to an NT path in a buffer it allocates from the process
+   heap, so a crash in the heap (`STATUS_HEAP_CORRUPTION`, or a fault while a thread holds the
+   heap lock) can fault again or wait inside the handler. Make each report path's NT form
+   (`\??\` and the absolute path) as a `UNICODE_STRING` at install and open it with
+   `NtCreateFile` (`FILE_CREATE`), or show on Windows that the open the handler makes does not
+   call `RtlAllocateHeap` (a breakpoint under a debugger), and record which. Correct "take no
+   heap lock" in PLAT-21's Built paragraph and the module spec to match, and note there that
+   `STATUS_HEAP_CORRUPTION` and `STATUS_STACK_BUFFER_OVERRUN` normally arrive by `__fastfail`,
+   which no in-process handler sees (E2).
 
 **Tests.** In `tests/crash/windows.rs`, a child that raises an access violation and handles it
 itself (a small C fixture with `__try`/`__except`, built by the test's build script) writes no
@@ -1905,7 +2131,7 @@ report and goes on; a real access violation on another thread after it still wri
 report, and the child dies of it. The existing three Windows tests pass unchanged.
 
 **Done when.** The tests above pass on Windows (a person runs them), and the exception-path review
-of PLAT-21 reads the new path.
+of PLAT-21 reads the new path, including step 5's choice.
 
 Still open:
 - Person check: a person runs `cargo test -p euc_platform --features test-crash-gate --test crash`
@@ -1917,7 +2143,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-22 | review |
+| P4 | S | PLAT-22 | done |
 
 **Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, L2).
 Since PLAT-22, the client writes crash reports and hang reports (`hang.json` to `hang-4.json`) on
@@ -1951,7 +2177,12 @@ build ids, not paths.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (crash handling), DIAG-13, TELE-14.
 
-**Built (review).** Platform writes a panic report's message and a hang report's message and frames with the home folder as `~` (`home_dir`, `home_to_tilde`: whole folder names, ASCII case ignored on Windows). Module names were already file names, and signal and exception reports carry only addresses and fixed texts, so nothing else held a path. Diagnostics gains `redact_text` (the home pass, then DIAG-13's shape redaction) and makes `home_dir` public. Telemetry's `CrashUpload::from_report` (and `from_report_with_home`) redacts the message before cutting it to `MAX_MESSAGE`, and redacts frames that are not module offsets; `from_report_full_message` is the opt-in full message. Hang reports are `CrashReport`s and upload the same way. `minimal` is unchanged: it still clears the message and session. Tests: `tests/crash.rs` `a_panic_report_writes_the_home_folder_as_a_tilde`, the unit test `home_folders_become_a_tilde`, and telemetry's `an_upload_carries_no_home_path_address_or_email` (a home path, an IPv4 address and an `example.test` email; an address across the cut redacted whole; the full message opt-in; `minimal` as before).
+**Built.** Platform writes a panic report's message and a hang report's message and frames with the home folder as `~` (`home_dir`, `home_to_tilde`: whole folder names, ASCII case ignored on Windows). Module names were already file names, and signal and exception reports carry only addresses and fixed texts, so nothing else held a path. Diagnostics gains `redact_text` (the home pass, then DIAG-13's shape redaction) and makes `home_dir` public. Telemetry's `CrashUpload::from_report` (and `from_report_with_home`) redacts the message before cutting it to `MAX_MESSAGE`, and redacts frames that are not module offsets; `from_report_full_message` is the opt-in full message. Hang reports are `CrashReport`s and upload the same way. `minimal` is unchanged: it still clears the message and session. Tests: `tests/crash.rs` `a_panic_report_writes_the_home_folder_as_a_tilde`, the unit test `home_folders_become_a_tilde`, and telemetry's `an_upload_carries_no_home_path_address_or_email` (a home path, an IPv4 address and an `example.test` email; an address across the cut redacted whole; the full message opt-in; `minimal` as before).
+
+Still open:
+- When `from_report_full_message` is wired to a player choice, it needs its own consent flag, stated in the telemetry spec; it is not wired today (#937 review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B5; record `reviews/done-sweep/PLAT-30.md`. Filed PLAT-35.
 
 ## Module rules for implementers
 

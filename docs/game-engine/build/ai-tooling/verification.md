@@ -40,11 +40,11 @@
   whole-host stall, unexcused) fails `hit_confirms` with one confirm over its hard limit, and
   `unfired_shots` (NETC-43). Reported, not fixed: whether a confirm's latency limit should excuse
   a whole-host stall is open. The test pins exactly those two failing rows.
-- VER-35 (review): `euc_verify_harness::scratch_dir`, a folder per test, and `xtask check-deps`'
+- VER-35 (done): `euc_verify_harness::scratch_dir`, a folder per test, and `xtask check-deps`'
   scratch path check against tests that share one.
-- VER-07 (review): `euc_verify_harness::fuzz`, a deterministic stable fuzzer; 116 targets in 36
+- VER-07 (done): `euc_verify_harness::fuzz`, a deterministic stable fuzzer; 116 targets in 36
   decoder crates, a smoke in `cargo test` and `xtask fuzz` for the nightly `gate.fuzz`.
-- VER-37 (review): `xtask mutants`, an in-repo `syn` mutator over the code a day's changes
+- VER-37 (done): `xtask mutants`, an in-repo `syn` mutator over the code a day's changes
   touched; `FindingKind::Test` and a task for a crate whose tests let more than 20% of mutants
   survive; the nightly `gate.mutation`.
 - VER-39 (review): `euc_verify_harness`'s tests kill every mutant over the whole crate but those
@@ -476,7 +476,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VER-02 | review |
+| P4 | L | VER-02 | done |
 
 **Goal.** Every decoder that reads bytes a game did not make itself (saves, mods, downloaded
 content, cooked assets from a package, recordings, ghosts and challenge results) is fuzzed:
@@ -744,17 +744,20 @@ and that `gate.fuzz` is in a commit of its own.
   - `euc_audio::decode_media` reserves its declared length up front (within the Opus ratio), where
     `euc_audio_codec::decode_media` grows as packets decode (AUD-17); routing one through the other
     is a small cleanup for audio's owner.
-- **Person check:** `gate.fuzz` in `verify/gates/engine.ron` (its own commit, qa-lead); the
+- qa-lead approval of `gate.fuzz` in `verify/gates/engine.ron` for `96545088` (#851; the PR's own commit `504dd1eb`): given (delegated, Decision Maker, 2026-12-02), reviews/done-sweep/batch34-ruling.md Q3. VER-38's `hidden_variants` line is VER-38's.
+- **Person check** (delegated, Decision Maker, 2026-12-02: `gate.fuzz` met by the approval above; the allocation bounds, `verify.fuzz_seconds` 30 and the stable floor decided, reviews/done-sweep/batch34-ruling.md P5; the board line moot: the marking records the status)**:** `gate.fuzz` in `verify/gates/engine.ron` (its own commit, qa-lead); the
   allocation bounds above the default and their reasons; that `verify.fuzz_seconds` 30 keeps the
   nightly inside "Nightly wall time" (116 targets, about an hour with the release builds); that the
   coverage-free fuzzer on stable is the right floor beside the nightly `cargo fuzz` crate. The
   `eucalyptus` MCP server did not connect, so the board was not updated.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 5, with `reviews/done-sweep/retro-b34-prs.md` §4; `gate.fuzz` approved (Q3); its checks decided (P5); `cargo test -p xtask fuzz` and `fuzz --seconds 5` pass at 370b9143 (`extra-b34.log` L416 to L424, L681 to L683); record `reviews/done-sweep/VER-07.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
+
 ### VER-37 Mutation workers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-07 | review |
+| P4 | M | VER-07 | done |
 
 **Goal.** Agents write most of the engine's tests, and a test that runs the code without checking
 what it does passes every gate. Each night the code a day's changes touched is mutated, one small
@@ -903,7 +906,7 @@ in a commit of its own.
 (Anti-gaming row), task slicing step 10.
 
 **Built (review).**
-- **Provisional on:** VER-07 (review), whose day-number seed and nightly runner this follows, and
+- **Provisional on:** VER-07 (done), whose day-number seed and nightly runner this follows, and
   VER-02's runner (review); the qa-lead approving `gate.mutation` (its own commit). Until a
   scheduled nightly runs `ci/nightly.ron`, the run happens when a person or agent runs
   `cargo run --release -p xtask -- mutants`.
@@ -959,11 +962,13 @@ in a commit of its own.
     and the operator set (negation only for comparisons).
   - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § VER-37: MARK WITH CARRY (VER-20); record `reviews/done-sweep/VER-37.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). `gate.mutation` signed off (qa-lead, delegated); the in-repo syn mutator accepted (delegated). Carried to VER-20: one reference-machine `gate.mutation` nightly within 12,600 s at `mutation_minutes` 150, `mutation_max_mutants` 200. Every dependency is `done`.
+
 ### VER-38 The hidden-variant store
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-07 | review |
+| P4 | M | VER-07 | done |
 
 **Goal.** Held-out seeds, maps and parameters for fuzz targets, scenarios and property tests
 live outside the repository (VER-D5), and the gate host runs them after the public ones. An
@@ -1137,7 +1142,7 @@ impl GateRunner { pub fn with_hidden(self, setup: Setup) -> Self; }
    read fails the gate before it runs, with the error (which names no path).
 8. Context packs. `check_pack` checks every excerpt of an `euc_knowledge::ContextPack`. No code
    builds a pack from a run yet; the one that does (an engine-mcp tool, another owner's) calls it.
-9. The access policy: `verify/hidden-variants-policy.md`, a draft headed as one, saying who
+9. The access policy: `verify/hidden-variants-policy.md`, written as a draft headed as one, saying who
    may read, add and change variants, where the store may live, how the gate host holds its
    token and marker, what a failure may show, and how a leak is handled. It is not marked
    Decided; signing it is this WP's first Person check.
@@ -1177,10 +1182,11 @@ that every error and `Debug` of the configuration is free of the address and tok
 **Spec.** Module spec "Anti-gaming" (hidden variants), VER-D5, "Definition of done"
 (hidden-variant failure names the scenario id), task slicing step 10.
 
-**Built (review).**
-- **Provisional on:** VER-07 (review), whose fuzzer the hidden run extends, and VER-02's runner.
-  Nothing runs a hidden variant until the owner signs `verify/hidden-variants-policy.md` and sets
-  the marker on a gate host; until then every run prints that hidden variants were skipped.
+**Built.**
+- **Provisional on:** VER-07 (done), whose fuzzer the hidden run extends, and VER-02's runner.
+  The owner signed `verify/hidden-variants-policy.md` (version 1) on 2026-12-08; nothing runs a
+  hidden variant until a store is chosen and a gate host carries the marker, so until then every
+  run prints that hidden variants were skipped.
 - **Mechanism only.** No variant is stored anywhere, no store is created or configured, and no
   address, token or variant is in the repository. Tests make their stores from generated bytes in
   `scratch_dir` folders.
@@ -1238,12 +1244,15 @@ that every error and `Debug` of the configuration is free of the address and tok
   runner wrote.
 
 Still open:
-- Person check: **the owner reviews, edits and signs `verify/hidden-variants-policy.md`** (a draft,
-  not Decided), choosing the store, the curators and the gate hosts. No variant may be stored and
-  no marker set before then.
-- Person check: the new same-layer edge `euc_verify` → `euc_verify_harness` in `engine/layers.ron`
+- Met (2026-12-08): Ollie, the owner, approved `verify/hidden-variants-policy.md` as written in the
+  project chat ("Yes to all", cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd), and an agent recorded the sign-off: version 1, store and
+  gate hosts "none yet". The policy is in force. Choosing the store, the curators and the gate
+  hosts, and setting the marker on a host, are the owner's later steps; no variant may be stored
+  before then. The layers edge and the gate flag are approved (delegated, 2026-12-08,
+  `reviews/done-sweep/batch36-ruling-a.md`).
+- Approved (delegated, batch36-ruling-a): the new same-layer edge `euc_verify` → `euc_verify_harness` in `engine/layers.ron`
   (protected, architect).
-- Person check: `hidden_variants: true` on `gate.fuzz` in `verify/gates/engine.ron` (its own
+- Approved (delegated, batch36-ruling-a): `hidden_variants: true` on `gate.fuzz` in `verify/gates/engine.ron` (its own
   commit, qa-lead).
 - Person check: whether `euc_verify_harness/src/hidden.rs` and `verify/hidden-variants-policy.md`
   join `agents/protected-areas.ron` (the spec makes hidden variants a protected area; that file is
@@ -1266,6 +1275,9 @@ Still open:
   rule in `xtask fuzz` that drops the size from an abort after one, is a small follow-up.
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
+**Done (2026-12-08).** Marked on the owner's sign-off of the policy (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd), recorded in the
+policy's Sign-off section. The protected-areas question above stays with the owner; it does not
+hold the WP.
 
 ### VER-39 The verification harness's tests kill their mutants
 
@@ -1350,7 +1362,7 @@ mutant silently (the run prints every skip).
 (Anti-gaming row).
 
 **Built (review).**
-- **Provisional on:** VER-37 (review), whose mutator this extends and measures with, and VER-38
+- **Provisional on:** VER-37 (done), whose mutator this extends and measures with, and VER-38
   (review), whose guard and store it tests; through them VER-07 and VER-35 (review).
 - **Reproduced over the whole crate.** `--base eb32f366^` (the commit before the harness was
   first added, as `mer_verify_harness`; a later base sees the rename as changed lines only) and
@@ -1638,7 +1650,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-05 | review |
+| P4m | S | VER-05 | done |
 
 **Goal.** Two gaps the VER-05 PR review left as notes (reviews/ver05-pr424-review.md, N2 and N4)
 close, so that the soak's desync row and its unfired-shot tracker each have a run that fails
@@ -1670,13 +1682,15 @@ and its report is unchanged apart from the new fields; the full form's run time 
 **Review.** The desync comparison uses each component's own codec tolerance, never a looser
 one; the new fault is test-only and changes nothing in a run without it.
 
-**Built (review).** The net soak's end state compares every replicated component of every entity each client holds with the server's view, as the codec encodes them, after the bots stand still. The server's view of each client is kept for the last 64 settle ticks; a remote proxy is compared at its state tick (`NetEntityMap::state_tick`), which it has settled on, and a predicted entity at the server's tick, from the client's prediction history (`PredictionClient::predicted_at`), or from its world when the world no longer holds what prediction produced last. A predicted value that `PredictedComponent::matches` the server's within its tolerance counts as equal; the rest compare as codec bytes, so a value within one quantum compares equal. The entity sets must match too. `EndState::components_mismatched` lists each client's first difference, by entity and component name, and `desync` fails on it beside the position figure, which stays. `ReplicationClient::world_state` (new) reads a client's world with sink-routed components as the world has them. Two faults: `Fault::CorruptedWeapon` adds seven rounds to the first `NetWeapon` in one client's world (whichever weapon its query returns first, not necessarily its own; any held weapon proves the check) after the stand-still, outside prediction (a predicted value changed earlier is healed by reconcile), and `Fault::DroppedFire` clears one client's fire button on the server from the first press after T0 to its release, after netcode's take and before gameplay reads it. The `unfired_shots` failure now names each client with unexplained shots. The harness `Client` gains `replication`, the client's core. Tests: `tests/net_soak.rs` `a_corrupted_weapon_fails_as_a_desync_by_component` (only `desync`, naming client 2 and `NetWeapon`, with the players within 5 cm), `a_dropped_fire_press_fails_on_unfired_shots` (naming client 1 only), and `a_moved_copy_fails_as_a_desync` now fails on both desync rows; the 16-client short soak and the other seeds pass. The full form (`cargo run --release -p xtask -- soak net --minutes 10 --clients 16 --seed 1`) at 5052a2c passes: 600 simulated seconds in 487 s of wall time on a 4-core 2.10 GHz cloud host (791 s with the release build), report in `ci-logs/p4m/ver13-full-soak-5052a2c.log`.
+**Built.** The net soak's end state compares every replicated component of every entity each client holds with the server's view, as the codec encodes them, after the bots stand still. The server's view of each client is kept for the last 64 settle ticks; a remote proxy is compared at its state tick (`NetEntityMap::state_tick`), which it has settled on, and a predicted entity at the server's tick, from the client's prediction history (`PredictionClient::predicted_at`), or from its world when the world no longer holds what prediction produced last. A predicted value that `PredictedComponent::matches` the server's within its tolerance counts as equal; the rest compare as codec bytes, so a value within one quantum compares equal. The entity sets must match too. `EndState::components_mismatched` lists each client's first difference, by entity and component name, and `desync` fails on it beside the position figure, which stays. `ReplicationClient::world_state` (new) reads a client's world with sink-routed components as the world has them. Two faults: `Fault::CorruptedWeapon` adds seven rounds to the first `NetWeapon` in one client's world (whichever weapon its query returns first, not necessarily its own; any held weapon proves the check) after the stand-still, outside prediction (a predicted value changed earlier is healed by reconcile), and `Fault::DroppedFire` clears one client's fire button on the server from the first press after T0 to its release, after netcode's take and before gameplay reads it. The `unfired_shots` failure now names each client with unexplained shots. The harness `Client` gains `replication`, the client's core. Tests: `tests/net_soak.rs` `a_corrupted_weapon_fails_as_a_desync_by_component` (only `desync`, naming client 2 and `NetWeapon`, with the players within 5 cm), `a_dropped_fire_press_fails_on_unfired_shots` (naming client 1 only), and `a_moved_copy_fails_as_a_desync` now fails on both desync rows; the 16-client short soak and the other seeds pass. The full form (`cargo run --release -p xtask -- soak net --minutes 10 --clients 16 --seed 1`) at 5052a2c passes: 600 simulated seconds in 487 s of wall time on a 4-core 2.10 GHz cloud host (791 s with the release build), report in `ci-logs/p4m/ver13-full-soak-5052a2c.log`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row VER-13; record `reviews/done-sweep/VER-13.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VER-14 Determinism across builds: a second binary built differently
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-01 | review |
+| P4m | S | VER-01 | done |
 
 **Goal.** The determinism step catches a result that depends on how the binary was built, not
 only on the run. Today its two runs share one binary, so anything ordered by `TypeId`, by a
@@ -1707,13 +1721,15 @@ passes on `main`; `cargo run -p xtask -- ci`.
 **Review.** Filed with NETC-27 on the reviewer's ruling of 2026-11-14. It touches `engine/ci`,
 a protected area: the plan goes to review first.
 
-**Built (review).** The plan and its review: `/mnt/project-files/plans/ver14-plan.md`, `reviews/ver14-plan-review.md` (V1 to V6).
+**Built.** The plan and its review: `/mnt/project-files/plans/ver14-plan.md`, `reviews/ver14-plan-review.md` (V1 to V6).
 - **Traces.** `determinism_trace` (`euc_ecs/tests/headless.rs`) runs the serial headless world from seed 7 and writes the tick and blake3 of the world's snapshot each tick. `prediction_trace` (`euc_netcode/tests/prediction.rs`) runs the long-round-trip shot scene (a server and two predicting clients over the loopback link, a seeded conditioner with 2 % loss, the scene's virtual clock) and writes, each tick, hashes of the server's and each client's world state and of the packets each client's connection carried both ways in the last two seconds (the server's packet log: header fields, acks, message counts and the first plaintext bytes of each payload). Both are ignored and write only when `EUC_DETERMINISM_TRACE` names a file. Neither needs `test-net`.
 - **Two builds** (`xtask/src/cross_build.rs`). A is `cargo test --release` in the workspace's target directory; B adds the crates' `tools` features (`euc_ecs/tools`; `euc_netcode/tools` and `euc_replication/tools`), sets `codegen-units=1` and builds in `target/determinism-b`, which the step deletes with the traces whatever happened. The `tools` features add the agent surfaces and their JSON and change no system, schedule or state. `compare` names the first tick that differs and which fields; a trace shorter than the ticks asked for fails. Each trace covers `verify.cross_build_ticks` ticks (600), a project setting in `verification.settings.ron`. A step killed from outside (a ci timeout) leaves build B's directory, which the next run reuses.
 - **Controls.** Each scene's A trace runs twice and must match itself before A is compared with B (V1, V4).
 - **The fixture.** The test-only `cross-build-fixture` feature (`euc_ecs`) adds a system that folds the `TypeId` hashes of eight types into a component on the first tick (V2). The types live in the test crate, whose metadata hash changes with the package's features (V3). The step builds it in A twice (they must match) and in B (they must differ): it diverges at tick 1. `check-test-hooks` fails a session host that turns `cross-build-fixture` or `determinism-fixture` on (V1).
 - **Where it runs.** `xtask determinism` (pre-merge) runs the ECS scene and the fixture; `xtask determinism-net` runs the networked scene and is a step of `engine/ci/nightly.ron`, added in its own commit under Ollie's standing instruction with the plan review (V6). Timings are in the PR's log; the nightly pipeline's test in `euc_build` lists the step.
 - **Tests** (`xtask`). `compare`: equal traces, the first differing tick and field, short and empty traces. With a stand-in runner: a fixture pair that matches fails the step, one that differs passes, and build B's directory and the traces are removed on success and on failure. `check-test-hooks` refuses either fixture on `euc_ecs`. `the_trace_length_is_a_project_setting`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row VER-14; qa-lead approval of the `engine/ci/nightly.ron` step `determinism across builds, net scene`: given (delegated, Decision Maker, 2026-12-02), reviews/done-sweep/batch-m6-ruling.md Q2; record `reviews/done-sweep/VER-14.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VER-15 The bench host header: CPU family, model, stepping and steal
 
@@ -1768,7 +1784,7 @@ Person check (delegated, Decision Maker, 2026-11-28): none beyond the review, wh
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-15 | review |
+| P4 | M | VER-15 | done |
 
 **Goal.** A report, not a gate: the instructions a hot-path bench spends per measured unit (for
 example `Recorder::tick` per delta tick past the warm-up), on CI hosts, so code changes and
@@ -1883,8 +1899,9 @@ tree.
 **Review.** A person checks that a count belongs to the region it names (the marker is the
 only toggle and nothing timed is left out), and decides whether the report should be logged by
 the nightly gate (a protected `verify/gates` edit) or stay a command a person runs.
+(Delegated, Decision Maker, 2026-12-08: the count is the timed region and nothing timed is outside it, batch43-ruling-a A5.)
 
-**Built (review).** `euc_verify_harness::bench` gains the counted window (`counted`,
+**Built.** `euc_verify_harness::bench` gains the counted window (`counted`,
 `count_from_here`, `stop_counting`, `counted_units`, `record_counted`, `INSTR_LOG_ENV`,
 `COUNTED_REGION_SYMBOL`); the marker is the private, non-generic, never-inlined
 `counted_region`. `euc_replication/tests/bench.rs` counts the server's `receive` and `send` in
@@ -1924,23 +1941,25 @@ Choices made here, and why:
 Still open:
 - An in-process hardware-counter path (`perf_event_open`) for hosts with a PMU, which would
   be fast enough to run beside the perf gate; it needs `unsafe` outside the harness.
-- Whether the nightly gate logs the report (a protected `verify/gates` edit) or it stays a
+- (Delegated, Decision Maker, 2026-12-08: decided by the qa-lead, it stays a command a person runs; a nightly entry needs its own gate review, batch43-ruling-a A5.) Whether the nightly gate logs the report (a protected `verify/gates` edit) or it stays a
   command a person runs; it is not in `xtask ci` (14 minutes).
 - Other hot-path benches opt in by calling `counted` and `record_counted` and joining
   `COVERED`.
 
 Person check:
-- `euc_replication` is networking; this change is to its bench test file only (two
+- (Delegated: read, test file only, A5.) `euc_replication` is networking; this change is to its bench test file only (two
   `counted` wraps, the window opened and closed, two `record_counted` calls).
-- valgrind (GPL-2.0) is run as an external tool, like cmake; nothing links it.
-- The `eucalyptus` MCP server did not connect in this container, so the board was not
+- (Delegated: accepted, A5.) valgrind (GPL-2.0) is run as an external tool, like cmake; nothing links it.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect in this container, so the board was not
   updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-a.md` A5, #766 (`1f71d202`) retro read on main; `instr --repeat 3` at ca9c0e04 in `ci-logs/sweep2/extra-b43.log` L86–88 (spread 0.000%); record `reviews/done-sweep/VER-16.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### VER-17 Benches name the ticks over their hard limit
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** A bench that judges a hard limit on each tick's least over several runs (REPL-09's
 `bench_replay_append`, 0.3 ms) prints, for each run, the tick indices over the limit, so a
@@ -1950,7 +1969,7 @@ does not is host preemption. Filed by TRAN-23's plan ruling (ruling 4 and T23).
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`; the indices print in
 `bench_replay_append`'s output without changing what it asserts.
 
-**Built (review).** `euc_replication/tests/bench.rs`: each run's summary in
+**Built.** `euc_replication/tests/bench.rs`: each run's summary in
 `bench_replay_append*` now lists the ticks over 0.3 ms by session tick (warm-up included in
 the numbering, so the same tick has the same number in every run), at most 32 and then
 `and N more` (`over_ticks`, tested by `over_ticks_lists_session_ticks`). Nothing it asserts
@@ -1968,14 +1987,16 @@ Still open:
   appear; it lives in the bench file, not the harness, until a second one needs it.
 
 Person check:
-- `euc_replication` is networking; this change is to its bench test file only. The
+- (Delegated, Decision Maker, 2026-12-08: read, test file only, batch43-ruling-a A6; the board line is moot.) `euc_replication` is networking; this change is to its bench test file only. The
   `eucalyptus` MCP server did not connect, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-a.md` A6, #726 (`d285b719`) retro read on main; the indices print in `ci-logs/sweep2/extra-b43.log` L102–109; record `reviews/done-sweep/VER-17.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). It has no dependencies.
 
 ### VER-18 The net soaks on the gate host: the host-rule values and the tick-time verdict
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Goal.** Run the net soaks (VER-05's loopback and MCP-23's real-UDP run) on the host the
 P3b → P4 gate runs on, and from those runs set the four provisional host-rule settings of
@@ -2061,7 +2082,7 @@ setting change:
   Recorded in VER-05's entry.
 
 Still open:
-- (Met: Ollie named a cloud container as the gate host, 2026-12-02.) Person check: a person
+- (Met: Ollie chose "A cloud container like this one" on the build thread's decision card cmsg_01LTfZgig7JEGHXLqUk7Vi148NFhEqgcGFsyGQCHE9u8mt, his answer cmsg_01LTfZgig7JEGHXLqUk7Vi149kcxYjpALsXJeuwJP6v8sp, 2026-12-02T22:10:18Z. The implementer wrote this line in #916 (141845229); Ollie's answer was confirmed from the thread by delegated review, Decision Maker, 2026-12-08, batch38-ruling-b R9. It names the host for these runs and leaves the verification spec's Open question on gate hosts open.) Person check: a person
   names the gate host before the runs.
 - (Decided: `reviews/ver18-host-rule-ruling.md` Q1 and Q3.) Person check: a person sets the
   four values, and approves the tick-time verdict, from these runs.
@@ -2072,6 +2093,8 @@ Still open:
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
 settings `verify.soak_udp.*` in `verification.settings.ron`, VER-05 and MCP-23 in the engine-mcp
 build spec.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R9, #916 (`eba85dd1`) read on main with `reviews/ver18-host-rule-ruling.md` (delegated qa-lead); VER-05's UDP tick-time verdict carried to VER-20 (:2144); record `reviews/done-sweep/VER-18.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). It has no dependencies.
 
 ### VER-19 The prediction row cross-checked against replication's routed count
 
@@ -2110,7 +2133,7 @@ Still open:
 - Person check: PHYS-19: the rewind benches on the reference machine (14 workers).
 - Person check: LGT-04: `bench_city_night_rain_competitive` on the reference GPU (1920 × 1080, Medium, 200 lamps): the median with SSR and contact shadows on, the median with both off, and their difference, judged against the competitive lighting budget (≤ 2.0 ms target, 2.5 ms hard limit, lighting spec Performance budgets); and `bench_city_night_rain#2` against the "Reflections (High, wet city)" row (≤ 1.0 ms, 1.6 ms).
 - Person check: GEOM-04: `bench_crowd_skinning` on a GPU with timestamps, against the crowd skinning row (≤ 0.6 ms, hard limit 1 ms); on lavapipe it records nothing.
-- Person check: MAT-10: run cargo test -p euc_terrain_render --test gpu on real GPU hardware; here it ran on lavapipe only. The tests compare numbers, and no golden image was added.
+- Person check: MAT-10, TERR-15: run cargo test -p euc_terrain_render --test gpu --test lit on real GPU hardware; here they ran on lavapipe only. The tests compare numbers; TERR-15's goldens are compared on a software driver only and are skipped there. (batch41-ruling-a.md P2)
 - Person check: MAT-10: measure terrain.draw on the reference GPU with eight textured layers in view against its budget; a software adapter cannot.
 - Person check: ECS-11: record bench_changed_since on the reference runner and approve its baseline.
 - Person check: WPART-12: run bench_sphere_query on the reference machine and record its baseline in verify/baselines/reference/euc_world.json (a protected path). If it misses the 4 µs target there, the next steps are a tighter node test (content bounds) and smaller entries.
@@ -2131,16 +2154,18 @@ Still open:
 - Person check: SET-02: run `cargo run --release -p euc_settings --example gpu_probe` on a desktop card faster than the reference and check the Ultra band (≤ 3,000 µs at 1080p); record the GPU, driver and date in the player-settings spec.
 - Person check: PKG-04: the first-launch hitch gate on the reference GPU (real hardware with a vendor driver, not lavapipe). Package a game with its PSO payload from `euc-materials pso-payload` (`cargo run -p xtask -- package --game <crate> --out <dir> --key <file> --pso <dir>`) and start it with no pipeline cache on disk: the warm-up finishes before the first gameplay frame, and no frame in the first 60 s goes over 2× the frame budget because of a pipeline compile (packaging spec, Performance budgets). Start it again on the same driver: there is no blocking walk, the boot walk is served from the `.mpso` cache, and the same 60 s limit holds. No first-launch gate tool exists yet. The cache counters are `PipelineCacheStats` from `PipelineCache::stats` in `euc_rhi/src/pipeline.rs` (`blocking_compiles` for a compile that stalled, `disk_hits` and `disk_misses` for the cache), which nothing in a running game prints yet; `euc_materials`' `pso_cache_timing` example prints them. Frame times come from the frame metrics (`euc.frame.time_us`, the DIAG-06 frame page). Record the GPU, the driver, the counters and the worst frame here.
 - Person check: GEOM-14: run `bench_cluster_cook` on a 16-core node and compare with the cook throughput row (1 M source triangles a second, hard limit 0.5 M); four cores here gave 0.54 M.
-- Person check: GEOM-14: the FLIP numbers are lavapipe's; check them on a real GPU.
+- Person check: GEOM-14, GEOM-21: the FLIP numbers are lavapipe's; check them on a real GPU,
+  including `a_one_pixel_cut_looks_like_the_full_mesh_at_three_distances` within 0.01 at 2.5 m
+  (0.0089 on lavapipe, an 11% margin).
 - Person check: REND-10: a run on real GPU hardware (the tests ran on lavapipe only), including a backend where the expansion's nine storage buffers a stage are not available.
-- Person check: VER-06: run the full-length cases on reference hardware and read the planner's time per tick (see VER-06's measurement). Since VER-28 (review) `gate.streaming_full` logs the partition update's time per tick; on a 4-core container 88% of it is the HLOD runtime (WPART-32), not the planner.
+- Person check: VER-06: run the full-length cases on reference hardware and read the planner's time per tick (see VER-06's measurement). Since VER-28 (done) `gate.streaming_full` logs the partition update's time per tick; on a 4-core container 88% of it is the HLOD runtime (WPART-32), not the planner.
 - Person check: VER-18: the 10-minute UDP net soak (16 clients, seeds 1 to 3, 0% and 1%) with the server pinned to cores apart from the clients', reading VER-05's server tick p50, p95 and p99 against `kernel.server_tick_budget_ms` (3.0 ms). On the shared 4-core gate host its p99 was over the budget in three of six runs with the cause not established (`reviews/ver18-host-rule-ruling.md` Q3).
 - Person check: TRAN-02: run `cargo test -p euc_platform -p euc_transport` on macOS (one IO thread, `poll(2)`); every `test result:` line ok, no `FAILED` or `panicked`.
 - Person check: KERN-24: run `server_tick_soak` (`cargo test -p euc_kernel --release --test server_soak -- --ignored --nocapture`, 60 s) on the reference machine against the fixed-step jitter row (tick start spacing at 128 Hz, ≤ 0.2 ms p99, hard limit 0.5 ms). A miss with plain sleep files the spin margin and its setting.
 - Person check: DIAG-09: run `cargo test --release -p euc_diagnostics --test bench -- --ignored bench_` on the reference machine and record the samples of `bench_counter_inc`, `bench_histogram` and `bench_aggregate` in `verify/baselines/reference/euc_diagnostics.json` (≤ 8 ns, ≤ 40 ns, ≤ 0.08 ms; hard limits 20 ns, 80 ns, 0.15 ms). A miss on the record benches points at `Metrics::record`'s per-call shard lookup.
 - Person check: BEH-20/BEH-23: `bench_perceive` on the reference runner against 0.35 / 0.5 ms; a miss there goes to a person as a budget question, with the floor split above.
 - Person check: PHYS-43: `bench_projectile_sweeps` (`cargo test --release -p euc_physics --test projectiles -- --ignored --exact bench_projectile_sweeps --nocapture`) on the reference runner, on the default path, against the `sweep_projectiles` row (1.0 ms hard limit); the 4-vCPU host's slowest round was 0.984 ms.
-- Person check: TERR-09/TERR-19: run `bench_ground_cover` on reference hardware; `foliage.scatter` plus `foliage.ground_cover` at 80 m in a dense meadow, at most 1.2 ms.
+- Person check: TERR-09/TERR-19/TERR-22: run `bench_ground_cover` on reference hardware; `foliage.scatter` plus `foliage.ground_cover` at 80 m in a dense meadow, at most 1.2 ms, and, once TERR-35 adds them, with mesh types too (the compaction under `foliage.scatter`, the mesh draws under `foliage.ground_cover`). (batch41-ruling-a.md P2)
 - Person check: VOX-05: `cargo test --release -p euc_voxel --test bench_rebuild -- --ignored bench_` on the reference machine; record the samples of `bench_voxel_rebuild_frame` (≤ 1 ms, limit 2 ms) and `bench_voxel_chunk_rebuild_32` (≤ 0.3 ms, limit 0.6 ms), and VOX-07's `bench_voxel_rebuild_frame_lods` (≤ 1 ms, limit 2 ms), in `verify/baselines/reference/euc_voxel.json`.
 - Person check: REND-11: run `bench_graph_compile_cached` and `bench_graph_compile_cold` on the reference machine and record their samples in `verify/baselines/reference/euc_renderer.json` (≤ 50 µs, limit 150 µs; ≤ 0.8 ms, limit 2 ms). A hit over 50 µs files the storage-reuse follow-up in REND-11's Still open.
 - Person check: REND-14: run `cargo test -p euc_renderer --test translucency` on real GPU hardware; it ran on lavapipe only, and no golden is added.
@@ -2188,13 +2213,43 @@ Still open:
 - Person check: LGT-36: on the reference GPU, run `cargo test --release -p euc_lighting_bake --test time_keys -- --ignored --exact measure_time_key_costs --nocapture` and record `lighting.probe_blend` and the lightmap pass with one key and with two (lavapipe: 0.67 ms, 2.12 ms and 3.86 ms, `extra-b33-2.log`); the lightmap pass has no budget row yet, so the figures go to a person to set one.
 - Person check: REND-34: on the reference GPU, the cost of decoding compact static instances in vertex shaders against REND-32's expanded path over the same scene; a cost a person finds too high goes to a WP (a per-frame decode cache).
 - Person check: TERR-21: on the reference GPU, time ground-cover shadows (`foliage.ground_cover_shadow`) against the 'Shadow passes share (terrain + foliage)' row (1.0 ms target, 1.5 ms limit); `bench_ground_cover` draws no shadow view yet, so the run adds one or times a shadow view in a frame capture; a miss goes to a WP.
+- Person check: POST-07: time post.dof.* at 4K on the reference GPU against the spec's 0.8 ms target (1.2 ms limit) for the cinematic tier, and post.mblur.*, which has no budget row yet.
+- Person check: IO-07: on the reference machine with a cold page cache, run `euc_platform` `tests/read_queue.rs` and `cargo test --release -p euc_io --test native_reads bench_package_reads -- --nocapture`, and record MiB/s for `portable` and `io_uring`; if io_uring does not win, file a WP to make `io.backend`'s `auto` prefer portable.
+- Person check: LGT-02: on the reference GPU, run `cargo test --release -p euc_lighting --test bench -- --ignored bench_city --nocapture` and record `bench_city_day`, `bench_city_night_rain`, `bench_city_night_rain_competitive` and `bench_city_night_signs` against the module's budget rows (city day 5.0 ms target, 6.0 ms limit; city night rain 5.5 ms, 6.5 ms).
+- Person check: TRAN-12: on the reference VM, rerun `cargo test --release -p euc_transport -- --ignored bench_` and bring TRAN-11's row proposal with the figures (container figures: `ci-logs/sweep2/extra-b35.log` L48 to L66; reviews/done-sweep/batch35-ruling-security.md).
+- Person check: APIPE-22: run `bench_ddc_remote_batch` against a real S3-compatible store in the same region and record it against the budget row's 20 ms target and 60 ms hard limit (loopback: 4.26 ms, `ci-logs/sweep2/extra-b34.log` L814; reviews/done-sweep/batch35-ruling-security.md).
+- Person check: VER-37: run one `gate.mutation` nightly on the reference machine and check that `mutation_minutes` 150 and `mutation_max_mutants` 200 finish inside `timeout_s` 12,600 with room to spare; adjust the settings (not the timeout) if they do not (`reviews/done-sweep/batch36-ruling-a.md`).
+- Person check: APIPE-39: run `cargo test --release -p euc_asset_pipeline --test bench_bc7 -- --ignored --nocapture` on the 16-core reference workstation and replace the divide-by-four figures; hard content must stay under 4 s (sweep at 356e91b5 on 4 workers: 4.42 s and 13.68 s, about 1.11 s and 3.42 s scaled; `reviews/done-sweep/batch36-ruling-a.md`).
+- Person check: ISO-07e: run `bench_iso_gpu_frame_500_prims` (`euc_iso` tests/bench_gpu_frame.rs) on the reference machine's GPU and record its samples (2 ms target, 8 ms hard limit); on lavapipe it measured 14.1 ms (`ci-logs/sweep2/extra-b34.log` L1041).
+- Person check: ENV-21: `bench_cloud_noise_cook` on the reference runner and record its samples (≤ 2 s, hard 4 s; a median of 1.00 s on the 4-core container).
+- Person check: ENV-13: on the reference GPU, time `env.wind` for the followed 128 × 16 × 128 volume (not measured: lavapipe only); a cost a person finds too high goes to a WP. (batch37-ruling.md P2)
+- Person check: ENV-18: on the reference GPU, time `vfx.fog_media` with a few thousand smoke particles near the camera, and the fog (with `env.fog_smoke_clear` and the target's extra load a froxel) against the fog budget (0.6 ms, hard 0.9 ms); a miss goes to a WP. (batch37-ruling.md P2)
+- Person check: ENV-23: on the reference GPU, run `bench_150_pocket` with `r.env.cloud_mode = flat` and fog Low against the competitive row (clouds 2D + fog Low ≤ 0.8 ms, hard 1.0 ms), and record the frame with the whole held shadow map re-marched (the 4 km step); a miss goes to a WP. (batch37-ruling.md P2)
+- Person check: LGT-30: run `cargo test --release -p euc_lighting_bake --test mesh_gi_cook -- --ignored --exact bench_mesh_gi_size --nocapture` and write its sample with `budgets-sync --write` in a commit of its own (qa-lead); the measure is bytes over bytes, so any machine gives the reference value (4.9% at #755); it is over the 2% target, which LGT-49 works on. (batch39-ruling-a.md P2)
+- Person check: LGT-34: on the reference GPU, run `measure_capture_encode_two_region` (both variants, one 128² capture) beside APIPE-40's `bench_capture_encode` line, and confirm the default (two-region on at High and Ultra only): if the two-region encode is over the 0.6 ms hard limit, file a WP to turn it off at High or make the score cheaper. (batch39-ruling-a.md P2)
+- Person check: LGT-37: on the reference GPU, run `cargo test --release -p euc_lighting --test probe_pages -- --ignored measure_probe_pages --nocapture` and record `lighting.resolve` flat and paged (lavapipe: 1.95 and 3.59 ms at 256²), and the forward pass with paged probes; a cost a person finds too high goes to a WP (a budget row or a cheaper lookup). (batch39-ruling-a.md P2)
+- Person check: REND-33: run `cargo test --release -p euc_renderer --test bench_rebase -- --ignored --nocapture` on the reference machine and record the `bench_rebase` samples in `verify/baselines/reference/euc_renderer.json` (≤ 1.5 ms, hard limit 3 ms; 4.4 ms on the 2.1 GHz container, almost all for the 16,384 full instances). A hard-limit miss files the cell-relative full instances named in REND-33's Still open.
+- Person check: POST-18: on the reference GPU at 4K with DRS held at 0.5, time the fog, cluster and cloud passes against the same passes at a native 0.5 render size; the difference is the cost of dispatching over the allocation, which POST-27 removes (`reviews/done-sweep/batch42-ruling-a.md` R2).
+- Person check: TERR-26: on reference hardware, run `cargo test --release -p euc_terrain_cook --test bench_editor -- --ignored --nocapture` and record `euc_terrain::bench_brush_stroke` (≤ 8 ms, hard limit 16 ms; 18.5 ms on a 4-core container, so TERR-37 is filed) and `euc_terrain::bench_region_recook` (≤ 1 s, 3 s; 475 ms there) into their rows of `verify/baselines/reference/euc_terrain.json` (`reviews/done-sweep/batch43-ruling-a.md` A1).
+- Person check: WPART-28: WPART-19's incremental HLOD rebuild on the P4 world's cook (`eucalyptus-cook world hlod`, one moved object), against the budget row's 20 s target and 60 s hard limit.
+- Person check: LGT-09: the surface cache update's GPU time at Medium and High on the reference GPU (`measure_surface_cache_update` prints it), against the spec's 1.0 ms for both caches.
+- Person check: WTHR-13: on the reference runner, run `cargo test --release -p euc_weather --test bench -- --ignored --nocapture --test-threads=1 bench_wind` three times; fill `samples` for `bench_wind_one` and `bench_wind_batch` in `verify/baselines/reference/euc_weather.json` (protected) and judge the 0.12 ms and 200 ns hard limits there. Over a hard limit: file a bit-identical batched evaluator for `sample_batch` (WTHR-13's Still open).
+- Person check: VFX-27: `bench_spawn_storm` with lit sprites in both volume modes, on the reference machine; lavapipe timings are not budgets. (batch47-ruling-b.md B10)
+- Person check: WPART-32: the before and after columns of the next `gate.streaming_full` run on the nightly host. (batch47-ruling-b.md B11)
+- Person check: LGT-39: on the reference GPU, the surface cache's light pass and `lighting.radiance_cache_update` at Medium and High (`measure_radiance_cache_update`, `measure_trace_with_many_instances`), against the spec's 1.0 ms for both caches.
+- Person check: LGT-39: the SDF clipmap's CPU composition on a game's content (`measure_sdf_clipmap_compose`) against the render thread's 0.3 ms, and whether `r.gi.sdf_clipmap_update_cells`' tiers suit it (1.3 to 2.8 ms a frame on the cloud container at 300 km/h); over it, composition moves off the render thread (LGT-39's Still open).
+- Person check: LGT-40: the five screen-probe passes on the reference GPU at 1440p (`measure_screen_probes`, scaled) against the spec's "Screen probes + integrate" 1.5 ms (hard limit 2.2 ms); lavapipe's trace is not a budget. (batch49-ruling-b.md B1)
+- Person check: LGT-41: on the reference GPU at 1440p with SDF GI on (`r.gi.method` `sdf`, the competitive tier's preset and High), "Screen probes + integrate" (1.5 ms, hard limit 2.2 ms) and "Total lighting GPU, competitive tier" (2.0 ms, hard limit 2.5 ms), and a corner compared with `r.gi.screen_probe_gtao` on and off; lavapipe's numbers are not a budget. (batch50-ruling.md B1)
+
 - Person check: APIPE-40: run `cargo test --release -p euc_lighting --test bench -- --ignored --exact bench_capture_encode --nocapture` on the reference GPU and record LGT-31's (LGT-34's) reference sample of `bench_capture_encode` (High, two-region on) against the "Capture BC6H encode (128², 8,190 blocks)" row (≤ 0.3 ms target, hard limit 0.6 ms). It is the run-time encoder's cost without APIPE-40's: run-time captures keep LGT-34's best-only nudge (`lighting.capture_encode_two_region`, ratio 1/1), and only the cook nudges every mode within 5/4 (`reviews/p4m-pr926-review-b.md` C6; on lavapipe the two-region encode is 151.1 ms at APIPE-40's head against 168.9 ms on main, `ci-logs/p4m/apipe40-c5-evidence-*.log`). A wider run-time nudge (5/4) is a later setting, ruled on with that sample in hand (LGT-48).
+- Person check: VOX-12: on the reference machine, run `cargo test --release -p euc_voxel_net --test edits_net -- --exact the_sync_pass_cost_at_64_clients_and_1024_regions --nocapture` and put the printed figure in the voxel spec's CPU row ("The server's voxel flush, sync pass included, with nothing to send, at 64 clients × 1,024 regions", ≤ 0.25 ms a send; 0.110 to 0.114 ms optimised in a cloud container). Over 0.25 ms, file a WP. (batch52-ruling.md B1)
+- Person check: LGT-43: on the reference GPU at 1440p with SDF GI on, the card capture's GPU time (the capture raster and `lighting.surface_cache_capture`) in a steady frame at `r.gi.surface_cache_captures` 16 (Medium) and 64 (High), and over a camera cut that makes hundreds of cards resident, against the spec's 1.0 ms for both caches; over it, file a WP to batch cards into one pass (a scratch atlas). (batch53-ruling.md B1)
 
 ### VER-21 GPU tests fail when an adapter is required
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Scope.** GPU tests return early when the machine has no adapter, so a run with no adapter
 passes them silently and a test log cannot show they ran. When `EUC_REQUIRE_GPU=1` is set, the
@@ -2206,11 +2261,13 @@ the done sweep's ruling on GPU evidence (`reviews/done-sweep/batch1-ruling-b.md`
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test tiers), the RHI's
 `tests/gpu.rs`.
 
-**Built (review).** `euc_rhi` gains `REQUIRE_GPU_VAR` (`EUC_REQUIRE_GPU`), `gpu_required()`, `Device::headless_for_test()` and `Device::for_test(result)`.
+**Built.** `euc_rhi` gains `REQUIRE_GPU_VAR` (`EUC_REQUIRE_GPU`), `gpu_required()`, `Device::headless_for_test()` and `Device::for_test(result)`.
 - **What the helpers return.** With an adapter, they return the device, and print the adapter's name, type, backend and driver once per test binary, straight to the stderr handle so the test harness does not capture it and the ci log names the adapter. With no adapter, they return `None`, so the test skips; with the variable set to `1`, they panic instead. Any other device error panics.
 - **Call sites.** Every GPU test's device helper and early return across the workspace now goes through them: 74 files of `Device::headless().ok()` and `let Ok(device) = Device::headless() else`, the RHI's own `device()` helpers (`tests/gpu.rs`, `lost.rs`, `staging.rs`, `cts/util.rs`), the iso helpers, and `is_err()` early returns. After the #665 review (B2), also `euc_package/tests/prewarm.rs`'s `launch`, `euc_renderer`'s `parallel_record.rs` (which made a `Renderer::headless(..).ok()`) and `staging.rs`, `euc_rhi`'s `driver_change_invalidates` and `cts/instance.rs` (an instance with no adapter asserts the variable is unset), and the `euc_engine_mcp` tool tests whose tool makes the device (`char.rs`, `lighting.rs`, `render.rs` twice, `terrain.rs`), which now assert `!gpu_required()` before skipping on "no GPU adapter". Left as they are: `euc_verify/tests/shots_gate.rs`, which skips only its GPU-class assertions with no GPU class, and `euc_lighting/tests/bench.rs`'s test of the no-hardware path. Production code keeps `Device::headless()`.
 - **`xtask ci`.** The new `xtask/src/gpu.rs` sets the variable for every step when a Vulkan driver manifest is installed. On Linux it looks at a file named by `VK_DRIVER_FILES` or `VK_ICD_FILENAMES`, else a `.json` in the loader's `icd.d` directories. A value the caller set wins. `ci` prints which applied. Other platforms are not detected, so the variable must be set by hand there.
 - **Tests.** `a_missing_adapter_skips_unless_a_gpu_is_required` (in `euc_rhi`), plus `a_driver_is_found_by_variable_or_directory` and `the_caller_decides_else_a_driver_does` (in xtask).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row VER-21; Architect approval of `euc_rhi` (`src/device.rs`, `src/lib.rs` and the test helpers in `lost.rs`, `pipeline.rs`, `resources.rs`, `tests/`) for `302c1600` (#665): given (delegated, Decision Maker, 2026-12-02), reviews/done-sweep/batch-m6-ruling.md Q3; record `reviews/done-sweep/VER-21.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VER-22 Third-party content audit of an earlier side game's imports
 
@@ -2252,7 +2309,7 @@ in this repository).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-01 | review |
+| P4m | S | VER-01 | done |
 
 **Goal.** The determinism step catches by construction what it now catches only by chance:
 systems in one wave that share state the schedule cannot see (atomics, interior mutability,
@@ -2265,7 +2322,9 @@ ruling 1).
 **Done when.** The step runs the shuffled run; a mutation whose result depends on which of a
 wave's two systems starts first fails it on every run; `cargo run -p xtask -- ci`.
 
-**Built (review).** `euc_ecs/tests/headless.rs` gains a `Pool` (serial, N threads, or shuffled with a seed) and `Headless::with_pool`. The `determinism` test, after the N-thread comparison, runs `check_determinism` again with a source whose second run uses `JobSystem::with_mode(0, JobMode::Shuffle { seed: 0x5EED_0024 })` on the parallel executor, asserts it holds, that `integrate` and `census` ran as shuffled jobs every tick, and prints `shuffled run: seed …, waves …`. `xtask determinism`'s judge requires both summaries (`did not run both comparisons` otherwise), fails on a divergence in either, and shows both schedules; `a_run_without_the_shuffled_comparison_fails_the_step` tests it. The mutation is `world_with(seed, true)`: `order_first` (declares a read of `Vel`) and `order_second` (writes an `OrderSeen` component) share a wave and a process-wide atomic the schedule cannot see, so `order_second`'s result depends on which starts first. `a_wave_order_dependence_fails_the_shuffled_run` (not ignored) runs it three times through the shuffled comparison and each fails, naming `OrderSeen`, with the two systems in one wave; two serial runs of the same world agree.
+**Built.** `euc_ecs/tests/headless.rs` gains a `Pool` (serial, N threads, or shuffled with a seed) and `Headless::with_pool`. The `determinism` test, after the N-thread comparison, runs `check_determinism` again with a source whose second run uses `JobSystem::with_mode(0, JobMode::Shuffle { seed: 0x5EED_0024 })` on the parallel executor, asserts it holds, that `integrate` and `census` ran as shuffled jobs every tick, and prints `shuffled run: seed …, waves …`. `xtask determinism`'s judge requires both summaries (`did not run both comparisons` otherwise), fails on a divergence in either, and shows both schedules; `a_run_without_the_shuffled_comparison_fails_the_step` tests it. The mutation is `world_with(seed, true)`: `order_first` (declares a read of `Vel`) and `order_second` (writes an `OrderSeen` component) share a wave and a process-wide atomic the schedule cannot see, so `order_second`'s result depends on which starts first. `a_wave_order_dependence_fails_the_shuffled_run` (not ignored) runs it three times through the shuffled comparison and each fails, naming `OrderSeen`, with the two systems in one wave; two serial runs of the same world agree.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row VER-24; record `reviews/done-sweep/VER-24.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VER-23 Display-machine runs for carried checks
 
@@ -2293,10 +2352,10 @@ Still open:
 - Person check: VFX-11: Ollie confirms the look (rules 2 and 3): occluding smoke's opacity is exactly the gameplay volume's, and particles only paint colour inside it.
 - Person check: GEOM-05: GEOM-05: run the_bake_is_the_same_bytes_in_any_frame_order (euc_geometry_build tests/impostor.rs) on an ARM machine and on Windows; the pinned hash must hold there. By reading, the bake uses f64 basic operations and IEEE sqrt only, with no libm.
 - Person check: WPART-08: WPART-08: the defaults of the three world.hlod_* settings, against real content, now that WPART-09 can draw a proxy.
-- Person check: VFX-12: run cargo test -p euc_vfx on real GPU hardware and look at the three example effects in a game, in wind and while moving fast.
+- Person check: VFX-12, VFX-20: run cargo test -p euc_vfx (`tests/collision.rs` among them) on real GPU hardware and look at the three example effects in a game, in wind, while moving fast and under a roof the camera does not see (rain and dust die on it, snow rests). (batch43-ruling-b.md P1)
 - Person check: WPART-14: the overlay in a viewport once something draws DebugDraw in the game window, and whether the pop-in rule matches what a person sees on the P4 world.
 - Person check: MATH-12: run culling_results_are_pinned (euc_math src/query.rs) on an ARM machine and on Windows; GOLDEN_CULL must hold there.
-- Person check: PROC-08: run scatter_output_is_pinned (euc_procgen tests/scatter.rs) on an ARM machine and on Windows; the pinned hash must hold there.
+- Person check: PROC-08, PROC-11: run scatter_output_is_pinned (euc_procgen tests/scatter.rs) and the_reference_world_matches_its_golden (euc_procgen_bake tests/reference.rs) on an ARM machine and on Windows; the pinned hash and `engine/content/world/reference/pg_valley_1km.golden.ron` must hold there. (batch41-ruling-a.md P1)
 - Person check: ISO-03: run cargo test -p euc_iso on Windows and on an ARM Mac; its hash goldens use palettes from Ramp::generate (shade.rs:100 to :135, platform powf, cbrt, atan2, sin and cos). A golden that differs there needs a WP that builds ramps through euc_math::det or pins the ramp bytes.
 - Person check: MAT-06: in a game's own repository, run `PrewarmGate` over a headless recording of its level with the PSO payload its package carries; record zero fallback draws and zero compiles after warm-up, with the game and its commit. The engine's acceptance does not rest on it.
 - Person check: WPART-07: watch a shift on a real GPU in the P4 game once the plugin exists (the lavapipe test compares still pictures, not motion).
@@ -2320,7 +2379,7 @@ Still open:
 - Person check: LGT-20/LGT-23: run `the_lightmap_bytes_are_pinned` and `the_bake_bytes_are_pinned` (`euc_lighting_bake`) on an ARM machine and on Windows; the pinned bytes must hold there
 - Person check: ANIM-16: in a windowed client at 120 Hz or more on a 60 Hz tick, watch a walking character and a respawn; limbs move every frame and a respawn does not smear
 - Person check: PKG-23: on a Windows runner with `clang-cl` on `PATH` (Visual Studio's "C++ Clang tools for Windows", or LLVM) and Ninja on `PATH` (Visual Studio's CMake component), run `cargo test -p euc_build --test remap` and `cargo test -p euc_build --test c_build_script` natively (the C fixture built with the plan's flags names no build folder), then build the game client with `cargo run -p xtask -- build --profile client-ship` and pack it: the pack check must pass on that MSVC host, with libopus and SDL3 built by `clang-cl` under the Ninja generator, and their objects naming no build folder. Record the Visual Studio, `clang-cl` and Ninja versions.
-- Person check: BUILD-30, IO-16, APIPE-37 (carried from PLAT-24): build the `2d_top_down` starter with `xtask web --content <its cooked content.mpak> --serve`, open it in desktop Chrome on a machine with a real GPU, and confirm the loading line shows, then the game draws with its content and walks on the arrow keys; record the Chrome version and the OS.
+- Person check: BUILD-30, IO-16, APIPE-37, MCP-34 (carried from PLAT-24): following the starter README's "Play it in a browser" section once it is published (MCP-34), build the `2d_top_down` starter with `xtask web --content <its cooked content.mpak> --serve`, open it in desktop Chrome on a machine with a real GPU, and confirm the loading line shows, then the game draws with its content and walks on the arrow keys; record the Chrome version and the OS.
 - Person check: RHI-33: in the same run, confirm the page drew through the async device path on WebGL2 (`PAGE_BACKEND`), and that an error before the first frame (serve the page without its `content.mpak`) reaches the console and the loading line.
 - Person check: RHI-34: in desktop Chrome on a machine with a real GPU, the fixture page logs `euc: gpu backend webgpu`, its marker turns green on the key, and after its device loss it logs `euc: gpu device recovered` and draws again; with `--disable-features=WebGPU` it logs `gl` and does the same; record the Chrome version and the OS (reviews/p4w-rhi34-smoke-ruling.md).
   - Windows, WebGPU half (Ollie, 2026-12-01, `ci-logs/p4w/ver40-windows-ollie-7ff32c04.log`): at `7ff32c04`, desktop Chrome on a Surface Pro (Intel Iris Xe, `intel gen-12lp`) logged `webgpu`, recovered from the drill with `validation errors 0`, and turned the marker green on the key. Chrome's version was not recorded. Still open: the WebGL2 half on the real GPU. That run drew on SwiftShader; the launcher puts it on D3D11 there (`13cce910`, not yet run on hardware). The Windows canvas was not the golden's size (about 936 wide), so the golden is compared only as the #907 review's R1 rules (VER-43).
@@ -2329,8 +2388,8 @@ Still open:
   - Windows (Ollie, 2026-12-01, `ci-logs/p4w/ver40-windows-ollie-7ff32c04.log`): at `7ff32c04` the frame checks passed on WebGPU (`intel gen-12lp`) and on WebGL2 (SwiftShader, the default then), with no golden yet. Since `13cce910` the default WebGL2 run draws on D3D11, which has not run on hardware; one Windows re-run at the merged head closes that and RHI-34's WebGL2 half together. The Windows canvas was not the golden's size (about 936 wide), so the golden is compared only as the #907 review's R1 rules (VER-43). macOS is still to run.
 - Person check: AUD-19: in desktop Chrome on real hardware, sound starts after the first click or key press and not before, with no autoplay warning in the console; on a phone, a touch's end starts it, on Android Chrome and on iOS Safari. If iOS Safari stays silent, file a WP that opens the output inside the event that carries the gesture (reviews/done-sweep/retro-AUD-19.md S1).
 - Person check: GEOM-22: look at a real tree's and a real building's impostor shadow on the ground in a viewport against its mesh's.
-- Person check: GEOM-22, GEOM-23, GEOM-24: run `euc_geometry` `tests/impostor.rs` and `euc_terrain_render` `far_trees_cast_their_impostors_shadow` on real GPU hardware; GEOM-23's byte-for-byte GPU and CPU comparisons must hold.
-- Person check: LGT-08, LGT-29: run `euc_lighting_bake` `the_field_bytes_are_pinned` and `the_card_bytes_are_pinned` on an ARM machine and on Windows; the pinned bytes must hold there (if the field's differ, see reviews/done-sweep/retro-b30-prs.md LGT-08 N1).
+- Person check: GEOM-22, GEOM-23, GEOM-24, GEOM-27: run `euc_geometry` `tests/impostor.rs` and `euc_terrain_render` `far_trees_cast_their_impostors_shadow` on real GPU hardware; GEOM-23's byte-for-byte GPU and CPU comparisons must hold.
+- Person check: LGT-08, LGT-29, LGT-30: run `euc_lighting_bake` `the_field_bytes_are_pinned` and `the_card_bytes_are_pinned` on an ARM machine and on Windows; the pinned bytes must hold there (if the field's differ, see reviews/done-sweep/retro-b30-prs.md LGT-08 N1).
 - Person check: DIAG-05: connect the Tracy 0.11 GUI to a client that installs `TracyProfiler` and `Device::use_profiler_clock`, and confirm the GPU zones sit on the CPU timeline under their frames.
 - Person check: GEOM-25: on real GPU hardware with TAA on, watch the impostor cross-fade for screen-door shimmer under TAA jitter, check whether the 8 m fade suits real content, and run `euc_geometry` `tests/impostor.rs` there.
 - Person check: ENV-16: on a real scene and GPU with `r.env.cloud_temporal` on, the spec's Temporal row: no visible ghost trails under a 300 km/h camera and a 500 km/h flight, and at most 2% of cloud pixels re-marched by rejection (the tests hold this on lavapipe at 16 × 16).
@@ -2351,13 +2410,56 @@ Still open:
 - Person check: ENV-22: on a real GPU, look at an overcast and a broken sky lighting a scene and in a mirror floor (the sky capture and the cube with clouds), and run `euc_env_render` `tests/clouds.rs` there; no golden is added.
 - Person check: LGT-36: on real GPU hardware, run `euc_lighting_bake` `tests/time_keys.rs` (end keys bit for bit, the midpoint against the CPU twin), and watch baked light follow a moving sun between two time keys in a viewport; no golden is added.
 - Person check: REND-34: on real GPU hardware, run `euc_renderer` `tests/static_instances.rs` and `tests/scene_accessors.rs` (compact static instances decoded in vertex shaders; lavapipe only so far), on a device with wgpu's default eight storage buffers a group if one is at hand.
-- Person check: TERR-21: on real hardware, look at lit, shadowed ground cover in wind in a viewport (`standard.foliage` and a Foliage material of your own), and run `euc_terrain_render` `tests/ground_cover.rs` there; no golden is added.
+- Person check: TERR-21, TERR-22: on real hardware, look at lit, shadowed ground cover in wind in a viewport, tufts and mesh types (flowers, pebbles, stones) (`standard.foliage` and a Foliage material of your own), and run `euc_terrain_render` `tests/ground_cover.rs` there; no golden is added. (batch41-ruling-a.md P1)
+- Person check: POP-12: on an ARM machine and on Windows, run `cargo test -p euc_population --test view_cone_strict` and confirm the pinned sweep hash `0x39d5_3a7f_3e78_9bb4` is the same as on x86_64 Linux.
+- Person check: BUILD-10: on Windows and on macOS, run `xtask cache snapshot` and then `cache restore` into a fresh checkout (on Windows with `--workspace` from another checkout's built xtask, as CONTRIBUTING's 'Warm builds' says), and confirm third-party crates are not compiled again; on a machine with sccache installed, run `eval "$(cargo run -q -p xtask -- cache env)"`, build two checkouts, and confirm `sccache --show-stats` reports cache hits.
+- Person check: REND-38: on real GPU hardware, run `euc_renderer` `tests/bench_model_parts.rs` (`shared_parts_upload_one_transform_a_prop`, then the ignored `bench_model_parts_*` in release) and `euc_client` `tests/scene_spawn.rs`, and watch a multi-material model move and cull as one in a viewport; no golden is added.
+- Person check: PKG-19: on a packaged playtest build with a real GPU and window (at least one of Windows, or Linux on X11 or Wayland): a first launch with the PSO cache cleared shows the warm-up bar filling and reaching full; a second launch shows the boot walk's bar over the first frames, then gone; a resize or minimise during the first launch's walk does not fail the launch. (batch-m1-ruling.md P4)
+- Person check: BEH-21: on an ARM machine or on Windows, run `cargo test --release -p euc_gameplay_weapons --test arena -- --ignored bot_soak_ten_minutes --exact --nocapture` and confirm it passes with `most shooters 2`; the equality is by design, and another floating-point host could move it. (batch-m6-ruling.md P1)
+- Person check: ONLN-25: on Windows with developer mode on, run `cargo test -p euc_online --lib join::`; the log must show that the symlink was made (the assertion path of `a_symlink_swapped_in_after_the_check_is_refused_on_windows` ran) and that the test passed. (batch-m2-ruling.md)
+- Person check: ENV-21: run `euc_env_render` `tests/clouds.rs` (`the_cooked_noise_is_the_bake`, `cooked_noise_gives_the_twins_clouds`) on real GPU hardware; the bake-against-set texel counts (25 of 4,194,304 shape samples, 1 of 32,768 detail) are lavapipe's, and another driver may round other texels while the cooked set is the same everywhere.
+- Person check: CHAR-18: in a windowed client on a high-refresh display with the 60 Hz tick, watch an animated character walk and respawn: the pose moves every frame between ticks, and the respawn draws with no smear or motion blur (the tests check rows, vertices and pixels, not the look). (batch37-ruling.md P1)
+- Person check: ENV-13: on real GPU hardware, run `euc_env_render` `tests/gpu.rs` `the_gpu_wind_matches_the_cpu_volume` (lavapipe only so far). (batch37-ruling.md P1)
+- Person check: ENV-18: on real GPU hardware, run `euc_env_render` `tests/fog.rs` (`smoke_in_the_target_is_lit_like_fog`, `fog_smoke_off_is_unchanged`) and `euc_vfx` `tests/fog_media.rs`, and look at a smoke plume in a sunlit fog in a viewport (it catches shafts and shadows the fog behind it); no golden is added. (batch37-ruling.md P1)
+- Person check: ENV-23: on real GPU hardware with `r.env.cloud_mode = flat`, run `euc_env_render` `tests/clouds.rs`, and look at the flat layer beside the volumetric clouds over a day (the same sky, no visible refresh crawl at 1/64 a frame; clouds are not drawn in front of distant terrain, by design). (batch37-ruling.md P1)
+- Person check: ENV-25: on real GPU hardware, run `euc_env_render` `tests/clouds.rs` (`cloud_goldens` checks its numbers there; the images are compared on the software driver only) and look at the `cloud_density` debug view over a two-layer sky. (batch37-ruling.md P1)
+- Person check: ENV-27, ENV-28: on real GPU hardware, run `euc_env_render` `tests/gpu.rs` (`a_gradient_sky_matches_the_cpu_model`, `camera_fog_and_distance_haze_match_the_cpu_model`, `distance_haze_over_the_sky_spares_the_zenith`), and look at a gradient sky with distance haze in a viewport: the zenith keeps its colour and the horizon is hazed. (batch37-ruling.md P1)
+- Person check: GAME-48: on an ARM machine and on Windows, run `cargo test -p euc_gameplay --test movement_strict` and confirm the pinned trace hash `0x66a6_6993_4b5a_0fb2` is the same as on x86_64 Linux. (batch37-ruling.md P1)
+- Person check: RHI-10a: on a discrete GPU with dedicated compute and transfer queue families, run `cargo test -p euc_rhi_vulkan` with the Khronos layer installed; record the `queue_plan()` (three distinct slots expected), that every test passes with no validation error, and the GPU, driver and OS.
+- Person check: SET-14: on a WebGPU browser with `timestamp-query` and a hardware GPU, the first launch logs "the GPU on this page recommends …" and the first-launch card shows that preset; record the browser, GPU and OS.
+- Person check: PLAT-22: on a desktop with a display, run a windowed game (not offscreen) with `plat.crash_handler` not `off`; break in a debugger for longer than `plat.hang_timeout_s` (default 10 s), continue, and find `hang.json` in the logs folder's `crashes/<session>/`, naming the main thread's zone (`client.end_frame` or a kernel phase); a second break writes `hang-2.json`, and no break writes a `report*.json`. Record the machine and the result in PLAT-22.
+- Person check: MATH-14: run `cargo test -p euc_math --lib from_axis_angle_strict_bits_are_pinned` on an ARM machine and on Windows; the strict-mode hash `0xffb5930e87dc681f` (taken on x86-64 Linux, NaN canonicalised) must hold there.
+- Person check: LGT-34: on real GPU hardware, run `euc_lighting` `tests/runtime_captures.rs` (`gpu_bc6h_matches_the_cpu_encoder`, `gpu_two_region_blocks_are_the_cooks`, `painted_capture_on_the_gpu_keeps_both_hues`, `bc6h_slot_is_the_cpu_encoding_of_the_halves` with `r.gi.capture_bc6h_two_region` on and off); at least 90% of blocks bit for bit, every block's error within 1.05 × the CPU block's + 48, the total within 1% + 48. (batch39-ruling-a.md P1)
+- Person check: LGT-37: on real GPU hardware, run `euc_lighting` `tests/probe_pages.rs`, `tests/forward.rs` and `euc_world_render` `tests/baked_lighting.rs`, and walk a streamed world with baked cells in a viewport across cell borders of different spacings while the sun moves between keys: no visible step at a border, no pop as a key pair arrives, translucent surfaces lit by the pages; no golden is added. (batch39-ruling-a.md P1)
+- Person check: MAT-17: on real GPU hardware, run `cargo test -p euc_post --test materials`, and look at a post material (an outline or a tint) blended by a post volume's weight in a viewport. (batch39-ruling-a.md P1)
+- Person check: PROC-06, PROC-11: on a display, look at the eroded terrain of `pg_valley_1km` in a terrain preview (the studio's terrain view, or `terrain_capture_debug_view` captures once TERR-24 is done) and judge the thermal and hydraulic erosion; a change to the erosion nodes' defaults goes to a WP and re-blesses `pg_valley_1km.golden.ron` with a person's approval. (batch41-ruling-a.md P1)
+- Person check: REND-31: on real GPU hardware, run `euc_world_render` `tests/statics.rs` (streamed static meshes as compact instances 100 km out); it ran on lavapipe only.
+- Person check: REND-33: on real GPU hardware, run `euc_renderer` `tests/precision.rs` and compare the checker's FLIP curve with the lavapipe figures in REND-33's Built paragraph (0.0046 at the camera, 0.061 at 2 km).
+- Person check: REND-35: on real GPU hardware, run `euc_client` `tests/look.rs` (`baked_vertex_occlusion_darkens_contact_edges_and_colours_tint`) and `euc_renderer`'s mesh and bake tests; they ran on lavapipe only.
+- Person check: REND-36: on real GPU hardware, run `euc_renderer` `tests/canvas.rs` `truetype_text_draws_with_an_outline` and look at the text against `tests/goldens/canvas_ttf_text.png`.
+- Person check: POST-18: on a real GPU, run a real scene with DRS on and the scale stepping (r.post.drs_min_scale 0.5); look at the right and bottom edges of the image for texels from past the drawn rectangle, and at fog, clouds, SSR and SSGI across a step. Measured only at 64 px on lavapipe (`reviews/done-sweep/batch42-ruling-a.md` R2).
+- Person check: TERR-25: on a display, erode authored ground with `terrain_stroke` op `erode` and with `terrain_erode` (thermal and hydraulic), in the studio's terrain view or through `terrain_capture_debug_view` captures; judge the rim a region leaves where its edge cuts a steep slope at full strength and a stroke's single pass; a change goes to a WP. (batch43-ruling-b.md P1)
+- Person check: TERR-24: on a machine with a real GPU, call `terrain_capture_debug_view` (`lod` and `weights`) through the engine's MCP server and open the PNGs; they must show the views the render feature draws. (batch41-ruling-a.md P1)
+- Person check: MAT-18: run `cargo test -p euc_ui --features materials --test materials` on real GPU hardware; the tests compare bytes with the CPU twin, and no golden image was added (`reviews/done-sweep/batch44-ruling-a.md` MAT-18).
+- Person check: POST-23, POST-24: look at thin features on hardware at 4K, since lavapipe's numbers stand in for the goldens (`reviews/done-sweep/batch44-ruling-a.md` POST-23).
+- Person check: LGT-09: on a machine with a real GPU, run `cargo test -p euc_lighting --test surface_cache medium_and_high_goldens` and confirm both goldens hold at FLIP 0.01.
+- Person check: LGT-27: on a real GPU, a cell with a reflection capture whose box margin cuts off content the cell held (a room against a wall of a larger hall): compare the capture before and after the scene-per-capture bake.
+- Person check: PLAT-25: in desktop Chrome and Firefox, a standard pad (Xbox or DualSense) in a game's web build appears after its first button press, moves and presses as on desktop (sticks up is up, triggers 0 to 1), rumbles in Chrome, and unplugging it while a button is held releases the button before the pad is removed. (opencode-ruling.md P1)
+- Person check: PLAT-27: in desktop Chrome, Firefox and Safari, a game's web build saves, reloads straight after (F5) and keeps the save; a build from before PLAT-27 that left saves in local storage keeps them after the update (DevTools shows them in IndexedDB `euc`/`files` and gone from local storage); with site data blocked, the console warns and saves fall back to local storage. (opencode-ruling.md P1)
+- Person check: PLAT-20, PLAT-11: on a macOS machine, `cargo check -p euc_platform --all-targets` and `cargo test -p euc_platform --test crash` (the three stack-overflow tests among them); a guarded thread's overflow writes a report. Also `cargo check -p euc_platform --features gamepads-gilrs --target aarch64-apple-darwin` (PLAT-11, batch49-ruling-b.md B4). Record the macOS version and CPU. (batch47-ruling-a.md A1; the cross-check from Linux cannot build mimalloc, extra-b47.log)
+- Person check: VFX-27: run `tests/lit.rs` and the `euc_vfx` and `euc_materials` suites on real GPU hardware. (batch47-ruling-b.md B10)
+- Person check: MCP-20: on Windows, whether the harness finds `eucalyptus-mcp` from `.mcp.json`, where the binary is `eucalyptus-mcp.exe`. (batch47-ruling-b.md B3)
+- Person check: VOX-06: run `the_same_field_gives_the_same_bytes` (`euc_voxel_bake` and `euc_voxel` baked tests) on an ARM machine and on Windows; the golden taken on x86-64 Linux must hold there. (batch48-ruling-a.md A9)
+- Person check: PLAT-10, PLAT-11: in one sitting, on Windows and on Linux, a DualSense or Switch Pro: gyro turns the view, buttons and rumble work, unplug and replug keep the device id, and unplugging while a button is held sends the release; and Steam Deck built-in controls report motion and `handheld` (record whether Steam Input was off or the game ran outside Steam); and the five `input.gyro.*` rows PLAT-11 made live change the view as their help says (batch49-ruling-b.md B4).
+- Person check: MATH-15: run `cargo test -p euc_math --lib euler_strict_bits_are_pinned` on ARM and on Windows, and see `0xbb409551cd9ecf35` and `0x907546743e75e286`. (batch47-ruling-b.md B2)
+- Person check: REND-45: on a display with a real GPU, the `vt_residency` debug view (code 16) over a virtual-textured scene: the Okabe–Ito classes read apart on screen and match `VT_RESIDENCY_LEGEND`. (batch50-ruling.md B2)
+- Person check: POST-02: a Harding-type analyser run on a calibrated display: the post accessibility packet's clips 1 to 8 (`docs/game-engine/modules/rendering/reviews/post-accessibility.md`) on the GPU path at 60 fps and at 144 fps or more, flash limiter on and off, with the result written in the packet's reviewer's record. Ollie accepted the limits as written on 2026-12-08 (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd) and did not rule on whether this run is needed.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-11 | review |
+| P4m | S | VER-11 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VER-11 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B5) for the review's four
 non-blocking items and its O(n) note, all still on main:
@@ -2373,12 +2475,14 @@ lingers no tick; a session run twice gives the same report.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (playtest bots).
 
-**Built (review).** Each item, with its test:
+**Built.** Each item, with its test:
 - **`restore_failed`.** It finds the cell through a `by_snapshot` index (a snapshot to its cell, kept as snapshots are taken and replaced) instead of walking the whole archive. Test: `a_dropped_snapshot_clears_only_its_cell`.
 - **`LINGER_MAX_S`.** It is now `STUCK_S_MAX` (600, the setting's maximum) plus `LINGER_MARGIN_S`, so the stuck detector fires even at the longest window. Test: `the_longest_stuck_window_still_lingers_past_it`.
 - **`with_linger_s(0.0)`.** The bot no longer lingers at all: lingering needs a linger tick left. Test: `zero_linger_lingers_no_tick`, which also shows that a 0.5 s linger runs and then gives up its cell.
 - **`SessionWorld::restore`.** It returns true once `session_restore` succeeds, so the run resets its detectors after a real rewind. A failed `session_observe` after it is kept and returned by the next `step`, which ends the run as a failed read after a step does. Test: `a_restore_whose_refresh_fails_still_resets_the_detectors` (`tests/session.rs`), which makes the first observe after a restore fail: one reset, and the run's error names the read.
 - **Double run.** Test: `a_session_run_twice_gives_the_same_report`. An explorer plays an engine-mcp session for 20 s twice, with the stuck detector; ticks, findings, coverage, snapshots, restores and the final pose match to the bit, and wall times are left out.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m6-ruling.md` row VER-25; record `reviews/done-sweep/VER-25.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### VER-26 Benchmarks time alone
 
@@ -2439,7 +2543,7 @@ default parallel form, logged; and one logged run of `gate.perf`'s command over 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MCP-09 | review |
+| P4 | M | MCP-09 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-09 done ruling (`reviews/done-sweep/batch14-ruling-b.md` B1). The engine-mcp spec's
 item 16 makes each tool's examples "tests run by verification (`surface-contract` gate)", and
@@ -2495,7 +2599,7 @@ the pre-merge tier. No edit to an MCP crate.
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md);
 [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (item 16).
 
-**Built (review).**
+**Built.**
 - Provisional on: nothing; MCP-09 is `done`.
 - **SurfaceContract (`euc_verify::surface`).** `run_surface_contract(fresh, fixtures, output_schema)` takes a closure that makes a registry, since verification takes `euc_engine_mcp` only as a dev-dependency (the server depends on `euc_verify`). Each example of each tool (`contract_examples`, so an all-optional tool runs the empty call) runs on a registry of its own, after the fixtures its arguments name, inside `catch_unwind`. Outcomes: `Checked` (output passes its schema, `euc_agent_surface::validate`), `Unchecked` (no output schema), `Refused` (`not_found`, `failed`, `outcome_unknown`), `FixtureRefused`, `BadExample` (`invalid_input`, `unknown_tool` and the permission and token codes: the tool refuses its own example), `BrokeSchema` and `Panicked`. `BrokeSchema` and `Panicked` always fail. Refusals and bad calls are held to `verify/surface_contract.ron` by tool, example title and code: an unlisted one fails, and a listed one that no longer happens fails, so the list only shrinks.
 - **Why a baseline for bad calls.** Six examples are refused by their own tools today (below), and the fixes are in `euc_engine_mcp`'s surfaces, which this WP does not edit; listing them keeps the gate green while a seventh fails it.
@@ -2506,20 +2610,22 @@ the pre-merge tier. No edit to an MCP crate.
 - **The gates.** `gate.doc_freshness` (kind `DocFreshness`, scope the module specs, `catalogue.json` and its baseline, SelfCheck to Release) and `gate.surface_contract` (kind `SurfaceContract`, every crate and its baseline, PreMerge to Release): the module spec puts both pre-merge, and both fit it. Both tests also run in `xtask ci`'s test step, so they hold before the gates are approved.
 - **Baselines.** `EUC_BLESS=1 cargo test -p euc_verify --test surface_contract` (or `--test doc_freshness`) rewrites a baseline from the run, keeping the reasons already written; an added entry in the diff is a regression or new drift for the reviewer to judge. Both files are in `verify/` but not under its protected folders.
 - Still open:
-  - Person check: `verify/gates/engine.ron` is protected; the two gate entries need the qa-lead's approval.
-  - Person check: the qa-lead decides whether `verify/surface_contract.ron` and `verify/doc_freshness.ron` belong under protection (adding an entry relaxes a gate) or stay open so that a WP that builds a tool can take its entry off.
-  - For the MCP owner: `ToolDesc` has no output schema (the spec's `mcp.validate_output`), so the surface gate checks none; export it as each tool entry's `output` in the catalogue and the gate reads it.
-  - For the MCP owner: six examples their own tools refuse: `ai_spawn_brain` "A brain from a behaviour asset" (a missing asset path is read as RON text: `invalid_input`, not `not_found`), `input_inject` "Jump and move right" (the action is `sandbox.jump`, not `jump`), `session_set` "Add lag to a session" (`net.lag_ms` is not in an empty project's catalogue), and `gameplay_run_scenario`, `mat_compile` and `narrative_run_mission`, whose arguments are all optional but need exactly one, so their empty call is refused (each needs an example).
+  - (Delegated, Decision Maker, 2026-12-08: both gate entries approved as qa-lead, batch43-ruling-a A7.) Person check: `verify/gates/engine.ron` is protected; the two gate entries need the qa-lead's approval.
+  - (Delegated, Decision Maker, 2026-12-08: decided by the qa-lead, both baselines stay unprotected; an added entry is named and justified in its PR's review, batch43-ruling-a A7.) Person check: the qa-lead decides whether `verify/surface_contract.ron` and `verify/doc_freshness.ron` belong under protection (adding an entry relaxes a gate) or stay open so that a WP that builds a tool can take its entry off.
+  - (Filed as MCP-38, batch43-ruling-a F2.) For the MCP owner: `ToolDesc` has no output schema (the spec's `mcp.validate_output`), so the surface gate checks none; export it as each tool entry's `output` in the catalogue and the gate reads it.
+  - (Filed as MCP-38, batch43-ruling-a F2.) For the MCP owner: six examples their own tools refuse: `ai_spawn_brain` "A brain from a behaviour asset" (a missing asset path is read as RON text: `invalid_input`, not `not_found`), `input_inject` "Jump and move right" (the action is `sandbox.jump`, not `jump`), `session_set` "Add lag to a session" (`net.lag_ms` is not in an empty project's catalogue), and `gameplay_run_scenario`, `mat_compile` and `narrative_run_mission`, whose arguments are all optional but need exactly one, so their empty call is refused (each needs an example).
   - For the MCP owner: most of the 144 refusals are examples naming entities (`3v1`), assets and runs a fresh session lacks. A fixture hook per tool (an example's setup calls, such as `ai_spawn_brain` before `ai_inspect`), on `ToolExample` or the surface, would let them run; the gate takes `Fixture`s from its caller today.
   - For module owners: the `unbuilt` lists in `verify/doc_freshness.ron` hold likely renames as well as unbuilt design. Pairs that look like one tool under two names: `ecs.schedule_graph`/`ecs_schedule`, `session.create`/`session_open`, `terrain.apply_stroke`/`terrain_stroke`, `terrain.spline_create`/`terrain_spline_place`, `narrative.journal`/`narrative_read_journal`, `narrative.validate`/`narrative_validate_missions`, `narrative.skip`/`narrative_skip_to_checkpoint`, `script.compile_graph`/`script_compile`, `script.hot_reload`/`script_reload`, `ui.tree`/`ui_dump`, `anim.pose`/`anim_dump_pose`. Their inputs differ from the built tools', so each owner decides whether the row is renamed or the tool is still to come. The `engine`, `games`, `netsim`, `settings` and `tasks` namespaces have no spec table at all.
   - Not built: the rest of the spec's DocFreshness (the API sketch, cvars, links and Depends on against `cargo metadata`; budget rows are `gate.budgets`, settings `gate.settings`), checking a table's Input column against the input schema (spec tables write `world` where the tools take `session`), and a `module_doc` per namespace in the export, which would let the gate tie a namespace to its spec instead of to the tables that name it.
-  - Machine dependence: the capture tools that ran here (`render_capture_frame`, `post_capture`, `vfx_capture`, `char_capture`) ran in a container with lavapipe installed; whether one refuses on a machine with no adapter, which would read as a new refusal there, was not checked.
+  - (Delegated: accepted; the pre-merge host already needs an adapter, A7.) Machine dependence: the capture tools that ran here (`render_capture_frame`, `post_capture`, `vfx_capture`, `char_capture`) ran in a container with lavapipe installed; whether one refuses on a machine with no adapter, which would read as a new refusal there, was not checked.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-a.md` A7, #798 (`09368988`) retro read on main (`p4m-pr915-review.md` reviews #915, not #798); `gate.doc_freshness` and `gate.surface_contract` approved (qa-lead, delegated); MCP-38 filed; record `reviews/done-sweep/VER-27.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### VER-28 A nightly gate for the full-length streaming cases
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VER-06 | review |
+| P4 | S | VER-06 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VER-06 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B6), from its Person check.
 Add the ignored `the_full_length_cases_meet_the_target` to the nightly gates. That edits
@@ -2531,7 +2637,7 @@ P4 world.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (streaming gates).
 
-**Built (review).** `gate.streaming_full` in `verify/gates/engine.ron` (Soak, Nightly and
+**Built.** `gate.streaming_full` in `verify/gates/engine.ron` (Soak, Nightly and
 Release, owner qa-lead, 1,800 s) runs `cargo test --release -p euc_verify_bots --test streaming
 -- --ignored the_full_length_cases_meet_the_target --exact --nocapture`. `engine/ci/nightly.ron`
 runs every Nightly gate, so the pipeline needs no new step; `xtask ci` never runs it (the test
@@ -2585,14 +2691,16 @@ Still open:
 - The milliseconds on reference hardware stay VER-20's.
 
 Person check:
-- `verify/gates/engine.ron` is protected: the qa-lead approves `gate.streaming_full` (its scope,
+- (Delegated, Decision Maker, 2026-12-08: `gate.streaming_full` approved as qa-lead, its scope, timeout and failing on the target, batch43-ruling-a A8.) `verify/gates/engine.ron` is protected: the qa-lead approves `gate.streaming_full` (its scope,
   timeout, and failing on the target rather than the hard limit).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-a.md` A8, #778 (`b14cfb16`) retro read on main; the gate approved (qa-lead, delegated); reference milliseconds already on VER-20; record `reviews/done-sweep/VER-28.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### VER-29 Sort the benches' wall-time assertions
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-26 | review |
+| P4m | S | VER-26 | done |
 
 **Goal.** Filed by VER-26 from its inventory ([bench-wall-time-asserts.md](bench-wall-time-asserts.md)). Each listed assertion that holds a bench to a wall time, or waits on a helper thread's progress, becomes a recorded row (README rule 11) or gets a WP of its own. An entry that belongs to a plain test, or that checks a count, is struck off the list with the reason. No assertion is removed or loosened to pass: `euc_replication/tests/bench.rs`'s "the writer fell behind" stays (VER-26).
 
@@ -2614,11 +2722,13 @@ elsewhere, and replication's "the writer fell behind" stays (VER-26).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (benchmarks and budgets).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 13, reviewed in `reviews/p4m-b14b-pr836-review.md` (APPROVE, V1 to V4); its VER-20 lines already there; record `reviews/done-sweep/VER-29.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
+
 ### VER-30 The determinism checker runs ECS worlds on real jobs
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | review |
+| P4 | XS | — | done |
 
 **Goal.** Filed by the PR #706 review (`reviews/p4m-b6a-pr706-review-ecs.md`, S2). `euc_verify`'s `EcsSource` never gives a world a job system, so its worker-count comparison runs a Parallel-mode world's waves inline, in wave order, for every ECS world: the comparison runs no threads. Give a Parallel build a job system with the given worker count (or a probed Shuffle seed), as ECS-26's T5 now does by hand.
 
@@ -2665,7 +2775,7 @@ impl<F: Fn(usize) -> euc_ecs::World> EcsSource<F> {
 
 **Review.** The default replaces a pool the build set: a caller that wants its own uses `FromBuild`. The `xtask determinism` step does not use `EcsSource` (its `SimSource` in `euc_ecs/tests/headless.rs` already builds pools), so its time should not move. A wave's commands reach the sync point in wave order whatever order its jobs finish in (`run_wave` collects them by slot), so the sort guards the packing, not the finish order: the stampers fixture fails without the sort whatever pool it runs on, and the racers fixture is the one that needs the pool.
 
-**Built (review).** `EcsJobs { Threads (default), Shuffle { seed }, FromBuild }`, `EcsSource::jobs`, `EcsSource::new`, `with_jobs` and `start_ecs` (the run with its pool in view, `EcsRun::jobs`) in `euc_verify/src/determinism.rs`; `euc_kernel` moved from `euc_verify`'s dev-dependencies to its dependencies (the lock does not change: `euc_ecs` already links it). T5 now takes the checker's `EcsJobs::Shuffle { seed: 1 }` instead of setting its own pool. Tests as listed above, seven in `tests/determinism.rs`, all passing. Mutations (`ci-logs/p4/ver30-mutations.log`): with the sort in `World::execute` removed, the stampers test diverges at tick 1 in `Paint` (entities 0 to 3) and T5 at tick 3; with `start_ecs` setting no pool, the stampers and racers tests find no seed that starts the later system first and the threads test finds every system on the checker's thread. Time: the `euc_verify` determinism tests take about 1.0 s, against 0.96 s before; `xtask determinism` (warm, release) took 246 s before and 240 s after. It does not use `EcsSource`, so the change does not reach it, and its time is dominated by the cross-build comparison's second build.
+**Built.** `EcsJobs { Threads (default), Shuffle { seed }, FromBuild }`, `EcsSource::jobs`, `EcsSource::new`, `with_jobs` and `start_ecs` (the run with its pool in view, `EcsRun::jobs`) in `euc_verify/src/determinism.rs`; `euc_kernel` moved from `euc_verify`'s dev-dependencies to its dependencies (the lock does not change: `euc_ecs` already links it). T5 now takes the checker's `EcsJobs::Shuffle { seed: 1 }` instead of setting its own pool. Tests as listed above, seven in `tests/determinism.rs`, all passing. Mutations (`ci-logs/p4/ver30-mutations.log`): with the sort in `World::execute` removed, the stampers test diverges at tick 1 in `Paint` (entities 0 to 3) and T5 at tick 3; with `start_ecs` setting no pool, the stampers and racers tests find no seed that starts the later system first and the threads test finds every system on the checker's thread. Time: the `euc_verify` determinism tests take about 1.0 s, against 0.96 s before; `xtask determinism` (warm, release) took 246 s before and 240 s after. It does not use `EcsSource`, so the change does not reach it, and its time is dominated by the cross-build comparison's second build.
 
 Provisional on: nothing; ECS-26's sort and `World::set_job_system` (ECS-04) are used as they are.
 
@@ -2677,14 +2787,16 @@ Choices:
 - The WP asked for a fixture whose wave order matters to diverge without the sort. A wave's commands reach the sync point in wave order whatever order its jobs finish in (`run_wave` collects them by slot), so what the sort guards is the packing: the stampers fixture packs a later system into an earlier wave. It would fail without the sort on any pool, so the racers fixture was added to show what the job system itself catches: a start-order dependence that held for every `EcsSource` world before VER-30.
 
 Still open:
-- The ECS build spec's ECS-26 Built paragraph still says VER-30 is filed and the checker gives no ECS world a job system; that is the ECS owner's file, left unchanged.
+- (Done by batch43-ruling-b.md D1.) The ECS build spec's ECS-26 Built paragraph still says VER-30 is filed and the checker gives no ECS world a job system; that is the ECS owner's file, left unchanged.
 - A divergence in the `Threads` mode is a race, so a racy dependence may pass a given run; the `Shuffle` mode is the reproducible check.
 
 Person check:
-- That `Threads` is the right default and replacing a build's pool is acceptable (callers in this repository: only `euc_verify`'s own tests).
-- The MCP board was not updated (the `eucalyptus` MCP server does not connect in this container).
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch43-ruling-b.md P6. That `Threads` is the right default and replacing a build's pool is acceptable (callers in this repository: only `euc_verify`'s own tests).
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The MCP board was not updated (the `eucalyptus` MCP server does not connect in this container).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (determinism); [ecs.md](../../modules/core/ecs.md) (deterministic mode).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-b.md` row 5; record `reviews/done-sweep/VER-30.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d and 1ba55f37, docs-only since). Every dependency is `done`.
 
 ### VER-31 Browser smoke in headless Chromium
 
@@ -2807,7 +2919,7 @@ browser client's round-trip and loss against the native ones.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
+| P4 | M | — | done |
 
 **Goal.** No two tests share a folder on disk, so a test never fails because another test,
 or another run of its binary, deleted or wrote its files. TERR-32's pre-merge run failed once on
@@ -2918,7 +3030,7 @@ that the check stays fast (it reads the workspace in about 0.3 s in a debug buil
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (VER-D1, testing).
 
-**Built (review).**
+**Built.**
 - **Provisional on:** the check being text, not a parser (like VER-26's bench guard). It follows
   literals, a helper's own parameters and `format!` of them; anything else a helper builds a name
   from is refused as unknown, which errs toward a false finding that goes in `ALLOWED` with why.
@@ -2957,10 +3069,12 @@ that the check stays fast (it reads the workspace in about 0.3 s in a debug buil
   - Packaging: `euc_package/src/settings.rs`:126, a fixed path the test expects to be missing.
   - Networking, not a scratch folder and not edited: `euc_online_svc/tests/beacon_bin.rs`
     sometimes gets "0 pongs" under load; a timing flake for its owner.
-- **Person check:** the allow-list entries and their reasons in `xtask/src/scratch_guard.rs`;
+- (Delegated, Decision Maker, 2026-12-08: the ALLOWED entries approved and the check's home in check-deps accepted, batch43-ruling-a A9; the board line is moot.) **Person check:** the allow-list entries and their reasons in `xtask/src/scratch_guard.rs`;
   that a text check in `check-deps` is the right home (it is not a layer rule, but it rides the
   ci "layer check" step as VER-26's does). The `eucalyptus` MCP server did not connect, so the
   board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-a.md` A9, #829 (`562adc66`) retro read on main; `scratch_guard` in `ci-logs/sweep2/extra-b43.log` L32–40; the parallel loops are the Built paragraph's; record `reviews/done-sweep/VER-35.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). It has no dependencies.
 
 ### VER-36 The browser smoke's golden
 
@@ -2983,7 +3097,7 @@ and names the path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | RHI-34 | review |
+| P4w | S | RHI-34 | done |
 
 **Goal.** Filed by the RHI-34 smoke ruling (`reviews/p4w-rhi34-smoke-ruling.md` F-A). Headless
 Chromium does not composite a WebGPU canvas, so RHI-34's WebGPU smoke run cannot judge its
@@ -2999,7 +3113,7 @@ logged colours match the screenshot.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-34.
 
-**Built (review).** Provisional on: RHI-34 (review), with its person check carried below.
+**Built.** RHI-34 is done (#913).
 - **The RHI.** `Device::read_texture_async` returns a `TextureReadback` (`try_take` after a poll,
   rows packed; `read_texture` is it plus a wait). `SwapchainDesc::readable` adds `COPY_SRC` where
   the surface allows it, and a browser's WebGPU canvas does though `wgpu` reports only
@@ -3054,19 +3168,17 @@ logged colours match the screenshot.
   both backends with the colours exact.
 
 Still open:
-- Person check: RHI-34's (VER-23's RHI-34 line): in desktop Chrome on a machine with a real GPU,
-  the fixture page's `euc: frame check` lines show the marker red after the recovery and green
-  after the key, and the quadrants their colours, on WebGPU and with
-  `--disable-features=WebGPU`; on macOS or Windows also that `xtask web --smoke` passes there,
-  where the WebGPU run keeps SwiftShader's GL. Record the Chrome version and the OS.
+- Carried to VER-23 (delegated, Decision Maker, 2026-12-02, reviews/done-sweep/batch35-ruling-rhi.md): VER-23's VER-40 lines (N5, the macOS and Windows smoke; and #911's check at the person's own window size) and its RHI-34 line (the WebGL2-on-hardware half). Windows' WebGPU half is recorded (Ollie, 2026-12-01); macOS and the D3D11 WebGL2 re-run remain.
 
 Architect sign-off (delegated, Decision Maker, 2026-11-30, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `euc_rhi` as changed by PR #892 at its merged head, approved, reviews/p4w-pr892-review.md. Merged as 7142bdd5, on the full ci at c030e433 (`ci-logs/p4w/pr892-ci-c030e433.log`), the targeted checks at 1525cdb7 (`ci-logs/p4w/pr892-targeted-1525cdb7.log`) and main's post-merge ci with Miri at 7142bdd5 (`ci-logs/p4w/main-postmerge-ci-7142bdd5.log`), each ending in "ci ok" or exit 0.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK WITH CARRY): the web smoke's frame checks pass on main (L21258 to L21269); RHI-34 is done (#913); carry: the macOS and Windows runs, #911's window-size check and RHI-34's WebGL2-on-hardware half stay on VER-23; record `reviews/done-sweep/VER-40.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### VER-41 No platform transcendentals in shared simulation code
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POP-12 | review |
+| P4 | S | POP-12 | done |
 
 **Goal.** Filed by POP-12. Strict mode only makes a run the same on every platform if
 simulation code calls `euc_math::det` for its transcendentals, and today only `euc_gameplay`
@@ -3164,7 +3276,7 @@ off-tick entry is true of the whole crate. Every fix is bit-identical with stric
 pending entry without a filed WP.
 
 **Built (review).** As above.
-- Provisional on: POP-12 (review).
+- Provisional on: POP-12 (done).
 - **A clippy pass of its own, not the main `clippy.toml` or a text scan**, for the reasons
   above: it is type-aware and independent of each crate's wall-clock lint level. Its findings
   arrive as warnings in clippy's JSON, so one crate's findings never stop its dependents being
@@ -3200,11 +3312,13 @@ pending entry without a filed WP.
   - Person check: no determinism golden moved (every fix is bit-identical with strict mode off;
     GAME-48's and POP-12's strict hashes pass unchanged).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § VER-41: MARK; record `reviews/done-sweep/VER-41.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). The `det math check` step, `ci/det-math/clippy.toml` and `allow.ron` signed off (qa-lead, delegated); `check-det-math` is a ci step (L23379). Every dependency is `done`.
+
 ### VER-42 No new pipeline over WebGPU's storage budget
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | RHI-35 | review |
+| P4w | S | RHI-35 | done |
 
 **Goal.** Filed by the RHI-35 audit (ruling `reviews/p4w-rhi35-plan-ruling.md` Q5). A ratchet in
 `xtask ci`, so nothing new goes over budget while REND-48, GEOM-28, MAT-24 and CHAR-24 are built.
@@ -3324,6 +3438,8 @@ on a render feature the targets file does not list; the step runs in 10 minutes 
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), RHI-35.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK): the merged state matches `reviews/p4w-ver42-budget-ruling.md` and `reviews/p4w-pr914-review.md`; `pre-merge.ron` approved at :85; the `--full` run for this sweep is `ci-logs/p4w/geom28-full-profile.log` (exit 0); a strict `--full` exit 0 on main is owed at GEOM-28's merge; record `reviews/done-sweep/VER-42.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
+
 ### VER-43 The web smoke's shots are one size on every OS
 
 | Milestone | Size | Depends on | Status |
@@ -3389,6 +3505,71 @@ Still open:
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), MCP-23's C8
 in the engine-mcp build spec, VER-18.
+
+### VER-45 A nightly `cargo fuzz` run over `engine/fuzz`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | VER-07 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch53-ruling.md` B3 (VOX-08e). The coverage-guided
+targets in `engine/fuzz/` (replication, online, RHI, the asset registry, EAM, MVCE, PSO,
+replay, the world manifest, and VOX-08e's `voxel_page_assembly` and the voxel server's
+`server_rpc`) run only as short local runs in their PRs. VER-07's nightly runs each crate's
+stable `tests/fuzz.rs` and leaves `engine/fuzz/` out, and no gate runs `cargo fuzz`
+(asset-pipeline's and asset-database's Built paragraphs say the same).
+
+**Scope.** A nightly step in `engine/ci/nightly.ron` that builds `engine/fuzz` on its pinned
+toolchain and runs every target from its checked-in seeds for a set time each (a setting in
+`verification.settings.ron`, not live until read), keeping each target's corpus between runs
+outside the repository, and on a crash leaving the reproducer and the target's name and filing
+a finding as the other nightly gates do. A machine without the pinned nightly or
+`cargo-fuzz` skips the step with a message, as the starter check does. A protected file waits
+for its owner, in a commit of its own.
+
+**Done when.** `cargo run -p xtask -- ci --pipeline ci/nightly.ron` runs the step (or skips it
+with its message); a crash planted in a scratch target is reported with its reproducer; and
+`cargo run -p xtask -- check-settings`, `check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (fuzz and mutation
+workers); VER-07's Built paragraph ("Still open": no coverage feedback).
+
+### VER-46 The web-storage targets cover `euc_rhi.timed_pass`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | VER-42 | done |
+
+**Goal.** Filed by the done sweep (Decision Maker, 2026-12-08, from the `web-storage --full` run
+behind GEOM-28's marking condition, `reviews/done-sweep/batch36-ruling-a.md` § GEOM-28). Regenerate
+`ci/web-storage-targets.ron` so it covers `euc_rhi.timed_pass` (from SET-14, #933). The committed
+targets file was not regenerated when #933 merged, so the full run reports "ci/web-storage-targets.ron
+does not create euc_rhi.timed_pass" and exits 1; no test reported a stage over 8 storage buffers.
+The computed file is `ci-logs/sweep2/web-storage-targets-computed-356e91b5.ron` (83 tests, 401 s;
+the committed list is 81, 272 s). Replacing it is approved by the delegated qa-lead on three
+conditions: the diff adds the `timed_pass` entry; every other change only swaps tests for the same
+pipelines, and no pipeline drops out; the quick cover stays about 10 minutes. The PR lists the
+differences. The file is a protected gate file, so the edit waits on Ollie.
+
+**Done when.** A strict `cargo run -p xtask -- web-storage --full` exits 0 on main, and
+`cargo run -p xtask -- check-plan` passes.
+
+**Built.** `ci/web-storage-targets.ron` is the computed file, in a commit of its own (204f1654), with
+one comment line naming the run it came from. Ollie allowed the edit to the protected file in the
+project chat on 2026-12-08 (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd). Against the qa-lead's conditions: the diff adds
+`euc_rhi.timed_pass`; three geometry pipelines (`cull`, `cull_late`, `meshlet_cull`) appear under
+new layout signatures with the same labels, since their layouts changed on main after the old file; every other change
+swaps tests for the same pipelines or refreshes timings, and no label drops out (577 label and
+layout pairs, against 575 before); the quick cover is 83 tests, 401 s, about 7 minutes.
+
+**Done (2026-12-08).** A strict `cargo run -p xtask -- web-storage --full` exits 0 at `204f1654` (the PR head's `engine/` tree is the same)
+(`ci-logs/sweep2/web-storage-full-ver46.log`), and `check-plan` passes.
+
+Still open:
+- How a PR that creates a new pipeline is made to regenerate the targets without a full run. That
+  design question stays open.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-42.
 
 ## Module rules for implementers
 

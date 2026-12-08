@@ -18,23 +18,24 @@
   rule winning (POST-04, done). TAAU from `r.post.scale` with a thin-feature lock, a bilinear
   fallback and a 67% competitive floor; the renderer's render-scale hook (POST-03, review).
   Depth of field, motion blur, chromatic aberration, vignette, flare ghosts, lens dirt and grain,
-  each off by default (POST-07, review).
+  each off by default (POST-07, done).
   scRGB and HDR10 output, the grade baked on the GPU, log LUTs and a Rec. 2020 working space
   (POST-08, review).
   Post volumes and per-camera overrides, with a stack, parameters and grading LUT a view
   (POST-09, review). Post-process materials from `euc_materials`
-  before the grade, named by a view's stack and blended by its volumes (MAT-17, review).
+  before the grade, named by a view's stack and blended by its volumes (MAT-17, done).
   Dynamic resolution: a latency-matched controller on the renderer's whole-frame GPU time
   picks the render scale within `r.post.drs_*` bounds (POST-05, done), and a step allocates
-  nothing: render-size targets at the largest scale, drawn in a rectangle (POST-18, review).
+  nothing: render-size targets at the largest scale, drawn in a rectangle (POST-18, done).
   The `Upscaler` trait with post's TAAU built in and an FSR 1 plugin (EASU and RCAS ported
   from AMD's MIT source), selected by `r.post.upscaler` (POST-06, review). 27 of 30 settings live.
 - **Missing:** the temporal FSR and vendor plugins (POST-19, POST-20), ML upscaling, frame
   generation, a wide-gamut display transform, the rest of the `post.*` surface (`set_stack`,
-  upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
-  limiter (tightened by POST-16, review: a rise limit per unit of time and at most three flashes
-  a second) and the colour-vision matrices, from the
-  [review packet](../../modules/rendering/reviews/post-accessibility.md) (POST-02, review).
+  upscalers, DRS, latency, goldens, profile validation). Ollie accepted the flash limiter's limits
+  (tightened by POST-16, done: a rise limit per unit of time and at most three flashes a second)
+  as written, from the
+  [review packet](../../modules/rendering/reviews/post-accessibility.md) (POST-02, done); a
+  Harding-type analyser run on a calibrated display waits on hardware (VER-23).
 
 ## Work packages
 
@@ -59,7 +60,7 @@ read the stack, exposure and pass timings and capture a stage.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | XS | — | review |
+| M1 | XS | — | done |
 
 **Goal.** A short document in the module spec's folder with test clips and numbers so a person can
 review the flash limiter against the Harding test and the colour-vision matrices. The WP prepares the
@@ -69,22 +70,25 @@ review; a person does it.
 
 **Review.** No claim of compliance is written by an agent.
 
+**Done (2026-12-08).** Ollie, the owner, reviewed the packet and accepted the limits as written
+("Yes to all", project chat, 2026-12-08, cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd), answering a summary that listed the 10% rise per
+frame, at most three flashes a second and unlimited falls. No threshold changed and no display was
+used. An agent wrote it into the packet's [reviewer's record](../../modules/rendering/reviews/post-accessibility.md#the-reviewers-record);
+no agent claims compliance.
+
 Still open:
-- Person check: a person reviews the flash limiter's threshold against the Harding test (it limits
-  rises of the mean only, not local flashes or falls) and the colour-vision matrices, using the
-  packet `docs/game-engine/modules/rendering/reviews/post-accessibility.md` with its clips and
-  questions. Record the reviewer, the verdict and any threshold change here. No agent writes a
-  compliance claim, so a delegated review cannot close this.
-- Fixed in the done sweep (`reviews/done-sweep/batch16-ruling-c.md` C9, doc only): the
-  player-facing help of `r.post.flash_limiter` and the module spec's feature list no longer say the
-  limiter follows the Harding thresholds. The packet now compares the 10%-a-frame relative limit with
-  the Harding and ITU-R BT.1702 definitions (5 Hz at 60 fps still swings 1.78:1), adds the worst
-  cases at 144 and 240 fps, describes the GPU path (a black frame meters to bin 0, so the next frame
-  is limited; the limiter inherits the metering mode's weights, and `Spot` sees only the centre),
-  and notes the likely source of the 0.7 shift weights (Fidaner et al. 2005). The person check above
-  is still open: run the clips on the GPU path at 60 fps and at 144 fps or more through a
-  Harding-type analyser on a calibrated display, rule on the threshold and the matrices, and record
-  the reviewer, the date, the display and the verdict in the packet's "reviewer's record" and here.
+- Carried to VER-23 (hardware): a Harding-type analyser run on a calibrated display, with the
+  packet's clips 1 to 8 on the GPU path at 60 fps and at 144 fps or more, limiter on and off. Ollie
+  did not rule on whether the run is needed, so it waits on hardware, not on this WP.
+- The packet's numbers are POST-16's (since 2026-11-22): a rise limit of 10% per sixtieth of a
+  second, never more than 10% in one frame, and at most three flashes a second, counted from changes
+  of 12.5% or more. Falls, local flashes and saturated-red flashes are not limited, and the limiter
+  meters the scene-referred mean before the tonemapper. The earlier note about a 10%-a-frame
+  relative limit that let 5 Hz through at 60 fps (1.78:1) described the pre-POST-16 limiter and
+  no longer applies (`reviews/done-sweep/batch47-ruling-b.md` B6).
+- The colour-vision matrices (the packet's question 7): ruled by delegated review (Decision Maker,
+  2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1). Machado full severity and the 0.7 shift kept; follow-ups POST-28
+  (range, severity, tritan check, citations) and POST-29 (a test with people who have each kind).
 
 ### POST-03 TAAU and render scale
 
@@ -585,7 +589,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | — | review |
+| P4 | L | — | done |
 
 **Goal.** A camera can blur what is out of focus, smear what moves, and show its lens: depth of
 field from a physical lens, motion blur along the motion vectors, and chromatic aberration,
@@ -798,8 +802,10 @@ Still open:
   screenshots (`evidence/post07-ollie-2026-12-01/` in the project files, `01` to `09`). This
   is his visual approval of POST-07, and with it the test bounds above stand unchanged. No
   stored picture was approved as a golden.
-- Person check: time `post.dof.*` at 4K on the reference GPU against the spec's 0.8 ms target
+- Person check (delegated, Decision Maker, 2026-12-02): Carried to VER-20 (reviews/done-sweep/batch34-ruling.md P2). Time `post.dof.*` at 4K on the reference GPU against the spec's 0.8 ms target
   (1.2 ms limit) for the cinematic tier, and `post.mblur.*`, which has no budget row yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 7 and Q2: the look approved by Ollie (#909); carry: the 4K timing to VER-20 (P2); record `reviews/done-sweep/POST-07-b34.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### POST-08 HDR output and wide-gamut grading
 
@@ -1226,7 +1232,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | POST-02 | review |
+| M1 | S | POST-02 | done |
 
 **Goal.** Ollie asked for the flash limiter to be tightened after the POST-02 packet showed its
 per-frame limit let a 3 Hz flash through undimmed at 240 fps and five flashes a second through at
@@ -1262,11 +1268,20 @@ tonemapper (F10), which the packet asks the reviewer about.
 Local flashes, red flashes, falls, metering weights and absolute cd/m² are unchanged and still in
 the packet's "What it does not do".
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08):
+`reviews/done-sweep/post02-q7-post16-ruling.md` part 2. Its numbers were approved by Ollie's acceptance of the packet's limits as written
+(POST-02, cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd): 10% per sixtieth of a second, never more than 10% a frame (the floor below 60 fps
+stays, F6), and at most three flashes a second counted from changes of 12.5% or more; F10 stays a
+packet question. Built in 284758fd and c1af2c99 against `reviews/post16-pr557-review.md` (F3, F4
+and F6 met; F5 fails closed since F3); tests on the full ci at 356e91b5
+(`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", GPU tests on llvmpipe). The analyser run is
+VER-23's (POST-02).
+
 ### POST-15 Post's profile rules below `euc_post`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Scope (as filed).** `euc_settings`' session locks read `euc_post::PostProfileRules` (post's
 competitive profile rules), so every client links `euc_post`, including a 2D client built
@@ -1336,6 +1351,9 @@ Person check:
   new package.
 - The board was not updated; the `eucalyptus` MCP server did not connect.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-a.md` "POST-15: MARK"; record `reviews/done-sweep/POST-15.md`.
+Person checks made (delegated): (architect) the gated edge meets the filing's goal and the types stay in `euc_post`; the "When to revisit" trigger stays Still open.
+
 ### POST-17 GPU memory rows for TAA history and the lock
 
 | Milestone | Size | Depends on | Status |
@@ -1389,7 +1407,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | POST-05 | review |
+| P4 | L | POST-05 | done |
 
 **Goal.** Invariant 4: a dynamic-resolution scale change allocates nothing. Today (POST-05) each
 1/32 step takes graph textures of the new size from the pool, rebuilds the fog and cloud views,
@@ -1564,10 +1582,10 @@ description says so).
 - The PR says loudly that every material module hash changes.
 
 **Follow-ups (named, not in this WP).**
-- Limit the fog, cluster and cloud dispatches to the columns the render rectangle covers.
+- Limit the fog, cluster and cloud dispatches to the columns the render rectangle covers. Filed as POST-27.
 - Per-view allocation sizes when several views render scaled with different budgets.
 
-**Built (review).** As above. On lavapipe at a 64-pixel view, a sweep through all 33 steps from
+**Built.** As above. On lavapipe at a 64-pixel view, a sweep through all 33 steps from
 1 down to 0.5 and back, three times, creates no graph texture or buffer and no device texture or
 buffer after the first pass: in the renderer alone, in post with TAA and TAAU and with FSR after
 TAA at the render size, and in the lit scene with lighting's histories, temporal fog and
@@ -1600,17 +1618,19 @@ Provisional on: POST-05 (done), DIAG-05 (done; the frame timings the post tests 
 with).
 
 Still open:
-- **Every material module's hash and PSO key changed** (`VIEW_WGSL` grew); cooked PSO payloads
+- (Delegated, Decision Maker, 2026-12-08: accepted; old cooked PSO payloads miss on the new key, batch42-ruling-a R2.) **Every material module's hash and PSO key changed** (`VIEW_WGSL` grew); cooked PSO payloads
   must be cooked again. `STANDARD_OPAQUE_HASH` is updated.
-- Person check: run a real scene on a real GPU with DRS on and the scale stepping, and look at
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-23, batch42-ruling-a R2.) Person check: run a real scene on a real GPU with DRS on and the scale stepping, and look at
   the right and bottom edges of the image for texels from past the rectangle (bilinear reads in
   features this WP did not find would show there), and at fog, clouds, SSR and SSGI across a
   step; nothing here was measured above 64 pixels or off lavapipe.
-- Person check: the cost of fog, cluster and cloud work over the allocation while the scale is
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-20; the dispatches filed as POST-27, batch42-ruling-a R2.) Person check: the cost of fog, cluster and cloud work over the allocation while the scale is
   low (the dispatches still cover the allocation; a named follow-up limits them).
-- Person check: `layers.ron` is unchanged; no new crate edge. `euc_rhi` gained two counters in
+- (Delegated, Decision Maker, 2026-12-08: decided; the `euc_rhi` counters approved as delegated architect, batch42-ruling-a R2.) Person check: `layers.ron` is unchanged; no new crate edge. `euc_rhi` gained two counters in
   `RhiMemoryReport`.
-- Person check: the board was not updated; the `eucalyptus` MCP server did not connect.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) Person check: the board was not updated; the `eucalyptus` MCP server did not connect.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R2, #656 (`d9e24dcc`) and #702 (`5c55ea4c`) retro read on main; `euc_rhi` counters approved (delegated architect); the Done-when test run in `ci-logs/sweep2/extra-b42.log` (exit 0, L717); real-GPU look carried to VER-23, cost to VER-20; POST-27 filed; record `reviews/done-sweep/POST-18.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### POST-19 Temporal FSR (FSR 2/3) as an upscaler plugin
 
@@ -1664,21 +1684,23 @@ required.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | POST-05 | review |
+| P4m | S | POST-05 | done |
 
 **Goal.** Filed from the review of PR #702 and planned in the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`, POST-21). `PostStack::apply_setting` clamped each number setting to bounds written in code, which disagreed with `post-upscaling.settings.ron`: `r.post.drs_target_ms` from 1 against the file's 4, and `drs_min_scale` and `drs_max_scale` from 0.33 against the file's 0.5. The settings file is the one source of truth for a range: take the bounds from it, built in with `include_str!` (the kernel's `euc_kernel/src/settings.rs` precedent). The competitive profile's `rules.check` path in `try_setting` does not change (module rule 2).
 
 **Tests.** Every number `r.post.*` key in the settings file, read from the file rather than a hand-kept list, clamps `min - ε` to `min` and `max + ε` to `max`, and keeps a value inside its range.
 
-**Built (review).** `euc_post::bounds` builds the file in (`POST_SETTINGS`) and reads every `Float` and `Int` range once (`number_ranges`); `bounds::clamp` is the only clamp for `r.post.scale`, `taa_gamma`, the four DRS numbers, `exposure_compensation`, `paper_white`, `hdr_peak_nits`, `sharpen` and `colorblind_strength`, and a key the file gives no range is not applied. `try_setting`'s profile check is unchanged. Test: `stack::tests::every_number_setting_is_clamped_to_the_files_range` (it fails on the old clamps at `drs_target_ms`).
+**Built.** `euc_post::bounds` builds the file in (`POST_SETTINGS`) and reads every `Float` and `Int` range once (`number_ranges`); `bounds::clamp` is the only clamp for `r.post.scale`, `taa_gamma`, the four DRS numbers, `exposure_compensation`, `paper_white`, `hdr_peak_nits`, `sharpen` and `colorblind_strength`, and a key the file gives no range is not applied. `try_setting`'s profile check is unchanged. Test: `stack::tests::every_number_setting_is_clamped_to_the_files_range` (it fails on the old clamps at `drs_target_ms`).
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (settings), and its settings file.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row POST-21; record `reviews/done-sweep/POST-21.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### POST-22 Post GPU memory at 4K within its limit
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | POST-17 | review |
+| P4m | M | POST-17 | done |
 
 **Goal.** Filed by POST-17. Post's Performance budgets set its GPU memory at a 4K output to 180 MB
 (hard limit 240 MB), but one TAA view's history pairs alone are 332 MB there (`post.taa` and
@@ -1753,8 +1775,8 @@ its ruling (`reviews/p4m-b15-plan-ruling.md`, C1 to C5 and Q3).
   still measured allocations held to POST-22; the "Post GPU memory at 4K" row (180/240 MB) is
   unchanged; `verify/baselines` and the settings file are untouched.
 
-Still open:
-- Person check: post's GPU memory at a 4K output, after both format changes, over the 240 MB
+Recorded:
+- Done (delegated, Decision Maker, 2026-12-02, reviews/done-sweep/batch35-ruling-rhi.md): the measured case went to a person; Ollie chose the compact colour history and a raised limit on 2026-12-01, built as POST-23 (#906, reviews/p4m-pr906-review.md, 300 MB approved there). The 4K miss closes with POST-23. euc_rhi `Device::labelled_bytes`: architect sign-off in reviews/p4m-b15c-pr849-review.md :126. The case as measured: post's GPU memory at a 4K output, after both format changes, over the 240 MB
   hard limit in two of three cases under either accounting. `post_gpu_memory_at_4k` prints
   both under `--nocapture`: the whole-slot total counts every graph slot holding a `post.*`
   texture in full, and the post-added total leaves out the slots a renderer texture shares
@@ -1777,14 +1799,18 @@ Still open:
   No WP is filed; the person's choice files the one that builds it.
   - Chosen (Ollie, 2026-12-01, in the project chat: "whatever is best" on the recommendation):
     the first option plus a modest raise of the limit. Built as POST-23.
+
+Still open:
 - Still open for P7: the 180 MB target ("all target budgets met", v3).
 - Not tested: a surface past 65.5 km (no disocclusion is detected there).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-rhi.md` (MARK): the measured case went to a person and POST-23 (#906) builds the choice; `Device::labelled_bytes` signed off in `reviews/p4m-b15c-pr849-review.md` :126; record `reviews/done-sweep/POST-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### POST-23 TAA history in a compact colour format, and the 4K memory limit at 300 MB
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | POST-22 | review |
+| P4m | M | POST-22 | done |
 
 **Goal.** Filed by the person's choice for POST-22 (Ollie, 2026-12-01: the recommendation, the
 colour history at R11G11B10 plus one Rgba16Float aux pair, with a modest raise of the limit;
@@ -1797,7 +1823,7 @@ thin-feature test re-measured, with a bound that moved marked for the person.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
 
-**Built (review).**
+**Built.**
 - The colour history `post.taa` is a Rg11b10Ufloat pair where the device draws to that format
   (`DeviceCaps::rg11b10_renderable`, new in `euc_rhi`: wgpu's `RG11B10UFLOAT_RENDERABLE`, and in
   `euc_rhi_vulkan` the format's colour attachment and blend features, checked against wgpu by
@@ -1890,11 +1916,13 @@ Still open:
 - Open question for a person (review C4): whether a WebGL2 page at a 4K output, 321.1 MB on the
   Rgba16Float fallback, needs its own answer. Not decided here.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` POST-23; record `reviews/done-sweep/POST-23.md`. #906's C1 to C4 met on main; the `euc_rhi` sign-off stands. Carried to VER-23: thin features on hardware at 4K.
+
 ### POST-24 TAA settles on alpha-cut, thin-chroma edges
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | POST-23 | review |
+| P4m | S | POST-23 | done |
 
 **Goal.** Filed from the PR 906 golden diagnosis (POST-23, `reviews/p4m-pr906-review.md`
 Addendum: golden re-bless). On a static camera, TAA's output on the edges of an alpha-cut card
@@ -1914,7 +1942,7 @@ bound with either history format. Existing TAA FLIP, flicker and ghost bounds ho
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA).
 
-**Built (review).**
+**Built.**
 - Diagnosis, on lavapipe, on the masked-card scene with 24 frames drawn and every frame read
   back. The measure is the largest variance of a pixel's channel over frames 8 to 11, in sRGB
   codes squared, with the compact (Rg11b10Ufloat) and then the Rgba16Float history. Before:
@@ -1992,7 +2020,7 @@ bound with either history format. Existing TAA FLIP, flicker and ghost bounds ho
   No bound moved. The moving wire at 1 and at 0.67 each lost about 1% to 3% of FLIP, and its
   ghost share rose by 0.1 point, within 1%.
 
-Provisional on: POST-23 (review).
+Provisional on: POST-23 (done).
 
 Still open:
 - Person check (accepted, #932 review, `reviews/p4m-pr932-review.md`, delegated renderer
@@ -2006,6 +2034,8 @@ Still open:
   at 4K, since lavapipe's numbers stand in for the goldens; with VER-23.
 - Not in this WP: the compact history's one-code lag on flat ground while exposure adapts,
   which keeps the two formats from sharing one golden (POST-26).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B7; record `reviews/done-sweep/POST-24.md`. Carried to VER-23: POST-23's look at thin features on hardware at 4K, beside POST-23.
 
 ### POST-25 A ghost test for a slowly moving solid edge
 
@@ -2047,6 +2077,103 @@ restore its headroom.
 and ghost bounds hold; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
+
+### POST-27 Fog, cluster and cloud dispatches cover only the render rectangle
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POST-18 | todo |
+
+**Goal.** Filed by the POST-18 done ruling (`reviews/done-sweep/batch42-ruling-a.md` R2, F2),
+from POST-18's named follow-up. Since POST-18, render-size targets are allocated at the largest
+DRS scale, and the fog, light-cluster and cloud grids and their dispatches still cover the whole
+allocation. At scale 0.5 that is up to 4× the work of the drawn rectangle, exactly when DRS is
+shedding GPU time. After this WP those dispatches cover the columns and rows the current
+rectangle needs, and a step still allocates nothing.
+
+**Read first.** POST-18 (its Choices: the HZB over the allocation, clouds past the rectangle not
+marched); `VIEW_WGSL`'s `render_texel` and `render_uv`; `euc_env_render` fog and clouds;
+`euc_lighting` clusters.
+
+**Change.** Dispatch sizes from the frame's rectangle, not from the allocation, in fog, clusters
+and clouds. Histories that are read through last frame's rectangle stay correct across a step.
+
+**Tests.** On lavapipe, a sweep from 1 to 0.5 and back allocates nothing after the first pass
+(POST-18's tests unchanged). At 0.5 the fog, cluster and cloud dispatch counts are those of the
+rectangle. A frame at 75% is byte for byte the same whether reached by the sweep or set directly.
+
+**Done when.** `cargo test -p euc_renderer -p euc_post --features euc_post/tools`;
+`cargo test -p euc_lighting -p euc_env_render`; `cargo run -p xtask -- ci`. VER-20's POST-18 line
+is re-timed.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (dynamic resolution),
+[renderer.md](../../modules/rendering/renderer.md) (render targets at the largest scale).
+
+### POST-28 Colour-vision filters: hue-preserving range, a simulation severity, tritan checked
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POST-02 | todo |
+
+**Goal.** Filed by delegated review (Decision Maker, 2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1, question 7). The
+colour-vision correction keeps the hue it creates, authors can simulate anomalous vision as well as
+dichromacy, and the tritan simulation is checked against a second model.
+
+**Scope.**
+- (a) Replace the per-channel clamp after the filter matrix, on the CPU reference and in the
+  tonemap pass, with one hue-preserving range step: when a channel is below 0, mix towards the
+  colour's Rec.709 luminance just enough that the least channel is 0; then, when a channel is above
+  1, scale the colour by 1 over its largest channel. The filter matrix stays one 3x3. This changes
+  output, so the CPU reference,
+  `colour_filters_apply_their_matrix_and_the_setting_turns_them_on` and the packet's clip 4 notes
+  change with it.
+- (b) `r.post.colorblind_simulation_severity` (Float 0.1..1, default 1, session scope), using
+  Machado's published severity matrices, interpolated between the 0.1 steps. Declare it in
+  `post-upscaling.settings.ron`, without `live: true` until read.
+- (c) A CPU comparison of Machado's tritan simulation with Brettel, Viénot and Mollon (1997) over
+  the packet's tritan clips. Keep Machado unless the two disagree visibly; if they do, add the
+  two-plane Brettel tritan as the simulation, with its per-pixel choice.
+- (d) Cite Fidaner, Lin and Ozguven (2005) on the protan and deutan shift in `access.rs`
+  (`correction`), and say the tritan shift is the engine's own.
+
+**Tests.** Hue (the CPU hue angle in a perceptual space such as Oklab) is kept within a stated bound
+for saturated primaries through each correction; greys stay grey; the GPU matches the CPU; severity 1
+equals today's matrices, and severity 0 is the identity.
+
+**Done when.** `cargo test -p euc_post`, `cargo run -p xtask -- check-settings`, `cargo run -p xtask
+-- ci`.
+
+**Review.** The renderer owner. No per-type shift is tuned here (POST-29).
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md); the
+[accessibility review packet](../../modules/rendering/reviews/post-accessibility.md), question 7.
+
+### POST-29 Colour-vision correction: a test with people who have each kind
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | POST-28 | todo |
+
+**Goal.** Filed by delegated review (Decision Maker, 2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1, question 7e).
+Evidence that the correction helps, or does not, before any game calls it tested or its defaults or
+shifts change.
+
+**Scope.**
+- People with protan, deutan and tritan vision, both dichromats and anomalous trichromats where
+  they can be found, use the packet's clips 1, 2 and 5 and a game-like HUD scene.
+- They do it with the filter off and at strengths 0.25, 0.5 and 1, on a display named in the
+  record.
+- The record holds discrimination (same or different, and naming), comfort and naturalness, and
+  the strength each person prefers.
+
+**Done when.** The results and any change to the 0.7 shifts, the strength default or the help text
+are recorded in the packet's reviewer's record and here, by a person.
+
+**Review.** A person owns it. No agent records a verdict or claims a result, and a delegated review
+cannot close it.
+
+**Spec.** The [accessibility review packet](../../modules/rendering/reviews/post-accessibility.md),
+question 7.
 
 ## Module rules for implementers
 

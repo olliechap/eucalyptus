@@ -154,7 +154,7 @@ with an outside impulse (N2), the slack and the sweep.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, REPL-14, REPL-26 | review |
+| P3b | M | ACHT-01, REPL-14, REPL-26 | done |
 
 **Goal.** A `RelevancyPolicy` that withholds entities a client cannot see or hear (with margins), to
 blunt wallhacks.
@@ -220,6 +220,8 @@ and the P6 potentially visible set carry the cost.
 its positions travel only in snapshot components on entities the policy judges (pawn mirrors,
 projectiles) or that hide with their carrier (weapons). The leaks that remain are named in the
 spec's Risks: kill feed and minimap, smoke and particles, and sounds with no loudness event.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK): F1 to F10 of `reviews/acht03-pr392-review.md` stand on main; `bench_visibility_16` median 0.0063 ms and p99 0.0220 ms (`extra-b35.log` L189), within the row; record `reviews/done-sweep/ACHT-03.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ### ACHT-04 Input and RPC validators
 
@@ -592,6 +594,9 @@ that fail to open (`reviews/tran17-pr384-review.md`, N1).
     - N1: every honest connection in the `cross_continent` soaks counts one
       `malformed_packets` at about tick 488, filed as an `Info` code 9. TRAN-20 is filed to
       find the source. Until it reports, code 9 is not evidence for ACHT-07.
+      TRAN-20 reported: the count was an upstream duplicate, now counted in
+      `replays_rejected` only; code 9 is 0 on an honest connection
+      (reviews/done-sweep/batch-m3-ruling.md F1).
     - N4: `every_live_key_reaches_what_reads_it` calls the plugin's constructors, not the
       built plugin. Two keys go end to end through the plugin (`heartbeat_s`,
       `integrity_required`); the rest do not, and a version that reads `AntiCheatHandle` is
@@ -972,7 +977,7 @@ is unchanged, and `cargo run -p xtask -- ci`. Detection changes get a person's r
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-41 | review |
+| P4m | S | VER-41 | done |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` counts two `powi(2)` in
 `euc_anticheat/src/visibility.rs` (the server's hearing and sight ranges, on the tick) as pending
@@ -986,15 +991,17 @@ in `engine/ci/det-math/allow.ron`. Write them as `x * x`, the same bits, and rem
 
 **Built.** `visibility.rs` squares the hearing range and each source's distance as `x * x` (the bits `powi(2)` gave), and `engine/ci/det-math/allow.ron` has no `euc_anticheat` entry. `xtask check-det-math` and `cargo test -p euc_anticheat` pass.
 
-Provisional on: VER-41 (review).
+Provisional on: VER-41 (done).
 
-Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
+Person checks carried from VER-41: settled by VER-41's marking (its Done line: the `det math check` step, `clippy.toml` and `allow.ron` signed off, qa-lead, delegated); no determinism golden moved (batch 46 ruling A1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-a.md` A1: MARK; record `reviews/done-sweep/ACHT-16.md`, built in #928 (`01d3b665`, commit `0eb64e0c`), merged tree = reviewed final head 31e2b4e3 (`ci-logs/p4m/batch4-31e2b4e3-ci.log`, "ci ok", with Miri), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`). Every dependency is `done`.
 
 ### ACHT-17 A policy for hits judged through a degraded rewind
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-52, ACHT-01 | review |
+| P4m | S | NETC-52, ACHT-01 | done |
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, NETC-52). A removed static, such as a destroyed wall or door, that was dropped from physics' rewind window is missing from a view taken before its removal. A shot the victim saw as blocked can then be accepted through it. A player who removes many statics quickly can push older ones past `physics.rewind_max_colliders`. NETC-52 counts such views server-wide in `LagCompensationStats::degraded`, but a server-wide count cannot discount one verdict. Decide the policy per hit through `RewindBuffer::misses_dropped_static(view_time)`: reject the hit, re-check it against the present-time statics, or only discount it in the verdict signals. Have the ACHT soak report `degraded` beside its hit counts.
 
@@ -1002,11 +1009,13 @@ Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected,
 
 **Built.** The policy is a live re-trace. `LagCompensator::view_at` and `view_back` refuse a view at a time `RewindBuffer::misses_dropped_static` answers true for, with the new `NetcodeError::DegradedView`, and count it in `LagCompensationStats::degraded` (in neither `views` nor `view_failures` now). The server's hitscan view (`euc_gameplay_net` `server_hitscan_view`) then traces the shot in the live world, a live fallback, and returns the shot with the new `ViewCheck::Degraded` (`ShotView::degraded`; `rewinds()` is false for it). Its claim is counted in the new `VerdictCounts::degraded`, outside agreement as `warmup` is, with no rewind and no `HitTrace`, so ACHT-05's re-trace does not run in a view it cannot trust; a late claim carries the same check. A projectile's degraded `view_back` falls back to the live world through the existing path. Cover views are still built and counted, since they only refuse hits. Why this policy: refusing the hit would cost every honest hit for a window after mass destruction; only discounting it would still apply damage through the missing wall; tracing live gives damage from where things are now, which is never through a wall that still stands. Tests: `euc_netcode` `views_taken_while_the_window_has_dropped_a_static_are_degraded` (the shot's view refused, the cover views still built), `a_lag_past_the_window_rewinds_to_its_oldest_tick` (`degraded()` stops a rewind) and the verdict-count test (degraded claims out of agreement); `euc_gameplay_net` `a_shot_through_a_window_that_dropped_a_static_traces_the_live_world` (6,001 statics removed in one tick mid-run: the window drops statics, the shots in it are degraded, judged live with no trace, and the rest agree at 0.99 or better); `hitreg.rs`'s `check` asserts no degraded claim on an honest run; the two- and ten-minute bot soaks print views built, `degraded`, live fallbacks and degraded claims beside their hit counts and assert none (the two-minute soak: 8,889 claims, 8,894 views, 0 degraded).
 
-Provisional on: NETC-52 (review).
+Provisional on: NETC-52 (done).
 
 Person check (ACHT-17, module rule 3): the live re-trace policy for hits through a degraded rewind is accepted. The residual, that mass static removal denies lag compensation for one rewind window, is recorded under Still open. (Decision Maker, delegated under Ollie's standing instruction, 2026-12-05: `reviews/p4m-pr929-review-sec.md` C2.)
 
 Still open: mass static destruction denies lag compensation to lagging clients for one rewind window (`reviews/p4m-pr929-review-sec.md` S2). A player who removes more statics at once than `physics.rewind_max_colliders` leaves room for makes every connection's views degraded until the window passes, so every lagging client's shots trace live, without lag compensation; repeated destruction keeps that going and favours low-ping players. It is not a hit or wall exploit. The levers are `physics.rewind_max_colliders` and the game's destruction rate: a game with destructible props may bound destruction per tick or raise the cap. NETC-52 carries no person check of its own.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-a.md` A4: MARK; record `reviews/done-sweep/ACHT-17.md`, built in #929 (`626f2247`), merged tree = final head de9de059 (`ci-logs/p4m/batch5-de9de059-ci.log`, "ci ok", with Miri); `p4m-pr929-review-sec.md` S1 met in 2a763162, C1 and C2 met, S2 recorded above. Every dependency is `done`.
 
 ### ACHT-18 A server audit of clients' aim assist
 
@@ -1040,8 +1049,31 @@ signal; the sampled check fits the server tick's budget.
 **Done when.** The tests above, `cargo test -p euc_anticheat`, and `cargo run -p xtask -- ci`.
 Detection changes get a person's review.
 
+### ACHT-19 The flood cap against honest clients
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ACHT-04 | todo |
+
+**Goal.** Opened by NETC-43's Scope ("If honest clients still hit it after this, anti-cheat's
+review opens on it"; `reviews/done-sweep/batch46-ruling-b.md`, NETC-43 addendum). After NETC-43,
+honest clients still had ticks synthesised by the flood cap (`MAX_MESSAGES_PER_TICK`, 4): 3 in the
+G3 session's seed 2 (`ci-logs/sweep2/netc43-g3/udp-seed2-loss1.json`) and 13 in NETC-45's seed 2
+(`ci-logs/netc45/fix-udp-seed2-loss1-ee87558d.json`), none beside an unheard shot. Decide with
+data: whether the bunches are a client's sends or datagrams queued in the server's host during a
+hitch (`io_events`, `after_poll_us`), and whether the cap should stay 4 a tick, count frames past
+the newest, or allow a bounded catch-up.
+
+**Done when.** A short analysis from those two runs' JSON, and a ruling. No engine change here: a
+change the ruling asks for is its own WP, with a security review.
+
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.
 2. Bots are held to the same checks as players.
 3. Detection and enforcement changes get a person's review.
+
+Still open:
+- Person check: INPUT-17: INPUT-05: the tier strengths (Off 0, Low 0.5, Standard 1, High 1.25) are fairness defaults for a person to review.
+- INPUT-17 N1 (batch36-ruling-b): the recompute takes a tick's look as INPUT-17's runner does (the frame's view less the previous frame's). State in the input spec whether a frame's view includes earlier applied assist; if a game folds the delta into the latched view, assist feeds its own `moving`.
+

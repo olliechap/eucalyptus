@@ -773,7 +773,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-02 | review |
+| P4 | S | GEOM-02 | done |
 
 **Goal.** Meshlet culling works for any item count. `dispatch(item_count.div_ceil(64), 1, 1)`
 (`euc_geometry/src/meshlet.rs`:896), with one item per instance and meshlet (:760), passes WebGPU's
@@ -786,7 +786,7 @@ P3b → P4 gate. Filed by the GEOM-02 done ruling (`reviews/done-sweep/batch4-ru
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (meshlets).
 
-**Built (review).** `euc_geometry::meshlet`. The work items are now one entry per instance
+**Built.** `euc_geometry::meshlet`. The work items are now one entry per instance
 (`MESHLET_ENTRY_STRIDE`, 32 B: slot, first meshlet, the mesh's first index and base vertex, then
 the instance's first work item and meshlet count), not one per (instance, meshlet); an
 invocation finds its instance by a binary search over the entries' first work items
@@ -811,11 +811,13 @@ cull (`the_meshlet_cull_spans_dispatch_rows_and_bounds_its_items`).
   on the instance path whole; the cluster DAG (GEOM-08) replaces this path for large worlds.
 - Person check: none beyond CI; no new golden.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 13; record `reviews/done-sweep/GEOM-17.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
+
 ### GEOM-18 Bound the visbuffer cluster records
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-13 | review |
+| P4 | S | GEOM-13 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GEOM-13 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B3), like GEOM-17. The
 record space is 3 × capacity × 16 B, where capacity is each instance's largest LOD record count
@@ -827,7 +829,7 @@ over. Bound the capacity, or size it by group.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (visibility buffer).
 
-**Built (review).** `euc_geometry::visbuffer`, `culling`. The record capacity per group is
+**Built.** `euc_geometry::visbuffer`, `culling`. The record capacity per group is
 `vis_record_capacity(wanted, binding)`: the CPU's upper bound (every instance at its largest
 LOD plus every meshlet test), or as many records as three groups of 16 B fit in the device's
 storage binding and buffer sizes, whichever is fewer (2,796,202 a group at 128 MiB). So `ensure`
@@ -850,11 +852,13 @@ records stay inside 192 bytes and 12 are counted dropped; unbounded, none are.
   could surface it (the agent surface is not built).
 - Person check: none beyond CI; no new golden.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 14; record `reviews/done-sweep/GEOM-18.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
+
 ### GEOM-19 Per-instance cull data on the meshlet path
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-15 | review |
+| P4 | S | GEOM-15 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GEOM-15 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B3). The meshlet cull
 (`MESHLET_CULL_WGSL`) never reads `InstanceCullData`, so under the visibility-buffer pipeline no
@@ -867,7 +871,7 @@ occlusion and non-casters only).
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (instancing at volume).
 
-**Built (review).** `euc_geometry::meshlet`, `culling`. The meshlet cull binds the per-instance
+**Built.** `euc_geometry::meshlet`, `culling`. The meshlet cull binds the per-instance
 cull data (binding 7, flag 2) and applies it as the instance cull does: in perspective views the
 draw distance range from the instance's bounds centre, and the LOD bias on the error threshold
 (`geo.error_threshold_px`, now passed to the meshlet cull). Meshlets are the finest LOD only, so
@@ -891,11 +895,13 @@ shadow view draws it).
 - Still open: meshlets for LODs past the finest (with the cluster DAG, GEOM-08).
 - Person check: none beyond CI; no new golden.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 15; record `reviews/done-sweep/GEOM-19.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
+
 ### GEOM-20 Impostor step asks the cook's memory gate
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | GEOM-05 | review |
+| P4 | XS | GEOM-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GEOM-05 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B3). The baker holds f32
 frames at about 40 B a texel, about 2.7 GB at the settings cap (an 8192 atlas), plus a sample
@@ -906,7 +912,7 @@ through the gate before baking.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (impostors).
 
-**Built (review).** `euc_geometry_build::impostor::bake_memory_estimate(settings, vertices,
+**Built.** `euc_geometry_build::impostor::bake_memory_estimate(settings, vertices,
 workers)` gives a bake's peak: every frame's `f32` texels at level 0 and the level below, the
 three atlases at every level, and per worker a frame's samples and depths, its projected vertices
 and its texels (2.6 GB plus per-worker buffers at the settings cap, the ruling's figure). The
@@ -926,11 +932,13 @@ covers the estimate, and a second cook from the cache leaves the gate's stats un
   cook passes the gate today but a direct `ImpostorCooker`.
 - Person check: none.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 16; record `reviews/done-sweep/GEOM-20.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
+
 ### GEOM-21 Close the cluster cut's quality gap at 2.5 m
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-14 | review |
+| P4 | M | GEOM-14 | done |
 
 **Goal.** On the geometry module's quality gate, off the P3b → P4 gate. Filed by the GEOM-14 done
 ruling (`reviews/done-sweep/batch23-ruling-b.md` B3). The spec's bound, FLIP mean ≤ 0.01 per test mesh at 3 distances
@@ -944,7 +952,7 @@ distance.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (quality gate).
 
-**Built (review).** The cause is the gate's test mesh, not the builder or the cut rule: the
+**Built.** The cause is the gate's test mesh, not the builder or the cut rule: the
 rock was a `SourceMesh` with positions and uvs and no normals, so the builder's normal-aware
 error (`ClusterBuildSettings::normal_weight`, 0.5 by default, which the cook step uses with
 every cooked mesh's normals) was off, and the gate measured a hierarchy simplified by position
@@ -981,13 +989,15 @@ more so farther away (0.14, 0.20, 0.25 before; the bound counts the frame).
 - Still open: whether the gate should count covered pixels only (a framing change, for a
   person): by that measure no cut here is within 0.01 at any distance. A mesh imported without
   normals is built by position alone and its cuts are worse; the importers compute normals.
-- Person check: the means on real GPU hardware (the margin at 2.5 m is 11% on lavapipe).
+- (Carried to VER-20, batch39-ruling-a.md P2.) Person check: the means on real GPU hardware (the margin at 2.5 m is 11% on lavapipe).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 1; record `reviews/done-sweep/GEOM-21.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-20: see its Person-check lines.
 
 ### GEOM-28 Culling, batching, skinning and impostors within WebGPU's storage budget
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | REND-48 | review |
+| P4w | M | REND-48 | done |
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling
 `reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). Each pass keeps its own bindings within the 5
@@ -1031,6 +1041,20 @@ buffers and 5 of its own:
   holds it so (C3).
 - Evidence (`ci-logs/p4w/geom28-*.log`): euc_geometry's tests pass natively and under
   `EUC_RHI_WEB_PROFILE=1` without a lifted count; `xtask web-storage` finds no pipeline over 8.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § GEOM-28; record `reviews/done-sweep/GEOM-28.md`. Its condition is met: with VER-46's regenerated `ci/web-storage-targets.ron` (approved by Ollie, cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd), a strict `cargo run -p xtask -- web-storage --full` exits 0 at `204f1654` (the PR head's `engine/` tree is the same) (`ci-logs/sweep2/web-storage-full-ver46.log`). Filed GEOM-29 (S1).
+
+### GEOM-29 Cull stats buffers are replaced create first
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | GEOM-28 | todo |
+
+**Goal.** Filed by the GEOM-28 done ruling (`reviews/done-sweep/batch36-ruling-a.md`, § GEOM-28; `reviews/p4w-pr919-review.md` S1). `view_buffers` (`culling.rs`) destroys the old stats buffer before it creates the new one, so if the create fails the stats map keeps the destroyed handle: the next build destroys it a second time, and `CullStatsReader` can hand out a dead handle. Create the new stats buffer, then swap the map entries, then destroy the old one (REND-48 C1's order), so a failed create leaves the old buffer live and no handle is destroyed twice.
+
+**Done when.** A test with a device that fails the create keeps the view's old buffer readable; `cargo test -p euc_geometry` passes.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md), GEOM-28.
 
 ## Module rules for implementers
 
@@ -2231,7 +2255,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-24 | review |
+| P4 | S | GEOM-24 | done |
 
 **Goal.** `euc_terrain_render`'s `far_trees_cast_their_impostors_shadow` runs in CI. GEOM-24
 found that a shadow view over TERR-18's foliage block segfaults lavapipe inside its compiled
@@ -2265,7 +2289,7 @@ lane may take. Same results on every adapter. The ignored test is un-ignored.
 
 **Done when.** The test runs un-ignored and CI passes.
 
-**Built (review).** As above.
+**Built.** As above.
 - Provisional on: GEOM-24 (done).
 - **A workaround in the engine, not a wait for Mesa**, as for the HZB's one-level-per-branch
   loads: CI renders on lavapipe, so a shader it cannot run is a test that never runs. The change
@@ -2277,9 +2301,11 @@ lane may take. Same results on every adapter. The ignored test is un-ignored.
 
 Still open:
 - Report the llvmpipe bug upstream (Mesa) with a small reproducer; this WP did not build one.
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- Run `far_trees_cast_their_impostors_shadow` on real GPU hardware.
+- (Carried to VER-23, batch39-ruling-a.md P1.) Run `far_trees_cast_their_impostors_shadow` on real GPU hardware.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (Culling).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 2; record `reviews/done-sweep/GEOM-27.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-23: see its Person-check lines.

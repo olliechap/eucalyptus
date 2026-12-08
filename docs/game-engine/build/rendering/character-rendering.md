@@ -391,7 +391,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | CHAR-14 | review |
+| P4m | S | CHAR-14 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the CHAR-14 done ruling (`reviews/done-sweep/batch19-ruling-b.md` B5). `LutJobs::request` and
 the prepare check compare paths with float `==`, so a NaN path never matches: each frame spawns a
@@ -405,13 +405,15 @@ pending.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (skin).
 
-**Built (review).** `set_skin` refuses a mean free path that is not finite and positive in every channel (`CharacterError::InvalidSkin`). `LutJobs` runs at most one job per slot (a family, or the shared default path): asking again while it runs replaces the queued path, so the latest wins, and a finished job starts its slot's queued one. `write_skin_lut` drops ready layers no family wants every frame, not only once every layer is written. Tests: `lut::tests::a_nan_path_and_a_path_changed_every_frame_stay_bounded` (1,000 frames: at most one running and one queued job, at most two ready layers) and the `InvalidSkin` cases in `eyes_teeth.rs`.
+**Built.** `set_skin` refuses a mean free path that is not finite and positive in every channel (`CharacterError::InvalidSkin`). `LutJobs` runs at most one job per slot (a family, or the shared default path): asking again while it runs replaces the queued path, so the latest wins, and a finished job starts its slot's queued one. `write_skin_lut` drops ready layers no family wants every frame, not only once every layer is written. Tests: `lut::tests::a_nan_path_and_a_path_changed_every_frame_stay_bounded` (1,000 frames: at most one running and one queued job, at most two ready layers) and the `InvalidSkin` cases in `eyes_teeth.rs`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row CHAR-17; record `reviews/done-sweep/CHAR-17.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### CHAR-18 Animated poses reach the character draw
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ANIM-16, CHAR-16 | review |
+| P4 | S | ANIM-16, CHAR-16 | done |
 
 **Goal.** An ECS character that animation drives is drawn with the pose animation draws this
 frame, with no copy written by the game: between its last two tick poses at the frame's
@@ -534,7 +536,7 @@ euc_animation`; `cargo test -p euc_char_render --test ecs`; `cargo run -p xtask 
 no shader, material or PSO change; the rows are written only for characters with a
 `SkinningPalette`, and a world without the bridge draws as before.
 
-**Built (review).** As the Change list says. `euc_animation::model_placement_of` (the origin
+**Built.** As the Change list says. `euc_animation::model_placement_of` (the origin
 turned by `ModelFacing`). `euc_client` (feature `world`, on by default): `src/character_poses.rs`
 with `CHARACTER_POSES` (`client.character_poses`), `write_character_poses`,
 `install_character_poses` and `CharacterPoseScratch`, installed as an exclusive `Extract` system
@@ -582,14 +584,16 @@ Still open:
   between net states is P4m.
 - `client.character_poses` is exclusive and lists its entities with a fresh `QueryState` each
   frame, as `anim.palette` lists its own; a kept query is ECS-02's sweep.
-- Person check: the new `euc_client` → `euc_animation` dependency (a downward edge that
+- (Delegated, Decision Maker, 2026-12-08: approved, reviews/done-sweep/batch37-ruling.md P4.) Person check: the new `euc_client` → `euc_animation` dependency (a downward edge that
   `check-deps` allows; `layers.ron` is unchanged).
-- Person check: carried from CHAR-16, approval into `goldens` of
+- (Delegated, Decision Maker, 2026-12-08: met by batch27-ruling-A.md P10, reviews/done-sweep/batch37-ruling.md P4.) Person check: carried from CHAR-16, approval into `goldens` of
   `character_normal_mapped.png`.
-- Person check: watch a walking character at a high refresh rate on a 60 Hz tick, and a
+- (Carried to VER-23, batch37-ruling.md P1.) Person check: watch a walking character at a high refresh rate on a 60 Hz tick, and a
   respawn, in a windowed client; the tests check rows, vertices and pixels, not the look.
-- The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
   are not installed here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 2; record `reviews/done-sweep/CHAR-18.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### CHAR-19 Characters with several materials
 
@@ -920,7 +924,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-38, CHAR-20, CHAR-21 | review |
+| P4 | M | REND-38, CHAR-20, CHAR-21 | done |
 
 **Goal.** Filed after REND-38 (#745), which left this crate alone. A character with several
 materials (CHAR-19) is one hidden GPU-scene instance per part, each with its own full-layout
@@ -990,7 +994,7 @@ paragraph.
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md)
 (Implementation status).
 
-**Built (review).** As the Change list says, in `euc_char_render/src/feature.rs`.
+**Built.** As the Change list says, in `euc_char_render/src/feature.rs`.
 `set_part_materials` adds each later part with `GpuScene::spawn_part(character_instance,
 mesh_geometry, material, FLAG_HIDDEN)`, so the parts join the character instance's full-layout
 entry: one transform, previous transform, sphere, overrides and joint palette.
@@ -1039,7 +1043,7 @@ Tests:
   `tests/map_shadows.rs`, the REND-28 snap test in `tests/ecs.rs`, and `euc_client`'s
   `tests/character_poses.rs` (CHAR-18).
 
-Provisional on: REND-38 (review), CHAR-20 (done) and CHAR-21 (done), and through them
+Provisional on: REND-38 (done), CHAR-20 (done) and CHAR-21 (done), and through them
 CHAR-16, CHAR-19, REND-37 and WPART-31 (done). Their person checks carry forward:
 - CHAR-16's and CHAR-20's goldens;
 - CHAR-20's and CHAR-21's PSO re-cooks;
@@ -1067,9 +1071,11 @@ Still open:
 - A part still costs a slot and a 32-byte record. Dropping the hidden part instances altogether
   (the draw naming the material directly) would need the scene's materials to reach the
   character draw without a slot.
-- Person check: carried forward from the dependencies, listed under Provisional on above.
-- The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
+- (Delegated, Decision Maker, 2026-12-08: met, every dependency is `done`, reviews/done-sweep/batch37-ruling.md row 3.) Person check: carried forward from the dependencies, listed under Provisional on above.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
   are not installed here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch37-ruling.md` row 3; record `reviews/done-sweep/CHAR-22.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips). Every dependency is `done`.
 
 ### CHAR-23 Characters and the skinned bin read the material's normal map
 

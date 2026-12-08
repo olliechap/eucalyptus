@@ -41,7 +41,7 @@
 The GPU path's first part (ISO-07a, done): `IsoGpu` draws the same primitives as instanced
 quads with analytic depth into offscreen targets, matching the CPU per pixel on lavapipe.
 
-The rest of the GPU path (ISO-07b to ISO-07e, review): sprites read from an atlas uploaded when
+The rest of the GPU path (ISO-07b to ISO-07e, done): sprites read from an atlas uploaded when
 the images change; `IsoGpuCanvas` shows a GPU frame in the canvas through a painted canvas
 texture; `IsoGpuPasses` runs ramps with the dither, sun-view shadows, ambient occlusion and edges
 on the GPU; `GpuChunkCache` keeps baked chunk rasters on the device and draws exploration masks.

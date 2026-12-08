@@ -24,7 +24,7 @@
   points, rectangles and polygons on `TileMap::objects`; convex polygon blockers in
   `CollisionWorld`; `convex_pieces` splits simple polygons; `TileMap::add_solids` feeds solid
   objects to a collision world.
-- `euc_tilemap_cook` (TILE-03, review): Tiled (`.tmx`, `.tmj`, `.tsx`, `.tsj`) and LDtk
+- `euc_tilemap_cook` (TILE-03, done): Tiled (`.tmx`, `.tmj`, `.tsx`, `.tsj`) and LDtk
   (`.ldtk`, `.ldtkl`) import into `TileMapAsset` (`src/asset.rs` in `euc_tilemap`), and
   `MapCooker`, the cook step `euc.tilemap.import`. `euc_tilemap` gained empty cells, flips,
   margin and spacing, several sets per map (`visible_sets`), layer offsets, hidden layers,
@@ -330,7 +330,7 @@ Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/ba
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TILE-02, APIPE-02 | review |
+| P4 | M | TILE-02, APIPE-02 | done |
 
 **Goal.** A 2D game made in Tiled or LDtk loads its maps without a converter of its own. A
 Tiled map (`.tmx` or `.tmj`, with its `.tsx` or `.tsj` tile sets) or one level of an LDtk
@@ -534,7 +534,7 @@ the game's mark. Import is deterministic (no `HashMap`, no clock; the double coo
 Every size is checked before it is allocated, and no input panics. Maps and tile sets saved
 before this change read back and draw the same.
 
-**Built (review).** As above: `euc_tilemap_cook` (`lib.rs`, `xml.rs`, `data.rs`,
+**Built.** As above: `euc_tilemap_cook` (`lib.rs`, `xml.rs`, `data.rs`,
 `props.rs`, `tiled.rs`, `ldtk.rs`, `cook.rs`, and `tests/tiled.rs`, `ldtk.rs`, `cook.rs`,
 `robustness.rs`), and in `euc_tilemap` the new `asset.rs` and `asset_tests.rs` with the
 additions to `lib.rs` and `objects.rs`. Every earlier `euc_tilemap` test passes unchanged
@@ -590,14 +590,16 @@ Still open:
   call it.
 
 Person check:
-- `engine/layers.ron` (protected): the new crate `euc_tilemap_cook` at L3 and the peer edge
+- (Delegated, Decision Maker, 2026-12-08: approved as architect, batch43-ruling-a A4.) `engine/layers.ron` (protected): the new crate `euc_tilemap_cook` at L3 and the peer edge
   `("euc_tilemap_cook", "euc_tilemap")`.
-- The module spec's Out of scope line moves map import from the asset pipeline to this
+- (Delegated: accepted, A4.) The module spec's Out of scope line moves map import from the asset pipeline to this
   module's cook crate, for the layer reason above.
-- The new direct dependency `miniz_oxide` 0.8 (already in the lock).
-- `EMPTY_TILE` lowers a tile set's limit from 65,536 to 65,535 tiles.
-- cargo-deny and Miri were not run (not installed in the container); the `eucalyptus` MCP
+- (Delegated: approved, A4.) The new direct dependency `miniz_oxide` 0.8 (already in the lock).
+- (Delegated: accepted, A4.) `EMPTY_TILE` lowers a tile set's limit from 65,536 to 65,535 tiles.
+- (Delegated, Decision Maker, 2026-12-08: met by the base ci, which ran cargo-deny and Miri; the board line is moot.) cargo-deny and Miri were not run (not installed in the container); the `eucalyptus` MCP
   server did not connect, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-a.md` A4, #722 (`76ba3f30`) read on main; the parsers cleared (security, delegated); the `layers.ron` row and peer edge approved (architect, delegated); record `reviews/done-sweep/TILE-03.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### TILE-04 Agent surface and paint tool
 

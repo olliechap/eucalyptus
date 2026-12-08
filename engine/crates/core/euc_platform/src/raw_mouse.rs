@@ -456,6 +456,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::input::DeviceId;
+    use crate::KeyCode;
 
     #[test]
     fn raw_mouse_packets_decode_in_order() {
@@ -644,6 +645,82 @@ pub(crate) mod tests {
                 drain(&mut consumer, usize::MAX);
             }
             assert_eq!(got_clicks, sent_clicks, "case {case}");
+            assert_eq!(got_dx, sent_dx, "case {case}");
+            assert_eq!(sink.shared.dropped.load(Ordering::Relaxed), 0);
+            assert!(sink.shared.coalesced.load(Ordering::Relaxed) > 0);
+        }
+    }
+
+    /// PLAT-19's done-when: key presses, releases and repeats offered in bursts faster than a
+    /// slow consumer drains a small ring, between motion, all arrive in order; only the motion
+    /// merges. Any reader of keys hands them over this way, so the rule holds before one exists.
+    #[test]
+    fn ring_never_coalesces_keys() {
+        let keys = [
+            KeyCode::W,
+            KeyCode::A,
+            KeyCode::S,
+            KeyCode::D,
+            KeyCode::Space,
+        ];
+        let cases = if cfg!(miri) { 2 } else { 200 };
+        for case in 0..cases {
+            let mut rng = Rng(0x2545_f491_4f6c_dd1d ^ case);
+            let (mut sink, mut consumer) = sink(8);
+            let mut sent_keys = Vec::new();
+            let mut sent_dx = 0.0f64;
+            let mut got_keys = Vec::new();
+            let mut got_dx = 0.0f64;
+            let mut t = 0u64;
+            let mut drain = |consumer: &mut EventConsumer, budget: usize| {
+                for _ in 0..budget {
+                    let Some(event) = consumer.pop() else { break };
+                    match event.kind {
+                        RawInputKind::MouseMove { dx, .. } => got_dx += f64::from(dx),
+                        RawInputKind::Key {
+                            key,
+                            pressed,
+                            repeat,
+                        } => got_keys.push((event.t_ns, key, pressed, repeat)),
+                        _ => unreachable!(),
+                    }
+                }
+            };
+            for _ in 0..64 {
+                let burst = 1 + rng.next() % 64;
+                for _ in 0..burst {
+                    t += 1;
+                    if rng.next().is_multiple_of(3) {
+                        let key = keys[(rng.next() % keys.len() as u64) as usize];
+                        let (pressed, repeat) = match rng.next() % 3 {
+                            0 => (true, false),
+                            1 => (true, true),
+                            _ => (false, false),
+                        };
+                        sent_keys.push((t, key, pressed, repeat));
+                        sink.offer(RawInputEvent {
+                            device: DeviceId::KEYBOARD,
+                            t_ns: t,
+                            kind: RawInputKind::Key {
+                                key,
+                                pressed,
+                                repeat,
+                            },
+                        });
+                    } else {
+                        let dx = (rng.next() % 7) as f32 - 3.0;
+                        sent_dx += f64::from(dx);
+                        sink.offer(mv(t, dx));
+                    }
+                }
+                sink.flush();
+                drain(&mut consumer, (rng.next() % 6) as usize);
+            }
+            while sink.backlog() > 0 || !consumer.is_empty() {
+                sink.flush();
+                drain(&mut consumer, usize::MAX);
+            }
+            assert_eq!(got_keys, sent_keys, "case {case}");
             assert_eq!(got_dx, sent_dx, "case {case}");
             assert_eq!(sink.shared.dropped.load(Ordering::Relaxed), 0);
             assert!(sink.shared.coalesced.load(Ordering::Relaxed) > 0);

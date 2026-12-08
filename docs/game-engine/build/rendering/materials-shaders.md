@@ -34,7 +34,7 @@
   writes the G-buffer. `standard.terrain`, the nodes `material.terrain_layer` and
   `material.terrain_layer_texture`, `terrain_draw` with `standard.terrain` while a pipeline
   compiles, and `mat.terrain_permutation_budget`.
-- Card-capture variant (lighting's LGT-43, review): `ShaderVariant::CardCapture` of Surface and
+- Card-capture variant (lighting's LGT-43, done): `ShaderVariant::CardCapture` of Surface and
   Masked graphs, a module of its own compiled only for the materials lighting's surface cache
   asks for, published as `euc_renderer::CardCaptureDraw`s; `PsoCook::set_card_capture` cooks
   its `.card` records. No existing module's hash changed.
@@ -626,7 +626,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | review |
+| P4 | M | MAT-07 | done |
 
 **Goal.** A material can be a screen effect. A PostProcess-domain graph says what one pixel of
 the view becomes, from the scene's colour and depth there and around it; post draws the effects
@@ -752,7 +752,7 @@ the runtime's with a post material. Post without `with_materials`, or with an em
 the same passes as before. No other module's text or hash changes (no `MaterialOutput` field is
 added).
 
-**Built (review).** As above, with the GPU tests in `euc_post/tests/materials.rs` (where post
+**Built.** As above, with the GPU tests in `euc_post/tests/materials.rs` (where post
 draws the materials) rather than a test file in `euc_materials`. Provisional on: nothing; every
 dependency is `done`. Choices the module specs leave open or that differ from their text, made
 here and for a person to confirm:
@@ -785,22 +785,24 @@ here and for a person to confirm:
   `mat.cost_alu_max`), as terrain materials are not: a full-screen pass wants its own numbers.
 
 Still open:
-- Person check: the new peer edge `("euc_post", "euc_materials")` in `engine/layers.ron`
+- architect approval (delegated, Decision Maker, 2026-12-08) of the `layers.ron` peer edge `("euc_post", "euc_materials")`: given, reviews/done-sweep/batch39-ruling-a.md Q2c. Person check: the new peer edge `("euc_post", "euc_materials")` in `engine/layers.ron`
   (protected).
-- Person check: run `cargo test -p euc_post --test materials` on real GPU hardware; here it ran
+- (Carried to VER-23, batch39-ruling-a.md P1.) Person check: run `cargo test -p euc_post --test materials` on real GPU hardware; here it ran
   on lavapipe only. The tests compare numbers with the twin; no golden image was added.
-- Person check: whether the competitive profile should refuse post materials, or a list of
+- Person check (delegated, Decision Maker, 2026-12-08): decided, the competitive profile does not refuse post materials, reviews/done-sweep/batch39-ruling-a.md P6. Person check: whether the competitive profile should refuse post materials, or a list of
   them, as it refuses other effects; nothing refuses them now.
 - Post materials after the tonemap and before bloom; the view's exposure in a post material;
   the `mat_permutation_report` schema's post count; `post_*` tools to set a view's materials.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
   container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 6; record `reviews/done-sweep/MAT-17.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### MAT-18 UI domain
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | review |
+| P4 | M | MAT-07 | done |
 
 **Goal.** A UI quad can be drawn by a material: an animated button, a dissolving icon, a
 gradient panel, a scan-line overlay. A Ui-domain graph says what one pixel of a quad looks
@@ -907,7 +909,7 @@ ci` pass, with the GPU tests run on an adapter.
 **Review.** The WGSL template and `ui::twin` are the same sums, and the UI's own colour rules.
 A UI without material quads draws exactly as before. No other module's text or hash changes.
 
-**Built (review).** As above. Provisional on: MAT-17 (review), whose post-process domain this
+**Built.** As above. Provisional on: MAT-17 (review), whose post-process domain this
 extends (`is_caller_drawn`, the counters' pattern). Choices the module specs leave open or that
 differ from their text, made here and for a person to confirm:
 - **The UI renderer owns the pass; the materials crate owns the shader and the contract.** A
@@ -948,6 +950,8 @@ Still open:
   sheets.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
   container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` MAT-18; record `reviews/done-sweep/MAT-18.md`. Carried to VER-23: `cargo test -p euc_ui --features materials --test materials` on real GPU hardware. The two pre-merge steps approved (qa-lead, delegated).
 
 ### MAT-11 Layered BSDF and character shading models
 
@@ -1062,7 +1066,7 @@ They passed 30 runs in a row. With the fix, `pso_cook` passed 200 of 200 paralle
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MAT-07 | review |
+| P4m | S | MAT-07 | done |
 
 **Goal.** A failed decal upload loses nothing: the next successful frame uploads every slot not yet
 written, and the dirty list is bounded by the slot count. Today `update_decals` takes the dirty list
@@ -1084,7 +1088,9 @@ leave at most 10 entries).
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (decals).
 
-**Built (review).** The decal upload loop is `upload_decal_records(table, full, origin, write)`, over a writer closure. On a failed write the slots not yet written are marked dirty again, so the next frame retries them. `DecalGpu` has a `needs_full` flag, set when the buffer is made or the origin moves and cleared only after a full upload succeeds, in place of setting `origin` at creation; `sync_decal_records` reads and clears it, and `update_decals` calls it. The dirty `Vec` holds each slot once, with a per-slot dirty bit, so it never outgrows the slots. Tests: `runtime::tests::a_failed_decal_upload_retries_every_unwritten_slot` (the growth path through `sync_decal_records` and the flag: a failed full upload keeps it set, and with the re-marks dropped the next upload is still full and leaves no slot at zero, which fails if the flag is ignored; then the incremental path failing its second of three ranges) and `decal::tests::decal_dirty_list_is_bounded_by_the_slots` (10,000 `set_fade` and `set` calls on 10 decals leave 10 entries).
+**Built.** The decal upload loop is `upload_decal_records(table, full, origin, write)`, over a writer closure. On a failed write the slots not yet written are marked dirty again, so the next frame retries them. `DecalGpu` has a `needs_full` flag, set when the buffer is made or the origin moves and cleared only after a full upload succeeds, in place of setting `origin` at creation; `sync_decal_records` reads and clears it, and `update_decals` calls it. The dirty `Vec` holds each slot once, with a per-slot dirty bit, so it never outgrows the slots. Tests: `runtime::tests::a_failed_decal_upload_retries_every_unwritten_slot` (the growth path through `sync_decal_records` and the flag: a failed full upload keeps it set, and with the re-marks dropped the next upload is still full and leaves no slot at zero, which fails if the flag is ignored; then the incremental path failing its second of three ranges) and `decal::tests::decal_dirty_list_is_bounded_by_the_slots` (10,000 `set_fade` and `set` calls on 10 decals leave 10 entries).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row MAT-19; the #589 HOLD (M1) closed by 5102dee6 (recheck in the ruling); record `reviews/done-sweep/MAT-19.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MAT-20 Terrain layer maps from assets and a material per layer
 
@@ -1109,7 +1115,7 @@ Wetness and snow are ENV-09's, and the virtual texture is TERR-06's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | MAT-01 | review |
+| P4 | XS | MAT-01 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MAT-01 done ruling (`reviews/done-sweep/batch16-ruling-c.md` C3).
 `euc_lighting/src/feature.rs` (the shadow views' caster draws in `build_view`) groups casters in
@@ -1134,16 +1140,18 @@ materials, 120 masked and one listed twice, against the old search).
 
 **Review.** The same groups in the same order as before, so the same draws.
 
-**Built (review).** As above: one `BTreeMap` from material to group (the first entry wins, as
+**Built.** As above: one `BTreeMap` from material to group (the first entry wins, as
 `position()` did), then one pass over the casters, O(casters × log masked). The groups and their
 order are those of the old search, which the unit test keeps as its reference.
 - Provisional on: MAT-01 (done).
 - `group_casters` is public in `euc_lighting::shadow` beside `build_caster_draws`, so it is
   tested without a device.
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
 - Person check: none beyond the review.
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (masked shadows).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 7, built in #653 (`f4cfdae2`), with GEOM-26; record `reviews/done-sweep/MAT-21.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`.
 
 ### MAT-22 Mipmaps and anisotropic filtering for material textures
 
@@ -1199,7 +1207,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-22 | review |
+| P4 | M | MAT-22 | done |
 
 **Goal.** Filed from MAT-22's review. With mips and `r.mat.anisotropy` 8, the shipped default, the
 resolve's `textureSampleGrad` and the raster's implicit samples part on lavapipe by albedo max 27,
@@ -1215,7 +1223,7 @@ the hardware check covers.
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md).
 
-**Built (review).** The hardware check could not run here (only lavapipe), so the cause was
+**Built.** The hardware check could not run here (only lavapipe), so the cause was
 found on lavapipe instead, and it is lavapipe's. Lavapipe runs `nir_lower_tex` with `lower_txd`
 (Mesa 25.2 `src/gallium/frontends/lavapipe/lvp_pipeline.c`): every `textureSampleGrad` becomes an
 explicit-LOD sample, and llvmpipe turns anisotropy off for explicit LOD (`lp_bld_sample_soa.c`).
@@ -1253,8 +1261,10 @@ Still open:
 - With mips the resolve stays a few steps above the texel-exact MAT-03 ceilings even at
   anisotropy 1 on lavapipe (LOD from lowered gradients against llvmpipe's implicit LOD
   approximation; equal derivatives at quad top-left pixels still part by about 0.03 LOD).
-- Person check: run `cargo test -p euc_materials --test visbuffer` on at least one hardware
+- (Carried to VER-20, the existing "MAT-22/MAT-23" line, reviews/done-sweep/batch39-ruling-a.md row 8.) Person check: run `cargo test -p euc_materials --test visbuffer` on at least one hardware
   adapter per vendor (MAT-22's check).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 8; record `reviews/done-sweep/MAT-23.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-20: see its Person-check lines.
 
 ### MAT-24 Material permutations within WebGPU's storage budget
 

@@ -305,7 +305,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | PKG-03, ACHT-06 | review |
+| P4m | M | PKG-03, ACHT-06 | done |
 
 **Scope.** Filed by ACHT-10's ruling (`reviews/acht10-plan-review.md`, M9). Packaging writes each
 client platform package's `BuildManifest` as `integrity.ron`, derived from the signed
@@ -320,7 +320,7 @@ a one-byte change to the executable or a module does not.
 
 Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`, PKG-13 and its addendum), S to M: the sidecar ships inside the client; modules are chosen by content; the image accepts only signed packages (a loose file only behind `--accepted-unsigned`); the read lives in a new `side = "server"` crate, `euc_anticheat_server`, and fails closed. Crates: `euc_package`, `euc_anticheat`, `euc_anticheat_integrity`, `euc_anticheat_server` (new), `euc_verify_scenes`, and `layers.ron` (protected).
 
-**Built (review).** `euc_package::integrity` (`build_manifest`, `is_native_object`, `accepted_from_package`, `accepted_unsigned`); `pack` writes `integrity.ron` after sealing, unlisted; `verify_install`, `write_archive`, `extract_archive` and the store layouts carry it. `ServerImageInput::accepted` places `/server/integrity/<id>.ron`, sets `EUC_ACCEPTED_MANIFESTS` in the config's `Env`, and records the sorted ids in the `org.eucalyptus.accepted-manifests` label and `ServerImage::accepted_manifests`, with `accepted-unsigned`; a build accepted twice is refused. The CLI takes `--accepted`, `--trust`, `--dev` and `--accepted-unsigned`. `euc_anticheat_server::accepted_for_launch` and `read_accepted_dir` fail closed; `AcceptedManifests::from_ron_files` is pure. The soak server launches through it. Tests: `euc_package/tests/integrity.rs` (modules by content, `libfoo.so.1` listed and a Java class not; the sidecar ships unlisted; a client from its signed zip attests `Ok` against the set read from the unpacked image layer, and a one-byte change to the executable or to a module does not; a tampered or missing sidecar, an untrusted key, a dev key under the strict policy and a loose file are refused; the labels and `server.json` carry the ids), `euc_anticheat_server/tests/launch.rs` (unset or empty variable, relative path, missing or empty folder, malformed, duplicate, stray file or folder, integrity off reads nothing, valid manifests load), `euc_anticheat/tests/integrity.rs` (`accepted_files`). The follow-up the addendum asks for is BUILD-28.
+**Built.** `euc_package::integrity` (`build_manifest`, `is_native_object`, `accepted_from_package`, `accepted_unsigned`); `pack` writes `integrity.ron` after sealing, unlisted; `verify_install`, `write_archive`, `extract_archive` and the store layouts carry it. `ServerImageInput::accepted` places `/server/integrity/<id>.ron`, sets `EUC_ACCEPTED_MANIFESTS` in the config's `Env`, and records the sorted ids in the `org.eucalyptus.accepted-manifests` label and `ServerImage::accepted_manifests`, with `accepted-unsigned`; a build accepted twice is refused. The CLI takes `--accepted`, `--trust`, `--dev` and `--accepted-unsigned`. `euc_anticheat_server::accepted_for_launch` and `read_accepted_dir` fail closed; `AcceptedManifests::from_ron_files` is pure. The soak server launches through it. Tests: `euc_package/tests/integrity.rs` (modules by content, `libfoo.so.1` listed and a Java class not; the sidecar ships unlisted; a client from its signed zip attests `Ok` against the set read from the unpacked image layer, and a one-byte change to the executable or to a module does not; a tampered or missing sidecar, an untrusted key, a dev key under the strict policy and a loose file are refused; the labels and `server.json` carry the ids), `euc_anticheat_server/tests/launch.rs` (unset or empty variable, relative path, missing or empty folder, malformed, duplicate, stray file or folder, integrity off reads nothing, valid manifests load), `euc_anticheat/tests/integrity.rs` (`accepted_files`). The follow-up the addendum asks for is BUILD-28.
 
 Review fixes on #706 (`reviews/p4m-b6a-pr706-review-pkg.md`):
 - A game file named `integrity.ron` at the package root is refused when the manifest is checked, so the sidecar's name is reserved.
@@ -329,6 +329,8 @@ Review fixes on #706 (`reviews/p4m-b6a-pr706-review-pkg.md`):
 - Deviation from the addendum: under `accept_dev` (a `tools` dev server), an unset `EUC_ACCEPTED_MANIFESTS` gives an empty accepted set instead of a refusal, so a local session runs without an image. Without `accept_dev` it fails the launch.
 
 **Spec.** Anti-cheat's module spec, Integrity; this module's spec, the manifest.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row PKG-13; with the architect sign-off on c165d43 (`engine/layers.ron`) given (A2); record `reviews/done-sweep/PKG-13.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PKG-14 One release id at run time
 
@@ -439,7 +441,7 @@ that reaches `tools` or a client crate is refused; the cluster script uses the p
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PKG-03 | review |
+| P4m | S | PKG-03 | done |
 
 Filed from reviews/phys21-22-pr437-review.md (N1). `cargo build --all-targets` unifies
 dev-dependency features, so a binary built beside tests carries them: the `test-faults`
@@ -461,7 +463,7 @@ is refused; the shipping closure packs.
 
 **Done when.** `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
 
-**Built (review).** Following `reviews/p4m-b6a-plan-ruling.md` (PKG-18), the rule is by name: `server_image::is_test_only_feature` is true for every feature whose name starts with `test-` (`test-faults`, `test-net`, `test-hooks`, `test-crash-gate`, `test-scene` and any added later) and for `euc_ecs`'s `determinism-fixture` and `cross-build-fixture`. `prove_features` refuses any such feature on any crate, naming each `crate/feature`. The check runs after the client and tool crate check and the `editor` and `tools` check. `FeatureProof` gains `test_only` (always `false` in an image), and the image config gains the label `org.eucalyptus.test-only: "false"`.
+**Built.** Following `reviews/p4m-b6a-plan-ruling.md` (PKG-18), the rule is by name: `server_image::is_test_only_feature` is true for every feature whose name starts with `test-` (`test-faults`, `test-net`, `test-hooks`, `test-crash-gate`, `test-scene` and any added later) and for `euc_ecs`'s `determinism-fixture` and `cross-build-fixture`. `prove_features` refuses any such feature on any crate, naming each `crate/feature`. The check runs after the client and tool crate check and the `editor` and `tools` check. `FeatureProof` gains `test_only` (always `false` in an image), and the image config gains the label `org.eucalyptus.test-only: "false"`.
 
 `xtask check-test-hooks`, the session hosts' check (MCP-23, VER-14), already covered the four hosts and is a step of `xtask ci`. It moves to the same rule on any crate. One exception: a tools host may have a test-only feature that the same crate's own `tools` feature turns on. Today that is only `euc_renderer/test-scene`, which backs the `render_*` surface (REND-08). A server image refuses that case through `tools` itself.
 
@@ -472,11 +474,13 @@ Tests:
   - `the_shipping_closure_packs` covers `euc_gameplay_net` over normal edges.
 - `xtask` `soak::tests` covers the prefix, the fixtures on any crate, and the tools exception.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row PKG-18; record `reviews/done-sweep/PKG-18.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ### PKG-19 A loading screen draws the PSO warm-up progress
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PKG-04 | review |
+| P4m | S | PKG-04 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PKG-04 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A5, F3): the Goal's last
 clause, "a loading screen shows warm-up progress", is not built (the client drops the boot walk's
@@ -486,7 +490,7 @@ handle). `euc_client` keeps `LaunchWarmup` and draws first-launch progress throu
 
 **Tests.** Progress reaches `total` on lavapipe.
 
-**Built (review).** Planned in the batch 6b plan (`plans/p4m-batch6-plan.md`, 6b-1).
+**Built.** Planned in the batch 6b plan (`plans/p4m-batch6-plan.md`, 6b-1).
 - `euc_package::prewarm`: `WarmupBar` (`new`, `quads`, `draw`, `overlay`, `due`, `present`)
   over `euc_rhi::SpriteRenderer`; `warm_pipelines_with(game, device, progress)`, which
   `warm_pipelines` now calls with a no-op; `LaunchWarmup::progress`.
@@ -509,10 +513,30 @@ Still open:
 - Person check: a packaged playtest build on a real GPU and window (at least one of Windows or
   Linux, X11 or Wayland). A first launch with the PSO cache cleared shows the bar filling and
   reaching full; a second launch shows the boot walk's bar over the first frames, then gone; a
-  resize or minimise during the first launch's walk does not fail the launch.
+  resize or minimise during the first launch's walk does not fail the launch. Carried to VER-23 (batch-m1-ruling.md P4).
 - Not done (PR 710 review N3): the overlay makes an atlas and a vertex buffer each frame while
   the boot walk runs, and draws over whatever the game shows with no opt-out, beside
-  `Client::warmup_progress` for a game's own bar.
+  `Client::warmup_progress` for a game's own bar. Filed as PKG-28.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (PSO warm-up).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row PKG-19; MARK WITH CARRY AND FILING, the window run carried to VER-23 (P4), filed PKG-28 (F3); record `reviews/done-sweep/PKG-19.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
+### PKG-28 The warm-up overlay reuses its buffers, and a game can draw its own bar
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PKG-19 | todo |
+
+**Goal.** Filed by PKG-19's done ruling (`reviews/done-sweep/batch-m1-ruling.md`, F3): the PR 710 review's N3, recorded under
+PKG-19 as not done. `WarmupBar` makes an atlas and a vertex buffer every frame while the boot walk
+runs, and draws over whatever the game shows with no opt-out. Keep both across frames, and add a
+setting or client option that leaves the overlay off for a game that draws
+`Client::warmup_progress` itself. The setting goes in `packaging-deployment.settings.ron`, not
+live until read.
+
+**Tests.** A boot walk of N frames creates the atlas and buffer once; with the overlay off,
+nothing is drawn and `warmup_progress` still reaches the total.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (PSO warm-up).
 
@@ -568,7 +592,7 @@ the host file is written.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PKG-21 | review |
+| P4m | XS | PKG-21 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PKG-21 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B7), from the decision
 maker's two notes on #574; they are outside PKG-21's threat model, so not security items.
@@ -581,13 +605,15 @@ maker's two notes on #574; they are outside PKG-21's threat model, so not securi
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (agent surface).
 
-**Built (review).** `files_under` refuses a link to a folder inside the root by name ("is a link to a folder; replace it with the folder itself") instead of listing it as a file. `crates_from_metadata` reads a dependency's licence file only when its canonical path is inside the crate's own folder (a registry or git crate, one with a `source`) or, for a path crate only, the workspace root from `cargo metadata`, and reads at most 1 MiB of it; path crates are first-party and their texts are not read today, so every text read comes from the crate's own folder; otherwise the pack fails naming the crate and the `licence_texts/` override. Tests: `agent_surface::tests::a_link_to_a_folder_inside_a_packed_folder_is_refused_by_name`, `notices::tests::a_licence_file_outside_the_crate_and_workspace_is_refused` (a climbing `license-file`, refused for a registry crate even inside the workspace, a path crate's workspace file accepted by `contained_licence`, and a `LICENSE` link out of the crate).
+**Built.** `files_under` refuses a link to a folder inside the root by name ("is a link to a folder; replace it with the folder itself") instead of listing it as a file. `crates_from_metadata` reads a dependency's licence file only when its canonical path is inside the crate's own folder (a registry or git crate, one with a `source`) or, for a path crate only, the workspace root from `cargo metadata`, and reads at most 1 MiB of it; path crates are first-party and their texts are not read today, so every text read comes from the crate's own folder; otherwise the pack fails naming the crate and the `licence_texts/` override. Tests: `agent_surface::tests::a_link_to_a_folder_inside_a_packed_folder_is_refused_by_name`, `notices::tests::a_licence_file_outside_the_crate_and_workspace_is_refused` (a climbing `license-file`, refused for a registry crate even inside the workspace, a path crate's workspace file accepted by `contained_licence`, and a `LICENSE` link out of the crate).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row PKG-22; record `reviews/done-sweep/PKG-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PKG-23 MSVC C code carries no build-machine paths
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PKG-15 | review |
+| P4m | S | PKG-15 | done |
 
 **Goal.** Filed by the #706 review (`reviews/p4m-b6a-pr706-review-pkg.md`, S2). PKG-15 remaps C and C++ build scripts with `-ffile-prefix-map`, which MSVC (`cl.exe`) does not take, so an `-msvc` target's C code (libopus, SDL3, zstd, ring) keeps its `__FILE__` and debug paths. The pack check refuses such a binary, so until this lands a Windows shipping pack may be refused. Give MSVC builds a supported remap (`/pathmap` through `CFLAGS`, or building the C code under clang-cl with `-ffile-prefix-map`), choosing the documented route; `/d1trimfile` is undocumented and is not used.
 
@@ -598,7 +624,7 @@ refuses, on Linux and macOS as well as Windows.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md); build system's shipping profiles.
 
-**Built (review).** The documented route is `clang-cl`. Microsoft documents `/pathmap` only for the C# and Visual Basic compilers, not `cl.exe`, and `/d1trimfile` is not documented. Clang documents `-ffile-prefix-map`, and `clang-cl` documents `/clang:<arg>`, which passes an argument to the Clang driver.
+**Built.** The documented route is `clang-cl`. Microsoft documents `/pathmap` only for the C# and Visual Basic compilers, not `cl.exe`, and `/d1trimfile` is not documented. Clang documents `-ffile-prefix-map`, and `clang-cl` documents `/clang:<arg>`, which passes an argument to the Clang driver.
 - **The plan.** A shipping plan for an `-msvc` target (`BuildProfile::plan`, the target's triple, or the host's when there is none) sets `CC` and `CXX` to `clang-cl` (`euc_build::MSVC_C_COMPILER`) and `CMAKE_GENERATOR` to `Ninja` (`euc_build::MSVC_CMAKE_GENERATOR`). `cc` reads `CC` and `CXX` (ring, zstd). The `cmake` crate (0.1.58) passes `cc`'s compiler to CMake on a Windows host only under Ninja: its default there is the Visual Studio generator, which builds with the toolset's `cl.exe` whatever `CC` says, and `cl.exe` ignores the `/clang:` flags (D9002). So libopus and SDL3 need Ninja to build with `clang-cl` (review B1).
 - **The flags.** `CFLAGS` and `CXXFLAGS` get `BuildPaths::msvc_c_flags`, shell-quoted under `CC_SHELL_ESCAPED_FLAGS=1` as for GCC and Clang. That is each mapping as `/clang:-ffile-prefix-map=<from>=<to>`, plus `/clang:-gno-codeview-command-line`. With `/Z7`, CodeView otherwise records the compiler's whole command line, folders and all.
 - **What it needs.** A Windows shipping build needs `clang-cl` on `PATH`, from Visual Studio's "C++ Clang tools for Windows" component or LLVM's installer, and Ninja on `PATH`, which Visual Studio's CMake component ships. Dev builds are unchanged.
@@ -611,7 +637,9 @@ refuses, on Linux and macOS as well as Windows.
     - With the plan's environment, `check_no_machine_paths` passes on the binary.
     - With the same plan minus its C flags, it is refused, and the error names `where.c`.
 - **Still open:**
-  - Person check (VER-23, with the other Windows runs): run both tests natively on a Windows runner with `clang-cl` and Ninja, and pack a `client-ship` game client: the pack check passes on that MSVC host, and the SDL3 and libopus objects name no folder. This host cannot run MSVC or link a Windows binary.
+  - Person check (VER-23, with the other Windows runs): run both tests natively on a Windows runner with `clang-cl` and Ninja, and pack a `client-ship` game client: the pack check passes on that MSVC host, and the SDL3 and libopus objects name no folder. This host cannot run MSVC or link a Windows binary. Carried to VER-23 (already listed there; batch-m2-ruling.md).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row PKG-23; MARK WITH CARRY, the MSVC clang-cl and Ninja run carried to VER-23 (already listed); record `reviews/done-sweep/PKG-23.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PKG-24 A web package for static hosts
 
@@ -847,7 +875,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POST-06 | review |
+| P4 | S | POST-06 | done |
 
 **Goal.** Filed by the POST-06 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-POST-06b and C1; `reviews/done-sweep/retro-POST-06.md` S1). AMD's MIT
 notice for FSR 1 is in `fsr.rs` and `engine/licence_texts/fidelityfx-fsr.txt`, but
@@ -867,7 +895,7 @@ refuses one that does not. A `check-licences` (or deny-step) line fails when a f
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (notices), POST-06.
 
-**Built (review).** `engine/licence_texts/ported.ron` lists code ported into first-party crates
+**Built.** `engine/licence_texts/ported.ron` lists code ported into first-party crates
 (`krate`, `notice`, `why`); its one entry is `euc_post` with `fidelityfx-fsr.txt`. `euc_package`
 embeds the list and each notice at build time (`PORTED_RON`, `PORTED_TEXTS`,
 `notices::ported_notices`), so a pack never depends on `--licence-texts` or on whether the engine
@@ -883,6 +911,10 @@ text taken away), and `every_licence_text_is_an_override_or_a_ported_notice`, wh
 file under `engine/licence_texts/` is neither a locked crate's override (`<crate>.txt` or
 `<crate>-<version>.txt`) nor on `ported.ron`, or when the list and the embedded texts disagree.
 It runs with the crate's tests in `xtask ci`, in place of a separate `check-licences` step.
+
+The release gate (batch27-ruling-B C1) is met.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` PKG-25, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/PKG-25.md`.
 
 ### PKG-26 Publish and strip the shared libraries a pack ships
 
@@ -908,7 +940,7 @@ spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PKG-24 | review |
+| P4w | S | PKG-24 | done |
 
 **Goal.** Filed by the PKG-24 done ruling (`reviews/done-sweep/batch32-ruling.md` F2; `reviews/done-sweep/retro-PKG-24.md` S1).
 `optimise_wasm` (`euc_package/src/web.rs`:469 to :523) keeps any output that starts with `\0asm`
@@ -921,7 +953,7 @@ the packaged smoke.
 **Tests.** A fake `wasm-opt` printing "wasm-opt version 108" is skipped with the report's line, and
 the release still packs.
 
-**Built (review).** `euc_package::web::WASM_OPT_MIN_VERSION` is 110. `optimise_wasm` reads
+**Built.** `euc_package::web::WASM_OPT_MIN_VERSION` is 110. `optimise_wasm` reads
 binaryen's release number from `wasm-opt --version` ("wasm-opt version 123 (version_123)"); below
 the minimum, or when no number can be read, it does not run the tool and returns
 `WasmOptOutcome::TooOld { version }`, whose report line names the one found and binaryen 110 and
@@ -934,6 +966,45 @@ and `an_old_wasm_opt_is_not_run` (a fake `wasm-opt` printing "wasm-opt version 1
 the wasm, the report names 108 and 110, and the release packs). CONTRIBUTING.md names the minimum.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), PKG-24.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-a.md` A2: MARK; record `reviews/done-sweep/PKG-27.md`, built in #877 (`ed0a1d05`), `reviews/p4w-pr877-review.md` (N1, N2 done in 6e1a15e8; N4 met: the versions log names its code and the 120 section is closed), on the full ci at 356e91b5. Every dependency is `done`.
+
+### PKG-29 The packer checks its own build's features
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | BUILD-24 | todo |
+
+**Goal.** Filed by the BUILD-24 done ruling (`reviews/done-sweep/batch36-ruling-a.md`, § BUILD-24). `euc-package`'s `build_release` (`src/bin/euc-package.rs`) calls `euc_build::check_shipped_features` on the build it is about to make, so `euc-package package` run directly (not through `xtask package`) is checked too. `server_image` reads `euc_build::is_test_only_feature` instead of its own copy, and the copy and its pin test go. The `euc_package` → `euc_build` peers entry in `engine/layers.ron` gets its architect approval at this WP.
+
+**Done when.** A fixture game with a test-only feature fails `euc-package package` naming the feature; `cargo run -p xtask -- ci` passes.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), BUILD-24.
+
+### PKG-30 The packer reads line tables
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TELE-20, PKG-29 | todo |
+
+**Goal.** Filed by the TELE-20 done ruling (`reviews/done-sweep/batch44-ruling-a.md` TELE-20). TELE-20 gave symbolicated crashes a file and line at ingest, and named three packer hooks it left
+unbuilt. After this WP:
+- (1) `euc-package symbolicate` turns on `euc_diagnostics/debuginfo` and calls
+  `symbolicate_located` with `LineTables::locate_return_addresses` over the store's `debuginfo`,
+  so the command line shows lines as ingest does;
+- (2) a shipping pack of an ELF target stores `debuginfo` by default, or publishes a compact line
+  table beside the symbol table;
+- (3) `build_release` builds through `euc_build::BuildProfile::plan`, so it gets the shipping
+  profile, the line tables and PKG-15's remap. This shares `build_release` with PKG-29; build
+  them together or in order.
+
+**Read first.** TELE-20's Built paragraph and Still open; PKG-29; `euc_package` `symbols.rs`
+and `build_release`; `euc_build::BuildProfile::plan`.
+
+**Done when.** `cargo test -p euc_package` with a test for each, and `cargo run -p xtask -- ci`.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md),
+[telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (crash symbolication).
 
 ## Module rules for implementers
 

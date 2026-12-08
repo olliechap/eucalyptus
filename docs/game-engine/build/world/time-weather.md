@@ -1047,7 +1047,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-12 | review |
+| P4 | S | WTHR-12 | done |
 
 **Goal.** Bring `bench_wind_batch` under its 0.12 ms hard limit, and `bench_wind_one` closer to
 its 80 ns target, for a `WindField` that follows the weather, with every result bit-identical
@@ -1088,15 +1088,14 @@ before changing anything, cache the draws, hoist the hash products, measure befo
 
 **Settings.** None (there are no wind settings).
 
-**Done when.** The digest test passes unchanged; the batch bench is under its hard limit on
-the cloud container; the measurements are recorded here.
+**Done when.** The digest test passes unchanged; the batch and one-query benches are measured before and after on the cloud container with the same method and the improvement is recorded here. The 0.12 ms hard limit is a console-baseline row: the reference runner judges it (VER-20), not the container (batch44-ruling-b.md, Addendum).
 
 **Review.** That results are bit-identical, including for times far from the grid's (the
 cache falls back to drawing); the measurements on the reference runner.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) (budgets).
 
-**Built (review).** In `euc_weather/src/lib.rs`, as under **Change**, plus the two tests.
+**Built.** In `euc_weather/src/lib.rs`, as under **Change**, plus the two tests.
 Provisional on: nothing (WTHR-12's benches are in review; this changes no bench). Choices made
 here:
 - **Where the time went.** Callgrind on the batch bench before the change: most of a following
@@ -1121,16 +1120,45 @@ each, before → after): wind one 159–163 ns → 108 ns; wind batch 0.162–0.
 ms. One run during other build activity measured 0.137 ms. These are not the reference runner's
 numbers.
 
+Quiet re-run in the done sweep (ci-logs/sweep2/wthr13-quiet-b9a77f0b.log, three serial runs, load 0.29): batch 0.1229, 0.1875 and 0.1188 ms (median of medians 0.1229 ms); the same 1,024 calls through `sample` measured 0.1816, 0.1286 and 0.1225 ms in the same runs, so the spread is the host's.
+
 Still open:
-- `bench_wind_batch` (about 0.11 ms) is under its 0.12 ms hard limit with little margin and
-  over its 0.05 ms target; `bench_wind_one` (108 ns) is over its 80 ns target. Reaching the
-  targets needs a cheaper noise, which changes results.
-- Person check: a run on the reference runner to fill `samples` in
-  `verify/baselines/reference/euc_weather.json` (baselines are a protected area; not written).
-- Person check: whether to keep the 0.05 ms and 80 ns targets, or file a WP for a cheaper
-  wind noise (CPU and ENV-13's GPU pass together, with new goldens).
-- Person check: `docs/game-engine/build/rendering/environment.md` still quotes
-  `bench_wind_one`'s 160 ns (environment's doc; not changed here).
+- `bench_wind_batch` is over its 0.05 ms target and at its 0.12 ms hard limit on the container; `bench_wind_one` is over its 80 ns target. If the reference run misses the hard limit, the next step is a bit-identical batched evaluator in `sample_batch`; a cheaper noise (which changes results) only if that cannot reach it.
+- Carried to VER-20 (batch44-ruling-b.md, Addendum): the reference run decides the 0.12 ms row and fills `samples` in `verify/baselines/reference/euc_weather.json`.
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B6: keep the 0.05 ms and 80 ns targets; no cheaper-noise WP.
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B6 D2: environment.md's 160 ns quote corrected.
+- Filed: WTHR-14 (instruction counts and a longer sample for the wind benches).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B6 and Addendum; record `reviews/done-sweep/WTHR-13.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `wind_samples_keep_their_bits` at L15756), the benches in `ci-logs/sweep2/extra-b44.log` and `ci-logs/sweep2/wthr13-quiet-b9a77f0b.log`; the 0.12 ms row carried to VER-20. Every dependency is `done`.
+
+### WTHR-14 Wind benches: instruction counts and a longer sample
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | WTHR-13 | todo |
+
+**Goal.** Filed by the WTHR-13 done ruling (`reviews/done-sweep/batch44-ruling-b.md`, Addendum).
+Wind bench figures that a shared VM cannot move, and samples long enough to average over a steal
+burst.
+
+**Change.**
+- `bench_wind_one` and `bench_wind_batch` also report instructions per query through
+  `euc_verify_harness::bench::counted`, `count_from_here`, `stop_counting` and `record_counted`
+  (VER-16). `cargo run -p xtask -- instr` then gives a container regression figure.
+- Each timed sample runs 32 batches and records the time divided by 32, so one sample spans
+  about 4 ms and a run about 60 ms. The unit and the meaning of the recorded figure are
+  unchanged.
+- Record the before and after medians, and the host header with steal (VER-15).
+- No change to `euc_weather`'s library, to the budget rows, or to `verify/baselines`.
+
+**Tests.** The bench fixtures test still checks that the work is done. The instruction count is
+stable to within 1 % across two runs.
+
+**Done when.** Both benches record instruction counts. The three-run spread of
+`bench_wind_batch`'s medians on the container is recorded next to the old one (0.1188 to
+0.1875 ms).
+
+**Spec.** [time-weather.md](../../modules/world/time-weather.md) (Performance budgets).
 
 ## Module rules for implementers
 

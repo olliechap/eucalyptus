@@ -407,7 +407,16 @@ pub struct RingStats {
     pub dropped: u64,
     /// `PadMotion` samples dropped to make room for presses (PLAT-D9).
     pub motion_dropped: u64,
+    /// Events the game's ring took past its size because it held only edges (key, button and
+    /// text events) with no motion to merge or drop, up to [`RING_GROWTH`] times its size
+    /// (PLAT-32). The ring shrinks back as it drains.
+    pub grown: u64,
 }
+
+/// How far the game's ring grows past its size, as a multiple of it, before it drops its oldest
+/// event (PLAT-32). A ring full of edges is input the game has not drained for many frames; the
+/// bound keeps a stalled game's memory finite.
+pub const RING_GROWTH: usize = 4;
 
 /// Raw input devices, the event ring, and haptics output.
 pub struct RawInput {
@@ -859,12 +868,9 @@ impl RawInput {
             }
             _ => {}
         }
-        if self.ring.len() >= self.capacity {
-            self.make_room(&event);
-        }
-        if self.ring.len() >= self.capacity {
-            // Nothing was removed: the new event merged into the ring, or was a `PadMotion`
-            // sample with none queued to give way.
+        if self.ring.len() >= self.capacity && !self.make_room(&event) {
+            // The new event merged into the ring, or was a `PadMotion` sample with none queued
+            // to give way.
             return;
         }
         self.ring.push_back(event);
@@ -944,27 +950,61 @@ impl RawInput {
         }
     }
 
-    fn make_room(&mut self, incoming: &RawInputEvent) {
-        match make_room_in(&mut self.ring, incoming) {
-            Room::Coalesced | Room::IncomingMerged => self.stats.coalesced += 1,
-            Room::MotionDropped | Room::IncomingMotionDropped => self.stats.motion_dropped += 1,
+    /// Makes room for `incoming` in the full ring; `false` when it must not be pushed. Past
+    /// PLAT-D9's motion steps, the game's ring never drops an edge (PLAT-32): a lost release
+    /// would leave a key or button held down. It drops the oldest key repeat, which changes no
+    /// held state, else grows, and only at [`RING_GROWTH`] times its size drops the oldest event.
+    fn make_room(&mut self, incoming: &RawInputEvent) -> bool {
+        match make_room_in(&mut self.ring, incoming, Edges::Keep) {
+            Room::Coalesced => self.stats.coalesced += 1,
+            Room::IncomingMerged => {
+                self.stats.coalesced += 1;
+                return false;
+            }
+            Room::MotionDropped => self.stats.motion_dropped += 1,
+            Room::IncomingMotionDropped => {
+                self.stats.motion_dropped += 1;
+                return false;
+            }
             Room::Dropped => self.stats.dropped += 1,
+            Room::OnlyEdges => {
+                let repeat = self
+                    .ring
+                    .iter()
+                    .position(|e| matches!(e.kind, RawInputKind::Key { repeat: true, .. }));
+                if let Some(i) = repeat {
+                    self.ring.remove(i);
+                    self.stats.coalesced += 1;
+                } else if self.ring.len() < self.capacity.saturating_mul(RING_GROWTH) {
+                    self.stats.grown += 1;
+                } else {
+                    self.ring.pop_front();
+                    self.stats.dropped += 1;
+                }
+            }
         }
+        true
     }
 
     /// Moves every event with `t_ns <= deadline_ns` into `out`, in timestamp order. Later
     /// events stay for the next drain.
     pub fn drain_until(&mut self, deadline_ns: u64, out: &mut Vec<RawInputEvent>) {
         let start = out.len();
-        let mut kept = VecDeque::with_capacity(self.ring.len());
-        for event in self.ring.drain(..) {
+        // In place, so a ring that never overflows allocates nothing here once `out` has room
+        // (PLAT-32).
+        self.ring.retain(|event| {
             if event.t_ns <= deadline_ns {
-                out.push(event);
+                out.push(*event);
+                false
             } else {
-                kept.push_back(event);
+                true
             }
+        });
+        // A ring that grew past its size for a burst of edges gives the memory back once the
+        // burst has drained.
+        if self.ring.capacity() > self.capacity && self.ring.len() <= self.capacity {
+            self.ring.shrink_to(self.capacity);
         }
-        self.ring = kept;
         out[start..].sort_by_key(|event| event.t_ns);
     }
 
@@ -1134,6 +1174,17 @@ pub(crate) enum Room {
     IncomingMotionDropped,
     /// The oldest queued press went; push the incoming event.
     Dropped,
+    /// With [`Edges::Keep`]: no motion could give way, and nothing was removed.
+    OnlyEdges,
+}
+
+/// What [`make_room_in`] does once no motion can give way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edges {
+    /// Drop the oldest event (the pad thread's backlog).
+    Drop,
+    /// Remove nothing and say so ([`Room::OnlyEdges`]): the game's ring decides (PLAT-32).
+    Keep,
 }
 
 /// Makes room for `incoming` in a full queue (PLAT-D9), the one order the main ring and the
@@ -1143,10 +1194,12 @@ pub(crate) enum Room {
 /// 3. drop the oldest `PadMotion` of the incoming event's device, else the oldest in the queue;
 ///    with none queued, an incoming `PadMotion` is itself dropped, so a press is never lost for
 ///    a motion sample;
-/// 4. the queue is all presses: the oldest is lost.
+/// 4. the queue is all presses: with [`Edges::Drop`] the oldest is lost; with [`Edges::Keep`]
+///    nothing is removed and the caller decides.
 pub(crate) fn make_room_in<T: QueuedEvent>(
     queue: &mut VecDeque<T>,
     incoming: &RawInputEvent,
+    edges: Edges,
 ) -> Room {
     // 1.
     for i in 0..queue.len() {
@@ -1201,6 +1254,9 @@ pub(crate) fn make_room_in<T: QueuedEvent>(
         return Room::IncomingMotionDropped;
     }
     // 4.
+    if edges == Edges::Keep {
+        return Room::OnlyEdges;
+    }
     if let Some(i) = queue.iter().position(|q| q.event().is_some()) {
         queue.remove(i);
     }
@@ -1385,7 +1441,7 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(input.stats().motion_dropped, 2);
-        // With no sample left, a press is lost as before.
+        // With no sample left, the ring grows rather than lose a press (PLAT-32).
         input.inject(&[
             press(a, 11, true),
             press(a, 12, false),
@@ -1393,7 +1449,8 @@ pub(crate) mod tests {
             press(a, 14, false),
         ]);
         input.push(press(a, 15, true));
-        assert_eq!(input.stats().dropped, 1);
+        assert_eq!(input.stats().dropped, 0);
+        assert_eq!(input.stats().grown, 1);
         assert_eq!(input.stats().motion_dropped, 2);
     }
 
@@ -1708,7 +1765,7 @@ pub(crate) mod tests {
         assert_eq!(input.stats().coalesced, 2);
         assert_eq!(input.stats().dropped, 0);
 
-        // A ring of presses only drops the oldest.
+        // A ring of presses grows and drops none (PLAT-32).
         input.inject(&[
             click(10, true),
             click(11, false),
@@ -1716,7 +1773,223 @@ pub(crate) mod tests {
             click(13, false),
         ]);
         input.push(click(14, true));
-        assert_eq!(input.stats().dropped, 1);
+        assert_eq!(input.stats().dropped, 0);
+        assert_eq!(input.stats().grown, 1);
+        assert_eq!(input.pending(), 5);
+    }
+
+    /// PLAT-19: in the game's ring too, a full ring merges motion to make room and keeps every
+    /// key press, release and repeat, in order.
+    #[test]
+    fn a_full_ring_merges_motion_and_keeps_key_order() {
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 4,
+            gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
+        });
+        let key = |t, key, pressed, repeat| {
+            ev(
+                DeviceId::KEYBOARD,
+                t,
+                RawInputKind::Key {
+                    key,
+                    pressed,
+                    repeat,
+                },
+            )
+        };
+        let mv = |t| {
+            ev(
+                DeviceId::MOUSE,
+                t,
+                RawInputKind::MouseMove { dx: 1.0, dy: 0.0 },
+            )
+        };
+        // Three keys and a merged motion fill the four slots; a fifth kind of event would
+        // have to drop the oldest, which the ring counts in `dropped` (PLAT-D9).
+        let sent = [
+            key(2, KeyCode::W, true, false),
+            key(5, KeyCode::W, true, true),
+            key(8, KeyCode::W, false, false),
+        ];
+        input.inject(&[mv(1), sent[0], mv(3), mv(4)]);
+        input.inject(&[sent[1], mv(6), mv(7), sent[2], mv(9)]);
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        let keys: Vec<_> = out
+            .iter()
+            .filter(|e| matches!(e.kind, RawInputKind::Key { .. }))
+            .copied()
+            .collect();
+        assert_eq!(keys, sent);
+        let dx: f32 = out
+            .iter()
+            .map(|e| match e.kind {
+                RawInputKind::MouseMove { dx, .. } => dx,
+                _ => 0.0,
+            })
+            .sum();
+        assert_eq!(dx, 6.0, "the motion merged, none lost");
+        assert_eq!(input.stats().dropped, 0);
+    }
+
+    /// PLAT-32: a ring full of key and button edges, with no motion to give way, grows and
+    /// keeps every edge, so no release is lost and no key is left held down.
+    #[test]
+    fn a_full_ring_of_edges_keeps_every_release() {
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 8,
+            gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
+        });
+        let keys = [
+            KeyCode::W,
+            KeyCode::A,
+            KeyCode::S,
+            KeyCode::D,
+            KeyCode::Space,
+        ];
+        let mut sent = Vec::new();
+        for (i, &key) in keys.iter().enumerate() {
+            let t = i as u64 * 10;
+            for (dt, pressed) in [(1, true), (2, false)] {
+                sent.push(ev(
+                    DeviceId::KEYBOARD,
+                    t + dt,
+                    RawInputKind::Key {
+                        key,
+                        pressed,
+                        repeat: false,
+                    },
+                ));
+            }
+            for (dt, pressed) in [(3, true), (4, false)] {
+                sent.push(ev(
+                    DeviceId::MOUSE,
+                    t + dt,
+                    RawInputKind::MouseButton {
+                        button: MouseButton::Left,
+                        pressed,
+                    },
+                ));
+            }
+        }
+        input.inject(&sent);
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out, sent, "every press and release, in order");
+        assert_eq!(input.stats().dropped, 0);
+        assert_eq!(input.stats().grown, 12);
+    }
+
+    /// PLAT-32: a ring that never overflows allocates nothing, pushing or draining, once warm;
+    /// one that grew for a burst gives the memory back when the burst drains.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_ring_that_never_overflows_allocates_nothing() {
+        use crate::raw_mouse_evdev::tests::count;
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 64,
+            gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
+        });
+        let key = |t, pressed| {
+            ev(
+                DeviceId::KEYBOARD,
+                t,
+                RawInputKind::Key {
+                    key: KeyCode::W,
+                    pressed,
+                    repeat: false,
+                },
+            )
+        };
+        let mv = |t| {
+            ev(
+                DeviceId::MOUSE,
+                t,
+                RawInputKind::MouseMove { dx: 1.0, dy: 0.0 },
+            )
+        };
+        let mut out = Vec::with_capacity(64);
+        let mut allocs = 0;
+        for frame in 0..200u64 {
+            let t = frame * 100;
+            let before = count::allocations();
+            for i in 0..8 {
+                input.push(if i % 4 == 0 {
+                    key(t + i, i % 8 == 0)
+                } else {
+                    mv(t + i)
+                });
+            }
+            out.clear();
+            // Half the frames leave events for the next drain.
+            input.drain_until(if frame % 2 == 0 { t + 3 } else { t + 99 }, &mut out);
+            allocs += count::allocations() - before;
+        }
+        assert_eq!(allocs, 0);
+        assert_eq!(input.stats().grown, 0);
+
+        // A burst of edges past the ring's size grows it; draining it gives the memory back.
+        let mut t = 1_000_000;
+        for _ in 0..100 {
+            input.push(key(t, true));
+            input.push(key(t + 1, false));
+            t += 2;
+        }
+        assert_eq!(input.stats().grown, 200 - 64);
+        out = Vec::with_capacity(256);
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out.len(), 200);
+        assert!(input.ring.capacity() <= 64 * 2, "{}", input.ring.capacity());
+    }
+
+    /// PLAT-32: before growing, the ring drops the oldest key repeat, which changes no held
+    /// state; at `RING_GROWTH` times its size it drops the oldest event and counts it.
+    #[test]
+    fn a_full_ring_drops_repeats_then_grows_to_its_bound() {
+        let mut input = RawInput::new(RawInputDesc {
+            ring: 2,
+            gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
+        });
+        let key = |t, pressed, repeat| {
+            ev(
+                DeviceId::KEYBOARD,
+                t,
+                RawInputKind::Key {
+                    key: KeyCode::W,
+                    pressed,
+                    repeat,
+                },
+            )
+        };
+        input.inject(&[
+            key(1, true, false),
+            key(2, true, true),
+            key(3, false, false),
+        ]);
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out, [key(1, true, false), key(3, false, false)]);
+        assert_eq!(input.stats().coalesced, 1, "the repeat went");
+        assert_eq!(input.stats().grown, 0);
+
+        let edges: Vec<_> = (10..10 + 2 * RING_GROWTH as u64 + 1)
+            .map(|t| key(t, t % 2 == 0, false))
+            .collect();
+        input.inject(&edges);
+        assert_eq!(input.pending(), 2 * RING_GROWTH);
+        assert_eq!(input.stats().grown, 2 * RING_GROWTH as u64 - 2);
+        assert_eq!(
+            input.stats().dropped,
+            1,
+            "past the bound, the oldest is dropped"
+        );
+        out.clear();
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out, edges[1..]);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 | Module spec | [gameplay/narrative-cinematics.md](../../modules/gameplay/narrative-cinematics.md) |
 | Crates | `euc_narrative` (L4) |
 | Level now | S: camera sequences and text-box dialogue |
-| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4: NARR-08 done, NARR-16 and NARR-19 at review), v2 (P5), v3 (P7) |
+| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4: NARR-08, NARR-16 to NARR-19 done), v2 (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -37,9 +37,9 @@
   raced as a slot, ghosts kept with the best result, the scripted racer, and the challenge
   tools behind `NarrativeSurface::with_challenge_tools` (NARR-16, done).
 - `challenge` cylinder gates taken by a racer passing right through in one tick, and points
-  standings that rank finishers not yet placed by score, then time (NARR-19, review).
+  standings that rank finishers not yet placed by score, then time (NARR-19, done).
 - `challenge` runs saved part way (`MCRS`) and the active challenge with them (`MCAC`,
-  `ActiveChallengeSaves`), resumed exactly in a fresh world (NARR-17, review).
+  `ActiveChallengeSaves`), resumed exactly in a fresh world (NARR-17, done).
 - **Missing:** game-defined tracks. Settings: 11 keys, 4 live.
 
 ## Work packages
@@ -558,7 +558,7 @@ world.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NARR-07 | review |
+| P4 | S | NARR-07 | done |
 
 **Scope.** The non-blocking notes from the delegated review of NARR-07 (PR #436):
 - A test that a client which writes its proxy `NetJournal`, or sends a raw `EventState` for the
@@ -574,7 +574,9 @@ world.
 
 **Spec.** Data formats and schemas, the NARR-07 Resolution.
 
-**Built (review).** `register_replication` gives `mission_journal` base priority `JOURNAL_PRIORITY` (4.0, above the default 1), which `join_queue` folds into each entity's catch-up weight (N2). `NetObjectives::get` returns `None` and `push` returns `false` when the length is past `MAX_NET_OBJECTIVES`; `encode` already refused one (C8; unit test `a_reflected_length_past_the_cap_is_invalid`). `narrative_validate_missions` adds a `warnings` list, one entry for each mission that cooks but has more than 64 objectives; such a mission still counts as `ok` (N3; `euc_engine_mcp/tests/narrative.rs` `validate_missions_warns_about_too_many_objectives`). `tests/journal_net.rs` `a_client_cannot_write_the_servers_journal` writes a client's proxy `NetJournal` and checks the server's journal and its `NetJournal` are unchanged and the other client still follows the server, then sends a raw `EventState` (kind 4 on `events`) and checks the server drops that client (N1). N5 does not apply: `euc_replication` does not re-export `NetCodec`, `BitReader` or `BitWriter`, so `euc_narrative` keeps its direct `euc_transport` edge.
+**Built.** (#936, `1dfb1325`) `register_replication` gives `mission_journal` base priority `JOURNAL_PRIORITY` (4.0, above the default 1), which `join_queue` folds into each entity's catch-up weight (N2). `NetObjectives::get` returns `None` and `push` returns `false` when the length is past `MAX_NET_OBJECTIVES`; `encode` already refused one (C8; unit test `a_reflected_length_past_the_cap_is_invalid`). `narrative_validate_missions` adds a `warnings` list, one entry for each mission that cooks but has more than 64 objectives; such a mission still counts as `ok` (N3; `euc_engine_mcp/tests/narrative.rs` `validate_missions_warns_about_too_many_objectives`). `tests/journal_net.rs` `a_client_cannot_write_the_servers_journal` writes a client's proxy `NetJournal` and checks the server's journal and its `NetJournal` are unchanged and the other client still follows the server, then sends a raw `EventState` (kind 4 on `events`) and checks the server drops that client (N1). N5 does not apply: `euc_replication` does not re-export `NetCodec`, `BitReader` or `BitWriter`, so `euc_narrative` keeps its direct `euc_transport` edge.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-b.md` R3, NARR-14's lines of #936 (`1dfb1325`) read on main, which no earlier review read; record `reviews/done-sweep/NARR-14.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### NARR-15 Neutral text in the token-fill test
 
@@ -858,7 +860,7 @@ bytes a tick (108 KB a minute at 60 Hz).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NARR-16 | review |
+| P4 | S | NARR-16 | done |
 
 **Goal.** A challenge run saved part way and loaded again carries on as if it had never
 stopped, for long open-world events a player saves in the middle of. Split from NARR-16. The
@@ -1035,17 +1037,19 @@ Choices:
 - Still open: a save without the `narrative.active_challenge` blob (made before this
   participant was added) leaves whatever challenge the world held; gameplay calls participants
   only for blobs a save has, as for every participant.
-- Person check: the new formats `MCRS` (`CHALLENGE_RUN_VERSION` 1) and `MCAC`
+- (Delegated, Decision Maker, 2026-12-08: approved, batch39-ruling-b R4.) Person check: the new formats `MCRS` (`CHALLENGE_RUN_VERSION` 1) and `MCAC`
   (`ACTIVE_CHALLENGE_VERSION` 1), the save key `narrative.active_challenge`, and the golden
   `tests/golden/slalom_part.mcrs`, written with `EUC_BLESS=1`.
-- Person check: the board was not updated: the `eucalyptus` MCP server does not connect in this
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) Person check: the board was not updated: the `eucalyptus` MCP server does not connect in this
   container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-b.md` R4, #889 (`06417b3c`) read on main; `cargo test -p euc_narrative --all-features` in `ci-logs/sweep2/extra-b39.log` (exit 0, L391); the formats, save key and golden approved; record `reviews/done-sweep/NARR-17.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### NARR-18 Serve the challenge tools
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NARR-16 | review |
+| P4 | S | NARR-16 | done |
 
 **Scope.** Split from NARR-16. `euc_engine_mcp` registers the narrative surface built
 `NarrativeSurface::with_challenge_tools`, so the engine server serves
@@ -1078,12 +1082,13 @@ contract and doc freshness tests, and `cargo run -p xtask -- ci`.
   SurfaceContract baseline accepts its `not_found` refusal, like the mission tools' examples.
   A missing `.mchal` now points at `narrative_validate_challenges` rather than the missions tool.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-b.md` R5, NARR-18's lines of #934 (`1e365ccb`) read on main; record `reviews/done-sweep/NARR-18.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### NARR-19 Cylinder gates catch a pass within one tick, and points standings rank pending finishers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NARR-08, NARR-16 | review |
+| P4 | S | NARR-08, NARR-16 | done |
 
 **Goal.** Two fixes NARR-16 noted outside its scope. A cylinder gate is taken by a racer whose
 tick passes right through it: the segment starts and ends outside but crosses the cylinder, as
@@ -1169,7 +1174,7 @@ hash or golden changes. Standings in a time challenge are unchanged.
 with the 12 tests in the new `tests/challenge_gates.rs`; run against the code before the fix,
 9 of them fail. Every existing narrative test passes unchanged, the goldens
 (`time_trial.mchr`, `time_trial_v1.mchr`, `slalom.mcgh`) included.
-- Provisional on: NARR-16 (`review`). NARR-08 is `done`.
+- Provisional on: NARR-16 (`done`). NARR-08 is `done`.
 - Choices. The pass-through test is the one pickups already used (moved into a shared private
   function, not rewritten), so gates and pickups agree on what touching a cylinder is. A
   segment ending inside keeps NARR-08's own arithmetic rather than going through the shared
@@ -1186,10 +1191,12 @@ with the 12 tests in the new `tests/challenge_gates.rs`; run against the code be
 - Still open: a points challenge's racers still going are ranked by gates taken and distance,
   not score, and after every finisher; a live points leaderboard may want them mixed by score.
   That is a design call for whoever builds one, so it is noted, not changed.
-- Person check (carried from NARR-16, which is at `review`): the result golden
+- (Delegated, Decision Maker, 2026-12-08: met, NARR-16's goldens approved in batch31-ruling.md P9, and #817 changes none, batch39-ruling-b R6.) Person check (carried from NARR-16, now `done`): the result golden
   `tests/golden/time_trial.mchr` at `CHALLENGE_RESULT_VERSION` 2 and the ghost golden
   `tests/golden/slalom.mcgh`; this WP changes neither, nor any other golden.
-- The board was not updated: the `eucalyptus` MCP server does not connect in this container.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The board was not updated: the `eucalyptus` MCP server does not connect in this container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-b.md` R6, #817 (`2f90a25c`) read on main; `cargo test -p euc_narrative --all-features` in `ci-logs/sweep2/extra-b39.log`; record `reviews/done-sweep/NARR-19.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ## Module rules for implementers
 
