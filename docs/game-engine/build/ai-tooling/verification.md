@@ -3530,6 +3530,32 @@ with its message); a crash planted in a scratch target is reported with its repr
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (fuzz and mutation
 workers); VER-07's Built paragraph ("Still open": no coverage feedback).
 
+### VER-46 The web-storage targets cover `euc_rhi.timed_pass`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | VER-42 | todo |
+
+**Goal.** Filed by the done sweep (Decision Maker, 2026-12-08, from the `web-storage --full` run
+behind GEOM-28's marking condition, `reviews/done-sweep/batch36-ruling-a.md` § GEOM-28). Regenerate
+`ci/web-storage-targets.ron` so it covers `euc_rhi.timed_pass` (from SET-14, #933). The committed
+targets file was not regenerated when #933 merged, so the full run reports "ci/web-storage-targets.ron
+does not create euc_rhi.timed_pass" and exits 1; no test reported a stage over 8 storage buffers.
+The computed file is `ci-logs/sweep2/web-storage-targets-computed-356e91b5.ron` (83 tests, 401 s;
+the committed list is 81, 272 s). Replacing it is approved by the delegated qa-lead on three
+conditions: the diff adds the `timed_pass` entry; every other change only swaps tests for the same
+pipelines, and no pipeline drops out; the quick cover stays about 10 minutes. The PR lists the
+differences. The file is a protected gate file, so the edit waits on Ollie.
+
+**Done when.** A strict `cargo run -p xtask -- web-storage --full` exits 0 on main, and
+`cargo run -p xtask -- check-plan` passes.
+
+Still open:
+- How a PR that creates a new pipeline is made to regenerate the targets without a full run. That
+  design question stays open.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-42.
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,

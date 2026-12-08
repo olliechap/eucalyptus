@@ -1801,7 +1801,7 @@ euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Memory).
 
-**Built.** Provisional on: VOX-12 (review).
+**Built.** Provisional on: VOX-12 (done).
 - **The walk.** `prune` asks a `ClientWalk`, a peekable `ReplicationServer::clients()`, about
   each map's keys in ascending order: the early check is one `all_clients` walk a map, and each
   `retain` is one walk, since `BTreeMap::retain` visits keys in order. `stats.rejected`, keyed by

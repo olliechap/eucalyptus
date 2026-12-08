@@ -1042,6 +1042,8 @@ buffers and 5 of its own:
 - Evidence (`ci-logs/p4w/geom28-*.log`): euc_geometry's tests pass natively and under
   `EUC_RHI_WEB_PROFILE=1` without a lifted count; `xtask web-storage` finds no pipeline over 8.
 
+**Held.** Marked on `reviews/done-sweep/batch36-ruling-a.md` § GEOM-28 only once a strict `cargo run -p xtask -- web-storage --full` exits 0 on main. That waits on VER-46, which regenerates `ci/web-storage-targets.ron` to cover `euc_rhi.timed_pass`; the `.ron` edit waits on Ollie.
+
 ### GEOM-29 Cull stats buffers are replaced create first
 
 | Milestone | Size | Depends on | Status |
