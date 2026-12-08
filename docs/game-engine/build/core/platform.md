@@ -1520,7 +1520,7 @@ security person check under the delegation); the raw keyboard reader moved to PL
 - *Found: the game's ring can drop a key edge.* When the ring is full and holds no motion to
   merge or drop, PLAT-D9 drops its oldest event, which can be a key or button press or release;
   a lost release leaves a key held down. `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`
-  pins that rule as it is today, and PLAT-32 is filed to keep every edge.
+  pinned that rule, and PLAT-32 (review) now keeps every edge.
 - *Windows (ruling Q2).* No raw keyboard on Windows: `RIDEV_INPUTSINK` (and
   `RIDEV_EXINPUTSINK`) delivers keys typed into other apps, and a message-only window has no
   foreground-only registration. The module spec's design item 5 now says so.
@@ -1579,7 +1579,7 @@ No Windows raw keyboard in any case (PLAT-19's ruling).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PLAT-19 | todo |
+| P4m | S | PLAT-19 | review |
 
 **Goal.** Found while building PLAT-19. When `RawInput`'s ring is full, `make_room_in` merges or
 drops motion first, but once only edges are left PLAT-D9 drops the oldest event, which can be a
@@ -1602,6 +1602,29 @@ The raw thread's own ring and backlog already keep every press (PLAT-05, PLAT-10
   arrives, in order after its press, and that `dropped` stays 0.
 - `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it` is replaced by that test, and
   `a_full_ring_merges_motion_and_keeps_key_order` still passes.
+
+**Built (review).** Growth, not taps: a tap would still lose the time between press and
+release, and growth loses nothing.
+- `make_room_in` takes `Edges`: the pad thread's backlog passes `Drop` (unchanged, PLAT-10); the
+  game's ring passes `Keep`, and step 4 then removes nothing and returns `Room::OnlyEdges`.
+- `RawInput::make_room` then drops the oldest **key repeat** (`repeat: true`, which changes no
+  held state; counted in `coalesced`), else lets the ring grow past its size, counted in the new
+  `RingStats::grown`; `drain_until` shrinks it back.
+- The bound: `RING_GROWTH` (4) times the ring's size (`plat.input_ring`, 16,384 by default).
+  Only there is the oldest event dropped and counted in `dropped`. A ring that far past its size
+  is input the game has not drained for many frames; the bound keeps a stalled game's memory
+  finite.
+- PLAT-D9's rule ("lost clicks are bugs") is kept, and now holds for edges too.
+- Tests:
+  - `a_full_ring_of_edges_keeps_every_release` (8 slots, 20 key and button presses and releases:
+    all arrive in order, `dropped` 0, `grown` 12) replaces
+    `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`;
+  - `a_full_ring_drops_repeats_then_grows_to_its_bound`;
+  - `overflow_coalesces_motion_and_keeps_buttons` and the pad-sample test now assert growth
+    where they asserted a drop;
+  - `a_full_ring_merges_motion_and_keeps_key_order` passes unchanged.
+
+Provisional on: PLAT-19 (review).
 
 **Spec.** [platform.md](../../modules/core/platform.md) (input, PLAT-D9).
 
