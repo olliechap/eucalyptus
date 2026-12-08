@@ -3538,7 +3538,7 @@ workers); VER-07's Built paragraph ("Still open": no coverage feedback).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | VER-42 | todo |
+| P4w | XS | VER-42 | done |
 
 **Goal.** Filed by the done sweep (Decision Maker, 2026-12-08, from the `web-storage --full` run
 behind GEOM-28's marking condition, `reviews/done-sweep/batch36-ruling-a.md` § GEOM-28). Regenerate
@@ -3553,6 +3553,17 @@ differences. The file is a protected gate file, so the edit waits on Ollie.
 
 **Done when.** A strict `cargo run -p xtask -- web-storage --full` exits 0 on main, and
 `cargo run -p xtask -- check-plan` passes.
+
+**Built.** `ci/web-storage-targets.ron` is the computed file, in a commit of its own (204f1654), with
+one comment line naming the run it came from. Ollie allowed the edit to the protected file in the
+project chat on 2026-12-08 (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd). Against the qa-lead's conditions: the diff adds
+`euc_rhi.timed_pass`; three geometry pipelines (`cull`, `cull_late`, `meshlet_cull`) appear under
+new layout signatures with the same labels, since their layouts changed on main after the old file; every other change
+swaps tests for the same pipelines or refreshes timings, and no label drops out (577 label and
+layout pairs, against 575 before); the quick cover is 83 tests, 401 s, about 7 minutes.
+
+**Done (2026-12-08).** A strict `cargo run -p xtask -- web-storage --full` exits 0 at `204f1654` (the PR head's `engine/` tree is the same)
+(`ci-logs/sweep2/web-storage-full-ver46.log`), and `check-plan` passes.
 
 Still open:
 - How a PR that creates a new pipeline is made to regenerate the targets without a full run. That
