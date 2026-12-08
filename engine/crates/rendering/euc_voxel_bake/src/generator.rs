@@ -10,9 +10,11 @@ use euc_asset_pipeline::{GenerateCtx, GeneratedFile, SourceGenerator};
 use crate::bake::{VoxelBaker, BAKE_STEP, BAKE_STEP_VERSION};
 use crate::spec::{VoxelBakeSpec, BAKE_EXTENSION};
 
-/// The asset type of a baked field (`.voxbaked`, `MVXB`) in the asset database.
-pub const BAKED_TYPE: &str = "euc.voxel.baked";
-/// The generator's name in cook reports, and the importer of the records it makes.
+/// The asset type of a baked field (`.voxbaked`, `MVXB`) in the asset database: the pipeline's
+/// `.voxbaked` row, which packs the file as it is (APIPE-49).
+pub const BAKED_TYPE: &str = euc_asset_db::types::VOXEL_BAKED;
+/// The generator's name in cook reports. The records it makes name the pipeline's `voxbaked`
+/// importer, the row that reads the path (APIPE-49).
 pub const GENERATOR_NAME: &str = "voxel.bake";
 /// The licence a baked file gets when neither its bake file nor its images have one recorded:
 /// the database's licence rule then reports it.

@@ -428,6 +428,9 @@ impl CookReport {
     }
 }
 
+/// The version of the `.voxbaked` row, which packs a baked voxel field as it is (APIPE-49).
+pub const VOXEL_BAKED_IMPORTER_VERSION: u32 = 1;
+
 /// The importer that reads a path: (asset type, importer name, importer version).
 pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
     match AssetFormat::of(Path::new(path))? {
@@ -445,6 +448,9 @@ pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
             "sprite_sheet",
             SPRITE_SHEET_IMPORTER_VERSION,
         )),
+        AssetFormat::VoxelBaked => {
+            Some((types::VOXEL_BAKED, "voxbaked", VOXEL_BAKED_IMPORTER_VERSION))
+        }
         _ => None,
     }
 }
@@ -1959,6 +1965,16 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                     sheet.encode(),
                 ));
             }
+        }
+        // A baked voxel field is packed as it is, under its own type, so `euc_voxel` loads the
+        // bytes the bake wrote (APIPE-49).
+        types::VOXEL_BAKED => {
+            outputs.push(Output::main(
+                job.id,
+                types::VOXEL_BAKED,
+                &stem(&job.path),
+                job.bytes.clone(),
+            ));
         }
         // A plain file (a font, a script, a style sheet) is packed as it is.
         types::FILE => {

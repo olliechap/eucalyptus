@@ -3559,7 +3559,7 @@ scene's key and not a texture's or a sound's). `euc_asset_pipeline` now depends 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VOX-06 | todo |
+| P4 | S | VOX-06 | review |
 
 **Goal.** Filed by the VOX-06 done ruling (`reviews/done-sweep/batch48-ruling-a.md` A9). A cook
 records a `.voxbaked` file (`euc.voxel.baked`, `MVXB`) in the asset database, but the pipeline has
@@ -3571,6 +3571,26 @@ loads them; `cargo run -p xtask -- ci`.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md),
 [voxel.md](../../modules/rendering/voxel.md).
+
+**Built (review).** A format row: `AssetFormat::VoxelBaked` (`.voxbaked`, kind data, not
+imported) and an `importer_for` row `(euc.voxel.baked, "voxbaked", VOXEL_BAKED_IMPORTER_VERSION
+= 1)`. The type id moved into `euc_asset_db::types::VOXEL_BAKED` (same string), and
+`euc_voxel_bake::BAKED_TYPE` is that constant. The cook packs the source's bytes unchanged under
+its own type, as it packs a plain file, so no other source's key or bytes change. `Content::read`
+gives a `.voxbaked` from the folder or the package, and `euc_voxel::BakedVoxels::load(content,
+path)` reads and decodes it, with a new `VoxelError::Content` for a path the content cannot give
+(`euc_voxel` now depends on `euc_asset_pipeline` directly, with no features; it already linked it
+through `euc_materials`). A record the generator makes from now on names the `voxbaked` importer,
+since a generator's record takes the importer of the row that reads its path; records made
+before keep `voxel.bake`, and both key and cook the same. A `.voxbaked` checked in by hand,
+without a bake file, is packed the same way. Test: `euc_voxel_bake` `tests/cook.rs`
+`a_package_carries_the_baked_file` (a playtest cook to a package; the package's bytes equal the
+baked file's, and `BakedVoxels::load` from the package equals the load from the folder and the
+decode of the file; a missing path is `VoxelError::Content` naming it).
+
+Still open:
+- A dedicated server reads the base field with `euc_voxel_data` from bytes it is handed; loading
+  those from a server's package is the server's packaging work, not done here.
 
 ## Module rules for implementers
 

@@ -57,6 +57,9 @@ pub enum VoxelError {
     Params(String),
     #[error("renderer: {0}")]
     Render(String),
+    /// A baked file the game's content could not give (APIPE-49): the path and why.
+    #[error("content: {0}")]
+    Content(String),
     /// Chunk edits taken at one `voxel.chunk_size` loaded into chunks of another (VOX-11).
     /// `recorded` is false for edits written before they recorded their size, which were taken
     /// at [`UNRECORDED_CHUNK_SIZE`].

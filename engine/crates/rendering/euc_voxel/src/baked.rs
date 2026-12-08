@@ -230,6 +230,16 @@ impl BakedVoxels {
         Ok(out)
     }
 
+    /// Reads the baked file at `path` from the game's content: its content folder, or a cooked
+    /// package, which carries the file as the bake wrote it (APIPE-49). A file the content
+    /// cannot give is [`VoxelError::Content`]; its bytes are then [`Self::decode`]d.
+    pub fn load(content: &euc_asset_pipeline::Content, path: &str) -> Result<Self, VoxelError> {
+        let bytes = content
+            .read(path)
+            .map_err(|e| VoxelError::Content(format!("{path}: {e}")))?;
+        Self::decode(&bytes)
+    }
+
     /// Reads a baked file. Refuses a wrong magic or version, set reserved bits, a hole with a
     /// height, sizes the bytes cannot hold, chunk or level counts other than the field's, atlas
     /// images outside the atlas or of the wrong size, an index past its mesh, a float that is
