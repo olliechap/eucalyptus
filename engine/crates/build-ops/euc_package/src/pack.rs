@@ -403,10 +403,10 @@ impl Packager {
 
         let mut manifest = self.manifest(req, image, &layout, staged, pso_entries_count)?;
         manifest.symbols = prepared.record.clone();
-        if let SymbolsPolicy::Publish { store, .. } = &req.symbols {
-            if !published.is_empty() {
-                publish_release(store, manifest.build_id, published)?;
-            }
+        if let SymbolsPolicy::Publish { store, .. } = &req.symbols
+            && !published.is_empty()
+        {
+            publish_release(store, manifest.build_id, published)?;
         }
         let manifest_bytes = manifest.seal()?;
         let signature = key.sign_manifest(&manifest, &manifest_bytes)?;
