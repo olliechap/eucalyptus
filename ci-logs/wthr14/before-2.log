@@ -1,0 +1,12 @@
+    Finished `release` profile [optimized] target(s) in 0.11s
+     Running tests/bench.rs (target/release/deps/bench-4411e7b88d818114)
+
+running 2 tests
+test bench_wind_batch ... euc_weather::bench_wind_batch: median 0.0927 ms over 15 samples
+ok
+test bench_wind_one ... euc_weather::wind_one_x1024: median 0.0926 ms over 15 samples
+euc_weather::bench_wind_one: median 90.4043 ns over 15 samples
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+

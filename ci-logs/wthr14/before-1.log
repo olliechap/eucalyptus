@@ -1,0 +1,67 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling find-msvc-tools v0.1.15
+   Compiling shlex v2.0.1
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling cc v1.10.0
+   Compiling typeid v1.0.3
+   Compiling zmij v1.0.23
+   Compiling syn v3.0.9
+   Compiling syn v2.0.119
+   Compiling libmimalloc-sys v0.1.49
+   Compiling thiserror v2.0.21
+   Compiling typenum v1.20.1
+   Compiling serde_json v1.0.157
+   Compiling cpufeatures v0.3.1
+   Compiling cfg-if v1.0.5
+   Compiling bitflags v2.13.2
+   Compiling hybrid-array v0.4.15
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.21
+   Compiling libc v0.2.191
+   Compiling itoa v1.0.18
+   Compiling memchr v2.8.3
+   Compiling euc_reflect_macros v0.1.0 (/home/claude/eucalyptus/engine/crates/core/euc_reflect_macros)
+   Compiling blake3 v1.8.7
+   Compiling ron v0.12.3
+   Compiling euc_math v0.1.0 (/home/claude/eucalyptus/engine/crates/core/euc_math)
+   Compiling semver v1.0.28
+   Compiling mimalloc v0.1.52
+   Compiling euc_reflect v0.1.0 (/home/claude/eucalyptus/engine/crates/core/euc_reflect)
+   Compiling rustc_version v0.4.1
+   Compiling block-buffer v0.12.1
+   Compiling crypto-common v0.2.2
+   Compiling arrayvec v0.7.8
+   Compiling constant_time_eq v0.4.2
+   Compiling digest v0.11.3
+   Compiling euc_memory v0.1.0 (/home/claude/eucalyptus/engine/crates/core/euc_memory)
+   Compiling curve25519-dalek v5.1.0
+   Compiling web-time v1.1.0
+   Compiling euc_kernel v0.1.0 (/home/claude/eucalyptus/engine/crates/core/euc_kernel)
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling signature v3.0.0
+   Compiling zeroize v1.9.1
+   Compiling subtle v2.6.1
+   Compiling ed25519 v3.0.0
+   Compiling euc_ecs v0.1.0 (/home/claude/eucalyptus/engine/crates/core/euc_ecs)
+   Compiling sha2 v0.11.1
+   Compiling ed25519-dalek v3.0.0
+   Compiling euc_agent_surface_macros v0.1.0 (/home/claude/eucalyptus/engine/crates/ai-tooling/euc_agent_surface_macros)
+   Compiling euc_verify_harness_macros v0.1.0 (/home/claude/eucalyptus/engine/crates/ai-tooling/euc_verify_harness_macros)
+   Compiling euc_verify_harness v0.1.0 (/home/claude/eucalyptus/engine/crates/ai-tooling/euc_verify_harness)
+   Compiling euc_agent_surface v0.1.0 (/home/claude/eucalyptus/engine/crates/ai-tooling/euc_agent_surface)
+   Compiling euc_weather v0.1.0 (/home/claude/eucalyptus/engine/crates/world/euc_weather)
+    Finished `release` profile [optimized] target(s) in 18.47s
+     Running tests/bench.rs (target/release/deps/bench-4411e7b88d818114)
+
+running 2 tests
+test bench_wind_batch ... euc_weather::bench_wind_batch: median 0.0935 ms over 15 samples
+ok
+test bench_wind_one ... euc_weather::wind_one_x1024: median 0.0923 ms over 15 samples
+euc_weather::bench_wind_one: median 90.1572 ns over 15 samples
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+

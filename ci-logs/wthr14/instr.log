@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized] target(s) in 0.13s
+euc_weather::bench_wind_one: run 1 of 2 under callgrind
+euc_weather::bench_wind_one: run 2 of 2 under callgrind
+    Finished `release` profile [optimized] target(s) in 0.11s
+euc_weather::bench_wind_batch: run 1 of 2 under callgrind
+euc_weather::bench_wind_batch: run 2 of 2 under callgrind
+instructions counted by callgrind (valgrind-3.22.0) inside each bench's measured units, warm-up left out; compare with counts from the same valgrind version
+euc_weather::bench_wind_one: 1,203,798 instructions a batch over 480 batchs (577,823,040 counted; callgrind, valgrind-3.22.0); 2 runs: 1,203,798, 1,203,798, spread 0.000%
+euc_weather::bench_wind_batch: 1,205,856 instructions a batch over 480 batchs (578,810,880 counted; callgrind, valgrind-3.22.0); 2 runs: 1,205,856, 1,205,856, spread 0.000%
